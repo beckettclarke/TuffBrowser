@@ -5,6 +5,7 @@ import Observation
 /// What can be synced, by Firefox Sync's collection names.
 enum SyncKind: String, CaseIterable, Identifiable, Codable {
     case bookmarks, history, passwords, tabs, spaces
+    case extensionStorage = "extension-storage"
 
     var id: String { rawValue }
 
@@ -15,6 +16,7 @@ enum SyncKind: String, CaseIterable, Identifiable, Codable {
         case .passwords: "Passwords"
         case .tabs: "Open tabs"
         case .spaces: "Spaces"
+        case .extensionStorage: "Extension settings"
         }
     }
 
@@ -25,6 +27,7 @@ enum SyncKind: String, CaseIterable, Identifiable, Codable {
         case .passwords: "Saved sign-ins, end-to-end encrypted with your account’s key."
         case .tabs: "See the tabs open on your other devices in the History menu, and let them see yours."
         case .spaces: "Your spaces, pinned tabs, folders and favorites, kept the same as Zen’s sidebar. Zen’s containers match profiles by name."
+        case .extensionStorage: "Settings extensions save in storage.sync, kept in sync across your devices."
         }
     }
 
@@ -35,6 +38,7 @@ enum SyncKind: String, CaseIterable, Identifiable, Codable {
         case .passwords: "key.fill"
         case .tabs: "macwindow.on.rectangle"
         case .spaces: "sidebar.left"
+        case .extensionStorage: "puzzlepiece.extension"
         }
     }
 
@@ -129,6 +133,11 @@ struct SyncState: Codable {
     var sidebar: SidebarSync.Memory?
     /// Sidebar sync includes open tabs, not only pinned ones (Zen's "Include unpinned tabs").
     var sidebarTabs: Bool?
+
+    /// `extension-storage` (Firefox Sync's `storage.sync` collection): optional so older saved states still decode.
+    var extensionStorageGUIDs: [String: String]?
+    /// syncGUID -> cleartext JSON record last agreed with the server.
+    var extensionStorageMirror: [String: String]?
 }
 
 /// Firefox Sync: Tuff's bookmarks, history, passwords, open tabs and (with Zen) spaces,
@@ -201,7 +210,7 @@ final class SyncManager {
         guard !started, NSClassFromString("XCTestCase") == nil else { return }
         started = true
         let center = NotificationCenter.default
-        for name in [BookmarkStore.didChange, PasswordStore.didChange] {
+        for name in [BookmarkStore.didChange, PasswordStore.didChange, ExtensionSyncStorage.didChange] {
             center.addObserver(forName: name, object: nil, queue: .main) { _ in
                 MainActor.assumeIsolated { SyncManager.shared.localChanged() }
             }
@@ -456,6 +465,7 @@ final class SyncManager {
         let clients = try await syncClients(session)
         guard let profile = state.profileID ?? BrowserState.shared.profiles.first?.id else { return }
         if state.profileID == nil { state.profileID = profile }
+        uploadFailures = 0
         for kind in SyncKind.allCases where isEnabled(kind) && !skipped.contains(kind) {
             switch kind {
             case .bookmarks: try await syncBookmarks(session, profile: profile)
@@ -463,9 +473,21 @@ final class SyncManager {
             case .passwords: try await syncPasswords(session, profile: profile)
             case .tabs: try await syncTabs(session, profile: profile, clients: clients)
             case .spaces: try await syncSpaces(session, profile: profile)
+            case .extensionStorage: try await syncExtensionStorage(session)
             }
             saveState()
         }
+        if uploadFailures > 0 { throw SyncError.partialUpload(uploadFailures) }
+    }
+
+    /// Records the server didn't take during this run; reported once every engine has had its turn.
+    private var uploadFailures = 0
+
+    /// Uploads, counting the records that didn't make it.
+    private func uploadCounted(_ session: Session, _ collection: String, _ uploads: [SyncUpload], since lastSync: Double) async throws -> SyncStorage.UploadResult {
+        let result = try await session.storage.upload(collection, uploads, ifUnmodifiedSince: Self.since(lastSync))
+        uploadFailures += result.failed.count
+        return result
     }
 
     /// The keys that open each collection, from crypto/keys.
@@ -619,6 +641,8 @@ final class SyncManager {
             // Pairings stay, so a restart doesn't double the sidebar.
             state.sidebar = SidebarSync.Memory(ids: state.sidebar?.ids ?? [:])
             sidebarCache = nil
+        case .extensionStorage:
+            state.extensionStorageMirror = [:]
         }
     }
 
@@ -876,7 +900,10 @@ final class SyncManager {
         }
         var lastSync = max(modified, session.info["bookmarks"] ?? 0, progress.lastSync)
         if !uploads.isEmpty {
-            lastSync = try await session.storage.upload("bookmarks", uploads, ifUnmodifiedSince: Self.since(lastSync))
+            let result = try await uploadCounted(session, "bookmarks", uploads, since: lastSync)
+            lastSync = result.modified
+            // The server still has what it had, so the next sync sees the change again.
+            for id in result.failed { mirror[id] = remoteRecords[id] }
         }
         state.bookmarkMirror = mirror.compactMapValues { object in
             (try? JSONSerialization.data(withJSONObject: object)).map { String(decoding: $0, as: UTF8.self) }
@@ -945,12 +972,13 @@ final class SyncManager {
         }
         var lastSync = max(modified, session.info["history"] ?? 0, progress.lastSync)
         if !uploads.isEmpty {
-            lastSync = try await session.storage.upload("history", uploads, ifUnmodifiedSince: Self.since(lastSync))
-            for (address, guid, latest) in assigned {
+            let result = try await uploadCounted(session, "history", uploads, since: lastSync)
+            lastSync = result.modified
+            for (address, guid, latest) in assigned where !result.failed.contains(guid) {
                 state.historyGUIDs[address] = guid
                 state.historySynced[address] = latest
             }
-            state.historyRemoved.removeAll { removed.contains($0) }
+            state.historyRemoved.removeAll { removed.contains($0) && !result.failed.contains($0) }
         }
         state.engines[SyncKind.history.rawValue] = SyncState.Engine(syncID: progress.syncID, lastSync: lastSync)
     }
@@ -997,8 +1025,11 @@ final class SyncManager {
             uploads.append(SyncUpload(id: id, payload: try session.encrypt(cleartext, SidebarSync.collection)))
         }
         var lastSync = max(modified, session.info[SidebarSync.collection] ?? 0, progress.lastSync)
+        var failed = Set<String>()
         if !uploads.isEmpty {
-            lastSync = try await session.storage.upload(SidebarSync.collection, uploads, ifUnmodifiedSince: Self.since(lastSync))
+            let result = try await uploadCounted(session, SidebarSync.collection, uploads, since: lastSync)
+            lastSync = result.modified
+            failed = result.failed
         }
 
         // What the server has now, and Tuff's own records as they are after applying it.
@@ -1009,6 +1040,15 @@ final class SyncManager {
         let after = browser.sidebarSnapshot()
         SidebarSync.remember(after, in: &memory)
         memory.local = SidebarSync.project(after, remote: merge.merged, memory: &memory, options: options).compactMapValues { SidebarSync.digest($0) }
+        // Not on the server: it keeps its old record, and Tuff's side counts as changed again
+        // (a digest nothing matches), so the next sync sends it once more.
+        for id in failed {
+            memory.mirror[id] = remote[id].flatMap { record in
+                (try? JSONSerialization.data(withJSONObject: record)).map { String(decoding: $0, as: UTF8.self) }
+            }
+            memory.local[id] = "unsynced"
+        }
+        if !failed.isEmpty { sidebarCache = nil }
         state.sidebar = memory
         state.engines[SyncKind.spaces.rawValue] = SyncState.Engine(syncID: progress.syncID, lastSync: lastSync)
     }
@@ -1131,7 +1171,9 @@ final class SyncManager {
 
         var lastSync = max(modified, session.info["passwords"] ?? 0, progress.lastSync)
         if !uploads.isEmpty {
-            lastSync = try await session.storage.upload("passwords", uploads, ifUnmodifiedSince: Self.since(lastSync))
+            let result = try await uploadCounted(session, "passwords", uploads, since: lastSync)
+            lastSync = result.modified
+            for guid in result.failed { mirror[guid] = remote[guid] }
         }
         state.loginMirror = mirror.compactMapValues { object in
             (try? JSONSerialization.data(withJSONObject: object)).map { String(decoding: $0, as: UTF8.self) }
@@ -1159,5 +1201,102 @@ final class SyncManager {
     /// Firefox's login GUIDs are UUIDs in braces; reusing them keeps the two sides' IDs alike.
     private static func uuid(fromGUID guid: String) -> UUID? {
         UUID(uuidString: guid.trimmingCharacters(in: CharacterSet(charactersIn: "{}")))
+    }
+
+    // MARK: Extension storage (`storage.sync`)
+
+    /// Syncs `chrome.storage.sync` / `browser.storage.sync` via Firefox Sync's `extension-storage`
+    /// collection (one BSO per extension: `{ id, extId, data: "<json>" }`).
+    private func syncExtensionStorage(_ session: Session) async throws {
+        let collection = SyncKind.extensionStorage.rawValue
+        let progress = engine(.extensionStorage)
+        let (records, modified) = try await session.storage.records(collection, newer: progress.lastSync)
+
+        var baseByGUID: [String: [String: Any]] = [:]
+        for (guid, text) in state.extensionStorageMirror ?? [:] {
+            if let obj = (try? JSONSerialization.jsonObject(with: Data(text.utf8))) as? [String: Any] {
+                baseByGUID[guid] = obj
+            }
+        }
+        var remoteByGUID = baseByGUID
+        for record in records {
+            guard let obj = session.decrypt(record, collection) else { continue }
+            if obj["deleted"] as? Bool == true {
+                remoteByGUID.removeValue(forKey: record.id)
+            } else {
+                remoteByGUID[record.id] = obj
+            }
+        }
+
+        var guidsByExt = state.extensionStorageGUIDs ?? [:]
+        var baseByExt: [String: [String: String]] = [:]
+        var remoteByExt: [String: [String: String]] = [:]
+        var remoteRecordByExt: [String: [String: Any]] = [:]
+
+        for (guid, obj) in baseByGUID {
+            guard let extID = obj["extId"] as? String, !extID.isEmpty else { continue }
+            guidsByExt[extID] = guid
+            if let dataStr = obj["data"] as? String, let decoded = ExtensionSyncStorage.deserializeStore(dataStr) {
+                baseByExt[extID] = decoded
+            }
+        }
+        for (guid, obj) in remoteByGUID {
+            guard let extID = obj["extId"] as? String, !extID.isEmpty else { continue }
+            guidsByExt[extID] = guid
+            remoteRecordByExt[extID] = obj
+            if let dataStr = obj["data"] as? String, let decoded = ExtensionSyncStorage.deserializeStore(dataStr) {
+                remoteByExt[extID] = decoded
+            }
+        }
+
+        let localByExt = ExtensionSyncStorage.shared.allStores()
+        let allExtIDs = Set(baseByExt.keys).union(localByExt.keys).union(remoteByExt.keys)
+
+        var mergedAll: [String: [String: String]] = [:]
+        var uploads: [SyncUpload] = []
+        var nextMirror: [String: [String: Any]] = [:]
+
+        for extID in allExtIDs.sorted() {
+            let base = baseByExt[extID] ?? [:]
+            let local = localByExt[extID] ?? [:]
+            let remote = remoteByExt[extID] ?? [:]
+            let (merged, needsUpload) = ExtensionSyncStorage.merge(base: base, local: local, remote: remote)
+            if !merged.isEmpty { mergedAll[extID] = merged }
+
+            let guid = guidsByExt[extID] ?? SyncGUID.make()
+            guidsByExt[extID] = guid
+
+            if merged.isEmpty {
+                if remoteRecordByExt[extID] != nil {
+                    uploads.append(SyncUpload(id: guid, payload: try session.encrypt(["id": guid, "deleted": true], collection)))
+                }
+            } else if needsUpload || remoteRecordByExt[extID] == nil {
+                var rec = remoteRecordByExt[extID] ?? [:]
+                rec["id"] = guid
+                rec["extId"] = extID
+                rec["data"] = try ExtensionSyncStorage.serializeStore(merged)
+                rec.removeValue(forKey: "deleted")
+                nextMirror[guid] = rec
+                uploads.append(SyncUpload(id: guid, payload: try session.encrypt(rec, collection)))
+            } else if let existing = remoteRecordByExt[extID] {
+                nextMirror[guid] = existing
+            }
+        }
+
+        applying = true
+        ExtensionSyncStorage.shared.applySync(mergedAll)
+        applying = false
+
+        var lastSync = max(modified, session.info[collection] ?? 0, progress.lastSync)
+        if !uploads.isEmpty {
+            let result = try await uploadCounted(session, collection, uploads, since: lastSync)
+            lastSync = result.modified
+            for guid in result.failed { nextMirror[guid] = remoteByGUID[guid] }
+        }
+        state.extensionStorageGUIDs = guidsByExt
+        state.extensionStorageMirror = nextMirror.compactMapValues { obj in
+            (try? JSONSerialization.data(withJSONObject: obj)).map { String(decoding: $0, as: UTF8.self) }
+        }
+        state.engines[collection] = SyncState.Engine(syncID: progress.syncID, lastSync: lastSync)
     }
 }

@@ -48,6 +48,16 @@ final class ExtensionDebugger {
         var pageEvents = false
         var network: NetworkObserver?
         var interceptDrags = false
+        /// Whether `Target.setDiscoverTargets` is enabled.
+        var discoverTargets = false
+        /// Active `Fetch.enable` script message handler for this session.
+        var fetchHandler: FetchMessageHandler?
+        /// Active JS `Debugger.enable` state backed by WebKit's headless `_WKInspector` frontend.
+        var jsDebuggerEnabled = false
+        var jsDebuggerOpenedInspector = false
+        var jsDebuggerEnabledExtras = false
+        var jsDebuggerHandler: FetchMessageHandler?
+        weak var jsDebuggerFrontend: WKWebView?
         /// Whether `Emulation.setFocusEmulationEnabled` is turned on for this session.
         var focusEmulation = false
         /// Off-screen window keeping a background tab's web view alive, unthrottled and able to
@@ -178,8 +188,13 @@ final class ExtensionDebugger {
         sessions.removeAll { $0 === session }
         session.answerDialog = nil
         let webView = session.tab?.webView
-        if let webView, session.network != nil { Self.setResourceLoadDelegate(nil, on: webView) }
+        if let webView, session.network != nil { TabResourceLoadHub.setDebuggerObserver(nil, on: webView) }
         session.network = nil
+        if session.fetchHandler != nil { disableFetchInterception(session: session, webView: webView) }
+        if session.jsDebuggerEnabled || session.jsDebuggerOpenedInspector || session.jsDebuggerHandler != nil {
+            disableJSDebugger(session: session, webView: webView)
+        }
+        session.discoverTargets = false
         session.focusEmulation = false
         releaseBackingWindow(for: session, webView: webView, restoreOcclusion: true)
         if let webView { giveKeyboardBack(session, webView) }
@@ -189,6 +204,9 @@ final class ExtensionDebugger {
     }
 
     func tabClosed(_ tab: Tab) {
+        for session in sessions where session.discoverTargets {
+            sendEvent(session, "Target.targetDestroyed", ["targetId": tab.id.uuidString])
+        }
         for session in sessions where session.tab === tab || session.tab == nil { end(session, reason: "target_closed") }
     }
 
@@ -367,8 +385,19 @@ final class ExtensionDebugger {
         }
     }
 
-    private func send(_ session: Session, _ method: String, _ params: [String: Any]) {
+    /// Optional test hook to observe CDP events emitted by `ExtensionDebugger`.
+    var testEventSink: ((Int, String, [String: Any]) -> Void)?
+
+    func sendEvent(_ session: Session, _ method: String, _ params: [String: Any]) {
+        if let sink = testEventSink {
+            sink(session.tabID, method, params)
+            return
+        }
         ExtensionEventPush.shared.emit("debugger.onEvent", args: [["tabId": session.tabID], method, params], to: session.extensionID)
+    }
+
+    private func send(_ session: Session, _ method: String, _ params: [String: Any]) {
+        sendEvent(session, method, params)
     }
 
     // MARK: sendCommand
@@ -442,6 +471,13 @@ final class ExtensionDebugger {
             captureScreenshot(params, session: session, webView: webView, finish: finish, fail: fail)
         case "Page.getLayoutMetrics":
             layoutMetrics(webView, finish: finish, fail: fail)
+        case "Page.getFrameTree":
+            frameTree(for: webView, finish: finish)
+        // Nothing to turn off or cancel: no service worker is bypassed (WebKit has no such switch),
+        // screencasts are only a keep-alive Claude uses for background tabs outside macOS, and
+        // synthetic input never starts a native drag.
+        case "Network.setBypassServiceWorker", "Input.cancelDragging", "Page.startScreencast", "Page.stopScreencast":
+            done()
 
         case "Network.enable":
             if session.network == nil {
@@ -450,11 +486,11 @@ final class ExtensionDebugger {
                     self.send(session, method, params)
                 }
                 session.network = observer
-                Self.setResourceLoadDelegate(observer, on: webView)
+                TabResourceLoadHub.setDebuggerObserver(observer, on: webView)
             }
             done()
         case "Network.disable":
-            if session.network != nil { Self.setResourceLoadDelegate(nil, on: webView) }
+            if session.network != nil { TabResourceLoadHub.setDebuggerObserver(nil, on: webView) }
             session.network = nil
             done()
 
@@ -466,6 +502,9 @@ final class ExtensionDebugger {
             ])
 
         default:
+            if try executeExtendedCommand(method: method, params: params, session: session, tab: tab, webView: webView, finish: finish, fail: fail) {
+                return
+            }
             throw Failure.notFound(method)
         }
     }
@@ -499,7 +538,7 @@ final class ExtensionDebugger {
     /// The page takes the keyboard, as a click on it would. For a background tab in a backing
     /// window, only the backing window's first responder changes — the user's browser window and
     /// active tab keep their keyboard focus untouched.
-    private func takeKeyboard(_ session: Session, _ webView: WKWebView) {
+    func takeKeyboard(_ session: Session, _ webView: WKWebView) {
         guard let window = webView.window else { return }
         if let backing = window as? DebuggerBackingWindow {
             let responder = backing.firstResponder
@@ -950,12 +989,6 @@ final class ExtensionDebugger {
     private static func editCommands(_ webView: WKWebView, _ commands: [String], _ done: @escaping () -> Void) {
         guard let first = commands.first else { return done() }
         editCommand(webView, first) { editCommands(webView, Array(commands.dropFirst()), done) }
-    }
-
-    private static func setResourceLoadDelegate(_ delegate: NSObject?, on webView: WKWebView) {
-        let selector = NSSelectorFromString("_setResourceLoadDelegate:")
-        guard webView.responds(to: selector) else { return }
-        webView.perform(selector, with: delegate)
     }
 
     /// Defers WebKit's in-window activity-state transition while reparenting `webView` between the

@@ -78,6 +78,10 @@ final class BackupTests: XCTestCase {
         XCTAssertEqual(all.count, Set(all).count)
     }
 
+    func testExtensionsKeepTheirSessionValues() {
+        XCTAssertTrue(BackupItem.extensions.paths.contains("extension-session-values.json"))
+    }
+
     func testReaderRefusesFilesThatAreNotBackups() async throws {
         let text = folder.appendingPathComponent("notes.tuffbackup")
         try Data("just some text".utf8).write(to: text)

@@ -41,7 +41,7 @@ struct PasswordsPage: View {
 
             if let profile {
                 savedGroup(profile: profile)
-                neverGroup
+                neverGroup(profile: profile)
                 transferGroup(profile: profile)
             }
         }
@@ -126,13 +126,14 @@ struct PasswordsPage: View {
     // MARK: Never
 
     @ViewBuilder
-    private var neverGroup: some View {
-        if !store.never.isEmpty {
+    private func neverGroup(profile: UUID) -> some View {
+        let never = store.never(for: profile)
+        if !never.isEmpty {
             SettingsGroup(title: "Never saved", footer: "Sites where you chose never to save passwords.") {
-                ForEach(store.never, id: \.self) { origin in
-                    SettingsRow(title: SitePermissions.displayName(origin), symbol: "nosign") {
+                ForEach(never, id: \.self) { entry in
+                    SettingsRow(title: SitePermissions.displayName(entry.origin), symbol: "nosign") {
                         IconButton(symbol: "xmark", size: 10, side: 24, help: "Ask Again") {
-                            withAnimation(Motion.snappy) { store.removeNever(origin) }
+                            withAnimation(Motion.snappy) { store.removeNever(entry) }
                         }
                     }
                 }

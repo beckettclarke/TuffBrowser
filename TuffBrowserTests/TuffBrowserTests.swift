@@ -130,6 +130,122 @@ final class ExtensionInstallTests: XCTestCase {
     }
 }
 
+final class ExtensionWebRequestTests: XCTestCase {
+    func testOnActionIgnoredReportsDroppedBlockingModifications() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("compat-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try "{}".write(to: directory.appendingPathComponent("manifest.json"), atomically: true, encoding: .utf8)
+        ExtensionCompat.patch(extensionAt: directory)
+        let shim = try String(contentsOf: directory.appendingPathComponent(ExtensionCompat.shimName), encoding: .utf8)
+
+        let context = try XCTUnwrap(JSContext())
+        context.evaluateScript("""
+        var self = this;
+        var location = { protocol: 'chrome-extension:' };
+        function makeEvent() {
+          return {
+            listeners: [],
+            addListener(fn, filter, options) { this.listeners.push({ fn, filter, options }); },
+            removeListener(fn) { this.listeners = this.listeners.filter((entry) => entry.fn !== fn); },
+            hasListener(fn) { return this.listeners.some((entry) => entry.fn === fn); },
+            fire(...args) { return this.listeners.slice().map((entry) => entry.fn(...args)); },
+          };
+        }
+        var chrome = {
+          tabs: {
+            create: () => Promise.reject(new Error('__tuff_api__:{"value":null}')),
+            onRemoved: makeEvent(),
+          },
+          runtime: { onMessage: makeEvent(), getManifest: () => ({}) },
+          webRequest: {
+            onBeforeRequest: makeEvent(),
+            onBeforeSendHeaders: makeEvent(),
+            onHeadersReceived: makeEvent(),
+            onAuthRequired: makeEvent(),
+          },
+        };
+        var browser = chrome;
+        """)
+        XCTAssertNil(context.exception)
+        context.evaluateScript(shim)
+        XCTAssertNil(context.exception)
+        context.evaluateScript("""
+        self.testDone = false;
+        self.testError = null;
+        (async () => {
+          const ignored = [];
+          const onIgnored = (details) => ignored.push(details);
+          chrome.webRequest.onActionIgnored.addListener(onIgnored);
+          const filter = { urls: ['<all_urls>'] };
+          const request = (id, type = 'xmlhttprequest') => ({
+            requestId: id, url: 'https://example.test/' + id, method: 'GET',
+            tabId: 1, frameId: 0, parentFrameId: -1, type,
+          });
+
+          chrome.webRequest.onBeforeRequest.addListener((details) =>
+            details.requestId === 'one' || details.requestId === 'after-removal'
+              ? { redirectUrl: 'https://elsewhere.test/', cancel: true } : undefined, filter, ['blocking']);
+          chrome.webRequest.onBeforeRequest.addListener((details) =>
+            details.requestId === 'nonblocking' ? { redirectUrl: 'https://not-blocking.test/' } : undefined, filter, []);
+          chrome.webRequest.onBeforeRequest.addListener((details) =>
+            details.requestId === 'cancel' ? { cancel: true } : undefined, filter, ['blocking']);
+          chrome.webRequest.onBeforeSendHeaders.addListener(
+            () => Promise.resolve({ requestHeaders: [{ name: 'X-Test', value: 'yes' }] }), filter, ['asyncBlocking']);
+          chrome.webRequest.onHeadersReceived.addListener(
+            () => ({ redirectUrl: 'https://redirected.test/', responseHeaders: [] }), filter, ['blocking']);
+          let answerAuth;
+          chrome.webRequest.onAuthRequired.addListener((details, callback) => { answerAuth = callback; }, filter, ['asyncBlocking']);
+
+          chrome.webRequest.onBeforeRequest.fire(request('one', 'main_frame'));
+          chrome.webRequest.onBeforeRequest.fire(request('nonblocking'));
+          chrome.webRequest.onBeforeRequest.fire(request('cancel'));
+          const pending = chrome.webRequest.onBeforeSendHeaders.fire(request('two')).filter((value) => value && typeof value.then === 'function');
+          chrome.webRequest.onHeadersReceived.fire(request('three'));
+          chrome.webRequest.onAuthRequired.fire(request('four'), () => {});
+          answerAuth({ authCredentials: { username: 'user', password: 'secret' } });
+          await Promise.all(pending);
+          await Promise.resolve();
+          await Promise.resolve();
+
+          const before = ignored.length;
+          chrome.webRequest.onActionIgnored.removeListener(onIgnored);
+          chrome.webRequest.onBeforeRequest.fire(request('after-removal', 'main_frame'));
+          await Promise.resolve();
+          self.testResult = JSON.stringify({
+            actions: ignored.map((details) => details.requestId + ':' + details.action).sort(),
+            before,
+            after: ignored.length,
+            hasListener: chrome.webRequest.onActionIgnored.hasListener(onIgnored),
+            hasListeners: chrome.webRequest.onActionIgnored.hasListeners(),
+          });
+          self.testDone = true;
+        })().catch((error) => {
+          self.testError = String(error && error.stack || error);
+          self.testDone = true;
+        });
+        """)
+        XCTAssertNil(context.exception)
+
+        let deadline = Date().addingTimeInterval(2)
+        while Date() < deadline && !context.objectForKeyedSubscript("testDone").toBool() {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+        }
+        XCTAssertNil(context.exception)
+        XCTAssertTrue(context.objectForKeyedSubscript("testError").isNull, context.objectForKeyedSubscript("testError").toString())
+        XCTAssertTrue(context.objectForKeyedSubscript("testDone").toBool())
+        let json = try XCTUnwrap(context.objectForKeyedSubscript("testResult").toString())
+        let result = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any])
+        XCTAssertEqual(result["actions"] as? [String], [
+            "four:auth_credentials", "one:redirect", "three:redirect", "three:response_headers", "two:request_headers",
+        ])
+        XCTAssertEqual(result["before"] as? Int, 5)
+        XCTAssertEqual(result["after"] as? Int, 5)
+        XCTAssertEqual(result["hasListener"] as? Bool, false)
+        XCTAssertEqual(result["hasListeners"] as? Bool, false)
+    }
+}
+
 final class ExtensionUpdateTests: XCTestCase {
     func testUpdatePreservesDisabledStateAndBrowserPreferences() {
         let links = [UUID(), UUID()]
@@ -193,6 +309,44 @@ final class ExtensionResourceTests: XCTestCase {
         XCTAssertEqual(ExtensionDownloads.chromeItem(item)["error"] as? String, "Server failed")
     }
 
+    /// Clearing a failed download that was replacing a file deletes only its temporary file,
+    /// never the user's file at the destination, including after a relaunch from an older list.
+    func testClearingFailedOverwriteKeepsOriginalFile() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("tuff-overwrite-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let original = folder.appendingPathComponent("report.txt")
+        let temp = folder.appendingPathComponent(".report.txt.1234.download")
+        try Data("mine".utf8).write(to: original)
+        try Data("part".utf8).write(to: temp)
+
+        let replacing = DownloadItem(filename: "report.txt")
+        replacing.destination = original
+        replacing.partialFile = temp
+        replacing.resumeData = Data([1])
+        replacing.state = .failed("Failed")
+        DownloadManager.discardIncompleteFile(replacing)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: original.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: temp.path))
+
+        // Restored from a list that didn't record where the part was.
+        let restored = DownloadItem(filename: "report.txt")
+        restored.destination = original
+        restored.resumeData = Data([1])
+        restored.incompleteAtDestination = false
+        restored.state = .failed("Failed")
+        DownloadManager.discardIncompleteFile(restored)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: original.path))
+
+        // A download that was writing straight to its destination: that file is the part.
+        let direct = DownloadItem(filename: "report.txt")
+        direct.destination = original
+        direct.resumeData = Data([1])
+        direct.state = .failed("Failed")
+        DownloadManager.discardIncompleteFile(direct)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: original.path))
+    }
+
     func testExtensionDownloadFilenameAndConflictAction() throws {
         XCTAssertTrue(ExtensionDownloads.isValidFilename("folder/report.txt"))
         XCTAssertFalse(ExtensionDownloads.isValidFilename("../report.txt"))
@@ -227,6 +381,18 @@ final class ExtensionResourceTests: XCTestCase {
         XCTAssertFalse(DownloadManager.shouldAsk(for: item, destination: destination))
         item.saveLocation = .ask
         XCTAssertTrue(DownloadManager.shouldAsk(for: item, destination: destination))
+    }
+
+    func testTurboDownloadReferrerFollowsDefaultPolicy() {
+        let page = URL(string: "https://user:pw@site.example/docs/page?id=7#top")!
+        let referrer = { DownloadManager.referrer(from: $0, to: URL(string: $1)!) }
+        XCTAssertEqual(referrer(page, "https://site.example/file.zip"), "https://site.example/docs/page?id=7")
+        XCTAssertEqual(referrer(page, "https://cdn.example/file.zip"), "https://site.example/")
+        XCTAssertEqual(referrer(page, "https://site.example:8443/file.zip"), "https://site.example/")
+        XCTAssertNil(referrer(page, "http://site.example/file.zip"), "no Referer from HTTPS to HTTP")
+        XCTAssertEqual(referrer(URL(string: "https://site.example/")!, "https://site.example/f"), "https://site.example/")
+        XCTAssertNil(referrer(nil, "https://site.example/f"))
+        XCTAssertNil(referrer(URL(string: "tuff://downloads")!, "https://site.example/f"))
     }
 }
 
@@ -1314,5 +1480,335 @@ final class SidePanelDownloadTests: XCTestCase {
         // The side panel must stay on its own page rather than replacing itself with the JSON text.
         let panelText = try await host.webView.evaluateJavaScript("document.getElementById('panel')?.textContent") as? String
         XCTAssertEqual(panelText, "sidebar")
+    }
+}
+
+final class ExtensionStartupShimTests: XCTestCase {
+    private func makeDirectory(_ files: [String: String]) throws -> URL {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("compat-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        for (name, text) in files { try text.write(to: directory.appendingPathComponent(name), atomically: true, encoding: .utf8) }
+        return directory
+    }
+
+    private func worker(_ source: String) throws -> (directory: URL, workerURL: URL) {
+        let directory = try makeDirectory([
+            "manifest.json": #"{"manifest_version": 3, "background": {"service_worker": "loader.js", "type": "module"}}"#,
+            "loader.js": source,
+        ])
+        return (directory, directory.appendingPathComponent("loader.js"))
+    }
+
+    func testStaticImportDetection() {
+        func has(_ source: String) -> Bool { ExtensionCompat.hasStaticImports(Data(source.utf8)) }
+        XCTAssertTrue(has("import './assets/service-worker.ts-D0eACUao.js';\n"))
+        XCTAssertTrue(has("import{a as b}from\"./x.js\";console.log(b)"))
+        XCTAssertTrue(has("var x=1;import y from './y.js';"))
+        XCTAssertTrue(has("export * from './z.js';"))
+        XCTAssertFalse(has("chrome.runtime.onInstalled.addListener(() => import('./lazy.js'));"))
+        XCTAssertFalse(has("console.log(import.meta.url);"))
+        XCTAssertFalse(has("const important = 1;"))
+    }
+
+    // A worker that is only `import './real.js'` (Vite / CRXJS) ran an inline shim after the whole
+    // extension had loaded, so Claude's worker died at startup on APIs the shim fills in.
+    func testWorkerWithImportsLoadsTheShimAsAModuleFirst() throws {
+        let (directory, workerURL) = try worker("import './assets/real.js';\n")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        ExtensionCompat.patch(extensionAt: directory)
+        let patched = try String(contentsOf: workerURL, encoding: .utf8)
+        XCTAssertTrue(patched.hasPrefix(#"import "/__tuff_compat.js";"#))
+        XCTAssertTrue(patched.hasSuffix("import './assets/real.js';\n"))
+        XCTAssertFalse(patched.contains("__tuff_compat_start__"))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: directory.appendingPathComponent(ExtensionCompat.shimName).path))
+    }
+
+    func testWorkerWithoutImportsKeepsTheShimInline() throws {
+        let (directory, workerURL) = try worker("chrome.runtime.onMessage.addListener(() => {});\n")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        ExtensionCompat.patch(extensionAt: directory)
+        let patched = try String(contentsOf: workerURL, encoding: .utf8)
+        XCTAssertTrue(patched.hasPrefix("// __tuff_compat_start__"))
+        XCTAssertTrue(patched.hasSuffix("chrome.runtime.onMessage.addListener(() => {});\n"))
+    }
+
+    func testRefreshMovesAnInlineShimToTheImportWhenTheWorkerHasImports() throws {
+        let (directory, workerURL) = try worker("import './assets/real.js';\n")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        // What an older build wrote: the shim inline, ahead of the import.
+        ExtensionCompat.patch(extensionAt: directory)
+        var current = try String(contentsOf: workerURL, encoding: .utf8)
+        let inline = try String(contentsOf: directory.appendingPathComponent(ExtensionCompat.shimName), encoding: .utf8)
+        current = "// __tuff_compat_start__ (added by Tuff; replaced on update)\n" + inline + "\n// __tuff_compat_end__\n\nimport './assets/real.js';\n"
+        try current.write(to: workerURL, atomically: true, encoding: .utf8)
+
+        ExtensionCompat.refresh(extensionAt: directory)
+        let refreshed = try String(contentsOf: workerURL, encoding: .utf8)
+        XCTAssertTrue(refreshed.hasPrefix(#"import "/__tuff_compat.js";"#))
+        XCTAssertTrue(refreshed.hasSuffix("import './assets/real.js';\n"))
+        XCTAssertFalse(refreshed.contains("__tuff_compat_start__"))
+        // Running it again changes nothing.
+        ExtensionCompat.refresh(extensionAt: directory)
+        XCTAssertEqual(try String(contentsOf: workerURL, encoding: .utf8), refreshed)
+    }
+
+    func testStorageAreasGetOnChangedAndAlarmsCreateReturnsAPromise() throws {
+        let directory = try makeDirectory(["manifest.json": "{}"])
+        defer { try? FileManager.default.removeItem(at: directory) }
+        ExtensionCompat.patch(extensionAt: directory)
+        let shim = try String(contentsOf: directory.appendingPathComponent(ExtensionCompat.shimName), encoding: .utf8)
+
+        let context = try XCTUnwrap(JSContext())
+        context.evaluateScript("""
+        var self = this;
+        var location = { protocol: 'chrome-extension:' };
+        function makeEvent() {
+          return {
+            listeners: [],
+            addListener(fn) { this.listeners.push(fn); },
+            removeListener(fn) { this.listeners = this.listeners.filter((f) => f !== fn); },
+            hasListener(fn) { return this.listeners.includes(fn); },
+            fire(...args) { this.listeners.slice().forEach((f) => f(...args)); },
+          };
+        }
+        var created = [];
+        var chrome = {
+          tabs: { create: () => Promise.reject(new Error('__tuff_api__:{"value":null}')), onRemoved: makeEvent(), getCurrent: () => Promise.resolve(null) },
+          runtime: { onMessage: makeEvent(), getManifest: () => ({}) },
+          storage: { onChanged: makeEvent(), local: {}, session: {}, sync: {} },
+          alarms: { create: (...args) => { created.push(args); } },
+        };
+        var browser = chrome;
+        """)
+        XCTAssertNil(context.exception)
+        context.evaluateScript(shim)
+        XCTAssertNil(context.exception)
+        context.evaluateScript("""
+        self.seen = [];
+        self.listener = (changes) => seen.push(Object.keys(changes).join());
+        chrome.storage.session.onChanged.addListener(listener);
+        chrome.storage.local.onChanged.addListener((changes) => seen.push('local:' + Object.keys(changes).join()));
+        chrome.storage.onChanged.fire({ a: {} }, 'session');
+        chrome.storage.onChanged.fire({ b: {} }, 'local');
+        chrome.storage.onChanged.fire({ c: {} }, 'sync');
+        self.hadListener = chrome.storage.session.onChanged.hasListener(listener);
+        chrome.storage.session.onChanged.removeListener(listener);
+        chrome.storage.onChanged.fire({ d: {} }, 'session');
+        self.afterRemoval = chrome.storage.session.onChanged.hasListener(listener);
+        self.promise = chrome.alarms.create('x', { when: 1 });
+        self.promised = typeof promise.then === 'function' && created.length === 1;
+        self.withCallback = chrome.alarms.create('y', { when: 1 }, () => {});
+        self.current = 'pending';
+        chrome.tabs.getCurrent().then((tab) => { self.current = tab === undefined ? 'undefined' : 'other'; });
+        self.callbackCurrent = 'pending';
+        chrome.tabs.getCurrent((tab) => { self.callbackCurrent = tab === undefined ? 'undefined' : 'other'; });
+        """)
+        XCTAssertNil(context.exception)
+        XCTAssertEqual(context.evaluateScript("seen.join('|')")?.toString(), "a|local:b")
+        XCTAssertEqual(context.evaluateScript("hadListener")?.toBool(), true)
+        XCTAssertEqual(context.evaluateScript("afterRemoval")?.toBool(), false)
+        XCTAssertEqual(context.evaluateScript("promised")?.toBool(), true)
+        XCTAssertEqual(context.evaluateScript("withCallback === undefined")?.toBool(), true)
+        // Outside a tab (a side panel) Chrome answers undefined, where WebKit answers null.
+        XCTAssertEqual(context.evaluateScript("current")?.toString(), "undefined")
+    }
+}
+
+final class ExtensionExternalMessagingTests: XCTestCase {
+    func testMatchPatternsAndOrigins() throws {
+        let url = try XCTUnwrap(URL(string: "https://claude.ai/oauth/authorize?x=1"))
+        XCTAssertTrue(ExtensionExternalMessaging.matches("https://claude.ai/*", url))
+        XCTAssertTrue(ExtensionExternalMessaging.matches("https://*.claude.ai/*", try XCTUnwrap(URL(string: "https://beta.claude.ai/chat"))))
+        XCTAssertFalse(ExtensionExternalMessaging.matches("https://claude.ai/*", try XCTUnwrap(URL(string: "https://claude.ai.evil.test/"))))
+        XCTAssertFalse(ExtensionExternalMessaging.matches("https://claude.ai/*", try XCTUnwrap(URL(string: "http://claude.ai/"))))
+        XCTAssertFalse(ExtensionExternalMessaging.matches("not a pattern", url))
+        XCTAssertEqual(ExtensionExternalMessaging.origin(of: url), "https://claude.ai")
+        XCTAssertEqual(ExtensionExternalMessaging.origin(of: try XCTUnwrap(URL(string: "http://localhost:8123/x"))), "http://localhost:8123")
+    }
+
+    func testOnMessageExternalAnswersThroughSendResponse() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("compat-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try "{}".write(to: directory.appendingPathComponent("manifest.json"), atomically: true, encoding: .utf8)
+        ExtensionCompat.patch(extensionAt: directory)
+        let shim = try String(contentsOf: directory.appendingPathComponent(ExtensionCompat.shimName), encoding: .utf8)
+
+        let context = try XCTUnwrap(JSContext())
+        context.evaluateScript("""
+        var self = this;
+        var location = { protocol: 'chrome-extension:' };
+        function makeEvent() {
+          return {
+            listeners: [],
+            addListener(fn) { this.listeners.push(fn); },
+            removeListener(fn) { this.listeners = this.listeners.filter((f) => f !== fn); },
+            hasListener(fn) { return this.listeners.includes(fn); },
+            hasListeners() { return this.listeners.length > 0; },
+            fire(...args) { return this.listeners.slice().map((f) => f(...args)); },
+          };
+        }
+        var calls = [];
+        var chrome = {
+          tabs: {
+            create: (details) => { calls.push(decodeURIComponent(details.url)); return Promise.reject(new Error('__tuff_api__:{"value":null}')); },
+            query: () => Promise.resolve([{ id: 5, index: 3 }]),
+            onRemoved: makeEvent(),
+          },
+          runtime: { onMessage: makeEvent(), onMessageExternal: makeEvent(), getManifest: () => ({}) },
+        };
+        var browser = chrome;
+        """)
+        XCTAssertNil(context.exception)
+        context.evaluateScript(shim)
+        XCTAssertNil(context.exception)
+        context.evaluateScript("""
+        self.seen = [];
+        chrome.runtime.onMessageExternal.addListener((message, sender, sendResponse) => {
+          seen.push(JSON.stringify([message, sender.origin, sender.tab && sender.tab.id]));
+          if (message.later) { Promise.resolve().then(() => sendResponse({ later: true })); return true; }
+          if (message.now) sendResponse({ now: true });
+          return false;
+        });
+        function deliver(message, request) {
+          chrome.runtime.onMessage.fire({
+            __tuffEvent: 'runtime.__externalMessage', __tuffDelivery: 'd' + request,
+            args: [message, { origin: 'https://claude.ai', url: 'https://claude.ai/x' }],
+            senderTabIndex: 3, externalRequest: request,
+          });
+        }
+        deliver({ now: 1 }, 1);
+        deliver({ ignored: 1 }, 2);
+        deliver({ later: 1 }, 3);
+        """)
+        XCTAssertNil(context.exception)
+        // Subscribed with Tuff when the first listener was added.
+        XCTAssertTrue(context.evaluateScript("calls.some((c) => c.indexOf('__events/subscribe') >= 0 && c.indexOf('runtime.__externalMessage') >= 0)")?.toBool() ?? false)
+        XCTAssertEqual(context.evaluateScript("seen.length")?.toInt32(), 3)
+        XCTAssertEqual(context.evaluateScript("seen[0]")?.toString(), #"[{"now":1},"https://claude.ai",5]"#)
+        // Answered at once, answered with nothing (the listener neither replied nor kept the port open),
+        // and the one that returned true replies later.
+        let replies = context.evaluateScript("calls.filter((c) => c.indexOf('__external/reply') >= 0).length")?.toInt32()
+        XCTAssertEqual(replies, 3)
+        context.evaluateScript(#"""
+        self.reply = (n) => {
+          const call = calls.find((c) => c.indexOf('__external/reply') >= 0 && c.indexOf('"request":' + n) >= 0);
+          return call && JSON.parse(call.slice(call.indexOf('?d=') + 3));
+        };
+        """#)
+        XCTAssertEqual(context.evaluateScript("reply(1).json")?.toString(), #"{"now":true}"#)
+        XCTAssertEqual(context.evaluateScript("'json' in reply(2)")?.toBool(), false)
+        XCTAssertEqual(context.evaluateScript("reply(3).json")?.toString(), #"{"later":true}"#)
+    }
+}
+
+final class ExtensionCookieAccessTests: XCTestCase {
+    func testPairedSiteFromExternallyConnectablePattern() {
+        XCTAssertEqual(ExtensionCookieAccess.domain(ofPattern: "https://claude.ai/*"), "claude.ai")
+        XCTAssertEqual(ExtensionCookieAccess.domain(ofPattern: "https://*.claude.ai/*"), "claude.ai")
+        XCTAssertEqual(ExtensionCookieAccess.domain(ofPattern: "https://App.Example.com:8443/path/*"), "app.example.com")
+        // Patterns that name no particular site pair nothing.
+        XCTAssertNil(ExtensionCookieAccess.domain(ofPattern: "<all_urls>"))
+        XCTAssertNil(ExtensionCookieAccess.domain(ofPattern: "https://*/*"))
+        XCTAssertNil(ExtensionCookieAccess.domain(ofPattern: "https://*.com/*"))
+        XCTAssertNil(ExtensionCookieAccess.domain(ofPattern: "https://*.*.com/*"))
+        XCTAssertNil(ExtensionCookieAccess.domain(ofPattern: "localhost"))
+    }
+}
+
+/// The 0.5.3 crash: an extension page's configuration related to a page in another profile's store (WebKit's
+/// pick while the background page is asleep) made `WKWebView` init throw and the app abort.
+@MainActor
+final class ExtensionPageConfigurationTests: XCTestCase {
+    private let related = NSSelectorFromString("_relatedWebView")
+    private let setRelated = NSSelectorFromString("_setRelatedWebView:")
+
+    private func relatedView(of configuration: WKWebViewConfiguration) -> WKWebView? {
+        configuration.perform(related)?.takeUnretainedValue() as? WKWebView
+    }
+
+    func testRelatedWebViewInAnotherStoreIsDropped() throws {
+        try XCTSkipUnless(WKWebViewConfiguration().responds(to: setRelated))
+        let otherStore = WKWebsiteDataStore.nonPersistent()
+        let foreignConfiguration = WKWebViewConfiguration()
+        foreignConfiguration.websiteDataStore = otherStore
+        let foreign = WKWebView(frame: .zero, configuration: foreignConfiguration)
+
+        let base = WKWebViewConfiguration()
+        base.websiteDataStore = .nonPersistent()
+        let fixed = ExtensionManager.extensionPageConfiguration(base)
+        base.perform(setRelated, with: foreign)
+        XCTAssertNil(relatedView(of: base), "a relation that would make WKWebView throw is ignored")
+        XCTAssertNil(relatedView(of: fixed))
+        _ = WKWebView(frame: .zero, configuration: fixed)  // threw before the fix
+
+        // Moved into the related view's store, the page keeps sharing its process.
+        let same = ExtensionManager.extensionPageConfiguration(base, store: otherStore)
+        same.perform(setRelated, with: foreign)
+        XCTAssertTrue(same.websiteDataStore === otherStore)
+        XCTAssertTrue(relatedView(of: same) === foreign)
+        _ = WKWebView(frame: .zero, configuration: same)
+    }
+
+    func testBackgroundWakeWithRelatedViewInAnotherStore() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("extension-wake-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try #"{"manifest_version":3,"name":"Background wake test","version":"1.0","background":{"service_worker":"worker.js"}}"#
+            .write(to: directory.appendingPathComponent("manifest.json"), atomically: true, encoding: .utf8)
+        try """
+        chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+          sendResponse({ woke: message.wake === true });
+        });
+        """.write(to: directory.appendingPathComponent("worker.js"), atomically: true, encoding: .utf8)
+        try "<!doctype html><title>Panel</title>".write(to: directory.appendingPathComponent("panel.html"), atomically: true, encoding: .utf8)
+
+        let controllerConfiguration = WKWebExtensionController.Configuration.nonPersistent()
+        controllerConfiguration.defaultWebsiteDataStore = .nonPersistent()
+        let controller = WKWebExtensionController(configuration: controllerConfiguration)
+        let webExtension = try await WKWebExtension(resourceBaseURL: directory)
+        let context = WKWebExtensionContext(for: webExtension)
+        context.uniqueIdentifier = "background-wake-\(UUID().uuidString)"
+        try controller.load(context)
+        var panel: WKWebView?
+        defer {
+            panel?.stopLoading()
+            try? controller.unload(context)
+        }
+        try await context.loadBackgroundContent()
+
+        let pageConfiguration = ExtensionManager.extensionPageConfiguration(
+            try XCTUnwrap(context.webViewConfiguration), store: .nonPersistent()
+        )
+        let loaded = expectation(description: "extension panel loaded")
+        let waiter = PageWaiter(loaded)
+        let view = TuffWebView(frame: .zero, configuration: pageConfiguration)
+        panel = view
+        view.navigationDelegate = waiter
+        view.load(URLRequest(url: context.baseURL.appendingPathComponent("panel.html")))
+        await fulfillment(of: [loaded], timeout: 5)
+        XCTAssertTrue(pageConfiguration.webExtensionController === controller)
+
+        try await Task.sleep(nanoseconds: 35_000_000_000)
+        let wakeConfiguration = try XCTUnwrap(context.webViewConfiguration)
+        XCTAssertNil(relatedView(of: wakeConfiguration))
+
+        // WebKit wakes its service worker in response to this message. It used to relate the new
+        // background view to the panel above and abort because their data stores differ.
+        _ = try await view.evaluateJavaScript("""
+        window.wakeAnswer = null;
+        window.wakeError = null;
+        chrome.runtime.sendMessage({ wake: true }).then(
+          answer => { window.wakeAnswer = answer; },
+          error => { window.wakeError = String(error); }
+        );
+        true;
+        """)
+        var answer: [String: Bool]?
+        for _ in 0..<50 where answer == nil {
+            answer = try await view.evaluateJavaScript("window.wakeAnswer") as? [String: Bool]
+            if answer == nil { try await Task.sleep(nanoseconds: 100_000_000) }
+        }
+        XCTAssertEqual(answer?["woke"], true)
     }
 }

@@ -18,6 +18,16 @@ struct SavedLogin: Codable, Identifiable, Equatable {
     var displayName: String { URL(string: origin)?.displayHost ?? origin }
 }
 
+/// A site the user chose never to save passwords for, in one profile.
+struct NeverSave: Codable, Hashable {
+    var origin: String
+    /// Nil for entries made before the list was kept per profile: those still apply to every
+    /// profile, as they did when the user chose them.
+    var profile: UUID?
+
+    func applies(to profile: UUID?) -> Bool { self.profile == nil || self.profile == profile }
+}
+
 /// Saved passwords, per profile (Incognito windows use the main window's, as for bookmarks).
 ///
 /// They are kept encrypted (AES-GCM) in `passwords.sealed`, with the key in `passwords.key`
@@ -31,8 +41,8 @@ final class PasswordStore {
     static let shared = PasswordStore()
 
     private(set) var logins: [SavedLogin] = []
-    /// Sites never to offer saving for (origins).
-    private(set) var never: [String] = []
+    /// Sites never to offer saving for.
+    private(set) var never: [NeverSave] = []
 
     @ObservationIgnored private let file: URL
     @ObservationIgnored private let keyFile: URL
@@ -41,7 +51,23 @@ final class PasswordStore {
 
     private struct Vault: Codable {
         var logins: [SavedLogin] = []
-        var never: [String] = []
+        var never: [NeverSave] = []
+
+        init(logins: [SavedLogin], never: [NeverSave]) {
+            self.logins = logins
+            self.never = never
+        }
+
+        init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            logins = try container.decodeIfPresent([SavedLogin].self, forKey: .logins) ?? []
+            // Older vaults kept plain origins, for every profile.
+            if let entries = try? container.decodeIfPresent([NeverSave].self, forKey: .never) {
+                never = entries
+            } else {
+                never = (try container.decodeIfPresent([String].self, forKey: .never) ?? []).map { NeverSave(origin: $0) }
+            }
+        }
     }
 
     init(folder: URL = Paths.appSupport) {
@@ -59,14 +85,17 @@ final class PasswordStore {
 
     /// Logins for a page's origin: those saved for exactly that origin first, then ones from
     /// other parts of the same site (accounts.example.com for www.example.com) over the same
-    /// scheme, most recently used first.
+    /// scheme, most recently used first. "Same site" follows the Public Suffix List, so
+    /// alice.github.io never gets bob.github.io's passwords.
     func logins(for origin: String, profile: UUID) -> [SavedLogin] {
-        guard let url = URL(string: origin), let scheme = url.scheme else { return [] }
-        let site = url.hostParts.domain
+        guard let url = URL(string: origin), let scheme = url.scheme,
+              let host = url.host(percentEncoded: false) else { return [] }
         let mine = logins.filter { $0.profile == profile }
         let exact = mine.filter { $0.origin == origin }
         let sameSite = mine.filter {
-            $0.origin != origin && URL(string: $0.origin).map { $0.scheme == scheme && $0.hostParts.domain == site } == true
+            guard $0.origin != origin, let other = URL(string: $0.origin), other.scheme == scheme,
+                  let otherHost = other.host(percentEncoded: false) else { return false }
+            return PublicSuffix.sameSite(host, otherHost)
         }
         let recent: (SavedLogin, SavedLogin) -> Bool = { ($0.lastUsed ?? $0.created) > ($1.lastUsed ?? $1.created) }
         return exact.sorted(by: recent) + sameSite.sorted(by: recent)
@@ -74,7 +103,12 @@ final class PasswordStore {
 
     func login(withID id: UUID) -> SavedLogin? { logins.first { $0.id == id } }
 
-    func isNever(_ origin: String) -> Bool { never.contains(origin) }
+    func isNever(_ origin: String, profile: UUID?) -> Bool {
+        never.contains { $0.origin == origin && $0.applies(to: profile) }
+    }
+
+    /// The never list as one profile sees it.
+    func never(for profile: UUID?) -> [NeverSave] { never.filter { $0.applies(to: profile) } }
 
     // MARK: Changes
 
@@ -89,7 +123,7 @@ final class PasswordStore {
         }
         let login = SavedLogin(origin: origin, username: username, password: password, profile: profile)
         logins.append(login)
-        never.removeAll { $0 == origin }
+        never.removeAll { $0.origin == origin && $0.applies(to: profile) }
         persist()
         return login
     }
@@ -127,21 +161,27 @@ final class PasswordStore {
         if logins.count != before { persist() }
     }
 
-    func neverSave(_ origin: String) {
-        guard !never.contains(origin) else { return }
-        never.append(origin)
-        never.sort()
+    func neverSave(_ origin: String, profile: UUID?) {
+        guard !isNever(origin, profile: profile) else { return }
+        never.append(NeverSave(origin: origin, profile: profile))
+        never.sort { $0.origin < $1.origin }
         persist()
     }
 
-    func removeNever(_ origin: String) {
-        never.removeAll { $0 == origin }
+    func removeNever(_ entry: NeverSave) {
+        never.removeAll { $0 == entry }
         persist()
     }
 
     /// A deleted profile's passwords go to the profile that takes its place, as its bookmarks do.
     /// A login the other profile already has for the same site and username keeps that one.
     func moveAll(from old: UUID, to new: UUID) {
+        if never.contains(where: { $0.profile == old }) {
+            let kept = Set(never.filter { $0.applies(to: new) }.map(\.origin))
+            never.removeAll { $0.profile == old && kept.contains($0.origin) }
+            for index in never.indices where never[index].profile == old { never[index].profile = new }
+            persist()
+        }
         guard logins.contains(where: { $0.profile == old }) else { return }
         let kept = Set(logins.filter { $0.profile == new }.map { "\($0.origin)|\($0.username)" })
         logins.removeAll { $0.profile == old && kept.contains("\($0.origin)|\($0.username)") }
@@ -219,6 +259,10 @@ final class PasswordStore {
             }
         }
     }
+
+    /// Waits for writes already queued, so the file on disk has the latest logins (quitting,
+    /// making a backup).
+    func flush() { queue.sync {} }
 
     private func loadKey() -> SymmetricKey? {
         if let data = try? Data(contentsOf: keyFile), data.count == 32 { return SymmetricKey(data: data) }

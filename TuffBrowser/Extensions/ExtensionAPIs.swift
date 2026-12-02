@@ -26,7 +26,9 @@ enum ExtensionAPIPermissions {
         "declarativeContent": "declarativeContent", "captivePortal": "captivePortal",
         "system.display": "system.display", "dns": "dns", "pageCapture": "pageCapture", "debugger": "debugger",
         "webAuthenticationProxy": "webAuthenticationProxy",
-        "pkcs11": "pkcs11", "proxy": "proxy", "storage.managed": "storage",
+        "pkcs11": "pkcs11", "proxy": "proxy", "storage.managed": "storage", "storage.sync": "storage",
+        "gcm": "gcm", "instanceID": "gcm",
+        "tabCapture": "tabCapture", "desktopCapture": "desktopCapture", "webRequest": "webRequest",
     ]
 
     static func setting(_ path: String) -> String? {
@@ -39,7 +41,8 @@ enum ExtensionAPIPermissions {
 
     static func event(_ name: String) -> String? {
         if name.hasPrefix("settings.onChange.") { return setting(String(name.dropFirst("settings.onChange.".count))) }
-        if name == "storage.managed.onChanged" { return "storage" }
+        if name == "storage.managed.onChanged" || name == ExtensionSyncStorage.changedEvent { return "storage" }
+        if name == ExtensionDNR.debugEvent { return "declarativeNetRequestFeedback" }
         let parts = name.split(separator: ".")
         // system.cpu, system.storage…: the namespace is the first two parts.
         let namespace = parts.prefix(parts.first == "system" ? 2 : 1).joined(separator: ".")
@@ -56,6 +59,7 @@ enum ExtensionAPIPermissions {
         }
         if namespace == "cookies" { return "cookies" }
         if namespace == "userScripts", ["replyMessage", "portMessage", "portDisconnect"].contains(method) { return nil }
+        if namespace == "tabCapture", ["startStream", "frame", "stop"].contains(method) { return nil }
         if namespace == "menus" { return nil }
         return namespaces[namespace]
     }
@@ -308,15 +312,34 @@ final class ExtensionAPIBridge {
         case ("offscreen", "hasDocument"):
             ExtensionOffscreen.shared.has(id: context.uniqueIdentifier, finish: finish)
 
-        // chrome.identity (OAuth)
+        // chrome.identity (OAuth & Google account token cache)
         case ("identity", "launchWebAuthFlow"):
-            guard let urlString = args["url"] as? String, let url = URL(string: urlString) else {
-                throw APIError("url is required.")
-            }
+            guard args["url"] is String else { throw APIError("url is required.") }
             ExtensionIdentity.shared.launchWebAuthFlow(
-                url: url, interactive: args["interactive"] as? Bool ?? false,
-                extensionID: context.uniqueIdentifier, finish: finish, fail: fail
+                details: args, extensionID: context.uniqueIdentifier, finish: finish, fail: fail)
+        case ("identity", "getAuthToken"):
+            ExtensionIdentity.shared.getAuthToken(
+                details: args["details"] as? [String: Any] ?? args,
+                manifest: context.webExtension.manifest,
+                extensionID: context.uniqueIdentifier,
+                finish: finish, fail: fail
             )
+        case ("identity", "removeCachedAuthToken"):
+            ExtensionIdentity.shared.removeCachedAuthToken(
+                token: try Self.string(args["token"]),
+                extensionID: context.uniqueIdentifier
+            )
+            finish(nil)
+        case ("identity", "clearAllCachedAuthTokens"):
+            ExtensionIdentity.shared.clearAllCachedAuthTokens(extensionID: context.uniqueIdentifier)
+            finish(nil)
+        case ("identity", "getProfileUserInfo"):
+            let permissions = (context.webExtension.manifest["permissions"] as? [Any] ?? []).compactMap { $0 as? String }
+            finish(ExtensionIdentity.shared.getProfileUserInfo(
+                extensionID: context.uniqueIdentifier, canSeeEmail: permissions.contains("identity.email"),
+                accountStatus: args["accountStatus"] as? String))
+        case ("identity", "getAccounts"):
+            finish(ExtensionIdentity.shared.getAccounts(extensionID: context.uniqueIdentifier))
 
         // chrome.downloads
         case ("downloads", "download"):
@@ -474,6 +497,49 @@ final class ExtensionAPIBridge {
                 resources: extensions.resourcesDirectory(forID: context.uniqueIdentifier),
                 finish: finish, fail: fail
             )
+        case ("__external", "reply"):
+            ExtensionExternalMessaging.shared.reply(
+                requestID: try Self.int(args["request"]), json: args["json"] as? String,
+                error: args["error"] as? String, extensionID: context.uniqueIdentifier)
+            finish(nil)
+        case ("__external", "portMessage"):
+            ExtensionExternalMessaging.shared.targetPortMessage(
+                portID: try Self.string(args["portId"]),
+                json: try Self.string(args["json"]),
+                extensionID: context.uniqueIdentifier)
+            finish(nil)
+        case ("__external", "portDisconnect"):
+            ExtensionExternalMessaging.shared.targetPortDisconnect(
+                portID: try Self.string(args["portId"]),
+                extensionID: context.uniqueIdentifier)
+            finish(nil)
+        case ("__external", "sendFromExtension"):
+            ExtensionExternalMessaging.shared.sendFromExtension(
+                targetID: try Self.string(args["id"]),
+                json: try Self.string(args["json"]),
+                senderContext: context,
+                senderURL: args["senderUrl"] as? String,
+                finish: finish,
+                fail: fail)
+        case ("__external", "connectFromExtension"):
+            try ExtensionExternalMessaging.shared.connectFromExtension(
+                targetID: try Self.string(args["id"]),
+                portID: try Self.string(args["portId"]),
+                name: args["name"] as? String ?? "",
+                senderContext: context,
+                senderURL: args["senderUrl"] as? String)
+            finish(nil)
+        case ("__external", "clientPortMessage"):
+            try ExtensionExternalMessaging.shared.clientPortMessage(
+                portID: try Self.string(args["portId"]),
+                json: try Self.string(args["json"]),
+                senderID: context.uniqueIdentifier)
+            finish(nil)
+        case ("__external", "clientPortDisconnect"):
+            ExtensionExternalMessaging.shared.clientPortDisconnect(
+                portID: try Self.string(args["portId"]),
+                senderID: context.uniqueIdentifier)
+            finish(nil)
         case ("userScripts", "replyMessage"):
             ExtensionContentScripts.shared.replyToUserScriptMessage(
                 requestID: try Self.int(args["requestId"]),
@@ -571,6 +637,8 @@ final class ExtensionAPIBridge {
         case ("contentSettings", "clear"):
             ExtensionContentSettings.shared.clear(type: try Self.string(args["type"]), extensionID: context.uniqueIdentifier)
             finish(nil)
+        case ("contentSettings", "getResourceIdentifiers"):
+            finish(try ExtensionContentSettings.shared.getResourceIdentifiers(type: try Self.string(args["type"])))
 
         // Firefox theme, clipboard and find.
         case ("theme", "getCurrent"):
@@ -713,6 +781,221 @@ final class ExtensionAPIBridge {
                 extensionID: context.uniqueIdentifier,
                 manifest: context.webExtension.manifest
             ))
+        case ("declarativeNetRequest", "syncDebugRules"):
+            guard context.currentPermissions.contains(.declarativeNetRequestFeedback) else {
+                throw APIError("This extension does not have the declarativeNetRequestFeedback permission.")
+            }
+            ExtensionDNR.shared.syncDebugRules(
+                extensionID: context.uniqueIdentifier,
+                enabledRulesetIDs: args["enabledRulesetIds"] as? [String],
+                dynamicRules: args["dynamicRules"] as? [[String: Any]] ?? [],
+                sessionRules: args["sessionRules"] as? [[String: Any]] ?? []
+            )
+            finish(nil)
+
+        // Firefox webRequest.getSecurityInfo & blocking onAuthRequired
+        case ("webRequest", "getSecurityInfo"):
+            let tab = args["tabIndex"] != nil ? (try? ExtensionFind.tab(args["tabIndex"])) : nil
+            let requestURL = (args["url"] as? String).flatMap(URL.init(string:)) ?? tab?.url
+            finish(ExtensionSecurityInfo.shared.securityInfo(
+                for: requestURL,
+                tab: tab,
+                options: args["options"] as? [String: Any] ?? [:]
+            ))
+        case ("webRequest", "registerBlockingAuth"):
+            ExtensionWebRequestBlocking.shared.registerAuth(
+                extensionID: context.uniqueIdentifier,
+                urls: args["urls"] as? [String] ?? ["<all_urls>"],
+                types: args["types"] as? [String]
+            )
+            finish(nil)
+        case ("webRequest", "unregisterBlockingAuth"):
+            ExtensionWebRequestBlocking.shared.unregisterAuth(extensionID: context.uniqueIdentifier)
+            finish(nil)
+        case ("webRequest", "replyBlockingAuth"):
+            ExtensionWebRequestBlocking.shared.replyAuth(
+                requestID: try Self.int(args["requestId"]),
+                response: args["response"] as? [String: Any],
+                extensionID: context.uniqueIdentifier
+            )
+            finish(nil)
+        case ("webRequest", "registerBlocking"):
+            guard let phaseName = args["phase"] as? String,
+                  let phase = ExtensionWebRequestBlocking.Phase(rawValue: phaseName) else {
+                throw APIError("Invalid webRequest phase.")
+            }
+            ExtensionWebRequestBlocking.shared.register(
+                phase: phase,
+                extensionID: context.uniqueIdentifier,
+                urls: args["urls"] as? [String] ?? ["<all_urls>"],
+                types: args["types"] as? [String],
+                extraInfoSpec: args["extraInfoSpec"] as? [String] ?? []
+            )
+            finish(nil)
+        case ("webRequest", "unregisterBlocking"):
+            guard let phaseName = args["phase"] as? String,
+                  let phase = ExtensionWebRequestBlocking.Phase(rawValue: phaseName) else {
+                throw APIError("Invalid webRequest phase.")
+            }
+            ExtensionWebRequestBlocking.shared.unregister(phase: phase, extensionID: context.uniqueIdentifier)
+            finish(nil)
+        case ("webRequest", "replyBlocking"):
+            ExtensionWebRequestBlocking.shared.replyBlocking(
+                requestID: try Self.int(args["requestId"]),
+                response: args["response"] as? [String: Any],
+                extensionID: context.uniqueIdentifier
+            )
+            finish(nil)
+        case ("webRequest", "attachResponseFilter"):
+            ExtensionWebRequestBlocking.shared.attachResponseFilter(
+                requestID: try Self.string(args["requestId"]),
+                extensionID: context.uniqueIdentifier
+            )
+            finish(nil)
+        case ("webRequest", "finishResponseFilter"):
+            ExtensionWebRequestBlocking.shared.finishResponseFilter(
+                requestID: try Self.string(args["requestId"]),
+                extensionID: context.uniqueIdentifier,
+                mode: args["mode"] as? String ?? "passthrough",
+                dataBase64: args["dataBase64"] as? String
+            )
+            finish(nil)
+
+        // chrome.devtools (inspectedWindow resources, network HAR, openResource)
+        case ("devtools", "watch"):
+            let tab = try ExtensionFind.tab(args["tabIndex"])
+            ExtensionDevTools.shared.watch(tab: tab, extensionID: context.uniqueIdentifier)
+            finish(nil)
+        case ("devtools", "unwatch"):
+            if let tab = try? ExtensionFind.tab(args["tabIndex"]) {
+                ExtensionDevTools.shared.unwatch(tabID: tab.id, extensionID: context.uniqueIdentifier)
+            }
+            finish(nil)
+        case ("devtools", "getHAR"):
+            let tab = try ExtensionFind.tab(args["tabIndex"])
+            ExtensionDevTools.shared.getHAR(tab: tab, finish: finish)
+        case ("devtools", "getResources"):
+            let tab = try ExtensionFind.tab(args["tabIndex"])
+            ExtensionDevTools.shared.getResources(tab: tab, finish: finish)
+        case ("devtools", "getResourceContent"):
+            let tab = try ExtensionFind.tab(args["tabIndex"])
+            ExtensionDevTools.shared.getResourceContent(
+                tab: tab,
+                url: try Self.string(args["url"]),
+                finish: finish,
+                fail: fail
+            )
+        case ("devtools", "setResourceContent"):
+            let tab = try ExtensionFind.tab(args["tabIndex"])
+            ExtensionDevTools.shared.setResourceContent(
+                tab: tab,
+                url: try Self.string(args["url"]),
+                content: args["content"] as? String ?? "",
+                commit: args["commit"] as? Bool ?? false,
+                finish: finish,
+                fail: fail
+            )
+        case ("devtools", "openResource"):
+            let tab = args["tabIndex"] != nil ? (try? ExtensionFind.tab(args["tabIndex"])) : nil
+            try ExtensionDevTools.shared.openResource(
+                urlString: try Self.string(args["url"]),
+                lineNumber: args["lineNumber"] as? Int ?? 0,
+                columnNumber: args["columnNumber"] as? Int ?? 0,
+                inspectedTab: tab
+            )
+            finish(nil)
+        case ("devtools", "watchPerformance"):
+            let tab = try ExtensionFind.tab(args["tabIndex"])
+            ExtensionDevTools.shared.watchPerformance(tab: tab, extensionID: context.uniqueIdentifier)
+            finish(nil)
+        case ("devtools", "unwatchPerformance"):
+            if let tab = try? ExtensionFind.tab(args["tabIndex"]) {
+                ExtensionDevTools.shared.unwatchPerformance(tabID: tab.id, extensionID: context.uniqueIdentifier)
+            }
+            finish(nil)
+        case ("devtools", "watchSourcesSelection"):
+            let tab = try ExtensionFind.tab(args["tabIndex"])
+            ExtensionDevTools.shared.watchSourcesSelection(tab: tab, extensionID: context.uniqueIdentifier)
+            finish(nil)
+        case ("devtools", "unwatchSourcesSelection"):
+            if let tab = try? ExtensionFind.tab(args["tabIndex"]) {
+                ExtensionDevTools.shared.unwatchSourcesSelection(tabID: tab.id, extensionID: context.uniqueIdentifier)
+            }
+            finish(nil)
+        case ("devtools", "registerRecorderPlugin"):
+            _ = try ExtensionDevTools.shared.registerRecorderPlugin(
+                id: try Self.string(args["id"]),
+                extensionID: context.uniqueIdentifier,
+                name: try Self.string(args["name"]),
+                mediaType: args["mediaType"] as? String ?? "text/plain",
+                capabilities: args["capabilities"] as? [String] ?? []
+            )
+            finish(nil)
+        case ("devtools", "registerRecorderView"):
+            _ = try ExtensionDevTools.shared.registerRecorderView(
+                id: try Self.string(args["id"]),
+                extensionID: context.uniqueIdentifier,
+                title: try Self.string(args["title"]),
+                pagePath: try Self.string(args["pagePath"])
+            )
+            finish(nil)
+
+        // chrome.tabCapture & chrome.desktopCapture
+        case ("tabCapture", "startActive"):
+            finish(try ExtensionCapture.shared.startActiveTabCapture(
+                options: args,
+                extensionID: context.uniqueIdentifier
+            ))
+        case ("tabCapture", "getMediaStreamId"):
+            finish(try ExtensionCapture.shared.mintTabStreamID(
+                targetTabIndex: args["targetTabIndex"] as? Int,
+                consumerTabIndex: args["consumerTabIndex"] as? Int,
+                extensionID: context.uniqueIdentifier
+            ))
+        case ("tabCapture", "getCapturedTabs"):
+            finish(ExtensionCapture.shared.capturedTabs(for: context.uniqueIdentifier))
+        case ("tabCapture", "startStream"):
+            let perms = context.currentPermissions
+            guard perms.contains(WKWebExtension.Permission(rawValue: "tabCapture"))
+                || perms.contains(WKWebExtension.Permission(rawValue: "desktopCapture")) else {
+                throw APIError("This extension does not have the tabCapture or desktopCapture permission.")
+            }
+            finish(try ExtensionCapture.shared.startStreamCapture(
+                streamID: try Self.string(args["streamId"]),
+                constraints: args["constraints"] as? [String: Any] ?? [:],
+                extensionID: context.uniqueIdentifier
+            ))
+        case ("tabCapture", "frame"):
+            ExtensionCapture.shared.captureFrame(
+                captureID: try Self.string(args["captureId"]),
+                extensionID: context.uniqueIdentifier,
+                finish: finish,
+                fail: fail
+            )
+        case ("tabCapture", "stop"):
+            ExtensionCapture.shared.stopCapture(
+                captureID: try Self.string(args["captureId"]),
+                extensionID: context.uniqueIdentifier
+            )
+            finish(nil)
+        case ("desktopCapture", "chooseDesktopMedia"):
+            let name = context.webExtension.displayName ?? "An extension"
+            let icon = context.webExtension.icon(for: CGSize(width: 64, height: 64))
+            ExtensionCapture.shared.chooseDesktopMedia(
+                requestID: try Self.int(args["requestId"]),
+                sources: args["sources"] as? [String] ?? [],
+                targetTabIndex: args["targetTabIndex"] as? Int,
+                extensionID: context.uniqueIdentifier,
+                extensionName: name,
+                extensionIcon: icon,
+                finish: finish
+            )
+        case ("desktopCapture", "cancelChooseDesktopMedia"):
+            ExtensionCapture.shared.cancelChooseDesktopMedia(
+                requestID: try Self.int(args["requestId"]),
+                extensionID: context.uniqueIdentifier
+            )
+            finish(nil)
 
         // Firefox menus.overrideContext & custom tab/bookmark menu items
         case ("menus", "overrideContext"):
@@ -743,6 +1026,137 @@ final class ExtensionAPIBridge {
                 extensionID: context.uniqueIdentifier,
                 manifest: context.webExtension.manifest
             ))
+
+        // chrome.storage.sync / browser.storage.sync (ExtensionSyncStorage + Firefox Sync)
+        case ("storage.sync", "isMigrated"):
+            finish(ExtensionSyncStorage.shared.isMigrated(extensionID: context.uniqueIdentifier))
+        case ("storage.sync", "seedIfNeeded"):
+            ExtensionSyncStorage.shared.seedFromLocalIfNeeded(
+                args["items"] as? [String: Any] ?? [:],
+                extensionID: context.uniqueIdentifier,
+                manifest: context.webExtension.manifest
+            )
+            finish(nil)
+        case ("storage.sync", "get"):
+            finish(ExtensionSyncStorage.shared.get(
+                keys: args["keys"],
+                extensionID: context.uniqueIdentifier,
+                manifest: context.webExtension.manifest
+            ))
+        case ("storage.sync", "set"):
+            _ = try ExtensionSyncStorage.shared.set(
+                items: args["items"] as? [String: Any] ?? [:],
+                extensionID: context.uniqueIdentifier,
+                manifest: context.webExtension.manifest
+            )
+            finish(nil)
+        case ("storage.sync", "remove"):
+            let keys: [String]
+            if let single = args["keys"] as? String { keys = [single] }
+            else if let list = args["keys"] as? [String] { keys = list }
+            else { keys = [] }
+            _ = ExtensionSyncStorage.shared.remove(
+                keys: keys,
+                extensionID: context.uniqueIdentifier,
+                manifest: context.webExtension.manifest
+            )
+            finish(nil)
+        case ("storage.sync", "clear"):
+            _ = ExtensionSyncStorage.shared.clear(
+                extensionID: context.uniqueIdentifier,
+                manifest: context.webExtension.manifest
+            )
+            finish(nil)
+        case ("storage.sync", "getKeys"):
+            finish(ExtensionSyncStorage.shared.getKeys(
+                extensionID: context.uniqueIdentifier,
+                manifest: context.webExtension.manifest
+            ))
+        case ("storage.sync", "getBytesInUse"):
+            finish(ExtensionSyncStorage.shared.getBytesInUse(
+                keys: args["keys"],
+                extensionID: context.uniqueIdentifier,
+                manifest: context.webExtension.manifest
+            ))
+
+        // chrome.gcm & chrome.instanceID (ExtensionGCM)
+        case ("gcm", "register"):
+            let senders = args["senderIds"] as? [String] ?? []
+            let extID = context.uniqueIdentifier
+            Task { @MainActor in
+                do {
+                    finish(try await ExtensionGCM.shared.register(extensionID: extID, senderIDs: senders))
+                } catch {
+                    fail(error)
+                }
+            }
+        case ("gcm", "unregister"):
+            let extID = context.uniqueIdentifier
+            Task { @MainActor in
+                do {
+                    try await ExtensionGCM.shared.unregister(extensionID: extID)
+                    finish(nil)
+                } catch {
+                    fail(error)
+                }
+            }
+        case ("gcm", "send"):
+            let message = args["message"] as? [String: Any] ?? args
+            let extID = context.uniqueIdentifier
+            Task { @MainActor in
+                do {
+                    finish(try await ExtensionGCM.shared.send(extensionID: extID, message: message))
+                } catch {
+                    fail(error)
+                }
+            }
+        case ("instanceID", "getID"):
+            finish(ExtensionGCM.shared.getID(extensionID: context.uniqueIdentifier))
+        case ("instanceID", "getCreationTime"):
+            finish(ExtensionGCM.shared.getCreationTime(extensionID: context.uniqueIdentifier))
+        case ("instanceID", "getToken"):
+            let entity = try Self.string(args["authorizedEntity"])
+            let scope = try Self.string(args["scope"])
+            let options = args["options"] as? [String: String] ?? [:]
+            let extID = context.uniqueIdentifier
+            Task { @MainActor in
+                do {
+                    finish(try await ExtensionGCM.shared.getToken(
+                        extensionID: extID,
+                        authorizedEntity: entity,
+                        scope: scope,
+                        options: options
+                    ))
+                } catch {
+                    fail(error)
+                }
+            }
+        case ("instanceID", "deleteToken"):
+            let entity = try Self.string(args["authorizedEntity"])
+            let scope = try Self.string(args["scope"])
+            let extID = context.uniqueIdentifier
+            Task { @MainActor in
+                do {
+                    try await ExtensionGCM.shared.deleteToken(
+                        extensionID: extID,
+                        authorizedEntity: entity,
+                        scope: scope
+                    )
+                    finish(nil)
+                } catch {
+                    fail(error)
+                }
+            }
+        case ("instanceID", "deleteID"):
+            let extID = context.uniqueIdentifier
+            Task { @MainActor in
+                do {
+                    try await ExtensionGCM.shared.deleteID(extensionID: extID)
+                    finish(nil)
+                } catch {
+                    fail(error)
+                }
+            }
 
         // Firefox browser.pkcs11
         case ("pkcs11", "installModule"):
@@ -1001,10 +1415,7 @@ final class ExtensionAPIBridge {
         "downloads": true, "formData": true, "passwords": true,
     ]
 
-    private func removeBrowsingData(
-        types: [String: Any], since: Double, origins: [String]? = nil, excludeOrigins: [String]? = nil,
-        finish: @escaping (Any?) -> Void
-    ) {
+    static func websiteDataTypes(for types: [String: Any]) -> Set<String> {
         var dataTypes = Set<String>()
         if types["cache"] as? Bool == true {
             dataTypes.formUnion([WKWebsiteDataTypeDiskCache, WKWebsiteDataTypeMemoryCache, WKWebsiteDataTypeFetchCache])
@@ -1018,6 +1429,15 @@ final class ExtensionAPIBridge {
         if types["fileSystems"] as? Bool == true { dataTypes.insert(WKWebsiteDataTypeFileSystem) }
         if types["cacheStorage"] as? Bool == true { dataTypes.insert(WKWebsiteDataTypeFetchCache) }
         if types["appcache"] as? Bool == true { dataTypes.insert(WKWebsiteDataTypeOfflineWebApplicationCache) }
+        if types["formData"] as? Bool == true { dataTypes.insert(WKWebsiteDataTypeSearchFieldRecentSearches) }
+        return dataTypes
+    }
+
+    private func removeBrowsingData(
+        types: [String: Any], since: Double, origins: [String]? = nil, excludeOrigins: [String]? = nil,
+        finish: @escaping (Any?) -> Void
+    ) {
+        let dataTypes = Self.websiteDataTypes(for: types)
         if types["history"] as? Bool == true {
             if since > 0 {
                 HistoryStore.shared.deleteRange(startTime: since, endTime: Date().timeIntervalSince1970 * 1000)
@@ -1034,7 +1454,6 @@ final class ExtensionAPIBridge {
                 excludeOrigins: excludeOrigins.map(Set.init)
             )
         }
-        // Tuff saves no form-autofill entries, so there is nothing to remove for formData.
 
         let date = since > 0 ? Date(timeIntervalSince1970: since / 1000) : .distantPast
         let stores = DataStores.all

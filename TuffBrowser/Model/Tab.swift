@@ -184,7 +184,7 @@ final class Tab: NSObject, Identifiable {
         super.init()
         if let url {
             favicon = InternalPage.icon(for: url) ?? FaviconStore.shared.cachedIcon(for: url)
-            faviconHost = url.host(percentEncoded: false)?.lowercased()
+            faviconHost = FaviconStore.siteKey(for: url)
         }
     }
 
@@ -259,7 +259,8 @@ final class Tab: NSObject, Identifiable {
         // Extension pages (options, onboarding…) only load in a web view built from that
         // extension's own configuration.
         let owner = configuration == nil ? ExtensionManager.shared.context(forPage: url) : nil
-        let extensionConfiguration = owner?.webViewConfiguration
+        let extensionConfiguration = (owner?.webViewConfiguration).map { ExtensionManager.extensionPageConfiguration($0) }
+        extensionConfiguration.map(ExtensionCookieAccess.prepareExtensionPages)
         // Web pages use the cookies of the profile the tab belongs to.
         let store = browser?.dataStore(for: self) ?? DataStores.website
         let view = WebEngine.makeWebView(configuration: configuration ?? extensionConfiguration, dataStore: store)
@@ -307,6 +308,7 @@ final class Tab: NSObject, Identifiable {
         awaitingExtension = false
         tearDownWebView()
         wake()
+        emitTabReplaced()
     }
 
     /// Whether `url` belongs in a different kind of web view than the current one.
@@ -364,6 +366,18 @@ final class Tab: NSObject, Identifiable {
         }
         canGoBack = view.canGoBack || historyBeforeMove != nil
         browser?.tabDidChange(self, properties: .URL)
+        emitTabReplaced()
+    }
+
+    /// Notifies extensions listening to `webNavigation.onTabReplaced` when a tab's backing web view is swapped.
+    private func emitTabReplaced() {
+        let details: [String: Any] = ["timeStamp": Date().timeIntervalSince1970 * 1000]
+        ExtensionEventPush.shared.emit(
+            "webNavigation.onTabReplaced",
+            details: details,
+            tabs: ["tabId": self, "replacedTabId": self],
+            allowed: { $0.hasPermission(.webNavigation) }
+        )
     }
 
     /// After the tab moved to a profile with other cookies: a web page showing now is
@@ -374,6 +388,7 @@ final class Tab: NSObject, Identifiable {
         historyBeforeMove = nil
         tearDownWebView()
         wake()
+        emitTabReplaced()
     }
 
     /// Drops the web view but keeps the tab. `resetToHome` is used when "closing" a pinned tab.

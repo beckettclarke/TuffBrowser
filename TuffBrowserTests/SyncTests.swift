@@ -230,4 +230,20 @@ final class SyncTests: XCTestCase {
         XCTAssertNotNil(record["dateAdded"])
         XCTAssertEqual(BookmarkMerge.record("f", tree["f"]!, in: tree, existing: nil)["children"] as? [String], ["x"])
     }
+
+    // MARK: Uploads
+
+    /// Records over the per-record limit are reported rather than dropped silently, and more than
+    /// a batch's worth go in further batches instead of being cut off.
+    func testUploadPlanReportsOversizedAndKeepsOverflow() {
+        var limits = SyncStorage.Limits()
+        limits.maxPostRecords = 2
+        limits.maxTotalRecords = 3
+        limits.maxRecordPayloadBytes = 10
+        let records = (0 ..< 7).map { SyncUpload(id: "r\($0)", payload: "x") } + [SyncUpload(id: "big", payload: String(repeating: "y", count: 11))]
+        let plan = SyncStorage.plan(records, limits: limits)
+        XCTAssertEqual(plan.tooBig, ["big"])
+        XCTAssertEqual(plan.batches.map { $0.map(\.count) }, [[2, 1], [2, 1], [1]])
+        XCTAssertEqual(plan.batches.flatMap { $0.flatMap { $0.map(\.id) } }, (0 ..< 7).map { "r\($0)" })
+    }
 }

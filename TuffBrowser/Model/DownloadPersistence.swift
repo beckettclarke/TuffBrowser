@@ -17,6 +17,11 @@ extension DownloadManager {
         var resumeData: Data?
         /// The multi-connection engine's ranges, to carry on after a relaunch.
         var transfer: HTTPTransfer.State?
+        /// The temporary file a download replacing an existing one writes to (`partialFile`).
+        var partialFile: URL?
+        /// Whether what `resumeData` carries on from is at `destination` itself. Nil in lists
+        /// saved by older versions, which couldn't tell; their destination is then never deleted.
+        var incompleteAtDestination: Bool?
     }
 
     private static let file = Paths.appSupport.appendingPathComponent("downloads.json")
@@ -43,6 +48,8 @@ extension DownloadManager {
             item.finishedAt = entry.finishedAt
             item.resumeData = entry.resumeData
             item.transferState = entry.transfer
+            item.partialFile = entry.partialFile
+            item.incompleteAtDestination = entry.incompleteAtDestination ?? false
             item.chromeID = reserveChromeID()
             if entry.finished {
                 let exists = entry.destination.map { FileManager.default.fileExists(atPath: $0.path) } ?? false
@@ -84,7 +91,9 @@ extension DownloadManager {
                     filename: item.filename, destination: item.destination, url: item.url, finished: item.state == .finished,
                     reason: reason, bytesReceived: item.bytesReceived, totalBytes: item.totalBytes,
                     startedAt: item.startedAt, finishedAt: item.finishedAt, resumeData: item.resumeData,
-                    transfer: item.state == .finished ? nil : item.transferState
+                    transfer: item.state == .finished ? nil : item.transferState,
+                    partialFile: item.state == .finished ? nil : item.partialFile,
+                    incompleteAtDestination: item.resumeData == nil ? nil : item.partialFile == nil && item.incompleteAtDestination
                 )
             }
         }
@@ -97,7 +106,7 @@ extension DownloadManager {
     /// stopped, or after a few seconds whatever happens.
     func pauseAllForQuit(then done: @escaping () -> Void) {
         // The engine's downloads stop at once, keeping their ranges.
-        for item in items where item.transfer != nil {
+        for item in items where item.transfer != nil || item.startPending {
             pause(item)
             item.state = .failed("Paused when Tuff quit")
         }
@@ -188,7 +197,9 @@ extension DownloadManager {
         if let partial = item.partialFile {
             try? FileManager.default.removeItem(at: partial)
             item.partialFile = nil
-        } else if let destination = item.destination {
+        } else if item.incompleteAtDestination, let destination = item.destination {
+            // Only when the unfinished download itself is at the destination: a download that was
+            // replacing a file keeps its part in `partialFile`, and the file there is the user's.
             try? FileManager.default.removeItem(at: destination)
         }
         item.resumeData = nil

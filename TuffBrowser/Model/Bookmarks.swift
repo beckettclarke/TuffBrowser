@@ -38,11 +38,18 @@ struct Bookmark: Codable, Identifiable, Equatable {
         return !ExtensionManager.isExtensionPage(url) && scheme != "about"
     }
 
-    /// The same page with or without a trailing slash counts as already bookmarked.
+    /// The same page with or without a trailing slash counts as already bookmarked. Only the
+    /// scheme and host are case-insensitive; paths, queries and fragments keep their case
+    /// (`/Wiki/Apple` and `/wiki/apple` are different pages).
     static func matchKey(_ url: URL) -> String {
         var text = url.absoluteString
+        if var parts = URLComponents(url: url, resolvingAgainstBaseURL: false) {
+            parts.scheme = parts.scheme?.lowercased()
+            if let host = parts.percentEncodedHost { parts.percentEncodedHost = host.lowercased() }
+            text = parts.string ?? text
+        }
         if text.hasSuffix("/") { text.removeLast() }
-        return text.lowercased()
+        return text
     }
 }
 

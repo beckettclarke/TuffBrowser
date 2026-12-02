@@ -94,8 +94,9 @@ extension Tab: WKNavigationDelegate {
             return
         }
 
+        let isMainFrame = navigationAction.targetFrame?.isMainFrame ?? false
         // A main-frame navigation is now in flight; extensions read it as `pendingUrl` until it commits.
-        if navigationAction.targetFrame?.isMainFrame ?? false {
+        if isMainFrame {
             pendingURL = url
             // HTTPS for every site. Tuff's own error pages load at the address that failed, as is.
             let policy = url == errorPageURL ? .keepAsRequested : HTTPSUpgrade.policy(for: url, incognito: browser?.isPrivate ?? false)
@@ -108,6 +109,50 @@ extension Tab: WKNavigationDelegate {
             pdfNavigationWillStart(to: url, type: navigationAction.navigationType)
             ContentBlocker.shared.prepare(webView.configuration.userContentController, for: url)
         }
+
+        // Blocking webRequest.onBeforeRequest / onBeforeSendHeaders (zero cost when no blocking listener is registered).
+        if browser === BrowserState.shared, ExtensionWebRequestBlocking.shared.hasRequestInterceptors {
+            let navRequest = navigationAction.request
+            let targetFrame = navigationAction.targetFrame
+            Task { @MainActor in
+                let decision = await ExtensionWebRequestBlocking.shared.resolveNavigationRequest(
+                    request: navRequest,
+                    isMainFrame: isMainFrame,
+                    tab: self,
+                    webView: webView
+                )
+                switch decision {
+                case .allow:
+                    decisionHandler(.allow, preferences)
+                case .cancel:
+                    if isMainFrame { self.pendingURL = nil }
+                    decisionHandler(.cancel, preferences)
+                case .redirect(let targetURL):
+                    if isMainFrame {
+                        self.pendingURL = nil
+                        decisionHandler(.cancel, preferences)
+                        webView.load(URLRequest(url: targetURL))
+                    } else if let targetFrame {
+                        // `webView.load` would replace the whole page: send the frame itself there instead.
+                        decisionHandler(.cancel, preferences)
+                        webView.callAsyncJavaScript(
+                            "location.replace(url)", arguments: ["url": targetURL.absoluteString],
+                            in: targetFrame, in: WebEngine.scriptWorld, completionHandler: nil)
+                    } else {
+                        decisionHandler(.allow, preferences)
+                    }
+                case .modifyHeaders(let modifiedRequest):
+                    if isMainFrame {
+                        decisionHandler(.cancel, preferences)
+                        webView.load(modifiedRequest)
+                    } else {
+                        // A frame's request can't be re-sent with other headers; load it as it was.
+                        decisionHandler(.allow, preferences)
+                    }
+                }
+            }
+            return
+        }
         decisionHandler(.allow, preferences)
     }
 
@@ -115,22 +160,54 @@ extension Tab: WKNavigationDelegate {
         _ webView: WKWebView, decidePolicyFor navigationResponse: WKNavigationResponse,
         decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void
     ) {
-        if let http = navigationResponse.response as? HTTPURLResponse,
-           let disposition = http.value(forHTTPHeaderField: "Content-Disposition"),
-           disposition.lowercased().hasPrefix("attachment") {
-            decisionHandler(.download)
+        let defaultPolicy: () -> WKNavigationResponsePolicy = {
+            if let http = navigationResponse.response as? HTTPURLResponse,
+               let disposition = http.value(forHTTPHeaderField: "Content-Disposition"),
+               disposition.lowercased().hasPrefix("attachment") {
+                return .download
+            }
+            // PDFs open in Tuff's own viewer (see Tab+PDF).
+            if let policy = self.pdfPolicy(for: navigationResponse) {
+                return policy
+            }
+            if navigationResponse.canShowMIMEType || Self.isRenderable(navigationResponse.response.mimeType) {
+                return .allow
+            }
+            return .download
+        }
+
+        // Blocking webRequest.onHeadersReceived & Firefox webRequest.filterResponseData (zero cost when inactive).
+        if browser === BrowserState.shared, ExtensionWebRequestBlocking.shared.hasResponseInterceptors {
+            let resp = navigationResponse.response
+            let isMain = navigationResponse.isForMainFrame
+            Task { @MainActor in
+                let decision = await ExtensionWebRequestBlocking.shared.resolveNavigationResponse(
+                    response: resp,
+                    isMainFrame: isMain,
+                    tab: self,
+                    webView: webView
+                )
+                switch decision {
+                case .allow:
+                    decisionHandler(defaultPolicy())
+                case .cancel:
+                    decisionHandler(.cancel)
+                case .download:
+                    decisionHandler(.download)
+                // Both of these replace the whole page, so a frame's response is left as it is.
+                case .redirect(let targetURL):
+                    guard isMain else { decisionHandler(defaultPolicy()); return }
+                    decisionHandler(.cancel)
+                    webView.load(URLRequest(url: targetURL))
+                case .loadFiltered(let data, let mimeType, let encoding, let baseURL):
+                    guard isMain else { decisionHandler(defaultPolicy()); return }
+                    decisionHandler(.cancel)
+                    webView.load(data, mimeType: mimeType, characterEncodingName: encoding, baseURL: baseURL)
+                }
+            }
             return
         }
-        // PDFs open in Tuff's own viewer (see Tab+PDF).
-        if let policy = pdfPolicy(for: navigationResponse) {
-            decisionHandler(policy)
-            return
-        }
-        if navigationResponse.canShowMIMEType || Self.isRenderable(navigationResponse.response.mimeType) {
-            decisionHandler(.allow)
-            return
-        }
-        decisionHandler(.download)
+        decisionHandler(defaultPolicy())
     }
 
     /// Whether a navigation to a `tuff://` page comes from Tuff rather than from a website:
@@ -224,22 +301,25 @@ extension Tab: WKNavigationDelegate {
             enteredPictureInPictureAutomatically = false
             pictureInPictureFrame = nil
         }
-        if let request = permissionRequest, webView.url?.host(percentEncoded: false) != request.host {
+        if let request = permissionRequest,
+           request.pageOrigin.map({ $0 != SitePermissions.origin(of: webView.url) })
+               ?? (webView.url?.host(percentEncoded: false) != request.host) {
             withAnimation(Motion.snappy) { resolvePermission(granted: nil) }
         }
         showingErrorPage = errorPageURL != nil && webView.url == errorPageURL
         errorPageURL = nil
         if let u = webView.url {
-            // Moving within a site keeps the icon on show until the page's own is found: the
-            // site's cached one can belong to another of its pages (Docs vs Sheets on
-            // docs.google.com).
+            // Moving within a site keeps the icon on show until the page's own is found, unless
+            // this page's (or its section's) icon is known: the site's latest can belong to
+            // another of its pages (Docs vs Sheets on docs.google.com).
             // (`url` has already moved on when the navigation started, so the icon's own host says.)
-            let host = u.host(percentEncoded: false)?.lowercased()
+            let host = FaviconStore.siteKey(for: u)
             let sameSite = favicon != nil && host != nil && faviconHost == host
             url = u
             applySiteZoom()
             applySiteSound()
             favicon = InternalPage.icon(for: u) ?? ExtensionManager.shared.icon(forPage: u)
+                ?? FaviconStore.shared.pageIcon(for: u)
                 ?? (sameSite ? favicon : nil) ?? FaviconStore.shared.cachedIcon(for: u) ?? favicon
             faviconHost = host
             faviconRequest += 1
@@ -292,7 +372,7 @@ extension Tab: WKNavigationDelegate {
         FaviconStore.shared.fetchIcon(from: webView, persist: !incognito) { [weak self] image in
             guard let self, let image, request == self.faviconRequest else { return }
             self.favicon = image
-            self.faviconHost = u.host(percentEncoded: false)?.lowercased()
+            self.faviconHost = FaviconStore.siteKey(for: u)
         }
         browser?.scheduleSave()
     }
@@ -425,11 +505,15 @@ extension Tab: WKNavigationDelegate {
         // checked by the system as usual (and an untrusted one fails into that page).
         if method == NSURLAuthenticationMethodServerTrust {
             let space = challenge.protectionSpace
-            if let trust = space.serverTrust, CertificateExceptions.shared.allows(trust, host: space.host, port: space.port) {
-                completionHandler(.useCredential, URLCredential(trust: trust))
-            } else {
-                completionHandler(.performDefaultHandling, nil)
+            if let trust = space.serverTrust {
+                let isException = CertificateExceptions.shared.allows(trust, host: space.host, port: space.port)
+                ExtensionSecurityInfo.shared.record(trust: trust, host: space.host, port: space.port, isException: isException)
+                if isException {
+                    completionHandler(.useCredential, URLCredential(trust: trust))
+                    return
+                }
             }
+            completionHandler(.performDefaultHandling, nil)
             return
         }
         let passwordMethods = [NSURLAuthenticationMethodHTTPBasic, NSURLAuthenticationMethodHTTPDigest, NSURLAuthenticationMethodNTLM]
@@ -440,10 +524,18 @@ extension Tab: WKNavigationDelegate {
         }
 
         let space = challenge.protectionSpace
-        // Saved passwords: the site's login filled in, and a box to save a new one.
         let scheme = space.protocol?.lowercased() ?? "https"
         let defaultPort = scheme == "https" ? 443 : 80
         let origin = "\(scheme)://\(space.host.lowercased())\(space.port != 0 && space.port != defaultPort ? ":\(space.port)" : "")"
+        let authURL = url ?? URL(string: origin + "/")!
+        let authScheme: String = switch method {
+        case NSURLAuthenticationMethodHTTPBasic: "basic"
+        case NSURLAuthenticationMethodHTTPDigest: "digest"
+        case NSURLAuthenticationMethodNTLM: "ntlm"
+        default: "basic"
+        }
+
+        // Saved passwords: the site's login filled in, and a box to save a new one.
         let profile = PasswordAutofill.enabled ? passwordProfileID : nil
         let saved = profile.flatMap { PasswordStore.shared.logins(for: origin, profile: $0).first { $0.origin == origin } }
         let proposed = challenge.previousFailureCount == 0 ? saved : nil
@@ -463,6 +555,27 @@ extension Tab: WKNavigationDelegate {
             checked: profile != nil
         )
         Task { @MainActor in
+            if self.browser === BrowserState.shared, ExtensionWebRequestBlocking.shared.hasAuthListeners {
+                let decision = await ExtensionWebRequestBlocking.shared.resolveAuthChallenge(
+                    url: authURL,
+                    host: space.host,
+                    port: space.port != 0 ? space.port : defaultPort,
+                    realm: space.realm,
+                    scheme: authScheme,
+                    tab: self,
+                    isProxy: space.isProxy()
+                )
+                switch decision {
+                case .cancel:
+                    completionHandler(.cancelAuthenticationChallenge, nil)
+                    return
+                case .credentials(let username, let password):
+                    completionHandler(.useCredential, URLCredential(user: username, password: password, persistence: .forSession))
+                    return
+                case .none:
+                    break
+                }
+            }
             if let result = await askForPage(prompt), result.confirmed, result.fields.count == 2 {
                 let credential = URLCredential(user: result.fields[0], password: result.fields[1], persistence: .forSession)
                 if let profile, result.checked, !result.fields[1].isEmpty {
@@ -746,7 +859,8 @@ extension Tab: WKUIDelegate {
         }
         // A newer request replaces one that is still waiting.
         resolvePermission(granted: nil)
-        let request = PermissionRequest(host: host, kind: kind) { granted, remember in
+        let pageOrigin = SitePermissions.origin(of: webView?.url)
+        let request = PermissionRequest(host: host, kind: kind, pageOrigin: pageOrigin) { granted, remember in
             guard let granted else { decide(nil); return }
             if kind.isRemembered {
                 SitePermissions.shared.record(origin: key, kind: kind, granted: granted, remember: remember, incognito: incognito)

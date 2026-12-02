@@ -4,7 +4,7 @@ import Observation
 /// Zoom remembered per site, as in Safari and Chrome: zooming a page sets it for every page on
 /// that host, now and next time. Sites at the default zoom aren't stored, so changing the
 /// default in Settings still moves them. Incognito windows keep their own levels in memory,
-/// starting from the saved ones, and forget them when Tuff quits.
+/// starting from the saved ones, and forget them when the last Incognito window closes.
 @Observable
 final class SiteZoom {
     static let shared = SiteZoom()
@@ -63,6 +63,10 @@ final class SiteZoom {
         save()
         refreshOpenTabs()
     }
+
+    /// Drops the Incognito levels (the last Incognito window closed), so the next Incognito session
+    /// starts from the saved ones again.
+    func forgetIncognito() { incognito.removeAll() }
 
     /// Re-applies the stored levels to open tabs (after a change in Settings).
     func refreshOpenTabs() {

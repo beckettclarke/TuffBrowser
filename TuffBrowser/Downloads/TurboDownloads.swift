@@ -89,6 +89,34 @@ extension DownloadManager {
         }
     }
 
+    /// The Referer for a request to `target` made from `source`, under the default
+    /// `strict-origin-when-cross-origin` policy: the full address (no fragment or user info) on the same
+    /// origin, only the origin across origins, and nothing from HTTPS to HTTP. Applying it to a Referer
+    /// that was already cut down leaves it as it is, so a redirect can't make it longer.
+    nonisolated static func referrer(from source: URL?, to target: URL) -> String? {
+        guard let source, var parts = URLComponents(url: source, resolvingAgainstBaseURL: false),
+              let scheme = parts.scheme?.lowercased(), ["http", "https"].contains(scheme), parts.host != nil
+        else { return nil }
+        if scheme == "https", target.scheme?.lowercased() != "https" { return nil }
+        parts.user = nil
+        parts.password = nil
+        parts.fragment = nil
+        let sameOrigin = scheme == target.scheme?.lowercased()
+            && parts.host?.lowercased() == target.host?.lowercased()
+            && (parts.port ?? Self.defaultPort(scheme)) == (target.port ?? Self.defaultPort(target.scheme?.lowercased() ?? ""))
+        if !sameOrigin {
+            parts.path = "/"
+            parts.query = nil
+        } else if parts.path.isEmpty {
+            parts.path = "/"
+        }
+        return parts.string
+    }
+
+    nonisolated private static func defaultPort(_ scheme: String) -> Int? {
+        scheme == "https" ? 443 : scheme == "http" ? 80 : nil
+    }
+
     // MARK: Taking over from WebKit
 
     /// A download WebKit has started that the multi-connection engine can do faster: a plain
@@ -105,7 +133,11 @@ extension DownloadManager {
         item.observation = nil
         item.url = url
         var headers = ["User-Agent": download.webView?.customUserAgent.flatMap { $0.isEmpty ? nil : $0 } ?? Self.userAgent]
-        if let referer = download.originalRequest?.value(forHTTPHeaderField: "Referer") ?? download.webView?.url?.absoluteString { headers["Referer"] = referer }
+        // What WebKit sent already follows the page's referrer policy (none at all is a choice too);
+        // the page's address is only a stand-in when there is no request to go by.
+        let source = download.originalRequest.map { $0.value(forHTTPHeaderField: "Referer").flatMap(URL.init(string:)) }
+            ?? download.webView?.url
+        if let referer = Self.referrer(from: source, to: url) { headers["Referer"] = referer }
         var state = HTTPTransfer.State(url: url)
         state.total = http.expectedContentLength
         state.etag = http.value(forHTTPHeaderField: "ETag")
@@ -114,13 +146,31 @@ extension DownloadManager {
         state.partPath = destination.path + ".tuffpart"
         state.headers = headers
         item.totalBytes = state.total
-        let store = item.dataStore ?? DataStores.website
-        Self.cookieHeader(for: url, store: store) { [weak self, weak item] cookie in
-            guard let self, let item else { return }
+        startWithCookies(item, state, store: item.dataStore ?? DataStores.website)
+        return true
+    }
+
+    /// Starts the engine for `item` once the cookies for its address are read, unless it was
+    /// paused, cancelled, removed or started again while they were (only the latest start runs).
+    private func startWithCookies(_ item: DownloadItem, _ state: HTTPTransfer.State, store: WKWebsiteDataStore) {
+        item.startGeneration += 1
+        let generation = item.startGeneration
+        item.startPending = true
+        Self.cookieHeader(for: state.url, store: store) { [weak self, weak item] cookie in
+            guard let self, let item, item.startPending, item.startGeneration == generation,
+                  item.transfer == nil, self.items.contains(where: { $0 === item }) else { return }
+            item.startPending = false
+            var state = state
             if let cookie { state.headers["Cookie"] = cookie }
             self.start(item, state)
         }
-        return true
+    }
+
+    /// Calls off a start still waiting for its cookies.
+    func cancelPendingStart(_ item: DownloadItem) {
+        guard item.startPending else { return }
+        item.startPending = false
+        item.startGeneration += 1
     }
 
     // MARK: Adding by address
@@ -140,11 +190,8 @@ extension DownloadManager {
         bumpPulse(isPrivate: isPrivate)
         var state = HTTPTransfer.State(url: url)
         state.headers = ["User-Agent": Self.userAgent]
-        Self.cookieHeader(for: url, store: store) { [weak self, weak item] cookie in
-            guard let self, let item else { return }
-            if let cookie { state.headers["Cookie"] = cookie }
-            self.start(item, state)
-        }
+        item.state = .running
+        startWithCookies(item, state, store: store)
         return item
     }
 
@@ -265,7 +312,12 @@ extension DownloadManager {
     // MARK: Pause / resume
 
     func pause(_ item: DownloadItem) {
-        if let transfer = item.transfer {
+        if item.startPending {
+            cancelPendingStart(item)
+            item.state = .failed(DownloadItem.pausedReason)
+            ExtensionDownloads.shared.changed(item)
+            scheduleSave()
+        } else if let transfer = item.transfer {
             transfer.pause()
             item.transferState = transfer.snapshot()
             item.transfer = nil
@@ -301,14 +353,14 @@ extension DownloadManager {
 
     /// Resumes a paused, queued or failed item: the engine carries on from its ranges.
     func resumeTransfer(_ item: DownloadItem) -> Bool {
-        guard var state = item.transferState, item.transfer == nil else { return false }
+        guard let state = item.transferState, item.transfer == nil else { return false }
+        // Already on its way (Resume clicked twice): one transfer per item.
+        if item.startPending { return true }
         // Cookies may have changed (signed in again): take today's.
         let store = item.dataStore ?? (item.isPrivate ? DataStores.website : BrowserState.shared.currentProfile.dataStore)
-        Self.cookieHeader(for: state.url, store: store) { [weak self, weak item] cookie in
-            guard let self, let item else { return }
-            if let cookie { state.headers["Cookie"] = cookie }
-            self.start(item, state)
-        }
+        item.state = .running
+        ExtensionDownloads.shared.changed(item)
+        startWithCookies(item, state, store: store)
         return true
     }
 
@@ -322,6 +374,7 @@ extension DownloadManager {
 
     /// Takes an item off the list, optionally moving its file to the Trash.
     func remove(_ item: DownloadItem, deleteFile: Bool) {
+        cancelPendingStart(item)
         if let transfer = item.transfer { transfer.cancel(); item.transfer = nil }
         if item.state == .running, item.download != nil { item.download?.cancel(); item.download = nil }
         if let part = item.transferState?.partPath { try? FileManager.default.removeItem(atPath: part) }

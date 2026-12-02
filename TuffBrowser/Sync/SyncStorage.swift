@@ -223,61 +223,92 @@ final class SyncStorage {
         return Self.lastModified(response)
     }
 
-    /// Uploads records in as few requests as the server allows, as one batch so other devices
-    /// never see half of it. Fails with `.conflict` if the collection changed after
-    /// `ifUnmodifiedSince`. Returns the collection's new last-modified time.
-    @discardableResult
-    func upload(_ collection: String, _ records: [SyncUpload], ifUnmodifiedSince: Double?) async throws -> Double {
-        guard !records.isEmpty else { return ifUnmodifiedSince ?? 0 }
-        let fitting = records.filter { $0.payload.utf8.count <= limits.maxRecordPayloadBytes }
-        var chunks: [[SyncUpload]] = []
-        var current: [SyncUpload] = []
-        var bytes = 2
-        for record in fitting.prefix(limits.maxTotalRecords) {
-            let size = record.payload.utf8.count + record.id.utf8.count + 64
-            if !current.isEmpty, current.count >= limits.maxPostRecords || bytes + size > limits.maxPostBytes {
-                chunks.append(current)
-                current = []
-                bytes = 2
-            }
-            current.append(record)
-            bytes += size
+    /// What an upload did: the collection's new last-modified time, and the records the server
+    /// didn't take (refused, or too big to send). Those must stay unsynced on this side.
+    struct UploadResult {
+        var modified: Double
+        var failed: Set<String> = []
+    }
+
+    /// How `upload` splits records: batches of at most `maxTotalRecords`, each in POSTs within the
+    /// per-request limits. Records over the per-record limit can't be sent at all.
+    static func plan(_ records: [SyncUpload], limits: Limits) -> (batches: [[[SyncUpload]]], tooBig: Set<String>) {
+        var tooBig = Set<String>()
+        var fitting: [SyncUpload] = []
+        for record in records {
+            if record.payload.utf8.count <= limits.maxRecordPayloadBytes { fitting.append(record) } else { tooBig.insert(record.id) }
         }
-        if !current.isEmpty { chunks.append(current) }
+        var batches: [[[SyncUpload]]] = []
+        let perBatch = max(1, limits.maxTotalRecords)
+        var start = 0
+        while start < fitting.count {
+            let slice = fitting[start ..< min(start + perBatch, fitting.count)]
+            start += perBatch
+            var chunks: [[SyncUpload]] = []
+            var current: [SyncUpload] = []
+            var bytes = 2
+            for record in slice {
+                let size = record.payload.utf8.count + record.id.utf8.count + 64
+                if !current.isEmpty, current.count >= limits.maxPostRecords || bytes + size > limits.maxPostBytes {
+                    chunks.append(current)
+                    current = []
+                    bytes = 2
+                }
+                current.append(record)
+                bytes += size
+            }
+            if !current.isEmpty { chunks.append(current) }
+            batches.append(chunks)
+        }
+        return (batches, tooBig)
+    }
+
+    /// Uploads records in as few requests as the server allows, as one batch so other devices
+    /// never see half of it (more than `maxTotalRecords` go in several). Fails with `.conflict`
+    /// if the collection changed after `ifUnmodifiedSince`. Records the server refused, or that
+    /// were too big to send, come back in `failed`.
+    func upload(_ collection: String, _ records: [SyncUpload], ifUnmodifiedSince: Double?) async throws -> UploadResult {
+        guard !records.isEmpty else { return UploadResult(modified: ifUnmodifiedSince ?? 0) }
+        let (batches, tooBig) = Self.plan(records, limits: limits)
+        var failed = tooBig
+        if !tooBig.isEmpty { NSLog("Tuff: \(tooBig.count) \(collection) record(s) too big to sync") }
 
         var since = ifUnmodifiedSince
-        var batch: String?
-        var batching = true
         var modified = since ?? 0
-        for (index, chunk) in chunks.enumerated() {
-            let last = index == chunks.count - 1
-            var query: [URLQueryItem] = []
-            if batching {
-                query.append(URLQueryItem(name: "batch", value: batch ?? "true"))
-                if last { query.append(URLQueryItem(name: "commit", value: "true")) }
-            }
-            var headers: [String: String] = [:]
-            if let since { headers["X-If-Unmodified-Since"] = Self.timestamp(since) }
-            let body = try JSONSerialization.data(withJSONObject: chunk.map(Self.object))
-            let (data, response) = try await send("POST", "storage/\(collection)", query: query, body: body, headers: headers)
-            let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
-            if let failed = object["failed"] as? [String: Any], !failed.isEmpty {
-                NSLog("Tuff: sync server refused \(failed.count) \(collection) record(s)")
-            }
-            if batching, batch == nil, !last {
-                if let id = object["batch"] as? String {
-                    batch = id
-                } else {
-                    // A server without batches took this part on its own.
-                    batching = false
+        for chunks in batches {
+            var batch: String?
+            var batching = true
+            for (index, chunk) in chunks.enumerated() {
+                let last = index == chunks.count - 1
+                var query: [URLQueryItem] = []
+                if batching {
+                    query.append(URLQueryItem(name: "batch", value: batch ?? "true"))
+                    if last { query.append(URLQueryItem(name: "commit", value: "true")) }
+                }
+                var headers: [String: String] = [:]
+                if let since { headers["X-If-Unmodified-Since"] = Self.timestamp(since) }
+                let body = try JSONSerialization.data(withJSONObject: chunk.map(Self.object))
+                let (data, response) = try await send("POST", "storage/\(collection)", query: query, body: body, headers: headers)
+                let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
+                if let refused = object["failed"] as? [String: Any], !refused.isEmpty {
+                    NSLog("Tuff: sync server refused \(refused.count) \(collection) record(s)")
+                    failed.formUnion(refused.keys)
+                }
+                if batching, batch == nil, !last {
+                    if let id = object["batch"] as? String {
+                        batch = id
+                    } else {
+                        // A server without batches took this part on its own.
+                        batching = false
+                    }
+                }
+                if !batching || last {
+                    modified = (object["modified"] as? NSNumber)?.doubleValue ?? Self.lastModified(response)
+                    since = modified
                 }
             }
-            if !batching || last {
-                modified = (object["modified"] as? NSNumber)?.doubleValue ?? Self.lastModified(response)
-                since = modified
-            }
         }
-        return modified
+        return UploadResult(modified: modified, failed: failed)
     }
 
     private static func object(_ record: SyncUpload) -> [String: Any] {

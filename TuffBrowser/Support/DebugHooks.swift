@@ -619,8 +619,50 @@ enum DebugHooks {
                 let actions = ExtensionManager.shared.actions(for: state.selectedTab)
                 if let i = Int(argument), actions.indices.contains(i) { panels.toggle(actions[i].id) }
             }
+        case "panelframejs":
+            // panelframejs <async function body> — runs in every subframe of the open side panel's page.
+            let rest2 = rest
+            guard let webView = SidePanelManager.shared.host?.webView else { log("panelframejs: no panel"); break }
+            let selector = NSSelectorFromString("_frames:")
+            typealias Frames = @convention(c) (AnyObject, Selector, @escaping @convention(block) (AnyObject?) -> Void) -> Void
+            guard let method = class_getInstanceMethod(WKWebView.self, selector) else { log("panelframejs: no SPI"); break }
+            unsafeBitCast(method_getImplementation(method), to: Frames.self)(webView, selector) { root in
+                var infos: [WKFrameInfo] = []
+                func walk(_ node: AnyObject?) {
+                    guard let node else { return }
+                    if let info = node.value(forKey: "info") as? WKFrameInfo, !info.isMainFrame { infos.append(info) }
+                    for child in node.value(forKey: "childFrames") as? [AnyObject] ?? [] { walk(child) }
+                }
+                walk(root)
+                var left = infos.count
+                if left == 0 { log("panelframejs: no subframes"); run(rest2); return }
+                for info in infos {
+                    webView.callAsyncJavaScript(argument, arguments: [:], in: info, in: .page) { result in
+                        log("panelframejs \(info.request.url?.absoluteString.prefix(60) ?? "-") => \(result)")
+                        left -= 1
+                        if left == 0 { run(rest2) }
+                    }
+                }
+            }
+            return
+        case "cookies":
+            // cookies <domain> — names and attributes (never values) of the current profile's cookies for a domain.
+            let rest2 = rest
+            BrowserState.shared.currentProfile.dataStore.httpCookieStore.getAllCookies { cookies in
+                for c in cookies where c.domain.hasSuffix(argument) {
+                    log("cookie \(c.domain) \(c.name) sameSite=\(c.sameSitePolicy?.rawValue ?? "none") secure=\(c.isSecure) httpOnly=\(c.isHTTPOnly) session=\(c.isSessionOnly) props=\(c.properties?.keys.map(\.rawValue).sorted() ?? [])")
+                }
+                run(rest2)
+            }
+            return
         case "panelinfo":
             let panels = SidePanelManager.shared
+            if let config = panels.host?.webView.configuration {
+                let sel = NSSelectorFromString("_shouldRelaxThirdPartyCookieBlocking")
+                typealias GetBool = @convention(c) (AnyObject, Selector) -> Bool
+                let relax = class_getInstanceMethod(WKWebViewConfiguration.self, sel).map { unsafeBitCast(method_getImplementation($0), to: GetBool.self)(config, sel) }
+                log("panel relaxThirdPartyCookieBlocking=\(relax.map { "\($0)" } ?? "?") store=\(ObjectIdentifier(config.websiteDataStore)) website=\(ObjectIdentifier(DataStores.website)) profile=\(ObjectIdentifier(BrowserState.shared.currentProfile.dataStore))")
+            }
             log("panel open=\(panels.openID ?? "-") showing=\(panels.isShowing) url=\(panels.host?.webView.url?.absoluteString ?? "-") available=\(panels.panelExtensionIDs) width=\(AppSettings.shared.general.sidePanelWidth)")
             for action in ExtensionManager.shared.actions(for: state.selectedTab) {
                 log("panel action \(action.name) hasPanel=\(action.hasPanel) open=\(action.panelOpen)")
@@ -675,7 +717,7 @@ enum DebugHooks {
         case "passwords":
             // passwords — the saved logins (sites and usernames) and what the selected tab suggests.
             let suggestions = state.selectedTab?.passwordSuggestions
-            log("passwords saved=\(PasswordStore.shared.logins.map { "\($0.origin) \($0.username)" }) never=\(PasswordStore.shared.never) suggestions=\(suggestions.map { "\($0.field.rawValue) \($0.logins.map(\.username)) strong=\($0.strongPassword != nil) highlighted=\(String(describing: $0.highlighted)) rect=\(String(describing: $0.rect))" } ?? "none")")
+            log("passwords saved=\(PasswordStore.shared.logins.map { "\($0.origin) \($0.username)" }) never=\(PasswordStore.shared.never.map(\.origin)) suggestions=\(suggestions.map { "\($0.field.rawValue) \($0.logins.map(\.username)) strong=\($0.strongPassword != nil) highlighted=\(String(describing: $0.highlighted)) rect=\(String(describing: $0.rect))" } ?? "none")")
         case "popups":
             // popups — what the pop-up blocker stopped on the selected tab.
             let tab = state.selectedTab

@@ -1499,8 +1499,17 @@ struct ExtensionsPage: View {
     @Environment(ExtensionManager.self) private var extensions
     @Environment(BrowserState.self) private var state
     @State private var manualInput = ""
+    @State private var detailID: String?
 
     var body: some View {
+        if let detailID {
+            ExtensionDetailPage(id: detailID) { self.detailID = nil }
+        } else {
+            list
+        }
+    }
+
+    private var list: some View {
         SettingsPage(title: "Extensions", subtitle: "Chrome and Firefox extensions, running on WebKit.") {
             SettingsGroup(
                 title: "Add extensions",
@@ -1545,7 +1554,7 @@ struct ExtensionsPage: View {
                     .padding(.vertical, 22)
                 }
                 ForEach(extensions.records) { record in
-                    ExtensionRow(record: record)
+                    ExtensionRow(record: record) { detailID = record.id }
                 }
             }
         }
@@ -1607,6 +1616,7 @@ private struct StoreTile: View {
 struct ExtensionRow: View {
     @Environment(ExtensionManager.self) private var extensions
     let record: ExtensionRecord
+    let showDetails: () -> Void
 
     var body: some View {
         // Loading / unloading as spaces change bumps `revision`; the subtitle depends on it.
@@ -1634,6 +1644,8 @@ struct ExtensionRow: View {
                     .foregroundStyle(record.lastError == nil ? AnyShapeStyle(.primary.opacity(0.48)) : AnyShapeStyle(Color.red))
                     .lineLimit(2)
             }
+            .contentShape(Rectangle())
+            .onTapGesture(perform: showDetails)
             Spacer(minLength: 8)
 
             Menu {
@@ -1664,12 +1676,12 @@ struct ExtensionRow: View {
             .help("Where this extension runs")
 
             Menu {
+                Button("Details…", action: showDetails)
                 if extensions.hasOptions(id: record.id) {
                     Button("Options…") { extensions.openOptions(id: record.id) }
                 }
-                if record.source == .unpacked {
-                    Button("Reload") { extensions.reload(id: record.id) }
-                } else if record.storeID != nil {
+                if record.enabled { Button("Reload") { extensions.reload(id: record.id) } }
+                if record.source != .unpacked, record.storeID != nil {
                     Button("Check for Update") { extensions.updateFromStore(id: record.id) }
                 }
                 Button("Show in Finder") {

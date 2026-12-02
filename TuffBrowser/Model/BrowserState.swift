@@ -294,7 +294,8 @@ final class BrowserState {
         let all = allTabs
         guard let index, !all.isEmpty, index < all.count else {
             if pinned { return (fallback, .pinned, fallback.pinnedItems.count, nil) }
-            return (fallback, .tabs, fallback.tabs.count, nil)
+            // No index (WebKit passes the tab count then): the new-tab position setting decides.
+            return nil
         }
         let anchor = all[max(0, index)]
         guard let owner = space(containing: anchor) else { return (fallback, pinned ? .pinned : .tabs, 0, nil) }
@@ -1689,13 +1690,36 @@ final class BrowserState {
             closedTabs: keepHistory ? closedTabs : nil
         )
         let file = sessionFile
-        let write = {
-            guard let data = try? JSONEncoder().encode(snapshot) else { return }
-            try? data.write(to: file, options: .atomic)
+        // An atomic write leaves the last good session.json in place when it fails.
+        let write = { () -> Bool in
+            do {
+                try JSONEncoder().encode(snapshot).write(to: file, options: .atomic)
+                return true
+            } catch {
+                NSLog("Tuff: couldn’t save the session: \(error.localizedDescription)")
+                return false
+            }
         }
-        if synchronously { Self.sessionWriter.sync(execute: write) } else { Self.sessionWriter.async(execute: write) }
-        if !synchronously { NotificationCenter.default.post(name: Self.didSave, object: self) }
+        if synchronously {
+            _ = Self.sessionWriter.sync(execute: write)
+            return
+        }
+        Self.sessionWriter.async { [weak self] in
+            let saved = write()
+            DispatchQueue.main.async {
+                guard let self else { return }
+                if saved {
+                    self.saveFailureShown = false
+                    NotificationCenter.default.post(name: Self.didSave, object: self)
+                } else if !self.saveFailureShown {
+                    // Once until a save works again, not on every change.
+                    self.saveFailureShown = true
+                    self.show(Toast(symbol: "exclamationmark.triangle", text: "Couldn’t save your tabs and spaces"))
+                }
+            }
+        }
     }
+    @ObservationIgnored private var saveFailureShown = false
 
     /// The session was saved: spaces, tabs or favourites may have changed (sidebar sync looks).
     static let didSave = Notification.Name("BrowserState.didSave")

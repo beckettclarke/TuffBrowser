@@ -273,6 +273,8 @@ enum SyncError: LocalizedError {
     /// Someone else wrote to the collection while this sync was running; try again shortly.
     case conflict
     case newerStorage
+    /// The server refused some records (or they were too big); they stay unsynced and are tried again.
+    case partialUpload(Int)
 
     var errorDescription: String? {
         switch self {
@@ -284,6 +286,7 @@ enum SyncError: LocalizedError {
         case .wrongKey: "Your sync data was encrypted with a key Tuff doesn’t have. Sign out and back in."
         case .conflict: "Another device was syncing at the same time. Tuff will try again in a moment."
         case .newerStorage: "Your account’s sync data is in a newer format than this version of Tuff understands. Update Tuff."
+        case .partialUpload(let count): count == 1 ? "1 item couldn’t be uploaded. Tuff will try again at the next sync." : "\(count) items couldn’t be uploaded. Tuff will try again at the next sync."
         }
     }
 }

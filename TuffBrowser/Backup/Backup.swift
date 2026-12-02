@@ -68,7 +68,9 @@ enum BackupItem: String, CaseIterable, Identifiable, Codable {
         case .extensions: [
             "extensions.json", "Extensions", "Unpacked", "extension-settings.json", "extension-commands.json",
             "extension-content-settings.json", "extension-declarative-content.json",
-            "extension-dnr-disabled.json", "pkcs11-modules.json", "ManagedStorage", "PKCS11Modules",
+            "extension-dnr-disabled.json", "extension-sync-storage.json", "extension-gcm.json",
+            "extension-session-values.json",
+            "pkcs11-modules.json", "ManagedStorage", "PKCS11Modules",
         ]
         case .sites: ["site-permissions.json", "site-settings.json", "site-zoom.json"]
         case .downloads: ["downloads.json"]
@@ -251,6 +253,8 @@ enum BackupBuilder {
         HistoryStore.shared.saveNow(synchronously: true)
         DownloadManager.shared.saveNow()
         AppSettings.shared.saveNow()
+        ExtensionSessionValues.saveIfNeeded()
+        PasswordStore.shared.flush()
 
         var summaries: [String: String] = [:]
         let files = staging.appendingPathComponent("files", isDirectory: true)

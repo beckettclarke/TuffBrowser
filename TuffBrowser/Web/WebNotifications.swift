@@ -37,6 +37,8 @@ final class WebNotifications: NSObject {
         weak var tab: Tab?
         weak var webView: WKWebView?
         let frame: WKFrameInfo
+        /// The creating frame's origin (`SitePermissions.origin(of:)`): only it may close this one.
+        let origin: String
         let pageID: String
     }
     private var routes: [String: Route] = [:]
@@ -100,7 +102,12 @@ final class WebNotifications: NSObject {
             Task { reply(await show(body, host: host, frame: frame, tab: tab, webView: message.webView) ? "shown" : "error") }
         case "close":
             if let pageID = body["id"] as? String {
-                let ids = routes.filter { $0.value.frame.webView === message.webView && $0.value.pageID == pageID }.map(\.key)
+                // Only the frame that showed it: page IDs are random per frame, and the origin
+                // has to match too, so another frame (or the next document) can't close it.
+                let origin = SitePermissions.origin(of: frame.securityOrigin)
+                let ids = routes.filter {
+                    $0.value.webView === message.webView && $0.value.origin == origin && $0.value.pageID == pageID
+                }.map(\.key)
                 center.removeDeliveredNotifications(withIdentifiers: ids)
                 ids.forEach { routes[$0] = nil }
             }
@@ -143,10 +150,12 @@ final class WebNotifications: NSObject {
         if let icon = (body["icon"] as? String).flatMap(URL.init(string:)), let attachment = await attachment(from: icon) {
             content.attachments = [attachment]
         }
-        // Same site + same tag replaces the one already shown, as the spec asks.
+        // Same origin + same tag replaces the one already shown, as the spec asks. The full
+        // origin, so another scheme or port on the host can't take over its notification.
+        let origin = SitePermissions.origin(of: frame.securityOrigin)
         let tag = (body["tag"] as? String) ?? ""
-        let identifier = Self.idPrefix + (tag.isEmpty ? UUID().uuidString : "\(host)|\(tag)")
-        routes[identifier] = Route(tab: tab, webView: webView, frame: frame, pageID: pageID)
+        let identifier = Self.idPrefix + (tag.isEmpty ? UUID().uuidString : "\(origin)|\(tag)")
+        routes[identifier] = Route(tab: tab, webView: webView, frame: frame, origin: origin, pageID: pageID)
         do {
             try await center.add(UNNotificationRequest(identifier: identifier, content: content, trigger: nil))
             return true
@@ -240,12 +249,16 @@ final class WebNotifications: NSObject {
       var send = function (m) { return bridge.postMessage(m); };
       var ask = window.prompt;
       var QUERY = \(jsString(permissionQuery));
-      var cached = null;
+      // Read again after a second, so Allow / Block changed in Tuff apply without a reload
+      // (pages that read it in a loop still cost one native call a second at most).
+      var cached = null, cachedAt = 0;
       function permission() {
-        if (cached === null) {
+        var now = Date.now();
+        if (cached === null || now - cachedAt > 1000) {
           var answer = null;
           try { answer = ask.call(window, QUERY); } catch (e) {}
           cached = (answer === 'granted' || answer === 'denied') ? answer : 'default';
+          cachedAt = now;
         }
         return cached;
       }
@@ -253,6 +266,8 @@ final class WebNotifications: NSObject {
       var state = new WeakMap();
       var live = new Map();
       var nextID = 0;
+      // Notification IDs are unique to this frame, so no other frame can name its notifications.
+      var frameKey = Math.random().toString(36).slice(2) + Date.now().toString(36);
       var TYPES = ['click', 'show', 'error', 'close'];
       function absolute(u) { try { return u ? new URL(String(u), location.href).href : ''; } catch (e) { return ''; } }
       function text(v) { return v == null ? '' : String(v); }
@@ -264,7 +279,7 @@ final class WebNotifications: NSObject {
           super();
           options = options || {};
           var s = {
-            id: 'n' + (++nextID), title: String(title), body: text(options.body), tag: text(options.tag),
+            id: 'n' + frameKey + '.' + (++nextID), title: String(title), body: text(options.body), tag: text(options.tag),
             lang: text(options.lang), dir: options.dir || 'auto', icon: absolute(options.icon),
             badge: absolute(options.badge), image: absolute(options.image),
             data: options.data === undefined ? null : options.data,
@@ -299,6 +314,7 @@ final class WebNotifications: NSObject {
         static requestPermission(callback) {
           var done = function (result) {
             cached = result;
+            cachedAt = Date.now();
             if (typeof callback === 'function') { try { callback(result); } catch (e) { setTimeout(function () { throw e; }, 0); } }
             return result;
           };

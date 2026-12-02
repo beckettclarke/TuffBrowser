@@ -1,3 +1,4 @@
+import CryptoKit
 import XCTest
 @testable import Tuff
 
@@ -25,13 +26,14 @@ final class PasswordStoreTests: XCTestCase {
     func testSavedEncryptedAndReadBack() throws {
         let store = PasswordStore(folder: folder)
         store.save(origin: "https://example.com", username: "me", password: "hunter2-secret", profile: profile)
-        store.neverSave("https://never.example")
+        store.neverSave("https://never.example", profile: profile)
         settle()
         let sealed = try Data(contentsOf: folder.appendingPathComponent("passwords.sealed"))
         XCTAssertNil(sealed.range(of: Data("hunter2-secret".utf8)), "the password must not be on disk in the clear")
         let reopened = PasswordStore(folder: folder)
         XCTAssertEqual(reopened.logins.map(\.password), ["hunter2-secret"])
-        XCTAssertTrue(reopened.isNever("https://never.example"))
+        XCTAssertTrue(reopened.isNever("https://never.example", profile: profile))
+        XCTAssertFalse(reopened.isNever("https://never.example", profile: UUID()), "another profile still asks")
     }
 
     func testSavingSameUsernameReplacesPassword() {
@@ -73,5 +75,59 @@ final class PasswordStoreTests: XCTestCase {
         store.moveAll(from: profile, to: other)
         XCTAssertEqual(Set(store.logins.map(\.password)), ["kept", "moved"])
         XCTAssertTrue(store.logins.allSatisfy { $0.profile == other })
+    }
+
+    func testSharedHostingTenantsAreSeparateSites() {
+        let store = PasswordStore(folder: folder)
+        store.save(origin: "https://alice.github.io", username: "alice", password: "a", profile: profile)
+        store.save(origin: "https://bob.blogspot.com", username: "bob", password: "b", profile: profile)
+        store.save(origin: "https://shop.example.co.uk", username: "shop", password: "c", profile: profile)
+        XCTAssertTrue(store.logins(for: "https://bob.github.io", profile: profile).isEmpty)
+        XCTAssertTrue(store.logins(for: "https://eve.blogspot.com", profile: profile).isEmpty)
+        XCTAssertEqual(store.logins(for: "https://docs.alice.github.io", profile: profile).map(\.username), ["alice"])
+        XCTAssertEqual(store.logins(for: "https://www.example.co.uk", profile: profile).map(\.username), ["shop"])
+        XCTAssertTrue(store.logins(for: "https://other.co.uk", profile: profile).isEmpty)
+    }
+
+    func testFlushWritesQueuedSaves() throws {
+        let store = PasswordStore(folder: folder)
+        store.save(origin: "https://example.com", username: "me", password: "p", profile: profile)
+        store.flush()
+        XCTAssertEqual(PasswordStore(folder: folder).logins.count, 1)
+    }
+
+    func testOldNeverListStillAppliesToEveryProfile() throws {
+        // A vault from before the never list was kept per profile: plain origins.
+        let key = SymmetricKey(size: .bits256)
+        try key.withUnsafeBytes { Data($0) }.write(to: folder.appendingPathComponent("passwords.key"))
+        let json = Data(#"{"logins":[],"never":["https://old.example"]}"#.utf8)
+        try AES.GCM.seal(json, using: key).combined!.write(to: folder.appendingPathComponent("passwords.sealed"))
+        let store = PasswordStore(folder: folder)
+        XCTAssertTrue(store.isNever("https://old.example", profile: profile))
+        XCTAssertTrue(store.isNever("https://old.example", profile: UUID()))
+        store.neverSave("https://new.example", profile: profile)
+        let other = UUID()
+        XCTAssertEqual(store.never(for: other).map(\.origin), ["https://old.example"])
+        // A deleted profile's choices move with its passwords.
+        store.moveAll(from: profile, to: other)
+        XCTAssertTrue(store.isNever("https://new.example", profile: other))
+    }
+
+    func testPublicSuffixList() {
+        XCTAssertEqual(PublicSuffix.suffix(of: "a.b.co.uk"), "co.uk")
+        XCTAssertEqual(PublicSuffix.registrableDomain(of: "www.example.co.uk"), "example.co.uk")
+        XCTAssertEqual(PublicSuffix.registrableDomain(of: "x.alice.github.io"), "alice.github.io")
+        XCTAssertNil(PublicSuffix.registrableDomain(of: "github.io"))
+        XCTAssertNil(PublicSuffix.registrableDomain(of: "com"))
+        XCTAssertEqual(PublicSuffix.registrableDomain(of: "Example.COM."), "example.com")
+        XCTAssertEqual(PublicSuffix.registrableDomain(of: "foo.unlisted-tld"), "foo.unlisted-tld")
+        XCTAssertEqual(PublicSuffix.registrableDomain(of: "localhost"), "localhost")
+        XCTAssertEqual(PublicSuffix.registrableDomain(of: "192.168.1.2"), "192.168.1.2")
+        // Wildcard (*.ck) and exception (!www.ck) rules.
+        XCTAssertEqual(PublicSuffix.suffix(of: "a.b.ck"), "b.ck")
+        XCTAssertEqual(PublicSuffix.registrableDomain(of: "www.ck"), "www.ck")
+        XCTAssertFalse(PublicSuffix.sameSite("alice.github.io", "bob.github.io"))
+        XCTAssertTrue(PublicSuffix.sameSite("a.example.com", "b.example.com"))
+        XCTAssertEqual(ExtensionCookies.registrableDomain(of: "a.b.example.com.au"), "example.com.au")
     }
 }

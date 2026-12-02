@@ -76,17 +76,25 @@ enum LiveFavicon {
         }
       });
       // An observer of the whole document would hear of every node the page adds or removes
-      // (a busy app makes thousands of changes a second) to find the odd <link>. While the page
-      // loads, only icon attributes changed by script matter; once the <head> is there, only it
-      // is watched, for links being swapped as well.
-      observer.observe(document, { subtree: true, attributes: true, attributeFilter: ['href', 'rel'] });
-      document.addEventListener('DOMContentLoaded', function () {
-        var head = document.head;
-        if (!head) return;
-        observer.takeRecords().forEach(function (r) { if (r.type === 'attributes') changed(r.target); });
+      // (a busy app makes thousands of changes a second) to find the odd <link>. Only <head> is
+      // watched. Until it exists, the document and then <html> are watched for their direct
+      // children only (a record or two per page), to find it as soon as the parser adds it.
+      var watchingHead = null;
+      function watchHead(head) {
+        if (watchingHead === head) return;
+        watchingHead = head;
+        finder.disconnect();
         observer.disconnect();
         observer.observe(head, { childList: true, subtree: true, attributes: true, attributeFilter: ['href', 'rel'] });
-      });
+      }
+      function find() {
+        if (document.head) { watchHead(document.head); return; }
+        finder.disconnect();
+        finder.observe(document, { childList: true });
+        if (document.documentElement) finder.observe(document.documentElement, { childList: true });
+      }
+      var finder = new MutationObserver(find);
+      find();
 
       window.addEventListener('load', function () {
         loaded = true;
@@ -117,7 +125,7 @@ extension Tab {
         FaviconStore.shared.icon(at: iconURL, pageURL: page, persist: !(browser?.isPrivate ?? false), context: context) { [weak self] image in
             guard let self, let image, request == self.faviconRequest else { return }
             self.favicon = image
-            self.faviconHost = page.host(percentEncoded: false)?.lowercased()
+            self.faviconHost = FaviconStore.siteKey(for: page)
         }
     }
 }

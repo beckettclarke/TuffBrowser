@@ -16,6 +16,14 @@ struct Prompt: Identifiable {
         var secure = false
     }
 
+    /// A selectable option row on the card (e.g. choosing a screen, window, or tab to share).
+    struct Choice: Identifiable, Hashable {
+        let id: String
+        var symbol: String
+        var title: String
+        var subtitle: String?
+    }
+
     /// The window the card covers.
     enum Host { case browser, settings }
 
@@ -50,6 +58,9 @@ struct Prompt: Identifiable {
     var checked = false
     /// Replaces the usual confirm key, e.g. ⌘Q for Quit.
     var confirmKey: (shortcut: KeyboardShortcut, label: String)?
+    /// Selectable choices shown in a scrollable list; `PromptResult.selectedChoiceID` reports the pick.
+    var choices: [Choice] = []
+    var selectedChoiceID: String?
 
     /// Destructive actions need ⌘↩ so a stray Return can't confirm them; others take plain ↩.
     var confirmShortcut: KeyboardShortcut {
@@ -65,6 +76,8 @@ struct PromptResult {
     /// The text of each of the prompt's `fields`, in order.
     var fields: [String]
     var checked: Bool
+    /// The `Choice.id` selected when `Prompt.choices` was non-empty.
+    var selectedChoiceID: String? = nil
 }
 
 /// Shows prompts one at a time and reports the answer.
@@ -101,7 +114,8 @@ enum PromptPresenter {
             confirmed: confirmed,
             alternate: alternate,
             fields: live?.fields.map(\.text) ?? [],
-            checked: live?.checked ?? false
+            checked: live?.checked ?? false,
+            selectedChoiceID: live?.selectedChoiceID
         )
         withAnimation(Motion.quick) { state.prompt = nil }
         continuation.resume(returning: result)
@@ -233,6 +247,55 @@ struct PromptCard: View {
                         PromptField(prompt: prompt, index: index)
                     }
                 }
+            }
+
+            if !prompt.choices.isEmpty {
+                ScrollView {
+                    VStack(spacing: 4) {
+                        ForEach(prompt.choices) { choice in
+                            let selected = (state.prompt?.selectedChoiceID ?? prompt.selectedChoiceID) == choice.id
+                            Button {
+                                state.prompt?.selectedChoiceID = choice.id
+                            } label: {
+                                HStack(spacing: 10) {
+                                    Image(systemName: choice.symbol)
+                                        .font(.system(size: 13, weight: .medium))
+                                        .foregroundStyle(selected ? confirmFill : .secondary)
+                                        .frame(width: 18)
+                                    VStack(alignment: .leading, spacing: 1) {
+                                        Text(choice.title)
+                                            .font(.system(size: 13, weight: selected ? .semibold : .regular))
+                                            .lineLimit(1)
+                                        if let subtitle = choice.subtitle, !subtitle.isEmpty {
+                                            Text(subtitle)
+                                                .font(.system(size: 11))
+                                                .foregroundStyle(.secondary)
+                                                .lineLimit(1)
+                                        }
+                                    }
+                                    Spacer(minLength: 0)
+                                    if selected {
+                                        Image(systemName: "checkmark.circle.fill")
+                                            .font(.system(size: 13))
+                                            .foregroundStyle(confirmFill)
+                                    }
+                                }
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 7)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                        .fill(selected ? confirmFill.opacity(0.16) : Color.clear)
+                                )
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(6)
+                }
+                .frame(maxHeight: 220)
+                .background(RoundedRectangle(cornerRadius: 11, style: .continuous).fill(.primary.opacity(0.06)))
             }
 
             if !prompt.items.isEmpty {

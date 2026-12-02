@@ -17,7 +17,7 @@ final class ExtensionEventPush {
     /// extension id -> its relay page.
     private var relays: [String: EventRelay] = [:]
     /// extension id -> events waiting for it to listen (see `emitWhenListening`).
-    private var held: [String: [(event: String, args: [Any])]] = [:]
+    private var held: [String: [(event: String, args: [Any], extra: [String: Any])]] = [:]
 
     func subscribe(extensionID: String, event: String, context: WKWebExtensionContext) {
         subscriptions[extensionID, default: []].insert(event)
@@ -30,6 +30,12 @@ final class ExtensionEventPush {
         if event == "storage.managed.onChanged" {
             ExtensionManagedStorage.shared.startMonitoring(extensionID: extensionID, manifest: context.webExtension.manifest)
         }
+        if event == ExtensionDNR.debugEvent {
+            ExtensionDNR.shared.updateDebugMonitoring()
+        }
+        if event.hasPrefix("gcm.") || event.hasPrefix("instanceID.") {
+            ExtensionGCM.shared.startListeningIfNeeded()
+        }
         // Bookmark events compare the tree before and after each change, from here on.
         if event.hasPrefix("bookmarks.") { _ = ExtensionBookmarks.shared }
         if relays[extensionID] == nil {
@@ -39,12 +45,15 @@ final class ExtensionEventPush {
         if event == ExtensionDeclarativeContent.applyEvent { ExtensionDeclarativeContent.shared.listenerAdded(extensionID: extensionID) }
         if let waiting = held[extensionID]?.filter({ $0.event == event }), !waiting.isEmpty {
             held[extensionID]?.removeAll { $0.event == event }
-            for item in waiting where allows(extensionID, event) { relays[extensionID]?.send(event: event, args: item.args) }
+            for item in waiting where allows(extensionID, event) { relays[extensionID]?.send(event: event, args: item.args, extra: item.extra) }
         }
     }
 
     func unsubscribe(extensionID: String, event: String) {
         subscriptions[extensionID]?.remove(event)
+        if event == ExtensionDNR.debugEvent {
+            ExtensionDNR.shared.updateDebugMonitoring()
+        }
     }
 
     /// Whether any extension listens for one of `events`, so the work of producing them can be skipped.
@@ -125,11 +134,11 @@ final class ExtensionEventPush {
     /// Sends an event to one extension once it listens: straight away if it already does, or when
     /// it adds its first listener. For an event that belongs to the extension's start
     /// (`runtime.onInstalled`), which comes before its worker has run.
-    func emitWhenListening(_ event: String, args: [Any], to extensionID: String) {
+    func emitWhenListening(_ event: String, args: [Any], to extensionID: String, extra: [String: Any] = [:]) {
         if subscriptions[extensionID]?.contains(event) == true {
-            emit(event, args: args, to: extensionID)
+            emit(event, args: args, extra: extra, to: extensionID)
         } else {
-            held[extensionID, default: []].append((event, args))
+            held[extensionID, default: []].append((event, args, extra))
         }
     }
 

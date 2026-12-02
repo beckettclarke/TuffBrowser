@@ -52,8 +52,23 @@ final class ExtensionContentSettings {
     /// What Tuff does for the types it has no per-site setting for.
     private static let fixedSettings: [String: String] = [
         "plugins": "block", "unsandboxedPlugins": "block",
-        "autoVerify": "allow",
     ]
+
+    private static let knownTypes: Set<String> = [
+        "cookies", "images", "javascript", "location", "plugins", "popups", "notifications",
+        "microphone", "camera", "unsandboxedPlugins", "automaticDownloads", "autoVerify",
+        "clipboard", "sound",
+    ]
+
+    /// `contentSettings.<type>.getResourceIdentifiers()`: in Chrome only `plugins` has resource
+    /// identifiers (returning an array of `{ id, description }`, empty here because Tuff has no
+    /// NPAPI/Flash plug-ins); every other content type returns `undefined` (`nil`).
+    func getResourceIdentifiers(type: String) throws -> [[String: String]]? {
+        guard Self.knownTypes.contains(type) else {
+            throw Failure("Unknown content type: \(type).")
+        }
+        return type == "plugins" ? [] : nil
+    }
 
     func get(type: String, args: [String: Any]) throws -> [String: Any] {
         let incognito = args["incognito"] as? Bool ?? false
@@ -80,6 +95,9 @@ final class ExtensionContentSettings {
             return ["setting": SiteSettings.shared.automaticDownloadsSetting(for: url, incognito: incognito)]
         case "clipboard":
             return ["setting": SiteSettings.shared.clipboardSetting(for: url, incognito: incognito)]
+        case "autoVerify":
+            let allowed = SiteSettings.shared.autoVerifyAllowed(for: url, incognito: incognito)
+            return ["setting": allowed ? "allow" : "block"]
         default:
             if let kind = Self.permissionKinds[type] {
                 let answer = Self.origin(of: url).flatMap { SitePermissions.shared.decision(origin: $0, kind: kind, incognito: incognito) }
@@ -97,7 +115,7 @@ final class ExtensionContentSettings {
         let site = try Self.parse(pattern)
 
         switch type {
-        case "javascript", "popups", "sound", "images":
+        case "javascript", "popups", "sound", "images", "autoVerify":
             guard setting == "allow" || setting == "block" else { throw Failure("Tuff can’t use “\(setting)” for \(type).") }
             let allow = setting == "allow"
             if site == nil {
@@ -111,6 +129,10 @@ final class ExtensionContentSettings {
                     let previous = SiteSettings.shared.defaultImages ?? true
                     SiteSettings.shared.defaultImages = allow
                     record(Change(type: type, key: "*", incognito: false, previous: previous), extensionID: extensionID)
+                } else if type == "autoVerify" {
+                    let previous = SiteSettings.shared.defaultAutoVerify ?? true
+                    SiteSettings.shared.defaultAutoVerify = allow
+                    record(Change(type: type, key: "*", incognito: false, previous: previous), extensionID: extensionID)
                 } else {
                     var privacy = AppSettings.shared.privacy
                     let previous = type == "javascript" ? privacy.javaScript : !privacy.blockPopups
@@ -123,11 +145,13 @@ final class ExtensionContentSettings {
                     if type == "javascript" { entry.javaScript = allow }
                     else if type == "popups" { entry.popups = allow }
                     else if type == "sound" { entry.sound = allow }
+                    else if type == "autoVerify" { entry.autoVerify = allow }
                     else { entry.images = allow }
                 }
                 record(Change(type: type, key: site.key, incognito: incognito), extensionID: extensionID)
                 if type == "sound" { Self.applySoundToOpenTabs() }
                 if type == "images" { SiteSettings.shared.rebuildContentRules() }
+                if type == "autoVerify" { SiteSettings.shared.rebuildAutoVerifyScript() }
             }
         case "cookies":
             guard ["allow", "block", "session_only"].contains(setting) else {
@@ -221,7 +245,7 @@ final class ExtensionContentSettings {
 
     private func undo(_ change: Change) {
         switch change.type {
-        case "javascript", "popups", "sound", "images":
+        case "javascript", "popups", "sound", "images", "autoVerify":
             if change.key == "*" {
                 guard let previous = change.previous else { return }
                 if change.type == "sound" {
@@ -229,6 +253,8 @@ final class ExtensionContentSettings {
                     Self.applySoundToOpenTabs()
                 } else if change.type == "images" {
                     SiteSettings.shared.defaultImages = previous ? nil : false
+                } else if change.type == "autoVerify" {
+                    SiteSettings.shared.defaultAutoVerify = previous ? nil : false
                 } else {
                     var privacy = AppSettings.shared.privacy
                     if change.type == "javascript" { privacy.javaScript = previous } else { privacy.blockPopups = !previous }
@@ -239,10 +265,12 @@ final class ExtensionContentSettings {
                     if change.type == "javascript" { entry.javaScript = nil }
                     else if change.type == "popups" { entry.popups = nil }
                     else if change.type == "sound" { entry.sound = nil }
+                    else if change.type == "autoVerify" { entry.autoVerify = nil }
                     else { entry.images = nil }
                 }
                 if change.type == "sound" { Self.applySoundToOpenTabs() }
                 if change.type == "images" { SiteSettings.shared.rebuildContentRules() }
+                if change.type == "autoVerify" { SiteSettings.shared.rebuildAutoVerifyScript() }
             }
         case "cookies":
             if change.key == "*" {

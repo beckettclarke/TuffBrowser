@@ -85,7 +85,9 @@ Every frame of every page pays for what Tuff injects, on top of what WebKit cost
   `beckettclarke/TuffBrowser` (`Updater.app` in `App/AppDelegate.swift`). Channels: stable and nightly.
   It checks only in Release builds; Debug has its own bundle ID. Settings → About has the controls.
 - Ship with `PUBLISH=1 scripts/release.sh`. The tag is `v` + `MARKETING_VERSION` and the asset is
-  `Tuff-<version>.zip`. Nightlies use `MARKETING_VERSION=0.2.0-nightly.<yyyymmdd>`, counted against the
+  `Tuff-<version>.zip`. The installer `Tuff.dmg` is made by `scripts/make-dmg.sh` (Finder lays the window out;
+  the background is `assets/dmg/background{,@2x}.png` if present, else `scripts/make-dmg-background.swift`).
+  Nightlies use `MARKETING_VERSION=0.2.0-nightly.<yyyymmdd>`, counted against the
   next version.
 - Flint reads releases without authentication, so the repo must be public for updates to be found.
 
@@ -115,6 +117,8 @@ Examples:
   the keychain treats every update as a new app and asks for the login password. The same reason
   `Web/WebCryptoKey.swift` hands WebKit its WebCrypto key from a file. `PasswordAutofill` runs in Tuff's
   content world (`WebEngine.scriptWorld`, out of the page's reach); trust the frame's `securityOrigin`, never what the page posts.
+  Which logins count as the same site comes from the Public Suffix List (`Support/PublicSuffix.swift`,
+  `scripts/update-public-suffixes.sh`), never `URL.hostParts`, which is for display only.
 - Translate (`Web/PageTranslation.swift`): Apple's Translation framework through `.translationTask`
   (`TranslationHost` in `WebCard`), or Google's keyless endpoint when the user picks it. Never send a
   page to Google without the user's choice (Settings or the card); Incognito always asks.

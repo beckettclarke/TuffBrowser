@@ -38,8 +38,12 @@ enum DownloadsPageTemplate {
   .app { display: grid; grid-template-columns: 236px minmax(0, 1fr); height: 100vh; }
 
   /* Sidebar */
-  aside { background: var(--side); border-right: .5px solid var(--line); padding: 22px 12px 12px; display: flex; flex-direction: column; gap: 1px; overflow-y: auto; }
-  aside::-webkit-scrollbar { width: 0; }
+  aside { background: var(--side); border-right: .5px solid var(--line); padding: 22px 12px 12px; display: flex; flex-direction: column; overflow: hidden; }
+  /* Everything above the divider scrolls; the Torrents / Advanced / stats block below it stays pinned. */
+  .side-scroll { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 1px; overflow-y: auto; }
+  .side-scroll::-webkit-scrollbar { width: 0; }
+  /* Short window: scroll rather than squash its rows (the spacer is the only thing that gives). */
+  .side-scroll > :not(.spacer) { flex-shrink: 0; }
   .brand { display: flex; align-items: center; gap: 9px; font: 650 17px ui-rounded, -apple-system, system-ui; padding: 0 10px 14px; }
   .brand .mark { width: 28px; height: 28px; border-radius: 8px; display: grid; place-items: center; background: var(--sel); color: var(--accent); }
   aside h3 { font: 600 10.5px -apple-system, system-ui; letter-spacing: .04em; text-transform: uppercase; color: var(--faint); margin: 14px 10px 4px; }
@@ -54,7 +58,7 @@ enum DownloadsPageTemplate {
   .stats { padding: 8px 10px 2px; display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 3px 10px; font-size: 11.5px; color: var(--dim); font-variant-numeric: tabular-nums; }
   .stats span, .stats b { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .stats b { font-weight: 600; color: var(--fg); text-align: right; }
-  .foot-side { border-top: .5px solid var(--line); margin-top: 6px; padding-top: 6px; }
+  .foot-side { flex: none; border-top: .5px solid var(--line); margin-top: 6px; padding-top: 6px; }
   .toggle-row { display: flex; align-items: center; gap: 9px; width: 100%; height: 30px; padding: 0 10px; border-radius: 8px; font-weight: 500; text-align: left; }
   .toggle-row:hover { background: var(--hover); }
   .toggle-row[hidden] { display: none; }
@@ -295,6 +299,7 @@ enum DownloadsPageTemplate {
 <body>
 <div class="app">
   <aside>
+    <div class="side-scroll">
     <div class="brand"><span class="mark" data-i="down"></span>Downloads</div>
     <nav id="views"></nav>
     <h3>Kinds</h3>
@@ -304,6 +309,7 @@ enum DownloadsPageTemplate {
     <button class="item" id="openBtn"><span class="ic" data-i="file"></span><span class="label">Open Torrent File…</span></button>
     <button class="item" id="createBtn"><span class="ic" data-i="make"></span><span class="label">Create Torrent…</span></button>
     <button class="item" id="settingsBtn"><span class="ic" data-i="gear"></span><span class="label">Download Settings</span></button>
+    </div>
     <div class="foot-side">
       <button class="toggle-row" id="torrentSwitch" title="Download torrents in Tuff"><span class="ic" data-i="magnet"></span><span class="label">Torrents <small id="torrentState">Off</small></span><span class="switch" id="torrentKnob"></span></button>
       <button class="toggle-row" id="advancedSwitch" hidden title="Show peers, trackers, pieces and every setting"><span class="ic" data-i="sliders"></span><span class="label">Advanced</span><span class="tick" id="advancedTick"></span></button>

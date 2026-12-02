@@ -67,10 +67,12 @@ final class SiteSettings {
         var automaticDownloads: String?
         /// `"allow"`, `"block"`, or `"ask"`.
         var clipboard: String?
+        /// `true` = allow, `false` = block (Chrome `contentSettings.autoVerify`).
+        var autoVerify: Bool?
 
         var isEmpty: Bool {
             javaScript == nil && popups == nil && autoplay == nil && sound == nil
-                && images == nil && cookies == nil && automaticDownloads == nil && clipboard == nil
+                && images == nil && cookies == nil && automaticDownloads == nil && clipboard == nil && autoVerify == nil
         }
     }
 
@@ -99,12 +101,17 @@ final class SiteSettings {
     var defaultClipboard: String? {
         didSet { save(); rebuildClipboardScript() }
     }
+    /// Default auto-verify (Private State Tokens) setting (nil = allow).
+    var defaultAutoVerify: Bool? {
+        didSet { save(); rebuildAutoVerifyScript() }
+    }
     @ObservationIgnored private var incognitoSites: [String: Entry] = [:]
     @ObservationIgnored private var incognitoStorageAccess: [String: Bool] = [:]
     @ObservationIgnored private let file = Paths.appSupport.appendingPathComponent("site-settings.json")
     @ObservationIgnored private let controllers = NSHashTable<WKUserContentController>.weakObjects()
     @ObservationIgnored private var activeContentRules: WKContentRuleList?
     @ObservationIgnored private var activeClipboardScript: WKUserScript?
+    @ObservationIgnored private var activeAutoVerifyScript: WKUserScript?
     @ObservationIgnored private var rulesGeneration = 0
 
     private struct Saved: Codable {
@@ -115,6 +122,7 @@ final class SiteSettings {
         var defaultCookies: String?
         var defaultAutomaticDownloads: String?
         var defaultClipboard: String?
+        var defaultAutoVerify: Bool?
     }
 
     private init() {
@@ -126,6 +134,7 @@ final class SiteSettings {
             defaultCookies = saved.defaultCookies
             defaultAutomaticDownloads = saved.defaultAutomaticDownloads
             defaultClipboard = saved.defaultClipboard
+            defaultAutoVerify = saved.defaultAutoVerify
         }
     }
 
@@ -149,6 +158,10 @@ final class SiteSettings {
         entry(for: url, incognito: incognito).clipboard ?? defaultClipboard ?? "ask"
     }
 
+    func autoVerifyAllowed(for url: URL?, incognito: Bool) -> Bool {
+        entry(for: url, incognito: incognito).autoVerify ?? defaultAutoVerify ?? true
+    }
+
     func attachContentRules(to controller: WKUserContentController) {
         controllers.add(controller)
         if let activeContentRules {
@@ -160,6 +173,88 @@ final class SiteSettings {
             controller.addUserScript(activeClipboardScript)
         } else if hasBlockedClipboardRule {
             rebuildClipboardScript()
+        }
+        if let activeAutoVerifyScript {
+            controller.addUserScript(activeAutoVerifyScript)
+        } else if hasBlockedAutoVerifyRule {
+            rebuildAutoVerifyScript()
+        }
+    }
+
+    private var hasBlockedAutoVerifyRule: Bool {
+        if defaultAutoVerify == false { return true }
+        return sites.values.contains { $0.autoVerify == false }
+            || incognitoSites.values.contains { $0.autoVerify == false }
+    }
+
+    /// Installs or removes a lightweight `.atDocumentStart` script enforcing `contentSettings.autoVerify`
+    /// `"block"` rules. Zero page overhead when no auto-verify block rules exist.
+    func rebuildAutoVerifyScript() {
+        let removeSel = NSSelectorFromString("_removeUserScript:")
+        if let old = activeAutoVerifyScript {
+            for controller in controllers.allObjects where controller.responds(to: removeSel) {
+                controller.perform(removeSel, with: old)
+            }
+            activeAutoVerifyScript = nil
+        }
+        guard hasBlockedAutoVerifyRule else { return }
+
+        let allSites = sites.merging(incognitoSites) { _, overlay in overlay }
+        func matchPatterns(for key: String) -> [String] {
+            if let p = ContentSettingPattern(pattern: key) {
+                let schemes = p.scheme == "*" ? ["http", "https"] : [p.scheme]
+                return schemes.map { "\($0)://\(p.host)/*" }
+            }
+            return ["http://\(key)/*", "https://\(key)/*", "http://*.\(key)/*", "https://*.\(key)/*"]
+        }
+
+        let include: [String]
+        let exclude: [String]
+        if defaultAutoVerify == false {
+            include = ["http://*/*", "https://*/*"]
+            exclude = allSites.compactMap { $0.value.autoVerify == true ? $0.key : nil }
+                .flatMap(matchPatterns(for:))
+        } else {
+            include = allSites.compactMap { $0.value.autoVerify == false ? $0.key : nil }
+                .flatMap(matchPatterns(for:))
+            exclude = []
+        }
+        guard !include.isEmpty else { return }
+
+        let source = #"""
+        (() => {
+          try {
+            if (typeof Document !== 'undefined') {
+              if ('hasPrivateToken' in Document.prototype) {
+                Object.defineProperty(Document.prototype, 'hasPrivateToken', { value: () => Promise.resolve(false), configurable: true });
+              }
+              if ('hasRedemptionRecord' in Document.prototype) {
+                Object.defineProperty(Document.prototype, 'hasRedemptionRecord', { value: () => Promise.resolve(false), configurable: true });
+              }
+            }
+          } catch (e) {}
+          try {
+            const origFetch = window.fetch;
+            if (typeof origFetch === 'function') {
+              window.fetch = function (input, init) {
+                if (init && typeof init === 'object' && 'privateToken' in init) {
+                  const copy = Object.assign({}, init);
+                  delete copy.privateToken;
+                  return origFetch.call(this, input, copy);
+                }
+                return origFetch.call(this, input, init);
+              };
+            }
+          } catch (e) {}
+        })();
+        """#
+        let script = ExtensionContentScripts.makeScript(
+            source: source, time: .atDocumentStart, mainFrameOnly: false,
+            include: include, exclude: exclude, world: .page
+        )
+        activeAutoVerifyScript = script
+        for controller in controllers.allObjects {
+            controller.addUserScript(script)
         }
     }
 
@@ -458,7 +553,7 @@ final class SiteSettings {
             sites: sites, storageAccess: storageAccess,
             defaultSound: defaultSound, defaultImages: defaultImages,
             defaultCookies: defaultCookies, defaultAutomaticDownloads: defaultAutomaticDownloads,
-            defaultClipboard: defaultClipboard
+            defaultClipboard: defaultClipboard, defaultAutoVerify: defaultAutoVerify
         )
         guard let data = try? JSONEncoder().encode(payload) else { return }
         try? data.write(to: file, options: .atomic)

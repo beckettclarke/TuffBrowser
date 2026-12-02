@@ -89,6 +89,9 @@ struct PermissionRequest: Identifiable {
     /// What the card names; the answer is kept for the request's origin (`SitePermissions`).
     let host: String
     let kind: SitePermissionKind
+    /// The tab's page origin (scheme, host and port) when it was asked: the card goes away
+    /// unanswered once the page moves to another origin, even on the same host.
+    var pageOrigin: String? = nil
     /// `granted` is nil when the request goes away unanswered (tab closed, page navigated).
     let respond: (_ granted: Bool?, _ remember: Bool) -> Void
 }

@@ -197,11 +197,19 @@ final class SidePanelManager {
             host = nil
             return
         }
-        if let host, host.extensionID == id {
+        // The panel uses the profile of the tab it is shown with, like the extension's content scripts in
+        // that tab: Claude's panel is claude.ai in a frame, and it only finds the claude.ai session if it
+        // uses the cookies the user signed in with. It is rebuilt when that profile changes.
+        let store = browser.selectedTab.map(browser.dataStore(for:)) ?? browser.currentProfile.dataStore
+        if let host, host.extensionID == id, host.webView.configuration.websiteDataStore === store {
             if host.requestedURL != url { host.load(url) }
         } else {
             host?.tearDown()
-            host = SidePanelHost(extensionID: id, configuration: configuration, url: url)
+            host = nil
+            // In another profile's store the page can't share the extension's web process; this also drops
+            // a related web view WebKit picked from another store (the panel being replaced, say).
+            let pageConfiguration = ExtensionManager.extensionPageConfiguration(configuration, store: store)
+            host = SidePanelHost(extensionID: id, configuration: pageConfiguration, url: url)
         }
     }
 
@@ -366,6 +374,7 @@ final class SidePanelHost: NSObject, WKNavigationDelegate, WKUIDelegate {
     init(extensionID: String, configuration: WKWebViewConfiguration, url: URL) {
         self.extensionID = extensionID
         self.requestedURL = url
+        ExtensionCookieAccess.prepareExtensionPages(configuration)
         webView = WebEngine.makeWebView(configuration: configuration)
         super.init()
         webView.navigationDelegate = self

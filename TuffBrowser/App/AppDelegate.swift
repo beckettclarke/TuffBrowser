@@ -63,6 +63,7 @@ final class AppDelegate: NSObject {
                 SiteSettings.shared.forgetIncognito()
                 ExternalAppLinks.forgetIncognito()
                 HTTPSUpgrade.forgetIncognito()
+                SiteZoom.shared.forgetIncognito()
                 // Incognito downloads leave the list with the last Incognito window.
                 DownloadManager.shared.forgetPrivateItems()
             }
@@ -420,11 +421,15 @@ extension AppDelegate: NSApplicationDelegate {
             confirmKey: (KeyboardShortcut("q", modifiers: .command), "⌘Q")
         )
         quitPromptID = prompt.id
+        ExtensionManager.shared.beginSuspendAll()
         Task { @MainActor in
             let result = await PromptPresenter.ask(prompt)
             quitPromptID = nil
             if result.checked { AppSettings.shared.behavior.confirmQuit = false }
-            guard result.confirmed else { return }
+            guard result.confirmed else {
+                ExtensionManager.shared.cancelSuspendAll()
+                return
+            }
             quitConfirmed = true
             NSApp.terminate(nil)
         }
@@ -464,6 +469,7 @@ extension AppDelegate: NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        ExtensionManager.shared.beginSuspendAll()
         mainState.saveNow(synchronously: true)
         AppSettings.shared.saveNow()
         if AppSettings.shared.privacy.clearHistoryOnQuit {
@@ -473,6 +479,7 @@ extension AppDelegate: NSApplicationDelegate {
         }
         BookmarkStore.shared.saveNow(synchronously: true)
         ExtensionSessionValues.saveIfNeeded()
+        PasswordStore.shared.flush()
         DownloadManager.shared.saveNow(quitting: true)
         SiteSettings.shared.clearSessionOnlyCookies()
         TorrentSession.shared.shutdown()

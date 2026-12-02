@@ -24,6 +24,14 @@ final class BookmarkTests: XCTestCase {
         XCTAssertTrue(store.search("nothing", limit: 5, profile: profile).isEmpty)
     }
 
+    func testMatchingKeepsPathCase() {
+        let store = BookmarkStore(file: file)
+        store.add(url: URL(string: "https://en.wikipedia.org/wiki/Apple")!, title: "Apple", profile: profile)
+        XCTAssertNotNil(store.bookmark(for: URL(string: "HTTPS://EN.Wikipedia.org/wiki/Apple/")!, profile: profile))
+        XCTAssertNil(store.bookmark(for: URL(string: "https://en.wikipedia.org/wiki/apple")!, profile: profile))
+        XCTAssertNotEqual(Bookmark.matchKey(URL(string: "https://x.com/?q=A")!), Bookmark.matchKey(URL(string: "https://x.com/?q=a")!))
+    }
+
     func testMoveReorderAndIntoFolders() {
         let store = BookmarkStore(file: file)
         let a = store.add(url: URL(string: "https://a.example")!, title: "A", profile: profile)

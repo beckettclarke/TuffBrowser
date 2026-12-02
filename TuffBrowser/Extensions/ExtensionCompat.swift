@@ -141,10 +141,20 @@ enum ExtensionCompat {
                     // placed at the top of the worker itself (modules are always strict, so this
                     // cannot change how the rest of the file is parsed).
                     if let original = try? Data(contentsOf: workerURL), !hasModuleShim(original) {
-                        var patched = Data(moduleShim.utf8)
+                        // Imports run before the importing file's own code. A worker that imports
+                        // other modules (a Vite / CRXJS `service-worker-loader.js` that is nothing
+                        // but `import './assets/worker.js'`) would run an inline shim only after
+                        // the whole extension had loaded, so those load the shim as a module first.
+                        let imports = hasStaticImports(original)
+                        var patched = Data((imports ? moduleImport : moduleShim).utf8)
                         #if DEBUG
                         if ProcessInfo.processInfo.environment["TUFF_EXT_DEBUG"] != nil {
-                            patched.append(Data(("\n" + debugShim).utf8))
+                            if imports {
+                                try? debugShim.write(to: root.appendingPathComponent(debugShimName), atomically: true, encoding: .utf8)
+                                patched.append(Data("import \"/\(debugShimName)\";\n".utf8))
+                            } else {
+                                patched.append(Data(("\n" + debugShim).utf8))
+                            }
                         }
                         #endif
                         patched.append(Data("\n".utf8))
@@ -253,16 +263,25 @@ enum ExtensionCompat {
               (background["type"] as? String) == "module",
               let worker = background["service_worker"] as? String else { return }
         let workerURL = root.appendingPathComponent(worker)
-        guard let source = try? Data(contentsOf: workerURL),
-              hasModuleShim(source),                         // has a shim…
-              !source.starts(with: Data(moduleShim.utf8)) else { return }   // …but not this one
-        // The shim ends at the end sentinel. Workers patched before there was one end at the
+        guard let source = try? Data(contentsOf: workerURL), hasModuleShim(source) else { return }
+        // A worker that loads the shim as a module gets its updates through the shim's own file.
+        if source.starts(with: Data(moduleImport.utf8)) { return }
+        // The inline shim ends at the end sentinel. Workers patched before there was one end at the
         // shim's last line, the first that reads exactly `})();`.
         let end = source.range(of: Data(moduleEnd.utf8)) ?? source.range(of: Data("\n})();\n".utf8))
         guard let end else { return }
-        var patched = Data(moduleShim.utf8)
         var rest = source[end.upperBound...]
         if rest.first == UInt8(ascii: "\n") { rest = rest.dropFirst() }
+        // Workers patched by older builds carry the shim inline even when they import other
+        // modules (so it ran too late): move them to the import.
+        var patched: Data
+        if hasStaticImports(Data(rest)) {
+            patched = Data(moduleImport.utf8)
+        } else if source.starts(with: Data(moduleShim.utf8)) {
+            return
+        } else {
+            patched = Data(moduleShim.utf8)
+        }
         patched.append(Data("\n".utf8))
         patched.append(rest)
         try? patched.write(to: workerURL, options: .atomic)
@@ -273,10 +292,24 @@ enum ExtensionCompat {
     private static let moduleStart = "// __tuff_compat_start__ (added by Tuff; replaced on update)\n"
     private static let moduleEnd = "\n// __tuff_compat_end__\n"
     private static var moduleShim: String { moduleStart + shim + moduleEnd }
+    /// What starts a module worker that has imports of its own: the shim as a module of its own
+    /// (`__tuff_compat.js`, which `patch` writes next to the manifest), evaluated before them.
+    private static let moduleImport = "import \"/\(shimName)\"; // __tuff_compat_import__ (added by Tuff)"
+    private static let debugShimName = "__tuff_debug.js"
 
-    /// Whether a module worker already starts with a copy of the shim (any version).
+    /// Whether a module worker already starts with the shim, inline or imported (any version).
     private static func hasModuleShim(_ source: Data) -> Bool {
         source.starts(with: Data(moduleStart.utf8)) || source.starts(with: Data(shim.utf8.prefix(40)))
+            || source.starts(with: Data(moduleImport.utf8))
+    }
+
+    /// Whether a worker has `import …` / `export … from` statements, which run before its own code
+    /// (`import(…)` and `import.meta` don't count).
+    static func hasStaticImports(_ source: Data) -> Bool {
+        guard let text = String(data: source, encoding: .utf8) else { return false }
+        return text.range(
+            of: #"(?:^|[;}\n])\s*(?:import\s*(?:["'{*]|[\w$]+\s*(?:,|from\b))|export\s*(?:\*|\{[^}]*\})\s*from\b)"#,
+            options: .regularExpression) != nil
     }
 
     #if DEBUG
@@ -317,7 +350,7 @@ enum ExtensionCompat {
     /// Note for editors: module workers find their copy of the shim by `moduleStart` /
     /// `moduleEnd`. (Workers patched by older builds are found by the first 40 bytes and the
     /// first line reading exactly `})();`, so keep the opening line and that rule as they are.)
-    private static let shim = """
+    static let shim = """
     // Added by Tuff: inert stand-ins for extension APIs that WebKit does not provide,
     // plus fixes for a few places where WebKit behaves differently from Chrome and Firefox.
     (() => {
@@ -414,8 +447,45 @@ enum ExtensionCompat {
         return Promise.resolve(value);
       };
       const constant = (value) => () => value;
+      const enumOf = (values) => constant(Object.freeze(values));
       const objects = {
+        // Chrome's enums for the APIs WebKit has; WebKit takes the same strings but defines few of them,
+        // and `chrome.runtime.OnInstalledReason.UPDATE` (Claude's onInstalled) is a TypeError without them.
+        runtime: {
+          OnInstalledReason: enumOf({ INSTALL: 'install', UPDATE: 'update', CHROME_UPDATE: 'chrome_update',
+            SHARED_MODULE_UPDATE: 'shared_module_update' }),
+          OnRestartRequiredReason: enumOf({ APP_UPDATE: 'app_update', OS_UPDATE: 'os_update', PERIODIC: 'periodic' }),
+          PlatformOs: enumOf({ MAC: 'mac', WIN: 'win', ANDROID: 'android', CROS: 'cros', LINUX: 'linux',
+            OPENBSD: 'openbsd', FUCHSIA: 'fuchsia' }),
+          PlatformArch: enumOf({ ARM: 'arm', ARM64: 'arm64', X86_32: 'x86-32', X86_64: 'x86-64',
+            MIPS: 'mips', MIPS64: 'mips64' }),
+        },
+        tabs: {
+          TabStatus: enumOf({ UNLOADED: 'unloaded', LOADING: 'loading', COMPLETE: 'complete' }),
+          WindowType: enumOf({ NORMAL: 'normal', POPUP: 'popup', PANEL: 'panel', APP: 'app', DEVTOOLS: 'devtools' }),
+          MutedInfoReason: enumOf({ USER: 'user', CAPTURE: 'capture', EXTENSION: 'extension' }),
+          ZoomSettingsMode: enumOf({ AUTOMATIC: 'automatic', MANUAL: 'manual', DISABLED: 'disabled' }),
+          ZoomSettingsScope: enumOf({ PER_ORIGIN: 'per-origin', PER_TAB: 'per-tab' }),
+        },
+        windows: {
+          WindowType: enumOf({ NORMAL: 'normal', POPUP: 'popup', PANEL: 'panel', APP: 'app', DEVTOOLS: 'devtools' }),
+          WindowState: enumOf({ NORMAL: 'normal', MINIMIZED: 'minimized', MAXIMIZED: 'maximized',
+            FULLSCREEN: 'fullscreen', LOCKED_FULLSCREEN: 'locked-fullscreen' }),
+          CreateType: enumOf({ NORMAL: 'normal', POPUP: 'popup', PANEL: 'panel' }),
+        },
+        notifications: {
+          TemplateType: enumOf({ BASIC: 'basic', IMAGE: 'image', LIST: 'list', PROGRESS: 'progress' }),
+          PermissionLevel: enumOf({ GRANTED: 'granted', DENIED: 'denied' }),
+        },
+        downloads: {
+          State: enumOf({ IN_PROGRESS: 'in_progress', INTERRUPTED: 'interrupted', COMPLETE: 'complete' }),
+          FilenameConflictAction: enumOf({ UNIQUIFY: 'uniquify', OVERWRITE: 'overwrite', PROMPT: 'prompt' }),
+          DangerType: enumOf({ FILE: 'file', URL: 'url', CONTENT: 'content', UNCOMMON: 'uncommon', HOST: 'host',
+            UNWANTED: 'unwanted', SAFE: 'safe', ACCEPTED: 'accepted' }),
+        },
         storage: {
+          AccessLevel: enumOf({ TRUSTED_CONTEXTS: 'TRUSTED_CONTEXTS',
+            TRUSTED_AND_UNTRUSTED_CONTEXTS: 'TRUSTED_AND_UNTRUSTED_CONTEXTS' }),
           managed: (path) => ({
             get: answer({}),
             getBytesInUse: answer(0),
@@ -423,15 +493,15 @@ enum ExtensionCompat {
             onChanged: stub(path + '.onChanged', true),
           }),
         },
-        // Chrome's published limits, for extensions that size their rule sets by them (WebKit
-        // leaves them undefined, and `n < undefined` is always false).
+        // WebKit's actual DNR limits (WebExtensionConstants.h + ExtensionDNR), for extensions
+        // that size their rule sets by them (WebKit leaves most undefined, and `n < undefined` is false).
         declarativeNetRequest: {
           MAX_NUMBER_OF_DYNAMIC_RULES: constant(30000),
-          MAX_NUMBER_OF_UNSAFE_DYNAMIC_RULES: constant(5000),
-          MAX_NUMBER_OF_DYNAMIC_AND_SESSION_RULES: constant(5000),
-          MAX_NUMBER_OF_SESSION_RULES: constant(5000),
-          MAX_NUMBER_OF_UNSAFE_SESSION_RULES: constant(5000),
-          MAX_NUMBER_OF_REGEX_RULES: constant(1000),
+          MAX_NUMBER_OF_UNSAFE_DYNAMIC_RULES: constant(30000),
+          MAX_NUMBER_OF_DYNAMIC_AND_SESSION_RULES: constant(30000),
+          MAX_NUMBER_OF_SESSION_RULES: constant(30000),
+          MAX_NUMBER_OF_UNSAFE_SESSION_RULES: constant(30000),
+          MAX_NUMBER_OF_REGEX_RULES: constant(30000),
           MAX_NUMBER_OF_STATIC_RULESETS: constant(100),
           MAX_NUMBER_OF_ENABLED_STATIC_RULESETS: constant(50),
           MAX_NUMBER_OF_DISABLED_STATIC_RULES: constant(5000),
@@ -440,11 +510,31 @@ enum ExtensionCompat {
           MAX_GETMATCHEDRULES_CALLS_PER_INTERVAL: constant(20),
           DYNAMIC_RULESET_ID: constant('_dynamic'),
           SESSION_RULESET_ID: constant('_session'),
+          // Rules are often written with these (Claude builds its header rule from `RuleActionType.MODIFY_HEADERS`).
+          RuleActionType: enumOf({ BLOCK: 'block', REDIRECT: 'redirect', ALLOW: 'allow',
+            UPGRADE_SCHEME: 'upgradeScheme', MODIFY_HEADERS: 'modifyHeaders', ALLOW_ALL_REQUESTS: 'allowAllRequests' }),
+          HeaderOperation: enumOf({ APPEND: 'append', SET: 'set', REMOVE: 'remove' }),
+          ResourceType: enumOf({ MAIN_FRAME: 'main_frame', SUB_FRAME: 'sub_frame',
+            STYLESHEET: 'stylesheet', SCRIPT: 'script', IMAGE: 'image', FONT: 'font', OBJECT: 'object',
+            XMLHTTPREQUEST: 'xmlhttprequest', PING: 'ping', CSP_REPORT: 'csp_report', MEDIA: 'media',
+            WEBSOCKET: 'websocket', WEBTRANSPORT: 'webtransport', WEBBUNDLE: 'webbundle', OTHER: 'other' }),
+          DomainType: enumOf({ FIRST_PARTY: 'firstParty', THIRD_PARTY: 'thirdParty' }),
+          RequestMethod: enumOf({ CONNECT: 'connect', DELETE: 'delete', GET: 'get', HEAD: 'head',
+            OPTIONS: 'options', PATCH: 'patch', POST: 'post', PUT: 'put', OTHER: 'other' }),
+          UnsupportedRegexReason: enumOf({ SYNTAX_ERROR: 'syntaxError',
+            MEMORY_LIMIT_EXCEEDED: 'memoryLimitExceeded' }),
         },
-        // Legacy (MV2) and synchronous: the extension's own open pages. Never more than none
-        // that the caller could script directly in WebKit, so an empty list.
+        // Legacy (MV2) and synchronous: delegates to extension.getViews({ type: 'tab' }) when available.
         extension: {
-          getExtensionTabs: () => () => [],
+          getExtensionTabs: () => (windowId) => {
+            try {
+              const ext = scope.chrome && scope.chrome.extension || scope.browser && scope.browser.extension;
+              if (ext && typeof ext.getViews === 'function') {
+                return ext.getViews(typeof windowId === 'number' ? { type: 'tab', windowId } : { type: 'tab' }) || [];
+              }
+            } catch (e) {}
+            return [];
+          },
         },
       };
 
@@ -631,6 +721,17 @@ enum ExtensionCompat {
       //   webNavigation). Extensions that build a tree of frames could not attach those frames.
       // - `initiator` (Chrome) is missing and `documentUrl` / `originUrl` (Firefox) are empty, so
       //   an extension could not tell which page made a request, or whether it was third-party.
+      const webRequestIndex = new Map();
+      const webRequestOrder = [];
+      const rememberWebRequest = (details) => {
+        if (!details || details.requestId === undefined || typeof details.url !== 'string') return;
+        const key = String(details.requestId);
+        if (!webRequestIndex.has(key)) {
+          webRequestOrder.push(key);
+          if (webRequestOrder.length > 512) webRequestIndex.delete(webRequestOrder.shift());
+        }
+        webRequestIndex.set(key, { url: details.url, tabId: details.tabId });
+      };
       if (privileged) {
         const isEvent = (event) => event && typeof event === 'object' && typeof event.addListener === 'function';
         // tabId -> { page: WebKit's id for the page frame, urls: Map(frameId -> document URL) }
@@ -687,6 +788,46 @@ enum ExtensionCompat {
           try { for (const name of names) details[name] = changes[name]; } catch (e) {}
           return names.every((name) => details[name] === changes[name]) ? details : Object.assign({}, details, changes);
         };
+        // WebKit cannot apply blocking results. Tell onActionIgnored about the modifications it
+        // drops, using Chrome's action names (there is no action name for cancellation).
+        const ignoredReporters = new WeakMap();
+        const ignoredReporter = (webRequest) => {
+          const existing = ignoredReporters.get(webRequest);
+          if (existing) return existing;
+          let native = false;
+          try { native = isEvent(webRequest.onActionIgnored); } catch (e) {}
+          const listeners = new Set();
+          const reporter = {
+            custom: !native,
+            report: (name, details, result) => {
+              if (native || !result || typeof result !== 'object' || !details || details.requestId === undefined) return;
+              const actions = [];
+              if ((name === 'onBeforeRequest' || name === 'onHeadersReceived') && typeof result.redirectUrl === 'string') actions.push('redirect');
+              if (name === 'onBeforeSendHeaders' && Array.isArray(result.requestHeaders)) actions.push('request_headers');
+              if (name === 'onHeadersReceived' && Array.isArray(result.responseHeaders)) actions.push('response_headers');
+              if (name === 'onAuthRequired' && result.authCredentials && typeof result.authCredentials === 'object') actions.push('auth_credentials');
+              if (!actions.length || !listeners.size) return;
+              const requestId = String(details.requestId);
+              Promise.resolve().then(() => {
+                for (const action of actions) {
+                  for (const fn of [...listeners]) {
+                    try { fn({ requestId, action }); } catch (e) {}
+                  }
+                }
+              });
+            },
+          };
+          if (!native) {
+            add(webRequest, 'onActionIgnored', {
+              addListener: (fn) => { if (typeof fn === 'function') listeners.add(fn); },
+              removeListener: (fn) => { listeners.delete(fn); },
+              hasListener: (fn) => listeners.has(fn),
+              hasListeners: () => listeners.size > 0,
+            });
+          }
+          ignoredReporters.set(webRequest, reporter);
+          return reporter;
+        };
         // Keeps `frames` current for every frame load, whatever the extension itself listens to.
         // Added with the extension's first webRequest listener, so extensions that never use
         // webRequest don't get woken for every request.
@@ -715,7 +856,9 @@ enum ExtensionCompat {
           let webRequest;
           try { webRequest = root.webRequest; } catch (e) { continue; }
           if (!webRequest || typeof webRequest !== 'object') continue;
+          const ignored = ignoredReporter(webRequest);
           for (const name of events.webRequest) {
+            if (name === 'onActionIgnored' && ignored.custom) continue;
             let event;
             try { event = webRequest[name]; } catch (e) { continue; }
             if (!isEvent(event) || event.addListener.__tuff) continue;
@@ -726,6 +869,7 @@ enum ExtensionCompat {
             const tolerant = (listener, filter, ...rest) => {
               if (typeof listener !== 'function') return addListener(listener, filter, ...rest);
               startTracking(webRequest, root);
+              const blocking = ignored.custom && rest.some((options) => Array.isArray(options) && (options.includes('blocking') || options.includes('asyncBlocking')));
               let wanted = null;
               if (filter && typeof filter === 'object' && Array.isArray(filter.types)) {
                 wanted = new Set(filter.types);
@@ -738,8 +882,26 @@ enum ExtensionCompat {
               const wrapper = function (details, ...more) {
                 if (name === 'onBeforeRequest') observe(details);
                 details = fixDetails(details);
+                rememberWebRequest(details);
                 if (wanted && details && !wanted.has(details.type)) return undefined;
-                return listener.call(this, details, ...more);
+                if (blocking && details && typeof details.url === 'string' && typeof scope.__tuffWRWasHandled === 'function' && scope.__tuffWRWasHandled(name, details.url)) {
+                  return undefined;
+                }
+                if (blocking) {
+                  more = more.map((callback) => {
+                    if (typeof callback !== 'function') return callback;
+                    return (...args) => {
+                      if (args.length) ignored.report(name, details, args[0]);
+                      return callback(...args);
+                    };
+                  });
+                }
+                const result = listener.call(this, details, ...more);
+                if (blocking) {
+                  if (result && typeof result.then === 'function') result.then((value) => ignored.report(name, details, value), () => {});
+                  else ignored.report(name, details, result);
+                }
+                return result;
               };
               const list = wrappers.get(listener) || [];
               list.push(wrapper);
@@ -943,6 +1105,7 @@ enum ExtensionCompat {
           'search', 'userScripts', 'tabGroups', 'contextualIdentities', 'contentSettings', 'find', 'omnibox',
           'theme', 'privacy', 'proxy', 'fontSettings', 'browserSettings', 'bookmarks', 'readingList', 'declarativeContent',
           'captivePortal', 'system.display', 'dns', 'pageCapture', 'debugger', 'webAuthenticationProxy', 'tabHide',
+          'tabCapture', 'desktopCapture', 'gcm', 'pkcs11',
         ]);
         for (const { root, label } of roots) {
           let tabs;
@@ -1076,9 +1239,9 @@ enum ExtensionCompat {
               const requestId = msg.ttsRequestId;
               args.push((ev) => { call('ttsEngine', 'sendTtsEvent', { requestId, event: ev || {} }).catch(() => {}); });
             }
-            // User script messaging: resolve sender.tab from tab index.
+            // User script / external connect messaging: resolve sender.tab from tab index.
             if (typeof msg.senderTabIndex === 'number') {
-              const sender = msg.__tuffEvent === 'runtime.__userScriptConnect' ? args[2] : args[1];
+              const sender = (msg.__tuffEvent === 'runtime.__userScriptConnect' || msg.__tuffEvent === 'runtime.__externalConnect') ? args[2] : args[1];
               if (sender && typeof sender === 'object') {
                 try {
                   const all = await root.tabs.query({});
@@ -1087,14 +1250,33 @@ enum ExtensionCompat {
                 } catch (e) {}
               }
             }
+            if (typeof msg.dnrTabIndex === 'number' && args[0] && args[0].request && typeof args[0].request === 'object') {
+              let tabId = -1;
+              try {
+                const all = await root.tabs.query({});
+                const tab = all.find((t) => t.index === msg.dnrTabIndex);
+                if (tab) tabId = tab.id;
+              } catch (e) {}
+              args[0].request.tabId = tabId;
+            }
             if (msg.userScriptReply !== undefined) {
               args.push(msg.userScriptReply);
+            }
+            // runtime.onMessageExternal: the request to answer.
+            if (msg.externalRequest !== undefined) {
+              args.push(msg.externalRequest);
             }
             if (msg.filenameRequest !== undefined) {
               args.push(msg.filenameRequest);
             }
             if (msg.proxyRequestId !== undefined) {
               args.push(msg.proxyRequestId);
+            }
+            if (msg.authRequest !== undefined) {
+              args.push(msg.authRequest);
+            }
+            if (msg.blockingWebRequest !== undefined) {
+              args.push(msg.blockingWebRequest);
             }
             if (typeof msg.menuTabIndex === 'number') {
               let tab;
@@ -1139,7 +1321,7 @@ enum ExtensionCompat {
             }
             pins.push(object);
           };
-          nativeEventsIn('webNavigation', ['onHistoryStateUpdated', 'onReferenceFragmentUpdated', 'onCreatedNavigationTarget']);
+          nativeEventsIn('webNavigation', ['onHistoryStateUpdated', 'onReferenceFragmentUpdated', 'onCreatedNavigationTarget', 'onTabReplaced']);
           nativeEventsIn('tabs', ['onZoomChange']);
           nativeEventsIn('windows', ['onBoundsChanged']);
           const implement = (name, methods) => {
@@ -1245,6 +1427,23 @@ enum ExtensionCompat {
               return 'https://' + id + '.chromiumapp.org/' + p;
             },
             launchWebAuthFlow: api((details) => call('identity', 'launchWebAuthFlow', details)),
+            getAuthToken: (details, callback) => {
+              if (typeof details === 'function') { callback = details; details = {}; }
+              const promise = call('identity', 'getAuthToken', { details: details && typeof details === 'object' ? details : {} });
+              if (typeof callback !== 'function') return promise;
+              promise.then(
+                (res) => { try { callback(res && res.token, res && res.grantedScopes); } catch (e) {} },
+                (err) => {
+                  try { Object.defineProperty(root.runtime, 'lastError', { configurable: true, get: () => ({ message: String((err && err.message) || err) }) }); } catch (e) {}
+                  try { callback(undefined, undefined); } finally { try { delete root.runtime.lastError; } catch (e) {} }
+                }
+              );
+              return undefined;
+            },
+            removeCachedAuthToken: api((details) => call('identity', 'removeCachedAuthToken', { token: details && details.token })),
+            clearAllCachedAuthTokens: api(() => call('identity', 'clearAllCachedAuthTokens', {})),
+            getProfileUserInfo: api((details) => call('identity', 'getProfileUserInfo', details && typeof details === 'object' ? details : {})),
+            getAccounts: api(() => call('identity', 'getAccounts', {})),
             onSignInChanged: event('identity.onSignInChanged'),
           });
           const determiningListeners = new Set();
@@ -1722,7 +1921,10 @@ enum ExtensionCompat {
             get: api((details) => call('contentSettings', 'get', Object.assign({}, details, { type: type }))),
             set: api((details) => call('contentSettings', 'set', Object.assign({}, details, { type: type }))),
             clear: api((details) => call('contentSettings', 'clear', Object.assign({}, details, { type: type }))),
-            getResourceIdentifiers: api(() => undefined),
+            getResourceIdentifiers: api(async () => {
+              const res = await call('contentSettings', 'getResourceIdentifiers', { type: type });
+              return res === null ? undefined : res;
+            }),
           });
           const contentSettings = {
             Scope: { REGULAR: 'regular', INCOGNITO_SESSION_ONLY: 'incognito_session_only' },
@@ -1764,6 +1966,150 @@ enum ExtensionCompat {
               return new Blob([text], { type: 'multipart/related' });
             }),
           });
+
+          // chrome.tabCapture & chrome.desktopCapture (ExtensionCapture): live canvas-backed
+          // MediaStreams from tabs (WKWebView snapshots) or screens/windows (ScreenCaptureKit),
+          // plus Tuff's custom picker card for chooseDesktopMedia / cancelChooseDesktopMedia.
+          const createCaptureStream = (info, constraints) => {
+            if (typeof document === 'undefined') throw new Error('MediaStream capture requires a document context.');
+            const canvas = document.createElement('canvas');
+            canvas.width = (info && info.width) || 1280;
+            canvas.height = (info && info.height) || 720;
+            const ctx = canvas.getContext('2d');
+            const fps = (info && info.fps) || 15;
+            if (typeof canvas.captureStream !== 'function') throw new Error('Canvas captureStream is unavailable.');
+            const stream = canvas.captureStream(fps);
+            const wantsAudio = !!(constraints && constraints.audio);
+            let audioCtx = null;
+            if (wantsAudio && typeof AudioContext === 'function') {
+              try {
+                audioCtx = new AudioContext();
+                const dest = audioCtx.createMediaStreamDestination();
+                for (const track of dest.stream.getAudioTracks()) stream.addTrack(track);
+              } catch (e) {}
+            }
+            const captureId = info.captureId;
+            let stopped = false;
+            const stopAll = () => {
+              if (stopped) return;
+              stopped = true;
+              if (audioCtx) { try { audioCtx.close(); } catch (e) {} audioCtx = null; }
+              call('tabCapture', 'stop', { captureId }).catch(() => {});
+            };
+            for (const track of stream.getTracks()) {
+              const origStop = track.stop.bind(track);
+              track.stop = () => { stopAll(); return origStop(); };
+              track.addEventListener('ended', stopAll, { once: true });
+            }
+            const interval = Math.max(33, Math.round(1000 / fps));
+            const pump = async () => {
+              while (!stopped) {
+                const started = Date.now();
+                try {
+                  const dataURL = await call('tabCapture', 'frame', { captureId });
+                  if (stopped) break;
+                  if (typeof dataURL === 'string' && ctx) {
+                    await new Promise((resolve) => {
+                      const img = new Image();
+                      img.onload = () => {
+                        try { ctx.drawImage(img, 0, 0, canvas.width, canvas.height); } catch (e) {}
+                        resolve();
+                      };
+                      img.onerror = resolve;
+                      img.src = dataURL;
+                    });
+                  }
+                } catch (e) {
+                  stopAll();
+                  break;
+                }
+                const wait = Math.max(10, interval - (Date.now() - started));
+                await new Promise((r) => setTimeout(r, wait));
+              }
+            };
+            pump();
+            return stream;
+          };
+          implement('tabCapture', {
+            capture: api(async (options) => {
+              const opts = options && typeof options === 'object' ? Object.assign({}, options) : {};
+              const info = await call('tabCapture', 'startActive', opts);
+              return createCaptureStream(info, opts);
+            }),
+            getCapturedTabs: api(async () => {
+              const list = (await call('tabCapture', 'getCapturedTabs', {})) || [];
+              let tabs = [];
+              try { tabs = (await root.tabs.query({})) || []; } catch (e) {}
+              return list.map((item) => {
+                const tab = tabs.find((t) => t.index === item.tabIndex);
+                return { tabId: tab ? tab.id : -1, status: item.status, fullscreen: !!item.fullscreen };
+              });
+            }),
+            getMediaStreamId: api(async (options) => {
+              const opts = options && typeof options === 'object' ? options : {};
+              const payload = {};
+              if (typeof opts.targetTabId === 'number') payload.targetTabIndex = await indexOf(opts.targetTabId);
+              if (typeof opts.consumerTabId === 'number') payload.consumerTabIndex = await indexOf(opts.consumerTabId);
+              return call('tabCapture', 'getMediaStreamId', payload);
+            }),
+            onStatusChanged: event('tabCapture.onStatusChanged'),
+          });
+          let nextDesktopRequestId = 1;
+          implement('desktopCapture', {
+            chooseDesktopMedia: (sources, targetTab, callback) => {
+              if (typeof targetTab === 'function') { callback = targetTab; targetTab = undefined; }
+              const requestId = nextDesktopRequestId++;
+              Promise.resolve().then(async () => {
+                let targetTabIndex;
+                if (targetTab && typeof targetTab.id === 'number') {
+                  try { targetTabIndex = await indexOf(targetTab.id); } catch (e) {}
+                }
+                const res = await call('desktopCapture', 'chooseDesktopMedia', {
+                  requestId,
+                  sources: Array.isArray(sources) ? sources : [],
+                  targetTabIndex,
+                });
+                const streamId = (res && typeof res.streamId === 'string') ? res.streamId : '';
+                const opts = (res && res.options && typeof res.options === 'object') ? res.options : { canRequestAudioTrack: false };
+                if (typeof callback === 'function') { try { callback(streamId, opts); } catch (e) {} }
+              }).catch(() => {
+                if (typeof callback === 'function') { try { callback('', { canRequestAudioTrack: false }); } catch (e) {} }
+              });
+              return requestId;
+            },
+            cancelChooseDesktopMedia: (requestId) => {
+              if (typeof requestId === 'number') {
+                call('desktopCapture', 'cancelChooseDesktopMedia', { requestId }).catch(() => {});
+              }
+            },
+            DesktopCaptureSourceType: { SCREEN: 'screen', WINDOW: 'window', TAB: 'tab', AUDIO: 'audio' },
+          });
+          if (typeof navigator !== 'undefined' && navigator.mediaDevices && typeof navigator.mediaDevices.getUserMedia === 'function'
+              && !navigator.mediaDevices.getUserMedia.__tuffCapture) {
+            const origGUM = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+            const extractStreamId = (constraints) => {
+              if (!constraints || typeof constraints !== 'object') return null;
+              for (const key of ['video', 'audio']) {
+                const part = constraints[key];
+                if (!part || typeof part !== 'object') continue;
+                const m = part.mandatory || part;
+                const src = m.chromeMediaSource;
+                if ((src === 'tab' || src === 'desktop') && typeof m.chromeMediaSourceId === 'string' && m.chromeMediaSourceId) {
+                  return m.chromeMediaSourceId;
+                }
+              }
+              return null;
+            };
+            const wrappedGUM = async (constraints) => {
+              const streamId = extractStreamId(constraints);
+              if (!streamId) return origGUM(constraints);
+              const info = await call('tabCapture', 'startStream', { streamId, constraints });
+              return createCaptureStream(info, constraints);
+            };
+            wrappedGUM.__tuffCapture = true;
+            add(navigator.mediaDevices, 'getUserMedia', wrappedGUM);
+            pins.push(navigator.mediaDevices);
+          }
 
           // chrome.debugger: Tuff answers the DevTools protocol commands extensions drive pages with
           // (ExtensionDebugger). Tabs only. Tuff keeps sessions by the extension's tab id, which
@@ -2067,6 +2413,779 @@ enum ExtensionCompat {
             },
           }));
           fill('runtime', 'onBrowserUpdateAvailable', event('runtime.onBrowserUpdateAvailable'));
+          fill('runtime', 'onSuspend', event('runtime.onSuspend'));
+          fill('runtime', 'onSuspendCanceled', event('runtime.onSuspendCanceled'));
+          // Firefox webRequest.getSecurityInfo(requestId, options).
+          fill('webRequest', 'getSecurityInfo', api(async (requestId, options) => {
+            const entry = webRequestIndex.get(String(requestId));
+            if (!entry) return { state: 'insecure', isUntrusted: false, certificates: [] };
+            let tabIndex;
+            if (typeof entry.tabId === 'number' && entry.tabId >= 0) {
+              try { tabIndex = await indexOf(entry.tabId); } catch (e) {}
+            }
+            return call('webRequest', 'getSecurityInfo', {
+              url: entry.url,
+              tabIndex,
+              options: options && typeof options === 'object' ? options : {},
+            });
+          }));
+
+          // Blocking webRequest.onAuthRequired (authCredentials / cancel) via Tab+Web's challenge hook.
+          let wrAuth;
+          try { wrAuth = root.webRequest && root.webRequest.onAuthRequired; } catch (e) {}
+          if (wrAuth && typeof wrAuth.addListener === 'function' && !wrAuth.__tuffBlockingAuth) {
+            const blockingAuthListeners = new Map();
+            const authSource = event('webRequest.__blockingAuthRequired');
+            const handleBlockingAuth = (details, requestId) => {
+              if (!blockingAuthListeners.size) {
+                call('webRequest', 'replyBlockingAuth', { requestId, response: null }).catch(() => {});
+                return;
+              }
+              let settled = false;
+              const finishAuth = (resp) => {
+                if (settled) return;
+                settled = true;
+                call('webRequest', 'replyBlockingAuth', { requestId, response: resp && typeof resp === 'object' ? resp : null }).catch(() => {});
+              };
+              const list = [...blockingAuthListeners.entries()];
+              let idx = 0;
+              const next = () => {
+                if (settled) return;
+                if (idx >= list.length) { finishAuth(null); return; }
+                const [fn, entry] = list[idx++];
+                try {
+                  if (entry.isAsync) {
+                    let called = false;
+                    const asyncCb = (resp) => {
+                      if (called) return;
+                      called = true;
+                      if (resp && (resp.cancel || resp.authCredentials)) finishAuth(resp);
+                      else next();
+                    };
+                    const out = fn(details, asyncCb);
+                    if (out && typeof out.then === 'function') {
+                      out.then((v) => asyncCb(v), () => next());
+                    }
+                  } else {
+                    const out = fn(details);
+                    if (out && typeof out.then === 'function') {
+                      out.then((v) => {
+                        if (v && (v.cancel || v.authCredentials)) finishAuth(v);
+                        else next();
+                      }, () => next());
+                    } else if (out && (out.cancel || out.authCredentials)) {
+                      finishAuth(out);
+                    } else {
+                      next();
+                    }
+                  }
+                } catch (e) { next(); }
+              };
+              next();
+            };
+            const syncBlockingAuth = () => {
+              if (!blockingAuthListeners.size) {
+                authSource.removeListener(handleBlockingAuth);
+                call('webRequest', 'unregisterBlockingAuth', {}).catch(() => {});
+                return;
+              }
+              const urls = [];
+              let types = null;
+              for (const entry of blockingAuthListeners.values()) {
+                if (entry.filter && Array.isArray(entry.filter.urls)) urls.push(...entry.filter.urls);
+                if (entry.filter && Array.isArray(entry.filter.types)) {
+                  types = types ? [...new Set([...types, ...entry.filter.types])] : [...entry.filter.types];
+                }
+              }
+              authSource.addListener(handleBlockingAuth);
+              call('webRequest', 'registerBlockingAuth', { urls: urls.length ? urls : ['<all_urls>'], types }).catch(() => {});
+            };
+            const origAuthAdd = wrAuth.addListener;
+            const origAuthRemove = typeof wrAuth.removeListener === 'function' ? wrAuth.removeListener : () => {};
+            const origAuthHas = typeof wrAuth.hasListener === 'function' ? wrAuth.hasListener : () => false;
+            add(wrAuth, 'addListener', (fn, filter, ...rest) => {
+              const specs = rest.find((r) => Array.isArray(r)) || [];
+              const isBlocking = specs.includes('blocking') || specs.includes('asyncBlocking');
+              if (typeof fn === 'function' && isBlocking) {
+                blockingAuthListeners.set(fn, { filter: filter && typeof filter === 'object' ? filter : {}, isAsync: specs.includes('asyncBlocking') });
+                syncBlockingAuth();
+              }
+              return origAuthAdd(fn, filter, ...rest);
+            });
+            add(wrAuth, 'removeListener', (fn, ...rest) => {
+              if (blockingAuthListeners.delete(fn)) syncBlockingAuth();
+              return origAuthRemove(fn, ...rest);
+            });
+            add(wrAuth, 'hasListener', (fn, ...rest) => blockingAuthListeners.has(fn) || origAuthHas(fn, ...rest));
+            wrAuth.__tuffBlockingAuth = true;
+            pins.push(wrAuth);
+          }
+
+          // Blocking webRequest.onBeforeRequest / onBeforeSendHeaders / onHeadersReceived + Firefox filterResponseData.
+          if (root.webRequest && typeof root.webRequest === 'object') {
+            const recentBlockingHandled = new Map();
+            const markBlockingHandled = (phase, url) => {
+              const now = Date.now();
+              if (recentBlockingHandled.size > 128) {
+                for (const [k, t] of recentBlockingHandled) { if (now - t > 2500) recentBlockingHandled.delete(k); }
+              }
+              recentBlockingHandled.set(phase + '\0' + String(url || ''), now);
+            };
+            scope.__tuffWRWasHandled = (phase, url) => {
+              const t = recentBlockingHandled.get(phase + '\0' + String(url || ''));
+              return typeof t === 'number' && (Date.now() - t) < 2000;
+            };
+
+            const blockingPhases = [
+              ['onBeforeRequest', 'webRequest.__blockingBeforeRequest'],
+              ['onBeforeSendHeaders', 'webRequest.__blockingBeforeSendHeaders'],
+              ['onHeadersReceived', 'webRequest.__blockingHeadersReceived'],
+            ];
+            for (const [phaseName, eventName] of blockingPhases) {
+              let wrEv;
+              try { wrEv = root.webRequest[phaseName]; } catch (e) {}
+              if (!wrEv || typeof wrEv.addListener !== 'function' || wrEv.__tuffBlockingPhase) continue;
+              const blockingMap = new Map();
+              const phaseSource = event(eventName);
+              const handleBlocking = (details, requestId) => {
+                if (details && typeof details.url === 'string') markBlockingHandled(phaseName, details.url);
+                rememberWebRequest(details);
+                if (!blockingMap.size) {
+                  call('webRequest', 'replyBlocking', { requestId, response: null }).catch(() => {});
+                  return;
+                }
+                let settled = false;
+                const finishPhase = (resp) => {
+                  if (settled) return;
+                  settled = true;
+                  call('webRequest', 'replyBlocking', { requestId, response: resp && typeof resp === 'object' ? resp : null }).catch(() => {});
+                };
+                const list = [...blockingMap.entries()];
+                let idx = 0;
+                const hasAction = (v) => v && typeof v === 'object' && (
+                  v.cancel === true || typeof v.redirectUrl === 'string' ||
+                  Array.isArray(v.requestHeaders) || Array.isArray(v.responseHeaders)
+                );
+                const next = () => {
+                  if (settled) return;
+                  if (idx >= list.length) { finishPhase(null); return; }
+                  const [fn] = list[idx++];
+                  try {
+                    const out = fn(details);
+                    if (out && typeof out.then === 'function') {
+                      out.then((v) => { if (hasAction(v)) finishPhase(v); else next(); }, () => next());
+                    } else if (hasAction(out)) {
+                      finishPhase(out);
+                    } else {
+                      next();
+                    }
+                  } catch (e) { next(); }
+                };
+                next();
+              };
+              const syncPhase = () => {
+                if (!blockingMap.size) {
+                  phaseSource.removeListener(handleBlocking);
+                  call('webRequest', 'unregisterBlocking', { phase: phaseName }).catch(() => {});
+                  return;
+                }
+                const urls = [];
+                let types = null;
+                const specs = new Set();
+                for (const entry of blockingMap.values()) {
+                  if (entry.filter && Array.isArray(entry.filter.urls)) urls.push(...entry.filter.urls);
+                  if (entry.filter && Array.isArray(entry.filter.types)) {
+                    types = types ? [...new Set([...types, ...entry.filter.types])] : [...entry.filter.types];
+                  }
+                  for (const s of entry.specs) specs.add(s);
+                }
+                phaseSource.addListener(handleBlocking);
+                call('webRequest', 'registerBlocking', {
+                  phase: phaseName,
+                  urls: urls.length ? urls : ['<all_urls>'],
+                  types,
+                  extraInfoSpec: [...specs],
+                }).catch(() => {});
+              };
+              const origAdd = wrEv.addListener;
+              const origRemove = typeof wrEv.removeListener === 'function' ? wrEv.removeListener : () => {};
+              const origHas = typeof wrEv.hasListener === 'function' ? wrEv.hasListener : () => false;
+              add(wrEv, 'addListener', (fn, filter, ...rest) => {
+                const specs = rest.find((r) => Array.isArray(r)) || [];
+                const isBlocking = specs.includes('blocking') || specs.includes('asyncBlocking');
+                if (typeof fn === 'function' && isBlocking) {
+                  blockingMap.set(fn, { filter: filter && typeof filter === 'object' ? filter : {}, specs });
+                  syncPhase();
+                }
+                return origAdd(fn, filter, ...rest);
+              });
+              add(wrEv, 'removeListener', (fn, ...rest) => {
+                if (blockingMap.delete(fn)) syncPhase();
+                return origRemove(fn, ...rest);
+              });
+              add(wrEv, 'hasListener', (fn, ...rest) => blockingMap.has(fn) || origHas(fn, ...rest));
+              wrEv.__tuffBlockingPhase = true;
+              pins.push(wrEv);
+            }
+
+            // Firefox webRequest.filterResponseData(requestId) -> StreamFilter.
+            if (absent(root.webRequest, 'filterResponseData')) {
+              const activeFilters = new Map();
+              const filterSource = event('webRequest.__filterData');
+              let filterListening = false;
+              const bytesToB64 = (u8) => {
+                let bin = '';
+                for (let i = 0; i < u8.length; i += 0x8000) bin += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000));
+                return btoa(bin);
+              };
+              const b64ToBytes = (b64) => {
+                const bin = atob(b64 || '');
+                const u8 = new Uint8Array(bin.length);
+                for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
+                return u8;
+              };
+              const concatChunks = (chunks) => {
+                const total = chunks.reduce((n, c) => n + c.byteLength, 0);
+                const out = new Uint8Array(total);
+                let off = 0;
+                for (const c of chunks) { out.set(c, off); off += c.byteLength; }
+                return out;
+              };
+              const onFilterData = (payload) => {
+                if (!payload || !payload.requestId) return;
+                const filter = activeFilters.get(String(payload.requestId));
+                if (!filter) return;
+                filter.__receive(b64ToBytes(payload.dataBase64 || ''));
+              };
+              add(root.webRequest, 'filterResponseData', (requestId) => {
+                const id = String(requestId);
+                if (!filterListening) {
+                  filterListening = true;
+                  filterSource.addListener(onFilterData);
+                }
+                const written = [];
+                let pendingIncoming = null;
+                let finished = false;
+                let status = 'uninitialized';
+                let errorText = '';
+                const finishWith = (mode, bytes) => {
+                  if (finished) return;
+                  finished = true;
+                  activeFilters.delete(id);
+                  call('webRequest', 'finishResponseFilter', {
+                    requestId: id,
+                    mode,
+                    dataBase64: bytes ? bytesToB64(bytes) : '',
+                  }).catch(() => {});
+                };
+                const filter = {
+                  get status() { return status; },
+                  get error() { return errorText; },
+                  onstart: null,
+                  ondata: null,
+                  onstop: null,
+                  onerror: null,
+                  write(data) {
+                    if (status === 'closed' || status === 'disconnected' || status === 'failed') {
+                      throw new Error('StreamFilter is not writable in state ' + status);
+                    }
+                    let u8;
+                    if (data instanceof ArrayBuffer) u8 = new Uint8Array(data.slice(0));
+                    else if (ArrayBuffer.isView(data)) u8 = new Uint8Array(data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength));
+                    else throw new TypeError('StreamFilter.write requires an ArrayBuffer or ArrayBufferView');
+                    written.push(u8);
+                  },
+                  close() {
+                    if (finished) return;
+                    status = 'closed';
+                    finishWith('replace', concatChunks(written));
+                  },
+                  disconnect() {
+                    if (finished) return;
+                    status = 'disconnected';
+                    const parts = pendingIncoming ? [...written, pendingIncoming] : [...written];
+                    pendingIncoming = null;
+                    finishWith('passthrough', concatChunks(parts));
+                  },
+                  suspend() {
+                    if (status === 'transferringdata' || status === 'uninitialized') status = 'suspended';
+                  },
+                  resume() {
+                    if (status !== 'suspended') return;
+                    status = 'transferringdata';
+                    if (pendingIncoming !== null) {
+                      const bytes = pendingIncoming;
+                      pendingIncoming = null;
+                      filter.__deliver(bytes);
+                    }
+                  },
+                  __receive(bytes) {
+                    if (finished) return;
+                    if (status === 'suspended') {
+                      pendingIncoming = bytes;
+                      return;
+                    }
+                    status = 'transferringdata';
+                    try { if (typeof filter.onstart === 'function') filter.onstart({ type: 'start' }); } catch (e) {}
+                    if (finished) return;
+                    if (status === 'suspended') {
+                      pendingIncoming = bytes;
+                      return;
+                    }
+                    filter.__deliver(bytes);
+                  },
+                  __deliver(bytes) {
+                    if (finished) return;
+                    try {
+                      if (typeof filter.ondata === 'function') {
+                        const copy = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+                        filter.ondata({ data: copy });
+                      } else {
+                        written.push(bytes);
+                      }
+                    } catch (e) {
+                      status = 'failed';
+                      errorText = String(e && e.message ? e.message : e);
+                      try { if (typeof filter.onerror === 'function') filter.onerror({ type: 'error', error: errorText }); } catch (e2) {}
+                      finishWith('error', null);
+                      return;
+                    }
+                    if (finished || status === 'suspended') return;
+                    status = 'finishedtransferringdata';
+                    if (typeof filter.onstop === 'function') {
+                      try { filter.onstop({ type: 'stop' }); } catch (e) {}
+                    } else if (!finished) {
+                      filter.close();
+                    }
+                  },
+                };
+                activeFilters.set(id, filter);
+                call('webRequest', 'attachResponseFilter', { requestId: id }).catch(() => {});
+                return filter;
+              });
+            }
+          }
+
+          // chrome.devtools gaps inside Web Inspector (ExtensionDevTools).
+          let devtools;
+          try { devtools = root.devtools; } catch (e) {}
+          if (devtools && typeof devtools === 'object') {
+            const inspectedTabIndex = async () => {
+              const id = devtools.inspectedWindow && devtools.inspectedWindow.tabId;
+              return typeof id === 'number' && id >= 0 ? await indexOf(id) : undefined;
+            };
+            let watchCount = 0;
+            const beginDevToolsWatch = () => {
+              watchCount += 1;
+              if (watchCount === 1) {
+                inspectedTabIndex().then((tabIndex) => call('devtools', 'watch', { tabIndex })).catch(() => {});
+              }
+            };
+            const endDevToolsWatch = () => {
+              watchCount = Math.max(0, watchCount - 1);
+              if (watchCount === 0) {
+                inspectedTabIndex().then((tabIndex) => call('devtools', 'unwatch', { tabIndex })).catch(() => {});
+              }
+            };
+            const makeDevToolsResource = (raw) => {
+              const url = (raw && typeof raw.url === 'string') ? raw.url : '';
+              return {
+                url,
+                getContent: (callback) => {
+                  const p = inspectedTabIndex().then((tabIndex) => call('devtools', 'getResourceContent', { tabIndex, url }));
+                  if (typeof callback === 'function') {
+                    p.then((r) => { try { callback((r && r.content) || '', (r && r.encoding) || ''); } catch (e) {} },
+                      () => { try { callback('', ''); } catch (e) {} });
+                    return undefined;
+                  }
+                  return p;
+                },
+                setContent: (content, commit, callback) => {
+                  const p = inspectedTabIndex().then((tabIndex) => call('devtools', 'setResourceContent', {
+                    tabIndex, url, content: String(content || ''), commit: !!commit,
+                  }));
+                  if (typeof callback === 'function') {
+                    p.then(() => { try { callback(); } catch (e) {} }, (err) => { try { callback({ isError: true, description: String(err) }); } catch (e) {} });
+                    return undefined;
+                  }
+                  return p;
+                },
+              };
+            };
+            const attachHARContent = (entry) => {
+              if (!entry || typeof entry !== 'object') return entry;
+              const reqUrl = entry.request && entry.request.url;
+              entry.getContent = (callback) => {
+                const p = inspectedTabIndex().then((tabIndex) => call('devtools', 'getResourceContent', { tabIndex, url: reqUrl || '' }));
+                if (typeof callback === 'function') {
+                  p.then((r) => { try { callback((r && r.content) || '', (r && r.encoding) || ''); } catch (e) {} },
+                    () => { try { callback('', ''); } catch (e) {} });
+                  return undefined;
+                }
+                return p;
+              };
+              return entry;
+            };
+            const inspected = devtools.inspectedWindow;
+            if (inspected && typeof inspected === 'object') {
+              if (absent(inspected, 'getResources')) {
+                add(inspected, 'getResources', api(async () => {
+                  const list = (await call('devtools', 'getResources', { tabIndex: await inspectedTabIndex() })) || [];
+                  return list.map(makeDevToolsResource);
+                }));
+              }
+              if (absent(inspected, 'onResourceAdded')) {
+                const listeners = new Set();
+                const src = event('devtools.inspectedWindow.onResourceAdded');
+                const dispatch = (raw) => {
+                  const res = makeDevToolsResource(raw);
+                  for (const fn of [...listeners]) { try { fn(res); } catch (e) {} }
+                };
+                add(inspected, 'onResourceAdded', {
+                  addListener: (fn) => {
+                    if (typeof fn !== 'function' || listeners.has(fn)) return;
+                    const first = listeners.size === 0;
+                    listeners.add(fn);
+                    if (first) { src.addListener(dispatch); beginDevToolsWatch(); }
+                  },
+                  removeListener: (fn) => {
+                    if (!listeners.delete(fn) || listeners.size > 0) return;
+                    src.removeListener(dispatch);
+                    endDevToolsWatch();
+                  },
+                  hasListener: (fn) => listeners.has(fn),
+                  hasListeners: () => listeners.size > 0,
+                });
+              }
+              if (absent(inspected, 'onResourceContentCommitted')) {
+                const listeners = new Set();
+                const src = event('devtools.inspectedWindow.onResourceContentCommitted');
+                const dispatch = (raw, content) => {
+                  const res = makeDevToolsResource(raw);
+                  for (const fn of [...listeners]) { try { fn(res, content); } catch (e) {} }
+                };
+                add(inspected, 'onResourceContentCommitted', {
+                  addListener: (fn) => {
+                    if (typeof fn !== 'function' || listeners.has(fn)) return;
+                    const first = listeners.size === 0;
+                    listeners.add(fn);
+                    if (first) { src.addListener(dispatch); beginDevToolsWatch(); }
+                  },
+                  removeListener: (fn) => {
+                    if (!listeners.delete(fn) || listeners.size > 0) return;
+                    src.removeListener(dispatch);
+                    endDevToolsWatch();
+                  },
+                  hasListener: (fn) => listeners.has(fn),
+                  hasListeners: () => listeners.size > 0,
+                });
+              }
+              pins.push(inspected);
+            }
+            const dtNetwork = devtools.network;
+            if (dtNetwork && typeof dtNetwork === 'object') {
+              if (absent(dtNetwork, 'getHAR')) {
+                add(dtNetwork, 'getHAR', api(async () => {
+                  const har = (await call('devtools', 'getHAR', { tabIndex: await inspectedTabIndex() })) || { version: '1.2', entries: [] };
+                  if (Array.isArray(har.entries)) har.entries = har.entries.map(attachHARContent);
+                  return har;
+                }));
+              }
+              if (absent(dtNetwork, 'onRequestFinished')) {
+                const listeners = new Set();
+                const src = event('devtools.network.onRequestFinished');
+                const dispatch = (entry) => {
+                  const wrapped = attachHARContent(entry);
+                  for (const fn of [...listeners]) { try { fn(wrapped); } catch (e) {} }
+                };
+                add(dtNetwork, 'onRequestFinished', {
+                  addListener: (fn) => {
+                    if (typeof fn !== 'function' || listeners.has(fn)) return;
+                    const first = listeners.size === 0;
+                    listeners.add(fn);
+                    if (first) { src.addListener(dispatch); beginDevToolsWatch(); }
+                  },
+                  removeListener: (fn) => {
+                    if (!listeners.delete(fn) || listeners.size > 0) return;
+                    src.removeListener(dispatch);
+                    endDevToolsWatch();
+                  },
+                  hasListener: (fn) => listeners.has(fn),
+                  hasListeners: () => listeners.size > 0,
+                });
+              }
+              pins.push(dtNetwork);
+            }
+            const dtPanels = devtools.panels;
+            if (dtPanels && typeof dtPanels === 'object') {
+              let openResourceHandler = null;
+              if (absent(dtPanels, 'setOpenResourceHandler')) {
+                add(dtPanels, 'setOpenResourceHandler', (fn) => {
+                  openResourceHandler = typeof fn === 'function' ? fn : null;
+                });
+              }
+              if (absent(dtPanels, 'openResource')) {
+                add(dtPanels, 'openResource', api(async (url, lineNumber, columnNumber) => {
+                  if (typeof columnNumber === 'function') columnNumber = 0;
+                  const line = typeof lineNumber === 'number' ? lineNumber : 0;
+                  const col = typeof columnNumber === 'number' ? columnNumber : 0;
+                  if (typeof openResourceHandler === 'function') {
+                    openResourceHandler(makeDevToolsResource({ url }), line, col);
+                    notifySourcesSelection({ url: String(url || ''), startLine: line, startColumn: col, endLine: line, endColumn: col });
+                    return undefined;
+                  }
+                  const res = await call('devtools', 'openResource', {
+                    tabIndex: await inspectedTabIndex(), url, lineNumber: line, columnNumber: col,
+                  });
+                  notifySourcesSelection({ url: String(url || ''), startLine: line, startColumn: col, endLine: line, endColumn: col });
+                  return res;
+                }));
+              }
+              const sourcesSelListeners = new Set();
+              const sourcesSelNative = event('devtools.panels.sources.onSelectionChanged');
+              const notifySourcesSelection = (info) => {
+                for (const fn of [...sourcesSelListeners]) { try { fn(info); } catch (e) {} }
+              };
+              const makeSidebarPane = (title) => {
+                const shownListeners = new Set();
+                const hiddenListeners = new Set();
+                const paneEvent = (set) => ({
+                  addListener: (fn) => { if (typeof fn === 'function') set.add(fn); },
+                  removeListener: (fn) => { set.delete(fn); },
+                  hasListener: (fn) => set.has(fn),
+                  hasListeners: () => set.size > 0,
+                });
+                const state = { title: String(title || ''), height: '', object: undefined, rootTitle: undefined, page: null };
+                return {
+                  onShown: paneEvent(shownListeners),
+                  onHidden: paneEvent(hiddenListeners),
+                  setHeight: (h) => { state.height = String(h || ''); },
+                  setObject: (jsonObject, rootTitle, callback) => {
+                    if (typeof rootTitle === 'function') { callback = rootTitle; rootTitle = undefined; }
+                    state.object = jsonObject;
+                    state.rootTitle = rootTitle;
+                    if (typeof callback === 'function') { try { callback(); } catch (e) {} }
+                  },
+                  setExpression: (expression, rootTitle, callback) => {
+                    if (typeof rootTitle === 'function') { callback = rootTitle; rootTitle = undefined; }
+                    state.rootTitle = rootTitle;
+                    if (inspected && typeof inspected.eval === 'function') {
+                      inspected.eval(String(expression || ''), (result) => {
+                        state.object = result;
+                        if (typeof callback === 'function') { try { callback(); } catch (e) {} }
+                      });
+                    } else if (typeof callback === 'function') {
+                      try { callback(); } catch (e) {}
+                    }
+                  },
+                  setPage: (path) => {
+                    state.page = String(path || '');
+                    if (typeof dtPanels.create === 'function' && state.page) {
+                      try {
+                        dtPanels.create(state.title || 'Sidebar', '', state.page, (panel) => {
+                          if (panel && panel.onShown && typeof panel.onShown.addListener === 'function') {
+                            panel.onShown.addListener((win) => { for (const fn of [...shownListeners]) { try { fn(win); } catch (e) {} } });
+                          }
+                          if (panel && panel.onHidden && typeof panel.onHidden.addListener === 'function') {
+                            panel.onHidden.addListener(() => { for (const fn of [...hiddenListeners]) { try { fn(); } catch (e) {} } });
+                          }
+                        });
+                      } catch (e) {}
+                    }
+                  },
+                };
+              };
+              const ensurePanelObj = (name) => {
+                let panel;
+                try { panel = dtPanels[name]; } catch (e) {}
+                if (!panel || typeof panel !== 'object') {
+                  panel = {};
+                  add(dtPanels, name, panel);
+                }
+                if (absent(panel, 'createSidebarPane')) {
+                  add(panel, 'createSidebarPane', (title, callback) => {
+                    const pane = makeSidebarPane(title);
+                    if (typeof callback === 'function') {
+                      Promise.resolve().then(() => { try { callback(pane); } catch (e) {} });
+                      return undefined;
+                    }
+                    return Promise.resolve(pane);
+                  });
+                }
+                pins.push(panel);
+                return panel;
+              };
+              const elementsPanel = ensurePanelObj('elements');
+              if (absent(elementsPanel, 'onSelectionChanged')) {
+                const selListeners = new Set();
+                let selTimer = null;
+                const pollSelection = () => {
+                  if (!selListeners.size || !inspected || typeof inspected.eval !== 'function') return;
+                  try {
+                    inspected.eval('(() => { const c = typeof $0 !== "undefined" && window.__tuffDevtoolsSel !== $0; if (typeof $0 !== "undefined") window.__tuffDevtoolsSel = $0; return c; })()', (changed) => {
+                      if (changed) { for (const fn of [...selListeners]) { try { fn(); } catch (e) {} } }
+                    });
+                  } catch (e) {}
+                };
+                add(elementsPanel, 'onSelectionChanged', {
+                  addListener: (fn) => {
+                    if (typeof fn !== 'function') return;
+                    const first = selListeners.size === 0;
+                    selListeners.add(fn);
+                    if (first && typeof setInterval === 'function') selTimer = setInterval(pollSelection, 350);
+                  },
+                  removeListener: (fn) => {
+                    selListeners.delete(fn);
+                    if (selListeners.size === 0 && selTimer !== null) { clearInterval(selTimer); selTimer = null; }
+                  },
+                  hasListener: (fn) => selListeners.has(fn),
+                  hasListeners: () => selListeners.size > 0,
+                });
+              }
+              const sourcesPanel = ensurePanelObj('sources');
+              if (absent(sourcesPanel, 'onSelectionChanged')) {
+                add(sourcesPanel, 'onSelectionChanged', {
+                  addListener: (fn) => {
+                    if (typeof fn !== 'function' || sourcesSelListeners.has(fn)) return;
+                    const first = sourcesSelListeners.size === 0;
+                    sourcesSelListeners.add(fn);
+                    if (first) {
+                      sourcesSelNative.addListener(notifySourcesSelection);
+                      beginDevToolsWatch();
+                      inspectedTabIndex().then((tabIndex) => call('devtools', 'watchSourcesSelection', { tabIndex })).catch(() => {});
+                    }
+                  },
+                  removeListener: (fn) => {
+                    if (!sourcesSelListeners.delete(fn) || sourcesSelListeners.size > 0) return;
+                    sourcesSelNative.removeListener(notifySourcesSelection);
+                    endDevToolsWatch();
+                    inspectedTabIndex().then((tabIndex) => call('devtools', 'unwatchSourcesSelection', { tabIndex })).catch(() => {});
+                  },
+                  hasListener: (fn) => sourcesSelListeners.has(fn),
+                  hasListeners: () => sourcesSelListeners.size > 0,
+                });
+              }
+              pins.push(dtPanels);
+            }
+            // devtools.performance (driven by Web Inspector's _WKInspector.isProfilingPage)
+            let dtPerf;
+            try { dtPerf = devtools.performance; } catch (e) {}
+            if (!dtPerf || typeof dtPerf !== 'object') {
+              dtPerf = {};
+              add(devtools, 'performance', dtPerf);
+            }
+            let perfWatchCount = 0;
+            const beginPerfWatch = () => {
+              perfWatchCount += 1;
+              if (perfWatchCount === 1) {
+                inspectedTabIndex().then((tabIndex) => call('devtools', 'watchPerformance', { tabIndex })).catch(() => {});
+              }
+            };
+            const endPerfWatch = () => {
+              perfWatchCount = Math.max(0, perfWatchCount - 1);
+              if (perfWatchCount === 0) {
+                inspectedTabIndex().then((tabIndex) => call('devtools', 'unwatchPerformance', { tabIndex })).catch(() => {});
+              }
+            };
+            for (const perfEvName of ['onProfilingStarted', 'onProfilingStopped']) {
+              if (absent(dtPerf, perfEvName)) {
+                const listeners = new Set();
+                const src = event('devtools.performance.' + perfEvName);
+                const dispatch = () => { for (const fn of [...listeners]) { try { fn(); } catch (e) {} } };
+                add(dtPerf, perfEvName, {
+                  addListener: (fn) => {
+                    if (typeof fn !== 'function' || listeners.has(fn)) return;
+                    const first = listeners.size === 0;
+                    listeners.add(fn);
+                    if (first) { src.addListener(dispatch); beginPerfWatch(); }
+                  },
+                  removeListener: (fn) => {
+                    if (!listeners.delete(fn) || listeners.size > 0) return;
+                    src.removeListener(dispatch);
+                    endPerfWatch();
+                  },
+                  hasListener: (fn) => listeners.has(fn),
+                  hasListeners: () => listeners.size > 0,
+                });
+              }
+            }
+            pins.push(dtPerf);
+            // devtools.recorder (createView & registerRecorderExtensionPlugin)
+            let dtRec;
+            try { dtRec = devtools.recorder; } catch (e) {}
+            if (!dtRec || typeof dtRec !== 'object') {
+              dtRec = {};
+              add(devtools, 'recorder', dtRec);
+            }
+            const recorderPlugins = [];
+            let nextRecorderId = 1;
+            if (absent(dtRec, 'registerRecorderExtensionPlugin')) {
+              add(dtRec, 'registerRecorderExtensionPlugin', api(async (plugin, name, mediaType) => {
+                if (!plugin || typeof plugin !== 'object') throw new Error('Recorder plugin object is required.');
+                if (typeof name !== 'string' || !name.trim()) throw new Error('Recorder plugin name is required.');
+                const capabilities = [];
+                if (typeof plugin.stringify === 'function') capabilities.push('stringify');
+                if (typeof plugin.stringifyStep === 'function') capabilities.push('stringifyStep');
+                if (typeof plugin.replay === 'function') capabilities.push('replay');
+                const id = 'rec-plugin-' + (nextRecorderId++);
+                const mt = typeof mediaType === 'string' && mediaType ? mediaType : 'text/plain';
+                recorderPlugins.push({ id, plugin, name, mediaType: mt, capabilities });
+                await call('devtools', 'registerRecorderPlugin', { id, name, mediaType: mt, capabilities });
+              }));
+            }
+            if (absent(dtRec, 'createView')) {
+              add(dtRec, 'createView', api(async (title, pagePath) => {
+                if (typeof title !== 'string' || !title.trim()) throw new Error('Recorder view title is required.');
+                if (typeof pagePath !== 'string' || !pagePath.trim()) throw new Error('Recorder view pagePath is required.');
+                const id = 'rec-view-' + (nextRecorderId++);
+                await call('devtools', 'registerRecorderView', { id, title, pagePath });
+                const shown = new Set();
+                const hidden = new Set();
+                const mkEv = (set) => ({
+                  addListener: (fn) => { if (typeof fn === 'function') set.add(fn); },
+                  removeListener: (fn) => { set.delete(fn); },
+                  hasListener: (fn) => set.has(fn),
+                  hasListeners: () => set.size > 0,
+                });
+                let createdPanel = null;
+                let opened = false;
+                return {
+                  onShown: mkEv(shown),
+                  onHidden: mkEv(hidden),
+                  show: () => {
+                    if (createdPanel && typeof createdPanel.show === 'function') {
+                      try { createdPanel.show(); } catch (e) {}
+                      return;
+                    }
+                    if (!opened && dtPanels && typeof dtPanels.create === 'function') {
+                      opened = true;
+                      try {
+                        dtPanels.create(title, '', pagePath, (panel) => {
+                          createdPanel = panel;
+                          if (panel && panel.onShown && typeof panel.onShown.addListener === 'function') {
+                            panel.onShown.addListener((win) => { for (const fn of [...shown]) { try { fn(win); } catch (e) {} } });
+                          }
+                          if (panel && panel.onHidden && typeof panel.onHidden.addListener === 'function') {
+                            panel.onHidden.addListener(() => { for (const fn of [...hidden]) { try { fn(); } catch (e) {} } });
+                          }
+                          if (panel && typeof panel.show === 'function') { try { panel.show(); } catch (e) {} }
+                          else { for (const fn of [...shown]) { try { fn(scope); } catch (e) {} } }
+                        });
+                        return;
+                      } catch (e) {}
+                    }
+                    try {
+                      const url = root.runtime && typeof root.runtime.getURL === 'function' ? root.runtime.getURL(pagePath) : pagePath;
+                      if (root.tabs && typeof root.tabs.create === 'function') root.tabs.create({ url });
+                    } catch (e) {}
+                    for (const fn of [...shown]) { try { fn(scope); } catch (e) {} }
+                  },
+                };
+              }));
+            }
+            pins.push(dtRec);
+            pins.push(devtools);
+          }
           // The extension's open pages (offscreen document, tabs, side panel) and background.
           fill('runtime', 'getContexts', api(async (filter) => {
             const f = filter || {};
@@ -2178,9 +3297,199 @@ enum ExtensionCompat {
             return call('cookies', 'getPartitionKey', d);
           }));
 
-          // chrome.storage.managed / browser.storage.managed (ExtensionManagedStorage)
+          // chrome.storage.sync (ExtensionSyncStorage + Firefox Sync) and per-area onChanged.
           let storage;
           try { storage = root.storage; } catch (e) {}
+          if (storage && typeof storage === 'object') {
+            const syncChangeEvent = event('storage.sync.__changed');
+            const origOnChanged = storage.onChanged && typeof storage.onChanged.addListener === 'function' ? storage.onChanged : null;
+            const combinedSyncWrappers = new Map();
+            const combinedNonSyncWrappers = new Map();
+            if (origOnChanged && !origOnChanged.__tuffSyncWrapped) {
+              const origAdd = origOnChanged.addListener;
+              const origRem = origOnChanged.removeListener;
+              const origHas = origOnChanged.hasListener;
+              const origHasAny = origOnChanged.hasListeners;
+              add(origOnChanged, 'addListener', (fn) => {
+                if (typeof fn !== 'function') return;
+                if (!combinedSyncWrappers.has(fn)) {
+                  const w = (changes) => { try { fn(changes, 'sync'); } catch (e) {} };
+                  combinedSyncWrappers.set(fn, w);
+                  syncChangeEvent.addListener(w);
+                }
+                if (!combinedNonSyncWrappers.has(fn)) {
+                  const nonSync = (changes, area) => { if (area !== 'sync') { try { fn(changes, area); } catch (e) {} } };
+                  combinedNonSyncWrappers.set(fn, nonSync);
+                  origAdd(nonSync);
+                }
+              });
+              if (typeof origRem === 'function') {
+                add(origOnChanged, 'removeListener', (fn) => {
+                  const w = combinedSyncWrappers.get(fn);
+                  if (w) { combinedSyncWrappers.delete(fn); syncChangeEvent.removeListener(w); }
+                  const nw = combinedNonSyncWrappers.get(fn);
+                  if (nw) { combinedNonSyncWrappers.delete(fn); return origRem(nw); }
+                  return origRem(fn);
+                });
+              }
+              if (typeof origHas === 'function') {
+                add(origOnChanged, 'hasListener', (fn) => combinedSyncWrappers.has(fn) || combinedNonSyncWrappers.has(fn) || origHas(fn));
+              }
+              if (typeof origHasAny === 'function') {
+                add(origOnChanged, 'hasListeners', () => combinedSyncWrappers.size > 0 || combinedNonSyncWrappers.size > 0 || origHasAny());
+              }
+              origOnChanged.__tuffSyncWrapped = true;
+              pins.push(origOnChanged);
+            }
+
+            // Replace storage.sync with Tuff's Firefox-Sync-backed store (with one-time migration
+            // from WebKit's local storage.sync, and mirroring back so content scripts see synced data).
+            let origSync;
+            try { origSync = storage.sync; } catch (e) {}
+            const mirrorToWebKit = (op, payload) => {
+              if (!origSync) return;
+              try {
+                if (op === 'set' && typeof origSync.set === 'function') origSync.set(payload).catch(() => {});
+                else if (op === 'remove' && typeof origSync.remove === 'function') origSync.remove(payload).catch(() => {});
+                else if (op === 'clear' && typeof origSync.clear === 'function') origSync.clear().catch(() => {});
+              } catch (e) {}
+            };
+            let syncMirrorWired = false;
+            const ensureSyncMirror = () => {
+              if (!origSync || ensureSyncMirror.done) return;
+              ensureSyncMirror.done = true;
+              syncChangeEvent.addListener((changes) => {
+                if (!changes || typeof changes !== 'object') return;
+                const toSet = {}, toRemove = [];
+                for (const [k, delta] of Object.entries(changes)) {
+                  if (delta && Object.prototype.hasOwnProperty.call(delta, 'newValue')) toSet[k] = delta.newValue;
+                  else toRemove.push(k);
+                }
+                if (Object.keys(toSet).length) mirrorToWebKit('set', toSet);
+                if (toRemove.length) mirrorToWebKit('remove', toRemove);
+              });
+            };
+            let syncMigratedPromise = null;
+            const ensureSyncMigrated = () => {
+              ensureSyncMirror();
+              if (syncMigratedPromise) return syncMigratedPromise;
+              syncMigratedPromise = (async () => {
+                const done = await call('storage.sync', 'isMigrated', {});
+                if (done) return;
+                let existing = {};
+                if (origSync && typeof origSync.get === 'function') {
+                  try { existing = (await origSync.get(null)) || {}; } catch (e) {}
+                }
+                await call('storage.sync', 'seedIfNeeded', { items: existing });
+              })().catch(() => {});
+              return syncMigratedPromise;
+            };
+            const syncedArea = {
+              QUOTA_BYTES: 102400,
+              QUOTA_BYTES_PER_ITEM: 8192,
+              MAX_ITEMS: 512,
+              MAX_WRITE_OPERATIONS_PER_HOUR: 1800,
+              MAX_WRITE_OPERATIONS_PER_MINUTE: 120,
+              get: api(async (keys) => {
+                await ensureSyncMigrated();
+                return call('storage.sync', 'get', { keys: keys === undefined ? null : keys });
+              }),
+              set: api(async (items) => {
+                await ensureSyncMigrated();
+                const obj = items && typeof items === 'object' ? items : {};
+                await call('storage.sync', 'set', { items: obj });
+                mirrorToWebKit('set', obj);
+              }),
+              remove: api(async (keys) => {
+                await ensureSyncMigrated();
+                await call('storage.sync', 'remove', { keys: keys });
+                mirrorToWebKit('remove', keys);
+              }),
+              clear: api(async () => {
+                await ensureSyncMigrated();
+                await call('storage.sync', 'clear', {});
+                mirrorToWebKit('clear');
+              }),
+              getKeys: api(async () => {
+                await ensureSyncMigrated();
+                return call('storage.sync', 'getKeys', {});
+              }),
+              getBytesInUse: api(async (keys) => {
+                await ensureSyncMigrated();
+                return call('storage.sync', 'getBytesInUse', { keys: keys === undefined ? null : keys });
+              }),
+              setAccessLevel: api(async () => undefined),
+              onChanged: syncChangeEvent,
+            };
+            add(storage, 'sync', syncedArea);
+            pins.push(syncedArea);
+
+            // `storage.local.onChanged` / `session` (Chrome 73+; `session` since 102): WebKit
+            // only has the combined `storage.onChanged(changes, areaName)`. Extensions that listen on
+            // an area (Claude's tab-group manager does it while its service worker loads) crash at
+            // startup with "undefined is not an object" without it.
+            if (origOnChanged) {
+              for (const areaName of ['local', 'session']) {
+                let area;
+                try { area = storage[areaName]; } catch (e) {}
+                if (!area || typeof area !== 'object' || !absent(area, 'onChanged')) continue;
+                const wrappers = new Map();
+                add(area, 'onChanged', {
+                  addListener: (fn) => {
+                    if (typeof fn !== 'function' || wrappers.has(fn)) return;
+                    const wrapper = (changes, name) => { if (name === areaName) fn(changes); };
+                    wrappers.set(fn, wrapper);
+                    origOnChanged.addListener(wrapper);
+                  },
+                  removeListener: (fn) => {
+                    const wrapper = wrappers.get(fn);
+                    if (!wrapper) return;
+                    wrappers.delete(fn);
+                    origOnChanged.removeListener(wrapper);
+                  },
+                  hasListener: (fn) => wrappers.has(fn),
+                  hasListeners: () => wrappers.size > 0,
+                });
+                pins.push(area);
+              }
+            }
+            pins.push(storage);
+          }
+          // `alarms.create` returns a promise in Chrome (MV3); WebKit's returns nothing, so
+          // `chrome.alarms.create(…).catch(…)` threw while Claude's service worker was starting.
+          let alarms;
+          try { alarms = root.alarms; } catch (e) {}
+          if (alarms && typeof alarms.create === 'function' && !alarms.create.__tuffPromise) {
+            const create = alarms.create;
+            const wrapped = (...args) => {
+              const result = create.apply(alarms, args);
+              if (result && typeof result.then === 'function') return result;
+              return typeof args[args.length - 1] === 'function' ? undefined : Promise.resolve();
+            };
+            wrapped.__tuffPromise = true;
+            add(alarms, 'create', wrapped);
+            pins.push(alarms);
+          }
+          // `tabs.getCurrent` answers undefined outside a tab (a side panel, a popup, the background);
+          // WebKit answers null. Claude's side panel treats only undefined as "I am the side panel",
+          // and showed "Claude isn't available on this page" on every site.
+          let currentTabs;
+          try { currentTabs = root.tabs; } catch (e) {}
+          if (currentTabs && typeof currentTabs.getCurrent === 'function' && !currentTabs.getCurrent.__tuffCurrent) {
+            const getCurrent = currentTabs.getCurrent;
+            const wrappedCurrent = (...args) => {
+              if (typeof args[args.length - 1] === 'function') {
+                const callback = args[args.length - 1];
+                args[args.length - 1] = (tab) => callback(tab === null ? undefined : tab);
+                return getCurrent.apply(currentTabs, args);
+              }
+              const result = getCurrent.apply(currentTabs, args);
+              return result && typeof result.then === 'function' ? result.then((tab) => (tab === null ? undefined : tab)) : result;
+            };
+            wrappedCurrent.__tuffCurrent = true;
+            add(currentTabs, 'getCurrent', wrappedCurrent);
+            pins.push(currentTabs);
+          }
           if (storage && typeof storage === 'object' && absent(storage, 'managed')) {
             const managed = {
               get: api((keys) => call('storage.managed', 'get', { keys: keys === undefined ? null : keys })),
@@ -2225,6 +3534,51 @@ enum ExtensionCompat {
               const o = options && typeof options === 'object' ? options : {};
               return call('declarativeNetRequest', 'getDisabledRuleIds', { rulesetId: o.rulesetId });
             }));
+            // declarativeNetRequest.onRuleMatchedDebug: syncs dynamic/session/static ruleset state
+            // whenever a listener is active so Tuff evaluates matching requests in real time.
+            const syncDNRDebugRules = async () => {
+              let dynamicRules = [], sessionRules = [];
+              try { if (typeof dnr.getDynamicRules === 'function') dynamicRules = (await dnr.getDynamicRules()) || []; } catch (e) {}
+              try { if (typeof dnr.getSessionRules === 'function') sessionRules = (await dnr.getSessionRules()) || []; } catch (e) {}
+              await call('declarativeNetRequest', 'syncDebugRules', {
+                enabledRulesetIds: await enabledRulesets(),
+                dynamicRules,
+                sessionRules,
+              }).catch(() => {});
+            };
+            const dnrDebugEvent = event('declarativeNetRequest.onRuleMatchedDebug');
+            let dnrDebugHooksInstalled = false;
+            const installDNRDebugHooks = () => {
+              if (dnrDebugHooksInstalled) return;
+              dnrDebugHooksInstalled = true;
+              for (const mutator of ['updateDynamicRules', 'updateSessionRules', 'updateEnabledRulesets', 'updateStaticRules']) {
+                const orig = dnr[mutator];
+                if (typeof orig !== 'function' || orig.__tuffDebugSync) continue;
+                const wrapped = (...args) => {
+                  const res = orig.apply(dnr, args);
+                  if (dnrDebugEvent.hasListeners()) {
+                    Promise.resolve(res).then(() => syncDNRDebugRules(), () => {});
+                  }
+                  return res;
+                };
+                wrapped.__tuffDebugSync = true;
+                add(dnr, mutator, wrapped);
+              }
+            };
+            fill('declarativeNetRequest', 'onRuleMatchedDebug', {
+              addListener: (fn) => {
+                if (typeof fn !== 'function') return;
+                const first = !dnrDebugEvent.hasListeners();
+                dnrDebugEvent.addListener(fn);
+                if (first) {
+                  installDNRDebugHooks();
+                  syncDNRDebugRules();
+                }
+              },
+              removeListener: (fn) => { dnrDebugEvent.removeListener(fn); },
+              hasListener: (fn) => dnrDebugEvent.hasListener(fn),
+              hasListeners: () => dnrDebugEvent.hasListeners(),
+            });
           }
 
           // chrome.webAuthenticationProxy (ExtensionWebAuthn)
@@ -2239,6 +3593,25 @@ enum ExtensionCompat {
             onIsUvpaaRequest: event('webAuthenticationProxy.onIsUvpaaRequest'),
             onRemoteSessionStateChange: event('webAuthenticationProxy.onRemoteSessionStateChange'),
             onRequestCanceled: event('webAuthenticationProxy.onRequestCanceled'),
+          });
+
+          // chrome.gcm & chrome.instanceID (ExtensionGCM)
+          implement('gcm', {
+            MAX_MESSAGE_SIZE: 4096,
+            register: api((senderIds) => call('gcm', 'register', { senderIds: Array.isArray(senderIds) ? senderIds : [] })),
+            unregister: api(() => call('gcm', 'unregister', {})),
+            send: api((message) => call('gcm', 'send', { message: message && typeof message === 'object' ? message : {} })),
+            onMessage: event('gcm.onMessage'),
+            onMessagesDeleted: event('gcm.onMessagesDeleted'),
+            onSendError: event('gcm.onSendError'),
+          });
+          implement('instanceID', {
+            getID: api(() => call('instanceID', 'getID', {})),
+            getCreationTime: api(() => call('instanceID', 'getCreationTime', {})),
+            getToken: api((params) => call('instanceID', 'getToken', params && typeof params === 'object' ? params : {})),
+            deleteToken: api((params) => call('instanceID', 'deleteToken', params && typeof params === 'object' ? params : {})),
+            deleteID: api(() => call('instanceID', 'deleteID', {})),
+            onTokenRefresh: event('instanceID.onTokenRefresh'),
           });
 
           // Firefox menus.onShown / menus.onHidden / menus.overrideContext + tab/bookmark menu item relay
@@ -2414,11 +3787,6 @@ enum ExtensionCompat {
             hasListeners: () => usMessageListeners.size > 0,
           });
 
-          const usConnectListeners = new Set();
-          const usPorts = new Map();
-          const usConnectSource = event('runtime.__userScriptConnect');
-          const usPortMessageSource = event('runtime.__userScriptPortMessage');
-          const usPortDisconnectSource = event('runtime.__userScriptPortDisconnect');
           const makeLocalEvent = () => {
             const set = new Set();
             return {
@@ -2429,6 +3797,295 @@ enum ExtensionCompat {
               _fire: (...args) => { for (const fn of [...set]) { try { fn(...args); } catch (e) {} } },
             };
           };
+
+          // runtime.onMessageExternal, runtime.onConnectExternal, extension.onRequestExternal,
+          // and inter-extension runtime.sendMessage / runtime.connect (ExtensionExternalMessaging).
+          let runtimeAPI;
+          try { runtimeAPI = root.runtime; } catch (e) {}
+          if (runtimeAPI && typeof runtimeAPI === 'object') {
+            const myExtId = (() => { try { return runtimeAPI.id || ''; } catch (e) { return ''; } })();
+
+            // Inter-extension runtime.sendMessage(otherExtensionId, message, options?, callback?)
+            if (typeof runtimeAPI.sendMessage === 'function' && !runtimeAPI.sendMessage.__tuffExternal) {
+              const origSendMessage = runtimeAPI.sendMessage;
+              const wrappedSendMessage = (...args) => {
+                const isExternalTarget = typeof args[0] === 'string' && args[0] !== '' && args[0] !== myExtId
+                  && (args.length >= 2 && (args.length > 2 || typeof args[1] !== 'function'));
+                if (!isExternalTarget) return origSendMessage(...args);
+                const copy = args.slice();
+                const callback = typeof copy[copy.length - 1] === 'function' ? copy.pop() : null;
+                const targetId = copy[0];
+                const message = copy[1];
+                let json;
+                try { json = JSON.stringify(message); } catch (e) { json = 'null'; }
+                const promise = call('__external', 'sendFromExtension', {
+                  id: targetId,
+                  json: json === undefined ? 'null' : json,
+                  senderUrl: scope.location && scope.location.href,
+                }).then((reply) => {
+                  if (reply && typeof reply.json === 'string') {
+                    try { return JSON.parse(reply.json); } catch (e) { return undefined; }
+                  }
+                  return undefined;
+                });
+                if (!callback) return promise;
+                promise.then((res) => { try { callback(res); } catch (e) {} }, (err) => {
+                  try { Object.defineProperty(runtimeAPI, 'lastError', { configurable: true, get: () => ({ message: String((err && err.message) || err) }) }); } catch (e) {}
+                  try { callback(undefined); } finally { try { delete runtimeAPI.lastError; } catch (e) {} }
+                });
+                return undefined;
+              };
+              wrappedSendMessage.__tuffExternal = true;
+              add(runtimeAPI, 'sendMessage', wrappedSendMessage);
+            }
+
+            // Inter-extension runtime.connect(otherExtensionId, connectInfo?)
+            const extClientPorts = new Map();
+            let extClientEventsWired = false;
+            const ensureExtClientPortEvents = () => {
+              if (extClientEventsWired) return;
+              extClientEventsWired = true;
+              event('runtime.__externalClientPortMessage').addListener((portId, msg) => {
+                const port = extClientPorts.get(portId);
+                if (port && !port._disconnected) port.onMessage._fire(msg, port);
+              });
+              event('runtime.__externalClientPortDisconnect').addListener((portId) => {
+                const port = extClientPorts.get(portId);
+                if (!port || port._disconnected) return;
+                port._disconnected = true;
+                extClientPorts.delete(portId);
+                port.onDisconnect._fire(port);
+              });
+            };
+            if (typeof runtimeAPI.connect === 'function' && !runtimeAPI.connect.__tuffExternal) {
+              const origConnect = runtimeAPI.connect;
+              let nextExtClientPort = 1;
+              const wrappedConnect = (...args) => {
+                const isExternalTarget = typeof args[0] === 'string' && args[0] !== '' && args[0] !== myExtId;
+                if (!isExternalTarget) return origConnect(...args);
+                ensureExtClientPortEvents();
+                const targetId = args[0];
+                const info = (args[1] && typeof args[1] === 'object') ? args[1] : {};
+                const portId = 'extc-' + myExtId + '-' + (nextExtClientPort++) + '-' + Math.random().toString(36).slice(2);
+                const onMessage = makeLocalEvent();
+                const onDisconnect = makeLocalEvent();
+                const port = {
+                  name: typeof info.name === 'string' ? info.name : '',
+                  sender: undefined,
+                  onMessage,
+                  onDisconnect,
+                  _disconnected: false,
+                  postMessage: (msg) => {
+                    if (port._disconnected) throw new Error('Attempting to use a disconnected port object');
+                    let json;
+                    try { json = JSON.stringify(msg); } catch (e) { throw new TypeError('Could not serialize message.'); }
+                    call('__external', 'clientPortMessage', { portId, json: json === undefined ? 'null' : json }).catch(() => {});
+                  },
+                  disconnect: () => {
+                    if (port._disconnected) return;
+                    port._disconnected = true;
+                    extClientPorts.delete(portId);
+                    call('__external', 'clientPortDisconnect', { portId }).catch(() => {});
+                  },
+                };
+                extClientPorts.set(portId, port);
+                call('__external', 'connectFromExtension', {
+                  id: targetId,
+                  portId,
+                  name: port.name,
+                  senderUrl: scope.location && scope.location.href,
+                }).catch((err) => {
+                  if (port._disconnected) return;
+                  port._disconnected = true;
+                  extClientPorts.delete(portId);
+                  const msg = String((err && err.message) || 'Could not establish connection. Receiving end does not exist.');
+                  try { Object.defineProperty(runtimeAPI, 'lastError', { configurable: true, get: () => ({ message: msg }) }); } catch (e) {}
+                  try { port.onDisconnect._fire(port); } finally { try { delete runtimeAPI.lastError; } catch (e) {} }
+                });
+                return port;
+              };
+              wrappedConnect.__tuffExternal = true;
+              add(runtimeAPI, 'connect', wrappedConnect);
+            }
+
+            const externalListeners = new Set();
+            const externalSource = event('runtime.__externalMessage');
+            let webkitExternal;
+            try { webkitExternal = runtimeAPI.onMessageExternal; } catch (e) {}
+            const onExternalRaw = (message, sender, request) => {
+              let responded = false;
+              const sendResponse = (response) => {
+                if (responded) return;
+                responded = true;
+                let json;
+                try { json = JSON.stringify(response); } catch (e) { json = undefined; }
+                call('__external', 'reply', { request, json }).catch(() => {});
+              };
+              let open = false;
+              for (const fn of [...externalListeners]) {
+                try {
+                  const res = fn(message, sender, sendResponse);
+                  if (res === true) open = true;
+                  else if (res && typeof res.then === 'function') {
+                    open = true;
+                    res.then(sendResponse, () => sendResponse(undefined));
+                  }
+                } catch (e) {}
+                if (responded) break;
+              }
+              if (!responded && !open) sendResponse(undefined);
+            };
+            const addExternal = (fn, ...rest) => {
+              if (typeof fn !== 'function') return;
+              const first = externalListeners.size === 0;
+              externalListeners.add(fn);
+              if (first) externalSource.addListener(onExternalRaw);
+              return rest;
+            };
+            const removeExternal = (fn) => {
+              externalListeners.delete(fn);
+              if (externalListeners.size === 0) externalSource.removeListener(onExternalRaw);
+            };
+            if (webkitExternal && typeof webkitExternal === 'object' && typeof webkitExternal.addListener === 'function') {
+              // WebKit's event object stays (the extension already holds it); its methods also feed ours.
+              const original = {
+                addListener: webkitExternal.addListener.bind(webkitExternal),
+                removeListener: typeof webkitExternal.removeListener === 'function' ? webkitExternal.removeListener.bind(webkitExternal) : () => {},
+                hasListener: typeof webkitExternal.hasListener === 'function' ? webkitExternal.hasListener.bind(webkitExternal) : () => false,
+                hasListeners: typeof webkitExternal.hasListeners === 'function' ? webkitExternal.hasListeners.bind(webkitExternal) : () => false,
+              };
+              add(webkitExternal, 'addListener', (fn, ...rest) => { addExternal(fn); return original.addListener(fn, ...rest); });
+              add(webkitExternal, 'removeListener', (fn) => { removeExternal(fn); return original.removeListener(fn); });
+              add(webkitExternal, 'hasListener', (fn) => externalListeners.has(fn) || original.hasListener(fn));
+              add(webkitExternal, 'hasListeners', () => externalListeners.size > 0 || original.hasListeners());
+              pins.push(webkitExternal);
+            } else {
+              add(runtimeAPI, 'onMessageExternal', {
+                addListener: (fn) => { addExternal(fn); },
+                removeListener: removeExternal,
+                hasListener: (fn) => externalListeners.has(fn),
+                hasListeners: () => externalListeners.size > 0,
+              });
+            }
+
+            // Ensure deprecated extension.onRequestExternal is wired onto runtime.onMessageExternal.
+            let extNs;
+            try { extNs = root.extension; } catch (e) {}
+            if (extNs && typeof extNs === 'object' && absent(extNs, 'onRequestExternal')) {
+              const reqWrappers = new Map();
+              const isReq = (m) => !!m && typeof m === 'object' && Object.prototype.hasOwnProperty.call(m, '__tuffRequest');
+              add(extNs, 'onRequestExternal', {
+                addListener: (fn) => {
+                  if (typeof fn !== 'function' || reqWrappers.has(fn)) return;
+                  const wrapper = (msg, sender, sendResponse) => {
+                    if (!isReq(msg)) return undefined;
+                    return fn(msg.__tuffRequest, sender, sendResponse) === true || fn.length >= 3;
+                  };
+                  reqWrappers.set(fn, wrapper);
+                  runtimeAPI.onMessageExternal.addListener(wrapper);
+                },
+                removeListener: (fn) => {
+                  const wrapper = reqWrappers.get(fn);
+                  if (!wrapper) return;
+                  reqWrappers.delete(fn);
+                  runtimeAPI.onMessageExternal.removeListener(wrapper);
+                },
+                hasListener: (fn) => reqWrappers.has(fn),
+                hasListeners: () => reqWrappers.size > 0,
+              });
+              pins.push(extNs);
+            }
+
+            // runtime.onConnectExternal: ports opened by connectable websites or other extensions.
+            const extConnectListeners = new Set();
+            const extTargetPorts = new Map();
+            const extConnectSource = event('runtime.__externalConnect');
+            const extPortMessageSource = event('runtime.__externalPortMessage');
+            const extPortDisconnectSource = event('runtime.__externalPortDisconnect');
+            const onExternalConnectRaw = (portId, name, sender) => {
+              const onMessage = makeLocalEvent();
+              const onDisconnect = makeLocalEvent();
+              const port = {
+                name: name || '',
+                sender: sender || {},
+                onMessage,
+                onDisconnect,
+                _disconnected: false,
+                postMessage: (msg) => {
+                  if (port._disconnected) throw new Error('Attempting to use a disconnected port object');
+                  let json;
+                  try { json = JSON.stringify(msg); } catch (e) { throw new TypeError('Could not serialize message.'); }
+                  call('__external', 'portMessage', { portId, json: json === undefined ? 'null' : json }).catch(() => {});
+                },
+                disconnect: () => {
+                  if (port._disconnected) return;
+                  port._disconnected = true;
+                  extTargetPorts.delete(portId);
+                  call('__external', 'portDisconnect', { portId }).catch(() => {});
+                },
+              };
+              extTargetPorts.set(portId, port);
+              for (const fn of [...extConnectListeners]) { try { fn(port); } catch (e) {} }
+            };
+            const onExternalPortMessageRaw = (portId, msg) => {
+              const port = extTargetPorts.get(portId);
+              if (port && !port._disconnected) port.onMessage._fire(msg, port);
+            };
+            const onExternalPortDisconnectRaw = (portId) => {
+              const port = extTargetPorts.get(portId);
+              if (!port) return;
+              port._disconnected = true;
+              extTargetPorts.delete(portId);
+              port.onDisconnect._fire(port);
+            };
+            const addExternalConnect = (fn) => {
+              if (typeof fn !== 'function') return;
+              const first = extConnectListeners.size === 0;
+              extConnectListeners.add(fn);
+              if (first) {
+                extConnectSource.addListener(onExternalConnectRaw);
+                extPortMessageSource.addListener(onExternalPortMessageRaw);
+                extPortDisconnectSource.addListener(onExternalPortDisconnectRaw);
+              }
+            };
+            const removeExternalConnect = (fn) => {
+              extConnectListeners.delete(fn);
+              if (extConnectListeners.size === 0) {
+                extConnectSource.removeListener(onExternalConnectRaw);
+                extPortMessageSource.removeListener(onExternalPortMessageRaw);
+                extPortDisconnectSource.removeListener(onExternalPortDisconnectRaw);
+              }
+            };
+            let webkitConnectExternal;
+            try { webkitConnectExternal = runtimeAPI.onConnectExternal; } catch (e) {}
+            if (webkitConnectExternal && typeof webkitConnectExternal === 'object' && typeof webkitConnectExternal.addListener === 'function') {
+              const orig = {
+                addListener: webkitConnectExternal.addListener.bind(webkitConnectExternal),
+                removeListener: typeof webkitConnectExternal.removeListener === 'function' ? webkitConnectExternal.removeListener.bind(webkitConnectExternal) : () => {},
+                hasListener: typeof webkitConnectExternal.hasListener === 'function' ? webkitConnectExternal.hasListener.bind(webkitConnectExternal) : () => false,
+                hasListeners: typeof webkitConnectExternal.hasListeners === 'function' ? webkitConnectExternal.hasListeners.bind(webkitConnectExternal) : () => false,
+              };
+              add(webkitConnectExternal, 'addListener', (fn, ...rest) => { addExternalConnect(fn); return orig.addListener(fn, ...rest); });
+              add(webkitConnectExternal, 'removeListener', (fn) => { removeExternalConnect(fn); return orig.removeListener(fn); });
+              add(webkitConnectExternal, 'hasListener', (fn) => extConnectListeners.has(fn) || orig.hasListener(fn));
+              add(webkitConnectExternal, 'hasListeners', () => extConnectListeners.size > 0 || orig.hasListeners());
+              pins.push(webkitConnectExternal);
+            } else {
+              add(runtimeAPI, 'onConnectExternal', {
+                addListener: addExternalConnect,
+                removeListener: removeExternalConnect,
+                hasListener: (fn) => extConnectListeners.has(fn),
+                hasListeners: () => extConnectListeners.size > 0,
+              });
+            }
+            pins.push(runtimeAPI);
+          }
+
+          const usConnectListeners = new Set();
+          const usPorts = new Map();
+          const usConnectSource = event('runtime.__userScriptConnect');
+          const usPortMessageSource = event('runtime.__userScriptPortMessage');
+          const usPortDisconnectSource = event('runtime.__userScriptPortDisconnect');
           const onUserScriptConnectRaw = (portId, name, sender) => {
             const onMessage = makeLocalEvent();
             const onDisconnect = makeLocalEvent();

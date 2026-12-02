@@ -48,12 +48,7 @@ fi
 
 # The DMG keeps one name, so .../releases/latest/download/Tuff.dmg always gets the newest.
 DMG="dist/Tuff.dmg"
-STAGE=$(mktemp -d)
-trap 'rm -rf "$STAGE"' EXIT
-ditto "$APP" "$STAGE/Tuff.app"
-ln -s /Applications "$STAGE/Applications"
-rm -f "$DMG"
-hdiutil create -quiet -volname "Tuff" -srcfolder "$STAGE" -fs HFS+ -format ULFO "$DMG"
+scripts/make-dmg.sh "$APP" "$DMG"
 
 echo "App:  $(du -sh "$APP" | cut -f1)   ($APP)"
 echo "Zip:  $(du -sh "$ZIP" | cut -f1)   ($ZIP)"

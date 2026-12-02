@@ -207,8 +207,12 @@ enum WebEngine {
         // Scripts extensions register at run time; Incognito windows don't run extensions.
         if dataStore.isPersistent {
             ExtensionContentScripts.shared.attach(config.userContentController)
+            ExtensionExternalMessaging.shared.attach(config.userContentController)
+            ExtensionCookieAccess.shared.watch(dataStore)
             ExtensionWebAuthn.shared.attach(config.userContentController)
+            ExtensionWebRequestBlocking.shared.attach(config.userContentController)
             ExtensionMenus.shared.attach(config.userContentController)
+            ExtensionCapture.shared.attach(config.userContentController)
         }
         SiteSettings.shared.attachContentRules(to: config.userContentController)
         ContentBlocker.shared.attach(config.userContentController)
@@ -227,6 +231,7 @@ enum WebEngine {
         view.allowsMagnification = true
         view.autoresizingMask = [.width, .height]
         applyLiveSettings(to: view)
+        ExtensionDNR.shared.attachIfMonitoring(view, isPrivate: !dataStore.isPersistent)
         return view
     }
 

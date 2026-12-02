@@ -1,4 +1,5 @@
 import CryptoKit
+import JavaScriptCore
 import WebKit
 import XCTest
 @testable import Tuff
@@ -1226,5 +1227,1352 @@ final class ExtensionAPIExpansionTests: XCTestCase {
         XCTAssertTrue(ExtensionManager.verifyHash("sha512:\(sha512Hex)", of: sample))
         XCTAssertFalse(ExtensionManager.verifyHash("sha256:0000000000000000000000000000000000000000000000000000000000000000", of: sample))
         XCTAssertFalse(ExtensionManager.verifyHash("md5:1234", of: sample))
+    }
+
+    // MARK: - External messaging (onConnectExternal, inter-extension onMessageExternal, onRequestExternal)
+
+    func testExternalMessagingInterExtensionPoliciesAndPortLifecycle() {
+        let ext = ExtensionExternalMessaging.shared
+        let targetDefault = "ext-target-default-\(UUID().uuidString)"
+        let targetRestricted = "ext-target-restricted-\(UUID().uuidString)"
+        let targetWildcard = "ext-target-wildcard-\(UUID().uuidString)"
+        let targetMatchesOnly = "ext-target-matches-only-\(UUID().uuidString)"
+        let senderA = "ext-sender-a-\(UUID().uuidString)"
+        let senderB = "ext-sender-b-\(UUID().uuidString)"
+        defer {
+            ext.extensionUnloaded(targetDefault)
+            ext.extensionUnloaded(targetRestricted)
+            ext.extensionUnloaded(targetWildcard)
+            ext.extensionUnloaded(targetMatchesOnly)
+            ext.extensionUnloaded(senderA)
+            ext.extensionUnloaded(senderB)
+        }
+
+        // Omitting externally_connectable allows all other extensions (Chrome default), not self.
+        ext.extensionLoaded(targetDefault, manifest: ["manifest_version": 3])
+        XCTAssertTrue(ext.allowsExtension(senderID: senderA, targetID: targetDefault))
+        XCTAssertFalse(ext.allowsExtension(senderID: targetDefault, targetID: targetDefault))
+
+        // Explicit ids allow only listed extensions.
+        ext.extensionLoaded(targetRestricted, manifest: ["externally_connectable": ["ids": [senderA]]])
+        XCTAssertTrue(ext.allowsExtension(senderID: senderA, targetID: targetRestricted))
+        XCTAssertFalse(ext.allowsExtension(senderID: senderB, targetID: targetRestricted))
+
+        // Wildcard id allows any other extension.
+        ext.extensionLoaded(targetWildcard, manifest: ["externally_connectable": ["ids": ["*"]]])
+        XCTAssertTrue(ext.allowsExtension(senderID: senderB, targetID: targetWildcard))
+
+        // Manifest with externally_connectable.matches only (no ids) disallows other extensions.
+        ext.extensionLoaded(targetMatchesOnly, manifest: ["externally_connectable": ["matches": ["https://example.com/*"]]])
+        XCTAssertFalse(ext.allowsExtension(senderID: senderA, targetID: targetMatchesOnly))
+
+        // Port lifecycle and cleanup on disconnect / unload.
+        let p1 = "port-1-\(UUID().uuidString)"
+        let p2 = "port-2-\(UUID().uuidString)"
+        ext.registerPortForTesting(portID: p1, targetID: targetRestricted, senderID: senderA)
+        ext.registerPortForTesting(portID: p2, targetID: targetRestricted, senderID: senderA)
+        XCTAssertEqual(ext.openPortCount(for: targetRestricted), 2)
+
+        ext.clientPortDisconnect(portID: p1, senderID: senderA)
+        XCTAssertEqual(ext.openPortCount(for: targetRestricted), 1)
+
+        // Wrong extension cannot disconnect another extension's port.
+        ext.targetPortDisconnect(portID: p2, extensionID: senderB)
+        XCTAssertEqual(ext.openPortCount(for: targetRestricted), 1)
+
+        // Unloading the sender cleans up remaining ports to the target.
+        ext.extensionUnloaded(senderA)
+        XCTAssertEqual(ext.openPortCount(for: targetRestricted), 0)
+    }
+
+    // MARK: - webRequest.getSecurityInfo
+
+    func testWebRequestGetSecurityInfoHTTPAndSecCertificateExtraction() throws {
+        let sec = ExtensionSecurityInfo.shared
+
+        // Plain HTTP returns insecure with empty certificates.
+        let httpInfo = sec.securityInfo(for: URL(string: "http://example.com/"), tab: nil, options: [:])
+        XCTAssertEqual(httpInfo["state"] as? String, "insecure")
+        XCTAssertEqual((httpInfo["certificates"] as? [[String: Any]])?.count, 0)
+
+        // Extract real X.509 CertificateInfo & SecurityInfo from a macOS system anchor certificate.
+        var anchorsRef: CFArray?
+        let status = SecTrustCopyAnchorCertificates(&anchorsRef)
+        XCTAssertEqual(status, errSecSuccess)
+        let anchors = try XCTUnwrap(anchorsRef as? [SecCertificate])
+        let sampleCert = try XCTUnwrap(anchors.first)
+
+        let certInfo = ExtensionSecurityInfo.certificateInfo(from: sampleCert, isBuiltInRoot: true, includeRawDER: true)
+        XCTAssertFalse((certInfo["subject"] as? String ?? "").isEmpty)
+        XCTAssertFalse((certInfo["issuer"] as? String ?? "").isEmpty)
+        let fp = try XCTUnwrap(certInfo["fingerprint"] as? [String: String])
+        XCTAssertEqual(fp["sha256"]?.split(separator: ":").count, 32)
+        XCTAssertEqual(fp["sha1"]?.split(separator: ":").count, 20)
+        let spki = try XCTUnwrap(certInfo["subjectPublicKeyInfoDigest"] as? [String: String])
+        XCTAssertFalse((spki["sha256"] ?? "").isEmpty)
+        let validity = try XCTUnwrap(certInfo["validity"] as? [String: Int64])
+        XCTAssertGreaterThan(validity["end"] ?? 0, validity["start"] ?? 0)
+        XCTAssertEqual(certInfo["isBuiltInRoot"] as? Bool, true)
+        let rawDER = try XCTUnwrap(certInfo["rawDER"] as? [Int])
+        XCTAssertEqual(rawDER.count, (SecCertificateCopyData(sampleCert) as Data).count)
+
+        var trust: SecTrust?
+        XCTAssertEqual(SecTrustCreateWithCertificates([sampleCert] as CFArray, SecPolicyCreateBasicX509(), &trust), errSecSuccess)
+        let unwrappedTrust = try XCTUnwrap(trust)
+        let info = ExtensionSecurityInfo.securityInfo(from: unwrappedTrust, includeChain: true, includeRawDER: false)
+        XCTAssertEqual(info["protocolVersion"] as? String, "TLSv1.3")
+        let certs = try XCTUnwrap(info["certificates"] as? [[String: Any]])
+        XCTAssertEqual(certs.count, 1)
+        XCTAssertNil(certs[0]["rawDER"])
+    }
+
+    // MARK: - declarativeNetRequest.onRuleMatchedDebug
+
+    func testDNRDebugResourceTypeMappingAndPermissionGating() {
+        XCTAssertEqual(ExtensionDNR.dnrResourceType(rawType: 3, isMainFrame: true), "main_frame")
+        XCTAssertEqual(ExtensionDNR.dnrResourceType(rawType: 3, isMainFrame: false), "sub_frame")
+        XCTAssertEqual(ExtensionDNR.dnrResourceType(rawType: 4, isMainFrame: false), "image")
+        XCTAssertEqual(ExtensionDNR.dnrResourceType(rawType: 10, isMainFrame: false), "script")
+        XCTAssertEqual(ExtensionDNR.dnrResourceType(rawType: 11, isMainFrame: false), "stylesheet")
+        XCTAssertEqual(ExtensionDNR.dnrResourceType(rawType: 5, isMainFrame: false), "xmlhttprequest")
+        XCTAssertEqual(ExtensionDNR.dnrResourceType(rawType: 12, isMainFrame: false), "xmlhttprequest")
+        XCTAssertEqual(ExtensionDNR.dnrResourceType(rawType: 6, isMainFrame: false), "font")
+        XCTAssertEqual(ExtensionDNR.dnrResourceType(rawType: 7, isMainFrame: false), "media")
+        XCTAssertEqual(ExtensionDNR.dnrResourceType(rawType: 99, isMainFrame: false), "other")
+
+        XCTAssertEqual(ExtensionAPIPermissions.event(ExtensionDNR.debugEvent), "declarativeNetRequestFeedback")
+        XCTAssertEqual(ExtensionAPIPermissions.required(namespace: "tabCapture", method: "capture"), "tabCapture")
+        XCTAssertEqual(ExtensionAPIPermissions.required(namespace: "desktopCapture", method: "chooseDesktopMedia"), "desktopCapture")
+        XCTAssertEqual(ExtensionAPIPermissions.required(namespace: "webRequest", method: "getSecurityInfo"), "webRequest")
+
+        let extID = "dnr-debug-\(UUID().uuidString)"
+        ExtensionDNR.shared.syncDebugRules(
+            extensionID: extID,
+            enabledRulesetIDs: ["r1"],
+            dynamicRules: [["id": 1, "action": ["type": "block"], "condition": ["urlFilter": "||ads.example"]]],
+            sessionRules: []
+        )
+        ExtensionDNR.shared.extensionUnloaded(extID)
+    }
+
+    // MARK: - tabCapture & desktopCapture
+
+    @MainActor
+    func testTabCaptureLifecycleAndDesktopSourceEnumeration() throws {
+        let capture = ExtensionCapture.shared
+        let extID = "cap-ext-\(UUID().uuidString)"
+        let otherExt = "cap-other-\(UUID().uuidString)"
+        let tab = Tab(url: URL(string: "https://example.com/")!)
+        let tabs = [tab]
+        defer {
+            capture.extensionUnloaded(extID)
+            capture.extensionUnloaded(otherExt)
+        }
+
+        // Constraint parsing clamps bounds cleanly.
+        let parsed = ExtensionCapture.parseConstraints([
+            "videoConstraints": ["mandatory": ["maxWidth": 800, "maxHeight": 600, "maxFrameRate": 24]],
+        ])
+        XCTAssertEqual(parsed.width, 800)
+        XCTAssertEqual(parsed.height, 600)
+        XCTAssertEqual(parsed.fps, 24)
+
+        // Mint stream ID and verify single-use & ownership enforcement.
+        let streamID = capture.mintTabStreamID(targetTab: tab, consumerTab: nil, extensionID: extID)
+        XCTAssertTrue(streamID.hasPrefix("tuff-tab-"))
+        XCTAssertThrowsError(try capture.startStreamCapture(streamID: streamID, constraints: [:], extensionID: otherExt))
+
+        // Valid mint + startStreamCapture tracks active capture.
+        let streamID2 = capture.mintTabStreamID(targetTab: tab, consumerTab: nil, extensionID: extID)
+        let started = try capture.startStreamCapture(streamID: streamID2, constraints: [:], extensionID: extID)
+        let captureID = try XCTUnwrap(started["captureId"] as? String)
+        // Token cannot be reused.
+        XCTAssertThrowsError(try capture.startStreamCapture(streamID: streamID2, constraints: [:], extensionID: extID))
+
+        let activeTabs = capture.capturedTabs(for: extID, in: tabs)
+        XCTAssertEqual(activeTabs.count, 1)
+        XCTAssertEqual(activeTabs[0]["tabIndex"] as? Int, 0)
+        XCTAssertEqual(activeTabs[0]["status"] as? String, "active")
+
+        capture.stopCapture(captureID: captureID, extensionID: extID)
+        XCTAssertTrue(capture.capturedTabs(for: extID, in: tabs).isEmpty)
+
+        // startActiveTabCapture + tabClosed clears active sessions.
+        let activeInfo = capture.startActiveTabCapture(tab: tab, options: [:], extensionID: extID)
+        XCTAssertNotNil(activeInfo["captureId"] as? String)
+        XCTAssertEqual(capture.capturedTabs(for: extID, in: tabs).count, 1)
+        capture.tabClosed(tab)
+        XCTAssertTrue(capture.capturedTabs(for: extID, in: tabs).isEmpty)
+
+        // desktopCapture source enumeration includes our tab.
+        let tabSources = ExtensionCapture.enumerateDesktopSources(["tab"], tabs: tabs)
+        XCTAssertTrue(tabSources.contains { $0.choice.id == "tab:\(tab.id.uuidString)" })
+    }
+
+    // MARK: - contentSettings.autoVerify.set
+
+    func testContentSettingsAutoVerifyPerSiteAndGlobal() throws {
+        let cs = ExtensionContentSettings.shared
+        let extID = "av-ext-\(UUID().uuidString)"
+        let url = "https://autoverify.example/page"
+        defer { cs.extensionRemoved(extID) }
+
+        // Default is allow.
+        XCTAssertEqual(try cs.get(type: "autoVerify", args: ["primaryUrl": url])["setting"] as? String, "allow")
+
+        // Per-site block.
+        try cs.set(type: "autoVerify", args: ["primaryPattern": "https://autoverify.example/*", "setting": "block"], extensionID: extID)
+        XCTAssertEqual(try cs.get(type: "autoVerify", args: ["primaryUrl": url])["setting"] as? String, "block")
+        XCTAssertEqual(try cs.get(type: "autoVerify", args: ["primaryUrl": "https://other.example/"])["setting"] as? String, "allow")
+
+        // Clear restores default.
+        cs.clear(type: "autoVerify", extensionID: extID)
+        XCTAssertEqual(try cs.get(type: "autoVerify", args: ["primaryUrl": url])["setting"] as? String, "allow")
+
+        // Global block + undo on extensionRemoved.
+        try cs.set(type: "autoVerify", args: ["primaryPattern": "<all_urls>", "setting": "block"], extensionID: extID)
+        XCTAssertEqual(try cs.get(type: "autoVerify", args: ["primaryUrl": "https://other.example/"])["setting"] as? String, "block")
+
+        // Invalid setting rejected.
+        XCTAssertThrowsError(try cs.set(type: "autoVerify", args: ["primaryPattern": "<all_urls>", "setting": "ask"], extensionID: extID))
+
+        cs.extensionRemoved(extID)
+        XCTAssertEqual(try cs.get(type: "autoVerify", args: ["primaryUrl": "https://other.example/"])["setting"] as? String, "allow")
+    }
+
+    // MARK: - runtime.onSuspend & runtime.onSuspendCanceled
+
+    func testRuntimeSuspendLifecycleHelpers() {
+        let extID = "suspend-ext-\(UUID().uuidString)"
+        // Calling beginSuspend and cancelSuspend is idempotent and safe without active contexts.
+        ExtensionManager.shared.beginSuspend(id: extID)
+        ExtensionManager.shared.beginSuspend(id: extID)
+        ExtensionManager.shared.cancelSuspend(id: extID)
+        ExtensionManager.shared.cancelSuspend(id: extID)
+    }
+
+    // MARK: - Compat shim JavaScript syntax & bootstrap verification
+
+    func testCompatShimParsesAndInitializesInJavaScriptCore() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("tuff-compat-js-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        try #"{"manifest_version":3,"name":"Test","version":"1.0"}"#.write(
+            to: dir.appendingPathComponent("manifest.json"), atomically: true, encoding: .utf8
+        )
+        ExtensionCompat.patch(extensionAt: dir)
+        let shimSource = try String(contentsOf: dir.appendingPathComponent(ExtensionCompat.shimName), encoding: .utf8)
+
+        let ctx = try XCTUnwrap(JSContext())
+        var jsError: String?
+        ctx.exceptionHandler = { _, exc in jsError = exc?.toString() }
+        // Provide a minimal privileged extension-page global so the entire shim executes cleanly.
+        ctx.evaluateScript("""
+        var location = { protocol: 'chrome-extension:', href: 'chrome-extension://ext-self/bg.html' };
+        var chrome = {
+          runtime: {
+            id: 'ext-self',
+            getManifest: function () { return { permissions: ['tabCapture', 'desktopCapture', 'webRequest', 'declarativeNetRequest', 'declarativeNetRequestFeedback'] }; },
+            sendMessage: function () { return Promise.resolve(); },
+            connect: function () { return { name: '', postMessage: function () {}, disconnect: function () {}, onMessage: { addListener: function () {} }, onDisconnect: { addListener: function () {} } }; },
+            onMessage: { addListener: function () {}, removeListener: function () {}, hasListener: function () { return false; } },
+            onInstalled: { addListener: function () {}, removeListener: function () {}, hasListener: function () { return false; } }
+          },
+          tabs: {
+            create: function () { return Promise.reject(new Error('__tuff_api__:{"value":null}')); },
+            query: function () { return Promise.resolve([]); },
+            get: function () { return Promise.resolve({ id: 1, index: 0 }); }
+          },
+          windows: { getLastFocused: function () { return Promise.resolve({ id: 1 }); } },
+          webRequest: {
+            onBeforeRequest: { addListener: function () {}, removeListener: function () {}, hasListener: function () { return false; } },
+            onAuthRequired: { addListener: function () {}, removeListener: function () {}, hasListener: function () { return false; } }
+          },
+          declarativeNetRequest: { getEnabledRulesets: function () { return Promise.resolve([]); } },
+          devtools: {
+            inspectedWindow: { tabId: 1, eval: function (expr, cb) { if (cb) cb(false); } },
+            network: {},
+            panels: { create: function (t, i, p, cb) { if (cb) cb({}); } }
+          }
+        };
+        """)
+        XCTAssertNil(jsError, "Setup failed: \(jsError ?? "")")
+
+        ctx.evaluateScript(shimSource)
+        XCTAssertNil(jsError, "Compat shim threw: \(jsError ?? "")")
+
+        // Verify all newly wired APIs exist on `chrome`.
+        let check = ctx.evaluateScript("""
+        ({
+          tabCapture: typeof chrome.tabCapture.capture === 'function'
+            && typeof chrome.tabCapture.getCapturedTabs === 'function'
+            && typeof chrome.tabCapture.getMediaStreamId === 'function'
+            && typeof chrome.tabCapture.onStatusChanged.addListener === 'function',
+          desktopCapture: typeof chrome.desktopCapture.chooseDesktopMedia === 'function'
+            && typeof chrome.desktopCapture.cancelChooseDesktopMedia === 'function',
+          securityInfo: typeof chrome.webRequest.getSecurityInfo === 'function',
+          dnrDebug: typeof chrome.declarativeNetRequest.onRuleMatchedDebug.addListener === 'function',
+          suspend: typeof chrome.runtime.onSuspend.addListener === 'function'
+            && typeof chrome.runtime.onSuspendCanceled.addListener === 'function',
+          connectExternal: typeof chrome.runtime.onConnectExternal.addListener === 'function',
+          requestExternal: typeof chrome.extension.onRequestExternal.addListener === 'function',
+          identity: typeof chrome.identity.getAuthToken === 'function'
+            && typeof chrome.identity.removeCachedAuthToken === 'function'
+            && typeof chrome.identity.clearAllCachedAuthTokens === 'function'
+            && typeof chrome.identity.getProfileUserInfo === 'function'
+            && typeof chrome.identity.getAccounts === 'function'
+            && typeof chrome.identity.onSignInChanged.addListener === 'function',
+          devtools: typeof chrome.devtools.inspectedWindow.getResources === 'function'
+            && typeof chrome.devtools.inspectedWindow.onResourceAdded.addListener === 'function'
+            && typeof chrome.devtools.inspectedWindow.onResourceContentCommitted.addListener === 'function'
+            && typeof chrome.devtools.network.getHAR === 'function'
+            && typeof chrome.devtools.network.onRequestFinished.addListener === 'function'
+            && typeof chrome.devtools.panels.setOpenResourceHandler === 'function'
+            && typeof chrome.devtools.panels.openResource === 'function'
+            && typeof chrome.devtools.panels.elements.createSidebarPane === 'function'
+            && typeof chrome.devtools.panels.elements.onSelectionChanged.addListener === 'function'
+            && typeof chrome.devtools.panels.sources.createSidebarPane === 'function'
+        })
+        """)?.toDictionary() as? [String: Bool]
+        XCTAssertNil(jsError, "Verification threw: \(jsError ?? "")")
+        XCTAssertEqual(check?["tabCapture"], true)
+        XCTAssertEqual(check?["desktopCapture"], true)
+        XCTAssertEqual(check?["securityInfo"], true)
+        XCTAssertEqual(check?["dnrDebug"], true)
+        XCTAssertEqual(check?["suspend"], true)
+        XCTAssertEqual(check?["connectExternal"], true)
+        XCTAssertEqual(check?["requestExternal"], true)
+        XCTAssertEqual(check?["identity"], true)
+        XCTAssertEqual(check?["devtools"], true)
+    }
+
+    // MARK: - webRequest.onAuthRequired blocking
+
+    @MainActor
+    func testWebRequestBlockingAuthRequiredCredentialsCancelAndFiltering() async {
+        let blocking = ExtensionWebRequestBlocking.shared
+        let extA = "auth-ext-a-\(UUID().uuidString)"
+        let extB = "auth-ext-b-\(UUID().uuidString)"
+        defer {
+            blocking.authResolverOverride = nil
+            blocking.extensionUnloaded(extA)
+            blocking.extensionUnloaded(extB)
+        }
+
+        blocking.registerAuth(extensionID: extA, urls: ["https://auth.example/*"], types: ["main_frame"])
+        blocking.registerAuth(extensionID: extB, urls: ["https://cancel.example/*"], types: nil)
+        XCTAssertTrue(blocking.hasAuthListeners)
+
+        blocking.authResolverOverride = { extID, details in
+            if extID == extA, (details["scheme"] as? String) == "basic" {
+                return ["authCredentials": ["username": "alice", "password": "secret"]]
+            }
+            if extID == extB {
+                return ["cancel": true]
+            }
+            return nil
+        }
+
+        let credDecision = await blocking.resolveAuthChallenge(
+            url: URL(string: "https://auth.example/admin")!,
+            host: "auth.example", port: 443, realm: "Admin", scheme: "basic", tab: nil
+        )
+        XCTAssertEqual(credDecision, .credentials(username: "alice", password: "secret"))
+
+        let cancelDecision = await blocking.resolveAuthChallenge(
+            url: URL(string: "https://cancel.example/private")!,
+            host: "cancel.example", port: 443, realm: nil, scheme: "digest", tab: nil
+        )
+        XCTAssertEqual(cancelDecision, .cancel)
+
+        let unmatched = await blocking.resolveAuthChallenge(
+            url: URL(string: "https://other.example/")!,
+            host: "other.example", port: 443, realm: nil, scheme: "basic", tab: nil
+        )
+        XCTAssertEqual(unmatched, .none)
+
+        blocking.extensionUnloaded(extA)
+        blocking.extensionUnloaded(extB)
+        XCTAssertFalse(blocking.hasAuthListeners)
+    }
+
+    // MARK: - chrome.identity (getAuthToken, cache, accounts, profileUserInfo)
+
+    func testIdentityAuthTokenCacheFragmentParsingAndAccounts() throws {
+        let identity = ExtensionIdentity.shared
+        let extID = "id-ext-\(UUID().uuidString)"
+        defer { identity.extensionUnloaded(extID) }
+
+        // OAuth URL & fragment parsing.
+        let oauthURL = try XCTUnwrap(ExtensionIdentity.googleOAuthURL(
+            clientID: "cid-123.apps.googleusercontent.com",
+            extensionID: extID,
+            scopes: ["openid", "email"],
+            state: "st8"
+        ))
+        XCTAssertTrue(oauthURL.absoluteString.contains("state=st8"))
+        XCTAssertTrue(oauthURL.absoluteString.contains("client_id=cid-123.apps.googleusercontent.com"))
+        XCTAssertTrue(oauthURL.absoluteString.contains("response_type=token"))
+        XCTAssertTrue(oauthURL.absoluteString.contains("\(extID).chromiumapp.org"))
+
+        let redirect = URL(string: "https://\(extID).chromiumapp.org/#access_token=tok_abc&expires_in=3600&scope=openid%20email&state=st8")!
+        let parsed = try XCTUnwrap(ExtensionIdentity.parseOAuthFragment(url: redirect))
+        XCTAssertEqual(parsed.state, "st8")
+        XCTAssertEqual(ExtensionIdentity.randomState().count, 43)
+        XCTAssertNotEqual(ExtensionIdentity.randomState(), ExtensionIdentity.randomState())
+
+        // Only the exact HTTPS callback completes a flow.
+        let host = "\(extID).chromiumapp.org"
+        XCTAssertTrue(ExtensionIdentity.isCallback(redirect, host: host, path: "/"))
+        XCTAssertTrue(ExtensionIdentity.isCallback(URL(string: "https://\(host)/cb?code=1")!, host: host, path: nil))
+        XCTAssertFalse(ExtensionIdentity.isCallback(URL(string: "https://\(host)/cb")!, host: host, path: "/"))
+        XCTAssertFalse(ExtensionIdentity.isCallback(URL(string: "http://\(host)/")!, host: host, path: nil))
+        XCTAssertFalse(ExtensionIdentity.isCallback(URL(string: "https://\(host):8443/")!, host: host, path: nil))
+        XCTAssertFalse(ExtensionIdentity.isCallback(URL(string: "https://a:b@\(host)/")!, host: host, path: nil))
+        XCTAssertFalse(ExtensionIdentity.isCallback(URL(string: "https://evil.com/?\(host)")!, host: host, path: nil))
+        XCTAssertEqual(parsed.token, "tok_abc")
+        XCTAssertEqual(parsed.expiresIn, 3600)
+        XCTAssertEqual(parsed.scopes, ["openid", "email"])
+
+        // Non-interactive getAuthToken fails when nothing is cached.
+        let manifest: [String: Any] = ["oauth2": ["client_id": "cid-123", "scopes": ["openid", "email"]]]
+        let missExp = expectation(description: "non-interactive miss")
+        identity.getAuthToken(details: ["interactive": false], manifest: manifest, extensionID: extID, finish: { _ in
+            XCTFail("Expected miss")
+            missExp.fulfill()
+        }, fail: { error in
+            XCTAssertTrue(error.localizedDescription.contains("OAuth2 not granted"))
+            missExp.fulfill()
+        })
+        wait(for: [missExp], timeout: 2)
+
+        // Store cached token -> getAuthToken hits cache, getProfileUserInfo & getAccounts reflect it.
+        identity.storeToken(
+            ExtensionIdentity.CachedToken(
+                token: "tok_abc",
+                scopes: ["openid", "email"],
+                expiresAt: Date().addingTimeInterval(3600),
+                accountID: "acct-42",
+                email: "user@example.com"
+            ),
+            extensionID: extID
+        )
+
+        let hitExp = expectation(description: "cached hit")
+        var hitPayload: [String: Any]?
+        identity.getAuthToken(details: ["interactive": false, "scopes": ["email"]], manifest: manifest, extensionID: extID, finish: { value in
+            hitPayload = value as? [String: Any]
+            hitExp.fulfill()
+        }, fail: { error in
+            XCTFail("Unexpected failure: \(error)")
+            hitExp.fulfill()
+        })
+        wait(for: [hitExp], timeout: 2)
+        XCTAssertEqual(hitPayload?["token"] as? String, "tok_abc")
+
+        let profile = identity.getProfileUserInfo(extensionID: extID, canSeeEmail: true)
+        XCTAssertEqual(profile["email"] as? String, "user@example.com")
+        XCTAssertEqual(profile["id"] as? String, "acct-42")
+        XCTAssertEqual(identity.getAccounts(extensionID: extID).first?["id"] as? String, "acct-42")
+        // Without identity.email, nothing; another extension never sees this one's account.
+        XCTAssertEqual(identity.getProfileUserInfo(extensionID: extID, canSeeEmail: false)["email"] as? String, "")
+        let otherID = "id-other-\(UUID().uuidString)"
+        XCTAssertEqual(identity.getProfileUserInfo(extensionID: otherID, canSeeEmail: true)["id"] as? String, "")
+        XCTAssertTrue(identity.getAccounts(extensionID: otherID).isEmpty)
+
+        // removeCachedAuthToken clears token and signs out account.
+        identity.removeCachedAuthToken(token: "tok_abc", extensionID: extID)
+        XCTAssertEqual(identity.getProfileUserInfo(extensionID: extID, canSeeEmail: true)["id"] as? String, "")
+        XCTAssertTrue(identity.getAccounts(extensionID: extID).isEmpty)
+    }
+
+    // MARK: - chrome.devtools (HAR, resources, live content)
+
+    @MainActor
+    func testDevToolsHARAndInspectedWindowResources() async throws {
+        let dt = ExtensionDevTools.shared
+        let extID = "dt-ext-\(UUID().uuidString)"
+        let browser = BrowserState.makeIncognito()
+        let tab = browser.newTab(url: nil, select: true)
+        defer {
+            dt.extensionUnloaded(extID)
+            dt.tabClosed(tab)
+            tab.tearDown()
+        }
+
+        // HAR 1.2 entry formatting.
+        let inFlight = ExtensionDevTools.InFlightRequest(
+            id: "1",
+            url: "https://example.com/app.js?v=2",
+            method: "GET",
+            headers: ["Accept": "*/*"]
+        )
+        inFlight.status = 200
+        inFlight.statusText = "OK"
+        inFlight.mimeType = "application/javascript"
+        inFlight.bodySize = 128
+        inFlight.responseUptime = inFlight.startUptime + 0.01
+        let harEntry = inFlight.harEntry(finishedUptime: inFlight.startUptime + 0.025)
+        let req = try XCTUnwrap(harEntry["request"] as? [String: Any])
+        XCTAssertEqual(req["url"] as? String, "https://example.com/app.js?v=2")
+        XCTAssertEqual((req["queryString"] as? [[String: String]])?.first?["name"], "v")
+        let resp = try XCTUnwrap(harEntry["response"] as? [String: Any])
+        XCTAssertEqual(resp["status"] as? Int, 200)
+
+        let harLog = ExtensionDevTools.buildHARLog(entries: [harEntry], pageURL: "https://example.com/", pageTitle: "Example", version: "0.5.3")
+        XCTAssertEqual(harLog["version"] as? String, "1.2")
+        XCTAssertEqual((harLog["entries"] as? [[String: Any]])?.count, 1)
+
+        // Watch/unwatch lifecycle and live page resource collection + content read.
+        tab.wake()
+        dt.watch(tab: tab, extensionID: extID)
+        XCTAssertTrue(dt.isWatching(tabID: tab.id))
+
+        let webView = try XCTUnwrap(tab.webView)
+        webView.loadHTMLString("<!doctype html><html><head><title>DT</title></head><body><p>Hello DevTools</p></body></html>", baseURL: URL(string: "https://devtools.example/")!)
+        let deadline = Date().addingTimeInterval(5)
+        while Date() < deadline {
+            if let t = try? await webView.evaluateJavaScript("document.title") as? String, t == "DT" { break }
+            try await Task.sleep(nanoseconds: 25_000_000)
+        }
+
+        let resources: Any? = await withCheckedContinuation { cont in
+            dt.getResources(tab: tab) { cont.resume(returning: $0) }
+        }
+        let resList = try XCTUnwrap(resources as? [[String: Any]])
+        XCTAssertTrue(resList.contains { ($0["url"] as? String) == "https://devtools.example/" })
+
+        let content: Any? = try await withCheckedThrowingContinuation { cont in
+            dt.getResourceContent(tab: tab, url: "https://devtools.example/", finish: { cont.resume(returning: $0) }, fail: { cont.resume(throwing: $0) })
+        }
+        let contentDict = try XCTUnwrap(content as? [String: Any])
+        XCTAssertTrue((contentDict["content"] as? String ?? "").contains("Hello DevTools"))
+
+        dt.unwatch(tabID: tab.id, extensionID: extID)
+        XCTAssertFalse(dt.isWatching(tabID: tab.id))
+    }
+
+    // MARK: - chrome.gcm & chrome.instanceID
+
+    func testGCMProtobufWireFramingAndValidation() throws {
+        // Checkin request encodes non-empty protobuf and response decodes android_id + security_token.
+        let reqData = GCMWire.encodeCheckinRequest(existing: nil)
+        XCTAssertFalse(reqData.isEmpty)
+
+        var respWriter = GCMProto.Writer()
+        respWriter.writeBool(1, true)
+        respWriter.writeFixed64(7, 1234567890123456789)
+        respWriter.writeFixed64(8, 9876543210987654321)
+        let creds = try XCTUnwrap(GCMWire.decodeCheckinResponse(respWriter.data))
+        XCTAssertEqual(creds.androidID, 1234567890123456789)
+        XCTAssertEqual(creds.securityToken, 9876543210987654321)
+
+        // Login request + MCS framing & fragmented parsing.
+        let loginPayload = GCMWire.encodeLoginRequest(credentials: creds, receivedPersistentIDs: ["pid-1"])
+        XCTAssertFalse(loginPayload.isEmpty)
+        let msg = GCMWire.DataMessage(
+            id: "m1",
+            from: "sender-1",
+            to: "dest-1",
+            category: "ext-abc",
+            collapseKey: "ck",
+            appData: ["hello": "world", "subtype": "ext-abc"],
+            persistentID: "pid-42",
+            ttl: 3600,
+            sent: 1700000000,
+            regID: "reg-tok",
+            rawData: nil
+        )
+        let framed = GCMWire.frame(tag: GCMWire.dataMessageStanzaTag, payload: GCMWire.encodeDataMessage(msg), includeVersion: true)
+        var buffer = Data(framed.prefix(3))
+        var expectVer = true
+        XCTAssertNil(GCMWire.consumeFrame(from: &buffer, expectVersionByte: &expectVer))
+        buffer.append(framed.dropFirst(3))
+        let parsed = try XCTUnwrap(GCMWire.consumeFrame(from: &buffer, expectVersionByte: &expectVer))
+        XCTAssertFalse(expectVer)
+        XCTAssertEqual(parsed.tag, GCMWire.dataMessageStanzaTag)
+        XCTAssertTrue(buffer.isEmpty)
+
+        let decodedMsg = GCMWire.decodeDataMessage(parsed.payload)
+        XCTAssertEqual(decodedMsg.id, "m1")
+        XCTAssertEqual(decodedMsg.from, "sender-1")
+        XCTAssertEqual(decodedMsg.to, "dest-1")
+        XCTAssertEqual(decodedMsg.category, "ext-abc")
+        XCTAssertEqual(decodedMsg.collapseKey, "ck")
+        XCTAssertEqual(decodedMsg.appData["hello"], "world")
+        XCTAssertEqual(decodedMsg.persistentID, "pid-42")
+        XCTAssertEqual(decodedMsg.ttl, 3600)
+
+        // register3 response parsing.
+        XCTAssertEqual(try GCMWire.parseRegisterResponse("token=abc123\n").get(), "abc123")
+        XCTAssertEqual(try GCMWire.parseRegisterResponse("deleted=abc123").get(), "abc123")
+        XCTAssertThrowsError(try GCMWire.parseRegisterResponse("Error=INVALID_PARAMETERS").get())
+
+        // gcm.send validation.
+        let ok = try ExtensionGCM.validateSendMessage([
+            "destinationId": "12345@gcm.googleapis.com",
+            "messageId": "msg-1",
+            "timeToLive": 120,
+            "data": ["k": "v"],
+        ])
+        XCTAssertEqual(ok.messageID, "msg-1")
+        XCTAssertEqual(ok.ttl, 120)
+        XCTAssertThrowsError(try ExtensionGCM.validateSendMessage([
+            "destinationId": "d", "messageId": "m", "data": ["google.reserved": "1"],
+        ]))
+        XCTAssertThrowsError(try ExtensionGCM.validateSendMessage([
+            "destinationId": "d", "messageId": "m", "timeToLive": 99999, "data": [:],
+        ]))
+        XCTAssertThrowsError(try ExtensionGCM.validateSendMessage([
+            "destinationId": "d", "messageId": "m", "data": ["big": String(repeating: "x", count: 4100)],
+        ]))
+    }
+
+    func testGCMAndInstanceIDLifecycleAndInboundRouting() async throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("gcm-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: file) }
+
+        var capturedBodies: [String] = []
+        var sentFrames: [Data] = []
+        var events: [(event: String, args: [Any], extID: String)] = []
+
+        let gcm = ExtensionGCM(
+            file: file,
+            http: { req in
+                if req.url == GCMWire.checkinURL {
+                    var w = GCMProto.Writer()
+                    w.writeBool(1, true)
+                    w.writeFixed64(7, 111222333)
+                    w.writeFixed64(8, 444555666)
+                    return (w.data, 200)
+                }
+                let body = String(decoding: req.httpBody ?? Data(), as: UTF8.self)
+                capturedBodies.append(body)
+                if body.contains("delete=true") {
+                    return (Data("deleted=ok".utf8), 200)
+                }
+                return (Data("token=tok-\(capturedBodies.count)".utf8), 200)
+            },
+            outboundOverride: { frame in
+                sentFrames.append(frame)
+                return true
+            },
+            eventSink: { ev, args, ext in
+                events.append((ev, args, ext))
+            },
+            allowLiveMCS: false
+        )
+
+        let extID = "ext-push-1"
+        // instanceID.getID & getCreationTime
+        XCTAssertEqual(gcm.getCreationTime(extensionID: extID), 0)
+        let id1 = gcm.getID(extensionID: extID)
+        XCTAssertEqual(id1.count, 11)
+        XCTAssertEqual(gcm.getID(extensionID: extID), id1)
+        XCTAssertGreaterThan(gcm.getCreationTime(extensionID: extID), 0)
+
+        // instanceID.getToken (cached on second call) & deleteToken
+        let tok1 = try await gcm.getToken(extensionID: extID, authorizedEntity: "999", scope: "GCM")
+        XCTAssertEqual(tok1, "tok-1")
+        let tok1Cached = try await gcm.getToken(extensionID: extID, authorizedEntity: "999", scope: "GCM")
+        XCTAssertEqual(tok1Cached, tok1)
+        XCTAssertEqual(capturedBodies.count, 1)
+        XCTAssertTrue(capturedBodies[0].contains("appid=\(id1)"))
+        XCTAssertTrue(capturedBodies[0].contains("X-scope=GCM"))
+        try await gcm.deleteToken(extensionID: extID, authorizedEntity: "999", scope: "GCM")
+
+        // gcm.register & gcm.send
+        let regID = try await gcm.register(extensionID: extID, senderIDs: ["10001"])
+        XCTAssertTrue(regID.hasPrefix("tok-"))
+        let msgID = try await gcm.send(extensionID: extID, message: [
+            "destinationId": "10001@gcm.googleapis.com",
+            "messageId": "up-1",
+            "data": ["action": "ping"],
+        ])
+        XCTAssertEqual(msgID, "up-1")
+        XCTAssertEqual(sentFrames.count, 1)
+
+        // Inbound message, duplicate persistentID ignored, deleted_messages, send_error, token refresh.
+        gcm.handleInboundDataMessage(GCMWire.DataMessage(
+            id: "in-1", from: "10001", to: "", category: extID, collapseKey: "sync",
+            appData: ["subtype": extID, "foo": "bar", "google.sent_time": "123"],
+            persistentID: "p-1"
+        ))
+        gcm.handleInboundDataMessage(GCMWire.DataMessage(
+            id: "in-1", from: "10001", to: "", category: extID, collapseKey: "sync",
+            appData: ["subtype": extID, "foo": "bar"],
+            persistentID: "p-1"
+        ))
+        gcm.handleInboundDataMessage(GCMWire.DataMessage(
+            id: "in-2", from: "10001", to: "", category: extID,
+            appData: ["subtype": extID, "message_type": "deleted_messages"],
+            persistentID: "p-2"
+        ))
+        gcm.handleInboundDataMessage(GCMWire.DataMessage(
+            id: "in-3", from: "10001", to: "", category: extID,
+            appData: ["subtype": extID, "message_type": "send_error", "google.message_id": "up-1", "error": "QuotaExceeded"],
+            persistentID: "p-3"
+        ))
+        gcm.handleInboundDataMessage(GCMWire.DataMessage(
+            id: "in-4", from: "10001", to: "", category: extID,
+            appData: ["subtype": extID, "CMD": "RST"],
+            persistentID: "p-4"
+        ))
+
+        XCTAssertEqual(events.map(\.event), [
+            "gcm.onMessage",
+            "gcm.onMessagesDeleted",
+            "gcm.onSendError",
+            "instanceID.onTokenRefresh",
+        ])
+        let delivered = try XCTUnwrap(events[0].args.first as? [String: Any])
+        XCTAssertEqual(delivered["from"] as? String, "10001")
+        XCTAssertEqual(delivered["collapseKey"] as? String, "sync")
+        let deliveredData = try XCTUnwrap(delivered["data"] as? [String: String])
+        XCTAssertEqual(deliveredData, ["foo": "bar"])
+
+        let sendErr = try XCTUnwrap(events[2].args.first as? [String: Any])
+        XCTAssertEqual(sendErr["messageId"] as? String, "up-1")
+        XCTAssertEqual(sendErr["errorMessage"] as? String, "QuotaExceeded")
+
+        try await gcm.unregister(extensionID: extID)
+        try await gcm.deleteID(extensionID: extID)
+        XCTAssertEqual(gcm.getCreationTime(extensionID: extID), 0)
+    }
+
+    // MARK: - chrome.storage.sync (ExtensionSyncStorage + Firefox Sync merge)
+
+    func testExtensionSyncStorageCRUDQuotasAndThreeWayMerge() throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("ext-sync-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: file) }
+
+        let store = ExtensionSyncStorage(file: file, emitEvents: false)
+        let manifest: [String: Any] = ["browser_specific_settings": ["gecko": ["id": "addon@example.org"]]]
+        XCTAssertEqual(ExtensionSyncStorage.syncKey(extensionID: "local-id", manifest: manifest), "addon@example.org")
+
+        // CRUD & defaults
+        let setChanges = try store.set(items: ["theme": "dark", "count": 3], extensionID: "local-id", manifest: manifest)
+        XCTAssertEqual(setChanges.count, 2)
+        XCTAssertEqual(store.get(keys: "theme", extensionID: "local-id", manifest: manifest)["theme"] as? String, "dark")
+        let withDefault = store.get(keys: ["theme": "light", "missing": 99], extensionID: "local-id", manifest: manifest)
+        XCTAssertEqual(withDefault["theme"] as? String, "dark")
+        XCTAssertEqual(withDefault["missing"] as? Int, 99)
+        XCTAssertEqual(store.getKeys(extensionID: "local-id", manifest: manifest), ["count", "theme"])
+        XCTAssertGreaterThan(store.getBytesInUse(keys: nil, extensionID: "local-id", manifest: manifest), 0)
+
+        // One-time migration does not clobber existing keys.
+        store.seedFromLocalIfNeeded(["theme": "light", "legacy": true], extensionID: "local-id", manifest: manifest)
+        XCTAssertTrue(store.isMigrated(extensionID: "local-id"))
+        XCTAssertEqual(store.get(keys: "theme", extensionID: "local-id", manifest: manifest)["theme"] as? String, "dark")
+        XCTAssertEqual(store.get(keys: "legacy", extensionID: "local-id", manifest: manifest)["legacy"] as? Bool, true)
+
+        // Per-item quota enforced.
+        XCTAssertThrowsError(try store.set(
+            items: ["huge": String(repeating: "a", count: 9000)],
+            extensionID: "local-id",
+            manifest: manifest
+        ))
+
+        // Persistence roundtrip.
+        let reloaded = ExtensionSyncStorage(file: file, emitEvents: false)
+        XCTAssertEqual(reloaded.get(keys: "count", extensionID: "local-id", manifest: manifest)["count"] as? Int, 3)
+
+        // Three-way per-key merge (Firefox Sync `extension-storage`).
+        let base = ["a": "1", "b": "2", "c": "3", "d": "4"]
+        let local = ["a": "10", "b": "2", "d": "40", "e": "5"] // changed a & d, deleted c, added e
+        let remote = ["a": "1", "b": "20", "c": "3", "d": "400", "f": "6"] // changed b & d, added f
+        let (merged, needsUpload) = ExtensionSyncStorage.merge(base: base, local: local, remote: remote)
+        XCTAssertTrue(needsUpload)
+        XCTAssertEqual(merged["a"], "10")    // local edit kept
+        XCTAssertEqual(merged["b"], "20")    // remote edit adopted
+        XCTAssertNil(merged["c"])            // local delete kept
+        XCTAssertEqual(merged["d"], "400")   // concurrent edit: remote wins
+        XCTAssertEqual(merged["e"], "5")     // local add kept
+        XCTAssertEqual(merged["f"], "6")     // remote add adopted
+
+        // Record JSON serialization roundtrip.
+        let serialized = try ExtensionSyncStorage.serializeStore(merged)
+        XCTAssertEqual(ExtensionSyncStorage.deserializeStore(serialized), merged)
+
+        // applySync updates store.
+        reloaded.applySync(["addon@example.org": merged])
+        XCTAssertEqual(reloaded.get(keys: "b", extensionID: "local-id", manifest: manifest)["b"] as? Int, 20)
+        _ = reloaded.remove(keys: ["b"], extensionID: "local-id", manifest: manifest)
+        XCTAssertNil(reloaded.get(keys: "b", extensionID: "local-id", manifest: manifest)["b"])
+        _ = reloaded.clear(extensionID: "local-id", manifest: manifest)
+        XCTAssertTrue(reloaded.getKeys(extensionID: "local-id", manifest: manifest).isEmpty)
+    }
+
+    // MARK: - chrome.devtools (performance profiling & recorder)
+
+    func testDevToolsPerformanceProfilingAndRecorder() throws {
+        let dt = ExtensionDevTools.shared
+        let tabID = UUID()
+        let extID = "dt-rec-\(UUID().uuidString)"
+        defer { dt.extensionUnloaded(extID) }
+
+        XCTAssertNil(dt.updateProfilingState(tabID: tabID, isProfiling: false, emit: false))
+        XCTAssertEqual(dt.updateProfilingState(tabID: tabID, isProfiling: true, emit: false), ExtensionDevTools.profilingStartedEvent)
+        XCTAssertNil(dt.updateProfilingState(tabID: tabID, isProfiling: true, emit: false))
+        XCTAssertEqual(dt.updateProfilingState(tabID: tabID, isProfiling: false, emit: false), ExtensionDevTools.profilingStoppedEvent)
+
+        let plugin = try dt.registerRecorderPlugin(
+            id: "p1", extensionID: extID, name: "Playwright Export", mediaType: "text/javascript", capabilities: ["stringify", "replay"]
+        )
+        XCTAssertEqual(plugin.name, "Playwright Export")
+        XCTAssertEqual(dt.recorderPlugins(for: extID).count, 1)
+        XCTAssertThrowsError(try dt.registerRecorderPlugin(id: "p2", extensionID: extID, name: " ", mediaType: "", capabilities: []))
+
+        let view = try dt.registerRecorderView(id: "v1", extensionID: extID, title: "Replay View", pagePath: "replay.html")
+        XCTAssertEqual(view.pagePath, "replay.html")
+        XCTAssertEqual(dt.recorderViews(for: extID).count, 1)
+        XCTAssertThrowsError(try dt.registerRecorderView(id: "v2", extensionID: extID, title: "", pagePath: "x.html"))
+
+        dt.extensionUnloaded(extID)
+        XCTAssertTrue(dt.recorderPlugins(for: extID).isEmpty)
+        XCTAssertTrue(dt.recorderViews(for: extID).isEmpty)
+    }
+
+    // MARK: - chrome.debugger extended CDP domains (DOM, CSS, Target, Fetch, Page, Network, Runtime)
+
+    @MainActor
+    func testDebuggerExtendedDomainsDOMCSSTargetFetchAndCookies() async throws {
+        let dbg = ExtensionDebugger.shared
+        let browser = BrowserState.makeIncognito()
+        let tab = browser.newTab(url: nil, select: true)
+        let tabID = 9876
+        let extID = "dbg-ext-\(UUID().uuidString)"
+        defer {
+            try? dbg.detachForTesting(tabID: tabID, extensionID: extID)
+            tab.tearDown()
+        }
+
+        tab.wake()
+        let webView = try XCTUnwrap(tab.webView)
+        webView.loadHTMLString("""
+        <!doctype html>
+        <html>
+          <head>
+            <title>CDP Domains</title>
+            <style>.hero { color: rgb(255, 0, 0); }</style>
+          </head>
+          <body>
+            <div id="box" class="hero" style="padding: 8px;" data-k="v1">Hello CDP</div>
+            <iframe name="sub" src="about:blank"></iframe>
+          </body>
+        </html>
+        """, baseURL: URL(string: "https://cdp.example/")!)
+
+        let deadline = Date().addingTimeInterval(5)
+        while Date() < deadline {
+            if let t = try? await webView.evaluateJavaScript("document.title") as? String, t == "CDP Domains" { break }
+            try await Task.sleep(nanoseconds: 25_000_000)
+        }
+
+        try dbg.attachForTesting(tab: tab, tabID: tabID, extensionID: extID)
+
+        func cdp(_ method: String, _ params: [String: Any] = [:]) async throws -> [String: Any] {
+            let res: Any? = try await withCheckedThrowingContinuation { cont in
+                do {
+                    try dbg.sendCommandForTesting(tabID: tabID, extensionID: extID, method: method, params: params, finish: {
+                        cont.resume(returning: $0)
+                    }, fail: {
+                        cont.resume(throwing: $0)
+                    })
+                } catch {
+                    cont.resume(throwing: error)
+                }
+            }
+            return (res as? [String: Any]) ?? [:]
+        }
+
+        // DOM.getDocument + querySelector + attributes + outerHTML + resolveNode + Runtime.callFunctionOn
+        let doc = try await cdp("DOM.getDocument", ["depth": 1])
+        let rootNode = try XCTUnwrap(doc["root"] as? [String: Any])
+        let rootID = try XCTUnwrap(rootNode["nodeId"] as? Int)
+        let q = try await cdp("DOM.querySelector", ["nodeId": rootID, "selector": "#box"])
+        let boxID = try XCTUnwrap(q["nodeId"] as? Int)
+        XCTAssertGreaterThan(boxID, 0)
+
+        let attrs = try await cdp("DOM.getAttributes", ["nodeId": boxID])
+        let attrList = try XCTUnwrap(attrs["attributes"] as? [String])
+        XCTAssertTrue(attrList.contains("data-k"))
+        XCTAssertTrue(attrList.contains("v1"))
+
+        _ = try await cdp("DOM.setAttributeValue", ["nodeId": boxID, "name": "data-k", "value": "v2"])
+        let outer = try await cdp("DOM.getOuterHTML", ["nodeId": boxID])
+        XCTAssertTrue((outer["outerHTML"] as? String ?? "").contains("data-k=\"v2\""))
+
+        let resolved = try await cdp("DOM.resolveNode", ["nodeId": boxID])
+        let objID = try XCTUnwrap((resolved["object"] as? [String: Any])?["objectId"] as? String)
+        let reqNode = try await cdp("DOM.requestNode", ["objectId": objID])
+        XCTAssertEqual(reqNode["nodeId"] as? Int, boxID)
+
+        let fnCall = try await cdp("Runtime.callFunctionOn", [
+            "objectId": objID,
+            "functionDeclaration": "function(suffix) { return this.textContent + suffix; }",
+            "arguments": [["value": "!"]],
+        ])
+        XCTAssertEqual((fnCall["result"] as? [String: Any])?["value"] as? String, "Hello CDP!")
+
+        // CSS.getComputedStyleForNode, getInlineStylesForNode, getMatchedStylesForNode, createStyleSheet
+        let computed = try await cdp("CSS.getComputedStyleForNode", ["nodeId": boxID])
+        let computedList = try XCTUnwrap(computed["computedStyle"] as? [[String: Any]])
+        XCTAssertTrue(computedList.contains { ($0["name"] as? String) == "color" && ($0["value"] as? String) == "rgb(255, 0, 0)" })
+
+        let matched = try await cdp("CSS.getMatchedStylesForNode", ["nodeId": boxID])
+        let rules = try XCTUnwrap(matched["matchedCSSRules"] as? [[String: Any]])
+        XCTAssertFalse(rules.isEmpty)
+
+        let sheet = try await cdp("CSS.createStyleSheet")
+        let sheetID = try XCTUnwrap(sheet["styleSheetId"] as? String)
+        _ = try await cdp("CSS.setStyleSheetText", ["styleSheetId": sheetID, "text": "#box { opacity: 0.5; }"])
+
+        // Page.getFrameTree includes child iframe; Page.printToPDF returns valid PDF.
+        let frameTree = try await cdp("Page.getFrameTree")
+        let treeObj = try XCTUnwrap(frameTree["frameTree"] as? [String: Any])
+        let children = try XCTUnwrap(treeObj["childFrames"] as? [[String: Any]])
+        XCTAssertEqual(children.count, 1)
+
+        let pdf = try await cdp("Page.printToPDF")
+        let pdfData = try XCTUnwrap(Data(base64Encoded: pdf["data"] as? String ?? ""))
+        XCTAssertTrue(pdfData.starts(with: Data("%PDF".utf8)))
+
+        // Network cookies
+        let setRes = try await cdp("Network.setCookie", ["name": "cdp_tok", "value": "xyz", "url": "https://cdp.example/"])
+        XCTAssertEqual(setRes["success"] as? Bool, true)
+        let gotCookies = try await cdp("Network.getCookies", ["urls": ["https://cdp.example/"]])
+        let cookieList = try XCTUnwrap(gotCookies["cookies"] as? [[String: Any]])
+        XCTAssertTrue(cookieList.contains { ($0["name"] as? String) == "cdp_tok" && ($0["value"] as? String) == "xyz" })
+        _ = try await cdp("Network.deleteCookies", ["name": "cdp_tok", "url": "https://cdp.example/"])
+
+        // Fetch.enable / disable
+        _ = try await cdp("Fetch.enable", ["patterns": [["urlPattern": "*"]]])
+        _ = try await cdp("Fetch.disable")
+
+        // Target.getTargets
+        let targets = try await cdp("Target.getTargets")
+        XCTAssertNotNil(targets["targetInfos"] as? [[String: Any]])
+    }
+
+    // MARK: - Shim verification (extension.getExtensionTabs, gcm, instanceID, storage.sync, devtools)
+
+    func testCompatShimExposesNewAPIsAndGetExtensionTabs() throws {
+        let js = JSContext()!
+        var exception: String?
+        js.exceptionHandler = { _, val in exception = val?.toString() }
+
+        // Minimal mock environment mimicking a privileged extension page with WebKit's base namespaces.
+        js.evaluateScript("""
+        var globalThis = this;
+        var location = { protocol: 'webkit-extension:', href: 'webkit-extension://ext-1/bg.html' };
+        var mockTabWin = { _tag: 'tabWindow' };
+        var chrome = {
+          runtime: { id: 'ext-1', getManifest: () => ({}), getURL: (p) => 'webkit-extension://ext-1/' + p, onMessage: { addListener() {}, removeListener() {}, hasListener() { return false; }, hasListeners() { return false; } }, sendMessage: () => Promise.resolve() },
+          tabs: { create: () => Promise.reject(new Error('__tuff_api__:{"value":null}')), query: () => Promise.resolve([]), get: () => Promise.resolve(null), onRemoved: { addListener() {} } },
+          storage: { local: { get: () => Promise.resolve({}) }, sync: { get: () => Promise.resolve({}) }, onChanged: { addListener() {}, removeListener() {}, hasListener() { return false; }, hasListeners() { return false; } } },
+          extension: { getViews: (opts) => (opts && opts.type === 'tab') ? [mockTabWin] : [] },
+          webNavigation: {},
+          devtools: { inspectedWindow: { tabId: 1, eval: () => {} }, network: {}, panels: { create: () => {} } },
+        };
+        var browser = chrome;
+        """)
+        js.evaluateScript(ExtensionCompat.shim)
+        XCTAssertNil(exception, "Compat shim threw: \(exception ?? "")")
+
+        XCTAssertEqual(js.evaluateScript("chrome.extension.getExtensionTabs().length")?.toInt32(), 1)
+        XCTAssertEqual(js.evaluateScript("chrome.extension.getExtensionTabs(1)[0]._tag")?.toString(), "tabWindow")
+        XCTAssertEqual(js.evaluateScript("chrome.gcm.MAX_MESSAGE_SIZE")?.toInt32(), 4096)
+        XCTAssertEqual(js.evaluateScript("typeof chrome.gcm.register")?.toString(), "function")
+        XCTAssertEqual(js.evaluateScript("typeof chrome.gcm.send")?.toString(), "function")
+        XCTAssertEqual(js.evaluateScript("typeof chrome.instanceID.getID")?.toString(), "function")
+        XCTAssertEqual(js.evaluateScript("typeof chrome.instanceID.getToken")?.toString(), "function")
+        XCTAssertEqual(js.evaluateScript("chrome.storage.sync.QUOTA_BYTES")?.toInt32(), 102400)
+        XCTAssertEqual(js.evaluateScript("typeof chrome.storage.sync.onChanged.addListener")?.toString(), "function")
+        XCTAssertEqual(js.evaluateScript("typeof chrome.devtools.performance.onProfilingStarted.addListener")?.toString(), "function")
+        XCTAssertEqual(js.evaluateScript("typeof chrome.devtools.performance.onProfilingStopped.addListener")?.toString(), "function")
+        XCTAssertEqual(js.evaluateScript("typeof chrome.devtools.recorder.createView")?.toString(), "function")
+        XCTAssertEqual(js.evaluateScript("typeof chrome.devtools.recorder.registerRecorderExtensionPlugin")?.toString(), "function")
+        XCTAssertEqual(js.evaluateScript("typeof chrome.devtools.panels.sources.onSelectionChanged.addListener")?.toString(), "function")
+        XCTAssertEqual(js.evaluateScript("typeof chrome.webNavigation.onTabReplaced.addListener")?.toString(), "function")
+    }
+
+    // MARK: - DNR WebKit limits, browsingData.removeFormData, contentSettings.getResourceIdentifiers
+
+    func testDNRLimitsMatchWebKitFigures() {
+        let js = JSContext()!
+        var exception: String?
+        js.exceptionHandler = { _, val in exception = val?.toString() }
+        js.evaluateScript("""
+        var globalThis = this;
+        var location = { protocol: 'webkit-extension:', href: 'webkit-extension://ext-dnr/bg.html' };
+        var chrome = {
+          runtime: { id: 'ext-dnr', getManifest: () => ({}), getURL: (p) => p, onMessage: { addListener() {}, removeListener() {}, hasListener() { return false; }, hasListeners() { return false; } }, sendMessage: () => Promise.resolve() },
+          tabs: { create: () => Promise.reject(new Error('__tuff_api__:{"value":null}')), query: () => Promise.resolve([]), onRemoved: { addListener() {} } },
+          declarativeNetRequest: {},
+        };
+        var browser = chrome;
+        """)
+        js.evaluateScript(ExtensionCompat.shim)
+        XCTAssertNil(exception, "Compat shim threw: \(exception ?? "")")
+
+        for (key, expected) in ExtensionDNR.webKitLimits {
+            XCTAssertEqual(
+                Int(js.evaluateScript("chrome.declarativeNetRequest.\(key)")?.toInt32() ?? -1),
+                expected,
+                "Expected declarativeNetRequest.\(key) == \(expected)"
+            )
+        }
+    }
+
+    func testBrowsingDataFormDataMapsToSearchFieldRecentSearches() {
+        let formOnly = ExtensionAPIBridge.websiteDataTypes(for: ["formData": true])
+        XCTAssertEqual(formOnly, [WKWebsiteDataTypeSearchFieldRecentSearches])
+
+        let withoutForm = ExtensionAPIBridge.websiteDataTypes(for: ["cookies": true, "formData": false])
+        XCTAssertEqual(withoutForm, [WKWebsiteDataTypeCookies])
+        XCTAssertFalse(withoutForm.contains(WKWebsiteDataTypeSearchFieldRecentSearches))
+    }
+
+    func testContentSettingsGetResourceIdentifiers() throws {
+        let plugins = try ExtensionContentSettings.shared.getResourceIdentifiers(type: "plugins")
+        XCTAssertEqual(plugins, [])
+
+        for other in ["cookies", "images", "javascript", "location", "popups", "notifications", "microphone", "camera", "unsandboxedPlugins", "automaticDownloads", "autoVerify", "clipboard", "sound"] {
+            let ids = try ExtensionContentSettings.shared.getResourceIdentifiers(type: other)
+            XCTAssertNil(ids, "Expected nil (undefined) for \(other)")
+        }
+
+        XCTAssertThrowsError(try ExtensionContentSettings.shared.getResourceIdentifiers(type: "nonexistentType"))
+    }
+
+    // MARK: - devtools.panels.sources.onSelectionChanged
+
+    func testDevToolsSourcesSelectionTrackingAndDeduplication() {
+        let devTools = ExtensionDevTools.shared
+        let tabID = UUID()
+        let first = ExtensionDevTools.SourcesSelection(url: "https://example.com/app.js", startLine: 10, startColumn: 2, endLine: 10, endColumn: 14)
+        let second = ExtensionDevTools.SourcesSelection(url: "https://example.com/app.js", startLine: 12, startColumn: 0, endLine: 15, endColumn: 4)
+
+        XCTAssertTrue(devTools.updateSourcesSelection(tabID: tabID, selection: first, emit: false))
+        XCTAssertFalse(devTools.updateSourcesSelection(tabID: tabID, selection: first, emit: false))
+        XCTAssertTrue(devTools.updateSourcesSelection(tabID: tabID, selection: second, emit: false))
+        XCTAssertEqual(second.dictionary["url"] as? String, "https://example.com/app.js")
+        XCTAssertEqual(second.dictionary["startLine"] as? Int, 12)
+        XCTAssertEqual(second.dictionary["endLine"] as? Int, 15)
+    }
+
+    // MARK: - webRequest blocking (onBeforeRequest, onBeforeSendHeaders, onHeadersReceived, filterResponseData)
+
+    @MainActor
+    func testWebRequestBlockingNavigationsAndPageRequests() async throws {
+        let wr = ExtensionWebRequestBlocking.shared
+        let extID = "wr-block-\(UUID().uuidString)"
+        defer {
+            wr.requestResolverOverride = nil
+            wr.filterResolverOverride = nil
+            wr.extensionUnloaded(extID)
+        }
+
+        XCTAssertFalse(wr.hasRequestInterceptors)
+        XCTAssertFalse(wr.hasResponseInterceptors)
+
+        wr.register(phase: .beforeRequest, extensionID: extID, urls: ["https://blocked.example/*", "https://redir.example/*", "https://modify.example/*", "https://filter.example/*"], types: ["main_frame", "xmlhttprequest"], extraInfoSpec: ["blocking"])
+        wr.register(phase: .beforeSendHeaders, extensionID: extID, urls: ["https://modify.example/*"], types: ["main_frame", "xmlhttprequest"], extraInfoSpec: ["blocking", "requestHeaders"])
+        wr.register(phase: .headersReceived, extensionID: extID, urls: ["https://modify.example/*", "https://resp-redir.example/*", "https://filter.example/*"], types: ["main_frame", "xmlhttprequest"], extraInfoSpec: ["blocking", "responseHeaders"])
+
+        XCTAssertTrue(wr.hasRequestInterceptors)
+        XCTAssertTrue(wr.hasResponseInterceptors)
+        XCTAssertTrue(wr.hasPageInterceptors)
+
+        wr.requestResolverOverride = { phase, _, details in
+            let url = details["url"] as? String ?? ""
+            let reqID = details["requestId"] as? String ?? ""
+            switch phase {
+            case .beforeRequest:
+                if url.contains("blocked.example") { return ["cancel": true] }
+                if url.contains("redir.example") { return ["redirectUrl": "https://dest.example/landing"] }
+                if url.contains("filter.example") {
+                    wr.attachResponseFilter(requestID: reqID, extensionID: extID)
+                    return nil
+                }
+                return nil
+            case .beforeSendHeaders:
+                if url.contains("modify.example") {
+                    var hdrs = details["requestHeaders"] as? [[String: String]] ?? []
+                    hdrs.append(["name": "X-Tuff-Test", "value": "injected"])
+                    return ["requestHeaders": hdrs]
+                }
+                return nil
+            case .headersReceived:
+                if url.contains("resp-redir.example") { return ["redirectUrl": "https://after-headers.example/ok"] }
+                if url.contains("modify.example") {
+                    return ["responseHeaders": [["name": "X-Custom-Resp", "value": "patched"], ["name": "Content-Disposition", "value": "attachment; filename=\"test.bin\""]]]
+                }
+                return nil
+            case .authRequired:
+                return nil
+            }
+        }
+
+        // 1. onBeforeRequest cancel
+        let cancelDecision = await wr.resolveNavigationRequest(request: URLRequest(url: URL(string: "https://blocked.example/ad")!), isMainFrame: true, tab: nil, webView: nil)
+        guard case .cancel = cancelDecision else { return XCTFail("Expected .cancel") }
+
+        // 2. onBeforeRequest redirectUrl
+        let redirDecision = await wr.resolveNavigationRequest(request: URLRequest(url: URL(string: "https://redir.example/go")!), isMainFrame: true, tab: nil, webView: nil)
+        guard case .redirect(let target) = redirDecision else { return XCTFail("Expected .redirect") }
+        XCTAssertEqual(target.absoluteString, "https://dest.example/landing")
+
+        // 3. onBeforeSendHeaders requestHeaders modification + loop prevention on re-issued request
+        let modDecision = await wr.resolveNavigationRequest(request: URLRequest(url: URL(string: "https://modify.example/api")!), isMainFrame: true, tab: nil, webView: nil)
+        guard case .modifyHeaders(let modifiedReq) = modDecision else { return XCTFail("Expected .modifyHeaders") }
+        XCTAssertEqual(modifiedReq.value(forHTTPHeaderField: "X-Tuff-Test"), "injected")
+        // Re-issuing the modified request passes straight through without looping.
+        let reissued = await wr.resolveNavigationRequest(request: modifiedReq, isMainFrame: true, tab: nil, webView: nil)
+        guard case .allow = reissued else { return XCTFail("Expected reissued request to be allowed") }
+
+        // 4. onHeadersReceived redirectUrl & responseHeaders
+        let respRedirHTTP = HTTPURLResponse(url: URL(string: "https://resp-redir.example/start")!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: [:])!
+        let respRedir = await wr.resolveNavigationResponse(response: respRedirHTTP, isMainFrame: true, tab: nil, webView: nil)
+        guard case .redirect(let afterURL) = respRedir else { return XCTFail("Expected .redirect from onHeadersReceived") }
+        XCTAssertEqual(afterURL.absoluteString, "https://after-headers.example/ok")
+
+        let respModHTTP = HTTPURLResponse(url: URL(string: "https://modify.example/file")!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "text/plain"])!
+        let respMod = await wr.resolveNavigationResponse(response: respModHTTP, isMainFrame: true, tab: nil, webView: nil)
+        guard case .download = respMod else { return XCTFail("Expected .download from modified Content-Disposition") }
+
+        // 5. In-page fetch / XHR resolution + filterResponseData chaining
+        let pagePre = await wr.resolvePageBeforeRequest(urlString: "https://filter.example/data", method: "GET", headers: [], resourceType: "xmlhttprequest", tab: nil)
+        XCTAssertEqual(pagePre["action"] as? String, "allow")
+        XCTAssertEqual(pagePre["needsResponseHook"] as? Bool, true)
+        let pageReqID = try XCTUnwrap(pagePre["requestId"] as? String)
+        XCTAssertTrue(wr.hasAttachedFilter(requestID: pageReqID))
+
+        let pagePost = await wr.resolvePageHeadersReceived(
+            requestID: pageReqID,
+            urlString: "https://filter.example/data",
+            method: "GET",
+            statusCode: 200,
+            statusLine: "HTTP/1.1 200 OK",
+            responseHeaders: [["name": "Content-Type", "value": "text/plain"]],
+            resourceType: "xmlhttprequest",
+            tab: nil
+        )
+        XCTAssertEqual(pagePost["filterActive"] as? Bool, true)
+
+        wr.filterResolverOverride = { _, _, input in
+            let text = String(decoding: input, as: UTF8.self).uppercased()
+            return Data(text.utf8)
+        }
+        let filtered = await wr.applyResponseFilter(requestID: pageReqID, data: Data("hello filter".utf8))
+        XCTAssertEqual(String(decoding: filtered, as: UTF8.self), "HELLO FILTER")
+    }
+
+    func testCompatShimWebRequestFilterResponseDataStreamFilter() throws {
+        let js = JSContext()!
+        var exception: String?
+        js.exceptionHandler = { _, val in exception = val?.toString() }
+
+        js.evaluateScript("""
+        var globalThis = this;
+        var location = { protocol: 'webkit-extension:', href: 'webkit-extension://ext-wr/bg.html' };
+        var __apiCalls = [];
+        var __msgListeners = [];
+        var makeEvent = () => {
+          const s = new Set();
+          return {
+            addListener(fn) { s.add(fn); },
+            removeListener(fn) { s.delete(fn); },
+            hasListener(fn) { return s.has(fn); },
+            hasListeners() { return s.size > 0; },
+          };
+        };
+        var chrome = {
+          runtime: {
+            id: 'ext-wr',
+            getManifest: () => ({}),
+            getURL: (p) => p,
+            onMessage: {
+              addListener(fn) { __msgListeners.push(fn); },
+              removeListener(fn) {},
+              hasListener() { return false; },
+              hasListeners() { return __msgListeners.length > 0; },
+            },
+            sendMessage: () => Promise.resolve(),
+          },
+          tabs: {
+            create: (opts) => {
+              __apiCalls.push(opts && opts.url);
+              return Promise.reject(new Error('__tuff_api__:{"value":null}'));
+            },
+            query: () => Promise.resolve([]),
+            onRemoved: makeEvent(),
+          },
+          webRequest: {
+            onBeforeRequest: makeEvent(),
+            onBeforeSendHeaders: makeEvent(),
+            onHeadersReceived: makeEvent(),
+            onAuthRequired: makeEvent(),
+          },
+        };
+        var browser = chrome;
+        """)
+        js.evaluateScript(ExtensionCompat.shim)
+        XCTAssertNil(exception, "Compat shim threw: \(exception ?? "")")
+
+        XCTAssertEqual(js.evaluateScript("typeof browser.webRequest.filterResponseData")?.toString(), "function")
+
+        // Exercise StreamFilter lifecycle: suspend -> receive -> resume -> onstart -> ondata -> write -> onstop -> close.
+        js.evaluateScript("""
+        var events = [];
+        var filter = browser.webRequest.filterResponseData('req-42');
+        filter.onstart = () => events.push('start:' + filter.status);
+        filter.ondata = (ev) => {
+          const bytes = new Uint8Array(ev.data);
+          events.push('data:' + bytes.length);
+          const out = new Uint8Array(bytes.length);
+          for (let i = 0; i < bytes.length; i++) out[i] = bytes[i] ^ 0x20;
+          filter.write(out);
+        };
+        filter.onstop = () => {
+          events.push('stop:' + filter.status);
+          filter.close();
+          events.push('afterClose:' + filter.status);
+        };
+        // Simulate ExtensionEventPush delivering 'webRequest.__filterData' for 'abc' (base64 'YWJj').
+        for (const fn of __msgListeners) {
+          fn({ __tuffEvent: 'webRequest.__filterData', __tuffDelivery: 'd-1', args: [{ requestId: 'req-42', dataBase64: 'YWJj' }] });
+        }
+        """)
+        // Drain microtasks in JSC by evaluating a trivial expression.
+        _ = js.evaluateScript("events.join(',')")
+        // Verify attachResponseFilter was called and StreamFilter methods exist.
+        let calls = js.evaluateScript("__apiCalls.join('|')")?.toString() ?? ""
+        XCTAssertTrue(calls.contains("tuff-api://webRequest/attachResponseFilter"), "Expected attachResponseFilter call, got: \(calls)")
+    }
+
+    // MARK: - chrome.debugger JS Debugger domain (headless _WKInspector + WI.mainTarget.DebuggerAgent)
+
+    @MainActor
+    func testDebuggerJSBreakpointsAndSteppingViaHeadlessInspector() async throws {
+        let browser = BrowserState.makeIncognito()
+        let tab = browser.newTab(url: nil, select: true)
+        let dbg = ExtensionDebugger.shared
+        let extID = "cdp-js-dbg-\(UUID().uuidString)"
+        let tabID = 4242
+        var recordedEvents: [(String, [String: Any])] = []
+
+        defer {
+            dbg.testEventSink = nil
+            try? dbg.detachForTesting(tabID: tabID, extensionID: extID)
+            tab.tearDown()
+        }
+
+        dbg.testEventSink = { _, method, params in
+            recordedEvents.append((method, params))
+        }
+
+        tab.wake()
+        let webView = try XCTUnwrap(tab.webView)
+        let html = """
+        <!doctype html><html><body><script>
+        function computeAnswer(x) {
+          var doubled = x * 2;
+          return doubled + 1;
+        }
+        window.__ready = true;
+        </script></body></html>
+        """
+        webView.loadHTMLString(html, baseURL: URL(string: "https://jsdbg.example/index.html")!)
+        let deadline = Date().addingTimeInterval(5)
+        while Date() < deadline {
+            if let ready = try? await webView.evaluateJavaScript("window.__ready") as? Bool, ready { break }
+            try await Task.sleep(nanoseconds: 25_000_000)
+        }
+
+        try dbg.attachForTesting(tab: tab, tabID: tabID, extensionID: extID)
+
+        func cdp(_ method: String, _ params: [String: Any] = [:]) async throws -> [String: Any] {
+            try await withCheckedThrowingContinuation { cont in
+                do {
+                    try dbg.sendCommandForTesting(tabID: tabID, extensionID: extID, method: method, params: params, finish: { value in
+                        cont.resume(returning: value as? [String: Any] ?? [:])
+                    }, fail: { err in
+                        cont.resume(throwing: err)
+                    })
+                } catch {
+                    cont.resume(throwing: error)
+                }
+            }
+        }
+
+        // 1. Debugger.enable connects headless _WKInspector without showing any UI window.
+        let enabled = try await cdp("Debugger.enable")
+        XCTAssertNotNil(enabled["debuggerId"] as? String)
+        XCTAssertNotNil(ExtensionDevTools.inspectorFrontendWebView(for: webView))
+
+        // Wait briefly for Debugger.scriptParsed event for the page script.
+        let scriptDeadline = Date().addingTimeInterval(3)
+        while Date() < scriptDeadline {
+            if recordedEvents.contains(where: { $0.0 == "Debugger.scriptParsed" && (($0.1["url"] as? String) ?? "").contains("jsdbg.example") }) {
+                break
+            }
+            try await Task.sleep(nanoseconds: 30_000_000)
+        }
+        let parsedScript = recordedEvents.first { $0.0 == "Debugger.scriptParsed" && (($0.1["url"] as? String) ?? "").contains("jsdbg.example") }
+        let scriptID = try XCTUnwrap(parsedScript?.1["scriptId"] as? String)
+
+        // 2. Debugger.getScriptSource returns the loaded script text.
+        let sourceRes = try await cdp("Debugger.getScriptSource", ["scriptId": scriptID])
+        let scriptSource = try XCTUnwrap(sourceRes["scriptSource"] as? String)
+        XCTAssertTrue(scriptSource.contains("computeAnswer"))
+
+        // 3. Debugger.setBreakpointByUrl sets a real breakpoint on `return doubled + 1;`.
+        let bpRes = try await cdp("Debugger.setBreakpointByUrl", [
+            "url": "https://jsdbg.example/index.html",
+            "lineNumber": 3,
+        ])
+        let bpID = try XCTUnwrap(bpRes["breakpointId"] as? String)
+        XCTAssertFalse(bpID.isEmpty)
+
+        // 4. Trigger computeAnswer(21) asynchronously via setTimeout so evaluateJavaScript doesn't block while paused!
+        _ = try await webView.evaluateJavaScript("setTimeout(() => { window.__ans = computeAnswer(21); }, 10); true;")
+
+        // Wait for Debugger.paused event.
+        let pauseDeadline = Date().addingTimeInterval(4)
+        while Date() < pauseDeadline {
+            if recordedEvents.contains(where: { $0.0 == "Debugger.paused" }) { break }
+            try await Task.sleep(nanoseconds: 25_000_000)
+        }
+        let paused = try XCTUnwrap(recordedEvents.first(where: { $0.0 == "Debugger.paused" }))
+        let frames = try XCTUnwrap(paused.1["callFrames"] as? [[String: Any]])
+        XCTAssertFalse(frames.isEmpty)
+        let topFrameID = try XCTUnwrap(frames.first?["callFrameId"] as? String)
+
+        // 5. Debugger.evaluateOnCallFrame inspects local variable `doubled` (42) while paused!
+        let evalRes = try await cdp("Debugger.evaluateOnCallFrame", [
+            "callFrameId": topFrameID,
+            "expression": "doubled",
+            "returnByValue": true,
+        ])
+        XCTAssertEqual((evalRes["result"] as? [String: Any])?["value"] as? Int, 42)
+
+        // 6. Debugger.stepOver & Debugger.resume finish execution cleanly.
+        _ = try await cdp("Debugger.stepOver")
+        _ = try await cdp("Debugger.resume")
+
+        let resumeDeadline = Date().addingTimeInterval(4)
+        while Date() < resumeDeadline {
+            if let ans = try? await webView.evaluateJavaScript("window.__ans") as? Int, ans == 43 { break }
+            try await Task.sleep(nanoseconds: 25_000_000)
+        }
+        let finalAns = try await webView.evaluateJavaScript("window.__ans") as? Int
+        XCTAssertEqual(finalAns, 43)
+
+        // 7. Debugger.removeBreakpoint & Debugger.disable clean up cleanly.
+        _ = try await cdp("Debugger.removeBreakpoint", ["breakpointId": bpID])
+        _ = try await cdp("Debugger.disable")
     }
 }

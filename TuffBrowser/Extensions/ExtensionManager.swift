@@ -27,8 +27,30 @@ struct ExtensionRecord: Codable, Identifiable, Equatable {
     /// True for static Firefox themes installed through `management.install`.
     var isTheme: Bool?
 
+    /// The user's choices from the extension's details page (all nil: what the extension asks for).
+    var allowIncognito: Bool?
+    /// Manifest permissions the user switched off.
+    var deniedPermissions: [String]?
+    var siteAccess: SiteAccess?
+    /// Match patterns the extension may use when `siteAccess` is `.specific`.
+    var allowedSites: [String]?
+    /// Access to `file://` pages (on unless switched off).
+    var fileAccess: Bool?
+
     var isPinned: Bool { pinned ?? false }
+    var access: SiteAccess { siteAccess ?? .all }
     var isStaticTheme: Bool { isTheme == true }
+}
+
+enum SiteAccess: String, Codable, CaseIterable {
+    case all, specific, none
+    var title: String {
+        switch self {
+        case .all: "All sites"
+        case .specific: "Specific sites"
+        case .none: "No sites"
+        }
+    }
 }
 
 struct SidePanelPrefs: Codable, Equatable {
@@ -74,6 +96,8 @@ final class ExtensionManager: NSObject {
     @ObservationIgnored private var started = false
     /// Extensions whose `load` is in flight.
     @ObservationIgnored private var loading: Set<String> = []
+    /// Extensions notified of an impending suspend (`runtime.onSuspend`) that can still be cancelled.
+    @ObservationIgnored private var suspending: Set<String> = []
     @ObservationIgnored private let linkDebouncer = Debouncer(delay: 0.25)
     @ObservationIgnored private var iconCache: [String: NSImage] = [:]
     /// Drives the periodic store update check (`ExtensionUpdates.swift`).
@@ -154,9 +178,12 @@ final class ExtensionManager: NSObject {
         guard started else { return }
         for record in records {
             let running = contexts[record.id] != nil || loading.contains(record.id)
-            if shouldRun(record), !running {
-                Task { @MainActor in await self.load(record) }
-            } else if !shouldRun(record), contexts[record.id] != nil {
+            if shouldRun(record) {
+                cancelSuspend(id: record.id)
+                if !running {
+                    Task { @MainActor in await self.load(record) }
+                }
+            } else if contexts[record.id] != nil {
                 trace("unloading \(record.name): not linked to this space")
                 unload(record.id)
             }
@@ -166,7 +193,38 @@ final class ExtensionManager: NSObject {
     /// Called whenever the space on screen (or its profile) changes. Waits a moment so
     /// flicking through several spaces doesn't start and stop extensions on each one.
     func spaceDidChange() {
+        if started {
+            for record in records where contexts[record.id] != nil {
+                if shouldRun(record) {
+                    cancelSuspend(id: record.id)
+                } else {
+                    beginSuspend(id: record.id)
+                }
+            }
+        }
         linkDebouncer.schedule { [weak self] in self?.applyLinks() }
+    }
+
+    /// Notifies an extension that it is about to suspend/unload (`runtime.onSuspend`).
+    func beginSuspend(id: String) {
+        guard suspending.insert(id).inserted else { return }
+        ExtensionEventPush.shared.emit("runtime.onSuspend", args: [], to: id)
+    }
+
+    /// Cancels a pending suspend (`runtime.onSuspendCanceled`) if one was sent for `id`.
+    func cancelSuspend(id: String) {
+        guard suspending.remove(id) != nil else { return }
+        ExtensionEventPush.shared.emit("runtime.onSuspendCanceled", args: [], to: id)
+    }
+
+    /// Notifies every loaded extension that the browser is preparing to quit (`runtime.onSuspend`).
+    func beginSuspendAll() {
+        for id in contexts.keys { beginSuspend(id: id) }
+    }
+
+    /// Cancels a pending quit suspend (`runtime.onSuspendCanceled`) for every notified extension.
+    func cancelSuspendAll() {
+        for id in Array(suspending) { cancelSuspend(id: id) }
     }
 
     /// Limits an extension to these profiles / spaces; nil or empty runs it everywhere.
@@ -288,7 +346,7 @@ final class ExtensionManager: NSObject {
     // MARK: Loading
 
     @MainActor
-    private func load(_ record: ExtensionRecord) async {
+    private func load(_ record: ExtensionRecord, reloaded: Bool = false) async {
         guard record.enabled, contexts[record.id] == nil, !loading.contains(record.id) else { return }
         if record.isStaticTheme {
             let folder = directory(for: record)
@@ -320,25 +378,7 @@ final class ExtensionManager: NSObject {
             if let base = Self.baseURL(for: record) { context.baseURL = base }
             context.isInspectable = true
 
-            // Like Chrome, permissions listed in the manifest are granted at install time
-            // (the user already confirmed them in the install prompt).
-            for name in webExtension.manifest["permissions"] as? [String] ?? []
-            where name != "<all_urls>" && !name.contains("://") {
-                context.setPermissionStatus(.grantedExplicitly, for: WKWebExtension.Permission(rawValue: name))
-            }
-            for permission in webExtension.requestedPermissions {
-                context.setPermissionStatus(.grantedExplicitly, for: permission)
-            }
-            // WebKit only delivers webRequest events to an extension that also holds
-            // webRequestBlocking (it can't block either way). Chrome and Firefox deliver them with
-            // webRequest alone, which is all a request-watching extension asks for.
-            let blocking = WKWebExtension.Permission(rawValue: "webRequestBlocking")
-            if webExtension.requestedPermissions.contains(.webRequest), !webExtension.requestedPermissions.contains(blocking) {
-                context.setPermissionStatus(.grantedExplicitly, for: blocking)
-            }
-            for pattern in webExtension.allRequestedMatchPatterns {
-                context.setPermissionStatus(.grantedExplicitly, for: pattern)
-            }
+            Self.grantPermissions(to: context, webExtension: webExtension, record: record)
 
             // The space changed while the files were being read.
             guard shouldRun(id: record.id) else { return }
@@ -347,6 +387,9 @@ final class ExtensionManager: NSObject {
             ExtensionCommands.shared.extensionLoaded(context, id: record.id)
             ExtensionTTS.shared.extensionLoaded(record.id, manifest: webExtension.manifest)
             ExtensionContentScripts.shared.extensionLoaded(record.id, manifest: webExtension.manifest, resources: resources)
+            ExtensionExternalMessaging.shared.extensionLoaded(record.id, manifest: webExtension.manifest)
+            ExtensionCookieAccess.shared.extensionLoaded(record.id, manifest: webExtension.manifest)
+            ExtensionSyncStorage.shared.extensionLoaded(record.id, manifest: webExtension.manifest)
             update(record.id) {
                 $0.name = webExtension.displayName ?? $0.name
                 $0.version = webExtension.displayVersion ?? webExtension.version ?? $0.version
@@ -354,7 +397,9 @@ final class ExtensionManager: NSObject {
             }
             // Tabs restored on this extension's pages woke up before it was available.
             for tab in browser.allTabs where tab.isAwake && self.context(forPage: tab.url) === context {
-                if tab.awaitingExtension || tab.webView?.url == nil { tab.rebuildForExtension() }
+                // After Reload, pages already open (options, popup, new tab) still run the old
+                // code against the old context, so they are rebuilt too.
+                if tab.awaitingExtension || tab.webView?.url == nil || reloaded { tab.rebuildForExtension() }
             }
             if webExtension.hasBackgroundContent {
                 // Not awaited here: the rest of loading shouldn't wait on the background page.
@@ -372,13 +417,94 @@ final class ExtensionManager: NSObject {
         }
     }
 
+    /// Like Chrome, permissions listed in the manifest are granted at install time (the user
+    /// already confirmed them in the install prompt), then the choices from the extension's
+    /// details page are applied on top.
+    static func grantPermissions(to context: WKWebExtensionContext, webExtension: WKWebExtension, record: ExtensionRecord) {
+        let denied = Set(record.deniedPermissions ?? [])
+        for name in webExtension.manifest["permissions"] as? [String] ?? []
+        where name != "<all_urls>" && !name.contains("://") {
+            context.setPermissionStatus(.grantedExplicitly, for: WKWebExtension.Permission(rawValue: name))
+        }
+        for permission in webExtension.requestedPermissions {
+            context.setPermissionStatus(.grantedExplicitly, for: permission)
+        }
+        // WebKit only delivers webRequest events to an extension that also holds
+        // webRequestBlocking (it can't block either way). Chrome and Firefox deliver them with
+        // webRequest alone, which is all a request-watching extension asks for.
+        let blocking = WKWebExtension.Permission(rawValue: "webRequestBlocking")
+        if webExtension.requestedPermissions.contains(.webRequest), !webExtension.requestedPermissions.contains(blocking) {
+            context.setPermissionStatus(.grantedExplicitly, for: blocking)
+        }
+        switch record.access {
+        case .all:
+            for pattern in webExtension.allRequestedMatchPatterns {
+                context.setPermissionStatus(.grantedExplicitly, for: pattern)
+            }
+        case .specific, .none:
+            for pattern in webExtension.allRequestedMatchPatterns {
+                context.setPermissionStatus(.deniedExplicitly, for: pattern)
+            }
+            if record.access == .specific {
+                for text in record.allowedSites ?? [] {
+                    if let pattern = try? WKWebExtension.MatchPattern(string: text) {
+                        context.setPermissionStatus(.grantedExplicitly, for: pattern)
+                    }
+                }
+            }
+        }
+        if record.fileAccess == false, let files = try? WKWebExtension.MatchPattern(string: "file:///*") {
+            context.setPermissionStatus(.deniedExplicitly, for: files)
+        }
+        for name in denied {
+            context.setPermissionStatus(.deniedExplicitly, for: WKWebExtension.Permission(rawValue: name))
+        }
+        context.hasAccessToPrivateData = record.allowIncognito == true
+    }
+
+    /// What the manifest asks for, for the details page.
+    struct DeclaredAccess {
+        var permissions: [String] = []
+        var optionalPermissions: [String] = []
+        var hosts: [String] = []
+    }
+
+    func declaredAccess(for record: ExtensionRecord) -> DeclaredAccess {
+        guard let manifest = try? Self.readManifest(in: directory(for: record)) else { return DeclaredAccess() }
+        func strings(_ key: String) -> [String] { manifest[key] as? [String] ?? [] }
+        func isHost(_ text: String) -> Bool { text == "<all_urls>" || text.contains("://") }
+        var access = DeclaredAccess()
+        access.permissions = strings("permissions").filter { !isHost($0) }
+        access.optionalPermissions = strings("optional_permissions").filter { !isHost($0) }
+        var seen = Set<String>()
+        access.hosts = (strings("permissions").filter(isHost) + strings("host_permissions")).filter { seen.insert($0).inserted }
+        return access
+    }
+
+    /// Saves a choice from the details page and starts the extension over so it applies.
+    func changeAccess(id: String, _ change: (inout ExtensionRecord) -> Void) {
+        update(id, change)
+        revision += 1
+        reload(id: id)
+    }
+
     private func unload(_ id: String) {
+        if contexts[id] != nil, suspending.remove(id) == nil {
+            ExtensionEventPush.shared.emit("runtime.onSuspend", args: [], to: id)
+        }
         socketRelays.removeValue(forKey: id)?.stop()
         ExtensionSystem.shared.extensionUnloaded(id)
         ExtensionNotifications.shared.extensionUnloaded(id)
         ExtensionOffscreen.shared.extensionUnloaded(id)
         ExtensionEventPush.shared.extensionUnloaded(id)
         ExtensionContentScripts.shared.extensionUnloaded(id)
+        ExtensionExternalMessaging.shared.extensionUnloaded(id)
+        ExtensionCookieAccess.shared.extensionUnloaded(id)
+        ExtensionCapture.shared.extensionUnloaded(id)
+        ExtensionDNR.shared.extensionUnloaded(id)
+        ExtensionWebRequestBlocking.shared.extensionUnloaded(id)
+        ExtensionDevTools.shared.extensionUnloaded(id)
+        ExtensionIdentity.shared.extensionUnloaded(id)
         SidePanelManager.shared.extensionUnloaded(id)
         ExtensionDeclarativeContent.shared.extensionUnloaded(id)
         ExtensionBadgeColors.shared.extensionUnloaded(id)
@@ -388,6 +514,7 @@ final class ExtensionManager: NSObject {
         ExtensionTabs.shared.extensionUnloaded(id)
         ExtensionMenus.shared.extensionUnloaded(id)
         ExtensionManagedStorage.shared.extensionUnloaded(id)
+        ExtensionGCM.shared.extensionUnloaded(id)
         ExtensionProxyRelay.shared.extensionUnloaded(id)
         openPopups.removeValue(forKey: id)
         if let observer = popupObservers.removeValue(forKey: id) {
@@ -425,6 +552,8 @@ final class ExtensionManager: NSObject {
         ExtensionCommands.shared.extensionUninstalled(id)
         ExtensionSessionValues.shared.extensionUninstalled(id)
         ExtensionDNR.shared.extensionUninstalled(id)
+        ExtensionSyncStorage.shared.extensionUninstalled(id)
+        ExtensionGCM.shared.extensionUninstalled(id)
         if record.path == nil {
             try? FileManager.default.removeItem(at: directory(for: record))
         } else {
@@ -446,7 +575,23 @@ final class ExtensionManager: NSObject {
         guard let record = records.first(where: { $0.id == id }), record.enabled else { return }
         unload(id)
         guard shouldRun(record) else { return }
-        Task { @MainActor in await self.load(record) }
+        iconCache[id] = nil
+        Task { @MainActor in
+            // Pages of the extension are cached by WebKit under their own address (the HTTP and
+            // memory caches), so the old scripts and styles would be served again.
+            await self.clearCaches(forExtension: id)
+            await self.load(record, reloaded: true)
+        }
+    }
+
+    @MainActor
+    private func clearCaches(forExtension id: String) async {
+        let types: Set<String> = [WKWebsiteDataTypeDiskCache, WKWebsiteDataTypeMemoryCache,
+                                  WKWebsiteDataTypeFetchCache, WKWebsiteDataTypeOfflineWebApplicationCache]
+        for store in [DataStores.website] {
+            let records = await store.dataRecords(ofTypes: types).filter { $0.displayName.contains(id) }
+            if !records.isEmpty { await store.removeData(ofTypes: types, for: records) }
+        }
     }
 
     /// `chrome-extension://<id>/` for Chrome and unpacked extensions (what they expect their
@@ -481,7 +626,9 @@ final class ExtensionManager: NSObject {
     /// Web views that display an extension's own pages must use that extension's configuration.
     func configuration(forExtensionPage url: URL?) -> WKWebViewConfiguration? {
         guard let url, let scheme = url.scheme, scheme.hasSuffix("-extension") else { return nil }
-        return controller.extensionContext(for: url)?.webViewConfiguration
+        let configuration = (controller.extensionContext(for: url)?.webViewConfiguration).map { Self.extensionPageConfiguration($0) }
+        configuration.map(ExtensionCookieAccess.prepareExtensionPages)
+        return configuration
     }
 
     // MARK: Installing
@@ -783,6 +930,11 @@ final class ExtensionManager: NSObject {
         record.linkedTo = existing.linkedTo
         record.pinned = existing.pinned
         record.sidePanel = existing.sidePanel
+        record.allowIncognito = existing.allowIncognito
+        record.deniedPermissions = existing.deniedPermissions
+        record.siteAccess = existing.siteAccess
+        record.allowedSites = existing.allowedSites
+        record.fileAccess = existing.fileAccess
         return record
     }
 
@@ -1134,6 +1286,8 @@ final class ExtensionManager: NSObject {
         controller.didCloseTab(tab, windowIsClosing: false)
         SidePanelManager.shared.tabClosed(tab)
         ExtensionDebugger.shared.tabClosed(tab)
+        ExtensionCapture.shared.tabClosed(tab)
+        ExtensionDevTools.shared.tabClosed(tab)
         ExtensionWebAuthn.shared.cancelRequests(for: tab.webView)
     }
     func didActivate(_ tab: Tab, previous: Tab?) {
@@ -1159,14 +1313,61 @@ extension ExtensionManager {
     }
 }
 
+private enum ExtensionRelatedWebViewGuard {
+    static let install: Void = {
+        let original = NSSelectorFromString("_setRelatedWebView:")
+        let replacement = NSSelectorFromString("tuff_setRelatedWebView:")
+        guard let originalMethod = class_getInstanceMethod(WKWebViewConfiguration.self, original),
+              let replacementMethod = class_getInstanceMethod(ExtensionRelatedWebViewConfiguration.self, replacement),
+              class_addMethod(
+                WKWebViewConfiguration.self, replacement,
+                method_getImplementation(replacementMethod), method_getTypeEncoding(replacementMethod)
+              ),
+              let addedMethod = class_getInstanceMethod(WKWebViewConfiguration.self, replacement) else { return }
+        method_exchangeImplementations(originalMethod, addedMethod)
+    }()
+}
+
+private final class ExtensionRelatedWebViewConfiguration: WKWebViewConfiguration {
+    @objc(tuff_setRelatedWebView:)
+    dynamic func setRelatedWebView(_ related: WKWebView?) {
+        // WebKit also makes this assignment for its own background and popup views. Ignoring an invalid
+        // relation lets those views use a separate process instead of aborting in WKWebView's initializer.
+        if let related, related.configuration.websiteDataStore !== websiteDataStore { return }
+        setRelatedWebView(related)
+    }
+}
+
 extension ExtensionManager {
+    /// A copy of an extension context's `webViewConfiguration` that WebKit will accept for a new web view,
+    /// in `store` when given (the configuration's own store otherwise).
+    ///
+    /// WebKit relates every extension page to one already open so they share a web process: the background
+    /// page, or, while that isn't running (an MV3 worker asleep), any other open page of the extension
+    /// (`WebExtensionContext::relatedWebView`). That can be a side panel shown in another profile's store,
+    /// and `WKWebView` init throws "Related web view … has data store … but configuration specifies a
+    /// different data store", which aborts the app. A page whose related view is in another store gets a
+    /// process of its own instead; the extension APIs work there all the same.
+    static func extensionPageConfiguration(_ base: WKWebViewConfiguration, store: WKWebsiteDataStore? = nil) -> WKWebViewConfiguration {
+        _ = ExtensionRelatedWebViewGuard.install
+        let configuration = (base.copy() as? WKWebViewConfiguration) ?? base
+        if let store { configuration.websiteDataStore = store }
+        let getter = NSSelectorFromString("_relatedWebView")
+        let setter = NSSelectorFromString("_setRelatedWebView:")
+        guard configuration.responds(to: getter), configuration.responds(to: setter),
+              let related = configuration.perform(getter)?.takeUnretainedValue() as? WKWebView,
+              related.configuration.websiteDataStore !== configuration.websiteDataStore else { return configuration }
+        configuration.perform(setter, with: nil)
+        return configuration
+    }
+
     /// A configuration for a hidden, never-throttled extension page (socket relay, event relay,
     /// offscreen document). A copied `WKWebViewConfiguration` still shares its `WKPreferences`
     /// with the original, so setting the scheduling policy on it would also stop WebKit from
     /// throttling every other page of the extension (its popups, side panel, options tab).
     /// The relay gets preferences of its own instead.
     static func hiddenPageConfiguration(_ base: WKWebViewConfiguration) -> WKWebViewConfiguration {
-        let configuration = (base.copy() as? WKWebViewConfiguration) ?? base
+        let configuration = extensionPageConfiguration(base)
         let shared = configuration.preferences
         let own: WKPreferences
         if shared.responds(to: #selector(NSCopying.copy(with:))), let copy = shared.copy() as? WKPreferences, copy !== shared {

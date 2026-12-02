@@ -123,57 +123,12 @@ final class ExtensionTabs {
 // MARK: - cookies.getPartitionKey
 
 enum ExtensionCookies {
-    /// Common two-part public suffixes so `a.b.co.uk` yields `b.co.uk` instead of `co.uk`.
-    private static let twoPartSuffixes: Set<String> = [
-        "co.uk", "org.uk", "ac.uk", "gov.uk", "me.uk", "net.uk",
-        "com.au", "net.au", "org.au", "edu.au", "gov.au",
-        "co.jp", "ne.jp", "or.jp", "ac.jp", "go.jp",
-        "co.nz", "net.nz", "org.nz", "govt.nz",
-        "co.kr", "or.kr", "ne.kr",
-        "co.in", "net.in", "org.in", "gov.in", "ac.in",
-        "com.br", "net.br", "org.br", "gov.br",
-        "com.cn", "net.cn", "org.cn", "gov.cn", "edu.cn",
-        "com.tw", "org.tw", "edu.tw", "gov.tw",
-        "com.hk", "org.hk", "edu.hk", "gov.hk",
-        "com.sg", "org.sg", "edu.sg", "gov.sg",
-        "com.mx", "org.mx", "gob.mx",
-        "co.za", "org.za", "gov.za",
-        "co.il", "org.il", "ac.il",
-        "com.tr", "org.tr", "gov.tr",
-        "com.ar", "org.ar", "gov.ar",
-        "com.pl", "net.pl", "org.pl",
-        "com.ua", "org.ua", "net.ua",
-        "com.es", "org.es", "nom.es",
-        "co.id", "or.id", "ac.id", "go.id",
-        "com.my", "org.my", "edu.my", "gov.my",
-        "com.ph", "org.ph", "gov.ph",
-        "com.vn", "org.vn", "gov.vn",
-        "com.sa", "org.sa", "gov.sa",
-        "com.eg", "org.eg", "gov.eg",
-        "com.ng", "org.ng", "gov.ng",
-        "com.pk", "org.pk", "gov.pk",
-        "com.co", "org.co", "gov.co",
-        "com.pe", "org.pe", "gob.pe",
-        "com.ve", "org.ve",
-        "com.bd", "org.bd",
-        "co.th", "or.th", "ac.th", "go.th",
-        "github.io", "gitlab.io", "pages.dev", "vercel.app", "netlify.app", "herokuapp.com",
-    ]
-
-    /// Registrable domain (eTLD+1) of `host`, or the host itself for IP addresses / single labels.
+    /// Registrable domain (eTLD+1) of `host` by the Public Suffix List, or the host itself for
+    /// IP addresses, single labels and hosts that are public suffixes.
     static func registrableDomain(of rawHost: String) -> String {
         var host = rawHost.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
         while host.hasSuffix(".") { host.removeLast() }
-        if host.isEmpty || host.contains(":") || host.allSatisfy({ $0.isNumber || $0 == "." }) {
-            return host
-        }
-        let labels = host.split(separator: ".").map(String.init)
-        guard labels.count >= 2 else { return host }
-        let lastTwo = "\(labels[labels.count - 2]).\(labels[labels.count - 1])"
-        if twoPartSuffixes.contains(lastTwo), labels.count >= 3 {
-            return "\(labels[labels.count - 3]).\(lastTwo)"
-        }
-        return lastTwo
+        return PublicSuffix.registrableDomain(of: host) ?? host
     }
 
     /// Chrome's `cookies.getPartitionKey` response `{ partitionKey: { topLevelSite?, hasCrossSiteAncestor? } }`.

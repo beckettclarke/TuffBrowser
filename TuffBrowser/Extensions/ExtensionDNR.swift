@@ -1,20 +1,121 @@
 import Foundation
+import WebKit
+
+/// Multiplexes WebKit's private `_WKResourceLoadDelegate` on a `WKWebView` so `ExtensionDebugger`
+/// (`Network.enable`) and `ExtensionDNR` (`declarativeNetRequest.onRuleMatchedDebug`) can both
+/// observe resource loads on the same tab without overwriting each other. When neither is active
+/// on a web view, `_setResourceLoadDelegate:` is cleared to `nil` (zero page overhead).
+final class TabResourceLoadHub: NSObject {
+    private static let delegates = NSMapTable<WKWebView, TabResourceLoadHub>.weakToStrongObjects()
+    private static let setDelegateSelector = NSSelectorFromString("_setResourceLoadDelegate:")
+
+    weak var debuggerObserver: NetworkObserver?
+    var dnrEnabled = false
+    var devToolsEnabled = false
+
+    static func setDebuggerObserver(_ observer: NetworkObserver?, on webView: WKWebView) {
+        let hub = delegates.object(forKey: webView) ?? TabResourceLoadHub()
+        hub.debuggerObserver = observer
+        sync(hub: hub, on: webView)
+    }
+
+    static func setDNREnabled(_ enabled: Bool, on webView: WKWebView) {
+        guard enabled || delegates.object(forKey: webView) != nil else { return }
+        let hub = delegates.object(forKey: webView) ?? TabResourceLoadHub()
+        hub.dnrEnabled = enabled
+        sync(hub: hub, on: webView)
+    }
+
+    static func setDevToolsEnabled(_ enabled: Bool, on webView: WKWebView) {
+        guard enabled || delegates.object(forKey: webView) != nil else { return }
+        let hub = delegates.object(forKey: webView) ?? TabResourceLoadHub()
+        hub.devToolsEnabled = enabled
+        sync(hub: hub, on: webView)
+    }
+
+    private static func sync(hub: TabResourceLoadHub, on webView: WKWebView) {
+        guard webView.responds(to: setDelegateSelector) else { return }
+        if hub.debuggerObserver == nil && !hub.dnrEnabled && !hub.devToolsEnabled {
+            delegates.removeObject(forKey: webView)
+            webView.perform(setDelegateSelector, with: nil)
+        } else {
+            delegates.setObject(hub, forKey: webView)
+            webView.perform(setDelegateSelector, with: hub)
+        }
+    }
+
+    @objc(webView:resourceLoad:didSendRequest:)
+    func webView(_ webView: WKWebView, resourceLoad: NSObject, didSendRequest request: NSURLRequest) {
+        debuggerObserver?.webView(webView, resourceLoad: resourceLoad, didSendRequest: request)
+        if dnrEnabled {
+            ExtensionDNR.shared.handleResourceLoad(webView: webView, resourceLoad: resourceLoad, request: request)
+        }
+        if devToolsEnabled {
+            ExtensionDevTools.shared.handleDidSendRequest(webView: webView, resourceLoad: resourceLoad, request: request)
+        }
+    }
+
+    @objc(webView:resourceLoad:didReceiveResponse:)
+    func webView(_ webView: WKWebView, resourceLoad: NSObject, didReceiveResponse response: URLResponse) {
+        debuggerObserver?.webView(webView, resourceLoad: resourceLoad, didReceiveResponse: response)
+        if devToolsEnabled {
+            ExtensionDevTools.shared.handleDidReceiveResponse(webView: webView, resourceLoad: resourceLoad, response: response)
+        }
+    }
+
+    @objc(webView:resourceLoad:didCompleteWithError:response:)
+    func webView(_ webView: WKWebView, resourceLoad: NSObject, didCompleteWithError error: NSError?, response: URLResponse?) {
+        debuggerObserver?.webView(webView, resourceLoad: resourceLoad, didCompleteWithError: error, response: response)
+        if devToolsEnabled {
+            ExtensionDevTools.shared.handleDidComplete(webView: webView, resourceLoad: resourceLoad, error: error, response: response)
+        }
+    }
+}
 
 /// Native helpers for `chrome.declarativeNetRequest` methods WebKit omits:
-/// `getAvailableStaticRuleCount`, `testMatchOutcome`, `updateStaticRules`, and `getDisabledRuleIds`.
+/// `getAvailableStaticRuleCount`, `testMatchOutcome`, `updateStaticRules`, `getDisabledRuleIds`,
+/// and `onRuleMatchedDebug`.
 final class ExtensionDNR {
     static let shared = ExtensionDNR()
 
+    /// WebKit's actual DNR limits (matching `WebExtensionConstants.h` and `ContentExtensionParser.cpp`).
+    static let maxStaticRulesets = 100
+    static let maxEnabledStaticRulesets = 50
+    static let maxDynamicAndSessionRules = 30_000
+    static let maxCompiledContentRules = 150_000
     static let guaranteedMinimumStaticRules = 30_000
     static let maxDisabledStaticRules = 5_000
+    static let debugEvent = "declarativeNetRequest.onRuleMatchedDebug"
+
+    static let webKitLimits: [String: Int] = [
+        "MAX_NUMBER_OF_DYNAMIC_RULES": maxDynamicAndSessionRules,
+        "MAX_NUMBER_OF_UNSAFE_DYNAMIC_RULES": maxDynamicAndSessionRules,
+        "MAX_NUMBER_OF_DYNAMIC_AND_SESSION_RULES": maxDynamicAndSessionRules,
+        "MAX_NUMBER_OF_SESSION_RULES": maxDynamicAndSessionRules,
+        "MAX_NUMBER_OF_UNSAFE_SESSION_RULES": maxDynamicAndSessionRules,
+        "MAX_NUMBER_OF_REGEX_RULES": maxDynamicAndSessionRules,
+        "MAX_NUMBER_OF_STATIC_RULESETS": maxStaticRulesets,
+        "MAX_NUMBER_OF_ENABLED_STATIC_RULESETS": maxEnabledStaticRulesets,
+        "MAX_NUMBER_OF_DISABLED_STATIC_RULES": maxDisabledStaticRules,
+        "GUARANTEED_MINIMUM_STATIC_RULES": guaranteedMinimumStaticRules,
+    ]
 
     struct Failure: LocalizedError {
         let errorDescription: String?
         init(_ message: String) { errorDescription = message }
     }
 
+    struct DebugRuleSnapshot {
+        var enabledRulesetIDs: [String]?
+        var dynamicRules: [[String: Any]]
+        var sessionRules: [[String: Any]]
+    }
+
     /// extensionID -> (rulesetID -> sorted disabled static rule IDs).
     private var disabled: [String: [String: [Int]]] = [:]
+    /// extensionID -> synced rules used to evaluate `onRuleMatchedDebug`.
+    private var debugRules: [String: DebugRuleSnapshot] = [:]
+    private(set) var isDebugMonitoring = false
     private let file: URL
 
     init(file: URL = Paths.appSupport.appendingPathComponent("extension-dnr-disabled.json")) {
@@ -30,9 +131,127 @@ final class ExtensionDNR {
         try? data.write(to: file, options: .atomic)
     }
 
+    func extensionUnloaded(_ extensionID: String) {
+        debugRules.removeValue(forKey: extensionID)
+        updateDebugMonitoring()
+    }
+
     func extensionUninstalled(_ extensionID: String) {
+        debugRules.removeValue(forKey: extensionID)
+        updateDebugMonitoring()
         guard disabled.removeValue(forKey: extensionID) != nil else { return }
         save()
+    }
+
+    // MARK: onRuleMatchedDebug
+
+    func syncDebugRules(
+        extensionID: String,
+        enabledRulesetIDs: [String]?,
+        dynamicRules: [[String: Any]],
+        sessionRules: [[String: Any]]
+    ) {
+        debugRules[extensionID] = DebugRuleSnapshot(
+            enabledRulesetIDs: enabledRulesetIDs,
+            dynamicRules: dynamicRules,
+            sessionRules: sessionRules
+        )
+    }
+
+    func updateDebugMonitoring() {
+        let shouldMonitor = !ExtensionEventPush.shared.listeners(for: Self.debugEvent).isEmpty
+        guard shouldMonitor != isDebugMonitoring else { return }
+        isDebugMonitoring = shouldMonitor
+        for tab in BrowserState.shared.allTabs where tab.browser === BrowserState.shared && !(tab.browser?.isPrivate ?? true) {
+            if let webView = tab.webView {
+                TabResourceLoadHub.setDNREnabled(shouldMonitor, on: webView)
+            }
+        }
+    }
+
+    /// Attaches DNR debug observation to a newly woken non-private web view when active.
+    func attachIfMonitoring(_ webView: WKWebView, isPrivate: Bool) {
+        guard isDebugMonitoring, !isPrivate else { return }
+        TabResourceLoadHub.setDNREnabled(true, on: webView)
+    }
+
+    /// Maps `_WKResourceLoadInfoResourceType` raw value + `isMainFrame` to Chrome's DNR `ResourceType`.
+    static func dnrResourceType(rawType: Int, isMainFrame: Bool) -> String {
+        switch rawType {
+        case 3: return isMainFrame ? "main_frame" : "sub_frame"
+        case 4: return "image"
+        case 5, 12: return "xmlhttprequest"
+        case 6: return "font"
+        case 7: return "media"
+        case 10: return "script"
+        case 11: return "stylesheet"
+        case 1, 9: return "ping"
+        case 2: return "csp_report"
+        default: return "other"
+        }
+    }
+
+    func handleResourceLoad(webView: WKWebView, resourceLoad: NSObject, request: NSURLRequest) {
+        guard let url = request.url, let scheme = url.scheme?.lowercased(),
+              scheme == "http" || scheme == "https" else { return }
+        let listeners = ExtensionEventPush.shared.listeners(for: Self.debugEvent)
+        guard !listeners.isEmpty else { return }
+        let allTabs = BrowserState.shared.allTabs
+        guard let tabIndex = allTabs.firstIndex(where: { $0.webView === webView }),
+              allTabs[tabIndex].browser === BrowserState.shared,
+              allTabs[tabIndex].browser?.isPrivate == false else { return }
+
+        let requestID = (resourceLoad.value(forKey: "resourceLoadID") as? NSNumber)?.stringValue ?? "0"
+        let rawType = (resourceLoad.value(forKey: "resourceType") as? NSNumber)?.intValue ?? -1
+        let frame = resourceLoad.value(forKey: "frame") as? NSObject
+        let isMainFrame = frame.flatMap {
+            $0.responds(to: NSSelectorFromString("isMainFrame")) ? $0.value(forKey: "isMainFrame") as? Bool : nil
+        } ?? true
+        let resourceType = Self.dnrResourceType(rawType: rawType, isMainFrame: isMainFrame)
+        let method = (request.httpMethod ?? "GET").uppercased()
+        let initiatorURL = webView.url?.absoluteString
+
+        var requestInfo: [String: Any] = [
+            "requestId": requestID,
+            "url": url.absoluteString,
+            "method": method,
+            "type": resourceType,
+            "frameId": isMainFrame ? 0 : 1,
+            "parentFrameId": isMainFrame ? -1 : 0,
+            "frameType": isMainFrame ? "outermost_frame" : "sub_frame",
+        ]
+        if let initiatorURL, !initiatorURL.isEmpty {
+            requestInfo["initiator"] = ExtensionExternalMessaging.origin(of: webView.url ?? url)
+        }
+
+        for extID in listeners {
+            guard let context = ExtensionManager.shared.contexts[extID],
+                  context.currentPermissions.contains(.declarativeNetRequestFeedback) else { continue }
+            let snapshot = debugRules[extID]
+            let outcome = try? Self.testMatchOutcome(
+                request: [
+                    "url": url.absoluteString,
+                    "type": resourceType,
+                    "method": method.lowercased(),
+                    "initiator": initiatorURL as Any,
+                ],
+                manifest: context.webExtension.manifest,
+                resources: ExtensionManager.shared.resourcesDirectory(forID: extID),
+                enabledRulesetIDs: snapshot?.enabledRulesetIDs,
+                dynamicRules: snapshot?.dynamicRules ?? [],
+                sessionRules: snapshot?.sessionRules ?? [],
+                disabledByRuleset: disabledMap(for: extID)
+            )
+            guard let matched = outcome?["matchedRules"] as? [[String: Any]], !matched.isEmpty else { continue }
+            for rule in matched {
+                ExtensionEventPush.shared.emit(
+                    Self.debugEvent,
+                    args: [["request": requestInfo, "rule": rule]],
+                    extra: ["dnrTabIndex": tabIndex],
+                    to: extID
+                )
+            }
+        }
     }
 
     // MARK: updateStaticRules / getDisabledRuleIds

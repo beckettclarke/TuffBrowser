@@ -311,7 +311,7 @@ extension Tab {
     /// (the sign-in failed).
     func captured(_ login: CapturedLogin) {
         let store = PasswordStore.shared
-        if store.isNever(login.origin) { return }
+        if store.isNever(login.origin, profile: login.profile) { return }
         let saved = store.logins(for: login.origin, profile: login.profile).filter { $0.origin == login.origin }
         if let same = saved.first(where: { $0.username == login.username && $0.password == login.password }) {
             store.markUsed(same.id)
@@ -368,7 +368,7 @@ extension Tab {
             store.save(origin: login.origin, username: username, password: password, profile: login.profile)
             browser?.show(Toast(symbol: "key.fill", text: existing == nil ? "Password saved" : "Password updated"))
         } else if result.checked {
-            store.neverSave(login.origin)
+            store.neverSave(login.origin, profile: login.profile)
         }
     }
 
