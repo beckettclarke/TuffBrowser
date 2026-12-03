@@ -1,0 +1,170 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Privacy &amp; Sync — Tuff</title>
+  <meta name="description" content="Built-in ad and tracker blocking, private passwords, Firefox and Zen Sync, and one-file encrypted backups in Tuff.">
+  <link rel="icon" type="image/png" href="./assets/favicon.png">
+  <script>try{var t=localStorage.getItem('tuff.theme');if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t);}catch(e){}</script>
+  <link rel="stylesheet" href="./styles.css">
+  <script src="./site.js" defer></script>
+</head>
+<body>
+  <header class="site-header">
+    <div class="container header-inner">
+      <a class="brand-link" href="./index.html" aria-label="Tuff home">
+        <span class="brand-tile" aria-hidden="true">
+          <svg viewBox="0 0 175 158" fill="none" xmlns="http://www.w3.org/2000/svg">
+            <path d="M174.69 41.6091C175.073 42.8919 174.113 44.1818 172.774 44.1818H113.122C112.394 44.1818 111.725 44.5766 111.372 45.2128L49.4915 156.938C48.6347 158.485 46.3393 158.24 45.8275 156.548L29.4942 102.522C29.3373 102.003 29.3978 101.443 29.6617 100.969L59.6587 47.1556C60.4018 45.8225 59.438 44.1818 57.9118 44.1818H13.7204C12.8315 44.1818 12.0492 43.5952 11.8003 42.7418L0.0806519 2.56C-0.292681 1.28 0.667318 0 2.00065 0H160.765C161.649 0 162.428 0.580327 162.681 1.42729L174.69 41.6091Z" fill="white"/>
+          </svg>
+        </span>
+        <span>Tuff</span>
+      </a>
+
+      <nav class="nav-links" aria-label="Main navigation">
+        <a class="nav-link" href="./index.html">Overview</a>
+        <a class="nav-link" href="./features.html">Features</a>
+        <a class="nav-link" href="./extensions.html">Extensions</a>
+        <a class="nav-link active" href="./privacy.html">Privacy</a>
+        <a class="nav-link" href="./download.html">Download</a>
+      </nav>
+
+      <div class="header-actions">
+        <button class="icon-trigger cmd-trigger-desktop" type="button" data-open-cmd aria-label="Open command bar">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <span style="font-size:11.5px;color:var(--fg-faint);">⌘K</span>
+        </button>
+        <button class="icon-trigger" type="button" data-theme-toggle aria-label="Switch appearance"></button>
+        <a class="btn btn-sm btn-primary btn-has-hint" href="./downloaded.html?start=1">
+          <span>Download</span>
+          <span class="key-hint" aria-hidden="true">↓</span>
+        </a>
+        <button class="icon-trigger mobile-menu-btn" type="button" data-mobile-menu aria-expanded="false" aria-label="Menu">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
+        </button>
+      </div>
+    </div>
+
+    <div class="mobile-nav" data-mobile-nav>
+      <div class="mobile-nav-list">
+        <a class="nav-link" href="./index.html">Overview</a>
+        <a class="nav-link" href="./features.html">Features</a>
+        <a class="nav-link" href="./extensions.html">Extensions</a>
+        <a class="nav-link active" href="./privacy.html">Privacy</a>
+        <a class="nav-link" href="./download.html">Download</a>
+      </div>
+    </div>
+  </header>
+
+  <main>
+    <section class="page-header page-header-center">
+      <div class="container">
+        <h1 class="page-title">Privacy &amp; Sync</h1>
+        <p class="page-desc">
+          Built-in ad blocking, encrypted local passwords, end-to-end encrypted Firefox and Zen Sync, and one-file backups.
+        </p>
+      </div>
+    </section>
+
+    <!-- 1. Ad Blocking & Privacy -->
+    <section class="section section-border">
+      <div class="container">
+        <div class="feature-split">
+          <div class="feature-copy">
+            <p class="feature-eyebrow">Built-in Protection</p>
+            <h2 class="feature-heading">Blocks ads and trackers without slowing pages down</h2>
+            <p class="feature-text">
+              Tuff ships with over 265,000 ad and tracker rules updated twice a day — including YouTube ad blocking — running natively inside WebKit. Turn it off for a single site anytime from the page menu.
+            </p>
+            <ul class="feature-points">
+              <li><strong>Automatic HTTPS:</strong> upgrades sites to encrypted connections automatically, with an optional HTTPS-Only mode.</li>
+              <li><strong>Private by default:</strong> third-party cookies and unrequested pop-ups are blocked; camera, mic, and location are controlled per site.</li>
+              <li><strong>On-device translation:</strong> translates pages locally with Apple Translation unless you choose Google Translate.</li>
+            </ul>
+          </div>
+          <div class="feature-media">
+            <div class="shot-stage">
+              <div class="shot-frame">
+                <img src="./assets/shots/settings-privacy.png" alt="Privacy and Security settings in Tuff">
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 2. Firefox & Zen Sync -->
+    <section class="section section-border">
+      <div class="container">
+        <div class="feature-split reverse">
+          <div class="feature-copy">
+            <p class="feature-eyebrow">Sync</p>
+            <h2 class="feature-heading">Sync with Firefox, Zen, and your other Macs</h2>
+            <p class="feature-text">
+              Sign in with a Mozilla account to sync bookmarks, history, passwords, open tabs, and Zen sidebar spaces. Everything is end-to-end encrypted with your account key.
+            </p>
+            <ul class="feature-points">
+              <li><strong>Send Tab:</strong> right-click any tab to send it straight to your phone or another computer.</li>
+              <li><strong>Switching from Chrome:</strong> bring over your bookmarks, history, and passwords in one click with Import.</li>
+            </ul>
+          </div>
+          <div class="feature-media">
+            <div class="shot-stage">
+              <div class="shot-frame">
+                <img src="./assets/shots/settings-sync.png" alt="Sync settings in Tuff showing Firefox and Zen Sync">
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 3. Backup & Restore -->
+    <section class="section section-border">
+      <div class="container">
+        <div class="feature-split">
+          <div class="feature-copy">
+            <p class="feature-eyebrow">Backup &amp; Restore</p>
+            <h2 class="feature-heading">Your entire browser in one file</h2>
+            <p class="feature-text">
+              Save your tabs, spaces, bookmarks, passwords, extensions, cookies, and settings into a single <code style="font-family:var(--font-mono);font-size:13.5px;">.tuffbackup</code> file — optionally locked with a password.
+            </p>
+            <ul class="feature-points">
+              <li><strong>Pick what to save:</strong> include all 10 categories or just the ones you want.</li>
+              <li><strong>Safe restore:</strong> restoring keeps a copy of your previous data automatically in case you want to roll back.</li>
+            </ul>
+          </div>
+          <div class="feature-media">
+            <div class="shot-stage">
+              <div class="shot-frame">
+                <img src="./assets/shots/settings-backup.png" alt="Backup and Restore settings in Tuff">
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <div class="footer-left">
+        <span class="brand-tile" style="width:22px;height:22px;border-radius:6px;" aria-hidden="true">
+          <svg viewBox="0 0 175 158" fill="none" xmlns="http://www.w3.org/2000/svg" style="width:12px;">
+            <path d="M174.69 41.6091C175.073 42.8919 174.113 44.1818 172.774 44.1818H113.122C112.394 44.1818 111.725 44.5766 111.372 45.2128L49.4915 156.938C48.6347 158.485 46.3393 158.24 45.8275 156.548L29.4942 102.522C29.3373 102.003 29.3978 101.443 29.6617 100.969L59.6587 47.1556C60.4018 45.8225 59.438 44.1818 57.9118 44.1818H13.7204C12.8315 44.1818 12.0492 43.5952 11.8003 42.7418L0.0806519 2.56C-0.292681 1.28 0.667318 0 2.00065 0H160.765C161.649 0 162.428 0.580327 162.681 1.42729L174.69 41.6091Z" fill="white"/>
+          </svg>
+        </span>
+        <span>Tuff · macOS 15.4+ · Apple Silicon</span>
+      </div>
+      <div class="footer-links">
+        <a href="./index.html">Overview</a>
+        <a href="./features.html">Features</a>
+        <a href="./extensions.html">Extensions</a>
+        <a href="./download.html">Download</a>
+        <a href="https://github.com/beckettclarke/TuffBrowser" target="_blank" rel="noopener">GitHub</a>
+      </div>
+    </div>
+  </footer>
+</body>
+</html>

@@ -1,0 +1,284 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Features — Tuff</title>
+  <meta name="description" content="Explore Tuff's sidebar, top tabs, split view, command bar, built-in downloads and torrents, reader mode, and window themes.">
+  <link rel="icon" type="image/png" href="./assets/favicon.png">
+  <script>try{var t=localStorage.getItem('tuff.theme');if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t);}catch(e){}</script>
+  <link rel="stylesheet" href="./styles.css">
+  <script src="./site.js" defer></script>
+</head>
+<body>
+  <header class="site-header">
+    <div class="container header-inner">
+      <a class="brand-link" href="./index.html" aria-label="Tuff home">
+        <span class="brand-tile" aria-hidden="true">
+          <svg viewBox="0 0 175 158" fill="none" xmlns="http://www.w3.org/2000/svg">
+            <path d="M174.69 41.6091C175.073 42.8919 174.113 44.1818 172.774 44.1818H113.122C112.394 44.1818 111.725 44.5766 111.372 45.2128L49.4915 156.938C48.6347 158.485 46.3393 158.24 45.8275 156.548L29.4942 102.522C29.3373 102.003 29.3978 101.443 29.6617 100.969L59.6587 47.1556C60.4018 45.8225 59.438 44.1818 57.9118 44.1818H13.7204C12.8315 44.1818 12.0492 43.5952 11.8003 42.7418L0.0806519 2.56C-0.292681 1.28 0.667318 0 2.00065 0H160.765C161.649 0 162.428 0.580327 162.681 1.42729L174.69 41.6091Z" fill="white"/>
+          </svg>
+        </span>
+        <span>Tuff</span>
+      </a>
+
+      <nav class="nav-links" aria-label="Main navigation">
+        <a class="nav-link" href="./index.html">Overview</a>
+        <a class="nav-link active" href="./features.html">Features</a>
+        <a class="nav-link" href="./extensions.html">Extensions</a>
+        <a class="nav-link" href="./privacy.html">Privacy</a>
+        <a class="nav-link" href="./download.html">Download</a>
+      </nav>
+
+      <div class="header-actions">
+        <button class="icon-trigger cmd-trigger-desktop" type="button" data-open-cmd aria-label="Open command bar">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <span style="font-size:11.5px;color:var(--fg-faint);">⌘K</span>
+        </button>
+        <button class="icon-trigger" type="button" data-theme-toggle aria-label="Switch appearance"></button>
+        <a class="btn btn-sm btn-primary btn-has-hint" href="./downloaded.html?start=1">
+          <span>Download</span>
+          <span class="key-hint" aria-hidden="true">↓</span>
+        </a>
+        <button class="icon-trigger mobile-menu-btn" type="button" data-mobile-menu aria-expanded="false" aria-label="Menu">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
+        </button>
+      </div>
+    </div>
+
+    <div class="mobile-nav" data-mobile-nav>
+      <div class="mobile-nav-list">
+        <a class="nav-link" href="./index.html">Overview</a>
+        <a class="nav-link active" href="./features.html">Features</a>
+        <a class="nav-link" href="./extensions.html">Extensions</a>
+        <a class="nav-link" href="./privacy.html">Privacy</a>
+        <a class="nav-link" href="./download.html">Download</a>
+      </div>
+    </div>
+  </header>
+
+  <main>
+    <section class="page-header page-header-center">
+      <div class="container">
+        <h1 class="page-title">Features</h1>
+        <p class="page-desc">
+          Sidebar or top tabs, split view, built-in downloads and torrents, reader mode, and customizable Mac window themes — all in a 6.8 MB app.
+        </p>
+      </div>
+    </section>
+
+    <!-- 1. Vertical or Horizontal Tabs -->
+    <section class="section section-border" data-shot-switcher>
+      <div class="container">
+        <div class="feature-split">
+          <div class="feature-copy">
+            <p class="feature-eyebrow">Tab Layouts</p>
+            <h2 class="feature-heading">Sidebar on the left, or tabs across the top</h2>
+            <p class="feature-text">
+              Use the vertical sidebar with favourites, pinned tabs, folders, and spaces you swipe between with two fingers — or switch to classic horizontal tabs with a bookmarks bar.
+            </p>
+            <div class="segmented" role="group" aria-label="Compare tab layouts" style="margin-bottom:18px;">
+              <button class="seg-btn active" type="button"
+                data-shot-src="./assets/shots/hero-vertical.png"
+                data-shot-alt="Vertical sidebar layout in Tuff">Vertical Sidebar</button>
+              <button class="seg-btn" type="button"
+                data-shot-src="./assets/shots/hero-horizontal.png"
+                data-shot-alt="Horizontal tabs layout in Tuff">Horizontal Tabs</button>
+            </div>
+            <ul class="feature-points">
+              <li><strong>Hover-reveal:</strong> hide the sidebar with ⌘S and peek at it from the left edge.</li>
+              <li><strong>Separate profiles:</strong> stay logged into different accounts for Home, Work, or School.</li>
+            </ul>
+          </div>
+          <div class="feature-media">
+            <div class="shot-stage">
+              <div class="shot-frame">
+                <img class="shot-fade" data-shot-img src="./assets/shots/hero-vertical.png" alt="Vertical sidebar layout in Tuff">
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 2. Split View -->
+    <section class="section section-border">
+      <div class="container">
+        <div class="feature-split reverse">
+          <div class="feature-copy">
+            <p class="feature-eyebrow">Split View</p>
+            <h2 class="feature-heading">Two pages side by side</h2>
+            <p class="feature-text">
+              Press ⌘\ to open another page beside the one you are looking at, or drag any tab onto the left or right half of the window. Drag the middle divider to resize, or double-click to even it out.
+            </p>
+            <ul class="feature-points">
+              <li><strong>Shared sidebar row:</strong> both halves live together in one row and stay paired when you reopen Tuff.</li>
+              <li><strong>Quick switch:</strong> press ⌥⌘\ to jump keyboard focus between the left and right page.</li>
+            </ul>
+          </div>
+          <div class="feature-media">
+            <div class="shot-stage">
+              <div class="shot-frame">
+                <img src="./assets/shots/split-view.png" alt="Split View in Tuff showing two websites side by side">
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 3. Command Bar -->
+    <section class="section section-border">
+      <div class="container">
+        <div class="feature-split">
+          <div class="feature-copy">
+            <p class="feature-eyebrow">Command Bar</p>
+            <h2 class="feature-heading">One bar for tabs, history, and search</h2>
+            <p class="feature-text">
+              Hit ⌘T for a new tab or ⌘L to edit the current address. Jump straight to open tabs, autocomplete sites from history, or search any site directly with shortcuts like <code style="font-family:var(--font-mono);font-size:13.5px;">!yt</code> or <code style="font-family:var(--font-mono);font-size:13.5px;">!w</code>.
+            </p>
+            <ul class="feature-points">
+              <li><strong>9 search engines:</strong> Google, DuckDuckGo, Kagi, Brave, Bing, Startpage, Ecosia, Perplexity, or your own custom URL.</li>
+              <li><strong>Adapts to your layout:</strong> floats cleanly in sidebar mode, docks into the toolbar in top-tabs mode.</li>
+            </ul>
+          </div>
+          <div class="feature-media">
+            <div class="shot-stage">
+              <div class="shot-frame">
+                <img src="./assets/shots/command-bar.png" alt="Floating Command Bar in Tuff">
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 4. Downloads & Torrents + Reader Mode (2-up visual showcase) -->
+    <section class="section section-border">
+      <div class="container">
+        <div class="shot-pair">
+          <article class="shot-card">
+            <div class="shot-stage">
+              <div class="shot-frame">
+                <img src="./assets/shots/downloads-page.png" alt="Tuff Downloads and Torrents manager">
+              </div>
+            </div>
+            <div>
+              <h3>Faster downloads and built-in torrents</h3>
+              <p>
+                Large downloads automatically split across multiple connections and resume even if you quit Tuff. Magnet links and .torrent files open directly in the Downloads tab (⌥⌘L) with seeding off by default.
+              </p>
+            </div>
+          </article>
+
+          <article class="shot-card">
+            <div class="shot-stage">
+              <div class="shot-frame">
+                <img src="./assets/shots/reader-mode.png" alt="Reader Mode in Tuff showing Wikipedia article">
+              </div>
+            </div>
+            <div>
+              <h3>Reader mode, media, and capture</h3>
+              <p>
+                Press ⌥⌘R to strip articles down to clean typography. Tuff also includes a native PDF viewer, full-page screenshot annotations, on-device page translation, and automatic Picture-in-Picture when you switch away from a video.
+              </p>
+            </div>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- 5. Window Themes -->
+    <section class="section section-border">
+      <div class="container">
+        <div class="feature-split reverse">
+          <div class="feature-copy">
+            <p class="feature-eyebrow">Appearance</p>
+            <h2 class="feature-heading">Four window styles, per-space colours</h2>
+            <p class="feature-text">
+              Pick Glass to see a soft blur of your desktop behind the sidebar, Vibrancy for frosted macOS material, Solid for a flat opaque frame, or Seamless to blend the top bar into each page’s header.
+            </p>
+            <ul class="feature-points">
+              <li><strong>Fine-tune everything:</strong> adjust blur radius, grain, sheen, corner radius, and page margins.</li>
+              <li><strong>Smooth on battery:</strong> Vibrancy and Solid keep the window opaque for half the GPU usage while scrolling.</li>
+            </ul>
+          </div>
+          <div class="feature-media">
+            <div class="shot-stage">
+              <div class="shot-frame">
+                <img src="./assets/shots/settings-theme.png" alt="Theme and window appearance settings in Tuff">
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Compact Shortcuts Reference -->
+    <section class="section section-border">
+      <div class="container">
+        <h2 class="feature-heading" style="margin-bottom:20px;">Useful shortcuts</h2>
+        <div class="grid-2">
+          <div class="settings-plate">
+            <div class="settings-row">
+              <span class="settings-row-title">New tab / Command bar</span>
+              <span class="kbd-inline">⌘T</span>
+            </div>
+            <div class="settings-row">
+              <span class="settings-row-title">Show or hide sidebar</span>
+              <span class="kbd-inline">⌘S</span>
+            </div>
+            <div class="settings-row">
+              <span class="settings-row-title">Split View</span>
+              <span class="kbd-inline">⌘\</span>
+            </div>
+            <div class="settings-row">
+              <span class="settings-row-title">Switch spaces</span>
+              <span class="kbd-inline">⌥⌘← / →</span>
+            </div>
+          </div>
+
+          <div class="settings-plate">
+            <div class="settings-row">
+              <span class="settings-row-title">Reader Mode</span>
+              <span class="kbd-inline">⌥⌘R</span>
+            </div>
+            <div class="settings-row">
+              <span class="settings-row-title">Picture in Picture</span>
+              <span class="kbd-inline">⌃⌘P</span>
+            </div>
+            <div class="settings-row">
+              <span class="settings-row-title">Downloads &amp; Torrents</span>
+              <span class="kbd-inline">⌥⌘L</span>
+            </div>
+            <div class="settings-row">
+              <span class="settings-row-title">Copy current URL</span>
+              <span class="kbd-inline">⇧⌘C</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <div class="footer-left">
+        <span class="brand-tile" style="width:22px;height:22px;border-radius:6px;" aria-hidden="true">
+          <svg viewBox="0 0 175 158" fill="none" xmlns="http://www.w3.org/2000/svg" style="width:12px;">
+            <path d="M174.69 41.6091C175.073 42.8919 174.113 44.1818 172.774 44.1818H113.122C112.394 44.1818 111.725 44.5766 111.372 45.2128L49.4915 156.938C48.6347 158.485 46.3393 158.24 45.8275 156.548L29.4942 102.522C29.3373 102.003 29.3978 101.443 29.6617 100.969L59.6587 47.1556C60.4018 45.8225 59.438 44.1818 57.9118 44.1818H13.7204C12.8315 44.1818 12.0492 43.5952 11.8003 42.7418L0.0806519 2.56C-0.292681 1.28 0.667318 0 2.00065 0H160.765C161.649 0 162.428 0.580327 162.681 1.42729L174.69 41.6091Z" fill="white"/>
+          </svg>
+        </span>
+        <span>Tuff · macOS 15.4+ · Apple Silicon</span>
+      </div>
+      <div class="footer-links">
+        <a href="./index.html">Overview</a>
+        <a href="./extensions.html">Extensions</a>
+        <a href="./privacy.html">Privacy</a>
+        <a href="./download.html">Download</a>
+        <a href="https://github.com/beckettclarke/TuffBrowser" target="_blank" rel="noopener">GitHub</a>
+      </div>
+    </div>
+  </footer>
+</body>
+</html>

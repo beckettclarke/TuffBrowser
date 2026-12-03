@@ -29,7 +29,8 @@ import threading
 import time
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
+DESKTOP = Path(__file__).resolve().parent.parent
+ROOT = DESKTOP.parent
 HISTORY = ROOT / "build" / ".xcbuild-history.json"
 
 TTY = sys.stdout.isatty()
@@ -111,7 +112,7 @@ def activity_for(task):
 
 def count_swift_files(tests):
     folders = ["TuffBrowser", "Vendor"] + (["TuffBrowserTests"] if tests else [])
-    return sum(1 for folder in folders for _ in (ROOT / folder).rglob("*.swift"))
+    return sum(1 for folder in folders for _ in (DESKTOP / folder).rglob("*.swift"))
 
 
 class Run:
@@ -281,7 +282,7 @@ def generate_project():
     if not shutil.which("xcodegen"):
         print(f"  {red('✗')} xcodegen is missing (brew install xcodegen)")
         sys.exit(1)
-    result = subprocess.run(["xcodegen", "generate"], cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+    result = subprocess.run(["xcodegen", "generate"], cwd=DESKTOP, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                             text=True)
     if result.returncode != 0:
         print(f"  {red('✗')} Generating the Xcode project failed\n")
@@ -327,7 +328,7 @@ def main():
     slug = re.sub(r"[^a-z0-9]+", "-", args.label.lower()).strip("-")
     log_path = Path(args.log) if args.log else ROOT / "build" / f"{slug}.log"
     log_path.parent.mkdir(parents=True, exist_ok=True)
-    os.chdir(ROOT)
+    os.chdir(DESKTOP)
 
     total_start = time.time()
     print(f"\n  {bold('Tuff')} {dim('·')} {args.label}\n")

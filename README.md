@@ -141,19 +141,19 @@ own: click its icon and sign in to your account inside the extension.
 
 ## Releasing
 
-`scripts/release.sh` builds `dist/Tuff-<version>.zip`. For distribution outside your own Mac, sign and notarize:
+`desktop/scripts/release.sh` builds `dist/Tuff-<version>.zip` and `dist/Tuff.dmg`. For distribution outside your own Mac, sign and notarize:
 
 ```bash
-DEVELOPER_ID="Developer ID Application: Your Name (TEAMID)" TEAM_ID=TEAMID NOTARY_PROFILE=my-profile scripts/release.sh
+DEVELOPER_ID="Developer ID Application: Your Name (TEAMID)" TEAM_ID=TEAMID NOTARY_PROFILE=my-profile desktop/scripts/release.sh
 ```
 
 ## Testing without a human
 
-Debug builds include a small scripting hook (`Support/DebugHooks.swift`) that drives the app
+Debug builds include a small scripting hook (`desktop/TuffBrowser/Support/DebugHooks.swift`) that drives the app
 and snapshots its own window, using a throwaway profile:
 
 ```bash
-scripts/debug-run.sh "wait 2; open https://example.com; wait 3; snap /tmp/tuff.png; info; quit"
+desktop/scripts/debug-run.sh "wait 2; open https://example.com; wait 3; snap /tmp/tuff.png; info; quit"
 ```
 
 Set `TUFF_EXT_DEBUG=1` while installing an extension to also forward its background
@@ -163,15 +163,22 @@ an extension misbehaves.
 ## Layout
 
 ```
-TuffBrowser/
-  App/         entry point, menus
-  Model/       BrowserState (spaces, tabs, session), Tab, Space, settings, history, favicons, downloads
-  Window/      window chrome, blur, traffic lights, swipe tracking, root layout, web card
-  Sidebar/     sidebar UI
-  CommandBar/  ⌘T / ⌘L palette
-  Web/         WKWebView configuration and delegates
-  Extensions/  WKWebExtension host, store installers, compatibility shim, native messaging
-  Settings/    settings window
+desktop/
+  TuffBrowser/
+    App/         entry point, menus
+    Model/       BrowserState (spaces, tabs, session), Tab, Space, settings, history, favicons, downloads
+    Window/      window chrome, blur, traffic lights, swipe tracking, root layout, web card
+    Sidebar/     sidebar UI
+    CommandBar/  ⌘T / ⌘L palette
+    Web/         WKWebView configuration and delegates
+    Extensions/  WKWebExtension host, store installers, compatibility shim, native messaging
+    Settings/    settings window
+  TuffBrowserTests/
+  Vendor/        Flint auto-updater
+  scripts/       build, release, DMG, icon, debug scripts
+  project.yml
+website/         static multi-page website (`make web` to preview locally)
+branding/        shared logo SVG, app icons, and favicon
 ```
 
 ## Known limitations

@@ -7,7 +7,9 @@
 # Finder lays the window out (AppleScript), so the first run asks to let the terminal control Finder.
 # Icon positions must match the Layout in make-dmg-background.swift.
 set -euo pipefail
-cd "$(dirname "$0")/.."
+DESKTOP="$(cd "$(dirname "$0")/.." && pwd)"
+ROOT="$(cd "$DESKTOP/.." && pwd)"
+cd "$ROOT"
 
 APP=${1:?usage: make-dmg.sh <Tuff.app> <out.dmg>}
 DMG=${2:?usage: make-dmg.sh <Tuff.app> <out.dmg>}
@@ -22,12 +24,12 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# Background: assets/dmg/background.png (660x420) + background@2x.png (1320x840) if they exist,
+# Background: branding/dmg/background.png (660x420) + background@2x.png (1320x840) if they exist,
 # otherwise drawn by make-dmg-background.swift. Both go into one TIFF so Retina screens get the sharp one.
-if [ -f assets/dmg/background.png ] && [ -f assets/dmg/background@2x.png ]; then
-  cp assets/dmg/background.png assets/dmg/background@2x.png "$WORK/"
+if [ -f branding/dmg/background.png ] && [ -f branding/dmg/background@2x.png ]; then
+  cp branding/dmg/background.png branding/dmg/background@2x.png "$WORK/"
 else
-  swift scripts/make-dmg-background.swift "$WORK" 2>/dev/null
+  swift "$DESKTOP/scripts/make-dmg-background.swift" "$WORK" "$ROOT/branding/TuffBrowser Logo.svg" 2>/dev/null
 fi
 tiffutil -cathidpicheck "$WORK/background.png" "$WORK/background@2x.png" -out "$WORK/background.tiff" 2>/dev/null
 

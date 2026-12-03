@@ -1,0 +1,259 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Tuff — A lightweight Mac browser</title>
+  <meta name="description" content="A fast, native macOS browser built on WebKit. Under 7 MB, with a sidebar or top tabs, split view, built-in ad blocking, and Chrome and Firefox extensions.">
+  <link rel="icon" type="image/png" href="./assets/favicon.png">
+  <script>try{var t=localStorage.getItem('tuff.theme');if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t);}catch(e){}</script>
+  <link rel="stylesheet" href="./styles.css">
+  <script src="./site.js" defer></script>
+</head>
+<body>
+  <header class="site-header">
+    <div class="container header-inner">
+      <a class="brand-link" href="./index.html" aria-label="Tuff home">
+        <span class="brand-tile" aria-hidden="true">
+          <svg viewBox="0 0 175 158" fill="none" xmlns="http://www.w3.org/2000/svg">
+            <path d="M174.69 41.6091C175.073 42.8919 174.113 44.1818 172.774 44.1818H113.122C112.394 44.1818 111.725 44.5766 111.372 45.2128L49.4915 156.938C48.6347 158.485 46.3393 158.24 45.8275 156.548L29.4942 102.522C29.3373 102.003 29.3978 101.443 29.6617 100.969L59.6587 47.1556C60.4018 45.8225 59.438 44.1818 57.9118 44.1818H13.7204C12.8315 44.1818 12.0492 43.5952 11.8003 42.7418L0.0806519 2.56C-0.292681 1.28 0.667318 0 2.00065 0H160.765C161.649 0 162.428 0.580327 162.681 1.42729L174.69 41.6091Z" fill="white"/>
+          </svg>
+        </span>
+        <span>Tuff</span>
+      </a>
+
+      <nav class="nav-links" aria-label="Main navigation">
+        <a class="nav-link active" href="./index.html">Overview</a>
+        <a class="nav-link" href="./features.html">Features</a>
+        <a class="nav-link" href="./extensions.html">Extensions</a>
+        <a class="nav-link" href="./privacy.html">Privacy</a>
+        <a class="nav-link" href="./download.html">Download</a>
+      </nav>
+
+      <div class="header-actions">
+        <button class="icon-trigger cmd-trigger-desktop" type="button" data-open-cmd aria-label="Open command bar">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <span style="font-size:11.5px;color:var(--fg-faint);">⌘K</span>
+        </button>
+        <button class="icon-trigger" type="button" data-theme-toggle aria-label="Switch appearance"></button>
+        <a class="btn btn-sm btn-primary btn-has-hint" href="./downloaded.html?start=1">
+          <span>Download</span>
+          <span class="key-hint" aria-hidden="true">↓</span>
+        </a>
+        <button class="icon-trigger mobile-menu-btn" type="button" data-mobile-menu aria-expanded="false" aria-label="Menu">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
+        </button>
+      </div>
+    </div>
+
+    <div class="mobile-nav" data-mobile-nav>
+      <div class="mobile-nav-list">
+        <a class="nav-link active" href="./index.html">Overview</a>
+        <a class="nav-link" href="./features.html">Features</a>
+        <a class="nav-link" href="./extensions.html">Extensions</a>
+        <a class="nav-link" href="./privacy.html">Privacy</a>
+        <a class="nav-link" href="./download.html">Download</a>
+      </div>
+    </div>
+  </header>
+
+  <main>
+    <section class="hero">
+      <div class="container">
+        <div class="hero-icon-tile" aria-hidden="true">
+          <svg viewBox="0 0 175 158" fill="none" xmlns="http://www.w3.org/2000/svg">
+            <path class="logo-stroke" d="M174.69 41.6091C175.073 42.8919 174.113 44.1818 172.774 44.1818H113.122C112.394 44.1818 111.725 44.5766 111.372 45.2128L49.4915 156.938C48.6347 158.485 46.3393 158.24 45.8275 156.548L29.4942 102.522C29.3373 102.003 29.3978 101.443 29.6617 100.969L59.6587 47.1556C60.4018 45.8225 59.438 44.1818 57.9118 44.1818H13.7204C12.8315 44.1818 12.0492 43.5952 11.8003 42.7418L0.0806519 2.56C-0.292681 1.28 0.667318 0 2.00065 0H160.765C161.649 0 162.428 0.580327 162.681 1.42729L174.69 41.6091Z"/>
+            <path class="logo-fill" d="M174.69 41.6091C175.073 42.8919 174.113 44.1818 172.774 44.1818H113.122C112.394 44.1818 111.725 44.5766 111.372 45.2128L49.4915 156.938C48.6347 158.485 46.3393 158.24 45.8275 156.548L29.4942 102.522C29.3373 102.003 29.3978 101.443 29.6617 100.969L59.6587 47.1556C60.4018 45.8225 59.438 44.1818 57.9118 44.1818H13.7204C12.8315 44.1818 12.0492 43.5952 11.8003 42.7418L0.0806519 2.56C-0.292681 1.28 0.667318 0 2.00065 0H160.765C161.649 0 162.428 0.580327 162.681 1.42729L174.69 41.6091Z"/>
+          </svg>
+        </div>
+
+        <h1 class="hero-title">Tuff</h1>
+        <p class="hero-lead">
+          A lightweight Mac browser built on Apple’s WebKit. Sidebar or top tabs, split view, built-in ad blocking, and Chrome and Firefox extensions.
+        </p>
+
+        <div class="hero-actions">
+          <a class="btn btn-lg btn-primary btn-has-hint" href="./downloaded.html?start=1">
+            <span>Download for macOS</span>
+            <span class="key-hint" aria-hidden="true">↓</span>
+          </a>
+          <a class="btn btn-lg btn-secondary" href="./features.html">See Features</a>
+        </div>
+
+        <div class="hero-meta">
+          <span>v<span data-release-version>0.5.5</span></span>
+          <span class="meta-dot" aria-hidden="true"></span>
+          <span data-release-size>6.8 MB</span>
+          <span class="meta-dot" aria-hidden="true"></span>
+          <span>Apple Silicon</span>
+          <span class="meta-dot" aria-hidden="true"></span>
+          <span>macOS 15.4+</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- Real App Screenshot Gallery -->
+    <section class="section-sm" aria-label="Screenshots of Tuff">
+      <div class="container" data-shot-switcher>
+        <div class="shot-stage">
+          <div class="shot-frame">
+            <img class="shot-fade" data-shot-img src="./assets/shots/hero-vertical.png" alt="Tuff browser with vertical sidebar, favourites, pinned tab, and open tabs">
+          </div>
+        </div>
+
+        <div class="shot-gallery-bar">
+          <div class="segmented" role="group" aria-label="Switch app view">
+            <button class="seg-btn active" type="button"
+              data-shot-src="./assets/shots/hero-vertical.png"
+              data-shot-alt="Tuff browser with vertical sidebar"
+              data-shot-cap="Vertical sidebar with favourites, spaces, and pinned tabs.">Sidebar</button>
+            <button class="seg-btn" type="button"
+              data-shot-src="./assets/shots/hero-horizontal.png"
+              data-shot-alt="Tuff browser with horizontal top tabs"
+              data-shot-cap="Horizontal tab strip across the top, with an optional bookmarks bar.">Top Tabs</button>
+            <button class="seg-btn" type="button"
+              data-shot-src="./assets/shots/split-view.png"
+              data-shot-alt="Tuff browser showing two websites side by side in Split View"
+              data-shot-cap="Split View puts two pages side by side with a draggable divider (⌘\).">Split View</button>
+            <button class="seg-btn" type="button"
+              data-shot-src="./assets/shots/command-bar.png"
+              data-shot-alt="Tuff floating Command Bar over a page"
+              data-shot-cap="Press ⌘T or ⌘L to jump to open tabs, search history, or use !bangs.">Command Bar</button>
+            <button class="seg-btn" type="button"
+              data-shot-src="./assets/shots/downloads-page.png"
+              data-shot-alt="Tuff built-in Downloads and Torrents manager"
+              data-shot-cap="Built-in download manager with multi-connection speeds and BitTorrent support.">Downloads</button>
+          </div>
+
+          <p class="shot-caption" data-shot-caption>Vertical sidebar with favourites, spaces, and pinned tabs.</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- Real Stats Strip -->
+    <section class="section-sm">
+      <div class="container">
+        <div class="stat-row">
+          <div class="stat-cell">
+            <div class="stat-num" data-release-size>6.8 MB</div>
+            <div class="stat-label">Total download size — no 200 MB browser engine bundled in</div>
+          </div>
+          <div class="stat-cell">
+            <div class="stat-num">265,000+</div>
+            <div class="stat-label">Ad and tracker blocking rules built in and updated automatically</div>
+          </div>
+          <div class="stat-cell">
+            <div class="stat-num">2 Layouts</div>
+            <div class="stat-label">Switch between vertical sidebar and horizontal tabs anytime</div>
+          </div>
+          <div class="stat-cell">
+            <div class="stat-num">4 Styles</div>
+            <div class="stat-label">Glass, Vibrancy, Solid, and Seamless window appearances</div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Spotlight 1: Workspace -->
+    <section class="section section-border">
+      <div class="container">
+        <div class="feature-split">
+          <div class="feature-copy">
+            <p class="feature-eyebrow">Workspace</p>
+            <h2 class="feature-heading">Spaces, profiles, and split view</h2>
+            <p class="feature-text">
+              Keep work and personal browsing separate. Swipe over the sidebar to move between spaces, keep separate logins in each profile, or put two pages side by side with ⌘\.
+            </p>
+            <ul class="feature-points">
+              <li><strong>Light on RAM:</strong> restored tabs wait until you click them, and idle tabs sleep automatically.</li>
+              <li><strong>Flexible layout:</strong> use a collapsible sidebar or classic top tabs.</li>
+            </ul>
+            <a class="text-link" href="./features.html">Explore all features →</a>
+          </div>
+          <div class="feature-media">
+            <div class="shot-stage">
+              <div class="shot-frame">
+                <img src="./assets/shots/split-view.png" alt="Split View in Tuff showing two websites side by side">
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Spotlight 2: Extensions -->
+    <section class="section section-border">
+      <div class="container">
+        <div class="feature-split reverse">
+          <div class="feature-copy">
+            <p class="feature-eyebrow">Extensions</p>
+            <h2 class="feature-heading">Install from Chrome and Firefox stores</h2>
+            <p class="feature-text">
+              Open the Chrome Web Store or Firefox Add-ons and click “Add to Tuff.” You can also choose which spaces an extension runs in so it stays unloaded everywhere else.
+            </p>
+            <ul class="feature-points">
+              <li><strong>Side panels:</strong> open Chrome and Firefox extension panels beside any page with ⌥⌘S.</li>
+              <li><strong>Per-space control:</strong> keep work extensions out of your personal spaces.</li>
+            </ul>
+            <a class="text-link" href="./extensions.html">See how extensions work →</a>
+          </div>
+          <div class="feature-media">
+            <div class="shot-stage">
+              <div class="shot-frame">
+                <img src="./assets/shots/extension-prompt.png" alt="Tuff custom extension install dialog for Dark Reader">
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Spotlight 3: Privacy & Sync -->
+    <section class="section section-border">
+      <div class="container">
+        <div class="feature-split">
+          <div class="feature-copy">
+            <p class="feature-eyebrow">Privacy &amp; Sync</p>
+            <h2 class="feature-heading">Ad blocking built in, sync that works with Firefox and Zen</h2>
+            <p class="feature-text">
+              Tuff blocks ads, trackers, and YouTube ads automatically without installing an extension. Sign in with a Mozilla account to sync bookmarks, passwords, history, and spaces across devices.
+            </p>
+            <ul class="feature-points">
+              <li><strong>One-file backups:</strong> export everything into a single encrypted backup anytime.</li>
+              <li><strong>Private by default:</strong> third-party cookies blocked and sites upgraded to HTTPS automatically.</li>
+            </ul>
+            <a class="text-link" href="./privacy.html">Read about privacy &amp; sync →</a>
+          </div>
+          <div class="feature-media">
+            <div class="shot-stage">
+              <div class="shot-frame">
+                <img src="./assets/shots/settings-privacy.png" alt="Tuff Privacy and Security settings window">
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <div class="footer-left">
+        <span class="brand-tile" style="width:22px;height:22px;border-radius:6px;" aria-hidden="true">
+          <svg viewBox="0 0 175 158" fill="none" xmlns="http://www.w3.org/2000/svg" style="width:12px;">
+            <path d="M174.69 41.6091C175.073 42.8919 174.113 44.1818 172.774 44.1818H113.122C112.394 44.1818 111.725 44.5766 111.372 45.2128L49.4915 156.938C48.6347 158.485 46.3393 158.24 45.8275 156.548L29.4942 102.522C29.3373 102.003 29.3978 101.443 29.6617 100.969L59.6587 47.1556C60.4018 45.8225 59.438 44.1818 57.9118 44.1818H13.7204C12.8315 44.1818 12.0492 43.5952 11.8003 42.7418L0.0806519 2.56C-0.292681 1.28 0.667318 0 2.00065 0H160.765C161.649 0 162.428 0.580327 162.681 1.42729L174.69 41.6091Z" fill="white"/>
+          </svg>
+        </span>
+        <span>Tuff · macOS 15.4+ · Apple Silicon</span>
+      </div>
+      <div class="footer-links">
+        <a href="./features.html">Features</a>
+        <a href="./extensions.html">Extensions</a>
+        <a href="./privacy.html">Privacy</a>
+        <a href="./download.html">Download</a>
+        <a href="https://github.com/beckettclarke/TuffBrowser" target="_blank" rel="noopener">GitHub</a>
+      </div>
+    </div>
+  </footer>
+</body>
+</html>

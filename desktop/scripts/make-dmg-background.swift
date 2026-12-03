@@ -9,7 +9,7 @@
 import AppKit
 
 let outDir = CommandLine.arguments.count > 1 ? CommandLine.arguments[1] : "."
-let logoPath = CommandLine.arguments.count > 2 ? CommandLine.arguments[2] : "assets/TuffBrowser Logo.svg"
+let logoPath = CommandLine.arguments.count > 2 ? CommandLine.arguments[2] : "../branding/TuffBrowser Logo.svg"
 
 enum Layout {
     static let size = CGSize(width: 660, height: 420)

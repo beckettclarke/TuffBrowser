@@ -7,8 +7,8 @@
 import AppKit
 
 let output = CommandLine.arguments.count > 1 ? CommandLine.arguments[1] : "AppIcon.icon"
-let artworkPath = CommandLine.arguments.count > 2 ? CommandLine.arguments[2] : "assets/TuffBrowser Icon 1k.png"
-let faviconPath = CommandLine.arguments.count > 3 ? CommandLine.arguments[3] : "favicon.png"
+let artworkPath = CommandLine.arguments.count > 2 ? CommandLine.arguments[2] : "../branding/TuffBrowser Icon 1k.png"
+let faviconPath = CommandLine.arguments.count > 3 ? CommandLine.arguments[3] : "../branding/favicon.png"
 
 guard let source = NSImage(contentsOfFile: artworkPath),
       let artwork = source.cgImage(forProposedRect: nil, context: nil, hints: nil) else {

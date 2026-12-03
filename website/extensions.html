@@ -1,0 +1,159 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Extensions — Tuff</title>
+  <meta name="description" content="Install extensions directly from the Chrome Web Store and Firefox Add-ons, scope them to specific spaces, and open extension side panels.">
+  <link rel="icon" type="image/png" href="./assets/favicon.png">
+  <script>try{var t=localStorage.getItem('tuff.theme');if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t);}catch(e){}</script>
+  <link rel="stylesheet" href="./styles.css">
+  <script src="./site.js" defer></script>
+</head>
+<body>
+  <header class="site-header">
+    <div class="container header-inner">
+      <a class="brand-link" href="./index.html" aria-label="Tuff home">
+        <span class="brand-tile" aria-hidden="true">
+          <svg viewBox="0 0 175 158" fill="none" xmlns="http://www.w3.org/2000/svg">
+            <path d="M174.69 41.6091C175.073 42.8919 174.113 44.1818 172.774 44.1818H113.122C112.394 44.1818 111.725 44.5766 111.372 45.2128L49.4915 156.938C48.6347 158.485 46.3393 158.24 45.8275 156.548L29.4942 102.522C29.3373 102.003 29.3978 101.443 29.6617 100.969L59.6587 47.1556C60.4018 45.8225 59.438 44.1818 57.9118 44.1818H13.7204C12.8315 44.1818 12.0492 43.5952 11.8003 42.7418L0.0806519 2.56C-0.292681 1.28 0.667318 0 2.00065 0H160.765C161.649 0 162.428 0.580327 162.681 1.42729L174.69 41.6091Z" fill="white"/>
+          </svg>
+        </span>
+        <span>Tuff</span>
+      </a>
+
+      <nav class="nav-links" aria-label="Main navigation">
+        <a class="nav-link" href="./index.html">Overview</a>
+        <a class="nav-link" href="./features.html">Features</a>
+        <a class="nav-link active" href="./extensions.html">Extensions</a>
+        <a class="nav-link" href="./privacy.html">Privacy</a>
+        <a class="nav-link" href="./download.html">Download</a>
+      </nav>
+
+      <div class="header-actions">
+        <button class="icon-trigger cmd-trigger-desktop" type="button" data-open-cmd aria-label="Open command bar">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <span style="font-size:11.5px;color:var(--fg-faint);">⌘K</span>
+        </button>
+        <button class="icon-trigger" type="button" data-theme-toggle aria-label="Switch appearance"></button>
+        <a class="btn btn-sm btn-primary btn-has-hint" href="./downloaded.html?start=1">
+          <span>Download</span>
+          <span class="key-hint" aria-hidden="true">↓</span>
+        </a>
+        <button class="icon-trigger mobile-menu-btn" type="button" data-mobile-menu aria-expanded="false" aria-label="Menu">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
+        </button>
+      </div>
+    </div>
+
+    <div class="mobile-nav" data-mobile-nav>
+      <div class="mobile-nav-list">
+        <a class="nav-link" href="./index.html">Overview</a>
+        <a class="nav-link" href="./features.html">Features</a>
+        <a class="nav-link active" href="./extensions.html">Extensions</a>
+        <a class="nav-link" href="./privacy.html">Privacy</a>
+        <a class="nav-link" href="./download.html">Download</a>
+      </div>
+    </div>
+  </header>
+
+  <main>
+    <section class="page-header page-header-center">
+      <div class="container">
+        <h1 class="page-title">Extensions</h1>
+        <p class="page-desc">
+          WebKit efficiency without giving up the extensions you already use. Install straight from the Chrome Web Store or Firefox Add-ons.
+        </p>
+      </div>
+    </section>
+
+    <!-- Visual 1: One-click install -->
+    <section class="section section-border">
+      <div class="container">
+        <div class="feature-split">
+          <div class="feature-copy">
+            <p class="feature-eyebrow">One-click install</p>
+            <h2 class="feature-heading">Chrome Web Store and Firefox Add-ons</h2>
+            <p class="feature-text">
+              Visit any extension page on either store and the install button changes to “Add to Tuff.” Before anything installs, Tuff shows a clear list of permissions so you know what the extension can access.
+            </p>
+            <ul class="feature-points">
+              <li><strong>Popups, badges, and shortcuts:</strong> extension toolbar buttons, right-click menus, and keyboard shortcuts work as expected.</li>
+              <li><strong>Side panels:</strong> open Chrome and Firefox side-panel extensions beside any page with ⌥⌘S.</li>
+            </ul>
+          </div>
+          <div class="feature-media">
+            <div class="shot-stage">
+              <div class="shot-frame">
+                <img src="./assets/shots/extension-prompt.png" alt="Extension install prompt inside Tuff">
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Visual 2: Manage & Scope -->
+    <section class="section section-border">
+      <div class="container">
+        <div class="feature-split reverse">
+          <div class="feature-copy">
+            <p class="feature-eyebrow">Control</p>
+            <h2 class="feature-heading">Run extensions only where you need them</h2>
+            <p class="feature-text">
+              Right-click any extension button (or open Settings → Extensions) and choose which spaces or profiles it belongs to. Tuff automatically unloads it when you switch away and brings it back when you return.
+            </p>
+            <ul class="feature-points">
+              <li><strong>Paste a link or load a folder:</strong> add extensions by store URL, ID, or load unpacked folders for local development.</li>
+              <li><strong>Desktop app pairing:</strong> signed releases work with desktop helpers like 1Password once installed in Applications.</li>
+            </ul>
+          </div>
+          <div class="feature-media">
+            <div class="shot-stage">
+              <div class="shot-frame">
+                <img src="./assets/shots/settings-extensions.png" alt="Extensions settings page in Tuff">
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Honest, plain note -->
+    <section class="section-sm section-border">
+      <div class="container">
+        <div class="grid-2">
+          <div class="quiet-note">
+            <strong>No need for an ad-blocker extension</strong><br>
+            WebKit doesn’t let third-party extensions block network requests like Chrome does, so Tuff includes its own fast content blocker (265,000+ rules, including YouTube ad blocking) out of the box.
+          </div>
+          <div class="quiet-note">
+            <strong>Built-in compatibility layer</strong><br>
+            Most Chrome and Firefox extensions work automatically — including tab groups, themes, search keywords, and DevTools panels. A few Chrome-only features may behave differently on WebKit.
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <div class="footer-left">
+        <span class="brand-tile" style="width:22px;height:22px;border-radius:6px;" aria-hidden="true">
+          <svg viewBox="0 0 175 158" fill="none" xmlns="http://www.w3.org/2000/svg" style="width:12px;">
+            <path d="M174.69 41.6091C175.073 42.8919 174.113 44.1818 172.774 44.1818H113.122C112.394 44.1818 111.725 44.5766 111.372 45.2128L49.4915 156.938C48.6347 158.485 46.3393 158.24 45.8275 156.548L29.4942 102.522C29.3373 102.003 29.3978 101.443 29.6617 100.969L59.6587 47.1556C60.4018 45.8225 59.438 44.1818 57.9118 44.1818H13.7204C12.8315 44.1818 12.0492 43.5952 11.8003 42.7418L0.0806519 2.56C-0.292681 1.28 0.667318 0 2.00065 0H160.765C161.649 0 162.428 0.580327 162.681 1.42729L174.69 41.6091Z" fill="white"/>
+          </svg>
+        </span>
+        <span>Tuff · macOS 15.4+ · Apple Silicon</span>
+      </div>
+      <div class="footer-links">
+        <a href="./index.html">Overview</a>
+        <a href="./features.html">Features</a>
+        <a href="./privacy.html">Privacy</a>
+        <a href="./download.html">Download</a>
+        <a href="https://github.com/beckettclarke/TuffBrowser" target="_blank" rel="noopener">GitHub</a>
+      </div>
+    </div>
+  </footer>
+</body>
+</html>

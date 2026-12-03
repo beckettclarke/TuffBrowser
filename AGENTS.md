@@ -1,5 +1,13 @@
 # Tuff (TuffBrowser)
 
+## Monorepo layout
+
+- `desktop/` — macOS browser app (`TuffBrowser/`, `TuffBrowserTests/`, `Vendor/Flint`, `project.yml`, `scripts/`, `Makefile`).
+- `website/` — static multi-page website (`index.html`, `features.html`, `extensions.html`, `privacy.html`, `download.html`, `downloaded.html`, `styles.css`, `site.js`, `assets/`). Run locally with `make web`.
+- `branding/` — shared brand artwork (`TuffBrowser Logo.svg`, `TuffBrowser Icon 1k.png`, `TuffBrowser Icon 556p.png`, `favicon.png`). Sync copies to the website with `make website-assets`.
+- `mobile/` — reserved for a future mobile app.
+- Root `Makefile` delegates `gen`, `build`, `test`, `run`, `release`, `install`, `size`, `icon`, and `clean` to `desktop/Makefile`, and provides `web` / `website-assets` for `website/`.
+
 ## Dialogs: always custom, never native
 
 - **Do not use `NSAlert`, `.alert(...)`, `.confirmationDialog(...)` or other native macOS dialogs
@@ -68,27 +76,33 @@ Every frame of every page pays for what Tuff injects, on top of what WebKit cost
 
 ## Build and test
 
-- `make build` regenerates the Xcode project from `project.yml` (XcodeGen) and builds Debug. `make build`,
-  `make test` and `make release` run xcodebuild through `scripts/xcbuild.py`: a progress bar (Swift files
+- `make build` regenerates `desktop/TuffBrowser.xcodeproj` from `desktop/project.yml` (XcodeGen) and builds Debug. `make build`,
+  `make test` and `make release` run xcodebuild through `desktop/scripts/xcbuild.py`: a progress bar (Swift files
   compiled, ETA from the last full run, kept in `build/.xcbuild-history.json`), warnings and errors at the
   end, the total time, and the full output in `build/<label>.log`. It exits with xcodebuild's status, so a
   failed build stops `make run`.
 - `make run` builds and launches.
+- `make web` serves `website/` locally at `http://127.0.0.1:4173`.
 - `make test` runs the unit tests (`TuffBrowserTests`). Under XCTest the host app opens no window and
   loads no profile (`App/main.swift`), so tests must not rely on `AppDelegate.shared`.
-- Debug builds can be scripted with `TUFF_DEBUG_SCRIPT` (see `TuffBrowser/Support/DebugHooks.swift`),
+- Debug builds can be scripted with `TUFF_DEBUG_SCRIPT` (see `desktop/TuffBrowser/Support/DebugHooks.swift`),
   e.g. `snap` / `snapall` for screenshots and `prompt yes|no` to answer an on-screen card.
 
 ## Updates
 
-- Flint (`Vendor/Flint`, copied from `~/Developer/ai-slop/flint`) installs GitHub Releases of
+- Flint (`desktop/Vendor/Flint`, copied from `~/Developer/ai-slop/flint`) installs GitHub Releases of
   `beckettclarke/TuffBrowser` (`Updater.app` in `App/AppDelegate.swift`). Channels: stable and nightly.
   It checks only in Release builds; Debug has its own bundle ID. Settings → About has the controls.
-- Ship with `PUBLISH=1 scripts/release.sh`. The tag is `v` + `MARKETING_VERSION` and the asset is
-  `Tuff-<version>.zip`. The installer `Tuff.dmg` is made by `scripts/make-dmg.sh` (Finder lays the window out;
-  the background is `assets/dmg/background{,@2x}.png` if present, else `scripts/make-dmg-background.swift`).
+- Ship with `PUBLISH=1 desktop/scripts/release.sh`. The tag is `v` + `MARKETING_VERSION` and the asset is
+  `Tuff-<version>.zip`. The installer `Tuff.dmg` is made by `desktop/scripts/make-dmg.sh` (Finder lays the window out;
+  the background is `branding/dmg/background{,@2x}.png` if present, else `desktop/scripts/make-dmg-background.swift`).
   Nightlies use `MARKETING_VERSION=0.2.0-nightly.<yyyymmdd>`, counted against the
   next version.
+- Signing: `desktop/scripts/release.sh` finds a "Developer ID Application" certificate in the keychain and, if
+  a `tuff-notary` notarytool profile exists, notarizes + staples the app and DMG, with no variables needed.
+  Without the certificate it warns and signs ad hoc. **Before publishing, check the output says "Signing as:
+  Developer ID…" and not WARNING**; if it warns, tell the user what's missing (setup is in the script header:
+  the certificate and `notarytool store-credentials tuff-notary` need the user's Apple account) rather than shipping ad hoc.
 - Flint reads releases without authentication, so the repo must be public for updates to be found.
 
 ## Changelogs

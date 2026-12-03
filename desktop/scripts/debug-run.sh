@@ -6,8 +6,10 @@
 set -euo pipefail
 SCRIPT="$1"
 if [ -f "$SCRIPT" ]; then SCRIPT="$(cat "$SCRIPT")"; fi
-cd "$(dirname "$0")/.."
-APP="build/Build/Products/Debug/Tuff.app/Contents/MacOS/Tuff"
+DESKTOP="$(cd "$(dirname "$0")/.." && pwd)"
+ROOT="$(cd "$DESKTOP/.." && pwd)"
+cd "$ROOT"
+APP="$ROOT/build/Build/Products/Debug/Tuff.app/Contents/MacOS/Tuff"
 [ -x "$APP" ] || { echo "Build first: make build" >&2; exit 1; }
 export TUFF_DATA_DIR="${TUFF_DATA_DIR:-$(mktemp -d -t tuff-test)}"
 export TUFF_DEBUG_LOG="${TUFF_DEBUG_LOG:-$TUFF_DATA_DIR/debug.log}"
