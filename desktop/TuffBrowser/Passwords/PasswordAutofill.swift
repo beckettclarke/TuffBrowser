@@ -4,7 +4,7 @@ import WebKit
 
 /// The sign-in field that has the keyboard, and what Tuff can fill into it.
 struct PasswordSuggestions: Identifiable {
-    enum Field: String { case username, password, newPassword = "new-password" }
+    enum Field: String { case username, password, newPassword = "new-password", oneTimeCode = "one-time-code" }
 
     let id = UUID()
     let frame: WKFrameInfo
@@ -14,12 +14,19 @@ struct PasswordSuggestions: Identifiable {
     /// page, whose position on screen isn't known.
     let rect: CGRect?
     var logins: [SavedLogin]
+    /// Logins saved for other origins of the same site (hidden behind an explicit reveal click).
+    var otherOriginLogins: [SavedLogin] = []
+    var showOtherOrigins: Bool = false
     /// Offered for a new-password field (signing up, changing a password).
     var strongPassword: String?
     /// The row picked with the arrow keys; Return fills it.
     var highlighted: Int?
+    /// Earliest time clicks or Return are accepted (clickjacking guard after appear or move).
+    var interactiveAt: Date = Date().addingTimeInterval(0.4)
 
-    var count: Int { logins.count + (strongPassword == nil ? 0 : 1) }
+    var visibleLogins: [SavedLogin] { showOtherOrigins ? logins + otherOriginLogins : logins }
+    var count: Int { visibleLogins.count + (strongPassword == nil ? 0 : 1) }
+    var isInteractive: Bool { Date() >= interactiveAt }
 }
 
 /// A sign-in the page just sent, waiting to be offered for saving.
@@ -38,9 +45,10 @@ enum PasswordAutofill {
     static let world = WebEngine.scriptWorld
     static let handlerName = "tuffPasswords"
     private static let handler = MessageHandler()
+    private static let installedScript = WKUserScript(source: script, injectionTime: .atDocumentEnd, forMainFrameOnly: false, in: world)
 
     static func install(into controller: WKUserContentController) {
-        controller.addUserScript(WKUserScript(source: script, injectionTime: .atDocumentEnd, forMainFrameOnly: false, in: world))
+        controller.addUserScript(installedScript)
         controller.add(handler, contentWorld: world, name: handlerName)
     }
 
@@ -58,10 +66,24 @@ enum PasswordAutofill {
         return groups.joined(separator: "-")
     }
 
-    /// Fills a saved login (or with only a password, a new strong password) into the field the
-    /// suggestions are for. The script checks the frame is still on the same origin first.
+    /// Fills a saved login (or with only a password, a new strong password, or a TOTP one-time
+    /// code) into the field the suggestions are for. The script checks the frame is still on the
+    /// same origin first.
     static func fill(_ suggestions: PasswordSuggestions, login: SavedLogin?, newPassword: String?, in tab: Tab) {
         guard let webView = tab.webView else { return }
+        if suggestions.field == .oneTimeCode, let secret = login?.totpSecret, let generated = TOTP.generate(from: secret) {
+            let arguments: [String: Any] = [
+                "origin": suggestions.origin,
+                "code": generated.code,
+            ]
+            webView.callAsyncJavaScript(
+                "return window.__tuffPasswords ? window.__tuffPasswords.fillCode(origin, code) : false",
+                arguments: arguments, in: suggestions.frame, in: world
+            ) { _ in }
+            if let login { PasswordStore.shared.markUsed(login.id) }
+            tab.passwordSuggestions = nil
+            return
+        }
         let arguments: [String: Any] = [
             "origin": suggestions.origin,
             "username": login?.username ?? "",
@@ -89,11 +111,19 @@ enum PasswordAutofill {
             let origin = SitePermissions.origin(of: securityOrigin)
             switch type {
             case "focus":
+                // Only show suggestions when focus followed a real mouse/keyboard action on the web view.
+                let sinceInput = ProcessInfo.processInfo.systemUptime - webView.lastUserInteractionAt
+                guard webView.lastUserInteractionAt > 0, sinceInput <= 0.75 else { return }
                 guard let profile = tab.passwordProfileID,
                       let field = PasswordSuggestions.Field(rawValue: body["field"] as? String ?? "") else { return }
-                let logins = field == .newPassword ? [] : PasswordStore.shared.logins(for: origin, profile: profile)
+                let rawLogins = field == .newPassword ? [] : PasswordStore.shared.logins(for: origin, profile: profile)
+                let allLogins = field == .oneTimeCode
+                    ? rawLogins.filter { ($0.totpSecret.flatMap { TOTP.parse($0) }) != nil }
+                    : rawLogins
+                let exactLogins = allLogins.filter { $0.origin == origin }
+                let relatedLogins = allLogins.filter { $0.origin != origin }
                 let strong = field == .newPassword ? PasswordAutofill.strongPassword() : nil
-                guard !logins.isEmpty || strong != nil else {
+                guard !exactLogins.isEmpty || !relatedLogins.isEmpty || strong != nil else {
                     tab.passwordSuggestions = nil
                     return
                 }
@@ -102,8 +132,23 @@ enum PasswordAutofill {
                     let zoom = webView.pageZoom * webView.magnification
                     rect = CGRect(x: r[0] * zoom, y: r[1] * zoom, width: r[2] * zoom, height: r[3] * zoom)
                 }
+                let previous = tab.passwordSuggestions
+                let moved: Bool = {
+                    guard let prev = previous, prev.origin == origin, prev.field == field else { return true }
+                    guard let oldRect = prev.rect, let newRect = rect else { return prev.rect != rect }
+                    return abs(oldRect.origin.x - newRect.origin.x) > 2 || abs(oldRect.origin.y - newRect.origin.y) > 2
+                }()
+                let interactiveAt = moved ? Date().addingTimeInterval(0.4) : (previous?.interactiveAt ?? Date().addingTimeInterval(0.4))
                 tab.passwordSuggestions = PasswordSuggestions(
-                    frame: message.frameInfo, origin: origin, field: field, rect: rect, logins: logins, strongPassword: strong
+                    frame: message.frameInfo,
+                    origin: origin,
+                    field: field,
+                    rect: rect,
+                    logins: exactLogins,
+                    otherOriginLogins: relatedLogins,
+                    showOtherOrigins: !moved && (previous?.showOtherOrigins ?? false),
+                    strongPassword: strong,
+                    interactiveAt: interactiveAt
                 )
             case "blur":
                 // A click on the list takes the keyboard from the page too; the list closes itself.
@@ -167,10 +212,20 @@ enum PasswordAutofill {
         if (/new|confirm|repeat|retype|again|create/.test(hint)) return true;
         return passwords(scopeOf(pw)).length >= 2;
       }
-      // A field that is part of a sign-in: a password, or a username-like field in a form that
-      // has (or is about to show) a password.
+      function isOneTimeCode(el) {
+        if (!isInput(el)) return false;
+        var t = (el.type || '').toLowerCase();
+        if (t !== 'text' && t !== 'tel' && t !== 'number' && t !== '') return false;
+        var ac = (el.getAttribute('autocomplete') || '').toLowerCase();
+        if (ac.indexOf('one-time-code') >= 0) return true;
+        var hint = ((el.name || '') + ' ' + (el.id || '') + ' ' + (el.placeholder || '') + ' ' + (el.getAttribute('aria-label') || '')).toLowerCase();
+        return /\b(totp|otp|2fa|mfa|one[-_ ]?time|auth.*code|verification.*code|security.*code)\b/.test(hint);
+      }
+      // A field that is part of a sign-in: a password, a one-time code, or a username-like field
+      // in a form that has (or is about to show) a password.
       function fieldKind(el) {
         if (isPassword(el)) return isNewPassword(el) ? 'new-password' : 'password';
+        if (isOneTimeCode(el)) return 'one-time-code';
         if (!isUsernameLike(el)) return null;
         var scope = scopeOf(el);
         if (passwords(scope).length) return passwords(scope).every(isNewPassword) ? null : 'username';
@@ -184,7 +239,7 @@ enum PasswordAutofill {
       // document for inputs, which doubled the time of Speedometer's TodoMVC steps that click
       // or press Return 100 times.
       var armed = false;
-      function isSignInField(el) { return isPassword(el) || isUsernameLike(el); }
+      function isSignInField(el) { return isPassword(el) || isOneTimeCode(el) || isUsernameLike(el); }
       function arm() {
         if (armed) return;
         armed = true;
@@ -196,12 +251,21 @@ enum PasswordAutofill {
       function armOnInput(e) { if (isSignInField(e.target)) arm(); }
       document.addEventListener('input', armOnInput, true);
 
+      function focusVisible(el) {
+        if (!visible(el)) return false;
+        var r = el.getBoundingClientRect();
+        if (r.width < 20 || r.height < 12) return false;
+        if (r.bottom <= 0 || r.right <= 0 || r.top >= window.innerHeight || r.left >= window.innerWidth) return false;
+        var s = getComputedStyle(el);
+        return Number(s.opacity) >= 0.5;
+      }
       var focused = null, filling = false;
       document.addEventListener('focusin', function (e) {
         if (filling) return;
         var el = e.target;
         if (!isSignInField(el)) return;
         arm();
+        if (!focusVisible(el)) return;
         var kind = fieldKind(el);
         if (!kind) return;
         focused = el;
@@ -269,6 +333,13 @@ enum PasswordAutofill {
           if (!isInput(el)) return false;
           filling = true;
           try { return fillInto(el, username, password, isNew); } finally { filling = false; }
+        },
+        fillCode: function (origin, code) {
+          if (location.origin !== origin) return false;
+          var el = focused && document.contains(focused) ? focused : document.activeElement;
+          if (!isInput(el)) return false;
+          filling = true;
+          try { setValue(el, code); return true; } finally { filling = false; }
         },
         // After a sign-in: a page still asking for a password means the site said no (most
         // show the form again, empty or not, with an error).
@@ -380,14 +451,17 @@ extension Tab {
         case 125, 126: // ↓ ↑
             let step = event.keyCode == 125 ? 1 : -1
             let count = suggestions.count
+            guard count > 0 else { return false }
             let next = ((suggestions.highlighted ?? (step > 0 ? -1 : count)) + step + count) % count
             suggestions.highlighted = next
             passwordSuggestions = suggestions
             return true
         case 36, 76: // Return
             guard let index = suggestions.highlighted else { return false }
-            if index < suggestions.logins.count {
-                PasswordAutofill.fill(suggestions, login: suggestions.logins[index], newPassword: nil, in: self)
+            guard suggestions.isInteractive else { return true }
+            let shown = suggestions.visibleLogins
+            if index < shown.count {
+                PasswordAutofill.fill(suggestions, login: shown[index], newPassword: nil, in: self)
             } else {
                 PasswordAutofill.fill(suggestions, login: nil, newPassword: suggestions.strongPassword, in: self)
             }
@@ -420,14 +494,43 @@ struct PasswordSuggestionList: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
-            ForEach(Array(suggestions.logins.enumerated()), id: \.element.id) { index, login in
-                row(index: index, symbol: "key.fill", title: login.username.isEmpty ? "No username" : login.username,
-                    detail: login.origin == suggestions.origin ? "••••••••" : login.displayName) {
+            ForEach(Array(suggestions.visibleLogins.enumerated()), id: \.element.id) { index, login in
+                let isOTP = suggestions.field == .oneTimeCode
+                let otp = isOTP ? login.totpSecret.flatMap { TOTP.generate(from: $0) } : nil
+                let symbol = isOTP ? "number.square.fill" : "key.fill"
+                let title = isOTP
+                    ? (otp.map { "\($0.formatted) · \($0.secondsRemaining)s" } ?? "One-time code")
+                    : (login.username.isEmpty ? "No username" : login.username)
+                let detail = isOTP
+                    ? (login.username.isEmpty ? login.displayName : login.username)
+                    : (login.origin == suggestions.origin ? "••••••••" : login.displayName)
+                row(index: index, symbol: symbol, title: title, detail: detail) {
+                    guard suggestions.isInteractive else { return }
                     PasswordAutofill.fill(suggestions, login: login, newPassword: nil, in: tab)
                 }
             }
+            if !suggestions.otherOriginLogins.isEmpty, !suggestions.showOtherOrigins {
+                Button {
+                    guard suggestions.isInteractive else { return }
+                    var updated = suggestions
+                    updated.showOtherOrigins = true
+                    updated.interactiveAt = Date().addingTimeInterval(0.4)
+                    tab.passwordSuggestions = updated
+                } label: {
+                    let n = suggestions.otherOriginLogins.count
+                    Text("Show \(n) from related \(n == 1 ? "site" : "sites")…")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.primary.opacity(0.65))
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 5)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
             if let strong = suggestions.strongPassword {
-                row(index: suggestions.logins.count, symbol: "key.viewfinder", title: "Use Strong Password", detail: strong) {
+                row(index: suggestions.visibleLogins.count, symbol: "key.viewfinder", title: "Use Strong Password", detail: strong) {
+                    guard suggestions.isInteractive else { return }
                     PasswordAutofill.fill(suggestions, login: nil, newPassword: strong, in: tab)
                 }
             }

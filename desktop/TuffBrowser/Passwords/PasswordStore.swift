@@ -12,6 +12,8 @@ struct SavedLogin: Codable, Identifiable, Equatable {
     var profile: UUID
     var created = Date()
     var lastUsed: Date?
+    /// Optional TOTP secret (raw Base32 or `otpauth://totp/...` URI) for 2FA one-time codes.
+    var totpSecret: String? = nil
 
     var host: String { URL(string: origin)?.host(percentEncoded: false) ?? origin }
     /// The host without "www.", for lists.
@@ -114,24 +116,30 @@ final class PasswordStore {
 
     /// Saves a sign-in, replacing the password of the same username on the same site.
     @discardableResult
-    func save(origin: String, username: String, password: String, profile: UUID) -> SavedLogin {
+    func save(origin: String, username: String, password: String, profile: UUID, totpSecret: String? = nil) -> SavedLogin {
+        let cleanTOTP = totpSecret?.trimmed.isEmpty == false ? totpSecret?.trimmed : nil
         if let index = logins.firstIndex(where: { $0.origin == origin && $0.username == username && $0.profile == profile }) {
             logins[index].password = password
+            if let cleanTOTP { logins[index].totpSecret = cleanTOTP }
             logins[index].lastUsed = Date()
             persist()
             return logins[index]
         }
-        let login = SavedLogin(origin: origin, username: username, password: password, profile: profile)
+        let login = SavedLogin(origin: origin, username: username, password: password, profile: profile, totpSecret: cleanTOTP)
         logins.append(login)
         never.removeAll { $0.origin == origin && $0.applies(to: profile) }
         persist()
         return login
     }
 
-    func update(_ id: UUID, username: String, password: String) {
+    func update(_ id: UUID, username: String, password: String, totpSecret: String? = nil) {
         guard let index = logins.firstIndex(where: { $0.id == id }) else { return }
         logins[index].username = username
         logins[index].password = password
+        if let totpSecret {
+            let trimmed = totpSecret.trimmed
+            logins[index].totpSecret = trimmed.isEmpty ? nil : trimmed
+        }
         persist()
     }
 

@@ -83,6 +83,8 @@
 	</dict>
 	<key>NSCameraUsageDescription</key>
 	<string>A website you opened in Tuff wants to use your camera.</string>
+	<key>NSContactsUsageDescription</key>
+	<string>Tuff reads your Me card from Contacts to autofill your name, email, phone number and address into web forms.</string>
 	<key>NSHighResolutionCapable</key>
 	<true/>
 	<key>NSHumanReadableCopyright</key>

@@ -51,6 +51,7 @@ targets:
         NSCameraUsageDescription: A website you opened in Tuff wants to use your camera.
         NSMicrophoneUsageDescription: A website you opened in Tuff wants to use your microphone.
         NSLocationUsageDescription: A website you opened in Tuff wants to use your location.
+        NSContactsUsageDescription: Tuff reads your Me card from Contacts to autofill your name, email, phone number and address into web forms.
         CFBundleURLTypes:
           - CFBundleURLName: Web site URL
             CFBundleTypeRole: Viewer
@@ -79,6 +80,7 @@ targets:
         com.apple.security.device.camera: true
         com.apple.security.device.audio-input: true
         com.apple.security.personal-information.location: true
+        com.apple.security.personal-information.addressbook: true
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: ca.beckettclarke.TuffBrowser
@@ -106,7 +108,9 @@ targets:
           STRIP_INSTALLED_PRODUCT: YES
           COPY_PHASE_STRIP: YES
           DEPLOYMENT_POSTPROCESSING: YES
-          STRIP_STYLE: non-global
+          STRIP_STYLE: all
+          STRIP_SWIFT_SYMBOLS: YES
+          DEBUG_INFORMATION_FORMAT: dwarf-with-dsym
 
   TuffBrowserTests:
     type: bundle.unit-test

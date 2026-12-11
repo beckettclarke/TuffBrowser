@@ -11,6 +11,7 @@ struct PasswordsPage: View {
     @Environment(AppSettings.self) private var settings
     @State private var store = PasswordStore.shared
     @State private var query = ""
+    @State private var onlyIssues = false
     @State private var profileID: UUID?
     @State private var revealed: Set<UUID> = []
 
@@ -39,10 +40,106 @@ struct PasswordsPage: View {
                 }
             }
 
+            contactAutofillGroup()
+
             if let profile {
+                healthGroup(profile: profile)
                 savedGroup(profile: profile)
                 neverGroup(profile: profile)
                 transferGroup(profile: profile)
+            }
+        }
+    }
+
+    // MARK: Contact autofill
+
+    @ViewBuilder
+    private func contactAutofillGroup() -> some View {
+        let auth = ContactAutofill.shared.authorizationStatus
+        let me = settings.privacy.contactAutofill ? ContactAutofill.shared.meCard() : nil
+        SettingsGroup(
+            title: "Contact autofill",
+            footer: "Reads only your Me card from Contacts on this Mac. Nothing is sent anywhere unless you pick a suggestion."
+        ) {
+            SwitchRow(
+                title: "Autofill contact details",
+                detail: "Suggest your name, email, phone number and address in web forms.",
+                symbol: "person.crop.circle",
+                isOn: Binding(
+                    get: { settings.privacy.contactAutofill },
+                    set: { enabled in
+                        if enabled {
+                            ContactAutofill.shared.requestAccess { granted in
+                                settings.privacy.contactAutofill = granted
+                            }
+                        } else {
+                            settings.privacy.contactAutofill = false
+                        }
+                    }
+                )
+            )
+            if settings.privacy.contactAutofill {
+                if auth == .denied || auth == .restricted {
+                    SettingsRow(
+                        title: "Contacts access is off",
+                        detail: "Allow Tuff in System Settings → Privacy & Security → Contacts to fill your Me card.",
+                        symbol: "exclamationmark.triangle"
+                    ) {
+                        Button("Open Contacts Settings") {
+                            if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Contacts") {
+                                NSWorkspace.shared.open(url)
+                            }
+                        }
+                        .buttonStyle(TuffButtonStyle())
+                    }
+                } else if let me {
+                    SettingsRow(
+                        title: me.fullName.isEmpty ? "Me Card" : me.fullName,
+                        detail: me.summary.isEmpty ? "Ready to fill from Contacts." : me.summary,
+                        symbol: "checkmark.circle.fill"
+                    )
+                } else {
+                    SettingsRow(
+                        title: "No Me card found",
+                        detail: "Open Contacts, select your card, and choose Card → Make This My Card.",
+                        symbol: "person.crop.circle.badge.questionmark"
+                    )
+                }
+            }
+        }
+    }
+
+    // MARK: Health
+
+    @ViewBuilder
+    private func healthGroup(profile: UUID) -> some View {
+        let all = store.logins.filter { $0.profile == profile }
+        let health = PasswordHealth.analyze(all)
+        if !all.isEmpty {
+            let summaryText: String = {
+                if health.totalAtRisk == 0 { return "All \(all.count) saved passwords look strong and unique." }
+                var parts: [String] = []
+                if health.weakCount > 0 { parts.append("\(health.weakCount) weak") }
+                if health.reusedCount > 0 { parts.append("\(health.reusedCount) reused") }
+                if health.insecureCount > 0 { parts.append("\(health.insecureCount) on HTTP") }
+                return parts.joined(separator: " · ")
+            }()
+            SettingsGroup(
+                title: "Password health",
+                footer: "Checked locally on your Mac. No passwords or hashes are sent to any server."
+            ) {
+                SettingsRow(
+                    title: health.totalAtRisk == 0 ? "No issues found" : "\(health.totalAtRisk) \(health.totalAtRisk == 1 ? "login needs" : "logins need") attention",
+                    detail: summaryText,
+                    symbol: health.totalAtRisk == 0 ? "checkmark.shield.fill" : "exclamationmark.shield.fill"
+                ) {
+                    if health.totalAtRisk > 0 {
+                        Button(onlyIssues ? "Show All" : "Show At-Risk") {
+                            withAnimation(Motion.quick) { onlyIssues.toggle() }
+                        }
+                        .buttonStyle(TuffButtonStyle())
+                    }
+                }
             }
         }
     }
@@ -52,11 +149,13 @@ struct PasswordsPage: View {
     private func savedGroup(profile: UUID) -> some View {
         let all = store.logins.filter { $0.profile == profile }
             .sorted { ($0.displayName, $0.username) < ($1.displayName, $1.username) }
+        let health = PasswordHealth.analyze(all)
         let q = query.trimmed.lowercased()
-        let shown = q.isEmpty ? all : all.filter { $0.displayName.lowercased().contains(q) || $0.username.lowercased().contains(q) }
+        let filteredByQuery = q.isEmpty ? all : all.filter { $0.displayName.lowercased().contains(q) || $0.username.lowercased().contains(q) }
+        let shown = onlyIssues ? filteredByQuery.filter { health.issuesByLogin[$0.id] != nil } : filteredByQuery
         return SettingsGroup(
             title: "Saved passwords",
-            footer: "Passwords are encrypted on this Mac. Showing, copying, editing or exporting one asks for Touch ID or your Mac’s password."
+            footer: "Passwords and 2FA secrets are encrypted on this Mac. Showing, copying, editing or exporting one asks for Touch ID or your Mac’s password."
         ) {
             HStack(spacing: 8) {
                 TuffTextField(placeholder: all.count == 1 ? "Search 1 password" : "Search \(all.count) passwords", text: $query, width: nil)
@@ -69,7 +168,7 @@ struct PasswordsPage: View {
                 SettingsRow(title: all.isEmpty ? "No saved passwords yet" : "No passwords match")
             }
             ForEach(shown.prefix(300)) { login in
-                row(login)
+                row(login, issues: health.issuesByLogin[login.id] ?? [])
             }
             if shown.count > 300 {
                 SettingsRow(title: "\(shown.count - 300) more — search to find them.")
@@ -77,20 +176,33 @@ struct PasswordsPage: View {
         }
     }
 
-    private func row(_ login: SavedLogin) -> some View {
+    private func row(_ login: SavedLogin, issues: [PasswordHealth.Issue]) -> some View {
         let isRevealed = revealed.contains(login.id)
+        let otp = login.totpSecret.flatMap { TOTP.generate(from: $0) }
         return HStack(spacing: 10) {
-            Image(systemName: login.origin.hasPrefix("http://") ? "lock.open.fill" : "key.fill")
+            Image(systemName: !issues.isEmpty ? "exclamationmark.shield.fill" : (login.origin.hasPrefix("http://") ? "lock.open.fill" : "key.fill"))
                 .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(.primary.opacity(0.55))
+                .foregroundStyle(!issues.isEmpty ? Color.orange : .primary.opacity(0.55))
                 .frame(width: 20)
             VStack(alignment: .leading, spacing: 1) {
-                Text(login.displayName)
-                    .font(.system(size: 13, weight: .medium))
-                    .lineLimit(1)
-                Text(login.username.isEmpty ? "No username" : login.username)
+                HStack(spacing: 6) {
+                    Text(login.displayName)
+                        .font(.system(size: 13, weight: .medium))
+                        .lineLimit(1)
+                    if let otp {
+                        Text(otp.formatted)
+                            .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1)
+                            .background(RoundedRectangle(cornerRadius: 4, style: .continuous).fill(.primary.opacity(0.08)))
+                    }
+                }
+                Text(issues.isEmpty
+                    ? (login.username.isEmpty ? "No username" : login.username)
+                    : ((login.username.isEmpty ? "No username" : login.username) + " · " + issues.map(\.label).joined(separator: ", ")))
                     .font(.system(size: 11.5))
-                    .foregroundStyle(.primary.opacity(0.5))
+                    .foregroundStyle(issues.isEmpty ? .primary.opacity(0.5) : Color.orange.opacity(0.9))
                     .lineLimit(1)
             }
             Spacer(minLength: 8)
@@ -99,8 +211,15 @@ struct PasswordsPage: View {
                 .foregroundStyle(.primary.opacity(0.7))
                 .lineLimit(1)
                 .truncationMode(.middle)
-                .frame(maxWidth: 170, alignment: .trailing)
+                .frame(maxWidth: 150, alignment: .trailing)
                 .textSelection(.enabled)
+            if let secret = login.totpSecret, TOTP.parse(secret) != nil {
+                IconButton(symbol: "number.square", size: 11, side: 24, help: "Copy One-Time Code") {
+                    unlock {
+                        if let fresh = TOTP.generate(from: secret) { Self.copy(fresh.code) }
+                    }
+                }
+            }
             IconButton(symbol: isRevealed ? "eye.slash" : "eye", size: 11, side: 24, help: isRevealed ? "Hide" : "Show Password") {
                 if isRevealed {
                     revealed.remove(login.id)
@@ -201,9 +320,10 @@ struct PasswordsPage: View {
                     Prompt.Field(placeholder: "Website (example.com)"),
                     Prompt.Field(placeholder: "Username"),
                     Prompt.Field(placeholder: "Password", secure: true),
+                    Prompt.Field(placeholder: "2FA Secret or otpauth:// URI (optional)"),
                 ]
             ))
-            guard result.confirmed, result.fields.count == 3 else { return }
+            guard result.confirmed, result.fields.count >= 3 else { return }
             let address = result.fields[0].trimmed
             let url = URL(string: address.contains("://") ? address : "https://" + address)
             guard let origin = SitePermissions.origin(of: url), !result.fields[2].isEmpty else {
@@ -215,8 +335,9 @@ struct PasswordsPage: View {
                 ))
                 return
             }
+            let totp = result.fields.count >= 4 ? result.fields[3].trimmed : nil
             withAnimation(Motion.snappy) {
-                _ = store.save(origin: origin, username: result.fields[1].trimmed, password: result.fields[2], profile: profile)
+                _ = store.save(origin: origin, username: result.fields[1].trimmed, password: result.fields[2], profile: profile, totpSecret: totp)
             }
         }
     }
@@ -230,10 +351,12 @@ struct PasswordsPage: View {
                 fields: [
                     Prompt.Field(placeholder: "Username", text: login.username),
                     Prompt.Field(placeholder: "Password", text: login.password),
+                    Prompt.Field(placeholder: "2FA Secret or otpauth:// URI (optional)", text: login.totpSecret ?? ""),
                 ]
             ))
-            guard result.confirmed, result.fields.count == 2, !result.fields[1].isEmpty else { return }
-            store.update(login.id, username: result.fields[0].trimmed, password: result.fields[1])
+            guard result.confirmed, result.fields.count >= 2, !result.fields[1].isEmpty else { return }
+            let totp = result.fields.count >= 3 ? result.fields[2] : ""
+            store.update(login.id, username: result.fields[0].trimmed, password: result.fields[1], totpSecret: totp)
         }
     }
 
