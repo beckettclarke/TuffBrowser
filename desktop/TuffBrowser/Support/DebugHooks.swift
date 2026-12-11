@@ -457,6 +457,8 @@ enum DebugHooks {
                     + "back=\(list?.backList.map(\.url.absoluteString) ?? []) forward=\(list?.forwardList.map(\.url.absoluteString) ?? []) "
                     + "firstResponder=\(String(describing: state.window?.firstResponder.map { type(of: $0) }))")
             }
+        case "taskmanager":
+            AppDelegate.shared?.showTaskManager()
         case "settings":
             // settings <page> [origin] — with an origin, Websites opens on that site.
             let words = argument.split(separator: " ", maxSplits: 1).map(String.init)

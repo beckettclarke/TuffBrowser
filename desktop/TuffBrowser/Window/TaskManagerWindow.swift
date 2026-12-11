@@ -20,7 +20,7 @@ final class TaskManagerWindowController: NSObject, NSWindowDelegate, @unchecked 
     init(state: BrowserState) {
         self.state = state
         window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 760, height: 520),
+            contentRect: NSRect(x: 0, y: 0, width: 820, height: 580),
             styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
             backing: .buffered, defer: false
         )
@@ -34,11 +34,12 @@ final class TaskManagerWindowController: NSObject, NSWindowDelegate, @unchecked 
         window.hasShadow = true
         window.isReleasedWhenClosed = false
         window.tabbingMode = .disallowed
-        window.minSize = NSSize(width: 600, height: 380)
+        window.minSize = NSSize(width: 640, height: 400)
         window.delegate = self
 
         let root = TaskManagerView(model: model)
             .environment(settings)
+            .environment(state)
         hostingView = NSHostingView(rootView: AnyView(root))
         hostingView.sizingOptions = []
         hostingView.safeAreaRegions = []
@@ -545,219 +546,155 @@ final class TaskManagerModel: @unchecked Sendable {
 
 // MARK: - View
 
+/// Drawn like the Settings window: the space tint behind, the table on an inset card, Tuff's own
+/// controls (`TuffSegmented`-style filter, `TuffButtonStyle`) instead of stock AppKit ones.
 private struct TaskManagerView: View {
     @Bindable var model: TaskManagerModel
-
-    private var memoryRatio: Double {
-        guard model.systemMemoryBytes > 0 else { return 0 }
-        return min(Double(model.totalMemoryBytes) / Double(model.systemMemoryBytes), 1.0)
-    }
+    @Environment(BrowserState.self) private var state
+    @Environment(AppSettings.self) private var settings
 
     var body: some View {
+        let tint = state.baseTint
+        let theme = settings.theme
+        let inset = CGFloat(max(6, theme.cardInset))
+        let shape = RoundedRectangle(cornerRadius: CGFloat(theme.cardRadius), style: .continuous)
+
         VStack(spacing: 0) {
-            header
-            Divider().opacity(0.25)
-            columnHeader
-            Divider().opacity(0.2)
-            rowsList
-            Divider().opacity(0.25)
-            footer
+            TaskManagerHeader(model: model)
+                .frame(height: 46)
+
+            VStack(spacing: 0) {
+                toolbar
+                columnHeader
+                hairline
+                TaskList(model: model)
+                hairline
+                footer
+            }
+            .background(
+                ZStack {
+                    Color(nsColor: tint).opacity(theme.style.isOpaqueFill ? 0 : 0.5)
+                    Rectangle().fill(.primary.opacity(0.035))
+                }
+            )
+            .clipShape(shape)
+            .overlay(shape.strokeBorder(.primary.opacity(0.08), lineWidth: 0.5).allowsHitTesting(false))
+            .shadow(color: .black.opacity(0.18), radius: 7, y: 2)
+            .padding([.horizontal, .bottom], inset)
         }
-        .frame(minWidth: 600, minHeight: 380)
+        .frame(minWidth: 640, minHeight: 400)
+        .background(WindowBackground(tint: Color(nsColor: tint)))
+        .environment(\.accent, Color(nsColor: tint.derivedAccent))
+        .ignoresSafeArea()
     }
 
-    private var header: some View {
-        VStack(spacing: 10) {
-            HStack(spacing: 12) {
-                // Leave room for traffic lights on the left.
-                Spacer().frame(width: 68)
-                Text("Task Manager")
-                    .font(.system(size: 14, weight: .semibold))
-                Spacer()
-                HStack(spacing: 8) {
-                    Text("\(Self.formatBytes(model.totalMemoryBytes)) of \(Self.formatSystemRAM(model.systemMemoryBytes))")
-                        .font(.system(size: 12, weight: .medium).monospacedDigit())
-                        .foregroundStyle(memoryRatio > 0.65 ? .orange : .secondary)
-                    Text("·")
-                        .foregroundStyle(.tertiary)
-                    Text("\(model.uniqueProcessCount) processes")
-                        .font(.system(size: 12))
-                        .foregroundStyle(.secondary)
-                }
-            }
-            .padding(.top, 10)
-            .padding(.horizontal, 16)
-
-            // Memory bar + category filters + search
-            HStack(spacing: 10) {
-                HStack(spacing: 4) {
-                    ForEach(TaskCategory.allCases) { cat in
-                        Button {
-                            model.filter = cat
-                        } label: {
-                            Text(cat.rawValue)
-                                .font(.system(size: 11.5, weight: model.filter == cat ? .semibold : .regular))
-                                .padding(.horizontal, 9)
-                                .padding(.vertical, 4)
-                                .background(
-                                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                        .fill(model.filter == cat ? Color.primary.opacity(0.14) : Color.clear)
-                                )
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-
-                Spacer()
-
-                HStack(spacing: 5) {
-                    Image(systemName: "magnifyingglass")
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
-                    TextField("Filter tasks…", text: $model.search)
-                        .textFieldStyle(.plain)
-                        .font(.system(size: 12))
-                        .frame(width: 150)
-                    if !model.search.isEmpty {
-                        Button {
-                            model.search = ""
-                        } label: {
-                            Image(systemName: "xmark.circle.fill")
-                                .font(.system(size: 11))
-                                .foregroundStyle(.secondary)
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-                .padding(.horizontal, 8)
-                .padding(.vertical, 4)
-                .background(
-                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .fill(Color.primary.opacity(0.07))
-                )
-            }
-            .padding(.horizontal, 16)
-            .padding(.bottom, 10)
-        }
+    private var hairline: some View {
+        Rectangle().fill(.primary.opacity(0.07)).frame(height: 0.5)
     }
+
+    // MARK: Toolbar
+
+    private var toolbar: some View {
+        HStack(spacing: 10) {
+            CategoryPicker(selection: $model.filter, counts: categoryCounts)
+            Spacer(minLength: 8)
+            SearchField(text: $model.search)
+        }
+        .padding(.horizontal, 12)
+        .padding(.top, 12)
+        .padding(.bottom, 8)
+    }
+
+    private var categoryCounts: [TaskCategory: Int] {
+        var counts: [TaskCategory: Int] = [.all: model.entries.count]
+        for entry in model.entries { counts[entry.category, default: 0] += 1 }
+        return counts
+    }
+
+    // MARK: Columns
 
     private var columnHeader: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 0) {
             sortButton("Task", column: .name, alignment: .leading)
                 .frame(maxWidth: .infinity, alignment: .leading)
             sortButton("Memory", column: .memory, alignment: .trailing)
-                .frame(width: 96, alignment: .trailing)
+                .frame(width: TaskColumns.memory, alignment: .trailing)
             sortButton("CPU", column: .cpu, alignment: .trailing)
-                .frame(width: 66, alignment: .trailing)
+                .frame(width: TaskColumns.cpu, alignment: .trailing)
             sortButton("PID", column: .pid, alignment: .trailing)
-                .frame(width: 62, alignment: .trailing)
+                .frame(width: TaskColumns.pid, alignment: .trailing)
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 6)
-        .background(Color.primary.opacity(0.03))
+        .padding(.leading, TaskColumns.leading)
+        .padding(.trailing, TaskColumns.trailing)
+        .frame(height: 26)
     }
 
     private func sortButton(_ title: String, column: TaskSortColumn, alignment: Alignment) -> some View {
-        Button {
-            model.toggleSort(column)
+        let active = model.sortColumn == column
+        return Button {
+            withAnimation(Motion.snappy) { model.toggleSort(column) }
         } label: {
             HStack(spacing: 3) {
-                if alignment == .trailing, model.sortColumn == column {
-                    Image(systemName: model.sortAscending ? "chevron.up" : "chevron.down")
-                        .font(.system(size: 9, weight: .semibold))
-                }
                 Text(title)
-                    .font(.system(size: 11, weight: .semibold))
-                if alignment == .leading, model.sortColumn == column {
-                    Image(systemName: model.sortAscending ? "chevron.up" : "chevron.down")
-                        .font(.system(size: 9, weight: .semibold))
-                }
+                Image(systemName: model.sortAscending ? "chevron.up" : "chevron.down")
+                    .font(.system(size: 8, weight: .bold))
+                    .opacity(active ? 1 : 0)
             }
-            .foregroundStyle(model.sortColumn == column ? .primary : .secondary)
+            .font(.system(size: 11, weight: .semibold))
+            .foregroundStyle(.primary.opacity(active ? 0.8 : 0.42))
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(SquishButtonStyle(scale: 0.96))
     }
 
-    private var rowsList: some View {
-        ScrollView {
-            LazyVStack(spacing: 2) {
-                let items = model.filteredEntries
-                if items.isEmpty {
-                    Text("No matching tasks")
-                        .font(.system(size: 13))
-                        .foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 40)
-                } else {
-                    ForEach(items) { entry in
-                        TaskRowView(
-                            entry: entry,
-                            selected: model.selectedID == entry.id,
-                            onSelect: { model.selectedID = entry.id },
-                            onActivate: { model.activate(entry) },
-                            onUnloadOrRestart: { model.unloadOrRestart(entry) },
-                            onClose: { model.closeTab(entry) }
-                        )
-                    }
-                }
-            }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 6)
-        }
-    }
+    // MARK: Footer
 
     private var footer: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 8) {
             Button {
                 model.unloadAllBackgroundTabs()
             } label: {
                 Label("Unload Background Tabs", systemImage: "moon.zzz")
-                    .font(.system(size: 12, weight: .medium))
             }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
+            .buttonStyle(TuffButtonStyle())
+            .help("Put every tab you can't see to sleep. They reload when you open them.")
 
-            Spacer()
+            Spacer(minLength: 8)
 
             if let entry = model.selectedEntry {
                 switch entry.kind {
                 case .tab:
-                    Button("Switch to Tab") {
-                        model.activate(entry)
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-
-                    Button("Unload Tab") {
-                        model.unloadOrRestart(entry)
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.small)
-
-                    Button("Close Tab") {
-                        model.closeTab(entry)
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
+                    Button("Close Tab") { model.closeTab(entry) }
+                        .buttonStyle(TuffButtonStyle())
+                    Button("Switch to Tab") { model.activate(entry) }
+                        .buttonStyle(TuffButtonStyle())
+                    Button("Unload Tab") { model.unloadOrRestart(entry) }
+                        .buttonStyle(TuffButtonStyle(kind: .prominent))
                 case .extensionProcess:
-                    Button("Restart Extension") {
-                        model.unloadOrRestart(entry)
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.small)
+                    Button("Manage…") { model.activate(entry) }
+                        .buttonStyle(TuffButtonStyle())
+                    Button("Restart Extension") { model.unloadOrRestart(entry) }
+                        .buttonStyle(TuffButtonStyle(kind: .prominent))
                 default:
-                    EmptyView()
+                    hint("Tuff needs this process to run")
                 }
             } else {
-                Text("Double-click a tab to jump to it")
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(.tertiary)
+                hint("Double-click a tab to switch to it")
             }
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
+        .padding(.horizontal, 10)
+        .frame(height: 46)
     }
+
+    private func hint(_ text: String) -> some View {
+        Text(text)
+            .font(.system(size: 11.5))
+            .foregroundStyle(.primary.opacity(0.4))
+            .lineLimit(1)
+            .padding(.trailing, 4)
+    }
+
+    // MARK: Formatting
 
     static func formatBytes(_ bytes: UInt64) -> String {
         let mib = Double(bytes) / (1024 * 1024)
@@ -780,90 +717,315 @@ private struct TaskManagerView: View {
     }
 }
 
+/// Column widths shared by the header and the rows so they line up.
+private enum TaskColumns {
+    static let memory: CGFloat = 104
+    static let cpu: CGFloat = 64
+    static let pid: CGFloat = 64
+    /// Card edge to the icon / "Task" label, and to the PID column's right edge.
+    static let leading: CGFloat = 20
+    static let trailing: CGFloat = 22
+}
+
+// MARK: - Header
+
+/// The title beside the traffic lights, and how much of the Mac's memory Tuff is using, split by kind.
+private struct TaskManagerHeader: View {
+    let model: TaskManagerModel
+    @Environment(\.accent) private var accent
+
+    private struct Share {
+        let category: TaskCategory
+        let bytes: UInt64
+        let color: Color
+    }
+
+    /// Memory per kind, counting a process shared by several tabs once.
+    private var shares: [Share] {
+        var byCategory: [TaskCategory: [pid_t: UInt64]] = [:]
+        for entry in model.entries {
+            guard let pid = entry.pid else { continue }
+            byCategory[entry.category, default: [:]][pid] = entry.memoryBytes
+        }
+        func sum(_ c: TaskCategory) -> UInt64 { byCategory[c]?.values.reduce(0, &+) ?? 0 }
+        return [
+            Share(category: .tabs, bytes: sum(.tabs), color: accent),
+            Share(category: .extensions, bytes: sum(.extensions), color: accent.opacity(0.5)),
+            Share(category: .browser, bytes: sum(.browser), color: .primary.opacity(0.4)),
+        ]
+    }
+
+    private var totalCPU: Double {
+        var seen = Set<pid_t>()
+        var total = 0.0
+        for entry in model.entries {
+            guard let pid = entry.pid, seen.insert(pid).inserted else { continue }
+            total += entry.cpuPercent
+        }
+        return total
+    }
+
+    var body: some View {
+        let system = max(model.systemMemoryBytes, 1)
+        let ratio = min(Double(model.totalMemoryBytes) / Double(system), 1)
+        let shares = shares
+
+        HStack(spacing: 14) {
+            Text("Task Manager")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(.primary.opacity(0.85))
+                .lineLimit(1)
+                .fixedSize()
+
+            Spacer(minLength: 12)
+
+            HStack(spacing: 10) {
+                gauge(shares: shares, system: system)
+                    .frame(width: 120, height: 6)
+                (Text(TaskManagerView.formatBytes(model.totalMemoryBytes))
+                    .foregroundStyle(ratio > 0.65 ? AnyShapeStyle(Color.orange) : AnyShapeStyle(.primary.opacity(0.85)))
+                    + Text(" of \(TaskManagerView.formatSystemRAM(model.systemMemoryBytes))")
+                    .foregroundStyle(.primary.opacity(0.45)))
+                    .font(.system(size: 12, weight: .medium).monospacedDigit())
+                    .fixedSize()
+            }
+            .help(shares.map { "\($0.category.rawValue): \(TaskManagerView.formatBytes($0.bytes))" }.joined(separator: "\n"))
+
+            stat(String(format: "%.1f%%", totalCPU), label: "CPU")
+            stat("\(model.uniqueProcessCount)", label: model.uniqueProcessCount == 1 ? "process" : "processes")
+        }
+        .padding(.leading, 84)
+        .padding(.trailing, 18)
+    }
+
+    private func stat(_ value: String, label: String) -> some View {
+        (Text(value).foregroundStyle(.primary.opacity(0.85))
+            + Text(" \(label)").foregroundStyle(.primary.opacity(0.45)))
+            .font(.system(size: 12, weight: .medium).monospacedDigit())
+            .lineLimit(1)
+            .fixedSize()
+    }
+
+    /// A track the size of the Mac's memory, filled by tabs, extensions and the browser in turn.
+    private func gauge(shares: [Share], system: UInt64) -> some View {
+        GeometryReader { geo in
+            HStack(spacing: 1) {
+                ForEach(shares, id: \.category) { share in
+                    let width = geo.size.width * CGFloat(Double(share.bytes) / Double(system))
+                    if width >= 0.5 {
+                        Rectangle().fill(share.color).frame(width: max(width, 2))
+                    }
+                }
+                Spacer(minLength: 0)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(.primary.opacity(0.1))
+            .clipShape(Capsule())
+            .animation(Motion.smooth, value: shares.map(\.bytes))
+        }
+    }
+}
+
+// MARK: - Toolbar controls
+
+/// `TuffSegmented`, with how many tasks each choice holds.
+private struct CategoryPicker: View {
+    @Binding var selection: TaskCategory
+    let counts: [TaskCategory: Int]
+    @Namespace private var pill
+
+    var body: some View {
+        HStack(spacing: 2) {
+            ForEach(TaskCategory.allCases) { option in
+                let selected = option == selection
+                Button {
+                    withAnimation(Motion.snappy) { selection = option }
+                } label: {
+                    HStack(spacing: 5) {
+                        Text(option.rawValue)
+                            .font(.system(size: 12, weight: selected ? .semibold : .medium))
+                            .foregroundStyle(.primary.opacity(selected ? 0.95 : 0.55))
+                        Text("\(counts[option] ?? 0)")
+                            .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
+                            .foregroundStyle(.primary.opacity(selected ? 0.6 : 0.35))
+                    }
+                    .padding(.horizontal, 10)
+                    .frame(height: 24)
+                    .background {
+                        if selected {
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .fill(.primary.opacity(0.16))
+                                .shadow(color: .black.opacity(0.12), radius: 2, y: 1)
+                                .matchedGeometryEffect(id: "pill", in: pill)
+                        }
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(SquishButtonStyle(scale: 0.95))
+            }
+        }
+        .padding(3)
+        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(.primary.opacity(0.07)))
+        .fixedSize()
+    }
+}
+
+private struct SearchField: View {
+    @Binding var text: String
+    @FocusState private var focused: Bool
+    @Environment(\.accent) private var accent
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(.primary.opacity(0.4))
+            TextField("Filter", text: $text)
+                .textFieldStyle(.plain)
+                .font(.system(size: 12.5))
+                .focused($focused)
+                .onExitCommand { text = "" }
+            if !text.isEmpty {
+                Button { text = "" } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.primary.opacity(0.4))
+                }
+                .buttonStyle(SquishButtonStyle())
+            }
+        }
+        .padding(.horizontal, 9)
+        .frame(width: 190, height: 30)
+        .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(.primary.opacity(focused ? 0.11 : 0.07)))
+        .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(accent.opacity(focused ? 0.8 : 0), lineWidth: 1.5))
+        .animation(Motion.quick, value: focused)
+    }
+}
+
+// MARK: - List
+
+private struct TaskList: View {
+    let model: TaskManagerModel
+
+    var body: some View {
+        let items = model.filteredEntries
+        let largest = items.map(\.memoryBytes).max() ?? 0
+
+        ScrollView {
+            LazyVStack(spacing: 1) {
+                if items.isEmpty {
+                    VStack(spacing: 8) {
+                        Image(systemName: model.search.isEmpty ? "tray" : "magnifyingglass")
+                            .font(.system(size: 22, weight: .light))
+                            .foregroundStyle(.primary.opacity(0.3))
+                        Text(model.search.isEmpty ? "Nothing running here" : "No tasks match “\(model.search)”")
+                            .font(.system(size: 12.5, weight: .medium))
+                            .foregroundStyle(.primary.opacity(0.5))
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 60)
+                } else {
+                    ForEach(items) { entry in
+                        TaskRowView(
+                            entry: entry,
+                            share: largest > 0 ? Double(entry.memoryBytes) / Double(largest) : 0,
+                            selected: model.selectedID == entry.id,
+                            onSelect: { model.selectedID = entry.id },
+                            onActivate: { model.activate(entry) },
+                            onUnloadOrRestart: { model.unloadOrRestart(entry) },
+                            onClose: { model.closeTab(entry) }
+                        )
+                    }
+                }
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 6)
+        }
+        .scrollIndicators(.automatic)
+    }
+}
+
 private struct TaskRowView: View {
     let entry: TaskEntry
+    /// This row's memory against the largest row's, for the bar under the number.
+    let share: Double
     let selected: Bool
     let onSelect: () -> Void
     let onActivate: () -> Void
     let onUnloadOrRestart: () -> Void
     let onClose: () -> Void
 
+    @Environment(\.accent) private var accent
+    @State private var hovering = false
+
+    private var heavy: Bool { entry.memoryBytes >= 512 * 1024 * 1024 }
+
     private var memoryColor: Color {
         let mib = entry.memoryBytes / (1024 * 1024)
         if mib >= 1024 { return .red }
         if mib >= 512 { return .orange }
-        return .primary
+        return accent
     }
 
     var body: some View {
-        HStack(spacing: 8) {
-            Group {
-                if let icon = entry.icon {
-                    Image(nsImage: icon)
-                        .resizable()
-                        .interpolation(.high)
-                        .scaledToFit()
-                } else {
-                    Image(systemName: entry.symbol)
-                        .font(.system(size: 13))
-                        .foregroundStyle(.secondary)
-                }
-            }
-            .frame(width: 18, height: 18)
-            .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+        HStack(spacing: 0) {
+            icon
+                .padding(.trailing, 10)
 
-            VStack(alignment: .leading, spacing: 1) {
+            VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 5) {
                     Text(entry.title)
-                        .font(.system(size: 12.5, weight: .medium))
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(.primary.opacity(entry.isSleeping ? 0.55 : 0.92))
                         .lineLimit(1)
                         .truncationMode(.tail)
-                    if entry.isSharedProcess {
-                        badge("Shared")
-                    }
                     if case .tab(_, let isPrivate) = entry.kind, isPrivate {
-                        badge("Incognito")
+                        badge("Incognito", symbol: "eye.slash")
+                    }
+                    if entry.isSharedProcess {
+                        badge("Shared", symbol: "square.on.square")
+                            .help("This tab shares a process with other tabs from the same site, so its memory is counted once.")
                     }
                 }
                 if !entry.subtitle.isEmpty {
                     Text(entry.subtitle)
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.primary.opacity(0.45))
                         .lineLimit(1)
                         .truncationMode(.middle)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
 
-            Text(entry.isSleeping ? "Idle" : TaskManagerView.formatBytes(entry.memoryBytes))
-                .font(.system(size: 12, weight: entry.memoryBytes >= 512 * 1024 * 1024 ? .semibold : .regular).monospacedDigit())
-                .foregroundStyle(entry.isSleeping ? AnyShapeStyle(.tertiary) : AnyShapeStyle(memoryColor))
-                .frame(width: 96, alignment: .trailing)
+            actions
+                .opacity(hovering || selected ? 1 : 0)
+                .padding(.horizontal, 6)
+
+            memoryCell
+                .frame(width: TaskColumns.memory, alignment: .trailing)
 
             Text(entry.isSleeping ? "—" : String(format: "%.1f%%", entry.cpuPercent))
-                .font(.system(size: 12).monospacedDigit())
-                .foregroundStyle(entry.cpuPercent >= 25 ? .orange : .secondary)
-                .frame(width: 66, alignment: .trailing)
+                .font(.system(size: 12.5).monospacedDigit())
+                .foregroundStyle(cpuStyle)
+                .frame(width: TaskColumns.cpu, alignment: .trailing)
 
             Text(entry.pid.map(String.init) ?? "—")
-                .font(.system(size: 11.5).monospacedDigit())
-                .foregroundStyle(.secondary)
-                .frame(width: 62, alignment: .trailing)
+                .font(.system(size: 12).monospacedDigit())
+                .foregroundStyle(.primary.opacity(0.35))
+                .frame(width: TaskColumns.pid, alignment: .trailing)
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 6)
+        .padding(.leading, TaskColumns.leading - 8)
+        .padding(.trailing, TaskColumns.trailing - 8)
+        .frame(height: 48)
         .background(
-            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                .fill(selected ? Color.accentColor.opacity(0.22) : Color.clear)
+            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                .fill(selected ? AnyShapeStyle(accent.opacity(0.2)) : AnyShapeStyle(.primary.opacity(hovering ? 0.05 : 0)))
         )
         .contentShape(Rectangle())
-        .onTapGesture(count: 2) {
-            onSelect()
-            onActivate()
-        }
-        .onTapGesture {
-            onSelect()
-        }
+        .onHover { hovering = $0 }
+        .animation(Motion.quick, value: hovering)
+        .gesture(TapGesture(count: 2).onEnded { onSelect(); onActivate() })
+        .simultaneousGesture(TapGesture().onEnded { onSelect() })
         .contextMenu {
             switch entry.kind {
             case .tab:
@@ -880,12 +1042,101 @@ private struct TaskRowView: View {
         }
     }
 
-    private func badge(_ text: String) -> some View {
-        Text(text)
-            .font(.system(size: 9.5, weight: .medium))
-            .foregroundStyle(.secondary)
-            .padding(.horizontal, 5)
-            .padding(.vertical, 1)
-            .background(Capsule().fill(Color.primary.opacity(0.08)))
+    /// Every icon sits on the same soft tile, so favicons, extension icons and symbols line up.
+    private var icon: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(.primary.opacity(0.07))
+            if let image = entry.icon {
+                Image(nsImage: image)
+                    .resizable()
+                    .interpolation(.high)
+                    .scaledToFit()
+                    .frame(width: 18, height: 18)
+                    .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+            } else {
+                Image(systemName: entry.symbol)
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(.primary.opacity(0.6))
+            }
+        }
+        .frame(width: 30, height: 30)
+        .saturation(entry.isSleeping ? 0 : 1)
+        .opacity(entry.isSleeping ? 0.6 : 1)
+    }
+
+    @ViewBuilder
+    private var actions: some View {
+        HStack(spacing: 4) {
+            switch entry.kind {
+            case .tab:
+                RowAction(symbol: "moon.zzz", help: "Unload tab to save memory", action: onUnloadOrRestart)
+                RowAction(symbol: "xmark", help: "Close tab", action: onClose)
+            case .extensionProcess:
+                RowAction(symbol: "arrow.clockwise", help: "Restart extension", action: onUnloadOrRestart)
+            default:
+                EmptyView()
+            }
+        }
+    }
+
+    private var memoryCell: some View {
+        VStack(alignment: .trailing, spacing: 4) {
+            Text(entry.isSleeping ? "Idle" : TaskManagerView.formatBytes(entry.memoryBytes))
+                .font(.system(size: 12.5, weight: heavy ? .semibold : .medium).monospacedDigit())
+                .foregroundStyle(entry.isSleeping
+                    ? AnyShapeStyle(.primary.opacity(0.35))
+                    : heavy ? AnyShapeStyle(memoryColor) : AnyShapeStyle(.primary.opacity(0.88)))
+            Capsule()
+                .fill(.primary.opacity(0.08))
+                .frame(width: 56, height: 3)
+                .overlay(alignment: .leading) {
+                    Capsule()
+                        .fill(memoryColor.opacity(heavy ? 1 : 0.75))
+                        .frame(width: max(entry.isSleeping ? 0 : 3, 56 * share))
+                }
+                .animation(Motion.smooth, value: share)
+        }
+    }
+
+    private var cpuStyle: AnyShapeStyle {
+        if entry.isSleeping || entry.cpuPercent < 0.05 { return AnyShapeStyle(.primary.opacity(0.35)) }
+        if entry.cpuPercent >= 25 { return AnyShapeStyle(Color.orange) }
+        return AnyShapeStyle(.primary.opacity(0.75))
+    }
+
+    private func badge(_ text: String, symbol: String) -> some View {
+        HStack(spacing: 3) {
+            Image(systemName: symbol).font(.system(size: 8, weight: .bold))
+            Text(text).font(.system(size: 10, weight: .semibold))
+        }
+        .foregroundStyle(.primary.opacity(0.55))
+        .padding(.horizontal, 6)
+        .frame(height: 16)
+        .background(Capsule().fill(.primary.opacity(0.08)))
+        .fixedSize()
+    }
+}
+
+/// A small round button that shows on a hovered or selected row.
+private struct RowAction: View {
+    let symbol: String
+    let help: String
+    let action: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 10.5, weight: .semibold))
+                .foregroundStyle(.primary.opacity(hovering ? 0.9 : 0.6))
+                .frame(width: 24, height: 24)
+                .background(Circle().fill(.primary.opacity(hovering ? 0.15 : 0.08)))
+                .contentShape(Circle())
+        }
+        .buttonStyle(SquishButtonStyle())
+        .help(help)
+        .onHover { hovering = $0 }
+        .animation(Motion.quick, value: hovering)
     }
 }
