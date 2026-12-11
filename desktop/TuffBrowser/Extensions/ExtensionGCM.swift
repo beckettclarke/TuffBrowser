@@ -378,7 +378,7 @@ enum GCMWire {
 ///
 /// The MCS connection only starts when an extension actually registers or listens for push
 /// messages — zero background network activity otherwise.
-final class ExtensionGCM {
+final class ExtensionGCM: @unchecked Sendable {
     static let shared = ExtensionGCM()
 
     static let maxMessageSize = 4096

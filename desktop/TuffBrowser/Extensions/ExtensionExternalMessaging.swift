@@ -28,8 +28,19 @@ final class ExtensionExternalMessaging: NSObject, WKScriptMessageHandlerWithRepl
     static let noReceiver = "Could not establish connection. Receiving end does not exist."
 
     enum PortEndpoint {
-        case page(webView: WKWebView, frame: WKFrameInfo)
+        /// A page's port. The web view is held weakly: a port mustn't keep a closed tab alive
+        /// (`pageGone` closes the port when its page goes).
+        case page(PageRef)
         case extensionSender(String)
+    }
+
+    final class PageRef {
+        weak var webView: WKWebView?
+        let frame: WKFrameInfo
+        init(webView: WKWebView, frame: WKFrameInfo) {
+            self.webView = webView
+            self.frame = frame
+        }
     }
 
     struct ExternalPort {
@@ -141,7 +152,7 @@ final class ExtensionExternalMessaging: NSObject, WKScriptMessageHandlerWithRepl
                   let (index, sender) = validatedPageSender(for: id, message: message)
             else { return (nil, Self.noReceiver) }
             let name = body["name"] as? String ?? ""
-            ports[portID] = ExternalPort(portID: portID, targetExtensionID: id, endpoint: .page(webView: webView, frame: message.frameInfo))
+            ports[portID] = ExternalPort(portID: portID, targetExtensionID: id, endpoint: .page(PageRef(webView: webView, frame: message.frameInfo)))
             ExtensionEventPush.shared.emitWhenListening(
                 Self.connectEvent, args: [portID, name, sender], to: id,
                 extra: index.map { ["senderTabIndex": $0] } ?? [:])
@@ -151,7 +162,7 @@ final class ExtensionExternalMessaging: NSObject, WKScriptMessageHandlerWithRepl
             guard let portID = body["portId"] as? String,
                   let json = body["json"] as? String, json.utf8.count <= 16_000_000,
                   let port = ports[portID],
-                  case .page(let webView, _) = port.endpoint, webView === message.webView,
+                  case .page(let page) = port.endpoint, page.webView === message.webView,
                   let payload = try? JSONSerialization.jsonObject(with: Data(json.utf8), options: [.fragmentsAllowed])
             else { return (nil, "Attempting to use a disconnected port object") }
             ExtensionEventPush.shared.emit(Self.portMessageEvent, args: [portID, payload], to: port.targetExtensionID)
@@ -160,10 +171,9 @@ final class ExtensionExternalMessaging: NSObject, WKScriptMessageHandlerWithRepl
         case "portDisconnect":
             guard let portID = body["portId"] as? String,
                   let port = ports[portID],
-                  case .page(let webView, _) = port.endpoint, webView === message.webView
+                  case .page(let page) = port.endpoint, page.webView === message.webView
             else { return (["ok": true], nil) }
-            ports.removeValue(forKey: portID)
-            ExtensionEventPush.shared.emit(Self.portDisconnectEvent, args: [portID], to: port.targetExtensionID)
+            closeFromSender(port)
             return (["ok": true], nil)
 
         default:
@@ -281,8 +291,27 @@ final class ExtensionExternalMessaging: NSObject, WKScriptMessageHandlerWithRepl
     func clientPortDisconnect(portID: String, senderID: String) {
         guard let port = ports[portID],
               case .extensionSender(let owner) = port.endpoint, owner == senderID else { return }
-        ports.removeValue(forKey: portID)
-        ExtensionEventPush.shared.emit(Self.portDisconnectEvent, args: [portID], to: port.targetExtensionID)
+        closeFromSender(port)
+    }
+
+    /// The sender's end closed: the extension hears `onDisconnect`, or, if it never got the
+    /// connection (held until it listens), it never will.
+    private func closeFromSender(_ port: ExternalPort) {
+        ports.removeValue(forKey: port.portID)
+        ExtensionEventPush.shared.dropHeld(extensionID: port.targetExtensionID) {
+            $0.event == Self.connectEvent && ($0.args.first as? String) == port.portID
+        }
+        ExtensionEventPush.shared.emit(Self.portDisconnectEvent, args: [port.portID], to: port.targetExtensionID)
+    }
+
+    /// A tab's web view closed or moved to a new document: its pages' ports close, as Chrome
+    /// closes them on unload, and a port whose web view has already gone goes too.
+    func pageGone(_ webView: WKWebView) {
+        let closing = ports.values.filter { port in
+            guard case .page(let page) = port.endpoint else { return false }
+            return page.webView == nil || page.webView === webView
+        }
+        closing.forEach(closeFromSender)
     }
 
     private static func extensionSenderDict(senderContext: WKWebExtensionContext, senderURL: String?) -> [String: Any] {
@@ -306,7 +335,9 @@ final class ExtensionExternalMessaging: NSObject, WKScriptMessageHandlerWithRepl
     func targetPortMessage(portID: String, json: String, extensionID: String) {
         guard let port = ports[portID], port.targetExtensionID == extensionID else { return }
         switch port.endpoint {
-        case .page(let webView, let frame):
+        case .page(let page):
+            guard let webView = page.webView else { closeFromSender(port); return }
+            let frame = page.frame
             guard let idData = try? JSONSerialization.data(withJSONObject: [portID]),
                   let idJSON = String(data: idData, encoding: .utf8),
                   let msgData = try? JSONSerialization.data(withJSONObject: [json]),
@@ -328,7 +359,9 @@ final class ExtensionExternalMessaging: NSObject, WKScriptMessageHandlerWithRepl
 
     private func notifyEndpointDisconnect(_ port: ExternalPort) {
         switch port.endpoint {
-        case .page(let webView, let frame):
+        case .page(let page):
+            guard let webView = page.webView else { return }
+            let frame = page.frame
             guard let idData = try? JSONSerialization.data(withJSONObject: [port.portID]),
                   let idJSON = String(data: idData, encoding: .utf8) else { return }
             let js = "if (window.__tuffExternalPortDispatch) window.__tuffExternalPortDispatch((\(idJSON))[0], 'disconnect', null); void 0;"
@@ -341,6 +374,11 @@ final class ExtensionExternalMessaging: NSObject, WKScriptMessageHandlerWithRepl
 
     private func complete(_ request: Int, json: String?, error: String?) {
         guard let entry = pending.removeValue(forKey: request) else { return }
+        // An answer (or the time-out) ends it: an extension that only starts listening later
+        // mustn't get a message nobody waits for.
+        ExtensionEventPush.shared.dropHeld(extensionID: entry.targetExtensionID) {
+            ($0.extra["externalRequest"] as? Int) == request
+        }
         ExtensionManager.shared.trace("external reply \(request) error=\(error ?? "-") \(String((json ?? "").prefix(300)))")
         if let error { entry.reply(nil, error) } else { entry.reply(json.map { ["json": $0] }, nil) }
     }

@@ -338,7 +338,7 @@ final class ExtensionSystem {
     func startIdleMonitoring() {
         idleTimer?.invalidate()
         lastIdleState = queryState(interval: idleInterval)
-        idleTimer = Timer.scheduledTimer(withTimeInterval: TimeInterval(idleInterval), repeats: true) { [weak self] _ in
+        let t = Timer.scheduledTimer(withTimeInterval: TimeInterval(idleInterval), repeats: true) { [weak self] _ in
             guard let self else { return }
             let state = self.queryState(interval: self.idleInterval)
             if state != self.lastIdleState {
@@ -346,5 +346,7 @@ final class ExtensionSystem {
                 ExtensionEventPush.shared.emit("idle.onStateChanged", args: [state])
             }
         }
+        t.tolerance = max(1, Double(idleInterval) * 0.15)
+        idleTimer = t
     }
 }

@@ -208,9 +208,30 @@ final class ExtensionManagedStorage {
 
     // MARK: Helpers
 
-    static func candidateIdentifiers(extensionID: String, manifest: [String: Any]?) -> [String] {
+    /// Returns the Gecko add-on ID only when the extension was installed from Firefox Add-ons
+    /// (AMO), preventing Chrome Web Store or sideloaded extensions from spoofing a Firefox
+    /// extension's ID for native messaging, PKCS#11, or managed policies.
+    static func trustedGeckoID(
+        extensionID: String,
+        manifest: [String: Any]?,
+        records: [ExtensionRecord] = ExtensionManager.shared.records
+    ) -> String? {
+        guard let record = records.first(where: { $0.id == extensionID }),
+              record.source == .firefox,
+              let storeID = record.storeID, !storeID.isEmpty else {
+            return nil
+        }
+        return record.geckoID ?? Self.geckoID(from: manifest)
+    }
+
+    static func candidateIdentifiers(
+        extensionID: String,
+        manifest: [String: Any]?,
+        records: [ExtensionRecord] = ExtensionManager.shared.records
+    ) -> [String] {
         var ids = [extensionID]
-        if let gecko = Self.geckoID(from: manifest), !gecko.isEmpty, gecko != extensionID {
+        if let gecko = Self.trustedGeckoID(extensionID: extensionID, manifest: manifest, records: records),
+           !gecko.isEmpty, gecko != extensionID {
             ids.append(gecko)
         }
         return ids

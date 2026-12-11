@@ -28,7 +28,7 @@ struct ExtensionDetailPage: View {
                     ))
                     SwitchRow(
                         title: "Allow in Incognito",
-                        detail: "Off by default, since Incognito windows are meant to leave nothing behind. Content scripts run in Incognito pages; Tuff’s extra extension features still don’t.",
+                        detail: "Off by default so Incognito windows stay private. When enabled, this extension can run in Incognito tabs and windows with isolated private data and events.",
                         isOn: Binding(
                             get: { record.allowIncognito == true },
                             set: { value in extensions.changeAccess(id: id) { $0.allowIncognito = value } }

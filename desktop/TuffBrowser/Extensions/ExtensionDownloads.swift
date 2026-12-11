@@ -168,18 +168,28 @@ final class ExtensionDownloads {
             fail(error("Unknown conflictAction '\(conflict)'."))
             return
         }
+        let request: URLRequest
+        do {
+            request = try Self.request(url: url, options: options)
+        } catch {
+            fail(error)
+            return
+        }
         let id = manager.reserveChromeID()
         let store = BrowserState.shared.currentProfile.dataStore
         let item = DownloadItem(filename: requested.map { ($0 as NSString).lastPathComponent } ?? (url.lastPathComponent.isEmpty ? (url.host ?? "Download") : url.lastPathComponent))
         item.chromeID = id
         item.url = url
         item.dataStore = store
+        item.profileID = BrowserState.shared.currentProfile.id
         item.requestedFilename = requested
         item.conflictAction = conflictAction
         item.saveLocation = options["saveAs"] as? Bool == true ? .ask : .downloadsFolder
+        // Retry repeats only a plain GET; a POST or custom headers can't be sent again from the list.
+        item.retryable = request.httpMethod == "GET" && (request.allHTTPHeaderFields ?? [:]).isEmpty
         manager.items.insert(item, at: 0)
         created(item)
-        let initiator = DownloadInitiator(url: url, dataStore: store)
+        let initiator = DownloadInitiator(request: request, dataStore: store)
         initiator.onDownload = { [weak self, weak item] download in
             guard let self, let item, self.initiators.removeValue(forKey: id) != nil else { return }
             self.manager.attach(download, to: item)
@@ -195,6 +205,54 @@ final class ExtensionDownloads {
         initiator.start()
         // Chrome answers with the id as soon as the download is created, not when it finishes.
         finish(id)
+    }
+
+    /// Headers Chrome refuses in `downloads.download` (the browser sets them itself). Like
+    /// `fetch`, anything starting `Proxy-` or `Sec-` is refused too.
+    private static let forbiddenHeaders: Set<String> = [
+        "accept-charset", "accept-encoding", "access-control-request-headers", "access-control-request-method",
+        "connection", "content-length", "cookie", "cookie2", "date", "dnt", "expect", "host", "keep-alive",
+        "origin", "referer", "te", "trailer", "transfer-encoding", "upgrade", "user-agent", "via",
+    ]
+
+    /// The request `downloads.download` asks for: `method` (GET or POST), `headers` and `body`,
+    /// checked the way Chrome checks them, so nothing asked for is silently dropped.
+    static func request(url: URL, options: [String: Any]) throws -> URLRequest {
+        func failure(_ message: String) -> Error {
+            NSError(domain: "Tuff.Downloads", code: 1, userInfo: [NSLocalizedDescriptionKey: message])
+        }
+        guard ["http", "https", "data", "blob"].contains(url.scheme?.lowercased() ?? "") else {
+            throw failure("Invalid URL.")
+        }
+        var request = URLRequest(url: url)
+        let method = (options["method"] as? String ?? "GET").uppercased()
+        guard method == "GET" || method == "POST" else { throw failure("method must be GET or POST.") }
+        request.httpMethod = method
+        if let headers = options["headers"] {
+            guard let list = headers as? [[String: Any]] else { throw failure("headers must be a list of {name, value}.") }
+            for header in list {
+                guard let name = header["name"] as? String, !name.isEmpty,
+                      name.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || "!#$%&'*+-.^_`|~".contains($0)) }) else {
+                    throw failure("Invalid header name.")
+                }
+                let lower = name.lowercased()
+                guard !forbiddenHeaders.contains(lower), !lower.hasPrefix("proxy-"), !lower.hasPrefix("sec-") else {
+                    throw failure("Unsafe request header: \(name)")
+                }
+                let value = header["value"] as? String ?? ""
+                // By scalar: "\r\n" is one Character, so a Character search misses its "\r".
+                guard !value.unicodeScalars.contains(where: { $0 == "\r" || $0 == "\n" || $0 == "\0" }) else {
+                    throw failure("Invalid value for header \(name).")
+                }
+                request.addValue(value, forHTTPHeaderField: name)
+            }
+        }
+        if let body = options["body"] {
+            guard let text = body as? String else { throw failure("body must be a string.") }
+            guard method == "POST" else { throw failure("A body can only be sent with POST.") }
+            request.httpBody = Data(text.utf8)
+        }
+        return request
     }
 
     func search(query: [String: Any], finish: @escaping (Any?) -> Void) {
@@ -222,15 +280,18 @@ final class ExtensionDownloads {
         if let id = query["id"] as? Int {
             guard let item = item(id: id) else { fail(error("No download with id \(id).")); return }
             guard item.state != .running else { fail(error("Cannot erase an in-progress download.")); return }
-            manager.items.removeAll { $0 === item }
+            // Same cleanup as the downloads page: a stopped download's part file goes too.
+            manager.remove(item, deleteFile: false)
             erased(item)
             manager.saveNow()
             finish([id])
         } else {
             let finished = manager.items.filter { $0.chromeID != nil && $0.state != .running }
             let erased = finished.compactMap { $0.chromeID }
-            manager.items.removeAll { item in finished.contains { $0 === item } }
-            finished.forEach { self.erased($0) }
+            for item in finished {
+                manager.remove(item, deleteFile: false)
+                self.erased(item)
+            }
             manager.saveNow()
             finish(erased)
         }
@@ -399,13 +460,13 @@ final class ExtensionDownloads {
 /// download even if it is a type the browser would normally render.
 private final class DownloadInitiator: NSObject, WKNavigationDelegate {
     private var webView: WKWebView?
-    private let url: URL
+    private let request: URLRequest
     private var delivered = false
     var onDownload: ((WKDownload) -> Void)?
     var onFail: ((Error) -> Void)?
 
-    init(url: URL, dataStore: WKWebsiteDataStore) {
-        self.url = url
+    init(request: URLRequest, dataStore: WKWebsiteDataStore) {
+        self.request = request
         super.init()
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = dataStore
@@ -415,7 +476,9 @@ private final class DownloadInitiator: NSObject, WKNavigationDelegate {
     }
 
     func start() {
-        webView?.load(URLRequest(url: url))
+        // WebKit follows redirects as a browser does: 301/302/303 turn a POST into a GET,
+        // 307/308 send it again with its body.
+        webView?.load(request)
     }
 
     func cancel() {

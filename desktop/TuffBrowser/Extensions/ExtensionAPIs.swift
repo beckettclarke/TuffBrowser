@@ -20,7 +20,8 @@ enum ExtensionAPIPermissions {
         "offscreen": "offscreen", "identity": "identity", "downloads": "downloads",
         "system.cpu": "system.cpu", "system.memory": "system.memory", "system.storage": "system.storage",
         "power": "power", "idle": "idle", "tts": "tts", "ttsEngine": "ttsEngine", "search": "search",
-        "userScripts": "userScripts", "tabGroups": "tabGroups", "contextualIdentities": "contextualIdentities",
+        "userScripts": "userScripts", "contentScripts": "scripting",
+        "tabGroups": "tabGroups", "contextualIdentities": "contextualIdentities",
         "contentSettings": "contentSettings", "clipboard": "clipboardWrite", "find": "find",
         "omnibox": "omnibox", "theme": "theme", "bookmarks": "bookmarks", "readingList": "readingList",
         "declarativeContent": "declarativeContent", "captivePortal": "captivePortal",
@@ -29,7 +30,15 @@ enum ExtensionAPIPermissions {
         "pkcs11": "pkcs11", "proxy": "proxy", "storage.managed": "storage", "storage.sync": "storage",
         "gcm": "gcm", "instanceID": "gcm",
         "tabCapture": "tabCapture", "desktopCapture": "desktopCapture", "webRequest": "webRequest",
+        "menus": "menus", "contextMenus": "menus",
     ]
+
+    /// Whether `permissions` covers `permission`. Chrome's `contextMenus` and Firefox's `menus`
+    /// are the same API, so either one grants it.
+    static func granted(_ permission: String, in permissions: Set<WKWebExtension.Permission>) -> Bool {
+        if permission == "menus" { return permissions.contains(.menus) || permissions.contains(.contextMenus) }
+        return permissions.contains(WKWebExtension.Permission(rawValue: permission))
+    }
 
     static func setting(_ path: String) -> String? {
         if path.hasPrefix("privacy.") { return "privacy" }
@@ -60,7 +69,6 @@ enum ExtensionAPIPermissions {
         if namespace == "cookies" { return "cookies" }
         if namespace == "userScripts", ["replyMessage", "portMessage", "portDisconnect"].contains(method) { return nil }
         if namespace == "tabCapture", ["startStream", "frame", "stop"].contains(method) { return nil }
-        if namespace == "menus" { return nil }
         return namespaces[namespace]
     }
 }
@@ -96,8 +104,15 @@ final class ExtensionAPIBridge {
         let fail: (Error) -> Void = { error in completion(Self.reply(["error": error.localizedDescription])) }
         do {
             if let permission = ExtensionAPIPermissions.required(namespace: namespace, method: method, args: args),
-               !context.currentPermissions.contains(WKWebExtension.Permission(rawValue: permission)) {
-                throw APIError("This extension does not have the \(permission) permission.")
+               !ExtensionAPIPermissions.granted(permission, in: context.currentPermissions) {
+                // Firefox MV2 `browser.contentScripts` has no named permission; it is gated by
+                // host permissions (checked and intersected in `ExtensionContentScripts`).
+                let mv2ContentScripts = namespace == "contentScripts"
+                    && context.webExtension.manifestVersion < 3
+                    && !context.currentPermissionMatchPatterns.isEmpty
+                if !mv2ContentScripts {
+                    throw APIError("This extension does not have the \(permission) permission.")
+                }
             }
             try perform(namespace: namespace, method: method, args: args, context: context, finish: finish, fail: fail)
         } catch {
@@ -463,20 +478,25 @@ final class ExtensionAPIBridge {
             let id = try ExtensionContentScripts.shared.register(
                 args, extensionID: context.uniqueIdentifier,
                 resources: extensions.resourcesDirectory(forID: context.uniqueIdentifier),
-                defaultWorld: namespace == "userScripts" ? "USER_SCRIPT" : "ISOLATED")
+                defaultWorld: namespace == "userScripts" ? "USER_SCRIPT" : "ISOLATED",
+                context: context)
             finish(id)
         case ("contentScripts", "unregister"):
-            ExtensionContentScripts.shared.unregister(handle: args["id"] as? String ?? "")
+            ExtensionContentScripts.shared.unregister(
+                handle: args["id"] as? String ?? "",
+                extensionID: context.uniqueIdentifier)
             finish(nil)
         case ("userScripts", "register"):
             try ExtensionContentScripts.shared.registerUserScripts(
                 args["scripts"] as? [[String: Any]] ?? [], extensionID: context.uniqueIdentifier,
-                resources: extensions.resourcesDirectory(forID: context.uniqueIdentifier))
+                resources: extensions.resourcesDirectory(forID: context.uniqueIdentifier),
+                context: context)
             finish(nil)
         case ("userScripts", "update"):
             try ExtensionContentScripts.shared.updateUserScripts(
                 args["scripts"] as? [[String: Any]] ?? [], extensionID: context.uniqueIdentifier,
-                resources: extensions.resourcesDirectory(forID: context.uniqueIdentifier))
+                resources: extensions.resourcesDirectory(forID: context.uniqueIdentifier),
+                context: context)
             finish(nil)
         case ("userScripts", "unregister"):
             ExtensionContentScripts.shared.unregisterUserScripts(ids: args["ids"] as? [String], extensionID: context.uniqueIdentifier)
@@ -847,10 +867,14 @@ final class ExtensionAPIBridge {
             )
             finish(nil)
         case ("webRequest", "attachResponseFilter"):
-            ExtensionWebRequestBlocking.shared.attachResponseFilter(
+            let attached = ExtensionWebRequestBlocking.shared.attachResponseFilter(
                 requestID: try Self.string(args["requestId"]),
-                extensionID: context.uniqueIdentifier
+                extensionID: context.uniqueIdentifier,
+                context: context
             )
+            guard attached else {
+                throw APIError("Cannot attach response filter to unknown or unauthorized request.")
+            }
             finish(nil)
         case ("webRequest", "finishResponseFilter"):
             ExtensionWebRequestBlocking.shared.finishResponseFilter(
@@ -864,29 +888,37 @@ final class ExtensionAPIBridge {
         // chrome.devtools (inspectedWindow resources, network HAR, openResource)
         case ("devtools", "watch"):
             let tab = try ExtensionFind.tab(args["tabIndex"])
+            try ExtensionDevTools.authorize(context: context, tab: tab)
             ExtensionDevTools.shared.watch(tab: tab, extensionID: context.uniqueIdentifier)
             finish(nil)
         case ("devtools", "unwatch"):
+            try ExtensionDevTools.authorize(context: context, requireInspector: false)
             if let tab = try? ExtensionFind.tab(args["tabIndex"]) {
                 ExtensionDevTools.shared.unwatch(tabID: tab.id, extensionID: context.uniqueIdentifier)
             }
             finish(nil)
         case ("devtools", "getHAR"):
             let tab = try ExtensionFind.tab(args["tabIndex"])
+            try ExtensionDevTools.authorize(context: context, tab: tab)
             ExtensionDevTools.shared.getHAR(tab: tab, finish: finish)
         case ("devtools", "getResources"):
             let tab = try ExtensionFind.tab(args["tabIndex"])
+            try ExtensionDevTools.authorize(context: context, tab: tab)
             ExtensionDevTools.shared.getResources(tab: tab, finish: finish)
         case ("devtools", "getResourceContent"):
             let tab = try ExtensionFind.tab(args["tabIndex"])
+            let urlString = try Self.string(args["url"])
+            guard let resourceURL = URL(string: urlString) else { throw APIError("Invalid resource URL.") }
+            try ExtensionDevTools.authorize(context: context, tab: tab, resourceURL: resourceURL)
             ExtensionDevTools.shared.getResourceContent(
                 tab: tab,
-                url: try Self.string(args["url"]),
+                url: urlString,
                 finish: finish,
                 fail: fail
             )
         case ("devtools", "setResourceContent"):
             let tab = try ExtensionFind.tab(args["tabIndex"])
+            try ExtensionDevTools.authorize(context: context, tab: tab)
             ExtensionDevTools.shared.setResourceContent(
                 tab: tab,
                 url: try Self.string(args["url"]),
@@ -897,8 +929,10 @@ final class ExtensionAPIBridge {
             )
         case ("devtools", "openResource"):
             let tab = args["tabIndex"] != nil ? (try? ExtensionFind.tab(args["tabIndex"])) : nil
+            let urlString = try Self.string(args["url"])
+            try ExtensionDevTools.authorize(context: context, tab: tab, resourceURL: URL(string: urlString), requireInspector: tab != nil)
             try ExtensionDevTools.shared.openResource(
-                urlString: try Self.string(args["url"]),
+                urlString: urlString,
                 lineNumber: args["lineNumber"] as? Int ?? 0,
                 columnNumber: args["columnNumber"] as? Int ?? 0,
                 inspectedTab: tab
@@ -906,23 +940,28 @@ final class ExtensionAPIBridge {
             finish(nil)
         case ("devtools", "watchPerformance"):
             let tab = try ExtensionFind.tab(args["tabIndex"])
+            try ExtensionDevTools.authorize(context: context, tab: tab)
             ExtensionDevTools.shared.watchPerformance(tab: tab, extensionID: context.uniqueIdentifier)
             finish(nil)
         case ("devtools", "unwatchPerformance"):
+            try ExtensionDevTools.authorize(context: context, requireInspector: false)
             if let tab = try? ExtensionFind.tab(args["tabIndex"]) {
                 ExtensionDevTools.shared.unwatchPerformance(tabID: tab.id, extensionID: context.uniqueIdentifier)
             }
             finish(nil)
         case ("devtools", "watchSourcesSelection"):
             let tab = try ExtensionFind.tab(args["tabIndex"])
+            try ExtensionDevTools.authorize(context: context, tab: tab)
             ExtensionDevTools.shared.watchSourcesSelection(tab: tab, extensionID: context.uniqueIdentifier)
             finish(nil)
         case ("devtools", "unwatchSourcesSelection"):
+            try ExtensionDevTools.authorize(context: context, requireInspector: false)
             if let tab = try? ExtensionFind.tab(args["tabIndex"]) {
                 ExtensionDevTools.shared.unwatchSourcesSelection(tabID: tab.id, extensionID: context.uniqueIdentifier)
             }
             finish(nil)
         case ("devtools", "registerRecorderPlugin"):
+            try ExtensionDevTools.authorize(context: context, requireInspector: false)
             _ = try ExtensionDevTools.shared.registerRecorderPlugin(
                 id: try Self.string(args["id"]),
                 extensionID: context.uniqueIdentifier,
@@ -932,6 +971,7 @@ final class ExtensionAPIBridge {
             )
             finish(nil)
         case ("devtools", "registerRecorderView"):
+            try ExtensionDevTools.authorize(context: context, requireInspector: false)
             _ = try ExtensionDevTools.shared.registerRecorderView(
                 id: try Self.string(args["id"]),
                 extensionID: context.uniqueIdentifier,
@@ -1327,6 +1367,9 @@ final class ExtensionAPIBridge {
         // Event subscriptions from the shim (see ExtensionEventPush).
         case ("__events", "subscribe"):
             if let event = args["event"] as? String {
+                if event.hasPrefix("devtools.") {
+                    try ExtensionDevTools.authorize(context: context, requireInspector: false)
+                }
                 ExtensionEventPush.shared.subscribe(extensionID: context.uniqueIdentifier, event: event, context: context)
             }
             finish(nil)

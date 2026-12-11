@@ -6,7 +6,7 @@ import WebKit
 
 extension Tab: WKWebExtensionTab {
     func window(for context: WKWebExtensionContext) -> (any WKWebExtensionWindow)? {
-        ExtensionManager.shared.windowAdapter
+        ExtensionManager.shared.windowAdapter(for: browser)
     }
 
     func indexInWindow(for context: WKWebExtensionContext) -> Int {
@@ -160,13 +160,24 @@ extension Tab: WKWebExtensionTab {
 // MARK: - The browser window as seen by extensions (browser.windows.*)
 
 final class BrowserWindowAdapter: NSObject {
-    var browser: BrowserState { .shared }
+    weak var browserRef: BrowserState?
+    var browser: BrowserState { browserRef ?? .shared }
+
+    init(browser: BrowserState? = nil) {
+        self.browserRef = browser
+    }
 }
 
 extension BrowserWindowAdapter: WKWebExtensionWindow {
-    func tabs(for context: WKWebExtensionContext) -> [any WKWebExtensionTab] { browser.allTabs }
+    func tabs(for context: WKWebExtensionContext) -> [any WKWebExtensionTab] {
+        if browser.isPrivate && !context.hasAccessToPrivateData { return [] }
+        return browser.allTabs
+    }
 
-    func activeTab(for context: WKWebExtensionContext) -> (any WKWebExtensionTab)? { browser.selectedTab }
+    func activeTab(for context: WKWebExtensionContext) -> (any WKWebExtensionTab)? {
+        if browser.isPrivate && !context.hasAccessToPrivateData { return nil }
+        return browser.selectedTab
+    }
 
     func windowType(for context: WKWebExtensionContext) -> WKWebExtension.WindowType { .normal }
 
@@ -177,7 +188,7 @@ extension BrowserWindowAdapter: WKWebExtensionWindow {
         return .normal
     }
 
-    func isPrivate(for context: WKWebExtensionContext) -> Bool { false }
+    func isPrivate(for context: WKWebExtensionContext) -> Bool { browser.isPrivate }
 
     func screenFrame(for context: WKWebExtensionContext) -> CGRect {
         browser.window?.screen?.frame ?? NSScreen.main?.frame ?? .zero
@@ -241,14 +252,15 @@ enum ExtensionStoreBridge {
     static let handlerName = "tuffStore"
     private static let world = WKContentWorld.world(name: "TuffStore")
     private static let handler = StoreMessageHandler()
+    private static let installedScript = ExtensionContentScripts.makeScript(
+        source: script, time: .atDocumentEnd, mainFrameOnly: true,
+        include: ["https://chromewebstore.google.com/*", "https://addons.mozilla.org/*"], exclude: [], world: world
+    )
 
     static func install(into controller: WKUserContentController) {
         // Only on the two stores: anywhere else the script would just make a world of its own
         // in the page to find out it has nothing to do.
-        controller.addUserScript(ExtensionContentScripts.makeScript(
-            source: script, time: .atDocumentEnd, mainFrameOnly: true,
-            include: ["https://chromewebstore.google.com/*", "https://addons.mozilla.org/*"], exclude: [], world: world
-        ))
+        controller.addUserScript(installedScript)
         controller.addScriptMessageHandler(handler, contentWorld: world, name: handlerName)
     }
 
@@ -401,13 +413,48 @@ enum ExtensionStoreBridge {
       // Installs and removals made elsewhere (Settings) show up when the page is looked at again.
       function recheck() { var info = current(); if (info) ask(info, true); }
       document.addEventListener('visibilitychange', function () {
-        if (document.visibilityState === 'visible') recheck();
+        if (document.visibilityState === 'visible') { recheck(); scheduleRender(); }
       });
-      window.addEventListener('focus', recheck);
+      window.addEventListener('focus', function () { recheck(); scheduleRender(); });
+
+      // The stores replace their install button as their React / SPAs render. Watch just that
+      // button and its parent, and coalesce each burst into one render on the next frame.
+      var frame = 0;
+      var watchedButton = null;
+      var observer = new MutationObserver(scheduleRender);
+      function scheduleRender() {
+        if (frame) return;
+        frame = requestAnimationFrame(function () { frame = 0; render(); });
+      }
+      function watch(button) {
+        if (button === watchedButton) return;
+        watchedButton = button;
+        observer.disconnect();
+        if (!button) return;
+        observer.observe(button, { attributes: true, attributeFilter: ['class', 'style', 'disabled', 'aria-label'] });
+        if (button.parentElement) observer.observe(button.parentElement, { childList: true });
+      }
+      var originalRender = render;
+      render = function () { originalRender(); watch(original); };
+      function navigated() { recheck(); scheduleRender(); }
+      window.addEventListener('popstate', navigated);
+      window.addEventListener('hashchange', navigated);
+      window.addEventListener('pageshow', navigated);
+      for (const name of ['pushState', 'replaceState']) {
+        const original = history[name];
+        history[name] = function () {
+          const result = original.apply(this, arguments);
+          navigated();
+          return result;
+        };
+      }
+      window.addEventListener('pagehide', function () {
+        observer.disconnect();
+        watchedButton = null;
+        if (frame) { cancelAnimationFrame(frame); frame = 0; }
+      });
 
       render();
-      new MutationObserver(function () { render(); }).observe(document.documentElement, { childList: true, subtree: true });
-      setInterval(render, 1000);
     })();
     """#
 }

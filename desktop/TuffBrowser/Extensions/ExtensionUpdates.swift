@@ -18,13 +18,17 @@ extension ExtensionManager {
         let last = UserDefaults.standard.object(forKey: Self.lastCheckKey) as? Date ?? .distantPast
         // Don't compete with launch: the first check waits a minute, or until the interval is up.
         let firstDelay = max(60, Self.updateInterval - Date().timeIntervalSince(last))
-        updateTimer = Timer.scheduledTimer(withTimeInterval: firstDelay, repeats: false) { [weak self] _ in
+        let firstTimer = Timer.scheduledTimer(withTimeInterval: firstDelay, repeats: false) { [weak self] _ in
             guard let self else { return }
             Task { @MainActor in await self.checkForUpdates() }
-            self.updateTimer = Timer.scheduledTimer(withTimeInterval: Self.updateInterval, repeats: true) { [weak self] _ in
+            let repeating = Timer.scheduledTimer(withTimeInterval: Self.updateInterval, repeats: true) { [weak self] _ in
                 Task { @MainActor in await self?.checkForUpdates() }
             }
+            repeating.tolerance = Self.updateInterval * 0.15
+            self.updateTimer = repeating
         }
+        firstTimer.tolerance = min(60, firstDelay * 0.15)
+        updateTimer = firstTimer
     }
 
     /// Checks every store extension and installs the newer ones. Returns the names updated.

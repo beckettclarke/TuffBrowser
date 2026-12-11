@@ -690,7 +690,7 @@ extension ExtensionDebugger {
                     if let dict = value as? [String: Any], let err = dict["__cdpError"] as? String {
                         fail(Failure.server(err))
                     } else {
-                        finish(value ?? [String: Any]())
+                        finish(value)
                     }
                 case .failure(let error):
                     fail(Failure.server(error.localizedDescription))

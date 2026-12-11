@@ -26,6 +26,12 @@ struct ExtensionRecord: Codable, Identifiable, Equatable {
     var pinned: Bool?
     /// True for static Firefox themes installed through `management.install`.
     var isTheme: Bool?
+    /// Gecko add-on ID from the manifest, kept as metadata (never used as a folder name).
+    var geckoID: String?
+    /// Permissions and host patterns approved when this version was installed, so updates that
+    /// ask for more prompt the user instead of silently gaining them.
+    var grantedPermissions: [String]?
+    var grantedHosts: [String]?
 
     /// The user's choices from the extension's details page (all nil: what the extension asks for).
     var allowIncognito: Bool?
@@ -88,6 +94,8 @@ final class ExtensionManager: NSObject {
 
     @ObservationIgnored let controller: WKWebExtensionController
     @ObservationIgnored let windowAdapter = BrowserWindowAdapter()
+    /// Adapters for open Incognito windows, visible only to extensions with `allowIncognito == true`.
+    @ObservationIgnored private var privateWindowAdapters: [ObjectIdentifier: BrowserWindowAdapter] = [:]
     @ObservationIgnored private(set) var contexts: [String: WKWebExtensionContext] = [:]
     @ObservationIgnored private let anchors = NSMapTable<NSString, NSView>.strongToWeakObjects()
     @ObservationIgnored private var nativePorts: [ObjectIdentifier: NativeMessagingHost] = [:]
@@ -96,6 +104,9 @@ final class ExtensionManager: NSObject {
     @ObservationIgnored private var started = false
     /// Extensions whose `load` is in flight.
     @ObservationIgnored private var loading: Set<String> = []
+    /// Extensions whose background pages wait until after the first page finishes loading.
+    @ObservationIgnored private var deferredBackgroundIDs: Set<String> = []
+    @ObservationIgnored private var firstPageFinished = false
     /// Extensions notified of an impending suspend (`runtime.onSuspend`) that can still be cancelled.
     @ObservationIgnored private var suspending: Set<String> = []
     @ObservationIgnored private let linkDebouncer = Debouncer(delay: 0.25)
@@ -143,7 +154,39 @@ final class ExtensionManager: NSObject {
         for record in records where shouldRun(record) {
             Task { @MainActor in await self.load(record) }
         }
+        // Fallback so extensions still wake if Tuff opens to a blank/offline start.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self] in
+            self?.firstPageDidFinish()
+        }
         scheduleUpdateChecks()
+    }
+
+    /// Called once the first tab finishes loading so extension background pages don't compete
+    /// with initial startup and first paint.
+    func firstPageDidFinish() {
+        guard !firstPageFinished else { return }
+        firstPageFinished = true
+        let pending = deferredBackgroundIDs
+        deferredBackgroundIDs.removeAll()
+        for id in pending {
+            loadBackgroundContentIfNeeded(id)
+        }
+    }
+
+    /// Wakes a deferred extension's background page on demand (e.g. when a subscribed event fires).
+    func ensureBackgroundLoaded(_ id: String) {
+        guard deferredBackgroundIDs.remove(id) != nil else { return }
+        loadBackgroundContentIfNeeded(id)
+    }
+
+    private func loadBackgroundContentIfNeeded(_ id: String) {
+        guard let context = contexts[id], context.webExtension.hasBackgroundContent else { return }
+        let name = records.first(where: { $0.id == id })?.name ?? id
+        Task {
+            do { try await context.loadBackgroundContent() } catch {
+                NSLog("Tuff: background content failed for \(name): \(error.localizedDescription)")
+            }
+        }
     }
 
     // MARK: Profiles and spaces
@@ -299,16 +342,18 @@ final class ExtensionManager: NSObject {
     @MainActor
     private func stageUnpacked(_ record: ExtensionRecord) async throws -> URL {
         let source = directory(for: record)
-        guard FileManager.default.fileExists(atPath: source.appendingPathComponent("manifest.json").path) else {
-            throw InstallError.noManifest
-        }
         let copy = unpackedCopiesDirectory.appendingPathComponent(record.id, isDirectory: true)
-        try FileManager.default.createDirectory(at: copy, withIntermediateDirectories: true)
-        // Only changed files are copied; the shim's edits from last time are undone (rsync sees
-        // them as changed) and then made again by `patch`.
-        try await Self.runTool("/usr/bin/rsync", ["-a", "--delete", "--exclude", ".git", source.path + "/", copy.path + "/"])
-        ExtensionCompat.patch(extensionAt: copy)
-        return copy
+        return try await Task.detached(priority: .userInitiated) {
+            guard FileManager.default.fileExists(atPath: source.appendingPathComponent("manifest.json").path) else {
+                throw InstallError.noManifest
+            }
+            try FileManager.default.createDirectory(at: copy, withIntermediateDirectories: true)
+            // Only changed files are copied; the shim's edits from last time are undone (rsync sees
+            // them as changed) and then made again by `patch`.
+            try await Self.runTool("/usr/bin/rsync", ["-a", "--delete", "--exclude", ".git", source.path + "/", copy.path + "/"])
+            ExtensionCompat.patch(extensionAt: copy)
+            return copy
+        }.value
     }
 
     private static func runTool(_ path: String, _ arguments: [String]) async throws {
@@ -339,7 +384,9 @@ final class ExtensionManager: NSObject {
 
     private func update(_ id: String, _ change: (inout ExtensionRecord) -> Void) {
         guard let index = records.firstIndex(where: { $0.id == id }) else { return }
+        let old = records[index]
         change(&records[index])
+        guard records[index] != old else { return }
         saveRecords()
     }
 
@@ -362,12 +409,19 @@ final class ExtensionManager: NSObject {
             let resources: URL
             if record.path == nil {
                 resources = directory(for: record)
-                ExtensionCompat.refresh(extensionAt: resources)
+                await Task.detached(priority: .userInitiated) {
+                    ExtensionCompat.refresh(extensionAt: resources)
+                }.value
             } else {
                 resources = try await stageUnpacked(record)
             }
-            if let rawManifest = try? Self.readManifest(in: resources) {
-                ExtensionDNR.shared.applyDisabledRules(extensionID: record.id, manifest: rawManifest, resources: resources)
+            let disabledRules = ExtensionDNR.shared.disabledMap(for: record.id)
+            if !disabledRules.isEmpty {
+                await Task.detached(priority: .userInitiated) {
+                    if let rawManifest = try? Self.readManifest(in: resources) {
+                        ExtensionDNR.applyDisabledRules(disabledRules, manifest: rawManifest, resources: resources)
+                    }
+                }.value
             }
             let webExtension = try await WKWebExtension(resourceBaseURL: resources)
             let context = WKWebExtensionContext(for: webExtension)
@@ -390,6 +444,7 @@ final class ExtensionManager: NSObject {
             ExtensionExternalMessaging.shared.extensionLoaded(record.id, manifest: webExtension.manifest)
             ExtensionCookieAccess.shared.extensionLoaded(record.id, manifest: webExtension.manifest)
             ExtensionSyncStorage.shared.extensionLoaded(record.id, manifest: webExtension.manifest)
+            ExtensionEventPush.shared.extensionLoaded(record.id, context: context)
             update(record.id) {
                 $0.name = webExtension.displayName ?? $0.name
                 $0.version = webExtension.displayVersion ?? webExtension.version ?? $0.version
@@ -402,11 +457,10 @@ final class ExtensionManager: NSObject {
                 if tab.awaitingExtension || tab.webView?.url == nil || reloaded { tab.rebuildForExtension() }
             }
             if webExtension.hasBackgroundContent {
-                // Not awaited here: the rest of loading shouldn't wait on the background page.
-                Task {
-                    do { try await context.loadBackgroundContent() } catch {
-                        NSLog("Tuff: background content failed for \(record.name): \(error.localizedDescription)")
-                    }
+                if firstPageFinished || reloaded {
+                    loadBackgroundContentIfNeeded(record.id)
+                } else {
+                    deferredBackgroundIDs.insert(record.id)
                 }
             }
             SidePanelManager.shared.extensionLoaded(record.id)
@@ -493,6 +547,7 @@ final class ExtensionManager: NSObject {
             ExtensionEventPush.shared.emit("runtime.onSuspend", args: [], to: id)
         }
         socketRelays.removeValue(forKey: id)?.stop()
+        deferredBackgroundIDs.remove(id)
         ExtensionSystem.shared.extensionUnloaded(id)
         ExtensionNotifications.shared.extensionUnloaded(id)
         ExtensionOffscreen.shared.extensionUnloaded(id)
@@ -752,6 +807,56 @@ final class ExtensionManager: NSObject {
         return true
     }
 
+    /// Extracts the sorted named permissions and host patterns a manifest requests.
+    static func manifestGrants(from manifest: [String: Any]) -> (permissions: [String], hosts: [String]) {
+        func isHost(_ text: String) -> Bool { text == "<all_urls>" || text.contains("://") }
+        let rawPerms = manifest["permissions"] as? [String] ?? []
+        let perms = Array(Set(rawPerms.filter { !isHost($0) })).sorted()
+        var hostSet = Set(rawPerms.filter(isHost))
+        for h in manifest["host_permissions"] as? [String] ?? [] { hostSet.insert(h) }
+        for cs in manifest["content_scripts"] as? [[String: Any]] ?? [] {
+            for m in cs["matches"] as? [String] ?? [] { hostSet.insert(m) }
+        }
+        return (perms, Array(hostSet).sorted())
+    }
+
+    /// Returns any named permissions or host patterns in `newManifest` that were not approved in
+    /// the previously installed record (or its manifest on disk for older records).
+    static func addedGrants(
+        previous: ExtensionRecord?,
+        previousManifest: [String: Any]?,
+        newManifest: [String: Any]
+    ) -> (permissions: [String], hosts: [String]) {
+        guard let previous else { return ([], []) }
+        let oldPerms: Set<String>
+        let oldHosts: Set<String>
+        if let savedPerms = previous.grantedPermissions, let savedHosts = previous.grantedHosts {
+            oldPerms = Set(savedPerms)
+            oldHosts = Set(savedHosts)
+        } else if let previousManifest {
+            let old = manifestGrants(from: previousManifest)
+            oldPerms = Set(old.permissions)
+            oldHosts = Set(old.hosts)
+        } else {
+            return ([], [])
+        }
+        let next = manifestGrants(from: newManifest)
+        let addedPerms = next.permissions.filter { !oldPerms.contains($0) }
+        let addedHosts = next.hosts.filter { !oldHosts.contains($0) }
+        return (addedPerms, addedHosts)
+    }
+
+    /// Derives an ID for a local archive from its manifest `key` (when present) or its full
+    /// standardized path rather than just the filename, preventing unrelated `extension.zip` files
+    /// from silently overwriting each other and inheriting grants.
+    static func localArchiveID(manifest: [String: Any], file: URL) -> String {
+        if let key = manifest["key"] as? String {
+            let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty { return Self.generatedID(from: "key:" + trimmed) }
+        }
+        return Self.generatedID(from: "file:" + file.standardizedFileURL.path)
+    }
+
     @MainActor
     private func performInstall(_ source: InstallSource, confirm: Bool) async throws {
         let fm = FileManager.default
@@ -762,9 +867,11 @@ final class ExtensionManager: NSObject {
             if confirm, !(await confirmInstall(manifest: manifest, in: folder, origin: "a folder on this Mac")) {
                 throw InstallError.cancelled
             }
+            let grants = Self.manifestGrants(from: manifest)
             finishInstall(ExtensionRecord(
                 id: id, source: .unpacked, storeID: nil, name: Self.rawName(manifest),
-                version: manifest["version"] as? String ?? "", enabled: true, path: folder.path
+                version: manifest["version"] as? String ?? "", enabled: true, path: folder.path,
+                grantedPermissions: grants.permissions, grantedHosts: grants.hosts
             ))
             return
         }
@@ -773,8 +880,9 @@ final class ExtensionManager: NSObject {
         let package: Data
         var recordSource: ExtensionRecord.Source
         let storeID: String?
-        let id: String
+        var id: String
         let origin: String
+        var localArchiveFile: URL?
         switch source {
         case .chrome(let chromeID):
             status = "Downloading from the Chrome Web Store…"
@@ -789,7 +897,7 @@ final class ExtensionManager: NSObject {
             package = try Data(contentsOf: file)
             let isFirefox = file.pathExtension.lowercased() == "xpi"
             recordSource = isFirefox ? .firefox : .chrome
-            storeID = nil; id = Self.generatedID(from: file.lastPathComponent); origin = "a file on this Mac"
+            storeID = nil; id = ""; origin = "a file on this Mac"; localArchiveFile = file
         case .folder:
             return
         }
@@ -816,11 +924,21 @@ final class ExtensionManager: NSObject {
         // A Firefox add-on handed over as a .zip (how AMO's source downloads and most build
         // tools name them) is still a Firefox add-on: it gets Firefox's origin and APIs.
         if case .archive = source, recordSource == .chrome, Self.isGeckoManifest(manifest) { recordSource = .firefox }
+        if let file = localArchiveFile { id = Self.localArchiveID(manifest: manifest, file: file) }
 
         // 3. Ask, then move into place.
         status = nil
-        let isUpdate = records.contains { $0.id == id }
-        if confirm, !isUpdate, !(await confirmInstall(manifest: manifest, in: root, origin: origin)) {
+        let existing = records.first { $0.id == id }
+        if let existing {
+            let oldManifest = try? Self.readManifest(in: directory(for: existing))
+            let added = Self.addedGrants(previous: existing, previousManifest: oldManifest, newManifest: manifest)
+            if !added.permissions.isEmpty || !added.hosts.isEmpty {
+                let approved = await confirmPermissionUpdate(
+                    name: Self.rawName(manifest), manifest: manifest, added: added, in: root, origin: origin
+                )
+                guard approved else { throw InstallError.cancelled }
+            }
+        } else if confirm, !(await confirmInstall(manifest: manifest, in: root, origin: origin)) {
             throw InstallError.cancelled
         }
 
@@ -830,9 +948,33 @@ final class ExtensionManager: NSObject {
         try? fm.removeItem(at: destination)
         try fm.moveItem(at: root, to: destination)
 
+        let grants = Self.manifestGrants(from: manifest)
+        let trustedGecko = (recordSource == .firefox && storeID != nil) ? ExtensionManagedStorage.geckoID(from: manifest) : nil
         finishInstall(ExtensionRecord(
             id: id, source: recordSource, storeID: storeID, name: Self.rawName(manifest),
-            version: manifest["version"] as? String ?? "", enabled: true, path: nil
+            version: manifest["version"] as? String ?? "", enabled: true, path: nil,
+            geckoID: trustedGecko, grantedPermissions: grants.permissions, grantedHosts: grants.hosts
+        ))
+    }
+
+    @MainActor
+    private func confirmPermissionUpdate(
+        name: String,
+        manifest: [String: Any],
+        added: (permissions: [String], hosts: [String]),
+        in folder: URL,
+        origin: String
+    ) async -> Bool {
+        var addedManifest: [String: Any] = ["permissions": added.permissions]
+        if !added.hosts.isEmpty { addedManifest["host_permissions"] = added.hosts }
+        return await PromptPresenter.present(Prompt(
+            icon: Self.manifestIcon(manifest, in: folder),
+            title: "Update “\(name)” with new permissions?",
+            subtitle: "From \(origin)",
+            message: "This update asks for permissions the previous version did not have.",
+            itemsHeading: "New permissions:",
+            items: Self.permissionSummary(addedManifest),
+            confirmTitle: "Allow and Update"
         ))
     }
 
@@ -854,18 +996,33 @@ final class ExtensionManager: NSObject {
         return actual == expected
     }
 
+    /// Derives a safe storage/record ID for a static theme and rejects non-HTTPS URLs or
+    /// collisions with non-theme extensions. Never uses the manifest's Gecko ID as a folder name.
+    static func themeRecordID(geckoID: String?, url: URL, existing: [ExtensionRecord]) throws -> String {
+        guard url.scheme?.lowercased() == "https" else {
+            throw NSError(domain: "Tuff.Extensions", code: 1, userInfo: [NSLocalizedDescriptionKey: "Theme URL must use HTTPS."])
+        }
+        let seed = geckoID.map { "theme-gecko:" + $0 } ?? ("theme:" + url.absoluteString)
+        let id = Self.generatedID(from: seed)
+        let collides = existing.contains { other in
+            guard !other.isStaticTheme else { return false }
+            if other.id == id { return true }
+            if let geckoID, !geckoID.isEmpty, other.id == geckoID || other.geckoID == geckoID { return true }
+            return false
+        }
+        guard !collides else {
+            throw NSError(domain: "Tuff.Extensions", code: 4, userInfo: [NSLocalizedDescriptionKey: "Theme ID collides with an installed extension."])
+        }
+        return id
+    }
+
     /// Firefox `management.install({ url, hash })`: downloads and installs a static theme `.xpi`.
     @MainActor
     func installTheme(url: URL, hash: String?, confirm: Bool = true) async throws -> String {
-        guard let scheme = url.scheme?.lowercased(), ["https", "http", "file"].contains(scheme) else {
-            throw NSError(domain: "Tuff.Extensions", code: 1, userInfo: [NSLocalizedDescriptionKey: "Invalid theme URL."])
+        guard url.scheme?.lowercased() == "https" else {
+            throw NSError(domain: "Tuff.Extensions", code: 1, userInfo: [NSLocalizedDescriptionKey: "Theme URL must use HTTPS."])
         }
-        let package: Data
-        if scheme == "file" {
-            package = try Data(contentsOf: url)
-        } else {
-            package = try await Self.download(url)
-        }
+        let package = try await Self.download(url)
         if let hash, !hash.isEmpty {
             guard Self.verifyHash(hash, of: package) else {
                 throw NSError(domain: "Tuff.Extensions", code: 2, userInfo: [NSLocalizedDescriptionKey: "Downloaded theme did not match the expected hash."])
@@ -892,7 +1049,8 @@ final class ExtensionManager: NSObject {
             throw NSError(domain: "Tuff.Extensions", code: 3, userInfo: [NSLocalizedDescriptionKey: "management.install only installs static themes."])
         }
         let name = Self.rawName(manifest)
-        let id = ExtensionManagedStorage.geckoID(from: manifest) ?? Self.generatedID(from: "theme:" + url.absoluteString)
+        let gecko = ExtensionManagedStorage.geckoID(from: manifest)
+        let id = try Self.themeRecordID(geckoID: gecko, url: url, existing: records)
         if confirm {
             let ok = await PromptPresenter.present(Prompt(
                 icon: Self.manifestIcon(manifest, in: root),
@@ -904,7 +1062,10 @@ final class ExtensionManager: NSObject {
             guard ok else { throw InstallError.cancelled }
         }
 
-        let destination = extensionsDirectory.appendingPathComponent(id, isDirectory: true)
+        let destination = extensionsDirectory.appendingPathComponent(id, isDirectory: true).standardizedFileURL
+        guard destination.deletingLastPathComponent().path == extensionsDirectory.standardizedFileURL.path else {
+            throw NSError(domain: "Tuff.Extensions", code: 4, userInfo: [NSLocalizedDescriptionKey: "Invalid theme storage path."])
+        }
         try? fm.removeItem(at: destination)
         try fm.moveItem(at: root, to: destination)
 
@@ -913,7 +1074,7 @@ final class ExtensionManager: NSObject {
         }
         let record = ExtensionRecord(
             id: id, source: .firefox, storeID: nil, name: name,
-            version: manifest["version"] as? String ?? "", enabled: true, path: nil, isTheme: true
+            version: manifest["version"] as? String ?? "", enabled: true, path: nil, isTheme: true, geckoID: gecko
         )
         records.removeAll { $0.id == id }
         records.append(record)
@@ -1009,6 +1170,7 @@ final class ExtensionManager: NSObject {
         (["geolocation"], "location", "Know your location"),
         (["topSites"], "square.grid.2x2", "See the sites you visit most"),
         (["tabCapture", "desktopCapture"], "rectangle.dashed.badge.record", "Capture what’s on your screen"),
+        (["debugger"], "wrench.and.screwdriver", "Inspect and control pages using the debugger"),
         (["cookies"], "lock.shield", "Read and change cookies on sites it can access"),
     ]
 
@@ -1149,12 +1311,51 @@ final class ExtensionManager: NSObject {
         return digest.prefix(16).map { "\(letters[Int($0 >> 4)])\(letters[Int($0 & 0x0F)])" }.joined()
     }
 
+    /// Whether the extension has been explicitly approved by the user to run in Incognito windows.
+    func isAllowedInIncognito(_ id: String) -> Bool {
+        records.first(where: { $0.id == id })?.allowIncognito == true
+    }
+
+    /// Whether any enabled extension is explicitly approved for Incognito windows.
+    var hasIncognitoExtensions: Bool {
+        records.contains { $0.enabled && $0.allowIncognito == true }
+    }
+
+    /// Returns the window adapter representing `state` (its private adapter if Incognito).
+    func windowAdapter(for state: BrowserState?) -> BrowserWindowAdapter {
+        guard let state, state.isPrivate else { return windowAdapter }
+        let key = ObjectIdentifier(state)
+        if let existing = privateWindowAdapters[key] { return existing }
+        let created = BrowserWindowAdapter(browser: state)
+        privateWindowAdapters[key] = created
+        return created
+    }
+
+    /// Registers an Incognito window with the extension controller (WebKit exposes it ONLY to
+    /// extension contexts where `hasAccessToPrivateData == true`).
+    func registerPrivateWindow(_ state: BrowserState) {
+        guard state.isPrivate else { return }
+        let adapter = windowAdapter(for: state)
+        controller.didOpenWindow(adapter)
+        controller.didFocusWindow(adapter)
+    }
+
+    /// Unregisters a closing Incognito window from the extension controller.
+    func unregisterPrivateWindow(_ state: BrowserState) {
+        guard state.isPrivate else { return }
+        if let adapter = privateWindowAdapters.removeValue(forKey: ObjectIdentifier(state)) {
+            controller.didCloseWindow(adapter)
+        }
+    }
+
     // MARK: Toolbar actions
 
     func actions(for tab: Tab?) -> [ExtensionActionInfo] {
         let panels = SidePanelManager.shared
+        let isPrivate = tab?.browser?.isPrivate ?? false
         return records.compactMap { record in
             guard record.enabled, let context = contexts[record.id] else { return nil }
+            if isPrivate && record.allowIncognito != true { return nil }
             let manifest = context.webExtension.manifest
             let hasPanel = panels.hasPanel(record.id)
             // A Firefox extension whose only button is its sidebar still gets one here.
@@ -1211,12 +1412,16 @@ final class ExtensionManager: NSObject {
 
     func performAction(id: String) {
         guard let context = contexts[id] else { return }
-        if SidePanelManager.shared.actionTogglesPanel(id) {
+        let activeState = BrowserState.active
+        if activeState.isPrivate {
+            guard isAllowedInIncognito(id) else { return }
+        }
+        if !activeState.isPrivate, SidePanelManager.shared.actionTogglesPanel(id) {
             trace("performAction \(id) toggles side panel")
             SidePanelManager.shared.toggle(id)
             return
         }
-        let tab = browser.selectedTab
+        let tab = activeState.selectedTab
         if let tab { context.userGesturePerformed(in: tab) }
         trace("performAction \(id) presentsPopup=\(context.action(for: tab)?.presentsPopup ?? false)")
         context.performAction(for: tab)
@@ -1234,7 +1439,9 @@ final class ExtensionManager: NSObject {
     }
 
     func contextMenuItemsByExtension(for tab: Tab) -> [(extensionID: String, items: [NSMenuItem])] {
-        contexts.compactMap { id, context in
+        let isPrivate = tab.browser?.isPrivate ?? false
+        return contexts.compactMap { id, context in
+            if isPrivate && !context.hasAccessToPrivateData { return nil }
             let items = context.menuItems(for: tab)
             return items.isEmpty ? nil : (id, items)
         }
@@ -1284,6 +1491,7 @@ final class ExtensionManager: NSObject {
     }
     func didClose(_ tab: Tab) {
         controller.didCloseTab(tab, windowIsClosing: false)
+        guard tab.browser?.isPrivate != true else { return }
         SidePanelManager.shared.tabClosed(tab)
         ExtensionDebugger.shared.tabClosed(tab)
         ExtensionCapture.shared.tabClosed(tab)
@@ -1292,13 +1500,15 @@ final class ExtensionManager: NSObject {
     }
     func didActivate(_ tab: Tab, previous: Tab?) {
         controller.didActivateTab(tab, previousActiveTab: previous)
-        SidePanelManager.shared.selectedTabChanged()
+        if tab.browser?.isPrivate != true {
+            SidePanelManager.shared.selectedTabChanged()
+        }
     }
     func didChange(_ tab: Tab, properties: WKWebExtension.TabChangedProperties) {
         controller.didChangeTabProperties(properties, for: tab)
         // The toolbar shows the selected tab's actions; a background tab navigating changes
         // nothing in it, and shouldn't make it rebuild every extension's button.
-        if tab === browser.selectedTab, properties.contains(.URL) || properties.contains(.loading) { revision += 1 }
+        if tab === tab.browser?.selectedTab, properties.contains(.URL) || properties.contains(.loading) { revision += 1 }
     }
 }
 
@@ -1416,13 +1626,18 @@ extension ExtensionManager: WKWebExtensionControllerDelegate {
     func webExtensionController(
         _ controller: WKWebExtensionController, openWindowsFor extensionContext: WKWebExtensionContext
     ) -> [any WKWebExtensionWindow] {
-        [windowAdapter]
+        guard extensionContext.hasAccessToPrivateData else { return [windowAdapter] }
+        let livePrivate = privateWindowAdapters.values.filter { $0.browserRef != nil }
+        return [windowAdapter] + livePrivate
     }
 
     func webExtensionController(
         _ controller: WKWebExtensionController, focusedWindowFor extensionContext: WKWebExtensionContext
     ) -> (any WKWebExtensionWindow)? {
-        windowAdapter
+        if extensionContext.hasAccessToPrivateData, BrowserState.active.isPrivate {
+            return windowAdapter(for: BrowserState.active)
+        }
+        return windowAdapter
     }
 
     func webExtensionController(
@@ -1444,8 +1659,18 @@ extension ExtensionManager: WKWebExtensionControllerDelegate {
         trace("openNewTab \(configuration.url?.absoluteString ?? "-")")
         let parent = configuration.parentTab as? Tab
         let index = configuration.index == NSNotFound ? nil : configuration.index
-        let tab = browser.newTab(
-            url: configuration.url, select: configuration.shouldBeActive, after: parent,
+        let targetBrowser: BrowserState = {
+            if extensionContext.hasAccessToPrivateData,
+               let win = configuration.window as? BrowserWindowAdapter, win.browser.isPrivate {
+                return win.browser
+            }
+            if extensionContext.hasAccessToPrivateData, let p = parent?.browser, p.isPrivate {
+                return p
+            }
+            return browser
+        }()
+        let tab = targetBrowser.newTab(
+            url: configuration.url, select: configuration.shouldBeActive, after: parent?.browser === targetBrowser ? parent : nil,
             extensionIndex: index, pinned: configuration.shouldBePinned
         )
         tab.readerModeRequested = configuration.shouldReaderModeBeActive
@@ -1458,13 +1683,13 @@ extension ExtensionManager: WKWebExtensionControllerDelegate {
         for extensionContext: WKWebExtensionContext, completionHandler: @escaping ((any WKWebExtensionWindow)?, (any Error)?) -> Void
     ) {
         trace("openNewWindow type=\(configuration.windowType.rawValue) urls=\(configuration.tabURLs) tabs=\(configuration.tabs.count) private=\(configuration.shouldBePrivate)")
-        // An Incognito window really opens, but extensions don't run in Incognito, so the
-        // extension gets no window back (as in Chrome without "Allow in Incognito").
         if configuration.shouldBePrivate {
             if let delegate = AppDelegate.shared {
                 let urls = configuration.tabURLs
                 let incognito = delegate.openIncognitoWindow(url: urls.first)
                 for url in urls.dropFirst() { incognito.newTab(url: url, select: false) }
+                completionHandler(extensionContext.hasAccessToPrivateData ? windowAdapter(for: incognito) : nil, nil)
+                return
             }
             completionHandler(nil, nil)
             return

@@ -4,7 +4,11 @@ import WebKit
 /// Native backing for blocking `webRequest` listeners and Firefox's `webRequest.filterResponseData`:
 /// - `webRequest.onBeforeRequest` blocking (`cancel`, `redirectUrl`)
 /// - `webRequest.onBeforeSendHeaders` blocking (`cancel`, `requestHeaders`)
-/// - `webRequest.onHeadersReceived` blocking (`cancel`, `redirectUrl`, `responseHeaders`)
+/// - `webRequest.onHeadersReceived` blocking (`cancel`, `redirectUrl`, `responseHeaders`). For
+///   in-page requests every header change applies. For navigations WebKit has already read the
+///   response, so only some can: `Content-Disposition: attachment` (downloads), added `Set-Cookie`
+///   (stored), and `Content-Type` (a GET document is fetched again and shown as that type); the
+///   rest are ignored and logged (`navigationHeaderEffects`).
 /// - `webRequest.onAuthRequired` blocking (`authCredentials`, `cancel`)
 /// - `webRequest.filterResponseData` (`StreamFilter`: `onstart`, `ondata`, `onstop`, `onerror`,
 ///   `write`, `close`, `disconnect`, `suspend`, `resume`)
@@ -74,23 +78,48 @@ final class ExtensionWebRequestBlocking: NSObject {
         let createdAt: Date
     }
 
+    private struct NotifiedRequest {
+        let url: URL
+        weak var tab: Tab?
+        var extensionIDs: Set<String>
+        let createdAt: Date
+    }
+
     private struct ReissuedRequest {
         let url: String
         let headers: [String: String]
         let expires: Date
     }
 
+    private struct PageRequestContext {
+        let webViewID: ObjectIdentifier?
+        let frameOrigin: URL?
+        let url: URL
+        let method: String
+        let resourceType: String
+        let modifiedHeaders: [[String: String]]?
+        let isMainFrame: Bool
+        weak var tab: Tab?
+        let createdAt: Date
+    }
+
     private var listeners: [Phase: [Listener]] = [:]
     private var pendingBlocking: [Int: (extensionID: String, resume: ([String: Any]?) -> Void)] = [:]
+    private var notifiedRequests: [String: NotifiedRequest] = [:]
     private var attachedFilters: [String: [AttachedFilter]] = [:]
     private var pendingFilters: [String: (extensionID: String, resume: (Data?) -> Void)] = [:]
+    private var pendingPageRequests: [String: PageRequestContext] = [:]
     private var activeNavigationRequests: [ObjectIdentifier: (requestID: String, url: String)] = [:]
+    /// Each tab's latest main-frame request, to know whether its document can be fetched again
+    /// for a response filter (only a plain GET can).
+    private var mainFrameRequests: [ObjectIdentifier: (url: String, method: String)] = [:]
     private var reissuedRequests: [ReissuedRequest] = []
     private var redirectCounts: [ObjectIdentifier: (count: Int, lastAt: Date)] = [:]
     private var nextRequestID = 1
 
     private let controllers = NSHashTable<WKUserContentController>.weakObjects()
     private var installedScript: WKUserScript?
+    private var installedRelayScript: WKUserScript?
     private var pageHookInstalled = false
 
     /// Optional test hooks to intercept dispatch without a live `WKWebExtensionContext`.
@@ -175,6 +204,11 @@ final class ExtensionWebRequestBlocking: NSObject {
             if kept.isEmpty { attachedFilters.removeValue(forKey: reqID) }
             else { attachedFilters[reqID] = kept }
         }
+        for (reqID, var record) in notifiedRequests {
+            record.extensionIDs.remove(extensionID)
+            if record.extensionIDs.isEmpty { notifiedRequests.removeValue(forKey: reqID) }
+            else { notifiedRequests[reqID] = record }
+        }
         for (reqID, entry) in pendingFilters where entry.extensionID == extensionID {
             pendingFilters.removeValue(forKey: reqID)
             entry.resume(nil)
@@ -201,14 +235,37 @@ final class ExtensionWebRequestBlocking: NSObject {
         entry.resume(response)
     }
 
-    func attachResponseFilter(requestID: String, extensionID: String) {
+    private func recordNotifiedRequest(requestID: String, url: URL, tab: Tab?, extensionID: String) {
+        let cutoff = Date().addingTimeInterval(-60)
+        notifiedRequests = notifiedRequests.filter { $0.value.createdAt >= cutoff }
+        if var existing = notifiedRequests[requestID] {
+            existing.extensionIDs.insert(extensionID)
+            notifiedRequests[requestID] = existing
+        } else {
+            notifiedRequests[requestID] = NotifiedRequest(
+                url: url, tab: tab, extensionIDs: [extensionID], createdAt: Date()
+            )
+        }
+    }
+
+    @discardableResult
+    func attachResponseFilter(requestID: String, extensionID: String, context: WKWebExtensionContext? = nil) -> Bool {
         let cutoff = Date().addingTimeInterval(-60)
         attachedFilters = attachedFilters.filter { !$0.value.allSatisfy { $0.createdAt < cutoff } }
+        notifiedRequests = notifiedRequests.filter { $0.value.createdAt >= cutoff }
+        guard let record = notifiedRequests[requestID], record.extensionIDs.contains(extensionID) else {
+            return false
+        }
+        if requestResolverOverride == nil && filterResolverOverride == nil {
+            let ctx = context ?? ExtensionManager.shared.contexts[extensionID]
+            guard let ctx, ctx.hasAccess(to: record.url, in: record.tab) else { return false }
+        }
         var list = attachedFilters[requestID] ?? []
         if !list.contains(where: { $0.extensionID == extensionID }) {
             list.append(AttachedFilter(extensionID: extensionID, createdAt: Date()))
             attachedFilters[requestID] = list
         }
+        return true
     }
 
     func hasAttachedFilter(requestID: String) -> Bool {
@@ -306,7 +363,7 @@ final class ExtensionWebRequestBlocking: NSObject {
         let tabIndex = tab.flatMap { target in
             BrowserState.shared.allTabs.firstIndex { $0 === target }
         }
-        let reqID = "tuff-wr-\(nextID())"
+        let reqID = newRequestID()
         let method = (request.httpMethod ?? "GET").uppercased()
         let baseDetails: [String: Any] = [
             "requestId": reqID,
@@ -375,6 +432,13 @@ final class ExtensionWebRequestBlocking: NSObject {
     }
 
     @MainActor
+    /// Notes a tab's main-frame request (its method), for `resolveNavigationResponse`.
+    func noteMainFrameRequest(_ request: URLRequest, in webView: WKWebView) {
+        guard let url = request.url else { return }
+        mainFrameRequests[ObjectIdentifier(webView)] = (url.absoluteString, (request.httpMethod ?? "GET").uppercased())
+    }
+
+    @MainActor
     func resolveNavigationResponse(
         response: URLResponse,
         isMainFrame: Bool,
@@ -387,7 +451,8 @@ final class ExtensionWebRequestBlocking: NSObject {
         }
         let resourceType = isMainFrame ? "main_frame" : "sub_frame"
         let tracked = webView.flatMap { activeNavigationRequests.removeValue(forKey: ObjectIdentifier($0)) }
-        let reqID = (tracked?.url == url.absoluteString) ? (tracked?.requestID ?? "tuff-wr-\(nextID())") : "tuff-wr-\(nextID())"
+        let requestMethod = isMainFrame ? webView.flatMap { mainFrameRequests.removeValue(forKey: ObjectIdentifier($0)) }?.method : nil
+        let reqID = (tracked?.url == url.absoluteString) ? (tracked?.requestID ?? newRequestID()) : newRequestID()
 
         let matches = matchingListeners(phase: .headersReceived, url: url, types: [resourceType])
         let preAttachedFilter = hasAttachedFilter(requestID: reqID)
@@ -396,7 +461,8 @@ final class ExtensionWebRequestBlocking: NSObject {
         let http = response as? HTTPURLResponse
         let statusCode = http?.statusCode ?? 200
         let statusLine = "HTTP/1.1 \(statusCode) \(HTTPURLResponse.localizedString(forStatusCode: statusCode))"
-        var workingHeaders = Self.headerArray(from: http?.allHeaderFields ?? [:])
+        let originalHeaders = Self.headerArray(from: http?.allHeaderFields ?? [:])
+        var workingHeaders = originalHeaders
         var headersModified = false
 
         let tabIndex = tab.flatMap { target in
@@ -405,7 +471,7 @@ final class ExtensionWebRequestBlocking: NSObject {
         let baseDetails: [String: Any] = [
             "requestId": reqID,
             "url": url.absoluteString,
-            "method": "GET",
+            "method": requestMethod ?? "GET",
             "frameId": isMainFrame ? 0 : 1,
             "parentFrameId": isMainFrame ? -1 : 0,
             "type": resourceType,
@@ -438,8 +504,10 @@ final class ExtensionWebRequestBlocking: NSObject {
 
         // If a Firefox StreamFilter was attached (in onBeforeRequest or onHeadersReceived),
         // fetch the document body with the tab's cookies, stream it through the filter, and load it.
+        // WebKit gives no access to the body it is receiving, so this is a second request: only
+        // for a GET (a POST sent again could repeat what it did; it is shown unfiltered instead).
         if isMainFrame, hasAttachedFilter(requestID: reqID) {
-            if let fetched = await fetchWithTabCookies(url: url, webView: webView) {
+            if requestMethod == "GET", let fetched = await fetchWithTabCookies(url: url, webView: webView) {
                 let filtered = await applyResponseFilter(requestID: reqID, data: fetched.data)
                 let contentType = Self.headerValue("content-type", in: workingHeaders)
                 let (mime, enc) = Self.parseContentType(contentType, fallbackMime: response.mimeType ?? fetched.mimeType, fallbackEncoding: response.textEncodingName ?? fetched.encoding)
@@ -449,18 +517,55 @@ final class ExtensionWebRequestBlocking: NSObject {
         }
 
         if headersModified {
-            if let disp = Self.headerValue("content-disposition", in: workingHeaders),
-               disp.lowercased().hasPrefix("attachment") {
-                return .download
+            let effects = Self.navigationHeaderEffects(original: originalHeaders, modified: workingHeaders)
+            if !effects.ignored.isEmpty {
+                ExtensionManager.shared.trace("webRequest: \(effects.ignored.sorted().joined(separator: ", ")) can't be changed on a navigation in Tuff (\(url.absoluteString))")
+            }
+            if let store = webView?.configuration.websiteDataStore.httpCookieStore {
+                for cookie in effects.addedCookies.flatMap({ HTTPCookie.cookies(withResponseHeaderFields: ["Set-Cookie": $0], for: url) }) {
+                    await withCheckedContinuation { cont in store.setCookie(cookie) { cont.resume() } }
+                }
+            }
+            if effects.download { return .download }
+            if let type = effects.contentType, isMainFrame, requestMethod == "GET",
+               let fetched = await fetchWithTabCookies(url: url, webView: webView) {
+                let (mime, enc) = Self.parseContentType(type, fallbackMime: fetched.mimeType, fallbackEncoding: fetched.encoding)
+                return .loadFiltered(data: fetched.data, mimeType: mime, encoding: enc, baseURL: url)
             }
         }
         return .allow
+    }
+
+    /// What an extension's changed response headers can do to a navigation, whose response
+    /// WebKit has already read: whether it becomes a download, `Set-Cookie` values it added,
+    /// a new `Content-Type`, and the names of the changes that can't take effect.
+    static func navigationHeaderEffects(
+        original: [[String: String]], modified: [[String: String]]
+    ) -> (download: Bool, addedCookies: [String], contentType: String?, ignored: Set<String>) {
+        func values(_ list: [[String: String]]) -> [String: [String]] {
+            var map: [String: [String]] = [:]
+            for header in list { map[(header["name"] ?? "").lowercased(), default: []].append(header["value"] ?? "") }
+            return map
+        }
+        let before = values(original), after = values(modified)
+        let changed = Set(before.keys).union(after.keys).filter { before[$0] != after[$0] }
+        let disposition = after["content-disposition"]?.first?.lowercased()
+        let download = changed.contains("content-disposition") && disposition?.hasPrefix("attachment") == true
+        let addedCookies = (after["set-cookie"] ?? []).filter { !(before["set-cookie"] ?? []).contains($0) }
+        let contentType = changed.contains("content-type") ? after["content-type"]?.first : nil
+        var ignored = changed
+        if download { ignored.remove("content-disposition") }
+        // Removed cookies can't be taken back; added ones are stored.
+        if (before["set-cookie"] ?? []).allSatisfy({ (after["set-cookie"] ?? []).contains($0) }) { ignored.remove("set-cookie") }
+        if contentType != nil { ignored.remove("content-type") }
+        return (download, addedCookies, contentType, ignored)
     }
 
     // MARK: Firefox webRequest.filterResponseData execution
 
     @MainActor
     func applyResponseFilter(requestID: String, data: Data) async -> Data {
+        notifiedRequests.removeValue(forKey: requestID)
         guard let filters = attachedFilters.removeValue(forKey: requestID), !filters.isEmpty else {
             return data
         }
@@ -510,7 +615,10 @@ final class ExtensionWebRequestBlocking: NSObject {
         method: String,
         headers: [[String: Any]],
         resourceType: String,
-        tab: Tab?
+        tab: Tab?,
+        isMainFrame: Bool = true,
+        frameOrigin: URL? = nil,
+        webView: WKWebView? = nil
     ) async -> [String: Any] {
         guard let url = URL(string: urlString), let scheme = url.scheme?.lowercased(),
               scheme == "http" || scheme == "https" else {
@@ -527,21 +635,23 @@ final class ExtensionWebRequestBlocking: NSObject {
         let tabIndex = tab.flatMap { target in
             BrowserState.shared.allTabs.firstIndex { $0 === target }
         }
-        let reqID = "tuff-wr-\(nextID())"
-        let baseDetails: [String: Any] = [
+        let reqID = newRequestID()
+        var baseDetails: [String: Any] = [
             "requestId": reqID,
             "url": url.absoluteString,
             "method": method.uppercased(),
-            "frameId": 0,
-            "parentFrameId": -1,
+            "frameId": isMainFrame ? 0 : 1,
+            "parentFrameId": isMainFrame ? -1 : 0,
             "type": type,
             "timeStamp": Date().timeIntervalSince1970 * 1000,
         ]
+        if let frameOrigin { baseDetails["initiator"] = Self.originString(frameOrigin) }
 
         for listener in beforeMatches {
-            guard let reply = await queryListener(phase: .beforeRequest, listener: listener, url: url, tab: tab, tabIndex: tabIndex, details: baseDetails) else {
-                continue
-            }
+            guard let reply = await queryListener(
+                phase: .beforeRequest, listener: listener, url: url, tab: tab, tabIndex: tabIndex,
+                details: baseDetails, frameOrigin: frameOrigin
+            ) else { continue }
             if reply["cancel"] as? Bool == true {
                 attachedFilters.removeValue(forKey: reqID)
                 return ["action": "cancel", "requestId": reqID]
@@ -558,9 +668,10 @@ final class ExtensionWebRequestBlocking: NSObject {
         for listener in headerMatches {
             var details = baseDetails
             details["requestHeaders"] = workingHeaders
-            guard let reply = await queryListener(phase: .beforeSendHeaders, listener: listener, url: url, tab: tab, tabIndex: tabIndex, details: details) else {
-                continue
-            }
+            guard let reply = await queryListener(
+                phase: .beforeSendHeaders, listener: listener, url: url, tab: tab, tabIndex: tabIndex,
+                details: details, frameOrigin: frameOrigin
+            ) else { continue }
             if reply["cancel"] as? Bool == true {
                 attachedFilters.removeValue(forKey: reqID)
                 return ["action": "cancel", "requestId": reqID]
@@ -571,13 +682,136 @@ final class ExtensionWebRequestBlocking: NSObject {
             }
         }
 
-        var result: [String: Any] = [
+        let needsResponseHook = !respMatches.isEmpty || hasAttachedFilter(requestID: reqID)
+        prunePageRequests()
+        if modifiedHeaders || needsResponseHook {
+            pendingPageRequests[reqID] = PageRequestContext(
+                webViewID: webView.map(ObjectIdentifier.init),
+                frameOrigin: frameOrigin,
+                url: url,
+                method: method.uppercased(),
+                resourceType: type,
+                modifiedHeaders: modifiedHeaders ? workingHeaders : nil,
+                isMainFrame: isMainFrame,
+                tab: tab,
+                createdAt: Date()
+            )
+        }
+        // Never return extension-modified request headers to page JS: apply them natively instead.
+        if modifiedHeaders {
+            return [
+                "action": "proxy",
+                "requestId": reqID,
+                "needsResponseHook": needsResponseHook,
+            ]
+        }
+        return [
             "action": "allow",
             "requestId": reqID,
-            "needsResponseHook": !respMatches.isEmpty || hasAttachedFilter(requestID: reqID),
+            "needsResponseHook": needsResponseHook,
         ]
-        if modifiedHeaders { result["requestHeaders"] = workingHeaders }
-        return result
+    }
+
+    /// Executes an in-page fetch/XHR natively when an extension modified `requestHeaders`, so
+    /// added headers (e.g. `Authorization`) are never revealed to page script. Enforces CORS
+    /// against the asking frame's security origin before returning the response.
+    @MainActor
+    func executePageProxy(
+        requestID: String,
+        bodyBase64: String?,
+        credentials: String,
+        frameOrigin: URL?,
+        webView: WKWebView?
+    ) async -> [String: Any] {
+        prunePageRequests()
+        guard let ctx = pendingPageRequests.removeValue(forKey: requestID),
+              ctx.webViewID == webView.map(ObjectIdentifier.init),
+              Self.originsEqual(ctx.frameOrigin, frameOrigin),
+              let headers = ctx.modifiedHeaders else {
+            return ["ok": false, "error": "Invalid proxy request"]
+        }
+        var req = URLRequest(url: ctx.url)
+        req.httpMethod = ctx.method
+        req.httpShouldHandleCookies = false
+        for item in headers {
+            if let name = item["name"], !name.isEmpty {
+                req.addValue(item["value"] ?? "", forHTTPHeaderField: name)
+            }
+        }
+        if let bodyBase64, !bodyBase64.isEmpty, ctx.method != "GET", ctx.method != "HEAD" {
+            req.httpBody = Data(base64Encoded: bodyBase64)
+        }
+        let sameOrigin = Self.originsEqual(frameOrigin, ctx.url)
+        if let frameOrigin {
+            req.setValue(Self.originString(frameOrigin), forHTTPHeaderField: "Origin")
+        }
+        let sendCookies = credentials == "include" || (credentials == "same-origin" && sameOrigin)
+        let cookieStore = webView?.configuration.websiteDataStore.httpCookieStore
+        if sendCookies, let cookieStore, req.value(forHTTPHeaderField: "Cookie") == nil {
+            let cookies: [HTTPCookie] = await withCheckedContinuation { cont in
+                cookieStore.getAllCookies { cont.resume(returning: $0) }
+            }
+            for (k, v) in HTTPCookie.requestHeaderFields(with: FaviconStore.cookies(cookies, for: ctx.url)) {
+                req.setValue(v, forHTTPHeaderField: k)
+            }
+        }
+        guard let (rawData, http) = await Self.refetchAnyStatus(req) else {
+            return ["ok": false, "error": "Network error"]
+        }
+        let statusLine = "HTTP/1.1 \(http.statusCode) \(HTTPURLResponse.localizedString(forStatusCode: http.statusCode))"
+        let origRespHeaders = Self.headerArray(from: http.allHeaderFields)
+        let postDecision = await resolvePageHeadersReceived(
+            requestID: requestID,
+            urlString: http.url?.absoluteString ?? ctx.url.absoluteString,
+            method: ctx.method,
+            statusCode: http.statusCode,
+            statusLine: statusLine,
+            responseHeaders: origRespHeaders,
+            resourceType: ctx.resourceType,
+            tab: ctx.tab,
+            isMainFrame: ctx.isMainFrame,
+            frameOrigin: frameOrigin
+        )
+        if postDecision["action"] as? String == "cancel" {
+            return ["ok": false, "error": "Cancelled"]
+        }
+        var finalHeaders = (postDecision["responseHeaders"] as? [[String: String]]) ?? origRespHeaders
+        if !sameOrigin {
+            let acao = Self.headerValue("access-control-allow-origin", in: finalHeaders)
+            let expectedOrigin = frameOrigin.map(Self.originString) ?? ""
+            let originAllowed: Bool
+            if sendCookies {
+                let acac = Self.headerValue("access-control-allow-credentials", in: finalHeaders)?.lowercased() == "true"
+                originAllowed = acac && acao == expectedOrigin && !expectedOrigin.isEmpty
+            } else {
+                originAllowed = acao == "*" || (acao == expectedOrigin && !expectedOrigin.isEmpty)
+            }
+            guard originAllowed else {
+                return ["ok": false, "error": "Blocked by CORS policy"]
+            }
+            let exposed = Set(
+                (Self.headerValue("access-control-expose-headers", in: finalHeaders) ?? "")
+                    .split(separator: ",")
+                    .map { $0.trimmingCharacters(in: .whitespaces).lowercased() }
+            )
+            let safe: Set<String> = ["cache-control", "content-language", "content-length", "content-type", "expires", "last-modified", "pragma"]
+            finalHeaders = finalHeaders.filter { item in
+                let lower = (item["name"] ?? "").lowercased()
+                return safe.contains(lower) || exposed.contains(lower) || (exposed.contains("*") && !sendCookies)
+            }
+        }
+        var body = rawData
+        if postDecision["filterActive"] as? Bool == true {
+            body = await applyResponseFilter(requestID: requestID, data: body)
+        }
+        return [
+            "ok": true,
+            "status": http.statusCode,
+            "statusText": HTTPURLResponse.localizedString(forStatusCode: http.statusCode),
+            "url": http.url?.absoluteString ?? ctx.url.absoluteString,
+            "headers": finalHeaders,
+            "bodyBase64": body.base64EncodedString(),
+        ]
     }
 
     @MainActor
@@ -589,7 +823,9 @@ final class ExtensionWebRequestBlocking: NSObject {
         statusLine: String,
         responseHeaders: [[String: Any]],
         resourceType: String,
-        tab: Tab?
+        tab: Tab?,
+        isMainFrame: Bool = true,
+        frameOrigin: URL? = nil
     ) async -> [String: Any] {
         guard let url = URL(string: urlString) else {
             return ["action": "allow", "filterActive": hasAttachedFilter(requestID: requestID)]
@@ -602,24 +838,26 @@ final class ExtensionWebRequestBlocking: NSObject {
         var workingHeaders = Self.normalizeHeaders(responseHeaders)
         var modifiedHeaders = false
 
-        let baseDetails: [String: Any] = [
+        var baseDetails: [String: Any] = [
             "requestId": requestID,
             "url": url.absoluteString,
             "method": method.uppercased(),
-            "frameId": 0,
-            "parentFrameId": -1,
+            "frameId": isMainFrame ? 0 : 1,
+            "parentFrameId": isMainFrame ? -1 : 0,
             "type": type,
             "timeStamp": Date().timeIntervalSince1970 * 1000,
             "statusCode": statusCode,
             "statusLine": statusLine,
         ]
+        if let frameOrigin { baseDetails["initiator"] = Self.originString(frameOrigin) }
 
         for listener in matches {
             var details = baseDetails
             details["responseHeaders"] = workingHeaders
-            guard let reply = await queryListener(phase: .headersReceived, listener: listener, url: url, tab: tab, tabIndex: tabIndex, details: details) else {
-                continue
-            }
+            guard let reply = await queryListener(
+                phase: .headersReceived, listener: listener, url: url, tab: tab, tabIndex: tabIndex,
+                details: details, frameOrigin: frameOrigin
+            ) else { continue }
             if reply["cancel"] as? Bool == true {
                 attachedFilters.removeValue(forKey: requestID)
                 return ["action": "cancel"]
@@ -643,7 +881,40 @@ final class ExtensionWebRequestBlocking: NSObject {
         return result
     }
 
+    private func prunePageRequests() {
+        let cutoff = Date().addingTimeInterval(-60)
+        pendingPageRequests = pendingPageRequests.filter { $0.value.createdAt >= cutoff }
+    }
+
+    static func originURL(from securityOrigin: WKSecurityOrigin) -> URL? {
+        let proto = securityOrigin.protocol.lowercased()
+        guard (proto == "http" || proto == "https"), !securityOrigin.host.isEmpty else { return nil }
+        var comps = URLComponents()
+        comps.scheme = proto
+        comps.host = securityOrigin.host
+        if securityOrigin.port > 0 { comps.port = securityOrigin.port }
+        comps.path = "/"
+        return comps.url
+    }
+
+    static func originString(_ url: URL) -> String {
+        guard let scheme = url.scheme?.lowercased(), let host = url.host?.lowercased() else { return "" }
+        let defaultPort = scheme == "https" ? 443 : (scheme == "http" ? 80 : nil)
+        if let port = url.port, port != defaultPort { return "\(scheme)://\(host):\(port)" }
+        return "\(scheme)://\(host)"
+    }
+
+    static func originsEqual(_ a: URL?, _ b: URL?) -> Bool {
+        guard let a, let b else { return a == nil && b == nil }
+        let sa = originString(a), sb = originString(b)
+        return !sa.isEmpty && sa == sb
+    }
+
     // MARK: Internals
+
+    private func newRequestID() -> String {
+        "tuff-wr-\(UUID().uuidString.lowercased())"
+    }
 
     private func nextID() -> Int {
         let id = nextRequestID
@@ -668,13 +939,21 @@ final class ExtensionWebRequestBlocking: NSObject {
         url: URL,
         tab: Tab?,
         tabIndex: Int?,
-        details: [String: Any]
+        details: [String: Any],
+        frameOrigin: URL? = nil
     ) async -> [String: Any]? {
         if let override = requestResolverOverride {
+            if let reqID = details["requestId"] as? String {
+                recordNotifiedRequest(requestID: reqID, url: url, tab: tab, extensionID: listener.extensionID)
+            }
             return await override(phase, listener.extensionID, details)
         }
         guard let context = ExtensionManager.shared.contexts[listener.extensionID],
               context.hasAccess(to: url, in: tab) else { return nil }
+        if let frameOrigin, !context.hasAccess(to: frameOrigin, in: tab) { return nil }
+        if let reqID = details["requestId"] as? String {
+            recordNotifiedRequest(requestID: reqID, url: url, tab: tab, extensionID: listener.extensionID)
+        }
         return await askExtension(phase: phase, extensionID: listener.extensionID, details: details, tabIndex: tabIndex)
     }
 
@@ -727,31 +1006,93 @@ final class ExtensionWebRequestBlocking: NSObject {
         return true
     }
 
+    /// A session with no cookie jar, cache or credential store of its own: the only cookies a
+    /// refetch sends are the tab's, matched by `FaviconStore.cookies` (host-only cookies stay on
+    /// their host, paths match on `/` boundaries), and it never follows a redirect, which would
+    /// carry the Cookie header to wherever it points.
+    private static let refetchSession: URLSession = {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.httpCookieStorage = nil
+        configuration.httpShouldSetCookies = false
+        configuration.urlCredentialStorage = nil
+        configuration.urlCache = nil
+        configuration.timeoutIntervalForRequest = 30
+        return URLSession(configuration: configuration, delegate: NoRedirects(), delegateQueue: nil)
+    }()
+
+    private final class NoRedirects: NSObject, URLSessionTaskDelegate {
+        func urlSession(
+            _ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+            newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void
+        ) {
+            completionHandler(nil)
+        }
+    }
+
+    /// The most a refetched document may be; bigger ones are shown unfiltered.
+    static let refetchLimit = 32 << 20
+
+    @MainActor
     private func fetchWithTabCookies(url: URL, webView: WKWebView?) async -> (data: Data, mimeType: String, encoding: String)? {
         var req = URLRequest(url: url)
+        req.httpShouldHandleCookies = false
         if let ua = webView?.customUserAgent, !ua.isEmpty {
             req.setValue(ua, forHTTPHeaderField: "User-Agent")
         }
-        if let cookieStore = webView?.configuration.websiteDataStore.httpCookieStore {
+        let cookieStore = webView?.configuration.websiteDataStore.httpCookieStore
+        if let cookieStore {
             let cookies: [HTTPCookie] = await withCheckedContinuation { cont in
                 cookieStore.getAllCookies { cont.resume(returning: $0) }
             }
-            let matching = cookies.filter { cookie in
-                guard let host = url.host?.lowercased() else { return false }
-                let cd = cookie.domain.lowercased()
-                let bare = cd.hasPrefix(".") ? String(cd.dropFirst()) : cd
-                guard host == bare || host.hasSuffix("." + bare) else { return false }
-                let path = url.path.isEmpty ? "/" : url.path
-                guard path.hasPrefix(cookie.path) else { return false }
-                if cookie.isSecure && url.scheme?.lowercased() != "https" { return false }
-                return true
-            }
-            for (k, v) in HTTPCookie.requestHeaderFields(with: matching) {
+            for (k, v) in HTTPCookie.requestHeaderFields(with: FaviconStore.cookies(cookies, for: url)) {
                 req.setValue(v, forHTTPHeaderField: k)
             }
         }
-        guard let (data, resp) = try? await URLSession.shared.data(for: req) else { return nil }
-        return (data, resp.mimeType ?? "text/html", resp.textEncodingName ?? "utf-8")
+        guard let (data, http) = await Self.refetch(req) else { return nil }
+        // The page shown is this response, so its cookies are the ones to keep.
+        if let cookieStore, let fields = http.allHeaderFields as? [String: String] {
+            for cookie in HTTPCookie.cookies(withResponseHeaderFields: fields, for: url) {
+                await withCheckedContinuation { cont in cookieStore.setCookie(cookie) { cont.resume() } }
+            }
+        }
+        return (data, http.mimeType ?? "text/html", http.textEncodingName ?? "utf-8")
+    }
+
+    /// Reads a 2xx response of at most `refetchLimit` bytes, off the main actor.
+    private nonisolated static func refetch(_ request: URLRequest) async -> (Data, HTTPURLResponse)? {
+        guard let (bytes, response) = try? await refetchSession.bytes(for: request),
+              let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
+              http.expectedContentLength <= Int64(refetchLimit) else { return nil }
+        var data = Data()
+        if http.expectedContentLength > 0 { data.reserveCapacity(Int(http.expectedContentLength)) }
+        do {
+            for try await byte in bytes {
+                data.append(byte)
+                if data.count > refetchLimit { return nil }
+            }
+        } catch {
+            return nil
+        }
+        return (data, http)
+    }
+
+    /// Reads an HTTP response of any status (up to `refetchLimit` bytes), off the main actor, for
+    /// native execution of header-modified in-page fetch/XHR requests.
+    private nonisolated static func refetchAnyStatus(_ request: URLRequest) async -> (Data, HTTPURLResponse)? {
+        guard let (bytes, response) = try? await refetchSession.bytes(for: request),
+              let http = response as? HTTPURLResponse,
+              http.expectedContentLength <= Int64(refetchLimit) else { return nil }
+        var data = Data()
+        if http.expectedContentLength > 0 { data.reserveCapacity(Int(http.expectedContentLength)) }
+        do {
+            for try await byte in bytes {
+                data.append(byte)
+                if data.count > refetchLimit { return nil }
+            }
+        } catch {
+            return nil
+        }
+        return (data, http)
     }
 
     // MARK: On-demand page hook installation
@@ -761,22 +1102,28 @@ final class ExtensionWebRequestBlocking: NSObject {
         guard needed != pageHookInstalled else { return }
         pageHookInstalled = needed
         if needed {
-            let script = WKUserScript(source: Self.pageHookScript, injectionTime: .atDocumentStart, forMainFrameOnly: false, in: .page)
-            installedScript = script
+            let pageScript = WKUserScript(source: Self.pageHookScript, injectionTime: .atDocumentStart, forMainFrameOnly: false, in: .page)
+            let relayScript = WKUserScript(source: Self.isolatedRelayScript, injectionTime: .atDocumentStart, forMainFrameOnly: false, in: WebEngine.scriptWorld)
+            installedScript = pageScript
+            installedRelayScript = relayScript
             for controller in controllers.allObjects {
                 installPageHook(into: controller)
             }
             for tab in BrowserState.shared.allTabs {
                 guard let webView = tab.webView, tab.hostExtension == nil else { continue }
+                webView.evaluateJavaScript(Self.isolatedRelayScript, in: nil, in: WebEngine.scriptWorld) { _ in }
                 webView.evaluateJavaScript(Self.pageHookScript, in: nil, in: .page) { _ in }
             }
         } else {
-            let oldScript = installedScript
+            let oldPageScript = installedScript
+            let oldRelayScript = installedRelayScript
             installedScript = nil
+            installedRelayScript = nil
             for controller in controllers.allObjects {
-                controller.removeScriptMessageHandler(forName: Self.messageHandlerName, contentWorld: .page)
-                if let oldScript, controller.responds(to: Self.removeScriptSelector) {
-                    controller.perform(Self.removeScriptSelector, with: oldScript)
+                controller.removeScriptMessageHandler(forName: Self.messageHandlerName, contentWorld: WebEngine.scriptWorld)
+                if controller.responds(to: Self.removeScriptSelector) {
+                    if let oldPageScript { controller.perform(Self.removeScriptSelector, with: oldPageScript) }
+                    if let oldRelayScript { controller.perform(Self.removeScriptSelector, with: oldRelayScript) }
                 }
             }
             for tab in BrowserState.shared.allTabs {
@@ -787,8 +1134,11 @@ final class ExtensionWebRequestBlocking: NSObject {
     }
 
     private func installPageHook(into controller: WKUserContentController) {
-        controller.removeScriptMessageHandler(forName: Self.messageHandlerName, contentWorld: .page)
-        controller.addScriptMessageHandler(self, contentWorld: .page, name: Self.messageHandlerName)
+        controller.removeScriptMessageHandler(forName: Self.messageHandlerName, contentWorld: WebEngine.scriptWorld)
+        controller.addScriptMessageHandler(self, contentWorld: WebEngine.scriptWorld, name: Self.messageHandlerName)
+        if let relay = installedRelayScript {
+            controller.addUserScript(relay)
+        }
         if let script = installedScript {
             controller.addUserScript(script)
         }
@@ -875,6 +1225,28 @@ final class ExtensionWebRequestBlocking: NSObject {
 
     // MARK: In-page interception script (only injected while blocking listeners exist)
 
+    /// Runs in `WebEngine.scriptWorld` (isolated from page JS) so the native message handler is
+    /// never exposed in the page's `window.webkit.messageHandlers`.
+    static let isolatedRelayScript = #"""
+    (() => {
+      if (window.__tuffWRRelayInstalled) return;
+      window.__tuffWRRelayInstalled = true;
+      window.addEventListener('__tuffWRReq', (ev) => {
+        const detail = ev && ev.detail;
+        if (!detail || typeof detail.id !== 'string') return;
+        const respond = (result) => {
+          window.dispatchEvent(new CustomEvent('__tuffWRResp', { detail: { id: detail.id, result } }));
+        };
+        try {
+          window.webkit.messageHandlers.__tuffWebRequestBlocking.postMessage(detail.payload)
+            .then(respond, () => respond({ action: 'allow', needsResponseHook: false }));
+        } catch (e) {
+          respond({ action: 'allow', needsResponseHook: false });
+        }
+      }, true);
+    })();
+    """#
+
     static let pageHookScript = #"""
     (() => {
       if (window.__tuffWRInstalled) return;
@@ -883,13 +1255,19 @@ final class ExtensionWebRequestBlocking: NSObject {
       const origXHROpen = XMLHttpRequest.prototype.open;
       const origXHRSetHeader = XMLHttpRequest.prototype.setRequestHeader;
       const origXHRSend = XMLHttpRequest.prototype.send;
-      const post = (payload) => {
-        try {
-          return window.webkit.messageHandlers.__tuffWebRequestBlocking.postMessage(payload);
-        } catch (e) {
-          return Promise.resolve({ action: 'allow', needsResponseHook: false });
-        }
-      };
+      const pending = new Map();
+      let seq = 0;
+      window.addEventListener('__tuffWRResp', (ev) => {
+        const d = ev && ev.detail;
+        if (!d || typeof d.id !== 'string') return;
+        const resolve = pending.get(d.id);
+        if (resolve) { pending.delete(d.id); resolve(d.result); }
+      }, true);
+      const post = (payload) => new Promise((resolve) => {
+        const id = 'wr-' + (++seq) + '-' + Math.random().toString(36).slice(2);
+        pending.set(id, resolve);
+        window.dispatchEvent(new CustomEvent('__tuffWRReq', { detail: { id, payload } }));
+      });
       const bytesToBase64 = (buf) => {
         const u8 = buf instanceof Uint8Array ? buf : new Uint8Array(buf);
         let bin = '';
@@ -941,12 +1319,29 @@ final class ExtensionWebRequestBlocking: NSObject {
         if (pre && pre.action === 'redirect' && pre.redirectUrl && depth < 10) {
           return runFetch(pre.redirectUrl, init, depth + 1);
         }
-        let nextInit = init ? Object.assign({}, init) : undefined;
-        if (pre && Array.isArray(pre.requestHeaders)) {
-          nextInit = Object.assign({}, nextInit || {});
-          nextInit.headers = arrayToHeaders(pre.requestHeaders);
+        if (pre && pre.action === 'proxy' && pre.requestId) {
+          let bodyBase64 = null;
+          if (init && init.body != null && method !== 'GET' && method !== 'HEAD') {
+            try {
+              const buf = await new Response(init.body).arrayBuffer();
+              bodyBase64 = bytesToBase64(buf);
+            } catch (e) {}
+          }
+          const creds = (init && init.credentials) || (input && input.credentials) || 'same-origin';
+          const proxied = await post({
+            phase: 'executeProxy',
+            requestId: pre.requestId,
+            bodyBase64,
+            credentials: creds,
+          });
+          if (!proxied || !proxied.ok) throw new TypeError('Failed to fetch');
+          return new Response(base64ToBytes(proxied.bodyBase64), {
+            status: proxied.status || 200,
+            statusText: proxied.statusText || '',
+            headers: arrayToHeaders(proxied.headers || []),
+          });
         }
-        const resp = await origFetch(nextInit ? fullUrl : input, nextInit || init);
+        const resp = await origFetch(input, init);
         if (!pre || !pre.needsResponseHook) return resp;
 
         const respHeadersArr = headersToArray(resp.headers);
@@ -1027,8 +1422,55 @@ final class ExtensionWebRequestBlocking: NSObject {
             xhr.dispatchEvent(new ProgressEvent('loadend'));
             return;
           }
+          if (pre && pre.action === 'proxy' && pre.requestId) {
+            try {
+              let bodyBase64 = null;
+              if (body !== undefined && body !== null && info.method !== 'GET' && info.method !== 'HEAD') {
+                try {
+                  const buf = await new Response(body).arrayBuffer();
+                  bodyBase64 = bytesToBase64(buf);
+                } catch (e) {}
+              }
+              const proxied = await post({
+                phase: 'executeProxy',
+                requestId: pre.requestId,
+                bodyBase64,
+                credentials: xhr.withCredentials ? 'include' : 'same-origin',
+              });
+              if (!proxied || !proxied.ok) {
+                xhr.dispatchEvent(new ProgressEvent('error'));
+                xhr.dispatchEvent(new ProgressEvent('loadend'));
+                return;
+              }
+              const bytes = base64ToBytes(proxied.bodyBase64);
+              const finalHdrs = proxied.headers || [];
+              const text = new TextDecoder().decode(bytes);
+              Object.defineProperty(xhr, 'readyState', { value: 4, configurable: true });
+              Object.defineProperty(xhr, 'status', { value: proxied.status || 200, configurable: true });
+              Object.defineProperty(xhr, 'statusText', { value: proxied.statusText || '', configurable: true });
+              Object.defineProperty(xhr, 'responseURL', { value: proxied.url || fullUrl, configurable: true });
+              Object.defineProperty(xhr, 'responseText', { value: text, configurable: true });
+              const respVal = xhr.responseType === 'arraybuffer' ? bytes.buffer
+                : xhr.responseType === 'json' ? (() => { try { return JSON.parse(text); } catch (e) { return null; } })()
+                : text;
+              Object.defineProperty(xhr, 'response', { value: respVal, configurable: true });
+              xhr.getResponseHeader = (name) => {
+                const lower = String(name || '').toLowerCase();
+                const hit = finalHdrs.find((h) => h.name && h.name.toLowerCase() === lower);
+                return hit ? hit.value : null;
+              };
+              xhr.getAllResponseHeaders = () => finalHdrs.map((h) => h.name + ': ' + h.value).join('\r\n');
+              xhr.dispatchEvent(new Event('readystatechange'));
+              xhr.dispatchEvent(new ProgressEvent('load'));
+              xhr.dispatchEvent(new ProgressEvent('loadend'));
+            } catch (e) {
+              xhr.dispatchEvent(new ProgressEvent('error'));
+              xhr.dispatchEvent(new ProgressEvent('loadend'));
+            }
+            return;
+          }
           const targetUrl = (pre && pre.action === 'redirect' && pre.redirectUrl) ? pre.redirectUrl : fullUrl;
-          const headersToUse = (pre && Array.isArray(pre.requestHeaders)) ? pre.requestHeaders : info.headers;
+          const headersToUse = info.headers;
           if (pre && pre.needsResponseHook) {
             try {
               const init = {
@@ -1129,6 +1571,9 @@ extension ExtensionWebRequestBlocking: WKScriptMessageHandlerWithReply {
             return
         }
         let tab = (message.webView as? TuffWebView)?.tab
+        let webView = message.webView
+        let isMainFrame = message.frameInfo.isMainFrame
+        let frameOrigin = Self.originURL(from: message.frameInfo.securityOrigin)
         Task { @MainActor in
             switch phase {
             case "beforeRequest":
@@ -1141,11 +1586,32 @@ extension ExtensionWebRequestBlocking: WKScriptMessageHandlerWithReply {
                     method: method,
                     headers: headers,
                     resourceType: resourceType,
-                    tab: tab
+                    tab: tab,
+                    isMainFrame: isMainFrame,
+                    frameOrigin: frameOrigin,
+                    webView: webView
+                )
+                replyHandler(result, nil)
+            case "executeProxy":
+                let requestID = body["requestId"] as? String ?? ""
+                let bodyBase64 = body["bodyBase64"] as? String
+                let credentials = body["credentials"] as? String ?? "same-origin"
+                let result = await self.executePageProxy(
+                    requestID: requestID,
+                    bodyBase64: bodyBase64,
+                    credentials: credentials,
+                    frameOrigin: frameOrigin,
+                    webView: webView
                 )
                 replyHandler(result, nil)
             case "headersReceived":
                 let requestID = body["requestId"] as? String ?? ""
+                guard let ctx = self.pendingPageRequests[requestID],
+                      ctx.webViewID == webView.map(ObjectIdentifier.init),
+                      Self.originsEqual(ctx.frameOrigin, frameOrigin) else {
+                    replyHandler(["action": "allow", "filterActive": false], nil)
+                    return
+                }
                 let url = body["url"] as? String ?? ""
                 let method = body["method"] as? String ?? "GET"
                 let statusCode = (body["statusCode"] as? NSNumber)?.intValue ?? 200
@@ -1160,11 +1626,22 @@ extension ExtensionWebRequestBlocking: WKScriptMessageHandlerWithReply {
                     statusLine: statusLine,
                     responseHeaders: responseHeaders,
                     resourceType: resourceType,
-                    tab: tab
+                    tab: tab,
+                    isMainFrame: isMainFrame,
+                    frameOrigin: frameOrigin
                 )
+                if result["filterActive"] as? Bool != true {
+                    self.pendingPageRequests.removeValue(forKey: requestID)
+                }
                 replyHandler(result, nil)
             case "filterData":
                 let requestID = body["requestId"] as? String ?? ""
+                guard let ctx = self.pendingPageRequests.removeValue(forKey: requestID),
+                      ctx.webViewID == webView.map(ObjectIdentifier.init),
+                      Self.originsEqual(ctx.frameOrigin, frameOrigin) else {
+                    replyHandler(["dataBase64": body["dataBase64"] as? String ?? ""], nil)
+                    return
+                }
                 let b64 = body["dataBase64"] as? String ?? ""
                 let data = Data(base64Encoded: b64) ?? Data()
                 let filtered = await self.applyResponseFilter(requestID: requestID, data: data)

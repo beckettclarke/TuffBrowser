@@ -303,11 +303,14 @@ final class ExtensionDNR {
 
     /// Re-applies persisted disabled static rules to a freshly staged extension copy (before WebKit loads it).
     func applyDisabledRules(extensionID: String, manifest: [String: Any], resources: URL) {
-        guard let map = disabled[extensionID], !map.isEmpty else { return }
+        Self.applyDisabledRules(disabledMap(for: extensionID), manifest: manifest, resources: resources)
+    }
+
+    static func applyDisabledRules(_ map: [String: Set<Int>], manifest: [String: Any], resources: URL) {
         for (rulesetID, ids) in map where !ids.isEmpty {
-            guard let entry = Self.rulesetEntry(id: rulesetID, in: manifest),
+            guard let entry = rulesetEntry(id: rulesetID, in: manifest),
                   let path = entry["path"] as? String else { continue }
-            Self.syncRulesetFile(path: path, in: resources, disabledIDs: Set(ids))
+            syncRulesetFile(path: path, in: resources, disabledIDs: ids)
         }
     }
 

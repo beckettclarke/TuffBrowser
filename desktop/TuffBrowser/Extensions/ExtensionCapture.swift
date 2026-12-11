@@ -71,6 +71,7 @@ final class ExtensionCapture: NSObject, WKScriptMessageHandlerWithReply {
     private let controllers = NSHashTable<WKUserContentController>.weakObjects()
     private var consumerScript: WKUserScript?
     private static let removeSelector = NSSelectorFromString("_removeUserScript:")
+    private static let encodingQueue = DispatchQueue(label: "Tuff.ExtensionCapture.encoding", qos: .userInitiated)
 
     // MARK: Consumer-tab getUserMedia bridge
 
@@ -225,10 +226,10 @@ final class ExtensionCapture: NSObject, WKScriptMessageHandlerWithReply {
                     if let error { return fail(error) }
                     return finish(nil)
                 }
-                guard let dataURL = Self.encodeFrame(image: image, maxWidth: session.maxWidth, maxHeight: session.maxHeight) else {
-                    return finish(nil)
+                Self.encodingQueue.async {
+                    let dataURL = Self.encodeFrame(image: image, maxWidth: session.maxWidth, maxHeight: session.maxHeight)
+                    DispatchQueue.main.async { finish(dataURL) }
                 }
-                finish(dataURL)
             }
 
         case .screen(let displayID):
@@ -264,8 +265,10 @@ final class ExtensionCapture: NSObject, WKScriptMessageHandlerWithReply {
                 config.height = maxHeight
                 config.showsCursor = true
                 let cgImage = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
-                let dataURL = Self.encodeCGImage(cgImage)
-                await MainActor.run { finish(dataURL) }
+                Self.encodingQueue.async {
+                    let dataURL = Self.encodeCGImage(cgImage)
+                    DispatchQueue.main.async { finish(dataURL) }
+                }
             } catch {
                 await MainActor.run { fail(error) }
             }

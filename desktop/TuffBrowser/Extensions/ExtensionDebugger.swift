@@ -127,6 +127,36 @@ final class ExtensionDebugger {
 
     // MARK: attach / detach / getTargets
 
+    /// Whether `context` may debug `url` in `tab`. Internal pages (`tuff://`) and other
+    /// extensions' pages are never debuggable; normal web URLs require host access.
+    static func canAccess(url: URL?, tab: Tab?, context: WKWebExtensionContext) -> Bool {
+        if InternalPage.isInternal(url) { return false }
+        if ExtensionManager.isExtensionPage(url) {
+            return ExtensionManager.shared.context(forPage: url) === context
+        }
+        guard let url else { return true }
+        if url.scheme?.lowercased() == "about" { return true }
+        return context.hasAccess(to: url, in: tab)
+    }
+
+    /// Schemes `Page.navigate` may load: web pages and `about:blank` only (never `tuff://`,
+    /// `file://`, `javascript:`, or extension schemes).
+    static func isNavigableURL(_ url: URL) -> Bool {
+        guard let scheme = url.scheme?.lowercased() else { return false }
+        if scheme == "http" || scheme == "https" { return true }
+        return url.absoluteString.lowercased() == "about:blank"
+    }
+
+    private func verifyAccess(for session: Session, context: WKWebExtensionContext) throws {
+        guard let tab = session.tab else { throw Failure.server("The tab isn’t loaded.") }
+        for candidate in [tab.webView?.url, tab.url, tab.pendingURL].compactMap({ $0 }) {
+            guard Self.canAccess(url: candidate, tab: tab, context: context) else {
+                end(session, reason: "target_closed")
+                throw Failure("Cannot access contents of url \"\(candidate.absoluteString)\".")
+            }
+        }
+    }
+
     func attach(_ args: [String: Any], context: WKWebExtensionContext) throws {
         let extensionID = context.uniqueIdentifier
         guard let tabID = args["tabId"] as? Int else { throw Failure("A tab id is required.") }
@@ -138,12 +168,13 @@ final class ExtensionDebugger {
         if sessions.contains(where: { $0.tab === tab }) {
             throw Failure("Another debugger is already attached to the tab with id: \(tabID).")
         }
-        let url = tab.url
-        if InternalPage.isInternal(url) || (ExtensionManager.isExtensionPage(url) && ExtensionManager.shared.context(forPage: url) !== context) {
-            throw Failure("Cannot access a \(url?.scheme ?? "browser")://  URL.")
-        }
-        if let url, !ExtensionManager.isExtensionPage(url), url.scheme != "about", !context.hasAccess(to: url, in: tab) {
-            throw Failure("Cannot access contents of url \"\(url.absoluteString)\". Extension manifest must request permission to access this host.")
+        for candidate in [tab.webView?.url, tab.url, tab.pendingURL].compactMap({ $0 }) {
+            if InternalPage.isInternal(candidate) || (ExtensionManager.isExtensionPage(candidate) && ExtensionManager.shared.context(forPage: candidate) !== context) {
+                throw Failure("Cannot access a \(candidate.scheme ?? "browser"):// URL.")
+            }
+            guard Self.canAccess(url: candidate, tab: tab, context: context) else {
+                throw Failure("Cannot access contents of url \"\(candidate.absoluteString)\". Extension manifest must request permission to access this host.")
+            }
         }
         let session = Session(extensionID: extensionID, tabID: tabID, tab: tab)
         sessions.append(session)
@@ -404,13 +435,14 @@ final class ExtensionDebugger {
 
     func sendCommand(_ args: [String: Any], context: WKWebExtensionContext, finish: @escaping (Any?) -> Void, fail: @escaping (Error) -> Void) throws {
         let session = try session(args, context: context)
+        try verifyAccess(for: session, context: context)
         let method = args["method"] as? String ?? ""
         let params = args["params"] as? [String: Any] ?? [:]
-        try executeCommand(method: method, params: params, session: session, finish: finish, fail: fail)
+        try executeCommand(method: method, params: params, session: session, context: context, finish: finish, fail: fail)
     }
 
     private func executeCommand(
-        method: String, params: [String: Any], session: Session,
+        method: String, params: [String: Any], session: Session, context: WKWebExtensionContext? = nil,
         finish: @escaping (Any?) -> Void, fail: @escaping (Error) -> Void
     ) throws {
         guard let tab = session.tab, let webView = tab.webView else { throw Failure.server("The tab isn’t loaded.") }
@@ -458,6 +490,12 @@ final class ExtensionDebugger {
         case "Page.navigate":
             guard let string = params["url"] as? String, let url = URL(string: string), url.scheme != nil else {
                 throw Failure.invalid("url: a URL is required")
+            }
+            guard Self.isNavigableURL(url) else {
+                throw Failure("Cannot navigate to a \(url.scheme ?? "non-web"):// URL.")
+            }
+            if let context, !Self.canAccess(url: url, tab: tab, context: context) {
+                throw Failure("Cannot access contents of url \"\(url.absoluteString)\". Extension manifest must request permission to access this host.")
             }
             tab.load(url, byExtension: true)
             finish(["frameId": Self.mainFrameID, "loaderId": UUID().uuidString])
@@ -897,17 +935,29 @@ final class ExtensionDebugger {
         }
     }
 
-    /// The page committed a new document (`Page.frameNavigated`).
+    /// The page committed a new document (`Page.frameNavigated`). Detaches any session that no
+    /// longer has host access to the committed URL (or if the tab navigated to an internal page).
     func pageCommitted(_ tab: Tab) {
-        guard !sessions.isEmpty, let url = tab.webView?.url else { return }
-        for session in sessions where session.tab === tab && session.pageEvents {
-            send(session, "Page.frameNavigated", [
-                "frame": [
-                    "id": Self.mainFrameID, "loaderId": "", "url": url.absoluteString, "domainAndRegistry": "",
-                    "securityOrigin": Self.origin(url), "mimeType": "text/html",
-                ],
-                "type": "Navigation",
-            ])
+        guard !sessions.isEmpty, let url = tab.webView?.url ?? tab.url else { return }
+        for session in sessions where session.tab === tab {
+            if InternalPage.isInternal(url) {
+                end(session, reason: "target_closed")
+                continue
+            }
+            if let context = ExtensionManager.shared.contexts[session.extensionID],
+               !Self.canAccess(url: url, tab: tab, context: context) {
+                end(session, reason: "target_closed")
+                continue
+            }
+            if session.pageEvents {
+                send(session, "Page.frameNavigated", [
+                    "frame": [
+                        "id": Self.mainFrameID, "loaderId": "", "url": url.absoluteString, "domainAndRegistry": "",
+                        "securityOrigin": Self.origin(url), "mimeType": "text/html",
+                    ],
+                    "type": "Navigation",
+                ])
+            }
         }
     }
 

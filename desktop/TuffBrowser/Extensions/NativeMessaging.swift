@@ -52,7 +52,10 @@ final class NativeMessagingHost {
         guard application.range(of: "^[a-z0-9_]+(\\.[a-z0-9_]+)*$", options: .regularExpression) != nil else { return nil }
 
         let chromeOrigin = "chrome-extension://\(context.uniqueIdentifier)/"
-        let gecko = ((context.webExtension.manifest["browser_specific_settings"] as? [String: Any])?["gecko"] as? [String: Any])?["id"] as? String
+        let gecko = ExtensionManagedStorage.trustedGeckoID(
+            extensionID: context.uniqueIdentifier,
+            manifest: context.webExtension.manifest
+        )
 
         for directory in Self.searchDirectories {
             let file = directory.appendingPathComponent(application + ".json")

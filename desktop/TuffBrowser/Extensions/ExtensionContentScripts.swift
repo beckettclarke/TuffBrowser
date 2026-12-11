@@ -34,7 +34,9 @@ final class ExtensionContentScripts {
         let userScriptID: String?
         /// What the extension passed in, returned by `userScripts.getScripts`.
         let details: [String: Any]
-        let scripts: [WKUserScript]
+        let resources: URL?
+        let defaultWorld: String
+        var scripts: [WKUserScript]
     }
 
     private struct WorldKey: Hashable {
@@ -74,6 +76,22 @@ final class ExtensionContentScripts {
 
     private static let messageHandlerName = "__tuffUserScript"
 
+    private init() {
+        let center = NotificationCenter.default
+        let names: [Notification.Name] = [
+            WKWebExtensionContext.permissionMatchPatternsWereGrantedNotification,
+            WKWebExtensionContext.permissionMatchPatternsWereDeniedNotification,
+            WKWebExtensionContext.grantedPermissionMatchPatternsWereRemovedNotification,
+            WKWebExtensionContext.deniedPermissionMatchPatternsWereRemovedNotification,
+        ]
+        for name in names {
+            center.addObserver(forName: name, object: nil, queue: .main) { [weak self] note in
+                guard let context = note.object as? WKWebExtensionContext else { return }
+                self?.refreshPermissions(for: context)
+            }
+        }
+    }
+
     struct RegistrationError: LocalizedError {
         let errorDescription: String?
         init(_ message: String) { errorDescription = message }
@@ -81,17 +99,66 @@ final class ExtensionContentScripts {
 
     // MARK: Tabs
 
-    /// Gives a new tab's configuration every script and messaging bridge registered so far.
-    func attach(_ controller: WKUserContentController) {
-        controllers.add(controller)
-        for bridge in messagingBridges.values {
+    /// Gives a new tab's configuration every script and messaging bridge registered so far,
+    /// re-checking each live extension's current host permissions at injection time.
+    /// When `incognito` is true, only scripts from extensions explicitly approved for Incognito
+    /// (`allowIncognito == true`) are attached.
+    func attach(_ controller: WKUserContentController, incognito: Bool = false) {
+        if !incognito { controllers.add(controller) }
+        for (worldKey, bridge) in messagingBridges {
+            if incognito && !ExtensionManager.shared.isAllowedInIncognito(worldKey.extensionID) { continue }
             installBridge(bridge, into: controller)
         }
-        for apiScript in apiScripts.values {
+        for (extID, apiScript) in apiScripts {
+            if incognito && !ExtensionManager.shared.isAllowedInIncognito(extID) { continue }
             controller.addUserScript(apiScript)
         }
-        for registration in registrations {
-            for script in registration.scripts { controller.addUserScript(script) }
+        for index in registrations.indices {
+            let extID = registrations[index].extensionID
+            if incognito && !ExtensionManager.shared.isAllowedInIncognito(extID) { continue }
+            if let context = ExtensionManager.shared.contexts[extID] {
+                let rebuilt = (try? makeScripts(
+                    registrations[index].details,
+                    extensionID: extID,
+                    resources: registrations[index].resources,
+                    defaultWorld: registrations[index].defaultWorld,
+                    context: context
+                )) ?? []
+                for script in rebuilt { controller.addUserScript(script) }
+            } else {
+                for script in registrations[index].scripts { controller.addUserScript(script) }
+            }
+        }
+    }
+
+    /// Rebuilds and replaces registered scripts across all live tabs when an extension's host
+    /// permissions change at runtime.
+    func refreshPermissions(for context: WKWebExtensionContext) {
+        let extensionID = context.uniqueIdentifier
+        for index in registrations.indices where registrations[index].extensionID == extensionID {
+            let oldScripts = registrations[index].scripts
+            let newScripts = (try? makeScripts(
+                registrations[index].details,
+                extensionID: extensionID,
+                resources: registrations[index].resources,
+                defaultWorld: registrations[index].defaultWorld,
+                context: context
+            )) ?? []
+            registrations[index].scripts = newScripts
+            for controller in controllers.allObjects {
+                if controller.responds(to: Self.removeSelector) {
+                    for script in oldScripts { controller.perform(Self.removeSelector, with: script) }
+                }
+                for script in newScripts { controller.addUserScript(script) }
+            }
+        }
+    }
+
+    func pageGone(_ webView: WKWebView) {
+        let gone = ports.filter { $0.value.webView === webView }
+        for (portID, port) in gone {
+            ports.removeValue(forKey: portID)
+            ExtensionEventPush.shared.emit("runtime.__userScriptPortDisconnect", args: [portID], to: port.extensionID)
         }
     }
 
@@ -251,8 +318,13 @@ final class ExtensionContentScripts {
         finish: @escaping (Any?) -> Void, fail: @escaping (Error) -> Void
     ) {
         do {
-            if let context, let url = tab.url, !context.hasAccess(to: url, in: tab) {
-                throw RegistrationError("Cannot access contents of the page. Extension manifest must request permission to access the respective host.")
+            for candidate in [tab.webView?.url, tab.url, tab.pendingURL].compactMap({ $0 }) {
+                if InternalPage.isInternal(candidate) {
+                    throw RegistrationError("Cannot access contents of a \(candidate.scheme ?? "browser"):// page.")
+                }
+                if let context, !context.hasAccess(to: candidate, in: tab) {
+                    throw RegistrationError("Cannot access contents of the page. Extension manifest must request permission to access the respective host.")
+                }
             }
             guard let webView = tab.webView else {
                 throw RegistrationError("Tab is not loaded.")
@@ -517,20 +589,35 @@ final class ExtensionContentScripts {
 
     /// Firefox `contentScripts.register` / `userScripts.register` (MV2): registers and returns the
     /// id of the handle the shim gives back (`handle.unregister()` sends it back here).
-    func register(_ details: [String: Any], extensionID: String, resources: URL?, defaultWorld: String) throws -> String {
+    func register(
+        _ details: [String: Any],
+        extensionID: String,
+        resources: URL?,
+        defaultWorld: String,
+        context: WKWebExtensionContext? = nil
+    ) throws -> String {
         let id = "\(extensionID):\(nextID)"
         nextID += 1
-        let scripts = try makeScripts(details, extensionID: extensionID, resources: resources, defaultWorld: defaultWorld)
-        add(Registration(id: id, extensionID: extensionID, userScriptID: nil, details: details, scripts: scripts))
+        let scripts = try makeScripts(details, extensionID: extensionID, resources: resources, defaultWorld: defaultWorld, context: context)
+        add(Registration(id: id, extensionID: extensionID, userScriptID: nil, details: details, resources: resources, defaultWorld: defaultWorld, scripts: scripts))
         return id
     }
 
-    func unregister(handle id: String) {
-        remove { $0.id == id }
+    func unregister(handle id: String, extensionID: String? = nil) {
+        remove { registration in
+            guard registration.id == id else { return false }
+            if let extensionID { return registration.extensionID == extensionID }
+            return true
+        }
     }
 
     /// Chrome `userScripts.register(scripts)` (MV3). Ids are the extension's own and must be new.
-    func registerUserScripts(_ list: [[String: Any]], extensionID: String, resources: URL?) throws {
+    func registerUserScripts(
+        _ list: [[String: Any]],
+        extensionID: String,
+        resources: URL?,
+        context: WKWebExtensionContext? = nil
+    ) throws {
         var seen = Set(registrations.filter { $0.extensionID == extensionID }.compactMap(\.userScriptID))
         var made: [Registration] = []
         for details in list {
@@ -538,15 +625,20 @@ final class ExtensionContentScripts {
             guard !seen.contains(scriptID) else { throw RegistrationError("Duplicate script ID '\(scriptID)'.") }
             _ = try Self.validatedWorldID(details["worldId"])
             seen.insert(scriptID)
-            let scripts = try makeScripts(details, extensionID: extensionID, resources: resources, defaultWorld: "USER_SCRIPT")
-            made.append(Registration(id: "\(extensionID):\(nextID)", extensionID: extensionID, userScriptID: scriptID, details: details, scripts: scripts))
+            let scripts = try makeScripts(details, extensionID: extensionID, resources: resources, defaultWorld: "USER_SCRIPT", context: context)
+            made.append(Registration(id: "\(extensionID):\(nextID)", extensionID: extensionID, userScriptID: scriptID, details: details, resources: resources, defaultWorld: "USER_SCRIPT", scripts: scripts))
             nextID += 1
         }
         made.forEach(add)
     }
 
     /// Chrome `userScripts.update(scripts)`: each entry's fields replace those of the script with its id.
-    func updateUserScripts(_ list: [[String: Any]], extensionID: String, resources: URL?) throws {
+    func updateUserScripts(
+        _ list: [[String: Any]],
+        extensionID: String,
+        resources: URL?,
+        context: WKWebExtensionContext? = nil
+    ) throws {
         var replacements: [(old: String, new: Registration)] = []
         for changes in list {
             guard let scriptID = changes["id"] as? String,
@@ -555,8 +647,8 @@ final class ExtensionContentScripts {
             }
             let details = existing.details.merging(changes) { _, new in new }
             _ = try Self.validatedWorldID(details["worldId"])
-            let scripts = try makeScripts(details, extensionID: extensionID, resources: resources, defaultWorld: "USER_SCRIPT")
-            replacements.append((existing.id, Registration(id: existing.id, extensionID: extensionID, userScriptID: scriptID, details: details, scripts: scripts)))
+            let scripts = try makeScripts(details, extensionID: extensionID, resources: resources, defaultWorld: "USER_SCRIPT", context: context)
+            replacements.append((existing.id, Registration(id: existing.id, extensionID: extensionID, userScriptID: scriptID, details: details, resources: resources, defaultWorld: "USER_SCRIPT", scripts: scripts)))
         }
         for (old, new) in replacements {
             remove { $0.id == old }
@@ -616,12 +708,31 @@ final class ExtensionContentScripts {
 
     // MARK: Building scripts
 
-    private func makeScripts(_ details: [String: Any], extensionID: String, resources: URL?, defaultWorld: String) throws -> [WKUserScript] {
-        let include = Self.patterns(details["matches"])
-        let exclude = Self.patterns(details["excludeMatches"])
+    private func makeScripts(
+        _ details: [String: Any],
+        extensionID: String,
+        resources: URL?,
+        defaultWorld: String,
+        context: WKWebExtensionContext? = nil
+    ) throws -> [WKUserScript] {
+        let rawMatches = details["matches"] as? [String] ?? []
+        guard !rawMatches.isEmpty else { throw RegistrationError("matches is required.") }
+        let include: [String]
+        if let context {
+            let (granted, allowFile) = Self.grantedPatterns(for: context)
+            include = Self.intersectPatterns(rawMatches, granted: granted, allowFile: allowFile)
+            guard !include.isEmpty else {
+                throw RegistrationError("Extension does not have host permission for any of the requested match patterns.")
+            }
+        } else {
+            include = Self.allowedPatterns(from: rawMatches, allowFile: true)
+            guard !include.isEmpty else {
+                throw RegistrationError("No allowed match patterns (only http, https and file are supported).")
+            }
+        }
+        let exclude = Self.allowedPatterns(from: details["excludeMatches"] as? [String] ?? [], allowFile: true)
         let includeGlobs = details["includeGlobs"] as? [String] ?? []
         let excludeGlobs = details["excludeGlobs"] as? [String] ?? []
-        guard !include.isEmpty else { throw RegistrationError("matches is required.") }
 
         let world: WKContentWorld
         switch ((details["world"] as? String) ?? defaultWorld).uppercased() {
@@ -657,12 +768,13 @@ final class ExtensionContentScripts {
         }
         guard !sources.isEmpty else { throw RegistrationError("At least one js or css entry is required.") }
         return sources.map { source in
-            let guarded: String
+            let globGuarded: String
             if includeGlobs.isEmpty && excludeGlobs.isEmpty {
-                guarded = source
+                globGuarded = source
             } else {
-                guarded = "if (\(Self.globTest(include: includeGlobs, exclude: excludeGlobs))) {\n\(source)\n}"
+                globGuarded = "if (\(Self.globTest(include: includeGlobs, exclude: excludeGlobs))) {\n\(source)\n}"
             }
+            let guarded = "if (location.protocol === 'http:' || location.protocol === 'https:' || location.protocol === 'file:') {\n\(globGuarded)\n}"
             return Self.makeScript(source: guarded, time: time, mainFrameOnly: mainFrameOnly, include: include, exclude: exclude, world: world)
         }
     }
@@ -705,17 +817,148 @@ final class ExtensionContentScripts {
         """
     }
 
-    /// WebKit's match-pattern parser knows `http`, `https`, `file` and `<all_urls>`; Chrome's
-    /// `*://` scheme (http and https) is spelt out.
-    private static func patterns(_ value: Any?) -> [String] {
-        let list = value as? [String] ?? []
-        return list.flatMap { pattern -> [String] in
-            if pattern.hasPrefix("*://") {
-                let rest = pattern.dropFirst(4)
-                return ["http://" + rest, "https://" + rest]
-            }
-            return [pattern]
+    struct NormalizedPattern: Hashable {
+        let scheme: String   // "http", "https", or "file"
+        let host: String     // "" for file, "*" or "*.example.com" or "example.com"
+        let path: String     // starts with "/"
+
+        var string: String {
+            scheme == "file" ? "file://\(path)" : "\(scheme)://\(host)\(path)"
         }
+    }
+
+    /// Expands a match-pattern string into concrete `http`, `https`, and (if `allowFile`) `file`
+    /// patterns. Any other scheme (`tuff://`, `chrome-extension://`, `ftp://`, …) is dropped.
+    static func normalizePattern(_ raw: String, allowFile: Bool) -> [NormalizedPattern] {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed == "<all_urls>" {
+            var out = [
+                NormalizedPattern(scheme: "http", host: "*", path: "/*"),
+                NormalizedPattern(scheme: "https", host: "*", path: "/*"),
+            ]
+            if allowFile { out.append(NormalizedPattern(scheme: "file", host: "", path: "/*")) }
+            return out
+        }
+        guard let sep = trimmed.range(of: "://") else { return [] }
+        let scheme = trimmed[..<sep.lowerBound].lowercased()
+        let rest = String(trimmed[sep.upperBound...])
+        if scheme == "file" {
+            guard allowFile, rest.hasPrefix("/") else { return [] }
+            return [NormalizedPattern(scheme: "file", host: "", path: rest)]
+        }
+        let schemes: [String]
+        switch scheme {
+        case "*": schemes = ["http", "https"]
+        case "http", "https": schemes = [scheme]
+        default: return []
+        }
+        guard let slash = rest.firstIndex(of: "/") else { return [] }
+        let host = rest[..<slash].lowercased()
+        let path = String(rest[slash...])
+        guard !host.isEmpty, !host.contains(where: \.isWhitespace) else { return [] }
+        if host != "*" {
+            if host.hasPrefix("*.") {
+                let suffix = host.dropFirst(2)
+                guard !suffix.isEmpty, !suffix.contains("*") else { return [] }
+            } else if host.contains("*") {
+                return []
+            }
+        }
+        return schemes.map { NormalizedPattern(scheme: $0, host: host, path: path) }
+    }
+
+    static func allowedPatterns(from list: [String], allowFile: Bool) -> [String] {
+        var seen = Set<NormalizedPattern>()
+        var result: [String] = []
+        for raw in list {
+            for pat in normalizePattern(raw, allowFile: allowFile) where seen.insert(pat).inserted {
+                result.append(pat.string)
+            }
+        }
+        return result
+    }
+
+    /// Intersects requested match patterns with the extension's granted host patterns so scripts
+    /// can only ever run on URLs the extension has access to (and only `http`, `https`, `file`).
+    static func intersectPatterns(_ requested: [String], granted: [String], allowFile: Bool) -> [String] {
+        let reqs = requested.flatMap { normalizePattern($0, allowFile: allowFile) }
+        let grants = granted.flatMap { normalizePattern($0, allowFile: allowFile) }
+        guard !reqs.isEmpty, !grants.isEmpty else { return [] }
+        var seen = Set<NormalizedPattern>()
+        var result: [String] = []
+        for r in reqs {
+            for g in grants {
+                if let hit = intersect(r, g), seen.insert(hit).inserted {
+                    result.append(hit.string)
+                }
+            }
+        }
+        return result
+    }
+
+    private static func intersect(_ a: NormalizedPattern, _ b: NormalizedPattern) -> NormalizedPattern? {
+        guard a.scheme == b.scheme else { return nil }
+        let host: String
+        if a.scheme == "file" {
+            host = ""
+        } else if a.host == "*" {
+            host = b.host
+        } else if b.host == "*" {
+            host = a.host
+        } else if a.host == b.host {
+            host = a.host
+        } else if a.host.hasPrefix("*.") {
+            let suffix = String(a.host.dropFirst(2))
+            guard !suffix.isEmpty, b.host == suffix || b.host.hasSuffix("." + suffix) else { return nil }
+            host = b.host
+        } else if b.host.hasPrefix("*.") {
+            let suffix = String(b.host.dropFirst(2))
+            guard !suffix.isEmpty, a.host == suffix || a.host.hasSuffix("." + suffix) else { return nil }
+            host = a.host
+        } else {
+            return nil
+        }
+
+        let path: String
+        if a.path == "/*" {
+            path = b.path
+        } else if b.path == "/*" {
+            path = a.path
+        } else if a.path == b.path {
+            path = a.path
+        } else if pathCovers(broader: a.path, narrower: b.path) {
+            path = b.path
+        } else if pathCovers(broader: b.path, narrower: a.path) {
+            path = a.path
+        } else {
+            return nil
+        }
+        return NormalizedPattern(scheme: a.scheme, host: host, path: path)
+    }
+
+    private static func pathCovers(broader: String, narrower: String) -> Bool {
+        if broader == "/*" || broader == narrower { return true }
+        guard broader.hasSuffix("*"), !broader.dropLast().contains("*") else { return false }
+        return narrower.hasPrefix(broader.dropLast())
+    }
+
+    static func grantedPatterns(for context: WKWebExtensionContext) -> (patterns: [String], allowFile: Bool) {
+        let record = ExtensionManager.shared.records.first { $0.id == context.uniqueIdentifier }
+        if let record, record.access == .none { return ([], false) }
+        let fileAllowedByRecord = record?.fileAccess != false
+        let filePattern = try? WKWebExtension.MatchPattern(string: "file:///*")
+        let fileDenied = filePattern.map {
+            let status = context.permissionStatus(for: $0)
+            return status == .deniedExplicitly || status == .deniedImplicitly
+        } ?? false
+        let allowFile = fileAllowedByRecord && !fileDenied
+
+        let raw = context.currentPermissionMatchPatterns.map(\.string)
+        if let record, record.access == .specific {
+            let allowedSites = record.allowedSites ?? []
+            return (intersectPatterns(raw, granted: allowedSites, allowFile: allowFile), allowFile)
+        }
+        return (raw, allowFile)
     }
 
     // MARK: WebKit

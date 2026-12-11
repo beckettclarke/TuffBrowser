@@ -64,6 +64,10 @@ final class ExtensionMenus: NSObject {
         if monitoring { install(into: controller) }
     }
 
+    func pageGone(_ webView: WKWebView) {
+        captures.removeValue(forKey: ObjectIdentifier(webView))
+    }
+
     func startMonitoring() {
         guard !monitoring else { return }
         monitoring = true

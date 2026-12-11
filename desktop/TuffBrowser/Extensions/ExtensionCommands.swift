@@ -65,6 +65,7 @@ final class ExtensionCommands {
     func update(_ details: [String: Any], context: WKWebExtensionContext, id: String) throws {
         guard let name = details["name"] as? String else { throw Failure("commands.update needs the command’s name.") }
         guard let command = context.commands.first(where: { $0.id == name }) else { throw Failure("Unknown command “\(name)”.") }
+        let oldShortcut = Self.format(key: command.activationKey, modifiers: command.modifierFlags)
         var change = changes[id]?[name] ?? Change()
         if let shortcut = details["shortcut"] as? String {
             let keys = try Self.parse(shortcut)
@@ -76,16 +77,64 @@ final class ExtensionCommands {
         if let description = details["description"] as? String { change.description = description }
         changes[id, default: [:]][name] = change
         save()
+        let newShortcut = Self.format(key: command.activationKey, modifiers: command.modifierFlags)
+        if oldShortcut != newShortcut {
+            ExtensionEventPush.shared.emit(
+                "commands.onChanged",
+                args: [["name": name, "oldShortcut": oldShortcut, "newShortcut": newShortcut]],
+                to: id
+            )
+        }
     }
 
     func reset(_ name: String, context: WKWebExtensionContext, id: String) throws {
         guard let command = context.commands.first(where: { $0.id == name }) else { throw Failure("Unknown command “\(name)”.") }
+        let oldShortcut = Self.format(key: command.activationKey, modifiers: command.modifierFlags)
         if let keys = defaults[id]?[name] {
             command.activationKey = keys.key
             command.modifierFlags = keys.modifiers
         }
-        guard changes[id]?.removeValue(forKey: name) != nil else { return }
-        save()
+        let hadChange = changes[id]?.removeValue(forKey: name) != nil
+        if hadChange { save() }
+        let newShortcut = Self.format(key: command.activationKey, modifiers: command.modifierFlags)
+        if oldShortcut != newShortcut {
+            ExtensionEventPush.shared.emit(
+                "commands.onChanged",
+                args: [["name": name, "oldShortcut": oldShortcut, "newShortcut": newShortcut]],
+                to: id
+            )
+        }
+    }
+
+    static func format(key: String?, modifiers: NSEvent.ModifierFlags) -> String {
+        guard let key, !key.isEmpty else { return "" }
+        var parts: [String] = []
+        if modifiers.contains(.command) { parts.append("Command") }
+        if modifiers.contains(.control) { parts.append("MacCtrl") }
+        if modifiers.contains(.option) { parts.append("Alt") }
+        if modifiers.contains(.shift) { parts.append("Shift") }
+        if let scalar = key.unicodeScalars.first {
+            switch Int(scalar.value) {
+            case 0x2C: parts.append("Comma")
+            case 0x2E: parts.append("Period")
+            case 0x20: parts.append("Space")
+            case NSUpArrowFunctionKey: parts.append("Up")
+            case NSDownArrowFunctionKey: parts.append("Down")
+            case NSLeftArrowFunctionKey: parts.append("Left")
+            case NSRightArrowFunctionKey: parts.append("Right")
+            case NSHomeFunctionKey: parts.append("Home")
+            case NSEndFunctionKey: parts.append("End")
+            case NSPageUpFunctionKey: parts.append("PageUp")
+            case NSPageDownFunctionKey: parts.append("PageDown")
+            case NSInsertFunctionKey: parts.append("Insert")
+            case NSDeleteFunctionKey: parts.append("Delete")
+            case NSF1FunctionKey...NSF12FunctionKey:
+                parts.append("F\(Int(scalar.value) - NSF1FunctionKey + 1)")
+            default:
+                parts.append(key.uppercased())
+            }
+        }
+        return parts.joined(separator: "+")
     }
 
     /// Command name -> the description the extension gave it.

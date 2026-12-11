@@ -376,6 +376,94 @@ final class ExtensionWebAuthn: NSObject {
       try { Object.defineProperty(PublicKeyCredential, 'isUserVerifyingPlatformAuthenticatorAvailable', { value: wrappedIsUvpaa, writable: true, configurable: true }); } catch (e) {}
     })();
     """#
+    struct ValidationError: Error, Equatable {
+        let name: String
+        let message: String
+    }
+
+    /// Validates the calling frame's security origin and the WebAuthn `rpId` according to the
+    /// WebAuthn spec (effective domain suffix + Public Suffix List check), injecting the trusted
+    /// origin and resolved `rpId` natively before forwarding `requestDetailsJson` to the proxy.
+    static func validateRequest(
+        op: String,
+        rawJSON: String,
+        scheme: String,
+        host: String,
+        port: Int,
+        isMainFrame: Bool = true
+    ) -> Result<String, ValidationError> {
+        let proto = scheme.lowercased()
+        let rawHost = host.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+        let originHost = rawHost.hasSuffix(".") ? String(rawHost.dropLast()) : rawHost
+        let isLocalhost = originHost == "localhost" || originHost.hasSuffix(".localhost")
+        let isSecure = proto == "https" || (proto == "http" && isLocalhost)
+        guard isSecure, !originHost.isEmpty else {
+            return .failure(ValidationError(name: "SecurityError", message: "WebAuthn requires a secure origin."))
+        }
+        if isIPAddress(originHost) {
+            return .failure(ValidationError(name: "SecurityError", message: "WebAuthn is not allowed on IP address origins."))
+        }
+
+        let isDefaultPort = (proto == "https" && (port == 0 || port == 443))
+            || (proto == "http" && (port == 0 || port == 80))
+        let origin = isDefaultPort ? "\(proto)://\(originHost)" : "\(proto)://\(originHost):\(port)"
+
+        guard let data = rawJSON.data(using: .utf8),
+              var obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
+            return .failure(ValidationError(name: "DataError", message: "Invalid WebAuthn request payload."))
+        }
+
+        let requestedRPID: String?
+        if op == "create" {
+            let rp = obj["rp"] as? [String: Any]
+            requestedRPID = (rp?["id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        } else {
+            requestedRPID = (obj["rpId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+
+        let resolvedRPID: String
+        if let candidate = requestedRPID, !candidate.isEmpty {
+            let normalized = candidate.lowercased().hasSuffix(".") ? String(candidate.lowercased().dropLast()) : candidate.lowercased()
+            guard isValidRPID(normalized, forOriginHost: originHost) else {
+                return .failure(ValidationError(name: "SecurityError", message: "The relying party ID is not a registrable domain suffix of, nor equal to, the current domain."))
+            }
+            resolvedRPID = normalized
+        } else {
+            resolvedRPID = originHost
+        }
+
+        if op == "create" {
+            var rp = obj["rp"] as? [String: Any] ?? [:]
+            rp["id"] = resolvedRPID
+            obj["rp"] = rp
+        } else {
+            obj["rpId"] = resolvedRPID
+        }
+        obj["origin"] = origin
+        if !isMainFrame {
+            obj["crossOrigin"] = true
+        }
+
+        guard let encoded = try? JSONSerialization.data(withJSONObject: obj),
+              let sanitized = String(data: encoded, encoding: .utf8) else {
+            return .failure(ValidationError(name: "DataError", message: "Could not encode WebAuthn request."))
+        }
+        return .success(sanitized)
+    }
+
+    static func isValidRPID(_ rpID: String, forOriginHost originHost: String) -> Bool {
+        guard !rpID.isEmpty, !isIPAddress(rpID), !rpID.contains("/"), !rpID.contains(":"), !rpID.contains(" ") else {
+            return false
+        }
+        if rpID == originHost { return true }
+        guard originHost.hasSuffix("." + rpID) else { return false }
+        // Must not be a public suffix (e.g. `co.uk`, `github.io`, `com`).
+        return PublicSuffix.registrableDomain(of: rpID) != nil
+    }
+
+    private static func isIPAddress(_ host: String) -> Bool {
+        host.contains(":") || host.allSatisfy { $0.isNumber || $0 == "." }
+    }
 }
 
 extension ExtensionWebAuthn: WKScriptMessageHandlerWithReply {
@@ -402,18 +490,29 @@ extension ExtensionWebAuthn: WKScriptMessageHandlerWithReply {
             return
         }
 
+        let origin = message.frameInfo.securityOrigin
         let id = nextRequestID
         nextRequestID += 1
 
         switch op {
-        case "create":
-            let json = body["requestDetailsJson"] as? String ?? "{}"
-            pending[id] = PendingRequest(id: id, kind: .create, clientToken: clientToken, webView: message.webView, replyHandler: replyHandler)
-            emit("webAuthenticationProxy.onCreateRequest", args: [["requestId": id, "requestDetailsJson": json]], to: extID)
-        case "get":
-            let json = body["requestDetailsJson"] as? String ?? "{}"
-            pending[id] = PendingRequest(id: id, kind: .get, clientToken: clientToken, webView: message.webView, replyHandler: replyHandler)
-            emit("webAuthenticationProxy.onGetRequest", args: [["requestId": id, "requestDetailsJson": json]], to: extID)
+        case "create", "get":
+            let rawJSON = body["requestDetailsJson"] as? String ?? "{}"
+            switch Self.validateRequest(
+                op: op,
+                rawJSON: rawJSON,
+                scheme: origin.`protocol`,
+                host: origin.host,
+                port: origin.port,
+                isMainFrame: message.frameInfo.isMainFrame
+            ) {
+            case .failure(let err):
+                replyHandler(["error": ["name": err.name, "message": err.message]], nil)
+            case .success(let sanitizedJSON):
+                let kind: RequestKind = op == "create" ? .create : .get
+                let event = op == "create" ? "webAuthenticationProxy.onCreateRequest" : "webAuthenticationProxy.onGetRequest"
+                pending[id] = PendingRequest(id: id, kind: kind, clientToken: clientToken, webView: message.webView, replyHandler: replyHandler)
+                emit(event, args: [["requestId": id, "requestDetailsJson": sanitizedJSON]], to: extID)
+            }
         case "isUvpaa":
             pending[id] = PendingRequest(id: id, kind: .isUvpaa, clientToken: clientToken, webView: message.webView, replyHandler: replyHandler)
             emit("webAuthenticationProxy.onIsUvpaaRequest", args: [["requestId": id]], to: extID)

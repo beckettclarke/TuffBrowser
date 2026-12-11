@@ -429,10 +429,65 @@ final class ExtensionDevTools {
         }
     }
 
+    /// Whether Web Inspector is visibly open on `webView`.
+    static func isInspectorVisible(for webView: WKWebView) -> Bool {
+        let inspectorSel = NSSelectorFromString("_inspector")
+        guard webView.responds(to: inspectorSel),
+              let inspector = webView.perform(inspectorSel)?.takeUnretainedValue() as? NSObject else {
+            return false
+        }
+        guard inspector.responds(to: NSSelectorFromString("isVisible")) else { return false }
+        return (inspector.value(forKey: "isVisible") as? Bool) == true
+    }
+
+    /// True if the extension manifest declares a non-empty `devtools_page`.
+    static func declaresDevToolsPage(manifest: [String: Any]) -> Bool {
+        guard let page = manifest["devtools_page"] as? String else { return false }
+        return !page.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    /// Checks that `context` declares a `devtools_page` and (when targeting a tab) that Web
+    /// Inspector is visibly open on that tab and the extension has host access to the tab (and
+    /// any requested resource URL). Internal pages (`tuff://`) are never accessible.
+    static func authorize(
+        context: WKWebExtensionContext,
+        tab: Tab? = nil,
+        resourceURL: URL? = nil,
+        requireInspector: Bool = true
+    ) throws {
+        guard declaresDevToolsPage(manifest: context.webExtension.manifest) else {
+            throw Failure("This extension does not declare a devtools_page.")
+        }
+        guard let tab else { return }
+        guard tab.browser === BrowserState.shared, !(tab.browser?.isPrivate ?? true) else {
+            throw Failure("Inspected tab is not accessible.")
+        }
+        if requireInspector {
+            guard let webView = tab.webView, isInspectorVisible(for: webView) else {
+                throw Failure("Web Inspector is not open for this tab.")
+            }
+        }
+        for candidate in [tab.webView?.url, tab.url, tab.pendingURL].compactMap({ $0 }) {
+            guard ExtensionDebugger.canAccess(url: candidate, tab: tab, context: context) else {
+                throw Failure("Cannot access contents of url \"\(candidate.absoluteString)\".")
+            }
+        }
+        if let resourceURL {
+            guard let scheme = resourceURL.scheme?.lowercased(), scheme == "http" || scheme == "https" else {
+                throw Failure("Cannot access resource with scheme \(resourceURL.scheme ?? "unknown").")
+            }
+            guard ExtensionDebugger.canAccess(url: resourceURL, tab: tab, context: context) else {
+                throw Failure("Cannot access contents of url \"\(resourceURL.absoluteString)\".")
+            }
+        }
+    }
+
     // MARK: devtools.panels.openResource & sources.onSelectionChanged
 
     func openResource(urlString: String, lineNumber: Int = 0, columnNumber: Int = 0, inspectedTab: Tab? = nil) throws {
-        guard let url = URL(string: urlString), url.scheme != nil else {
+        guard let url = URL(string: urlString),
+              let scheme = url.scheme?.lowercased(),
+              scheme == "http" || scheme == "https" else {
             throw Failure("Invalid resource URL.")
         }
         BrowserState.shared.newTab(url: url)
@@ -518,9 +573,11 @@ final class ExtensionDevTools {
             return
         }
         guard sourcesSelectionTimer == nil else { return }
-        sourcesSelectionTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
+        let t = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
             self?.pollSourcesSelection()
         }
+        t.tolerance = 0.05
+        sourcesSelectionTimer = t
     }
 
     private func pollSourcesSelection() {
@@ -649,9 +706,11 @@ final class ExtensionDevTools {
             return
         }
         guard performanceTimer == nil else { return }
-        performanceTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
+        let t = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
             self?.pollPerformanceProfiling()
         }
+        t.tolerance = 0.05
+        performanceTimer = t
     }
 
     private func pollPerformanceProfiling() {

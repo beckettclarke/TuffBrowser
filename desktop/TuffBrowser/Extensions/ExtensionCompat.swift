@@ -2,9 +2,9 @@ import Foundation
 
 /// Makes store-installed extensions more tolerant of running on WebKit.
 ///
-/// Two kinds of gap are covered by one small script (`shim`) that runs before the extension's
-/// own code in every place that code runs — the background worker / page, the extension's
-/// HTML pages (popup, options, onboarding…) and its content scripts:
+/// Two kinds of gap are covered by scripts that run before the extension's own code: the full
+/// shim in its background worker / page and HTML pages (popup, options, onboarding…), and a
+/// small shim with just the shared fixes in its isolated-world content scripts:
 ///
 /// 1. **Missing APIs.** WebKit implements most of the WebExtensions API, but not a handful of
 ///    Chrome-only namespaces (`chrome.notifications`, `chrome.identity`, `chrome.offscreen`, …).
@@ -25,12 +25,13 @@ import Foundation
 /// events, so wrapping them silently disconnects every listener.
 enum ExtensionCompat {
     static let shimName = "__tuff_compat.js"
+    static let contentScriptShimName = "__tuff_compat_cs.js"
     private static let workerName = "__tuff_worker.js"
     /// Records which revision of `patch` an installed extension has had applied. Bump `level`
     /// whenever `patch` learns to hook the shim in somewhere new, so extensions installed by
     /// an older build are brought up to date the next time they load.
     private static let markerName = "__tuff_compat.level"
-    private static let level = "4"
+    private static let level = "5"
 
     /// The hidden page that opens WebSockets for an extension's service worker (see the shim).
     static let socketRelayPage = "__tuff_socket.html"
@@ -121,6 +122,31 @@ enum ExtensionCompat {
     }
 
     /// Hooks the shim into an unpacked copy of an extension. Safe to run more than once.
+    /// Resolves a manifest-declared relative path inside `root`, refusing `..` escapes, null
+    /// bytes, and symlinks anywhere along the path so a hostile manifest can never patch files
+    /// outside the extension package.
+    static func confinedPackageFile(_ relativePath: String, in root: URL) -> URL? {
+        guard !relativePath.isEmpty, !relativePath.contains("\0") else { return nil }
+        let trimmed = relativePath.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        guard !trimmed.isEmpty else { return nil }
+        let rootReal = root.resolvingSymlinksInPath().standardizedFileURL
+        let rootPrefix = rootReal.path.hasSuffix("/") ? rootReal.path : rootReal.path + "/"
+        let lexical = rootReal.appendingPathComponent(trimmed).standardizedFileURL
+        guard lexical.path.hasPrefix(rootPrefix) else { return nil }
+        let fm = FileManager.default
+        var cursor = rootReal
+        for component in trimmed.split(separator: "/") {
+            cursor = cursor.appendingPathComponent(String(component))
+            if let attrs = try? fm.attributesOfItem(atPath: cursor.path),
+               attrs[.type] as? FileAttributeType == .typeSymbolicLink {
+                return nil
+            }
+        }
+        let resolved = lexical.resolvingSymlinksInPath().standardizedFileURL
+        guard resolved.path.hasPrefix(rootPrefix) else { return nil }
+        return resolved
+    }
+
     static func patch(extensionAt root: URL) {
         #if DEBUG
         if ProcessInfo.processInfo.environment["TUFF_NO_COMPAT"] != nil { return }
@@ -134,8 +160,8 @@ enum ExtensionCompat {
 
         if var background = manifest["background"] as? [String: Any] {
             // Manifest V3 service worker.
-            if let worker = background["service_worker"] as? String, !worker.contains(workerName) {
-                let workerURL = root.appendingPathComponent(worker)
+            if let worker = background["service_worker"] as? String, !worker.contains(workerName),
+               let workerURL = confinedPackageFile(worker, in: root) {
                 if (background["type"] as? String) == "module" {
                     // WebKit refuses a wrapper module that imports the real worker, so the shim is
                     // placed at the top of the worker itself (modules are always strict, so this
@@ -184,17 +210,21 @@ enum ExtensionCompat {
             manifest["background"] = background
         }
 
-        // Content scripts: the shim goes first in each isolated-world script list. Scripts
-        // that run in the page's own world are left alone — the shim must never leak into
-        // websites.
+        // Content scripts: the small shim goes first in each isolated-world script list. Scripts
+        // that run in the page's own world are left alone — neither shim may leak into websites.
         if var entries = manifest["content_scripts"] as? [[String: Any]] {
             for index in entries.indices {
                 guard (entries[index]["world"] as? String)?.uppercased() != "MAIN",
-                      var scripts = entries[index]["js"] as? [String], !scripts.isEmpty,
-                      !scripts.contains(where: { $0.hasSuffix(shimName) }) else { continue }
-                scripts.insert(shimName, at: 0)
-                entries[index]["js"] = scripts
-                changed = true
+                      var scripts = entries[index]["js"] as? [String], !scripts.isEmpty else { continue }
+                let original = scripts
+                // Older patch levels put the full privileged shim here. Replace it even when it
+                // is already first, and collapse repeated runs to one small shim.
+                scripts.removeAll { $0.hasSuffix(shimName) || $0.hasSuffix(contentScriptShimName) }
+                scripts.insert(contentScriptShimName, at: 0)
+                if scripts != original {
+                    entries[index]["js"] = scripts
+                    changed = true
+                }
             }
             manifest["content_scripts"] = entries
         }
@@ -202,9 +232,11 @@ enum ExtensionCompat {
         // HTML pages (background page, popup, options, onboarding…): a script tag ahead of the
         // page's first script. `script-src 'self'`, which every extension page allows, covers it.
         let tag = "<script src=\"/\(shimName)\"></script>\n"
-        if let files = fm.enumerator(at: root, includingPropertiesForKeys: [.fileSizeKey], options: [.skipsHiddenFiles]) {
+        if let files = fm.enumerator(at: root, includingPropertiesForKeys: [.fileSizeKey, .isSymbolicLinkKey], options: [.skipsHiddenFiles]) {
             for case let file as URL in files where ["html", "htm"].contains(file.pathExtension.lowercased()) {
-                guard let size = try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize, size < 4_000_000,
+                let values = try? file.resourceValues(forKeys: [.fileSizeKey, .isSymbolicLinkKey])
+                guard values?.isSymbolicLink != true,
+                      let size = values?.fileSize, size < 4_000_000,
                       var html = try? String(contentsOf: file, encoding: .utf8), !html.contains(shimName) else { continue }
                 html.insert(contentsOf: tag, at: shimInsertionPoint(in: html))
                 try? html.write(to: file, atomically: true, encoding: .utf8)
@@ -213,7 +245,12 @@ enum ExtensionCompat {
 
         writeSocketRelay(into: root)
         writeEventRelay(into: root)
-        guard (try? shim.write(to: root.appendingPathComponent(shimName), atomically: true, encoding: .utf8)) != nil else { return }
+        for (name, source) in [(shimName, shim), (contentScriptShimName, contentScriptShim)] {
+            let url = root.appendingPathComponent(name)
+            if (try? String(contentsOf: url, encoding: .utf8)) != source {
+                guard (try? source.write(to: url, atomically: true, encoding: .utf8)) != nil else { return }
+            }
+        }
         if changed {
             guard let output = try? JSONSerialization.data(withJSONObject: manifest, options: [.prettyPrinted, .withoutEscapingSlashes]),
                   (try? output.write(to: manifestURL, options: .atomic)) != nil else { return }
@@ -250,10 +287,12 @@ enum ExtensionCompat {
         writeEventRelay(into: root)
         removeUBlockLeftovers(from: root)
 
-        // Everything except module workers loads the shim from its own file.
-        let shimURL = root.appendingPathComponent(shimName)
-        if fm.fileExists(atPath: shimURL.path), (try? String(contentsOf: shimURL, encoding: .utf8)) != shim {
-            try? shim.write(to: shimURL, atomically: true, encoding: .utf8)
+        // Everything except module workers loads a shim from its own file.
+        for (name, source) in [(shimName, shim), (contentScriptShimName, contentScriptShim)] {
+            let url = root.appendingPathComponent(name)
+            if fm.fileExists(atPath: url.path), (try? String(contentsOf: url, encoding: .utf8)) != source {
+                try? source.write(to: url, atomically: true, encoding: .utf8)
+            }
         }
 
         // Module workers carry the shim inline, at the top of the worker file.
@@ -261,8 +300,8 @@ enum ExtensionCompat {
               let manifest = (try? JSONSerialization.jsonObject(with: data, options: [.json5Allowed])) as? [String: Any],
               let background = manifest["background"] as? [String: Any],
               (background["type"] as? String) == "module",
-              let worker = background["service_worker"] as? String else { return }
-        let workerURL = root.appendingPathComponent(worker)
+              let worker = background["service_worker"] as? String,
+              let workerURL = confinedPackageFile(worker, in: root) else { return }
         guard let source = try? Data(contentsOf: workerURL), hasModuleShim(source) else { return }
         // A worker that loads the shim as a module gets its updates through the shim's own file.
         if source.starts(with: Data(moduleImport.utf8)) { return }
@@ -346,6 +385,402 @@ enum ExtensionCompat {
     })();
     """
     #endif
+
+    /// The non-privileged path through `shim`, without any background / extension-page APIs.
+    /// Content scripts share a world, so this runs once before the extension's first script.
+    static let contentScriptShim = """
+    // Added by Tuff: fixes for WebKit extension APIs in isolated-world content scripts.
+    (() => {
+      const scope = typeof globalThis !== 'undefined' ? globalThis : self;
+      if (scope.__tuffCompat) return;
+
+      const absent = (object, name) => {
+        try { return object[name] === undefined || object[name] === null; } catch (e) { return false; }
+      };
+      const add = (object, name, value) => {
+        try { Object.defineProperty(object, name, { value, configurable: true, writable: true, enumerable: false }); } catch (e) {}
+        try { if (object[name] !== value) object[name] = value; } catch (e) {}
+      };
+      const stub = (path, isEvent) => new Proxy(function () {}, {
+        get(_, prop) {
+          if (typeof prop === 'symbol' || prop === 'then' || prop === 'toJSON') return undefined;
+          return stub(path + '.' + prop, isEvent || /^on[A-Z]/.test(prop));
+        },
+        apply(_, __, args) {
+          if (isEvent) return /\\.hasListeners?$/.test(path) ? false : undefined;
+          const last = args.length ? args[args.length - 1] : undefined;
+          if (typeof last === 'function') {
+            try { last(); } catch (e) {}
+            return undefined;
+          }
+          return Promise.resolve(undefined);
+        }
+      });
+      const answer = (value) => (keys, callback) => {
+        const done = typeof keys === 'function' ? keys : callback;
+        if (typeof done === 'function') { done(value); return undefined; }
+        return Promise.resolve(value);
+      };
+      const constant = (value) => () => value;
+      const enumOf = (values) => constant(Object.freeze(values));
+      const objects = {
+        runtime: {
+          OnInstalledReason: enumOf({ INSTALL: 'install', UPDATE: 'update', CHROME_UPDATE: 'chrome_update',
+            SHARED_MODULE_UPDATE: 'shared_module_update' }),
+          OnRestartRequiredReason: enumOf({ APP_UPDATE: 'app_update', OS_UPDATE: 'os_update', PERIODIC: 'periodic' }),
+          PlatformOs: enumOf({ MAC: 'mac', WIN: 'win', ANDROID: 'android', CROS: 'cros', LINUX: 'linux',
+            OPENBSD: 'openbsd', FUCHSIA: 'fuchsia' }),
+          PlatformArch: enumOf({ ARM: 'arm', ARM64: 'arm64', X86_32: 'x86-32', X86_64: 'x86-64',
+            MIPS: 'mips', MIPS64: 'mips64' }),
+        },
+        tabs: {
+          TabStatus: enumOf({ UNLOADED: 'unloaded', LOADING: 'loading', COMPLETE: 'complete' }),
+          WindowType: enumOf({ NORMAL: 'normal', POPUP: 'popup', PANEL: 'panel', APP: 'app', DEVTOOLS: 'devtools' }),
+          MutedInfoReason: enumOf({ USER: 'user', CAPTURE: 'capture', EXTENSION: 'extension' }),
+          ZoomSettingsMode: enumOf({ AUTOMATIC: 'automatic', MANUAL: 'manual', DISABLED: 'disabled' }),
+          ZoomSettingsScope: enumOf({ PER_ORIGIN: 'per-origin', PER_TAB: 'per-tab' }),
+        },
+        windows: {
+          WindowType: enumOf({ NORMAL: 'normal', POPUP: 'popup', PANEL: 'panel', APP: 'app', DEVTOOLS: 'devtools' }),
+          WindowState: enumOf({ NORMAL: 'normal', MINIMIZED: 'minimized', MAXIMIZED: 'maximized',
+            FULLSCREEN: 'fullscreen', LOCKED_FULLSCREEN: 'locked-fullscreen' }),
+          CreateType: enumOf({ NORMAL: 'normal', POPUP: 'popup', PANEL: 'panel' }),
+        },
+        notifications: {
+          TemplateType: enumOf({ BASIC: 'basic', IMAGE: 'image', LIST: 'list', PROGRESS: 'progress' }),
+          PermissionLevel: enumOf({ GRANTED: 'granted', DENIED: 'denied' }),
+        },
+        downloads: {
+          State: enumOf({ IN_PROGRESS: 'in_progress', INTERRUPTED: 'interrupted', COMPLETE: 'complete' }),
+          FilenameConflictAction: enumOf({ UNIQUIFY: 'uniquify', OVERWRITE: 'overwrite', PROMPT: 'prompt' }),
+          DangerType: enumOf({ FILE: 'file', URL: 'url', CONTENT: 'content', UNCOMMON: 'uncommon', HOST: 'host',
+            UNWANTED: 'unwanted', SAFE: 'safe', ACCEPTED: 'accepted' }),
+        },
+        storage: {
+          AccessLevel: enumOf({ TRUSTED_CONTEXTS: 'TRUSTED_CONTEXTS',
+            TRUSTED_AND_UNTRUSTED_CONTEXTS: 'TRUSTED_AND_UNTRUSTED_CONTEXTS' }),
+          managed: (path) => ({
+            get: answer({}),
+            getBytesInUse: answer(0),
+            getKeys: answer([]),
+            onChanged: stub(path + '.onChanged', true),
+          }),
+        },
+        declarativeNetRequest: {
+          MAX_NUMBER_OF_DYNAMIC_RULES: constant(30000),
+          MAX_NUMBER_OF_UNSAFE_DYNAMIC_RULES: constant(30000),
+          MAX_NUMBER_OF_DYNAMIC_AND_SESSION_RULES: constant(30000),
+          MAX_NUMBER_OF_SESSION_RULES: constant(30000),
+          MAX_NUMBER_OF_UNSAFE_SESSION_RULES: constant(30000),
+          MAX_NUMBER_OF_REGEX_RULES: constant(30000),
+          MAX_NUMBER_OF_STATIC_RULESETS: constant(100),
+          MAX_NUMBER_OF_ENABLED_STATIC_RULESETS: constant(50),
+          MAX_NUMBER_OF_DISABLED_STATIC_RULES: constant(5000),
+          GUARANTEED_MINIMUM_STATIC_RULES: constant(30000),
+          GETMATCHEDRULES_QUOTA_INTERVAL: constant(10),
+          MAX_GETMATCHEDRULES_CALLS_PER_INTERVAL: constant(20),
+          DYNAMIC_RULESET_ID: constant('_dynamic'),
+          SESSION_RULESET_ID: constant('_session'),
+          RuleActionType: enumOf({ BLOCK: 'block', REDIRECT: 'redirect', ALLOW: 'allow',
+            UPGRADE_SCHEME: 'upgradeScheme', MODIFY_HEADERS: 'modifyHeaders', ALLOW_ALL_REQUESTS: 'allowAllRequests' }),
+          HeaderOperation: enumOf({ APPEND: 'append', SET: 'set', REMOVE: 'remove' }),
+          ResourceType: enumOf({ MAIN_FRAME: 'main_frame', SUB_FRAME: 'sub_frame',
+            STYLESHEET: 'stylesheet', SCRIPT: 'script', IMAGE: 'image', FONT: 'font', OBJECT: 'object',
+            XMLHTTPREQUEST: 'xmlhttprequest', PING: 'ping', CSP_REPORT: 'csp_report', MEDIA: 'media',
+            WEBSOCKET: 'websocket', WEBTRANSPORT: 'webtransport', WEBBUNDLE: 'webbundle', OTHER: 'other' }),
+          DomainType: enumOf({ FIRST_PARTY: 'firstParty', THIRD_PARTY: 'thirdParty' }),
+          RequestMethod: enumOf({ CONNECT: 'connect', DELETE: 'delete', GET: 'get', HEAD: 'head',
+            OPTIONS: 'options', PATCH: 'patch', POST: 'post', PUT: 'put', OTHER: 'other' }),
+          UnsupportedRegexReason: enumOf({ SYNTAX_ERROR: 'syntaxError',
+            MEMORY_LIMIT_EXCEEDED: 'memoryLimitExceeded' }),
+        },
+        extension: {
+          getExtensionTabs: () => (windowId) => {
+            try {
+              const ext = scope.chrome && scope.chrome.extension || scope.browser && scope.browser.extension;
+              if (ext && typeof ext.getViews === 'function') {
+                return ext.getViews(typeof windowId === 'number' ? { type: 'tab', windowId } : { type: 'tab' }) || [];
+              }
+            } catch (e) {}
+            return [];
+          },
+        },
+      };
+
+      // Keep the real global objects and namespace objects: WebKit uses them to deliver events,
+      // and hands some namespaces out from a weak cache.
+      const pins = [];
+      const roots = [];
+      for (const label of ['chrome', 'browser']) {
+        let root;
+        try { root = scope[label]; } catch (e) { continue; }
+        if (root && (typeof root === 'object' || typeof root === 'function') && !roots.some((r) => r.root === root)) {
+          roots.push({ root, label });
+        }
+      }
+
+      const visited = new Set();
+      const bindAll = (object, depth) => {
+        if (!object || typeof object !== 'object' || visited.has(object) || Array.isArray(object)) return;
+        visited.add(object);
+        const names = new Set();
+        try {
+          for (let o = object; o && o !== Object.prototype; o = Object.getPrototypeOf(o)) {
+            for (const name of Object.getOwnPropertyNames(o)) names.add(name);
+          }
+        } catch (e) { return; }
+        names.delete('constructor');
+        let touched = false;
+        for (const name of names) {
+          let value;
+          try { value = object[name]; } catch (e) { continue; }
+          if (typeof value === 'function') {
+            add(object, name, value.bind(object));
+            touched = true;
+          } else if (depth > 0) {
+            bindAll(value, depth - 1);
+          }
+        }
+        if (touched) pins.push(object);
+      };
+      for (const { root } of roots) bindAll(root, 3);
+
+      // Chrome and Firefox answer '' for an empty or unknown message name; WebKit throws.
+      for (const { root } of roots) {
+        let i18n;
+        try { i18n = root.i18n; } catch (e) { continue; }
+        if (!i18n || typeof i18n.getMessage !== 'function') continue;
+        const getMessage = i18n.getMessage;
+        add(i18n, 'getMessage', (name, substitutions) => {
+          if (typeof name !== 'string' || name === '') return '';
+          try {
+            const text = substitutions === undefined ? getMessage(name) : getMessage(name, substitutions);
+            return typeof text === 'string' ? text : '';
+          } catch (e) { return ''; }
+        });
+        pins.push(i18n);
+      }
+
+      // A document ID already names one frame, so drop frameId when both are supplied.
+      for (const { root } of roots) {
+        let tabs;
+        try { tabs = root.tabs; } catch (e) { continue; }
+        if (!tabs || typeof tabs.sendMessage !== 'function') continue;
+        const sendMessage = tabs.sendMessage;
+        add(tabs, 'sendMessage', (...args) => {
+          const options = args[2];
+          if (options && typeof options === 'object' && options.documentId !== undefined && options.frameId !== undefined) {
+            const { frameId, ...rest } = options;
+            args[2] = rest;
+          }
+          return sendMessage(...args);
+        });
+        pins.push(tabs);
+      }
+
+      // Manifest V2 request messaging, also available to content scripts.
+      for (const { root } of roots) {
+        let runtime;
+        try { runtime = root.runtime; } catch (e) { continue; }
+        if (!runtime || typeof runtime.sendMessage !== 'function' || !runtime.onMessage) continue;
+        let extension;
+        try { extension = root.extension; } catch (e) {}
+        if (!extension || typeof extension !== 'object') {
+          extension = {};
+          add(root, 'extension', extension);
+        }
+        const isRequest = (message) => !!message && typeof message === 'object' && Object.prototype.hasOwnProperty.call(message, '__tuffRequest');
+        const answered = (promise, callback) => {
+          const settle = (value) => { if (typeof callback === 'function') { try { callback(value); } catch (e) {} } };
+          promise.then(settle, () => settle(undefined));
+        };
+        const requestEvent = (source) => {
+          const wrappers = new Map();
+          return {
+            addListener: (fn) => {
+              if (typeof fn !== 'function' || wrappers.has(fn) || !source) return;
+              const wrapper = (message, sender, sendResponse) => {
+                if (!isRequest(message)) return undefined;
+                return fn(message.__tuffRequest, sender, sendResponse) === true || fn.length >= 3;
+              };
+              wrappers.set(fn, wrapper);
+              source.addListener(wrapper);
+            },
+            removeListener: (fn) => {
+              const wrapper = wrappers.get(fn);
+              if (!wrapper) return;
+              wrappers.delete(fn);
+              source.removeListener(wrapper);
+            },
+            hasListener: (fn) => wrappers.has(fn),
+            hasListeners: () => wrappers.size > 0,
+          };
+        };
+        if (absent(extension, 'sendRequest')) {
+          add(extension, 'sendRequest', (...args) => {
+            const callback = args.length && typeof args[args.length - 1] === 'function' ? args.pop() : undefined;
+            const promise = args.length >= 2 && typeof args[0] === 'string'
+              ? runtime.sendMessage(args[0], { __tuffRequest: args[1] })
+              : runtime.sendMessage({ __tuffRequest: args[0] });
+            answered(Promise.resolve(promise), callback);
+          });
+        }
+        if (absent(extension, 'onRequest')) add(extension, 'onRequest', requestEvent(runtime.onMessage));
+        let external;
+        try { external = runtime.onMessageExternal; } catch (e) {}
+        if (external && typeof external.addListener === 'function' && absent(extension, 'onRequestExternal')) {
+          add(extension, 'onRequestExternal', requestEvent(external));
+        }
+        let tabs;
+        try { tabs = root.tabs; } catch (e) {}
+        if (tabs && typeof tabs.sendMessage === 'function') {
+          if (absent(tabs, 'sendRequest')) {
+            add(tabs, 'sendRequest', (tabId, request, callback) => answered(Promise.resolve(tabs.sendMessage(tabId, { __tuffRequest: request })), callback));
+          }
+          if (absent(tabs, 'getAllInWindow')) {
+            add(tabs, 'getAllInWindow', (windowId, callback) => {
+              if (typeof windowId === 'function') { callback = windowId; windowId = undefined; }
+              const query = typeof windowId === 'number' && windowId >= 0 ? { windowId: windowId } : { currentWindow: true };
+              const promise = Promise.resolve(tabs.query(query));
+              if (typeof callback !== 'function') return promise;
+              promise.then((list) => { try { callback(list); } catch (e) {} }, () => { try { callback([]); } catch (e) {} });
+              return undefined;
+            });
+          }
+          pins.push(tabs);
+        }
+        pins.push(extension, runtime);
+      }
+
+      // Unknown permissions answer instead of throwing synchronously.
+      const unknownPermission = (error) => {
+        const match = /'([^']+)' is not a valid permission/.exec(String((error && error.message) || ''));
+        return match ? match[1] : null;
+      };
+      for (const { root } of roots) {
+        let permissions;
+        try { permissions = root.permissions; } catch (e) { continue; }
+        if (!permissions || typeof permissions !== 'object') continue;
+        let touched = false;
+        for (const name of ['contains', 'request', 'remove']) {
+          const original = permissions[name];
+          if (typeof original !== 'function' || original.__tuff) continue;
+          const tolerant = (details, ...rest) => {
+            try { return original(details, ...rest); } catch (error) {
+              let unknown = unknownPermission(error);
+              if (!unknown || !details || !Array.isArray(details.permissions)) throw error;
+              const callback = typeof rest[rest.length - 1] === 'function' ? rest[rest.length - 1] : null;
+              const answer = (value) => {
+                if (!callback) return Promise.resolve(value);
+                try { callback(value); } catch (e) {}
+                return undefined;
+              };
+              if (name === 'contains') return answer(false);
+              const origins = Array.isArray(details.origins) ? details.origins : [];
+              let known = details.permissions;
+              while (unknown) {
+                const drop = unknown;
+                known = known.filter((p) => p !== drop);
+                if (!known.length && !origins.length) return answer(false);
+                try {
+                  const result = original(Object.assign({}, details, { permissions: known }));
+                  return Promise.resolve(result).then(() => answer(false), () => answer(false));
+                } catch (again) {
+                  unknown = unknownPermission(again);
+                  if (!unknown) throw again;
+                }
+              }
+              return answer(false);
+            }
+          };
+          tolerant.__tuff = true;
+          add(permissions, name, tolerant);
+          touched = true;
+        }
+        if (touched) pins.push(permissions);
+      }
+
+      // Drop only target URL patterns whose schemes WebKit cannot match.
+      for (const { root } of roots) {
+        for (const name of ['contextMenus', 'menus']) {
+          let menus;
+          try { menus = root[name]; } catch (e) { continue; }
+          if (!menus || typeof menus.create !== 'function' || menus.create.__tuff) continue;
+          const create = menus.create;
+          const tolerant = (properties, ...rest) => {
+            try { return create(properties, ...rest); } catch (error) {
+              const patterns = properties && properties.targetUrlPatterns;
+              if (!Array.isArray(patterns)) throw error;
+              const usable = patterns.filter((p) => /^(\\*|https?|wss?|file|ftp):\\/\\//.test(p) || p === '<all_urls>');
+              if (usable.length === patterns.length) throw error;
+              if (!usable.length) return properties.id;
+              return create({ ...properties, targetUrlPatterns: usable }, ...rest);
+            }
+          };
+          tolerant.__tuff = true;
+          add(menus, 'create', tolerant);
+          pins.push(menus);
+        }
+      }
+
+      // WebKit has no requestIdleCallback; "soon" is close enough.
+      if (typeof scope.requestIdleCallback !== 'function' && typeof scope.setTimeout === 'function') {
+        scope.requestIdleCallback = (callback) => scope.setTimeout(() => {
+          const start = Date.now();
+          callback({ didTimeout: false, timeRemaining: () => Math.max(0, 50 - (Date.now() - start)) });
+        }, 1);
+        scope.cancelIdleCallback = (id) => scope.clearTimeout(id);
+      }
+
+      // Firefox menus.getTargetElement(targetElementId), keyed by the right-click coordinate ID.
+      if (typeof document !== 'undefined' && typeof WeakRef === 'function') {
+        const menuTargets = new Map();
+        const menuOrder = [];
+        document.addEventListener('contextmenu', (e) => {
+          const el = e.target instanceof Element ? e.target : (e.target && e.target.parentElement) || null;
+          if (!el) return;
+          const x = Math.max(0, Math.round(e.clientX || 0)) & 0x7FFF;
+          const y = Math.max(0, Math.round(e.clientY || 0)) & 0x7FFF;
+          const id = ((x << 15) | y) || 1;
+          menuTargets.set(id, new WeakRef(el));
+          menuOrder.push(id);
+          if (menuOrder.length > 32) menuTargets.delete(menuOrder.shift());
+        }, { capture: true, passive: true });
+        const getTargetElement = (targetElementId) => {
+          const ref = menuTargets.get(targetElementId);
+          return (ref && ref.deref()) || null;
+        };
+        for (const { root } of roots) {
+          for (const nsName of ['menus', 'contextMenus']) {
+            let ns;
+            try { ns = root[nsName]; } catch (e) {}
+            if (!ns && nsName === 'menus') {
+              ns = {};
+              add(root, 'menus', ns);
+            }
+            if (ns && typeof ns === 'object' && absent(ns, 'getTargetElement')) {
+              add(ns, 'getTargetElement', getTargetElement);
+              pins.push(ns);
+            }
+          }
+        }
+      }
+
+      for (const { root, label } of roots) {
+        for (const name of Object.keys(objects)) {
+          let namespace;
+          try { namespace = root[name]; } catch (e) { continue; }
+          if (!namespace || typeof namespace !== 'object') continue;
+          let touched = false;
+          for (const key of Object.keys(objects[name])) {
+            if (absent(namespace, key)) { add(namespace, key, objects[name][key](label + '.' + name + '.' + key)); touched = true; }
+          }
+          if (touched) pins.push(namespace);
+        }
+      }
+      try { Object.defineProperty(scope, '__tuffCompat', { value: pins, configurable: true }); } catch (e) {}
+    })();
+    """
 
     /// Note for editors: module workers find their copy of the shim by `moduleStart` /
     /// `moduleEnd`. (Workers patched by older builds are found by the first 40 bytes and the
@@ -3692,6 +4127,7 @@ enum ExtensionCompat {
             // descriptions are Tuff's to fill in.
             fill('commands', 'update', api((detail) => call('commands', 'update', { detail: detail || {} })));
             fill('commands', 'reset', api((name) => call('commands', 'reset', { name: name })));
+            fill('commands', 'onChanged', event('commands.onChanged'));
             let commands;
             try { commands = root.commands; } catch (e) {}
             const getAll = commands && commands.getAll;

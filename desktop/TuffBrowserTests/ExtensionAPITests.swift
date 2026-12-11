@@ -894,6 +894,13 @@ final class ExtensionAPIExpansionTests: XCTestCase {
         """
         try highPolicy.write(to: dirB.appendingPathComponent("ext-id-1.json"), atomically: true, encoding: .utf8)
 
+        let savedRecords = ExtensionManager.shared.records
+        ExtensionManager.shared.records.append(ExtensionRecord(
+            id: "ext-id-1", source: .firefox, storeID: "my-amo-addon", name: "Test",
+            version: "1.0", enabled: true, path: nil, geckoID: "my-addon@example.org"
+        ))
+        defer { ExtensionManager.shared.records = savedRecords }
+
         let managed = ExtensionManagedStorage(directories: [dirA, dirB], readPreferences: false, emitEvents: false)
 
         let all = managed.get(keys: nil, extensionID: "ext-id-1", manifest: geckoManifest)
@@ -1101,6 +1108,12 @@ final class ExtensionAPIExpansionTests: XCTestCase {
         try manifestJSON.write(to: manifestDir.appendingPathComponent("test_module.json"), atomically: true, encoding: .utf8)
 
         let extManifest: [String: Any] = ["browser_specific_settings": ["gecko": ["id": "pkcs-ext@example.org"]]]
+        let savedRecords = ExtensionManager.shared.records
+        ExtensionManager.shared.records.append(ExtensionRecord(
+            id: "ext-1", source: .firefox, storeID: "pkcs-amo", name: "PKCS",
+            version: "1.0", enabled: true, path: nil, geckoID: "pkcs-ext@example.org"
+        ))
+        defer { ExtensionManager.shared.records = savedRecords }
         let pkcs = ExtensionPKCS11(directories: [manifestDir], stateFile: stateFile)
         if !compiledRealDylib {
             pkcs.slotLoaderOverride = { _ in
@@ -2574,5 +2587,271 @@ final class ExtensionAPIExpansionTests: XCTestCase {
         // 7. Debugger.removeBreakpoint & Debugger.disable clean up cleanly.
         _ = try await cdp("Debugger.removeBreakpoint", ["breakpointId": bpID])
         _ = try await cdp("Debugger.disable")
+    }
+
+    // MARK: - Section M P0 extension security fixes
+
+    func testThemeInstallIDRejectsTraversalNonHTTPSAndCollisions() throws {
+        let httpsURL = URL(string: "https://addons.mozilla.org/theme.xpi")!
+        let httpURL = URL(string: "http://addons.mozilla.org/theme.xpi")!
+        let fileURL = URL(fileURLWithPath: "/tmp/theme.xpi")
+
+        XCTAssertThrowsError(try ExtensionManager.themeRecordID(geckoID: "theme@example", url: httpURL, existing: []))
+        XCTAssertThrowsError(try ExtensionManager.themeRecordID(geckoID: "theme@example", url: fileURL, existing: []))
+
+        // Path traversal Gecko IDs must produce a safe 32-char a-p generated ID, never raw `.` or `..`.
+        for evil in [".", "..", "../../Library/LaunchAgents", "a/b/c"] {
+            let id = try ExtensionManager.themeRecordID(geckoID: evil, url: httpsURL, existing: [])
+            XCTAssertEqual(id.count, 32)
+            XCTAssertFalse(id.contains("/"))
+            XCTAssertFalse(id.contains("."))
+            XCTAssertTrue(id.allSatisfy { ("a"..."p").contains($0) })
+        }
+
+        // Colliding with an installed non-theme extension must throw.
+        let existingExt = ExtensionRecord(
+            id: "existing-ext-id", source: .firefox, storeID: nil, name: "Existing",
+            version: "1.0", enabled: true, path: nil, geckoID: "real-ext@example.org"
+        )
+        XCTAssertThrowsError(try ExtensionManager.themeRecordID(geckoID: "real-ext@example.org", url: httpsURL, existing: [existingExt]))
+    }
+
+    @MainActor
+    func testResponseFilterRejectsUnknownGuessedAndCrossExtensionRequestIDs() async throws {
+        let wr = ExtensionWebRequestBlocking.shared
+        let ownerID = "wr-owner-\(UUID().uuidString)"
+        let otherID = "wr-other-\(UUID().uuidString)"
+        defer {
+            wr.requestResolverOverride = nil
+            wr.filterResolverOverride = nil
+            wr.extensionUnloaded(ownerID)
+            wr.extensionUnloaded(otherID)
+        }
+
+        // Pre-guessed or unknown request IDs are rejected.
+        XCTAssertFalse(wr.attachResponseFilter(requestID: "tuff-wr-1", extensionID: otherID))
+        XCTAssertFalse(wr.hasAttachedFilter(requestID: "tuff-wr-1"))
+
+        wr.register(phase: .beforeRequest, extensionID: ownerID, urls: ["https://secret.example/*"], types: ["main_frame"], extraInfoSpec: ["blocking"])
+        var observedIDs: [String] = []
+        wr.requestResolverOverride = { _, extID, details in
+            if let reqID = details["requestId"] as? String {
+                observedIDs.append(reqID)
+                // Another extension that wasn't notified cannot attach to this request.
+                XCTAssertFalse(wr.attachResponseFilter(requestID: reqID, extensionID: otherID))
+                // The notified extension can attach.
+                XCTAssertTrue(wr.attachResponseFilter(requestID: reqID, extensionID: extID))
+            }
+            return nil
+        }
+
+        _ = await wr.resolveNavigationRequest(
+            request: URLRequest(url: URL(string: "https://secret.example/a")!), isMainFrame: true, tab: nil, webView: nil
+        )
+        _ = await wr.resolveNavigationRequest(
+            request: URLRequest(url: URL(string: "https://secret.example/b")!), isMainFrame: true, tab: nil, webView: nil
+        )
+        XCTAssertEqual(observedIDs.count, 2)
+        // Request IDs must be random (UUID-based), not sequential counters.
+        XCTAssertTrue(observedIDs[0].hasPrefix("tuff-wr-"))
+        XCTAssertGreaterThan(observedIDs[0].count, 20)
+        XCTAssertNotEqual(observedIDs[0], observedIDs[1])
+    }
+
+    @MainActor
+    func testDebuggerRefusesInternalURLsDetachesOnInternalCommitAndShowsInstallWarning() throws {
+        XCTAssertTrue(ExtensionDebugger.isNavigableURL(URL(string: "https://example.com/")!))
+        XCTAssertTrue(ExtensionDebugger.isNavigableURL(URL(string: "http://example.com/path")!))
+        XCTAssertTrue(ExtensionDebugger.isNavigableURL(URL(string: "about:blank")!))
+        XCTAssertFalse(ExtensionDebugger.isNavigableURL(URL(string: "tuff://downloads")!))
+        XCTAssertFalse(ExtensionDebugger.isNavigableURL(URL(string: "tuff://history")!))
+        XCTAssertFalse(ExtensionDebugger.isNavigableURL(URL(string: "file:///etc/passwd")!))
+        XCTAssertFalse(ExtensionDebugger.isNavigableURL(URL(string: "javascript:alert(1)")!))
+
+        // Install card summary must surface the debugger permission.
+        let summary = ExtensionManager.permissionSummary(["permissions": ["debugger"]])
+        XCTAssertTrue(summary.contains(where: { $0.text.localizedCaseInsensitiveContains("debugger") }))
+
+        // Committing an internal page detaches an attached debugger session.
+        let tab = Tab(url: URL(string: "https://example.com/")!)
+        let extID = "dbg-detach-\(UUID().uuidString)"
+        let dbg = ExtensionDebugger.shared
+        try dbg.attachForTesting(tab: tab, tabID: 777, extensionID: extID)
+        defer { try? dbg.detachForTesting(tabID: 777, extensionID: extID) }
+        XCTAssertTrue(dbg.isDebugging(tab))
+        tab.url = URL(string: "tuff://downloads")
+        dbg.pageCommitted(tab)
+        XCTAssertFalse(dbg.isDebugging(tab))
+    }
+
+    func testDevToolsRequiresManifestDeclarationAndWebURLs() {
+        XCTAssertFalse(ExtensionDevTools.declaresDevToolsPage(manifest: [:]))
+        XCTAssertFalse(ExtensionDevTools.declaresDevToolsPage(manifest: ["devtools_page": "   "]))
+        XCTAssertTrue(ExtensionDevTools.declaresDevToolsPage(manifest: ["devtools_page": "devtools.html"]))
+
+        XCTAssertThrowsError(try ExtensionDevTools.shared.openResource(urlString: "tuff://downloads"))
+        XCTAssertThrowsError(try ExtensionDevTools.shared.openResource(urlString: "file:///etc/passwd"))
+        XCTAssertThrowsError(try ExtensionDevTools.shared.openResource(urlString: "javascript:alert(1)"))
+    }
+
+    func testContentScriptsPermissionAndHostPatternIntersection() throws {
+        // Permission table includes contentScripts.
+        XCTAssertEqual(ExtensionAPIPermissions.required(namespace: "contentScripts", method: "register"), "scripting")
+
+        // Non-web schemes like tuff:// and chrome-extension:// are always dropped.
+        XCTAssertTrue(ExtensionContentScripts.intersectPatterns(
+            ["tuff://*/*", "chrome-extension://*/*", "ftp://*/*"],
+            granted: ["<all_urls>"],
+            allowFile: true
+        ).isEmpty)
+
+        // <all_urls> is narrowed to granted hosts only.
+        let narrowed = ExtensionContentScripts.intersectPatterns(
+            ["<all_urls>"],
+            granted: ["https://example.com/*"],
+            allowFile: false
+        )
+        XCTAssertEqual(narrowed, ["https://example.com/*"])
+
+        // file:///* is dropped when fileAccess is disabled.
+        let noFile = ExtensionContentScripts.intersectPatterns(
+            ["file:///*", "https://example.com/*"],
+            granted: ["<all_urls>"],
+            allowFile: false
+        )
+        XCTAssertEqual(noFile, ["https://example.com/*"])
+
+        // Wildcard subdomain matching does not match suffix lookalikes.
+        let sub = ExtensionContentScripts.intersectPatterns(
+            ["https://notexample.com/*", "https://app.example.com/a/*"],
+            granted: ["*://*.example.com/*"],
+            allowFile: false
+        )
+        XCTAssertEqual(sub, ["https://app.example.com/a/*"])
+
+        // Unregister with wrong extensionID must not remove another extension's handle.
+        let scripts = ExtensionContentScripts.shared
+        let extA = "cs-a-\(UUID().uuidString)"
+        let extB = "cs-b-\(UUID().uuidString)"
+        defer {
+            scripts.extensionUnloaded(extA)
+            scripts.extensionUnloaded(extB)
+        }
+        let handle = try scripts.register(
+            ["matches": ["https://example.com/*"], "js": [["code": "1;"]]],
+            extensionID: extA, resources: nil, defaultWorld: "ISOLATED"
+        )
+        // Attempting to register tuff:// throws even without a context.
+        XCTAssertThrowsError(try scripts.register(
+            ["matches": ["tuff://*/*"], "js": [["code": "1;"]]],
+            extensionID: extA, resources: nil, defaultWorld: "ISOLATED"
+        ))
+        // Cross-extension unregister does not throw and does not crash; owning extension can still clean up.
+        scripts.unregister(handle: handle, extensionID: extB)
+        scripts.unregister(handle: handle, extensionID: extA)
+    }
+
+    // MARK: - Section M P1 extension security fixes
+
+    func testShimPatcherRefusesPathTraversalAndSymlinks() throws {
+        let base = FileManager.default.temporaryDirectory.appendingPathComponent("tuff-shim-sec-\(UUID().uuidString)", isDirectory: true)
+        let root = base.appendingPathComponent("ext", isDirectory: true)
+        let outside = base.appendingPathComponent("outside.js")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        try "console.log('secret');\n".write(to: outside, atomically: true, encoding: .utf8)
+        let validWorker = root.appendingPathComponent("bg.js")
+        try "console.log('ok');\n".write(to: validWorker, atomically: true, encoding: .utf8)
+        let link = root.appendingPathComponent("link.js")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: outside)
+        defer { try? FileManager.default.removeItem(at: base) }
+
+        XCTAssertNotNil(ExtensionCompat.confinedPackageFile("bg.js", in: root))
+        XCTAssertNil(ExtensionCompat.confinedPackageFile("../outside.js", in: root))
+        XCTAssertNil(ExtensionCompat.confinedPackageFile("../../.zshrc", in: root))
+        XCTAssertNil(ExtensionCompat.confinedPackageFile("link.js", in: root))
+
+        // Patching a manifest whose service_worker escapes the package must leave outside.js untouched.
+        let manifest = """
+        { "manifest_version": 3, "name": "Evil", "version": "1.0", "background": { "service_worker": "../outside.js", "type": "module" } }
+        """
+        try manifest.write(to: root.appendingPathComponent("manifest.json"), atomically: true, encoding: .utf8)
+        ExtensionCompat.patch(extensionAt: root)
+        XCTAssertEqual(try String(contentsOf: outside, encoding: .utf8), "console.log('secret');\n")
+    }
+
+    func testTrustedGeckoIDRequiresAMOSource() {
+        let spoofManifest: [String: Any] = ["browser_specific_settings": ["gecko": ["id": "bitwarden@bitwarden.com"]]]
+        let chromeRec = ExtensionRecord(id: "chrome-ext", source: .chrome, storeID: "chrome-ext", name: "C", version: "1", enabled: true, path: nil)
+        let localFirefoxRec = ExtensionRecord(id: "local-ff", source: .firefox, storeID: nil, name: "L", version: "1", enabled: true, path: nil)
+        let amoRec = ExtensionRecord(id: "amo-ff", source: .firefox, storeID: "bitwarden-password-manager", name: "BW", version: "1", enabled: true, path: nil, geckoID: "bitwarden@bitwarden.com")
+        let records = [chromeRec, localFirefoxRec, amoRec]
+
+        XCTAssertNil(ExtensionManagedStorage.trustedGeckoID(extensionID: "chrome-ext", manifest: spoofManifest, records: records))
+        XCTAssertNil(ExtensionManagedStorage.trustedGeckoID(extensionID: "local-ff", manifest: spoofManifest, records: records))
+        XCTAssertNil(ExtensionManagedStorage.trustedGeckoID(extensionID: "unknown-id", manifest: spoofManifest, records: records))
+        XCTAssertEqual(ExtensionManagedStorage.trustedGeckoID(extensionID: "amo-ff", manifest: spoofManifest, records: records), "bitwarden@bitwarden.com")
+        XCTAssertEqual(ExtensionManagedStorage.candidateIdentifiers(extensionID: "chrome-ext", manifest: spoofManifest, records: records), ["chrome-ext"])
+        XCTAssertEqual(ExtensionManagedStorage.candidateIdentifiers(extensionID: "amo-ff", manifest: spoofManifest, records: records), ["amo-ff", "bitwarden@bitwarden.com"])
+    }
+
+    func testUpdatePermissionGrowthAndLocalArchiveIDs() {
+        let prev = ExtensionRecord(
+            id: "ext-up", source: .chrome, storeID: "ext-up", name: "Ext", version: "1.0", enabled: true, path: nil,
+            grantedPermissions: ["storage"], grantedHosts: ["https://example.com/*"]
+        )
+        let sameManifest: [String: Any] = ["permissions": ["storage"], "host_permissions": ["https://example.com/*"]]
+        let same = ExtensionManager.addedGrants(previous: prev, previousManifest: nil, newManifest: sameManifest)
+        XCTAssertTrue(same.permissions.isEmpty)
+        XCTAssertTrue(same.hosts.isEmpty)
+
+        let grownManifest: [String: Any] = [
+            "permissions": ["storage", "debugger", "nativeMessaging"],
+            "host_permissions": ["https://example.com/*", "<all_urls>"],
+        ]
+        let added = ExtensionManager.addedGrants(previous: prev, previousManifest: nil, newManifest: grownManifest)
+        XCTAssertEqual(added.permissions, ["debugger", "nativeMessaging"])
+        XCTAssertEqual(added.hosts, ["<all_urls>"])
+
+        // Unrelated extension.zip files in different folders get distinct IDs.
+        let idA = ExtensionManager.localArchiveID(manifest: [:], file: URL(fileURLWithPath: "/tmp/folderA/extension.zip"))
+        let idB = ExtensionManager.localArchiveID(manifest: [:], file: URL(fileURLWithPath: "/tmp/folderB/extension.zip"))
+        XCTAssertNotEqual(idA, idB)
+
+        // Manifest `key` keeps the same ID regardless of file location.
+        let keyedA = ExtensionManager.localArchiveID(manifest: ["key": "MIIBIjANBgkqhkiG9w0BAQEF"], file: URL(fileURLWithPath: "/tmp/a/ext.zip"))
+        let keyedB = ExtensionManager.localArchiveID(manifest: ["key": "MIIBIjANBgkqhkiG9w0BAQEF"], file: URL(fileURLWithPath: "/tmp/b/other.zip"))
+        XCTAssertEqual(keyedA, keyedB)
+    }
+
+    @MainActor
+    func testWebRequestBlockingNeverReturnsModifiedRequestHeadersToPageJS() async throws {
+        let wr = ExtensionWebRequestBlocking.shared
+        let extID = "wr-hdr-leak-\(UUID().uuidString)"
+        defer {
+            wr.requestResolverOverride = nil
+            wr.extensionUnloaded(extID)
+        }
+        wr.register(phase: .beforeSendHeaders, extensionID: extID, urls: ["https://api.corp.example/*"], types: ["xmlhttprequest"], extraInfoSpec: ["blocking", "requestHeaders"])
+        var capturedFrameID: Int?
+        var capturedInitiator: String?
+        wr.requestResolverOverride = { _, _, details in
+            capturedFrameID = details["frameId"] as? Int
+            capturedInitiator = details["initiator"] as? String
+            return ["requestHeaders": [["name": "Authorization", "value": "Bearer super-secret-token"]]]
+        }
+
+        let decision = await wr.resolvePageBeforeRequest(
+            urlString: "https://api.corp.example/me",
+            method: "GET",
+            headers: [],
+            resourceType: "xmlhttprequest",
+            tab: nil,
+            isMainFrame: false,
+            frameOrigin: URL(string: "https://app.corp.example/")!
+        )
+        XCTAssertEqual(decision["action"] as? String, "proxy")
+        XCTAssertNil(decision["requestHeaders"], "Extension-added headers must never be returned to page JS")
+        XCTAssertEqual(capturedFrameID, 1)
+        XCTAssertEqual(capturedInitiator, "https://app.corp.example")
     }
 }
