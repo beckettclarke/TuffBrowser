@@ -4,6 +4,7 @@
 // layer and macOS masks it to its own icon shape, so it never lands in the grey "legacy icon" frame.
 // Xcode also derives the .icns for macOS 15 from it. favicon.png gets the rounded shape drawn in.
 // Usage: swift scripts/make-icon.swift TuffBrowser/Resources/AppIcon.icon [artwork.png] [favicon.png]
+// The 1024px layer is palette-optimized with ffmpeg when it is available.
 import AppKit
 
 let output = CommandLine.arguments.count > 1 ? CommandLine.arguments[1] : "AppIcon.icon"
@@ -37,8 +38,34 @@ func png(size: Int, _ body: (CGContext) -> Void) -> Data {
     return NSBitmapImageRep(cgImage: ctx.makeImage()!).representation(using: .png, properties: [:])!
 }
 
+func optimized(_ data: Data) -> Data {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent("tuff-icon-\(UUID().uuidString)", isDirectory: true)
+    let input = folder.appendingPathComponent("input.png"), output = folder.appendingPathComponent("output.png")
+    do {
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try data.write(to: input)
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+        process.arguments = [
+            "ffmpeg", "-v", "error", "-y", "-i", input.path,
+            "-filter_complex", "[0:v]split[a][b];[a]palettegen=max_colors=256:stats_mode=full[p];[b][p]paletteuse=dither=bayer:bayer_scale=5",
+            "-frames:v", "1", "-pred", "mixed", "-compression_level", "100", output.path,
+        ]
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        try process.run()
+        process.waitUntilExit()
+        guard process.terminationStatus == 0 else { return data }
+        let optimized = try Data(contentsOf: output)
+        return optimized.count < data.count ? optimized : data
+    } catch {
+        return data
+    }
+}
+
 // The Icon Composer layer: the artwork at exactly 1024pt, edge to edge.
-let layer = png(size: 1024) { ctx in ctx.draw(artwork, in: CGRect(x: 0, y: 0, width: 1024, height: 1024)) }
+let layer = optimized(png(size: 1024) { ctx in ctx.draw(artwork, in: CGRect(x: 0, y: 0, width: 1024, height: 1024)) })
 
 // The favicon: the macOS icon grid (an 824pt rounded square on a 1024pt canvas) with a drop shadow.
 let favicon = png(size: 256) { ctx in
