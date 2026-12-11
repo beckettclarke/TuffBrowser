@@ -839,8 +839,8 @@ enum DownloadsPageTemplate {
       case 'removeWithFiles': if (await send('dl.torrent', { ...base, action: 'removeWithFiles' })) sel = null; break;
       case 'copyMagnet': await send('dl.torrent', { ...base, action: 'copyMagnet' }); toast('Copied the magnet link'); break;
       case 'stream': await send('dl.torrent', { ...base, action: 'stream', file: Number(el.dataset.file) }); toast('Downloading the start of that file first'); break;
-      case 'openFile': await send('dl.torrent', { ...base, action: 'openFile', path: el.dataset.path }); break;
-      case 'revealFile': await send('dl.torrent', { ...base, action: 'reveal', path: el.dataset.path }); break;
+      case 'openFile': await send('dl.torrent', { ...base, action: 'openFile', file: Number(el.dataset.file) }); break;
+      case 'revealFile': await send('dl.torrent', { ...base, action: 'reveal', file: Number(el.dataset.file) }); break;
       case 'renameFile': await send('dl.torrent', { ...base, action: 'rename', file: Number(el.dataset.file), current: el.dataset.name }); break;
       case 'filesAll': case 'filesNone': {
         const changes = {}; (data.detail?.files || []).forEach((f) => { changes[f.i] = a === 'filesAll' ? Math.max(1, f.priority) : 0; });
@@ -867,7 +867,7 @@ enum DownloadsPageTemplate {
       if (!b) return;
       if (b.dataset.sheet === 'cancel') return closeSheet(true);
       if (b.dataset.sheet === 'ok') { b.disabled = true; try { if (await onConfirm() !== false) closeSheet(); } catch { } finally { b.disabled = false; } }
-      if (b.dataset.sheet === 'folder') { const p = await send('dl.chooseFolder'); if (p) $('sheet').querySelector('[data-path]').value = p; }
+      if (b.dataset.sheet === 'folder') { const p = await send('dl.chooseFolder'); if (p) { const input = $('sheet').querySelector('[data-path]'); input.value = p; if (input.dataset.key === 'folder') send('dl.setting', { scope: 'torrent', key: 'folder', value: p }); } }
       if (b.dataset.sheet === 'source') { const p = await send(b.dataset.file ? 'dl.chooseFile' : 'dl.chooseSource'); if (p) $('srcPath').value = p; }
     };
   }
@@ -917,7 +917,7 @@ enum DownloadsPageTemplate {
 
   function openCreate() {
     sheet('create', `<h2>Create a Torrent</h2><div class="sub">Share a file or folder. Hybrid torrents work with every client, old and new.</div><div class="body">
-      <div class="field"><span>File or folder</span><div class="pathrow"><input type="text" id="srcPath" placeholder="Choose what to share"><button class="pill" data-sheet="source">Folder…</button><button class="pill" data-sheet="source" data-file="1">File…</button></div></div>
+      <div class="field"><span>File or folder</span><div class="pathrow"><input type="text" id="srcPath" readonly placeholder="Choose what to share"><button class="pill" data-sheet="source">Folder…</button><button class="pill" data-sheet="source" data-file="1">File…</button></div></div>
       <div class="controls"><label class="check">Format <select class="mini" id="cFormat"><option value="3">Hybrid (v1 + v2)</option><option value="1">v1</option><option value="2">v2</option></select></label>
       <label class="check">Piece size <select class="mini" id="cPiece"><option value="0">Automatic</option>${[16, 32, 64, 128, 256, 512, 1024, 2048, 4096, 8192, 16384].map((k) => `<option value="${k * 1024}">${k >= 1024 ? k / 1024 + ' MB' : k + ' KB'}</option>`).join('')}</select></label>
       <label class="check"><input type="checkbox" id="cPrivate">Private</label><label class="check"><input type="checkbox" id="cSeed" checked>Start seeding</label></div>
@@ -941,7 +941,7 @@ enum DownloadsPageTemplate {
     const sel = (scope, key, v, opts) => `<select data-scope="${scope}" data-key="${key}">${opts.map(([val, l]) => `<option value="${val}"${v == val ? ' selected' : ''}>${l}</option>`).join('')}</select>`;
     sheet('settings', `<h2>Download Settings</h2><div class="sub">Changes apply straight away.</div><div class="body settings">
       <section><h4>General</h4>
-        ${opt('Save files to', '', `<div class="pathrow" style="width:300px"><input type="text" data-path data-scope="torrent" data-key="folder" value="${esc(s.folder)}"><button class="pill" data-sheet="folder">Choose…</button></div>`)}
+        ${opt('Save files to', '', `<div class="pathrow" style="width:300px"><input type="text" readonly data-path data-scope="torrent" data-key="folder" value="${esc(s.folder)}"><button class="pill" data-sheet="folder">Choose…</button></div>`)}
       </section>
       <section><h4>Web downloads</h4>
         ${opt('Use several connections', 'Big files from servers that allow it download in parallel, much faster.', chk('http', 'turbo', h.turbo))}
@@ -969,6 +969,7 @@ enum DownloadsPageTemplate {
         ${opt('Download limit (KB/s)', '0 means no limit', num('torrent', 'downloadLimit', t.downloadLimit, 1000))}
         ${opt('Upload limit (KB/s)', '0 means no limit', num('torrent', 'uploadLimit', t.uploadLimit, 1000))}
         ${opt('No limits for peers on this network', '', chk('torrent', 'lanUnlimited', t.lanUnlimited))}
+        ${opt('Apply rate limits to µTP overhead', 'Count µTP headers and acknowledgements toward your speed limits.', chk('torrent', 'limitUTPOverhead', t.limitUTPOverhead))}
         ${opt('Active downloads', 'Others queue; 0 means no limit', num('torrent', 'maxActiveDownloads', t.maxActiveDownloads))}
         ${opt('Active seeds', '0 means no limit', num('torrent', 'maxActiveSeeds', t.maxActiveSeeds))}
       </section>
@@ -1018,10 +1019,8 @@ enum DownloadsPageTemplate {
       if (el.tagName === 'SELECT') value = Number(el.value);
       send('dl.setting', { scope: el.dataset.scope, key: el.dataset.key, value });
     };
-    const folderInput = $('sheet').querySelector('[data-key=folder]');
     $('sheet').addEventListener('click', async (e) => {
       if (e.target.closest('#chooseFilter')) { const p = await send('dl.chooseFile'); if (p) { $('filterPath').value = p; send('dl.setting', { scope: 'torrent', key: 'ipFilterPath', value: p }); } }
-      if (e.target.closest('[data-sheet=folder]')) setTimeout(() => send('dl.setting', { scope: 'torrent', key: 'folder', value: folderInput.value }), 400);
     });
   }
 

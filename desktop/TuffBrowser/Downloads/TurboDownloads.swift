@@ -42,6 +42,7 @@ struct HTTPDownloadSettings {
 extension DownloadItem {
     static let pausedReason = "Paused"
     static let queuedReason = "Queued"
+    static let incognitoClosedReason = "Its Incognito window has closed"
 
     var isPaused: Bool { if case .failed(let r) = state { return r == Self.pausedReason || r == "Paused when Tuff quit" }; return false }
     var isQueued: Bool { if case .failed(let r) = state { return r == Self.queuedReason }; return false }
@@ -123,7 +124,9 @@ extension DownloadManager {
     /// GET of a big file from a server that takes ranges. WebKit's is called off and ours
     /// starts at the same place. Returns false to leave it to WebKit.
     func takeOver(_ download: WKDownload, item: DownloadItem, response: URLResponse, destination: URL) -> Bool {
-        guard Self.httpSettings.turbo, let http = response as? HTTPURLResponse, http.statusCode == 200,
+        // Not a request the engine can't repeat as it was (an extension's custom headers).
+        // An image to convert once it arrives finishes through WebKit, where that happens.
+        guard Self.httpSettings.turbo, item.retryable, item.convertTo == nil, store(for: item) != nil, let http = response as? HTTPURLResponse, http.statusCode == 200,
               let url = http.url ?? download.originalRequest?.url, ["http", "https"].contains(url.scheme?.lowercased() ?? ""),
               (download.originalRequest?.httpMethod ?? "GET") == "GET", http.expectedContentLength >= 2 << 20,
               http.value(forHTTPHeaderField: "Accept-Ranges")?.lowercased().contains("bytes") == true,
@@ -143,10 +146,11 @@ extension DownloadManager {
         state.etag = http.value(forHTTPHeaderField: "ETag")
         state.lastModified = http.value(forHTTPHeaderField: "Last-Modified")
         state.destination = destination.path
-        state.partPath = destination.path + ".tuffpart"
+        state.partPath = Self.uniquePartPath(for: destination, excluding: item)
         state.headers = headers
         item.totalBytes = state.total
-        startWithCookies(item, state, store: item.dataStore ?? DataStores.website)
+        guard let store = store(for: item) else { return false }
+        startWithCookies(item, state, store: store)
         return true
     }
 
@@ -175,16 +179,20 @@ extension DownloadManager {
 
     // MARK: Adding by address
 
-    /// Downloads an address typed into the downloads page, with the window's cookies.
+    /// Downloads an address typed into a window's downloads page, with that window's cookies
+    /// (its profile's, or its own Incognito ones).
     @discardableResult
-    func addURL(_ url: URL, isPrivate: Bool) -> DownloadItem {
+    func addURL(_ url: URL, from browser: BrowserState?) -> DownloadItem {
+        let browser = browser ?? BrowserState.shared
+        let isPrivate = browser.isPrivate
         let item = DownloadItem(filename: url.lastPathComponent.isEmpty ? (url.host ?? "Download") : url.lastPathComponent)
         item.url = url
         item.isPrivate = isPrivate
         item.chromeID = isPrivate ? nil : reserveChromeID()
         item.saveLocation = .settings
-        let store = isPrivate ? (BrowserState.all.last { $0.isPrivate }?.currentProfile.dataStore ?? DataStores.website) : BrowserState.shared.currentProfile.dataStore
+        let store = browser.currentProfile.dataStore
         item.dataStore = store
+        item.profileID = isPrivate ? nil : browser.currentProfile.id
         items.insert(item, at: 0)
         ExtensionDownloads.shared.created(item)
         bumpPulse(isPrivate: isPrivate)
@@ -229,13 +237,17 @@ extension DownloadManager {
             guard let self, let item else { return nil }
             return self.chooseDestination(for: item, suggested: suggested)
         }
-        transfer.onProgress = { [weak item] got, total in
+        transfer.onProgressUpdate = { [weak item] update in
             guard let item else { return }
-            let totalChanged = item.totalBytes != total
-            item.bytesReceived = got
-            item.totalBytes = total
-            item.fraction = total > 0 ? Double(got) / Double(total) : 0
-            item.connections = item.transfer?.activeConnections ?? 0
+            let totalChanged = item.totalBytes != update.total
+            item.bytesReceived = update.received
+            item.totalBytes = update.total
+            item.fraction = update.total > 0 ? Double(update.received) / Double(update.total) : 0
+            item.connections = update.connections
+            item.transferSegments = update.segments
+            item.transferAcceptsRanges = update.acceptsRanges
+            item.transferETag = update.etag
+            item.transferLastModified = update.lastModified
             if totalChanged { ExtensionDownloads.shared.changed(item) }
         }
         transfer.onFinish = { [weak self, weak item] result in
@@ -357,7 +369,11 @@ extension DownloadManager {
         // Already on its way (Resume clicked twice): one transfer per item.
         if item.startPending { return true }
         // Cookies may have changed (signed in again): take today's.
-        let store = item.dataStore ?? (item.isPrivate ? DataStores.website : BrowserState.shared.currentProfile.dataStore)
+        guard let store = store(for: item) else {
+            item.state = .failed(DownloadItem.incognitoClosedReason)
+            ExtensionDownloads.shared.changed(item)
+            return true
+        }
         item.state = .running
         ExtensionDownloads.shared.changed(item)
         startWithCookies(item, state, store: store)

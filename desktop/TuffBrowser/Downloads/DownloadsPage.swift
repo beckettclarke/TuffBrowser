@@ -7,6 +7,31 @@ import WebKit
 enum DownloadsWebPage {
     typealias Reply = (Any?, String?) -> Void
 
+    /// Paths the user picked via native open panels (`NSOpenPanel`); page messages cannot supply
+    /// arbitrary filesystem paths for `dl.create`, `folder`, or `ipFilterPath`.
+    private static var chosenFolders = Set<String>()
+    private static var chosenFiles = Set<String>()
+    private static var chosenCreateSource: URL?
+
+    static func recordChosenFolder(_ url: URL) {
+        chosenFolders.insert(url.standardizedFileURL.path)
+    }
+
+    static func recordChosenFile(_ url: URL) {
+        chosenFiles.insert(url.standardizedFileURL.path)
+    }
+
+    static func isApprovedFolder(_ path: String) -> Bool {
+        let standard = URL(fileURLWithPath: path).standardizedFileURL.path
+        return chosenFolders.contains(standard)
+            || standard == AppSettings.shared.downloads.folder.standardizedFileURL.path
+    }
+
+    static func isApprovedCreateSource(_ url: URL?) -> Bool {
+        guard let url else { return false }
+        return chosenCreateSource?.standardizedFileURL.path == url.standardizedFileURL.path
+    }
+
     static func html() -> String {
         let accent = BrowserState.active.baseTint.derivedAccent.hexString
         return DownloadsPageTemplate.html.replacingOccurrences(of: "__ACCENT__", with: accent)
@@ -71,10 +96,10 @@ enum DownloadsWebPage {
                     if !isPrivate { added += 1 }
                 } else if let url = URL(string: line), ["http", "https"].contains(url.scheme?.lowercased() ?? "") {
                     if url.pathExtension.lowercased() == "torrent", DownloadManager.httpSettings.openTorrents {
-                        TorrentBridge.offer(remote: url, isPrivate: isPrivate)
+                        TorrentBridge.offer(remote: url, from: browser)
                         if isPrivate { continue }
                     } else {
-                        manager.addURL(url, isPrivate: isPrivate)
+                        manager.addURL(url, from: browser)
                     }
                     added += 1
                 }
@@ -91,13 +116,25 @@ enum DownloadsWebPage {
             TorrentBridge.finish(token: body["token"] as? String ?? "", add: body["add"] as? Bool ?? false, options: body) { error in reply(error == nil, error) }
 
         case "dl.chooseFolder":
-            choose(files: nil, folders: true, multiple: false, browser: browser) { urls in reply(urls.first?.path, nil) }
+            choose(files: nil, folders: true, multiple: false, browser: browser) { urls in
+                if let url = urls.first { recordChosenFolder(url) }
+                reply(urls.first?.path, nil)
+            }
 
         case "dl.chooseSource":
-            choose(files: [], folders: true, multiple: false, browser: browser) { urls in reply(urls.first?.path, nil) }
+            choose(files: [], folders: true, multiple: false, browser: browser) { urls in
+                if let url = urls.first { chosenCreateSource = url.standardizedFileURL }
+                reply(urls.first?.path, nil)
+            }
 
         case "dl.chooseFile":
-            choose(files: [], folders: false, multiple: false, browser: browser) { urls in reply(urls.first?.path, nil) }
+            choose(files: [], folders: false, multiple: false, browser: browser) { urls in
+                if let url = urls.first {
+                    recordChosenFile(url)
+                    chosenCreateSource = url.standardizedFileURL
+                }
+                reply(urls.first?.path, nil)
+            }
 
         case "dl.settings":
             TorrentSession.shared.currentSettings { torrent in
@@ -114,8 +151,18 @@ enum DownloadsWebPage {
                 DownloadManager.httpSettings.apply([key: value])
                 manager.runQueue()
             } else if key == "folder", let path = value as? String {
-                AppSettings.shared.downloads.folderPath = path
-                if !isPrivate { TorrentSession.shared.setDefaultSavePath(URL(fileURLWithPath: path, isDirectory: true)) }
+                guard isApprovedFolder(path) else { reply(false, "Choose a folder with the folder picker"); return }
+                let standard = URL(fileURLWithPath: path, isDirectory: true).standardizedFileURL
+                AppSettings.shared.downloads.folderPath = standard.path
+                if !isPrivate { TorrentSession.shared.setDefaultSavePath(standard) }
+            } else if key == "ipFilterPath", let path = value as? String {
+                if !path.isEmpty {
+                    let standard = URL(fileURLWithPath: path).standardizedFileURL.path
+                    guard chosenFiles.contains(standard) else { reply(false, "Choose a filter file with the file picker"); return }
+                    TorrentSession.shared.updateSettings([key: standard])
+                } else {
+                    TorrentSession.shared.updateSettings([key: ""])
+                }
             } else {
                 TorrentSession.shared.updateSettings([key: value])
             }
@@ -161,11 +208,14 @@ enum DownloadsWebPage {
     }
 
     static func dict(_ item: DownloadItem) -> [String: Any] {
+        let scheme = item.url?.scheme?.lowercased()
+        // Inline image payloads can be megabytes; only explicit details / Copy need them.
+        let listURL = scheme == "data" || scheme == "blob" ? "" : item.url?.absoluteString ?? ""
         var d: [String: Any] = [
             "id": item.id.uuidString, "kind": "http", "name": item.filename, "state": stateName(item),
             "progress": item.state == .finished ? 1 : (item.totalBytes > 0 ? Double(item.bytesReceived) / Double(item.totalBytes) : item.fraction),
             "done": item.bytesReceived, "size": item.totalBytes, "speed": item.state == .running ? (item.bytesPerSecond ?? 0) : 0,
-            "connections": item.connections, "url": item.url?.absoluteString ?? "", "path": item.destination?.path ?? "",
+            "connections": item.connections, "url": listURL, "path": item.destination?.path ?? "",
             "added": item.startedAt.timeIntervalSince1970 * 1000, "category": item.category,
             "resumable": DownloadManager.shared.canRetry(item), "turbo": item.transfer != nil || item.transferState != nil,
         ]
@@ -179,13 +229,21 @@ enum DownloadsWebPage {
 
     private static func detail(_ item: DownloadItem) -> [String: Any] {
         var d = dict(item)
-        d["segments"] = item.transfer?.segmentMap ?? item.transferState?.segments.map { [$0.start, $0.pos, $0.end == .max ? -1 : $0.end] } ?? []
-        d["engine"] = item.transfer != nil || item.transferState != nil ? "Multi-connection" : "WebKit"
-        if let state = item.transfer?.snapshot() ?? item.transferState {
+        d["url"] = item.url?.absoluteString ?? ""
+        if item.transfer != nil {
+            d["segments"] = item.transferSegments
+            d["ranges"] = item.transferAcceptsRanges
+            if let e = item.transferETag { d["etag"] = e }
+            if let m = item.transferLastModified { d["modified"] = m }
+        } else if let state = item.transferState {
+            d["segments"] = state.segments.map { [$0.start, $0.pos, $0.end == .max ? -1 : $0.end] }
             d["ranges"] = state.acceptsRanges
             if let e = state.etag { d["etag"] = e }
             if let m = state.lastModified { d["modified"] = m }
+        } else {
+            d["segments"] = []
         }
+        d["engine"] = item.transfer != nil || item.transferState != nil ? "Multi-connection" : "WebKit"
         if let url = item.destination, item.state == .finished, let attrs = try? FileManager.default.attributesOfItem(atPath: url.path) {
             d["exists"] = true
             d["fileSize"] = (attrs[.size] as? NSNumber)?.int64Value ?? 0
@@ -211,7 +269,8 @@ enum DownloadsWebPage {
         case "copy":
             NSPasteboard.general.clearContents()
             NSPasteboard.general.setString(item.url?.absoluteString ?? "", forType: .string)
-        case "again": if let url = item.url { manager.addURL(url, isPrivate: item.isPrivate) }
+        // From the window asking (the list only shows its own kind of download).
+        case "again": if let url = item.url { manager.addURL(url, from: browser) }
         case "checksum":
             guard let url = item.destination, item.state == .finished else { reply(nil, "Not downloaded yet"); return }
             DownloadManager.checksum(of: url, kind: body["hash"] as? String ?? "sha256") { reply($0, $0 == nil ? "Couldn’t read the file" : nil) }
@@ -245,13 +304,16 @@ enum DownloadsWebPage {
             if FileManager.default.fileExists(atPath: path) { NSWorkspace.shared.open(URL(fileURLWithPath: path)) }
             reply(true, nil)
         case "reveal", "openFile":
-            // A file inside the torrent when the page names one, else the torrent itself.
-            let target = (body["path"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? path
-            let url = URL(fileURLWithPath: target)
-            if action == "openFile", FileManager.default.fileExists(atPath: target) { NSWorkspace.shared.open(url) }
-            else if FileManager.default.fileExists(atPath: target) { NSWorkspace.shared.activateFileViewerSelecting([url]) }
-            else { NSWorkspace.shared.activateFileViewerSelecting([url.deletingLastPathComponent()]) }
-            reply(true, nil)
+            // Resolve natively from torrent id + optional file index; ignore any path from the page.
+            let fileIndex = (body["file"] as? NSNumber)?.intValue
+            session.contentURL(for: id, fileIndex: fileIndex) { url in
+                guard let url else { reply(false, "File not found"); return }
+                let target = url.path
+                if action == "openFile", FileManager.default.fileExists(atPath: target) { NSWorkspace.shared.open(url) }
+                else if FileManager.default.fileExists(atPath: target) { NSWorkspace.shared.activateFileViewerSelecting([url]) }
+                else { NSWorkspace.shared.activateFileViewerSelecting([url.deletingLastPathComponent()]) }
+                reply(true, nil)
+            }
         case "copyMagnet":
             session.detail(id) { d in
                 NSPasteboard.general.clearContents()
@@ -312,8 +374,13 @@ enum DownloadsWebPage {
     // MARK: Making torrents
 
     private static func create(_ body: [String: Any], browser: BrowserState?, reply: @escaping Reply) {
-        guard let path = body["path"] as? String, !path.isEmpty else { reply(nil, "Choose a file or folder first"); return }
-        var creator = TorrentCreator(path: URL(fileURLWithPath: path))
+        guard let sourceURL = chosenCreateSource else { reply(nil, "Choose a file or folder first"); return }
+        if let requested = body["path"] as? String, !requested.isEmpty,
+           URL(fileURLWithPath: requested).standardizedFileURL.path != sourceURL.standardizedFileURL.path {
+            reply(nil, "Choose a file or folder with the picker first")
+            return
+        }
+        var creator = TorrentCreator(path: sourceURL)
         creator.format = TorrentCreator.Format(rawValue: (body["format"] as? NSNumber)?.intValue ?? 3) ?? .hybrid
         creator.pieceLength = (body["pieceLength"] as? NSNumber)?.intValue ?? 0
         creator.isPrivate = body["private"] as? Bool ?? false

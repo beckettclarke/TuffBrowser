@@ -112,9 +112,10 @@ enum TorrentBridge {
     }
 
     /// A .torrent on the web: fetched first (with the torrent proxy, if any).
-    static func offer(remote url: URL, isPrivate: Bool = false) {
+    static func offer(remote url: URL, from browser: BrowserState?) {
+        let isPrivate = browser?.isPrivate ?? false
         // With torrents off, it's just a file: download it, and the finished file asks.
-        guard enabled else { DownloadManager.shared.addURL(url, isPrivate: isPrivate); return }
+        guard enabled else { DownloadManager.shared.addURL(url, from: browser); return }
         guard !isPrivate else { declineIncognito(); return }
         route(url) {
             TorrentSession.shared.fetchTorrent(url) { result in

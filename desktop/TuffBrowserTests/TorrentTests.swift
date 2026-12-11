@@ -432,4 +432,170 @@ final class TorrentTests: XCTestCase {
         t.apply(s.dict)
         XCTAssertEqual(t.dict as NSDictionary, s.dict as NSDictionary)
     }
+
+    func testUTPRequiresHandshakeAndCapsReorderBuffer() throws {
+        func makePacket(type: UInt8, connID: UInt16, seq: UInt16, ack: UInt16, payload: Data = Data()) -> Data {
+            var p = Data(capacity: 20 + payload.count)
+            p.append(type << 4 | 1)
+            p.append(0)
+            p.put16(connID)
+            p.put32(1000)
+            p.put32(0)
+            p.put32(1 << 20)
+            p.put16(seq)
+            p.put16(ack)
+            p.append(payload)
+            return p
+        }
+
+        guard let serverUDP = UDPSocket(port: 0, v6: false),
+              let peerUDP = UDPSocket(port: 0, v6: false) else {
+            throw XCTSkip("UDP socket unavailable")
+        }
+        defer { serverUDP.close(); peerUDP.close() }
+
+        let peerAddr = PeerAddr(ip: "127.0.0.1", port: peerUDP.port)
+        let manager = UTPManager(socket: serverUDP)
+        var accepted: UTPSocket?
+        manager.onAccept = { accepted = $0 }
+
+        let stateReceived = expectation(description: "server sent STATE reply")
+        var serverSeq: UInt16 = 0
+        peerUDP.onPacket = { data, _ in
+            guard data.count >= 20, data[data.startIndex] >> 4 == UTPSocket.STATE else { return }
+            serverSeq = UInt16(data[data.startIndex + 16]) << 8 | UInt16(data[data.startIndex + 17])
+            stateReceived.fulfill()
+        }
+
+        let synConnID: UInt16 = 4200
+        let synSeq: UInt16 = 100
+        engineQueue.sync {
+            // 1. Spoofed SYN creates a half-open socket without firing onAccept.
+            manager.handle(makePacket(type: UTPSocket.SYN, connID: synConnID, seq: synSeq, ack: 0), from: peerAddr)
+            XCTAssertNil(accepted)
+            // 2. Out-of-order DATA with unverified ack is ignored while half-open.
+            manager.handle(
+                makePacket(type: UTPSocket.DATA, connID: synConnID &+ 1, seq: synSeq &+ 2, ack: 0, payload: Data(repeating: 0xAA, count: 1200)),
+                from: peerAddr
+            )
+            XCTAssertNil(accepted)
+        }
+        wait(for: [stateReceived], timeout: 2)
+
+        // 3. Acknowledging our STATE's sequence number completes the handshake and fires onAccept.
+        engineQueue.sync {
+            let validAck = serverSeq &- 1
+            manager.handle(
+                makePacket(type: UTPSocket.STATE, connID: synConnID &+ 1, seq: synSeq, ack: validAck),
+                from: peerAddr
+            )
+            XCTAssertNotNil(accepted)
+            XCTAssertEqual(accepted?.isConnected, true)
+            XCTAssertEqual(accepted?.bufferedReorderBytes, 0)
+
+            // 4. Oversized packet (> maxPacketPayload) is rejected.
+            manager.handle(
+                makePacket(type: UTPSocket.DATA, connID: synConnID &+ 1, seq: synSeq &+ 5, ack: validAck, payload: Data(repeating: 1, count: UTPSocket.maxPacketPayload + 1)),
+                from: peerAddr
+            )
+            XCTAssertEqual(accepted?.bufferedReorderBytes, 0)
+
+            // 5. Flooding out-of-order packets never exceeds receiveWindow (1 MiB).
+            let chunk = Data(repeating: 0x42, count: 12_000)
+            for offset in UInt16(2)..<UInt16(200) {
+                manager.handle(
+                    makePacket(type: UTPSocket.DATA, connID: synConnID &+ 1, seq: synSeq &+ offset, ack: validAck, payload: chunk),
+                    from: peerAddr
+                )
+            }
+            let buffered = accepted?.bufferedReorderBytes ?? 0
+            XCTAssertGreaterThan(buffered, 0)
+            XCTAssertLessThanOrEqual(buffered, UTPSocket.receiveWindow)
+        }
+    }
+
+    func testHTTPTransferReconcileSegmentsAndValidatorCheck() {
+        var missing = HTTPTransfer.State(url: URL(string: "https://example.com/file.bin")!)
+        missing.total = 10_000
+        missing.etag = "\"v1\""
+        missing.segments = [HTTPTransfer.Segment(start: 0, pos: 5_000, end: 10_000)]
+        HTTPTransfer.reconcileSegments(&missing, fileSize: 0)
+        XCTAssertEqual(missing.segments, [HTTPTransfer.Segment(start: 0, pos: 0, end: .max)])
+        XCTAssertEqual(missing.total, -1)
+        XCTAssertNil(missing.etag)
+
+        var truncated = HTTPTransfer.State(url: URL(string: "https://example.com/file.bin")!)
+        truncated.total = 10_000
+        truncated.segments = [
+            HTTPTransfer.Segment(start: 0, pos: 4_000, end: 5_000),
+            HTTPTransfer.Segment(start: 5_000, pos: 7_500, end: 10_000),
+        ]
+        HTTPTransfer.reconcileSegments(&truncated, fileSize: 3_000)
+        XCTAssertEqual(truncated.segments[0].pos, 3_000)
+        XCTAssertEqual(truncated.segments[1].pos, 5_000)
+
+        XCTAssertTrue(HTTPTransfer.validatorsMatch(savedETag: "\"v1\"", savedLastModified: nil, responseETag: "\"v1\"", responseLastModified: nil))
+        XCTAssertFalse(HTTPTransfer.validatorsMatch(savedETag: "\"v1\"", savedLastModified: nil, responseETag: "\"v2\"", responseLastModified: nil))
+        XCTAssertFalse(HTTPTransfer.validatorsMatch(savedETag: nil, savedLastModified: "Mon, 01 Jan 2026 00:00:00 GMT", responseETag: nil, responseLastModified: "Tue, 02 Jan 2026 00:00:00 GMT"))
+    }
+
+    func testDiskIOOverwriteReplacesBufferedBlockForWebSeed() throws {
+        let pieceLength = 16_384
+        let good = Data(repeating: 0x5A, count: pieceLength)
+        let bad = Data(repeating: 0x11, count: pieceLength)
+        let raw = BValue.d([
+            "name": .s("seed.bin"), "piece length": .int(Int64(pieceLength)),
+            "length": .int(Int64(pieceLength)), "pieces": .bytes(sha1(good)),
+        ]).encoded
+        let info = try TorrentInfo(raw: raw)
+        let base = FileManager.default.temporaryDirectory.appendingPathComponent("tuff-overwrite-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: base) }
+        let storage = TorrentStorage(info: info, base: base)
+        defer { storage.closeAll() }
+        let disk = DiskIO()
+
+        let done = expectation(description: "web seed overwrite verifies")
+        engineQueue.async {
+            // A stale/bad block is already buffered at offset 0.
+            disk.write(storage, piece: 0, offset: 0, data: bad, complete: false) { _ in }
+            // Web seed finishes the piece with overwrite: true -> replaces bad block and verifies.
+            disk.write(storage, piece: 0, offset: 0, data: good, complete: true, overwrite: true) { result in
+                if case .success(let check) = result {
+                    XCTAssertTrue(check.ok)
+                } else {
+                    XCTFail("Expected successful verification after overwrite")
+                }
+                done.fulfill()
+            }
+        }
+        wait(for: [done], timeout: 3)
+    }
+
+    func testTorrentSessionStaysOfflineWhileAllTorrentsPaused() throws {
+        let raw = BValue.d([
+            "name": .s("idle.bin"), "piece length": .int(16_384),
+            "length": .int(16_384), "pieces": .bytes(Data(count: 20)),
+        ]).encoded
+        let info = try TorrentInfo(raw: raw)
+        let source = TorrentSource(infoHash: info.infoHash, infoHashV2: nil, info: info, name: info.name)
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("tuff-idle-session-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let session = TorrentSession()
+        session.configure(directory: dir, savePath: dir, settings: ["dht": false, "lsd": false, "portMapping": false, "utp": false, "tcp": false], enabled: true)
+        let added = expectation(description: "paused torrent added")
+        var addedID = ""
+        session.add(source, savePath: dir, paused: true) { result in
+            if case .success(let id) = result { addedID = id }
+            added.fulfill()
+        }
+        wait(for: [added], timeout: 2)
+        XCTAssertFalse(session.isNetworkActive, "Paused torrent must not start network timers/sockets")
+
+        session.perform(.resume, on: [addedID])
+        XCTAssertTrue(session.isNetworkActive, "Resuming a torrent starts the network stack")
+
+        session.perform(.pause, on: [addedID])
+        XCTAssertFalse(session.isNetworkActive, "Pausing the last active torrent stops the network stack")
+    }
 }

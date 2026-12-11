@@ -41,8 +41,14 @@ final class Peer {
     var lastUnchoked = Date.distantPast
     /// v2 hash requests in flight (file index → asked at).
     var hashRequests: [Int: Date] = [:]
+    /// Per-peer rate limit window for serving incoming v2 hash requests.
+    var hashServedWindowStart = Date.distantPast
+    var hashServedInWindow = 0
     var extIDs: [String: UInt8] = [:]
+    var receivedExtHandshake = false
     var metadataSize = 0
+    var metaRequests = Set<Int>()
+    var badMetadata = false
     var requests: [Block] = []
     var requestedAt: [Block: Date] = [:]
     var peerRequests: [Block] = []

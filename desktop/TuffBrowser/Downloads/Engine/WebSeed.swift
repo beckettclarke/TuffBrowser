@@ -88,11 +88,12 @@ final class WebSeed {
         _ request: URLRequest, session: URLSession, expect: Int, token: UInt64,
         done: @escaping (Data?) -> Void
     ) {
+        let cap = max(expect, 64 * 1024)
         var task: URLSessionDataTask!
-        task = session.dataTask(with: request) { [weak self] data, response, _ in
+        task = TrackerClient.fetchBounded(request, session: session, maxBytes: cap) { [weak self] data, response, _ in
             let code = (response as? HTTPURLResponse)?.statusCode ?? 0
             engineQueue.async {
-                self?.tasks.remove(task)
+                if let task { self?.tasks.remove(task) }
                 guard let self, self.generation == token else { done(nil); return }
                 if code == 503, let data, let wait = Int(String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)) {
                     self.retryAt = Date().addingTimeInterval(TimeInterval(min(wait, 3600)))
@@ -101,7 +102,6 @@ final class WebSeed {
             }
         }
         tasks.insert(task)
-        task.resume()
     }
 
     private func finish(_ data: Data?, token: UInt64, _ done: (Data?) -> Void) {

@@ -57,6 +57,83 @@ enum TrackerClient {
     /// Rebuilt when the proxy settings change.
     static var session = makeSession(proxy: nil)
 
+    /// Maximum bytes read from a tracker or `.torrent` HTTP response (8 MiB).
+    static let maxResponseBytes = 8 * 1024 * 1024
+    /// Maximum peers kept from any single tracker announce reply.
+    static let maxPeersPerReply = 1000
+
+    /// Streams an HTTP response while enforcing a hard `maxBytes` cap so hostile trackers,
+    /// web seeds, or `xs` endpoints cannot exhaust memory.
+    @discardableResult
+    static func fetchBounded(
+        _ request: URLRequest,
+        session: URLSession,
+        maxBytes: Int,
+        done: @escaping (Data?, URLResponse?, Error?) -> Void
+    ) -> URLSessionDataTask {
+        let delegate = BoundedFetchDelegate(maxBytes: maxBytes, done: done)
+        let boundedSession = URLSession(configuration: session.configuration, delegate: delegate, delegateQueue: nil)
+        let task = boundedSession.dataTask(with: request)
+        delegate.session = boundedSession
+        task.resume()
+        return task
+    }
+
+    private final class BoundedFetchDelegate: NSObject, URLSessionDataDelegate {
+        let maxBytes: Int
+        var done: ((Data?, URLResponse?, Error?) -> Void)?
+        var session: URLSession?
+        private var response: URLResponse?
+        private var buffer = Data()
+        private var exceeded = false
+
+        init(maxBytes: Int, done: @escaping (Data?, URLResponse?, Error?) -> Void) {
+            self.maxBytes = max(0, maxBytes)
+            self.done = done
+        }
+
+        private func finish(_ data: Data?, _ response: URLResponse?, _ error: Error?) {
+            guard let callback = done else { return }
+            done = nil
+            session?.finishTasksAndInvalidate()
+            session = nil
+            callback(data, response, error)
+        }
+
+        func urlSession(
+            _ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
+            completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
+        ) {
+            self.response = response
+            if response.expectedContentLength > Int64(maxBytes) {
+                exceeded = true
+                completionHandler(.cancel)
+                finish(nil, response, TorrentError.invalid("Response exceeds \(maxBytes) byte limit"))
+                return
+            }
+            completionHandler(.allow)
+        }
+
+        func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+            if buffer.count + data.count > maxBytes {
+                exceeded = true
+                dataTask.cancel()
+                finish(nil, response, TorrentError.invalid("Response exceeds \(maxBytes) byte limit"))
+                return
+            }
+            buffer.append(data)
+        }
+
+        func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+            if exceeded { return }
+            if let error {
+                finish(nil, response, error)
+            } else {
+                finish(buffer, response, nil)
+            }
+        }
+    }
+
     static func makeSession(proxy: ProxyConfiguration?) -> URLSession {
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = 25
@@ -80,14 +157,14 @@ enum TrackerClient {
         let query = "info_hash=" + escape(infoHash)
         parts.percentEncodedQuery = parts.percentEncodedQuery.map { $0 + "&" + query } ?? query
         guard let url = parts.url else { finish(nil); return }
-        session.dataTask(with: url) { data, _, _ in
+        fetchBounded(URLRequest(url: url), session: session, maxBytes: maxResponseBytes) { data, _, _ in
             guard let data, let (root, _, _) = try? BDecoder.decode(data, allowTrailing: true), let file = root["files"]?.dict?[infoHash] else { finish(nil); return }
             var r = AnnounceResponse()
             r.seeds = file["complete"]?.int.map(Int.init)
             r.leechers = file["incomplete"]?.int.map(Int.init)
             r.completed = file["downloaded"]?.int.map(Int.init)
             finish(r)
-        }.resume()
+        }
     }
 
     static func announce(_ tracker: Tracker, _ request: AnnounceRequest, done: @escaping (Result<AnnounceResponse, Error>) -> Void) {
@@ -116,7 +193,7 @@ enum TrackerClient {
             done(.failure(TorrentError.invalid("Bad tracker address")))
             return
         }
-        session.dataTask(with: url) { data, response, error in
+        fetchBounded(URLRequest(url: url), session: session, maxBytes: maxResponseBytes) { data, response, error in
             if let error { done(.failure(error)); return }
             guard let data, let (root, _, _) = try? BDecoder.decode(data, allowTrailing: true), root.dict != nil else {
                 let code = (response as? HTTPURLResponse)?.statusCode ?? 0
@@ -132,16 +209,18 @@ enum TrackerClient {
             out.warning = root["warning message"]?.string
             out.trackerID = root["tracker id"]?.string
             if let compact = root["peers"]?.data {
-                out.peers = PeerAddr.parseCompact(compact)
+                out.peers = Array(PeerAddr.parseCompact(compact).prefix(maxPeersPerReply))
             } else if let list = root["peers"]?.list {
-                out.peers = list.compactMap { p in
+                out.peers = Array(list.prefix(maxPeersPerReply).compactMap { p in
                     guard let ip = p["ip"]?.string, let port = p["port"]?.int, port > 0, port < 65536 else { return nil }
                     return PeerAddr(ip: ip, port: UInt16(port))
-                }
+                })
             }
-            if let six = root["peers6"]?.data { out.peers += PeerAddr.parseCompact(six, v6: true) }
+            if let six = root["peers6"]?.data, out.peers.count < maxPeersPerReply {
+                out.peers += PeerAddr.parseCompact(six, v6: true).prefix(maxPeersPerReply - out.peers.count)
+            }
             done(.success(out))
-        }.resume()
+        }
     }
 }
 
@@ -269,7 +348,7 @@ private final class UDPAnnounce {
             out.leechers = Int(data.u32(12))
             out.seeds = Int(data.u32(16))
             let isV6 = (connection?.currentPath?.remoteEndpoint).map { if case .hostPort(.ipv6, _) = $0 { true } else { false } } ?? false
-            out.peers = PeerAddr.parseCompact(data.subdata(in: data.startIndex + 20..<data.endIndex), v6: isV6)
+            out.peers = Array(PeerAddr.parseCompact(data.subdata(in: data.startIndex + 20..<data.endIndex), v6: isV6).prefix(TrackerClient.maxPeersPerReply))
             finish(.success(out))
         case 2 where data.count >= 20:
             var out = AnnounceResponse()

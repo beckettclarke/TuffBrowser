@@ -22,11 +22,17 @@ extension DownloadManager {
         /// Whether what `resumeData` carries on from is at `destination` itself. Nil in lists
         /// saved by older versions, which couldn't tell; their destination is then never deleted.
         var incompleteAtDestination: Bool?
+        /// False for a download whose request Retry can't repeat (`DownloadItem.retryable`).
+        var retryable: Bool?
+        /// `DownloadItem.profileID`.
+        var profile: UUID?
     }
 
     private static let file = Paths.appSupport.appendingPathComponent("downloads.json")
     private static let saveLimit = 100
     private static let saver = Debouncer(delay: 1)
+    private static let persistenceQueue = DispatchQueue(label: "tuff.downloads-save", qos: .utility)
+    private static let inlineURLPersistLimit = 64 * 1024
 
     /// The list is kept only while history is: not with "Save history" off, and not past a
     /// quit when history is cleared on quit.
@@ -36,69 +42,107 @@ extension DownloadManager {
     }
 
     func loadSaved() {
-        guard Self.keepsList, let data = try? Data(contentsOf: Self.file),
-              let saved = try? JSONDecoder().decode([Saved].self, from: data) else { return }
-        items = saved.map { entry in
-            let item = DownloadItem(filename: entry.filename)
-            item.destination = entry.destination
-            item.url = entry.url
-            item.bytesReceived = entry.bytesReceived
-            item.totalBytes = entry.totalBytes
-            item.startedAt = entry.startedAt
-            item.finishedAt = entry.finishedAt
-            item.resumeData = entry.resumeData
-            item.transferState = entry.transfer
-            item.partialFile = entry.partialFile
-            item.incompleteAtDestination = entry.incompleteAtDestination ?? false
-            item.chromeID = reserveChromeID()
-            if entry.finished {
-                let exists = entry.destination.map { FileManager.default.fileExists(atPath: $0.path) } ?? false
-                item.state = exists ? .finished : .failed("Moved or deleted")
-                item.fraction = exists ? 1 : 0
-            } else {
-                item.state = .failed(entry.reason ?? "Failed")
+        guard Self.keepsList else { return }
+        Self.persistenceQueue.async { [weak self] in
+            guard let data = try? Data(contentsOf: Self.file),
+                  let decoded = try? JSONDecoder().decode([Saved].self, from: data) else { return }
+            var droppedInlineURL = false
+            let saved = decoded.map { entry in
+                var entry = entry
+                let fields = Self.persistenceFields(url: entry.url, retryable: entry.retryable ?? true)
+                droppedInlineURL = droppedInlineURL || fields.url != entry.url
+                entry.url = fields.url
+                entry.retryable = fields.retryable ? nil : false
+                return entry
             }
-            return item
+            let destinationsExist = saved.map { entry in
+                entry.destination.map { FileManager.default.fileExists(atPath: $0.path) } ?? false
+            }
+            DispatchQueue.main.async {
+                guard let self, Self.keepsList else { return }
+                let restored = saved.enumerated().map { index, entry in
+                    let item = DownloadItem(filename: entry.filename)
+                    item.destination = entry.destination
+                    item.url = entry.url
+                    item.bytesReceived = entry.bytesReceived
+                    item.totalBytes = entry.totalBytes
+                    item.startedAt = entry.startedAt
+                    item.finishedAt = entry.finishedAt
+                    item.resumeData = entry.resumeData
+                    item.transferState = entry.transfer
+                    item.partialFile = entry.partialFile
+                    item.incompleteAtDestination = entry.incompleteAtDestination ?? false
+                    item.retryable = entry.retryable ?? true
+                    item.profileID = entry.profile
+                    item.chromeID = self.reserveChromeID()
+                    if entry.finished {
+                        let exists = destinationsExist[index]
+                        item.state = exists ? .finished : .failed("Moved or deleted")
+                        item.fraction = exists ? 1 : 0
+                    } else {
+                        item.state = .failed(entry.reason ?? "Failed")
+                    }
+                    return item
+                }
+                // A download can start while the old list is being decoded; don't replace it.
+                self.items = restored + self.items
+                restored.forEach { ExtensionDownloads.shared.observed($0) }
+                if droppedInlineURL { self.scheduleSave() }
+            }
         }
-        items.forEach { ExtensionDownloads.shared.observed($0) }
     }
 
     func scheduleSave() {
         Self.saver.schedule { [weak self] in self?.saveNow() }
     }
 
-    /// Writes the list. At quit, downloads still running are kept as stopped, to retry later.
+    static func persistenceFields(url: URL?, retryable: Bool) -> (url: URL?, retryable: Bool) {
+        guard let url, let scheme = url.scheme?.lowercased(), scheme == "data" || scheme == "blob",
+              url.absoluteString.utf8.count > inlineURLPersistLimit else { return (url, retryable) }
+        return (nil, false)
+    }
+
+    /// Writes the list. Snapshots come from the main thread; JSON encoding and disk I/O use a
+    /// serial utility queue. At quit the final write waits, after any writes already queued.
     func saveNow(quitting: Bool = false) {
         Self.saver.cancel()
         guard Self.keepsList else {
-            try? FileManager.default.removeItem(at: Self.file)
+            let remove = { _ = try? FileManager.default.removeItem(at: Self.file) }
+            if quitting { Self.persistenceQueue.sync(execute: remove) } else { Self.persistenceQueue.async(execute: remove) }
             return
         }
         let list: [Saved] = items.filter { !$0.isPrivate }.prefix(Self.saveLimit).compactMap { item in
+            let fields = Self.persistenceFields(url: item.url, retryable: item.retryable)
+            let retryable = fields.retryable ? nil : false
             switch item.state {
             case .running:
                 // The engine's ranges are worth keeping at any time: a crash can resume from them.
                 guard quitting || item.transfer != nil else { return nil }
                 return Saved(
-                    filename: item.filename, destination: item.destination, url: item.url, finished: false,
+                    filename: item.filename, destination: item.destination, url: fields.url, finished: false,
                     reason: "Paused when Tuff quit", bytesReceived: item.bytesReceived, totalBytes: item.totalBytes,
-                    startedAt: item.startedAt, finishedAt: nil, resumeData: nil, transfer: item.transfer?.snapshot() ?? item.transferState
+                    startedAt: item.startedAt, finishedAt: nil, resumeData: nil, transfer: item.transfer?.snapshot() ?? item.transferState,
+                    retryable: retryable, profile: item.profileID
                 )
             case .finished, .failed:
                 var reason: String?
                 if case .failed(let why) = item.state { reason = why }
                 return Saved(
-                    filename: item.filename, destination: item.destination, url: item.url, finished: item.state == .finished,
+                    filename: item.filename, destination: item.destination, url: fields.url, finished: item.state == .finished,
                     reason: reason, bytesReceived: item.bytesReceived, totalBytes: item.totalBytes,
                     startedAt: item.startedAt, finishedAt: item.finishedAt, resumeData: item.resumeData,
                     transfer: item.state == .finished ? nil : item.transferState,
                     partialFile: item.state == .finished ? nil : item.partialFile,
-                    incompleteAtDestination: item.resumeData == nil ? nil : item.partialFile == nil && item.incompleteAtDestination
+                    incompleteAtDestination: item.resumeData == nil ? nil : item.partialFile == nil && item.incompleteAtDestination,
+                    retryable: retryable, profile: item.profileID
                 )
             }
         }
-        guard let data = try? JSONEncoder().encode(list) else { return }
-        try? data.write(to: Self.file, options: .atomic)
+        let write = {
+            guard let data = try? JSONEncoder().encode(list) else { return }
+            try? data.write(to: Self.file, options: .atomic)
+        }
+        if quitting { Self.persistenceQueue.sync(execute: write) } else { Self.persistenceQueue.async(execute: write) }
     }
 
     /// Stops every running download for quitting, keeping what WebKit hands back so each can
@@ -122,6 +166,7 @@ extension DownloadManager {
         for item in running {
             guard let download = item.download else { continue }
             group.enter()
+            flushDownloadProgress(item)
             item.download = nil
             item.observation = nil
             download.cancel { data in
@@ -143,7 +188,11 @@ extension DownloadManager {
     func retry(_ item: DownloadItem) {
         guard item.state != .running else { return }
         if resumeTransfer(item) { bumpPulse(isPrivate: item.isPrivate); return }
-        let store = item.dataStore ?? (item.isPrivate ? nil : BrowserState.shared.currentProfile.dataStore) ?? DataStores.website
+        guard let store = store(for: item) else {
+            item.state = .failed(DownloadItem.incognitoClosedReason)
+            bumpPulse(isPrivate: item.isPrivate)
+            return
+        }
         let view = Self.helperWebView(for: store)
         if let data = item.resumeData {
             item.state = .running
@@ -151,7 +200,7 @@ extension DownloadManager {
                 guard let self, let item else { return }
                 self.attach(download, to: item)
             }
-        } else if let url = item.url {
+        } else if let url = item.url, item.retryable {
             Self.discardIncompleteFile(item)
             item.destination = nil
             item.fraction = 0
@@ -166,10 +215,24 @@ extension DownloadManager {
         bumpPulse(isPrivate: item.isPrivate)
     }
 
+    /// The cookies a download uses when it starts again: those it was made with, never another
+    /// window's. An Incognito download whose window's store is gone gets none (nil), and one
+    /// from a deleted profile gets an empty store rather than another profile's cookies.
+    func store(for item: DownloadItem) -> WKWebsiteDataStore? {
+        if let store = item.dataStore { return store }
+        if item.isPrivate { return nil }
+        guard let id = item.profileID else { return BrowserState.shared.currentProfile.dataStore }
+        if let profile = BrowserState.shared.profiles.first(where: { $0.id == id }) { return profile.dataStore }
+        return Self.cookielessStore
+    }
+
+    private static let cookielessStore = WKWebsiteDataStore.nonPersistent()
+
     /// Whether Retry can do anything for this item.
     func canRetry(_ item: DownloadItem) -> Bool {
         guard case .failed = item.state else { return false }
-        return item.resumeData != nil || item.transferState != nil || item.url.map { ["http", "https"].contains($0.scheme?.lowercased() ?? "") } == true
+        return item.resumeData != nil || item.transferState != nil
+            || (item.retryable && item.url.map { ["http", "https"].contains($0.scheme?.lowercased() ?? "") } == true)
     }
 
     /// Hidden web views that start retried downloads, one per website data store.
@@ -183,6 +246,18 @@ extension DownloadManager {
         let view = WKWebView(frame: NSRect(x: 0, y: 0, width: 10, height: 10), configuration: configuration)
         helpers[ObjectIdentifier(store)] = view
         return view
+    }
+
+    /// Lets go of the hidden web views made for `stores`, so an Incognito store's data can be
+    /// dropped and a deleted profile's store removed from disk. One still running a download
+    /// is kept until the next call.
+    func releaseHelpers(for stores: (WKWebsiteDataStore) -> Bool) {
+        for (key, view) in Self.helpers {
+            let store = view.configuration.websiteDataStore
+            guard stores(store), !items.contains(where: { $0.state == .running && $0.dataStore === store }) else { continue }
+            view.stopLoading()
+            Self.helpers[key] = nil
+        }
     }
 
     /// Deletes the part-downloaded file a stopped download left behind for Resume (the list

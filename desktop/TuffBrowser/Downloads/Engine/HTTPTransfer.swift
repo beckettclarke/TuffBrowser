@@ -64,8 +64,21 @@ final class HTTPTransfer: NSObject, URLSessionDataDelegate {
     /// The server's first answer arrived: say where the file goes (only asked when no
     /// destination is known yet). Called on the main thread; nil cancels.
     var decideDestination: ((HTTPURLResponse, String) -> URL?)?
+    /// Snapshot of progress and metadata delivered on the main thread so callers never need
+    /// `queue.sync` while the transfer queue is doing disk writes (`pwrite`).
+    struct ProgressUpdate {
+        var received: Int64
+        var total: Int64
+        var connections: Int
+        var segments: [[Int64]]
+        var acceptsRanges: Bool
+        var etag: String?
+        var lastModified: String?
+    }
+
     /// Progress and the end, on the main thread.
     var onProgress: ((Int64, Int64) -> Void)?
+    var onProgressUpdate: ((ProgressUpdate) -> Void)?
     var onFinish: ((Result<URL, Error>) -> Void)?
 
     private let queue = DispatchQueue(label: "tuff.http", qos: .userInitiated)
@@ -114,12 +127,59 @@ final class HTTPTransfer: NSObject, URLSessionDataDelegate {
 
     // MARK: Control
 
+    /// Reconciles saved segments against the actual `.tuffpart` file size on disk so missing or
+    /// truncated part files never turn finished ranges into zero-filled holes on resume.
+    static func reconcileSegments(_ state: inout State, fileSize: Int64) {
+        guard !state.segments.isEmpty else {
+            state.segments = [Segment(start: 0, pos: 0, end: .max)]
+            return
+        }
+        let hasProgress = state.segments.contains { $0.pos > $0.start }
+        if hasProgress && fileSize <= 0 {
+            state.segments = [Segment(start: 0, pos: 0, end: .max)]
+            state.total = -1
+            state.etag = nil
+            state.lastModified = nil
+            return
+        }
+        for i in state.segments.indices {
+            if state.segments[i].pos > fileSize {
+                state.segments[i].pos = max(state.segments[i].start, min(state.segments[i].pos, fileSize))
+            }
+        }
+    }
+
+    /// True if a `206` response's `ETag` / `Last-Modified` is consistent with what we started
+    /// downloading (catches servers that ignore `If-Range` and splice a newer file of the same size).
+    static func validatorsMatch(
+        savedETag: String?, savedLastModified: String?,
+        responseETag: String?, responseLastModified: String?
+    ) -> Bool {
+        if let savedETag, let responseETag, savedETag != responseETag { return false }
+        if savedETag == nil, let savedLastModified, let responseLastModified, savedLastModified != responseLastModified {
+            return false
+        }
+        return true
+    }
+
     func start() {
         queue.async { [self] in
             guard status != .running, status != .finished else { return }
             status = .running
             if state.segments.isEmpty { state.segments = [Segment(start: 0, pos: 0, end: .max)] }
-            if let path = state.partPath, !openFile(path) { return }
+            if let path = state.partPath {
+                guard openFile(path) else { return }
+                var st = stat()
+                let fileSize: Int64 = fstat(fd, &st) == 0 ? Int64(st.st_size) : 0
+                Self.reconcileSegments(&state, fileSize: fileSize)
+            }
+            // A server without range support cannot resume mid-stream: start over cleanly instead
+            // of leaving the transfer running with zero workers.
+            if !state.acceptsRanges, state.segments.contains(where: { !$0.done && $0.pos > 0 }) {
+                state.segments = [Segment(start: 0, pos: 0, end: .max)]
+                state.total = -1
+                if fd >= 0 { ftruncate(fd, 0) }
+            }
             // Resume what's unfinished, then fill the free connections by splitting.
             for i in state.segments.indices where !state.segments[i].done && workers.count < maxConnections {
                 if state.segments[i].end == .max || state.acceptsRanges || state.segments[i].pos == 0 { spawn(i) }
@@ -247,6 +307,16 @@ final class HTTPTransfer: NSObject, URLSessionDataDelegate {
                 completionHandler(.cancel)
                 return
             }
+            let respETag = http.value(forHTTPHeaderField: "ETag")
+            let respLastMod = http.value(forHTTPHeaderField: "Last-Modified")
+            if !Self.validatorsMatch(
+                savedETag: state.etag, savedLastModified: state.lastModified,
+                responseETag: respETag, responseLastModified: respLastMod
+            ) {
+                restartFromScratch()
+                completionHandler(.cancel)
+                return
+            }
             if parsed.total > 0 {
                 if state.total > 0, parsed.total != state.total { restartFromScratch(); completionHandler(.cancel); return }
                 state.total = parsed.total
@@ -305,7 +375,13 @@ final class HTTPTransfer: NSObject, URLSessionDataDelegate {
                 deciding = false
                 guard let destination, status == .running else { completionHandler(.cancel); if destination == nil { fail("Cancelled") }; return }
                 state.destination = destination.path
-                state.partPath = destination.path + ".tuffpart"
+                var part = destination.path + ".tuffpart"
+                if FileManager.default.fileExists(atPath: part) {
+                    var n = 2
+                    while FileManager.default.fileExists(atPath: "\(destination.path).\(n).tuffpart") { n += 1 }
+                    part = "\(destination.path).\(n).tuffpart"
+                }
+                state.partPath = part
                 guard openFile(state.partPath!) else { completionHandler(.cancel); return }
                 completionHandler(.allow)
                 if state.acceptsRanges { fillConnections() }
@@ -391,7 +467,19 @@ final class HTTPTransfer: NSObject, URLSessionDataDelegate {
         guard force || now.timeIntervalSince(lastReport) > 0.25 else { return }
         lastReport = now
         let got = received, total = state.total
-        DispatchQueue.main.async { self.onProgress?(got, total) }
+        let update = ProgressUpdate(
+            received: got,
+            total: total,
+            connections: workers.count,
+            segments: state.segments.map { [$0.start, $0.pos, $0.end == .max ? -1 : $0.end] },
+            acceptsRanges: state.acceptsRanges,
+            etag: state.etag,
+            lastModified: state.lastModified
+        )
+        DispatchQueue.main.async {
+            self.onProgress?(got, total)
+            self.onProgressUpdate?(update)
+        }
     }
 
     private func complete() {

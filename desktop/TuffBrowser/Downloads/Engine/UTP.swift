@@ -8,6 +8,9 @@ final class UTPManager {
     private var needsAck: [UTPSocket] = []
     private var timer: DispatchSourceTimer?
     var onAccept: ((UTPSocket) -> Void)?
+    /// Reports µTP protocol overhead bytes (`(bytes, isUpload, remote)`) so `TorrentSession` can
+    /// charge them against speed limits when `limitUTPOverhead` is enabled.
+    var onOverhead: ((Int, Bool, PeerAddr) -> Void)?
     var acceptsIncoming = true
 
     struct Key: Hashable { let addr: PeerAddr; let id: UInt16 }
@@ -40,18 +43,23 @@ final class UTPManager {
         return s
     }
 
+    private static let maxHalfOpen = 100
+
     func handle(_ data: Data, from addr: PeerAddr) {
+        guard data.count >= 20 else { return }
         let b = [UInt8](data)
         let type = b[0] >> 4
+        let overhead = (type == UTPSocket.DATA ? 20 : data.count) + 28
+        onOverhead?(overhead, false, addr)
         let id = UInt16(b[2]) << 8 | UInt16(b[3])
         if type == UTPSocket.SYN {
             let key = Key(addr: addr, id: id &+ 1)
             if let existing = sockets[key] { existing.receive(b); return }
-            guard acceptsIncoming, sockets.count < 1000 else { return }
+            let halfOpen = sockets.values.reduce(0) { $0 + ($1.isHalfOpen ? 1 : 0) }
+            guard acceptsIncoming, sockets.count < 1000, halfOpen < Self.maxHalfOpen else { return }
             let s = UTPSocket(manager: self, remote: addr, recvID: id &+ 1, sendID: id, outgoing: false)
             sockets[key] = s
             s.receive(b)
-            onAccept?(s)
             return
         }
         sockets[Key(addr: addr, id: id)]?.receive(b)
@@ -63,12 +71,18 @@ final class UTPManager {
         for s in list { s.sendAckIfNeeded() }
     }
 
+    fileprivate func didAccept(_ s: UTPSocket) { onAccept?(s) }
     fileprivate func wantsAck(_ s: UTPSocket) { needsAck.append(s) }
     @discardableResult
     fileprivate func transmit(_ data: Data, to addr: PeerAddr, allowFragments: Bool = false) -> Bool {
         if allowFragments { socket.setDontFragment(false) }
         let ok = socket.send(data, to: addr)
         if allowFragments { socket.setDontFragment(true) }
+        if ok, data.count >= 20 {
+            let type = data[data.startIndex] >> 4
+            let overhead = (type == UTPSocket.DATA ? 20 : data.count) + 28
+            onOverhead?(overhead, true, addr)
+        }
         return ok
     }
     fileprivate func remove(_ s: UTPSocket) { sockets[Key(addr: s.remote, id: s.recvID)] = nil }
@@ -89,7 +103,8 @@ final class UTPSocket: PeerTransport {
     private var mtuReset = UTPSocket.micros()
     private var segment: Int { mtuFloor }
     private static let target: Int64 = 100_000  // µs of queueing delay LEDBAT aims for
-    private static let receiveWindow = 1 << 20
+    static let receiveWindow = 1 << 20
+    static let maxPacketPayload = 16 * 1024
 
     var onConnect: (() -> Void)?
     var onData: ((Data) -> Void)?
@@ -97,11 +112,14 @@ final class UTPSocket: PeerTransport {
     let remote: PeerAddr
     let isUTP = true
     var backlog: Int { queued + curWindow }
+    var isHalfOpen: Bool { state == .synReceived }
+    var isConnected: Bool { state == .connected }
+    var bufferedReorderBytes: Int { reorderBytes }
 
     private weak var manager: UTPManager?
     fileprivate let recvID: UInt16
     private let sendID: UInt16
-    private enum State { case idle, synSent, connected, closed }
+    private enum State { case idle, synSent, synReceived, connected, closed }
     private var state: State
     private var seqNr = UInt16.random(in: 1...UInt16.max)
     private var ackNr: UInt16 = 0
@@ -138,6 +156,7 @@ final class UTPSocket: PeerTransport {
     private var lastReceived = UTPSocket.micros()
     private var lastSent: UInt64 = 0
     private var synSentAt: UInt64 = 0
+    private var synReceivedAt: UInt64 = 0
     private var synTries = 0
     private var ackPending = false
     private var flushScheduled = false
@@ -147,7 +166,8 @@ final class UTPSocket: PeerTransport {
         self.remote = remote
         self.recvID = recvID
         self.sendID = sendID
-        state = outgoing ? .idle : .connected
+        state = outgoing ? .idle : .synReceived
+        synReceivedAt = UTPSocket.micros()
     }
 
     static func micros() -> UInt64 { DispatchTime.now().uptimeNanoseconds / 1000 }
@@ -182,6 +202,7 @@ final class UTPSocket: PeerTransport {
         inflight.removeAll()
         outQueue.removeAll()
         reorder.removeAll()
+        reorderBytes = 0
         let handler = onClose
         onClose = nil
         onData = nil
@@ -329,23 +350,47 @@ final class UTPSocket: PeerTransport {
             ext = next
             at += 2 + len
         }
-        lastReceived = now
-        replyMicro = UInt32(truncatingIfNeeded: now) &- timestamp
-        peerWindow = window
-
         switch type {
         case Self.RESET:
+            guard state != .synReceived else { return }
             shut("connection reset", sendFin: false)
             return
         case Self.SYN:
             // A new connection (or our answer to it got lost): answer with where we are.
-            if state == .connected, !synAnswered || !gotData {
-                synAnswered = true
-                ackNr = seq
+            if state == .synReceived {
+                lastReceived = now
+                replyMicro = UInt32(truncatingIfNeeded: now) &- timestamp
+                peerWindow = window
+                if !synAnswered {
+                    synAnswered = true
+                    ackNr = seq
+                    oldest = seqNr
+                    lastAck = seqNr &- 1
+                }
+                transmit(type: Self.STATE, seq: seqNr, payload: Data())
+            } else if state == .connected, !gotData {
+                lastReceived = now
+                replyMicro = UInt32(truncatingIfNeeded: now) &- timestamp
+                peerWindow = window
                 transmit(type: Self.STATE, seq: seqNr, payload: Data())
             }
             return
         default: break
+        }
+
+        if state == .synReceived {
+            // Only accept once the peer proves it saw our STATE's random sequence number.
+            guard ack == seqNr &- 1 || ack == seqNr else { return }
+            lastReceived = now
+            replyMicro = UInt32(truncatingIfNeeded: now) &- timestamp
+            peerWindow = window
+            state = .connected
+            manager?.didAccept(self)
+            guard state == .connected else { return }
+        } else {
+            lastReceived = now
+            replyMicro = UInt32(truncatingIfNeeded: now) &- timestamp
+            peerWindow = window
         }
 
         if state == .synSent {
@@ -365,8 +410,9 @@ final class UTPSocket: PeerTransport {
         handleAck(ack, sack: sack, delaySample: delaySample, isState: type == Self.STATE, now: now)
 
         if type == Self.DATA || type == Self.FIN {
-            gotData = true
             let payload = b[at...]
+            guard payload.count <= Self.maxPacketPayload else { return }
+            gotData = true
             var finished = false
             if !Self.before(ackNr, seq) {
                 ackPending = true  // already have it; the ack got lost
@@ -385,7 +431,9 @@ final class UTPSocket: PeerTransport {
                 }
                 ackPending = true
             } else if Int(seq &- ackNr) < 1024 {
-                if type == Self.FIN { finAt = seq } else if reorder[seq] == nil, !payload.isEmpty {
+                if type == Self.FIN {
+                    finAt = seq
+                } else if reorder[seq] == nil, !payload.isEmpty, reorderBytes + payload.count <= Self.receiveWindow {
                     reorder[seq] = Array(payload)
                     reorderBytes += payload.count
                 }
@@ -515,6 +563,8 @@ final class UTPSocket: PeerTransport {
             if now - synSentAt > 1_500_000 {
                 if synTries >= 3 { shut("no µTP answer", sendFin: false) } else { sendSYN() }
             }
+        case .synReceived:
+            if now - synReceivedAt > 10_000_000 { shut(nil, sendFin: false) }
         case .connected:
             if !inflight.isEmpty, now > rtoDeadline {
                 timeouts += 1

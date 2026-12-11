@@ -211,6 +211,7 @@ final class TorrentStorage {
         closeAllLocked()
         let fm = FileManager.default
         if let file, !info.isSingleFile {
+            guard info.files.indices.contains(file) else { throw TorrentError.invalid("Invalid file index") }
             let old = url(ofFile: file)
             var parts = renamed[file] ?? info.files[file].path
             parts[parts.count - 1] = name
@@ -229,7 +230,7 @@ final class TorrentStorage {
 
     /// A deselected file was picked again: bring its pieces that are already here out of the parts file.
     func unskip(_ i: Int, have: (Int) -> Bool) {
-        guard skipped.remove(i) != nil, usePartsFile, let range = info.pieces(ofFile: i) else { return }
+        guard info.files.indices.contains(i), skipped.remove(i) != nil, usePartsFile, let range = info.pieces(ofFile: i) else { return }
         let f = info.files[i]
         for p in range where have(p) {
             let start = max(Int64(p) * Int64(info.pieceLength), f.offset)
@@ -245,6 +246,7 @@ final class TorrentStorage {
     func finish(file i: Int) {
         lock.lock()
         defer { lock.unlock() }
+        guard info.files.indices.contains(i) else { return }
         let f = info.files[i]
         if incomplete.remove(i) != nil, !suffix.isEmpty {
             if let entry = fds.removeValue(forKey: i) { fsync(entry.fd); close(entry.fd) }
@@ -310,11 +312,18 @@ final class DiskIO {
 
     /// Stores a block. Once the piece's last block is in, checks it, or reports the disk error.
     /// Calls back on the engine queue.
-    func write(_ storage: TorrentStorage, piece: Int, offset: Int, data: Data, complete: Bool, wantHashes: Bool = false, done: @escaping (Result<Check, Error>) -> Void) {
+    func write(_ storage: TorrentStorage, piece: Int, offset: Int, data: Data, complete: Bool, wantHashes: Bool = false, overwrite: Bool = false, done: @escaping (Result<Check, Error>) -> Void) {
         queue.async { [self] in
             let key = Key(storage: ObjectIdentifier(storage), piece: piece)
             var buffer = buffers[key] ?? Buffer()
-            if buffer.blocks[offset] == nil {
+            if let existing = buffer.blocks[offset] {
+                if overwrite {
+                    let delta = data.count - existing.count
+                    buffer.blocks[offset] = data
+                    buffer.bytes += delta
+                    buffered += delta
+                }
+            } else {
                 buffer.blocks[offset] = data
                 buffer.bytes += data.count
                 buffered += data.count

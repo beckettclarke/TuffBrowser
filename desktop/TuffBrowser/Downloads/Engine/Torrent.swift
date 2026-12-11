@@ -67,6 +67,8 @@ final class Torrent {
     private var failedBlocks: [Int: [Int: (ip: String, hash: Data)]] = [:]
     private var superOffered: [Int: Int] = [:]
     private var layerParts: [Int: [Int: Data]] = [:]
+    /// Cached Merkle tree levels per v2 file root (`levels[0]` = padded piece hashes, upward to root).
+    private var v2TreeCache: [Data: [[Data]]] = [:]
 
     var downloadedTotal: Int64 = 0, uploadedTotal: Int64 = 0, wasted: Int64 = 0
     var down = RateMeter(), up = RateMeter()
@@ -87,6 +89,8 @@ final class Torrent {
     private var metaSize = 0
     private var metaPieces: [Data?] = []
     private var metaAsked: [Date?] = []
+    private var metaContributors = Set<ObjectIdentifier>()
+    private var badMetaSizes = Set<Int>()
     private final class Flag { var cancelled = false }
     private var checkFlag = Flag()
     private var announceKey = UInt32.random(in: 0...UInt32.max)
@@ -365,6 +369,7 @@ final class Torrent {
     func rename(file: Int?, to newName: String, done: @escaping (String?) -> Void) {
         let clean = TorrentInfo.clean(newName)
         guard !clean.isEmpty else { done("That name can’t be used"); return }
+        if let file, let info, !info.files.indices.contains(file) { done("Invalid file index"); return }
         guard let storage else { name = clean; savedRootName = clean; done(nil); return }
         session.disk.queue.async {
             var failure: String?
@@ -413,7 +418,7 @@ final class Torrent {
 
     /// Wants the start of file `i` first, in order, so it can play while it downloads.
     func stream(file i: Int) {
-        guard let info, let range = info.pieces(ofFile: i) else { return }
+        guard let info, info.files.indices.contains(i), filePriority.indices.contains(i), let range = info.pieces(ofFile: i) else { return }
         if filePriority[i] == 0 { filePriority[i] = 1; updatePriorities() }
         let now = Date()
         deadlines = [:]
@@ -763,25 +768,34 @@ final class Torrent {
         guard body.count < 1 << 20, let (dict, end, _) = try? BDecoder.decode(body, allowTrailing: true) else { return }
         switch id {
         case 0:
+            let firstHandshake = !peer.receivedExtHandshake
+            peer.receivedExtHandshake = true
             if let m = dict["m"]?.dict {
                 for (k, v) in m {
                     guard let key = String(data: k, encoding: .utf8), let n = v.int else { continue }
                     peer.extIDs[key] = n > 0 && n < 256 ? UInt8(n) : nil
                 }
             }
-            if let port = dict["p"]?.int, port > 0, port < 65536 { peer.listenAddr = PeerAddr(ip: peer.addr.ip, port: UInt16(port)) }
-            if let v = dict["v"]?.string, !v.isEmpty { peer.client = String(v.prefix(40)) }
             if let reqq = dict["reqq"]?.int { peer.reqq = Int(min(max(2, reqq), 500)) }
             if dict["upload_only"]?.int == 1 { peer.uploadOnly = true }
-            if let mine = dict["yourip"]?.data, mine.count == 4 || mine.count == 16,
-               let ip = PeerAddr.parseCompact(mine + Data([0, 1]), v6: mine.count == 16).first { session.voteExternalIP(ip.ip) }
-            if let size = dict["metadata_size"]?.int, size > 0, size < 16 << 20, info == nil, metaSize == 0 {
-                metaSize = Int(size)
-                let count = (metaSize + Peer.blockSize - 1) / Peer.blockSize
-                metaPieces = [Data?](repeating: nil, count: count)
-                metaAsked = [Date?](repeating: nil, count: count)
+            if firstHandshake {
+                if peer.listenAddr == nil, let port = dict["p"]?.int, port > 0, port < 65536 {
+                    let addr = PeerAddr(ip: peer.addr.ip, port: UInt16(port))
+                    peer.listenAddr = addr
+                    if peer.incoming {
+                        addCandidates([addr], source: "Incoming")
+                        if candidates[addr] != nil { candidates[addr]?.connected = true }
+                    }
+                }
+                if let v = dict["v"]?.string, !v.isEmpty { peer.client = String(v.prefix(40)) }
+                if let mine = dict["yourip"]?.data, mine.count == 4 || mine.count == 16,
+                   let ip = PeerAddr.parseCompact(mine + Data([0, 1]), v6: mine.count == 16).first {
+                    session.voteExternalIP(ip.ip, voter: "peer:\(peer.addr.ip)")
+                }
+                if let size = dict["metadata_size"]?.int, size > 0, size < 16 << 20, peer.metadataSize == 0 {
+                    peer.metadataSize = Int(size)
+                }
             }
-            if peer.incoming, let addr = peer.listenAddr, candidates[addr] == nil { candidates[addr] = Candidate(source: "Incoming", connected: true) }
             if info == nil { requestMetadata(Date()) }
         case Peer.metadataID:
             guard let type = dict["msg_type"]?.int, let piece = dict["piece"]?.int, piece >= 0, piece < 1024 else { return }
@@ -796,14 +810,21 @@ final class Torrent {
                     peer.sendExtended(their, .d(["msg_type": .int(2), "piece": .int(piece)]))
                 }
             case 1:
-                guard info == nil, Int(piece) < metaPieces.count else { return }
+                let index = Int(piece)
+                guard info == nil, metaSize > 0, !peer.badMetadata,
+                      peer.metaRequests.remove(index) != nil,
+                      peer.metadataSize == 0 || peer.metadataSize == metaSize,
+                      index < metaPieces.count else { return }
                 let chunk = body.subdata(in: body.startIndex + end..<body.endIndex)
-                let expected = Int(piece) == metaPieces.count - 1 ? metaSize - Int(piece) * Peer.blockSize : Peer.blockSize
+                let expected = index == metaPieces.count - 1 ? metaSize - index * Peer.blockSize : Peer.blockSize
                 guard chunk.count == expected else { return }
-                metaPieces[Int(piece)] = chunk
+                metaPieces[index] = chunk
+                metaContributors.insert(ObjectIdentifier(peer))
                 if !metaPieces.contains(where: { $0 == nil }) { assembleMetadata() }
             case 2:
-                if Int(piece) < metaAsked.count { metaAsked[Int(piece)] = nil }
+                let index = Int(piece)
+                peer.metaRequests.remove(index)
+                if index < metaAsked.count { metaAsked[index] = nil }
             default: break
             }
         case Peer.pexID:
@@ -817,15 +838,36 @@ final class Torrent {
     }
 
     private func requestMetadata(_ now: Date) {
-        guard info == nil, metaSize > 0 else { return }
-        let able = peers.filter { $0.phase == .active && $0.extIDs["ut_metadata"] != nil }
-        guard !able.isEmpty else { return }
+        guard info == nil else { return }
+        let eligible = peers.filter { $0.phase == .active && $0.extIDs["ut_metadata"] != nil && !$0.badMetadata }
+        if metaSize == 0 {
+            var counts: [Int: Int] = [:]
+            for p in eligible where p.metadataSize > 0 && !badMetaSizes.contains(p.metadataSize) {
+                counts[p.metadataSize, default: 0] += 1
+            }
+            guard let picked = counts.max(by: { $0.value < $1.value })?.key else { return }
+            metaSize = picked
+            let count = (metaSize + Peer.blockSize - 1) / Peer.blockSize
+            metaPieces = [Data?](repeating: nil, count: count)
+            metaAsked = [Date?](repeating: nil, count: count)
+            metaContributors.removeAll()
+        }
+        let able = eligible.filter { $0.metadataSize == metaSize || $0.metadataSize == 0 }
+        guard !able.isEmpty else {
+            // Every peer matching this metadata size is gone or rejected: pick another size next time.
+            metaSize = 0
+            metaPieces = []
+            metaAsked = []
+            metaContributors.removeAll()
+            return
+        }
         var n = 0
         for i in metaPieces.indices where metaPieces[i] == nil {
             if let asked = metaAsked[i], now.timeIntervalSince(asked) < 10 { continue }
             let peer = able[(i + n) % able.count]
             n += 1
             metaAsked[i] = now
+            peer.metaRequests.insert(i)
             peer.sendExtended(peer.extIDs["ut_metadata"]!, .d(["msg_type": .int(0), "piece": .int(Int64(i))]))
         }
     }
@@ -834,8 +876,19 @@ final class Torrent {
         let raw = metaPieces.reduce(into: Data()) { $0.append($1!) }
         let matches = sha1(raw) == infoHash || (infoHashV2 != nil && sha256(raw) == infoHashV2)
         guard raw.count == metaSize, matches, let parsed = try? TorrentInfo(raw: raw) else {
-            metaPieces = metaPieces.map { _ in nil }
-            metaAsked = metaAsked.map { _ in nil }
+            let failedSize = metaSize
+            for p in peers where metaContributors.contains(ObjectIdentifier(p)) || p.metadataSize == failedSize {
+                if metaContributors.count <= 1 || p.metadataSize == failedSize {
+                    p.badMetadata = true
+                }
+                p.metaRequests.removeAll()
+            }
+            badMetaSizes.insert(failedSize)
+            metaSize = 0
+            metaPieces = []
+            metaAsked = []
+            metaContributors.removeAll()
+            requestMetadata(Date())
             return
         }
         completeMetadata(parsed)
@@ -900,12 +953,19 @@ final class Torrent {
     }
 
     private func gotHashes(_ peer: Peer, _ p: Data) {
-        guard let info else { return }
+        guard let info, p.count >= 48 else { return }
         let root = p.prefix(32)
         let base = Int(p.u32(32)), index = Int(p.u32(36)), length = Int(p.u32(40)), proof = Int(p.u32(44))
-        guard let i = info.files.firstIndex(where: { $0.root == root }), base == pieceLevels, length > 0, length <= 512, proof < 32,
+        guard let i = info.files.firstIndex(where: { $0.root == root }) else { return }
+        let count = Int((info.files[i].length + Int64(info.pieceLength) - 1) / Int64(info.pieceLength))
+        let width = Merkle.nextPow2(count)
+        let expectedChunk = min(width, 512)
+        let expectedProof = Merkle.log2(width / expectedChunk)
+        guard base == pieceLevels, length == expectedChunk, proof == expectedProof,
+              index >= 0, index < count, index % expectedChunk == 0,
               p.count == 48 + (length + proof) * 32 else { return }
-        peer.hashRequests[i * 1_000_000 + index] = nil
+        let reqKey = i * 1_000_000 + index
+        guard peer.hashRequests.removeValue(forKey: reqKey) != nil else { return }
         let hashes = stride(from: 48, to: 48 + length * 32, by: 32).map { p.subdata(in: p.startIndex + $0..<p.startIndex + $0 + 32) }
         let uncles = stride(from: 48 + length * 32, to: p.count, by: 32).map { p.subdata(in: p.startIndex + $0..<p.startIndex + $0 + 32) }
         // Fold this run's subtree up through the uncles to the file's root.
@@ -916,13 +976,42 @@ final class Torrent {
             position /= 2
         }
         guard node == root else { return }
-        let count = Int((info.files[i].length + Int64(info.pieceLength) - 1) / Int64(info.pieceLength))
         layerParts[i, default: [:]][index] = hashes.prefix(max(0, min(length, count - index))).reduce(Data(), +)
         let parts = layerParts[i]!
-        if parts.values.reduce(0, { $0 + $1.count / 32 }) >= count {
-            let layer = parts.keys.sorted().map { parts[$0]! }.reduce(Data(), +)
-            if info.accept(layer: layer, forFile: i) { layerParts[i] = nil; dirty = true }
+        let neededStarts = stride(from: 0, to: count, by: expectedChunk)
+        if neededStarts.allSatisfy({ parts[$0] != nil }) {
+            let layer = neededStarts.map { parts[$0]! }.reduce(Data(), +)
+            layerParts[i] = nil
+            if info.accept(layer: layer, forFile: i) { dirty = true }
         }
+    }
+
+    private static let maxHashRequestsPerPeerWindow = 16
+    private static let hashRateWindow: TimeInterval = 10
+
+    /// Returns cached Merkle tree levels for a v2 file root (`levels[0]` is padded piece hashes,
+    /// `levels[k]` is `k` steps above piece level up to the single root node).
+    static func buildV2TreeLevels(layer: Data, pieceLevels: Int) -> [[Data]] {
+        let pad = Merkle.zeroRoot(levels: pieceLevels)
+        var nodes = stride(from: 0, to: layer.count, by: 32).map { layer.subdata(in: $0..<$0 + 32) }
+        let width = Merkle.nextPow2(nodes.count)
+        if nodes.count < width {
+            nodes += [Data](repeating: pad, count: width - nodes.count)
+        }
+        var levels: [[Data]] = [nodes]
+        var cur = nodes
+        while cur.count > 1 {
+            cur = stride(from: 0, to: cur.count, by: 2).map { Merkle.pair(cur[$0], cur[$0 + 1]) }
+            levels.append(cur)
+        }
+        return levels
+    }
+
+    private func v2TreeLevels(for root: Data, layer: Data) -> [[Data]] {
+        if let cached = v2TreeCache[root] { return cached }
+        let levels = Self.buildV2TreeLevels(layer: layer, pieceLevels: pieceLevels)
+        v2TreeCache[root] = levels
+        return levels
     }
 
     private func serveHashes(_ peer: Peer, _ p: Data) {
@@ -930,21 +1019,30 @@ final class Torrent {
         let root = p.prefix(32)
         let base = Int(p.u32(32)), index = Int(p.u32(36)), length = Int(p.u32(40)), proof = Int(p.u32(44))
         func reject() { peer.hashMessage(23, root: root, base: base, index: index, length: length, proof: proof) }
-        guard let layer = info.pieceLayers[root], base == pieceLevels, length >= 1, length <= 512, length & (length - 1) == 0, index % length == 0, proof < 32 else { reject(); return }
-        let pad = Merkle.zeroRoot(levels: pieceLevels)
-        var nodes = stride(from: 0, to: layer.count, by: 32).map { layer.subdata(in: $0..<$0 + 32) }
-        let width = Merkle.nextPow2(nodes.count)
-        guard index + length <= width else { reject(); return }
-        nodes += [Data](repeating: pad, count: width - nodes.count)
-        var out = nodes[index..<index + length].reduce(Data(), +)
-        // Uncles: siblings of this run's ancestors, from the run's own level upward.
-        var level = stride(from: 0, to: nodes.count, by: length).map { Merkle.root(Array(nodes[$0..<$0 + length]), width: length, pad: pad) }
+        // Per-peer rate limit so a peer cannot stall the engine queue with repeated hash requests.
+        let now = Date()
+        if now.timeIntervalSince(peer.hashServedWindowStart) >= Self.hashRateWindow {
+            peer.hashServedWindowStart = now
+            peer.hashServedInWindow = 0
+        }
+        guard peer.hashServedInWindow < Self.maxHashRequestsPerPeerWindow else { reject(); return }
+        peer.hashServedInWindow += 1
+
+        guard let layer = info.pieceLayers[root], base == pieceLevels, length >= 1, length <= 512, length & (length - 1) == 0, index >= 0, index % length == 0, proof < 32 else { reject(); return }
+        let levels = v2TreeLevels(for: root, layer: layer)
+        guard let leafLevel = levels.first, index + length <= leafLevel.count else { reject(); return }
+        var out = leafLevel[index..<index + length].reduce(Data(), +)
+        // Uncles: siblings of this run's ancestors, starting at the level whose nodes span `length` leaves.
+        var levelIdx = Merkle.log2(length)
         var position = index / length
         var uncles = 0
-        while uncles < proof, level.count > 1 {
-            out.append(level[position ^ 1])
-            level = stride(from: 0, to: level.count, by: 2).map { Merkle.pair(level[$0], level[$0 + 1]) }
+        while uncles < proof, levelIdx < levels.count - 1 {
+            let level = levels[levelIdx]
+            let sibling = position ^ 1
+            guard sibling < level.count else { break }
+            out.append(level[sibling])
             position /= 2
+            levelIdx += 1
             uncles += 1
         }
         peer.hashMessage(22, root: root, base: base, index: index, length: length, proof: uncles, hashes: out)
@@ -1053,9 +1151,14 @@ final class Torrent {
     }
 
     private func gotBlock(_ peer: Peer, _ b: Block, _ data: Data) {
-        peer.requests.removeAll { $0 == b }
+        // Ignore unsolicited blocks so a rogue peer cannot poison pieces (e.g. web-seed pieces).
+        guard let reqIndex = peer.requests.firstIndex(of: b) else {
+            wasted += Int64(data.count)
+            return
+        }
+        peer.requests.remove(at: reqIndex)
         peer.requestedAt[b] = nil
-        guard let info, var progress = downloading[b.piece], b.offset % Peer.blockSize == 0 else { return }
+        guard let info, var progress = downloading[b.piece], b.offset >= 0, b.offset % Peer.blockSize == 0 else { return }
         let i = b.offset / Peer.blockSize
         guard i < progress.blocks.count, b.length == min(Peer.blockSize, info.pieceSize(b.piece) - b.offset) else { return }
         peer.lastPiece = Date()
@@ -1081,9 +1184,9 @@ final class Torrent {
         fillRequests(peer)
     }
 
-    private func writeBlock(_ piece: Int, _ offset: Int, _ data: Data, complete: Bool) {
+    private func writeBlock(_ piece: Int, _ offset: Int, _ data: Data, complete: Bool, overwrite: Bool = false) {
         guard let storage else { return }
-        session.disk.write(storage, piece: piece, offset: offset, data: data, complete: complete, wantHashes: failedBlocks[piece] != nil) { [weak self] result in
+        session.disk.write(storage, piece: piece, offset: offset, data: data, complete: complete, wantHashes: failedBlocks[piece] != nil, overwrite: overwrite) { [weak self] result in
             guard let self else { return }
             switch result {
             case .failure(let error): self.diskFailed(error)
@@ -1257,7 +1360,7 @@ final class Torrent {
                 self.downloadedTotal += Int64(data.count)
                 for (n, offset) in stride(from: 0, to: data.count, by: Peer.blockSize).enumerated() {
                     let chunk = data.subdata(in: offset..<min(offset + Peer.blockSize, data.count))
-                    self.writeBlock(piece, offset, chunk, complete: n == blocks - 1)
+                    self.writeBlock(piece, offset, chunk, complete: n == blocks - 1, overwrite: true)
                 }
             }
         }

@@ -25,7 +25,14 @@ final class TorrentSession {
     private(set) var webSession = TrackerClient.makeSession(proxy: nil)
     private(set) var externalIP: String?
     private(set) var globalIPv6: String?
-    private var ipVotes: [String: Int] = [:]
+    private struct IPVote {
+        let ip: String
+        let weight: Int
+        let date: Date
+    }
+    private var ipVotes: [String: IPVote] = [:]
+    private static let maxIPVotes = 512
+    private static let ipVoteTTL: TimeInterval = 30 * 60
     private var pending: [ObjectIdentifier: Peer] = [:]
     let downLimiter = RateLimiter(), upLimiter = RateLimiter()
     var down = RateMeter(), up = RateMeter()
@@ -63,7 +70,7 @@ final class TorrentSession {
             try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             applySettings(old: nil)
             loadAll()
-            if !torrents.isEmpty, enabled { startNetwork() }
+            syncNetworkState()
             publish()
         }
     }
@@ -75,8 +82,8 @@ final class TorrentSession {
             guard on != enabled else { return }
             if on {
                 enabled = true
-                if !torrents.isEmpty { startNetwork() }
-                for t in torrents { t.reannounce() }
+                syncNetworkState()
+                for t in torrents where t.isRunning { t.reannounce() }
                 log("torrents turned on", nil)
             } else {
                 for t in torrents where t.isRunning { t.stop(announce: true) }
@@ -88,6 +95,24 @@ final class TorrentSession {
             publish()
         }
     }
+
+    /// True when at least one torrent needs network activity (running, queued to run, or
+    /// checking before starting). Finished/paused torrents keep the engine completely idle.
+    private var needsNetwork: Bool {
+        enabled && torrents.contains { $0.isRunning || (!$0.paused && $0.error == nil) }
+    }
+
+    /// Starts or stops the network stack (sockets, DHT, LSD, port mapping, 10 Hz timer) to match
+    /// whether any torrent is active. Keeps saved DHT nodes across idle periods.
+    private func syncNetworkState() {
+        if needsNetwork {
+            if !started { startNetwork() }
+        } else if started {
+            stopNetwork()
+        }
+    }
+
+    var isNetworkActive: Bool { engineQueue.sync { started } }
 
     var saveFolder: URL { engineQueue.sync { defaultSavePath } }
 
@@ -114,12 +139,20 @@ final class TorrentSession {
         for (n, socket) in [udp4, udp6].enumerated() {
             guard let socket else { continue }
             let utp = UTPManager(socket: socket)
-            utp.onAccept = { [weak self] s in self?.incoming(s) }
+            utp.onAccept = { [weak self] s in
+                guard let self, self.pending.count < 100, !self.settings.proxyOnly else { s.close(); return }
+                self.incoming(s)
+            }
+            utp.onOverhead = { [weak self] bytes, isUpload, addr in
+                guard let self, self.settings.limitUTPOverhead else { return }
+                if self.settings.lanUnlimited, addr.isLocal { return }
+                if isUpload { self.upLimiter.take(bytes) } else { self.downLimiter.take(bytes) }
+            }
             if n == 0 { utp4 = utp } else { utp6 = utp }
             let key = n == 0 ? "dht" : "dht6"
             let dht = DHT(socket: socket, nodeID: (state[key + "ID"] as? String).flatMap { Data(tHex: $0) }, nodes: (state[key + "Nodes"] as? String).flatMap { Data(base64Encoded: $0) })
             dht.enabled = settings.dht && !settings.proxyOnly
-            dht.onExternalIP = { [weak self] ip in self?.voteExternalIP(ip, weight: 3) }
+            dht.onExternalIP = { [weak self] ip in self?.voteExternalIP(ip, weight: 3, voter: "dht:\(ip)") }
             dhts.append(dht)
             socket.onPacket = { [weak self, weak utp, weak dht] data, from in
                 guard let self else { return }
@@ -190,16 +223,26 @@ final class TorrentSession {
 
     private func startPortMapping() {
         let mapper = PortMapper(port: listenPort)
-        mapper.onExternalIP = { [weak self] ip in self?.voteExternalIP(ip, weight: 10) }
+        mapper.onExternalIP = { [weak self] ip in self?.voteExternalIP(ip, weight: 10, voter: "router") }
         mapper.start()
         portMapper = mapper
     }
 
     /// Our address as others see it: router, DHT and peers vote; a clear winner is used for BEP 42.
-    func voteExternalIP(_ ip: String, weight: Int = 1) {
+    /// Each voter counts once, and stale votes age out so a single peer or old network can't hijack it.
+    func voteExternalIP(_ ip: String, weight: Int = 1, voter: String? = nil, now: Date = Date()) {
         guard !PeerAddr(ip: ip, port: 1).isLocal else { return }
-        ipVotes[ip, default: 0] += weight
-        guard let (best, votes) = ipVotes.max(by: { $0.value < $1.value }), votes >= 10, best != externalIP else { return }
+        let cutoff = now.addingTimeInterval(-Self.ipVoteTTL)
+        ipVotes = ipVotes.filter { $0.value.date >= cutoff }
+        let key = voter ?? "anon:\(weight):\(ip)"
+        if ipVotes[key] == nil, ipVotes.count >= Self.maxIPVotes,
+           let oldest = ipVotes.min(by: { $0.value.date < $1.value.date })?.key {
+            ipVotes.removeValue(forKey: oldest)
+        }
+        ipVotes[key] = IPVote(ip: ip, weight: weight, date: now)
+        var totals: [String: Int] = [:]
+        for vote in ipVotes.values { totals[vote.ip, default: 0] += vote.weight }
+        guard let (best, votes) = totals.max(by: { $0.value < $1.value }), votes >= 10, best != externalIP else { return }
         externalIP = best
         for dht in dhts { dht.externalAddress(best) }
         log("external address is \(best)", nil)
@@ -273,8 +316,9 @@ final class TorrentSession {
         for dht in dhts { dht.tick() }
         manageQueue()
         for t in torrents { t.tick(now) }
+        syncNetworkState()
         publish()
-        if ticks % 600 == 0 { saveState() }
+        if started, ticks % 600 == 0 { saveState() }
     }
 
     /// Lets the first few downloads and seeds run and queues the rest; force-started ones skip the line.
@@ -365,7 +409,7 @@ final class TorrentSession {
             if let priorities, priorities.count == t.filePriority.count { t.filePriority = priorities; t.updatePriorities() }
             t.queuePosition = (torrents.map(\.queuePosition).max() ?? -1) + 1
             torrents.append(t)
-            startNetwork()
+            syncNetworkState()
             if let storage = t.storage, storage.anyFileExists { t.recheck() }
             save(t)
             log("added", t)
@@ -373,21 +417,21 @@ final class TorrentSession {
             DispatchQueue.main.async { done(.success(id)) }
             // `xs`: a magnet that says where its .torrent is.
             if source.info == nil, let xs = source.exactSource, let url = URL(string: xs) {
-                webSession.dataTask(with: url) { data, _, _ in
+                TrackerClient.fetchBounded(URLRequest(url: url), session: webSession, maxBytes: TrackerClient.maxResponseBytes) { data, _, _ in
                     guard let data, let loaded = try? TorrentSource.load(torrent: data), loaded.infoHash == source.infoHash else { return }
                     self.add(loaded) { _ in }
-                }.resume()
+                }
             }
         }
     }
 
     /// Downloads a .torrent from the web (with the proxy, if one is set), then reads it.
     func fetchTorrent(_ url: URL, done: @escaping (Result<TorrentSource, Error>) -> Void) {
-        webSession.dataTask(with: url) { data, _, error in
+        TrackerClient.fetchBounded(URLRequest(url: url), session: webSession, maxBytes: TrackerClient.maxResponseBytes) { data, _, error in
             let result: Result<TorrentSource, Error>
             if let data { result = Result { try TorrentSource.load(torrent: data) } } else { result = .failure(error ?? TorrentError.invalid("Couldn’t download it")) }
             DispatchQueue.main.async { done(result) }
-        }.resume()
+        }
     }
 
     enum Action: String {
@@ -435,6 +479,8 @@ final class TorrentSession {
                 t.dirty = true
                 save(t)
             }
+            manageQueue()
+            syncNetworkState()
             publish()
         }
     }
@@ -451,7 +497,7 @@ final class TorrentSession {
     func setFilePriorities(_ id: String, _ changes: [Int: Int]) {
         engineQueue.async { [self] in
             guard let t = find(id) else { return }
-            for (i, p) in changes where i < t.filePriority.count { t.filePriority[i] = max(0, min(p, 3)) }
+            for (i, p) in changes where t.filePriority.indices.contains(i) { t.filePriority[i] = max(0, min(p, 3)) }
             t.updatePriorities()
             save(t)
         }
@@ -604,6 +650,39 @@ final class TorrentSession {
         }
     }
 
+    /// Resolves a torrent's content URL (or one file inside it, by index) safely under its
+    /// `contentURL`, so the downloads page never supplies arbitrary filesystem paths.
+    func contentURL(for id: String, fileIndex: Int?, done: @escaping (URL?) -> Void) {
+        engineQueue.async { [self] in
+            guard let t = find(id) else {
+                DispatchQueue.main.async { done(nil) }
+                return
+            }
+            let resolved: URL?
+            if let storage = t.storage {
+                let root = storage.contentURL.standardizedFileURL
+                if let fileIndex {
+                    guard storage.info.files.indices.contains(fileIndex) else {
+                        DispatchQueue.main.async { done(nil) }
+                        return
+                    }
+                    let candidate = storage.url(ofFile: fileIndex).standardizedFileURL
+                    let base = root.path
+                    if candidate.path == base || candidate.path.hasPrefix(base + "/") {
+                        resolved = candidate
+                    } else {
+                        resolved = nil
+                    }
+                } else {
+                    resolved = root
+                }
+            } else {
+                resolved = fileIndex == nil ? URL(fileURLWithPath: t.displayPath).standardizedFileURL : nil
+            }
+            DispatchQueue.main.async { done(resolved) }
+        }
+    }
+
     // MARK: Saving
 
     private var stateFile: URL { (directory ?? URL(fileURLWithPath: NSTemporaryDirectory())).appendingPathComponent("session.json") }
@@ -642,6 +721,15 @@ final class TorrentSession {
             state[key + "Nodes"] = dht.savedNodes.base64EncodedString()
         }
         if let data = try? JSONSerialization.data(withJSONObject: state) { try? data.write(to: stateFile, options: .atomic) }
+    }
+
+    /// Writes dirty torrent metadata and session state to disk synchronously (e.g. before backup).
+    func flushSync() {
+        engineQueue.sync {
+            guard directory != nil else { return }
+            for t in torrents where t.dirty { save(t) }
+            saveState()
+        }
     }
 
     /// At quit: write everything to disk and tell trackers we're gone. Blocks briefly.
