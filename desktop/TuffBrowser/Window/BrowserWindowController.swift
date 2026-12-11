@@ -21,7 +21,7 @@ final class BrowserWindow: NSWindow {
 /// placement, and the event monitors that drive space swiping and sidebar peeking.
 final class BrowserWindowController: NSObject, @unchecked Sendable {
     let window: BrowserWindow
-    private let state: BrowserState
+    let state: BrowserState
     private let boundsDebouncer = Debouncer(delay: 0.3)
     private let settings = AppSettings.shared
     private var hostingView: NSHostingView<AnyView>!

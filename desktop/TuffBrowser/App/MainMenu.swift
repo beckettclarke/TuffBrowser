@@ -220,6 +220,7 @@ enum MainMenu {
             item("Zoom", #selector(NSWindow.performZoom(_:)), own: false),
             sep(),
             item("Show Browser Window", #selector(AppDelegate.showBrowserWindow(_:)), "0", [.command, .shift]),
+            item("Task Manager", #selector(AppDelegate.showTaskManager(_:)), "\u{1B}", [.shift]),
             sep(),
             item("Bring All to Front", #selector(NSApplication.arrangeInFront(_:)), own: false),
         ])

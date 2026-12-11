@@ -21,6 +21,12 @@ final class AppDelegate: NSObject {
     /// Open Incognito windows. Each has its own state, dropped when it closes.
     private var incognitoControllers: [BrowserWindowController] = []
     private var settingsWindow: SettingsWindowController?
+    private var taskManagerWindow: TaskManagerWindowController?
+
+    /// All open browser states (the main window plus any open Incognito windows).
+    var allBrowserStates: [BrowserState] {
+        [mainState] + incognitoControllers.map(\.state)
+    }
     /// The quit card on screen, if any.
     private var quitPromptID: UUID?
     /// Set once the user has said yes, so the follow-up `terminate` goes straight through.
@@ -106,12 +112,19 @@ final class AppDelegate: NSObject {
         NSApp.activate(ignoringOtherApps: true)
     }
 
+    func showTaskManager() {
+        if taskManagerWindow == nil { taskManagerWindow = TaskManagerWindowController(state: mainState) }
+        taskManagerWindow?.show()
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
     // MARK: Menu actions
 
     @objc func showAbout(_ sender: Any?) { showSettings(tab: .about) }
     @objc func showSettingsWindow(_ sender: Any?) { showSettings() }
     @objc func showExtensions(_ sender: Any?) { showSettings(tab: .extensions) }
     @objc func showBrowserWindow(_ sender: Any?) { showMainWindow() }
+    @objc func showTaskManager(_ sender: Any?) { showTaskManager() }
 
     @objc func showWelcome(_ sender: Any?) {
         showMainWindow()
