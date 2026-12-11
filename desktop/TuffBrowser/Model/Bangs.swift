@@ -47,17 +47,69 @@ final class BangStore {
     private(set) var updated: Date?
     private(set) var isUpdating = false
     private(set) var lastError: String?
+    /// User-defined bangs layered on top of DuckDuckGo's list (take precedence over built-in/DDG).
+    private(set) var customBangs: [Bang] = []
 
     @ObservationIgnored private var bangs: [String: Bang] = [:]
+    @ObservationIgnored private var customLookup: [String: Bang] = [:]
     @ObservationIgnored private var loaded = false
 
     private static let sourceURL = URL(string: "https://duckduckgo.com/bang.js")!
     private static let maxAge: TimeInterval = 7 * 24 * 3600
     private var cacheFile: URL { Paths.caches.appendingPathComponent("bangs.json") }
+    private var customFile: URL { Paths.appSupport.appendingPathComponent("custom-bangs.json") }
 
     private init() {
         bangs = Dictionary(Self.builtIn.map { ($0.trigger, $0) }, uniquingKeysWith: { a, _ in a })
+        if let data = try? Data(contentsOf: customFile),
+           let saved = try? JSONDecoder().decode([Bang].self, from: data) {
+            customBangs = saved
+            rebuildCustomLookup()
+        }
         count = bangs.count
+    }
+
+    private func rebuildCustomLookup() {
+        customLookup = Dictionary(customBangs.map { ($0.trigger.lowercased(), $0) }, uniquingKeysWith: { _, latest in latest })
+    }
+
+    private func saveCustom() {
+        guard let data = try? JSONEncoder().encode(customBangs) else { return }
+        try? data.write(to: customFile, options: .atomic)
+    }
+
+    /// Adds or updates a user-defined bang. Accepts either `%s` or `{{{s}}}` as the query placeholder.
+    @discardableResult
+    func saveCustomBang(trigger rawTrigger: String, name rawName: String, template rawTemplate: String, replacing oldTrigger: String? = nil) -> Bang? {
+        let trigger = rawTrigger.trimmed.trimmingCharacters(in: CharacterSet(charactersIn: "!")).lowercased()
+            .filter { !$0.isWhitespace }
+        guard !trigger.isEmpty else { return nil }
+        let normalizedTemplate = rawTemplate.trimmed.replacingOccurrences(of: "%s", with: "{{{s}}}")
+        guard !normalizedTemplate.isEmpty else { return nil }
+        let probeURL = URL(string: normalizedTemplate.replacingOccurrences(of: "{{{s}}}", with: "test"))
+        guard let probeURL, ["http", "https"].contains(probeURL.scheme?.lowercased() ?? ""),
+              let domain = probeURL.host(percentEncoded: false), !domain.isEmpty else { return nil }
+        let name = rawName.trimmed.isEmpty ? domain : rawName.trimmed
+        let bang = Bang(trigger: trigger, name: name, template: normalizedTemplate, domain: domain)
+        if let old = oldTrigger?.lowercased(), old != trigger {
+            customBangs.removeAll { $0.trigger.lowercased() == old }
+        }
+        if let idx = customBangs.firstIndex(where: { $0.trigger.lowercased() == trigger }) {
+            customBangs[idx] = bang
+        } else {
+            customBangs.append(bang)
+            customBangs.sort { $0.trigger < $1.trigger }
+        }
+        rebuildCustomLookup()
+        saveCustom()
+        return bang
+    }
+
+    func removeCustomBang(trigger: String) {
+        let key = trigger.lowercased()
+        customBangs.removeAll { $0.trigger.lowercased() == key }
+        rebuildCustomLookup()
+        saveCustom()
     }
 
     /// Reads the cached list (off the main thread) and refreshes it when it is a week old.
@@ -119,8 +171,10 @@ final class BangStore {
     }
 
     func bang(for trigger: String) -> Bang? {
+        let key = trigger.lowercased()
+        if let custom = customLookup[key] { return custom }
         prepare()
-        return bangs[trigger.lowercased()]
+        return bangs[key]
     }
 
     /// The bang token at the start (`!yt cats`) or end (`cats !yt`) of what was typed.

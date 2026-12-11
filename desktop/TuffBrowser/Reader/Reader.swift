@@ -21,11 +21,13 @@ final class Reader: NSObject {
     let url: URL
     @ObservationIgnored weak var tab: Tab?
     @ObservationIgnored let view: ReaderWebView
+    let speech: ReaderSpeech
 
     init(article: ReaderArticle, url: URL, tab: Tab, dataStore: WKWebsiteDataStore) {
         self.article = article
         self.url = url
         self.tab = tab
+        self.speech = ReaderSpeech(article: article)
 
         let config = WKWebViewConfiguration()
         // Same store as the page: images load with its cookies, and Incognito stays off disk.
@@ -58,6 +60,7 @@ final class Reader: NSObject {
     }
 
     func close() {
+        speech.stop()
         view.navigationDelegate = nil
         view.reader = nil
         view.stopLoading()

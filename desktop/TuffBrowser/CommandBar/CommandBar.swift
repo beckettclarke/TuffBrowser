@@ -9,6 +9,8 @@ struct Suggestion: Identifiable, Equatable {
         case tab(UUID)
         /// Text for an extension's omnibox keyword (`chrome.omnibox`).
         case keyword(String)
+        /// Instant calculator / unit conversion result; choosing copies `value`.
+        case copy(value: String, display: String)
     }
 
     let id: String
@@ -366,6 +368,10 @@ struct CommandBarView: View {
             if let blank, blank !== tab { state.close(blank, force: true) }
         case .keyword:
             break
+        case .copy(let value, let display):
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(value, forType: .string)
+            state.show(Toast(symbol: "doc.on.doc", text: "Copied \(display)"))
         }
     }
 
@@ -449,6 +455,15 @@ struct CommandBarView: View {
 
         // Instant, local results.
         var items: [Suggestion] = []
+        if bang == nil, let calc = CommandBarCalculator.evaluate(query) {
+            items.append(Suggestion(
+                id: "calc:" + calc.copyValue,
+                kind: .copy(value: calc.copyValue, display: calc.formatted),
+                title: "= \(calc.formatted)",
+                subtitle: calc.subtitle,
+                symbol: "equal.circle.fill"
+            ))
+        }
         if let bang {
             let icon = bang.bang.homeURL.flatMap { FaviconStore.shared.cachedIcon(for: $0) }
             if query.isEmpty, let home = bang.bang.homeURL {
@@ -474,9 +489,10 @@ struct CommandBarView: View {
         let needle = query.lowercased()
         // In a split, only the current space's tabs can go beside this one.
         let candidates = mode == .splitTab ? state.allTabs.filter { state.canSplit(with: $0) } : state.allTabs
+        let typed = ByteNeedle(needle)
         let openTabs = !settings.search.openTabSuggestions ? [] : candidates.filter { tab in
             tab !== state.selectedTab && !tab.showsNewTabPage
-                && (tab.displayTitle.lowercased().contains(needle) || (tab.url?.absoluteString.lowercased().contains(needle) ?? false))
+                && (typed.isIn(tab.displayTitle.lowercased()) || (tab.url.map { typed.isIn($0.absoluteString.lowercased()) } ?? false))
         }
         for tab in openTabs.prefix(2) {
             items.append(Suggestion(

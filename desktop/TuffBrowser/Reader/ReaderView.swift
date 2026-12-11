@@ -78,6 +78,39 @@ private struct ReaderToolbar: View {
             }
             .padding(.horizontal, 5)
             divider
+            IconButton(
+                symbol: reader.speech.isSpeaking && !reader.speech.isPaused ? "pause.fill" : "speaker.wave.2",
+                size: 12, side: 26,
+                help: reader.speech.isSpeaking && !reader.speech.isPaused ? "Pause Listening" : "Listen to Page"
+            ) {
+                reader.speech.togglePlayPause()
+            }
+            if reader.speech.isSpeaking {
+                Button {
+                    reader.speech.cycleSpeed()
+                } label: {
+                    Text(reader.speech.speedLabel)
+                        .font(.system(size: 11, weight: .semibold, design: .rounded))
+                        .foregroundStyle(.primary.opacity(0.85))
+                        .frame(minWidth: 28, minHeight: 24)
+                        .padding(.horizontal, 4)
+                        .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(.primary.opacity(0.1)))
+                }
+                .buttonStyle(SquishButtonStyle())
+                .help("Reading Speed")
+                IconButton(symbol: "stop.fill", size: 10, side: 24, help: "Stop Listening") {
+                    reader.speech.stop()
+                }
+            }
+            divider
+            IconButton(symbol: "sparkles", size: 12, side: 26, help: "Summarize & Ask About This Page") {
+                if reader.tab?.pageAssistant != nil {
+                    reader.tab?.closePageAssistant()
+                } else {
+                    reader.tab?.openPageAssistant()
+                }
+            }
+            divider
             IconButton(symbol: "xmark", size: 10, weight: .bold, side: 26, help: "Exit Reader Mode  ⌥⌘R") {
                 reader.tab?.closeReader()
             }
