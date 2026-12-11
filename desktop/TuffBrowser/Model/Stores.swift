@@ -1,5 +1,6 @@
 import AppKit
 import CryptoKit
+import ImageIO
 import Observation
 import WebKit
 
@@ -12,6 +13,21 @@ struct HistoryEntry: Codable {
     var visits: Int
     var visitDates: [Date]
     var profileID: UUID?
+    var searchHost = ""
+    var searchTitle = ""
+    var searchURL = ""
+
+    static let visitDateLimit = 100
+
+    mutating func refreshSearchFields() {
+        searchHost = url.displayHost.lowercased()
+        searchTitle = title.lowercased()
+        searchURL = url.absoluteString.lowercased()
+    }
+
+    mutating func capVisitDates() {
+        if visitDates.count > Self.visitDateLimit { visitDates = Array(visitDates.sorted().suffix(Self.visitDateLimit)) }
+    }
 
     init(url: URL, title: String, lastVisit: Date, visits: Int, visitDates: [Date] = [], profileID: UUID? = nil) {
         self.url = url
@@ -20,6 +36,8 @@ struct HistoryEntry: Codable {
         self.visits = visits
         self.visitDates = visitDates.isEmpty ? [lastVisit] : visitDates
         self.profileID = profileID
+        capVisitDates()
+        refreshSearchFields()
     }
 
     private enum CodingKeys: String, CodingKey { case url, title, lastVisit, visits, visitDates, profileID }
@@ -32,6 +50,8 @@ struct HistoryEntry: Codable {
         visits = try values.decode(Int.self, forKey: .visits)
         visitDates = try values.decodeIfPresent([Date].self, forKey: .visitDates) ?? [lastVisit]
         profileID = try values.decodeIfPresent(UUID.self, forKey: .profileID)
+        capVisitDates()
+        refreshSearchFields()
     }
 
     var storageKey: String { Self.storageKey(url: url, profileID: profileID) }
@@ -66,11 +86,39 @@ final class HistoryStore {
     private let file: URL
     private let saver = Debouncer(delay: 3)
     private let writer = HistoryWriter()
-    private let limit = 20000
+    private let limit: Int
     private var loaded = false
+    private var pendingLegacyProfileID: UUID?
+    private var hostVisits: [String: Int] = [:]
+    private var topSitesCache: [UUID: [HistoryEntry]] = [:]
 
-    init(file: URL = Paths.appSupport.appendingPathComponent("history.json"), loadInBackground: Bool = true) {
+    private func hostKey(_ host: String, profileID: UUID?) -> String {
+        (profileID?.uuidString ?? "legacy") + "|" + host
+    }
+
+    private func addToHostIndex(_ entry: HistoryEntry, visits: Int? = nil) {
+        hostVisits[hostKey(entry.searchHost, profileID: entry.profileID), default: 0] += visits ?? entry.visits
+    }
+
+    private func removeFromHostIndex(_ entry: HistoryEntry, visits: Int? = nil) {
+        let key = hostKey(entry.searchHost, profileID: entry.profileID)
+        let remaining = (hostVisits[key] ?? 0) - (visits ?? entry.visits)
+        if remaining > 0 { hostVisits[key] = remaining } else { hostVisits.removeValue(forKey: key) }
+    }
+
+    private func rebuildIndexes() {
+        hostVisits.removeAll(keepingCapacity: true)
+        topSitesCache.removeAll()
+        for key in entries.keys {
+            entries[key]?.capVisitDates()
+            entries[key]?.refreshSearchFields()
+            if let entry = entries[key] { addToHostIndex(entry) }
+        }
+    }
+
+    init(file: URL = Paths.appSupport.appendingPathComponent("history.json"), loadInBackground: Bool = true, limit: Int = 20000) {
         self.file = file
+        self.limit = limit
         guard loadInBackground else { return }
         DispatchQueue.global(qos: .userInitiated).async {
             let list = Self.read(file)
@@ -94,6 +142,8 @@ final class HistoryStore {
     }
 
     /// Takes in the history read from disk, keeping what was recorded in the meantime.
+    /// `HistoryEntry.init(from:)` already capped visit dates and built search fields off the main
+    /// thread, so we only update the host index incrementally here.
     private func absorb(_ list: [HistoryEntry]) {
         guard !loaded else { return }
         loaded = true
@@ -103,17 +153,32 @@ final class HistoryStore {
                 e.visits += old.visits
                 e.lastVisit = max(e.lastVisit, old.lastVisit)
                 e.visitDates = Array(Set(e.visitDates + old.visitDates)).sorted()
-                if e.title.isEmpty { e.title = old.title }
+                e.capVisitDates()
+                if e.title.isEmpty, !old.title.isEmpty {
+                    e.title = old.title
+                    e.refreshSearchFields()
+                }
                 entries[key] = e
+                addToHostIndex(e, visits: old.visits)
             } else {
                 entries[key] = old
+                addToHostIndex(old)
             }
         }
+        topSitesCache.removeAll()
+        adoptLegacyEntriesIfNeeded()
     }
 
-    /// History saved before per-profile storage belongs to the original profile.
+    /// History saved before per-profile storage belongs to the original profile. Restoration
+    /// only queues the migration; the background read adopts it after merging any early visits.
     func adoptLegacyEntries(profileID: UUID) {
-        ensureLoaded()
+        pendingLegacyProfileID = profileID
+        adoptLegacyEntriesIfNeeded()
+    }
+
+    private func adoptLegacyEntriesIfNeeded() {
+        guard loaded, let profileID = pendingLegacyProfileID else { return }
+        pendingLegacyProfileID = nil
         let legacy = entries.values.filter { $0.profileID == nil }
         guard !legacy.isEmpty else { return }
         for var old in legacy {
@@ -130,6 +195,7 @@ final class HistoryStore {
                 entries[key] = old
             }
         }
+        rebuildIndexes()
         saveNow()
     }
 
@@ -142,11 +208,17 @@ final class HistoryStore {
             e.visits += 1
             e.lastVisit = now
             e.visitDates.append(now)
+            e.capVisitDates()
             if !title.isEmpty { e.title = title }
+            e.refreshSearchFields()
             entries[key] = e
+            addToHostIndex(e, visits: 1)
         } else {
-            entries[key] = HistoryEntry(url: url, title: title, lastVisit: now, visits: 1, visitDates: [now], profileID: profileID)
+            let entry = HistoryEntry(url: url, title: title, lastVisit: now, visits: 1, visitDates: [now], profileID: profileID)
+            entries[key] = entry
+            addToHostIndex(entry)
         }
+        topSitesCache.removeAll()
         saver.schedule { [weak self] in self?.saveNow() }
         if let e = entries[key] {
             ExtensionEventPush.shared.emit("history.onVisited", args: [[
@@ -166,8 +238,44 @@ final class HistoryStore {
         let key = HistoryEntry.storageKey(url: url, profileID: profileID)
         guard !title.isEmpty, var e = entries[key], e.title != title else { return }
         e.title = title
+        e.refreshSearchFields()
         entries[key] = e
+        topSitesCache.removeAll()
         saver.schedule { [weak self] in self?.saveNow() }
+    }
+
+    /// Moves every history entry of a deleted profile into its replacement, merging duplicates.
+    func moveAll(from oldProfileID: UUID, to newProfileID: UUID) {
+        guard oldProfileID != newProfileID else { return }
+        ensureLoaded()
+        let moving = entries.values.filter { $0.profileID == oldProfileID }
+        guard !moving.isEmpty else { return }
+        for var old in moving {
+            entries.removeValue(forKey: old.storageKey)
+            removeFromHostIndex(old)
+            old.profileID = newProfileID
+            let key = old.storageKey
+            if var existing = entries[key] {
+                removeFromHostIndex(existing)
+                existing.visits += old.visits
+                if old.lastVisit > existing.lastVisit {
+                    existing.lastVisit = old.lastVisit
+                    if !old.title.isEmpty { existing.title = old.title }
+                }
+                existing.visitDates = Array(Set(existing.visitDates + old.visitDates)).sorted()
+                existing.capVisitDates()
+                if existing.title.isEmpty { existing.title = old.title }
+                existing.refreshSearchFields()
+                entries[key] = existing
+                addToHostIndex(existing)
+            } else {
+                entries[key] = old
+                addToHostIndex(old)
+            }
+        }
+        topSitesCache.removeValue(forKey: oldProfileID)
+        topSitesCache.removeValue(forKey: newProfileID)
+        saveNow()
     }
 
     /// Adds history brought over from another browser. A page already here keeps the later
@@ -188,13 +296,18 @@ final class HistoryStore {
                 }
                 e.visits = max(e.visits, item.visits)
                 e.visitDates = Array(Set(e.visitDates + item.visitDates)).sorted()
+                e.capVisitDates()
                 if e.title.isEmpty { e.title = item.title }
+                e.refreshSearchFields()
                 entries[key] = e
             } else {
+                item.capVisitDates()
+                item.refreshSearchFields()
                 entries[key] = item
                 added += 1
             }
         }
+        rebuildIndexes()
         saveNow()
         return added
     }
@@ -207,34 +320,94 @@ final class HistoryStore {
         var start: Date?
         var end: Date?
 
-        func matches(_ e: HistoryEntry, words: [String]) -> Bool {
-            if let start, e.lastVisit < start { return false }
-            if let end, e.lastVisit > end { return false }
-            if let host, e.url.displayHost.lowercased() != host { return false }
-            guard !words.isEmpty else { return true }
-            let haystack = e.title.lowercased() + " " + e.url.absoluteString.lowercased()
-            return words.allSatisfy { haystack.contains($0) }
+        /// Whether a page is one to show, whenever it was visited.
+        func matchesPage(_ e: HistoryEntry, words: [ByteNeedle]) -> Bool {
+            if let host, e.searchHost != host { return false }
+            return words.allSatisfy { $0.isIn(e.searchTitle) || $0.isIn(e.searchURL) }
+        }
+
+        func includes(_ visit: Date) -> Bool {
+            if let start, visit < start { return false }
+            if let end, visit > end { return false }
+            return true
         }
     }
 
     /// One page of the History page's list: one row per visit, newest first, filtered. Every word
-    /// of the query has to appear in the title or the address.
+    /// of the query has to appear in the title or the address. Uses a bounded min-heap of
+    /// `(date, key)` tuples so only the requested page of `HistoryEntry` values is materialized.
     func browse(_ filter: Filter, offset: Int, limit: Int, profileID: UUID) -> (items: [HistoryEntry], total: Int) {
         ensureLoaded()
-        let words = filter.query.lowercased().split(whereSeparator: \.isWhitespace).map(String.init)
-        var list: [HistoryEntry] = []
-        for entry in entries.values where entry.profileID == profileID {
-            for date in entry.visitDates {
-                var visit = entry
-                visit.lastVisit = date
-                visit.visitDates = [date]
-                if filter.matches(visit, words: words) { list.append(visit) }
+        let words = filter.query.lowercased().split(whereSeparator: \.isWhitespace).map { ByteNeedle(String($0)) }
+        let safeOffset = max(0, offset)
+        let safeLimit = max(0, limit)
+        let need = safeOffset + safeLimit
+
+        var total = 0
+        var heap: [(date: TimeInterval, key: String)] = []
+        if need > 0 { heap.reserveCapacity(min(need + 1, 1024)) }
+
+        @inline(__always)
+        func siftUp(_ startIndex: Int) {
+            var child = startIndex
+            while child > 0 {
+                let parent = (child - 1) >> 1
+                if heap[child].date < heap[parent].date {
+                    heap.swapAt(child, parent)
+                    child = parent
+                } else {
+                    break
+                }
             }
         }
-        list.sort { $0.lastVisit > $1.lastVisit }
-        let start = min(max(0, offset), list.count)
-        let end = min(list.count, start + max(0, limit))
-        return (Array(list[start..<end]), list.count)
+
+        @inline(__always)
+        func siftDown(_ startIndex: Int) {
+            var parent = startIndex
+            let count = heap.count
+            while true {
+                let left = (parent << 1) + 1
+                guard left < count else { break }
+                let right = left + 1
+                var smallest = left
+                if right < count && heap[right].date < heap[left].date { smallest = right }
+                if heap[smallest].date < heap[parent].date {
+                    heap.swapAt(parent, smallest)
+                    parent = smallest
+                } else {
+                    break
+                }
+            }
+        }
+
+        for (key, entry) in entries where entry.profileID == profileID {
+            // The words are the page's, whichever visit it is.
+            guard filter.matchesPage(entry, words: words) else { continue }
+            for date in entry.visitDates where filter.includes(date) {
+                total += 1
+                guard need > 0 else { continue }
+                let t = date.timeIntervalSinceReferenceDate
+                if heap.count < need {
+                    heap.append((t, key))
+                    siftUp(heap.count - 1)
+                } else if t > heap[0].date {
+                    heap[0] = (t, key)
+                    siftDown(0)
+                }
+            }
+        }
+
+        guard safeLimit > 0, safeOffset < heap.count else { return ([], total) }
+        heap.sort { $0.date > $1.date }
+        let slice = heap[safeOffset..<min(heap.count, need)]
+        let items: [HistoryEntry] = slice.compactMap { row in
+            guard var entry = entries[row.key] else { return nil }
+            let d = Date(timeIntervalSinceReferenceDate: row.date)
+            entry.lastVisit = d
+            entry.visitDates = [d]
+            return entry
+        }
+        return (items, total)
     }
 
     /// For the History page's sidebar: how many visits fall in each named stretch of time, and
@@ -275,7 +448,10 @@ final class HistoryStore {
         ensureLoaded()
         let keys = urls.map { HistoryEntry.storageKey(url: $0, profileID: profileID) }.filter { entries[$0] != nil }
         guard !keys.isEmpty else { return }
-        keys.forEach { entries.removeValue(forKey: $0) }
+        for key in keys {
+            if let old = entries.removeValue(forKey: key) { removeFromHostIndex(old) }
+        }
+        topSitesCache.removeValue(forKey: profileID)
         saver.schedule { [weak self] in self?.saveNow() }
         ExtensionEventPush.shared.emit("history.onVisitRemoved", args: [["allHistory": false, "urls": urls.map(\.absoluteString)]])
         Self.postRemoved(urls, profileID: profileID)
@@ -289,14 +465,21 @@ final class HistoryStore {
         let oldCount = entry.visitDates.count
         entry.visitDates.removeAll { abs($0.timeIntervalSince(date)) < 0.001 }
         guard entry.visitDates.count != oldCount else { return }
+        let oldVisits = entry.visits
         entry.visits = max(entry.visitDates.count, entry.visits - 1)
         if entry.visitDates.isEmpty {
             entries.removeValue(forKey: key)
+            removeFromHostIndex(entry, visits: oldVisits)
             ExtensionEventPush.shared.emit("history.onVisitRemoved", args: [["allHistory": false, "urls": [url.absoluteString]]])
+            Self.postRemoved([url], profileID: profileID)
         } else {
             entry.lastVisit = entry.visitDates.max() ?? entry.lastVisit
             entries[key] = entry
+            let dropped = oldVisits - entry.visits
+            if dropped > 0 { removeFromHostIndex(entry, visits: dropped) }
+            Self.postTrimmed([url], profileID: profileID)
         }
+        topSitesCache.removeValue(forKey: profileID)
         saver.schedule { [weak self] in self?.saveNow() }
     }
 
@@ -307,38 +490,41 @@ final class HistoryStore {
         ensureLoaded()
         let prefix = typed.lowercased()
         guard !prefix.isEmpty, !prefix.contains(" "), !prefix.contains("/"), !prefix.contains(":") else { return nil }
-        var visits: [String: Int] = [:]
-        for e in entries.values where e.profileID == profileID {
-            let host = e.url.displayHost.lowercased()
-            guard host.count > prefix.count, host.hasPrefix(prefix) else { continue }
-            visits[host, default: 0] += e.visits
-        }
-        return visits.max { $0.value != $1.value ? $0.value < $1.value : $0.key > $1.key }?.key
+        let scope = profileID.uuidString + "|"
+        return hostVisits.compactMap { key, visits -> (String, Int)? in
+            guard key.hasPrefix(scope) else { return nil }
+            let host = String(key.dropFirst(scope.count))
+            guard host.count > prefix.count, host.hasPrefix(prefix) else { return nil }
+            return (host, visits)
+        }.max { $0.1 != $1.1 ? $0.1 < $1.1 : $0.0 > $1.0 }?.0
     }
 
     func search(_ query: String, limit: Int = 4, profileID: UUID) -> [HistoryEntry] {
         ensureLoaded()
         let q = query.lowercased().trimmed
-        guard !q.isEmpty else { return [] }
+        guard !q.isEmpty, limit > 0 else { return [] }
         let now = Date()
-        var scored: [(Double, HistoryEntry)] = []
+        let needle = ByteNeedle(q)
+        var best: [(Double, HistoryEntry)] = []
+        best.reserveCapacity(limit + 1)
         for e in entries.values where e.profileID == profileID {
-            let host = e.url.displayHost.lowercased()
-            let full = e.url.absoluteString.lowercased()
-            let title = e.title.lowercased()
             var score = 0.0
-            if host.hasPrefix(q) { score += 60 } else if host.contains(q) { score += 30 }
-            if title.hasPrefix(q) { score += 25 } else if title.contains(q) { score += 14 }
-            if score == 0, full.contains(q) { score += 8 }
+            if needle.isPrefix(of: e.searchHost) { score += 60 } else if needle.isIn(e.searchHost) { score += 30 }
+            if needle.isPrefix(of: e.searchTitle) { score += 25 } else if needle.isIn(e.searchTitle) { score += 14 }
+            if score == 0, needle.isIn(e.searchURL) { score += 8 }
             guard score > 0 else { continue }
             score += min(20, Double(e.visits) * 2)
             let days = now.timeIntervalSince(e.lastVisit) / 86400
             score += max(0, 10 - days)
-            // Prefer short, root-ish URLs so "git" suggests github.com before a deep link.
             score -= min(12, Double(e.url.path.count) / 6)
-            scored.append((score, e))
+            best.append((score, e))
+            if best.count > limit {
+                var lowest = 0
+                for index in 1..<best.count where best[index].0 < best[lowest].0 { lowest = index }
+                best.remove(at: lowest)
+            }
         }
-        return scored.sorted { $0.0 > $1.0 }.prefix(limit).map(\.1)
+        return best.sorted { $0.0 > $1.0 }.map(\.1)
     }
 
     var count: Int {
@@ -357,17 +543,26 @@ final class HistoryStore {
         return entries.values.filter { $0.profileID == profileID }
     }
 
-    /// Posted when pages are deleted one by one (not when all history or a stretch of time is
-    /// cleared), so sync can delete them on other devices too. `userInfo`: "urls", "profileID".
+    /// Posted when pages are deleted (one by one, or every visit of theirs in a stretch of
+    /// time; not when all history is cleared), so sync can delete them on other devices too.
+    /// `userInfo`: "urls", "profileID".
     static let pagesRemoved = Notification.Name("TuffHistoryPagesRemoved")
+    /// Some of a page's visits were deleted but the page stays (`urls`, `profileID`), so Sync
+    /// sends the server its remaining visits.
+    static let visitsRemoved = Notification.Name("TuffHistoryVisitsRemoved")
 
     private static func postRemoved(_ urls: [URL], profileID: UUID) {
         NotificationCenter.default.post(name: pagesRemoved, object: nil, userInfo: ["urls": urls, "profileID": profileID])
     }
 
+    private static func postTrimmed(_ urls: [URL], profileID: UUID) {
+        NotificationCenter.default.post(name: visitsRemoved, object: nil, userInfo: ["urls": urls, "profileID": profileID])
+    }
+
     func clear(profileID: UUID, synchronously: Bool = false) {
         ensureLoaded()
         entries = entries.filter { $0.value.profileID != profileID }
+        rebuildIndexes()
         saveNow(synchronously: synchronously)
         ExtensionEventPush.shared.emit("history.onVisitRemoved", args: [["allHistory": true, "urls": [String]()]])
     }
@@ -376,6 +571,7 @@ final class HistoryStore {
         // Whatever is still on disk is about to go anyway.
         loaded = true
         entries.removeAll()
+        rebuildIndexes()
         saveNow(synchronously: synchronously)
         ExtensionEventPush.shared.emit("history.onVisitRemoved", args: [["allHistory": true, "urls": [String]()]])
     }
@@ -383,38 +579,66 @@ final class HistoryStore {
     func saveNow(synchronously: Bool = false) {
         // Writing before the file was read would replace it with only this run's visits.
         ensureLoaded()
-        var list = Array(entries.values)
-        if list.count > limit {
-            list.sort { $0.lastVisit > $1.lastVisit }
-            list = Array(list.prefix(limit))
-            entries = Dictionary(uniqueKeysWithValues: list.map { ($0.storageKey, $0) })
+        if entries.count > limit {
+            // Trim down to ~90% of the cap so we don't re-sort on every subsequent page visit,
+            // updating `hostVisits` incrementally without rebuilding the whole index.
+            let target = max(1, (limit * 9) / 10)
+            let dropCount = entries.count - target
+            let ranked = entries.map { (key: $0.key, lastVisit: $0.value.lastVisit) }
+                .sorted { $0.lastVisit < $1.lastVisit }
+            for item in ranked.prefix(dropCount) {
+                if let removed = entries.removeValue(forKey: item.key) {
+                    removeFromHostIndex(removed)
+                }
+            }
+            topSitesCache.removeAll()
         }
+        let snapshot = Array(entries.values)
         let file = self.file
-        let write = { if let data = try? JSONEncoder().encode(list) { try? data.write(to: file, options: .atomic) } }
+        let write = { if let data = try? JSONEncoder().encode(snapshot) { try? data.write(to: file, options: .atomic) } }
         writer.write(synchronously: synchronously, write)
     }
 
     // MARK: WebExtension API shapes (chrome.history / chrome.topSites)
 
-    /// Most-visited pages, for `chrome.topSites.get`.
+    /// Most-visited pages, for `chrome.topSites.get`. Keeps only the top `k` entries in a linear
+    /// scan instead of sorting every page in history.
     func topSites(limit: Int = 20, profileID: UUID) -> [[String: Any]] {
         ensureLoaded()
-        return entries.values.filter { $0.profileID == profileID }.sorted { $0.visits > $1.visits }
-            .prefix(limit)
-            .map { ["url": $0.url.absoluteString, "title": $0.title] }
+        guard limit > 0 else { return [] }
+        let wanted = max(limit, 20)
+        let cached: [HistoryEntry]
+        if let existing = topSitesCache[profileID], existing.count >= limit || existing.count == entries.count {
+            cached = existing
+        } else {
+            var best: [HistoryEntry] = []
+            best.reserveCapacity(wanted + 1)
+            for entry in entries.values where entry.profileID == profileID {
+                if best.count < wanted {
+                    best.append(entry)
+                } else {
+                    var minIdx = 0
+                    for idx in 1..<best.count where best[idx].visits < best[minIdx].visits { minIdx = idx }
+                    if entry.visits > best[minIdx].visits { best[minIdx] = entry }
+                }
+            }
+            best.sort { $0.visits > $1.visits }
+            topSitesCache[profileID] = best
+            cached = best
+        }
+        return cached.prefix(limit).map { ["url": $0.url.absoluteString, "title": $0.title] }
     }
 
     /// `chrome.history.search`: text match over url / title within a time range, newest first.
     func chromeSearch(text: String, startTime: Double?, endTime: Double?, maxResults: Int, profileID: UUID) -> [[String: Any]] {
         ensureLoaded()
-        let q = text.lowercased().trimmed
+        let q = ByteNeedle(text.lowercased().trimmed)
         let start = startTime.map { Date(timeIntervalSince1970: $0 / 1000) } ?? .distantPast
         let end = endTime.map { Date(timeIntervalSince1970: $0 / 1000) } ?? .distantFuture
         return entries.values
             .filter { e in
                 guard e.profileID == profileID, e.lastVisit >= start, e.lastVisit <= end else { return false }
-                if q.isEmpty { return true }
-                return e.url.absoluteString.lowercased().contains(q) || e.title.lowercased().contains(q)
+                return q.isIn(e.searchURL) || q.isIn(e.searchTitle)
             }
             .sorted { $0.lastVisit > $1.lastVisit }
             .prefix(max(0, maxResults))
@@ -449,7 +673,10 @@ final class HistoryStore {
 
     func deleteUrl(_ url: URL, profileID: UUID) {
         ensureLoaded()
-        entries.removeValue(forKey: HistoryEntry.storageKey(url: url, profileID: profileID))
+        if let old = entries.removeValue(forKey: HistoryEntry.storageKey(url: url, profileID: profileID)) {
+            removeFromHostIndex(old)
+            topSitesCache.removeValue(forKey: profileID)
+        }
         saver.schedule { [weak self] in self?.saveNow() }
         ExtensionEventPush.shared.emit("history.onVisitRemoved", args: [["allHistory": false, "urls": [url.absoluteString]]])
         Self.postRemoved([url], profileID: profileID)
@@ -461,26 +688,38 @@ final class HistoryStore {
         let end = Date(timeIntervalSince1970: endTime / 1000)
         var removed: [String] = []
         var changed = false
+        // Per profile, for Sync: pages gone entirely, and pages that lost some visits.
+        var gone: [UUID: [URL]] = [:]
+        var trimmed: [UUID: [URL]] = [:]
         for (key, var entry) in entries where profileID == nil || entry.profileID == profileID {
             let remaining = entry.visitDates.filter { $0 < start || $0 > end }
             let count = entry.visitDates.count - remaining.count
             guard count > 0 else { continue }
             changed = true
+            let oldVisits = entry.visits
             if remaining.isEmpty {
                 entries.removeValue(forKey: key)
+                removeFromHostIndex(entry, visits: oldVisits)
                 removed.append(entry.url.absoluteString)
+                if let owner = entry.profileID { gone[owner, default: []].append(entry.url) }
             } else {
+                if let owner = entry.profileID { trimmed[owner, default: []].append(entry.url) }
                 entry.visitDates = remaining
                 entry.visits = max(remaining.count, entry.visits - count)
                 entry.lastVisit = remaining.max() ?? entry.lastVisit
                 entries[key] = entry
+                let dropped = oldVisits - entry.visits
+                if dropped > 0 { removeFromHostIndex(entry, visits: dropped) }
             }
         }
         guard changed else { return }
+        if let profileID { topSitesCache.removeValue(forKey: profileID) } else { topSitesCache.removeAll() }
         saver.schedule { [weak self] in self?.saveNow() }
         if !removed.isEmpty {
             ExtensionEventPush.shared.emit("history.onVisitRemoved", args: [["allHistory": false, "urls": removed]])
         }
+        for (owner, urls) in gone { Self.postRemoved(urls, profileID: owner) }
+        for (owner, urls) in trimmed { Self.postTrimmed(urls, profileID: owner) }
     }
 }
 
@@ -498,6 +737,8 @@ final class FaviconStore {
     static let shared = FaviconStore()
 
     private let memory = NSCache<NSString, NSImage>()
+    private let pageMemory = NSCache<NSString, NSString>()
+    private let queue = DispatchQueue(label: "tuff.favicon-store", qos: .utility)
     /// When each icon was last fetched this run, so every page load on a site doesn't
     /// download its icon again.
     private var fetched: [String: Date] = [:]
@@ -508,11 +749,15 @@ final class FaviconStore {
 
     private init() {
         dir = Paths.caches.appendingPathComponent("favicons", isDirectory: true)
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = 10
         session = URLSession(configuration: config)
         memory.countLimit = 400
+        memory.totalCostLimit = 16 * 1024 * 1024
+        queue.async {
+            try? FileManager.default.createDirectory(at: self.dir, withIntermediateDirectories: true)
+            self.loadPages()
+        }
     }
 
     /// Page / section key → the icon key it showed last (`pages.json`).
@@ -574,18 +819,59 @@ final class FaviconStore {
         return FileManager.default.fileExists(atPath: file.path) ? file : nil
     }
 
-    /// Synchronous lookup in the memory and disk caches only: the icon this page (or failing
-    /// that, its section of the site) showed last, else the site's latest.
+    /// Memory-only lookup. Disk hydration is available through `cachedIconAsync`.
     func cachedIcon(for url: URL) -> NSImage? {
-        pageIcon(for: url) ?? key(for: url).flatMap(image(forKey:))
+        pageIcon(for: url) ?? key(for: url).flatMap { memory.object(forKey: $0 as NSString) }
     }
 
-    /// The icon this page or its section of the site showed last, if one is known; nil rather
-    /// than the site's latest, which can belong to another of its pages.
+    func cachedIconAsync(for url: URL, completion: @escaping (NSImage?) -> Void) {
+        queue.async {
+            self.loadPages()
+            let image = self.resolveCachedIconOnQueue(for: url)
+            DispatchQueue.main.async { completion(image) }
+        }
+    }
+
+    /// Resolves cached favicons for a batch of URLs in one background pass and delivers the
+    /// result in a single main-thread callback (avoids N separate hops/redraws at launch).
+    func cachedIconsBatch(for urls: [URL], completion: @escaping ([URL: NSImage]) -> Void) {
+        var unique: [URL] = []
+        var seen = Set<URL>()
+        for url in urls where seen.insert(url).inserted {
+            unique.append(url)
+        }
+        guard !unique.isEmpty else {
+            DispatchQueue.main.async { completion([:]) }
+            return
+        }
+        queue.async {
+            self.loadPages()
+            var resolved: [URL: NSImage] = [:]
+            resolved.reserveCapacity(unique.count)
+            for url in unique {
+                if let img = self.resolveCachedIconOnQueue(for: url) {
+                    resolved[url] = img
+                }
+            }
+            DispatchQueue.main.async { completion(resolved) }
+        }
+    }
+
+    private func resolveCachedIconOnQueue(for url: URL) -> NSImage? {
+        for pageKey in pageKeys(for: url) {
+            if let entry = pages[pageKey], let found = image(forKey: entry.icon) {
+                return found
+            }
+        }
+        if let site = key(for: url) { return image(forKey: site) }
+        return nil
+    }
+
+    /// The page-specific icon already present in memory; never touches disk.
     func pageIcon(for url: URL) -> NSImage? {
-        loadPages()
         for key in pageKeys(for: url) {
-            if let entry = pages[key], let image = image(forKey: entry.icon) { return image }
+            if let iconKey = pageMemory.object(forKey: key as NSString),
+               let image = memory.object(forKey: iconKey) { return image }
         }
         return nil
     }
@@ -598,6 +884,7 @@ final class FaviconStore {
         guard let data = try? Data(contentsOf: pagesFile),
               let saved = try? JSONDecoder().decode([String: PageIcon].self, from: data) else { return }
         pages.merge(saved) { current, _ in current }
+        for (key, entry) in saved { pageMemory.setObject(entry.icon as NSString, forKey: key as NSString) }
     }
 
     /// Notes which icon a page showed (not in Incognito: nothing about its pages is kept).
@@ -605,27 +892,33 @@ final class FaviconStore {
         guard persist, let pageURL else { return }
         let keys = pageKeys(for: pageURL)
         guard !keys.isEmpty else { return }
-        loadPages()
-        let now = Date()
-        var changed = false
-        for key in keys {
-            if pages[key]?.icon != iconKey { changed = true }
-            pages[key] = PageIcon(icon: iconKey, used: now)
+        queue.async {
+            self.loadPages()
+            let now = Date()
+            var changed = false
+            for key in keys {
+                if self.pages[key]?.icon != iconKey { changed = true }
+                self.pages[key] = PageIcon(icon: iconKey, used: now)
+                self.pageMemory.setObject(iconKey as NSString, forKey: key as NSString)
+            }
+            if self.pages.count > Self.pageLimit {
+                let drop = self.pages.sorted { $0.value.used < $1.value.used }.prefix(self.pages.count - Self.pageLimit * 3 / 4)
+                for item in drop {
+                    self.pages.removeValue(forKey: item.key)
+                    self.pageMemory.removeObject(forKey: item.key as NSString)
+                }
+                changed = true
+            }
+            guard changed else { return }
+            self.pagesSave?.cancel()
+            let snapshot = self.pages
+            let work = DispatchWorkItem {
+                guard let data = try? JSONEncoder().encode(snapshot) else { return }
+                try? data.write(to: self.pagesFile, options: .atomic)
+            }
+            self.pagesSave = work
+            self.queue.asyncAfter(deadline: .now() + 2, execute: work)
         }
-        if pages.count > Self.pageLimit {
-            let drop = pages.sorted { $0.value.used < $1.value.used }.prefix(pages.count - Self.pageLimit * 3 / 4)
-            drop.forEach { pages.removeValue(forKey: $0.key) }
-            changed = true
-        }
-        guard changed else { return }
-        pagesSave?.cancel()
-        let work = DispatchWorkItem { [weak self] in
-            guard let self, let data = try? JSONEncoder().encode(self.pages) else { return }
-            let file = self.pagesFile
-            DispatchQueue.global(qos: .utility).async { try? data.write(to: file, options: .atomic) }
-        }
-        pagesSave = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2, execute: work)
     }
 
     private func image(forKey key: String) -> NSImage? {
@@ -690,13 +983,15 @@ final class FaviconStore {
             if let fallback = URL(string: "/favicon.ico", relativeTo: pageURL)?.absoluteURL { candidates.append(fallback) }
             guard let first = candidates.first else { return completion(nil) }
             let iconKey = self.key(forIcon: first)
-            if let image = self.freshIcon(for: iconKey, persist: persist) {
-                self.remember(image, as: hostKey, page: pageURL, persist: persist)
-                self.note(icon: iconKey, for: pageURL, persist: persist)
-                completion(image)
-                return
+            self.freshIcon(for: iconKey, persist: persist) { image in
+                if let image {
+                    self.remember(image, as: hostKey, page: pageURL)
+                    self.note(icon: iconKey, for: pageURL, persist: persist)
+                    completion(image)
+                } else {
+                    self.download(candidates, key: iconKey, hostKey: hostKey, page: pageURL, persist: persist, context: context, completion: completion)
+                }
             }
-            self.download(candidates, key: iconKey, hostKey: hostKey, page: pageURL, persist: persist, context: context, completion: completion)
         }
     }
 
@@ -707,21 +1002,30 @@ final class FaviconStore {
         guard let hostKey = key(for: pageURL) else { return completion(nil) }
         switch iconURL.scheme?.lowercased() {
         case "data":
-            guard let data = try? Data(contentsOf: iconURL), let image = NSImage(data: data),
-                  image.isValid, image.size.width > 0 else { return completion(nil) }
-            // Pixel art (a 16×16 canvas) stays crisp instead of being smoothed into a blur.
-            let pixels = image.representations.first.map { CGFloat($0.pixelsWide) } ?? image.size.width
-            let small = image.resized(to: 64, smooth: pixels <= 0 || pixels >= 64)
-            small.size = NSSize(width: 32, height: 32)
-            completion(small)
+            queue.async {
+                guard let data = try? Data(contentsOf: iconURL), let image = NSImage(data: data),
+                      image.isValid, image.size.width > 0 else {
+                    DispatchQueue.main.async { completion(nil) }
+                    return
+                }
+                let pixels = image.representations.first.map { CGFloat($0.pixelsWide) } ?? image.size.width
+                guard let (small, _) = Self.process(image, smooth: pixels <= 0 || pixels >= 64) else {
+                    DispatchQueue.main.async { completion(nil) }
+                    return
+                }
+                DispatchQueue.main.async { completion(small) }
+            }
         case "http", "https":
             let iconKey = key(forIcon: iconURL)
-            if let image = freshIcon(for: iconKey, persist: persist) {
-                remember(image, as: hostKey, page: pageURL, persist: persist)
-                note(icon: iconKey, for: pageURL, persist: persist)
-                return completion(image)
+            freshIcon(for: iconKey, persist: persist) { image in
+                if let image {
+                    self.remember(image, as: hostKey, page: pageURL)
+                    self.note(icon: iconKey, for: pageURL, persist: persist)
+                    completion(image)
+                } else {
+                    self.download([iconURL], key: iconKey, hostKey: hostKey, page: pageURL, persist: persist, context: context, completion: completion)
+                }
             }
-            download([iconURL], key: iconKey, hostKey: hostKey, page: pageURL, persist: persist, context: context, completion: completion)
         default:
             completion(nil)
         }
@@ -732,27 +1036,35 @@ final class FaviconStore {
     func icon(forHost host: String, completion: @escaping (NSImage?) -> Void) {
         let key = host.lowercased()
         guard !key.isEmpty, let site = URL(string: "https://" + key) else { return completion(nil) }
-        if let image = cachedIcon(for: site) { return completion(image) }
-        guard let url = URL(string: "https://\(key)/favicon.ico") else { return completion(nil) }
-        download([url], key: key, hostKey: nil, page: nil, persist: true, context: RequestContext(), completion: completion)
+        cachedIconAsync(for: site) { [weak self] image in
+            if let image { return completion(image) }
+            guard let self, let url = URL(string: "https://\(key)/favicon.ico") else { return completion(nil) }
+            self.download([url], key: key, hostKey: nil, page: nil, persist: true, context: RequestContext(), completion: completion)
+        }
     }
 
     /// The cached icon when it is recent enough not to fetch again: fetched earlier this run,
     /// or (outside Incognito) saved to disk within `refreshAfter`.
-    private func freshIcon(for key: String, persist: Bool) -> NSImage? {
+    private func freshIcon(for key: String, persist: Bool, completion: @escaping (NSImage?) -> Void) {
         let now = Date()
-        if let date = fetched[key], now.timeIntervalSince(date) < Self.refreshAfter {
-            return memory.object(forKey: key as NSString)
+        if let date = fetched[key], now.timeIntervalSince(date) < Self.refreshAfter,
+           let image = memory.object(forKey: key as NSString) {
+            completion(image)
+            return
         }
-        guard persist,
-              let modified = try? file(for: key).resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate,
-              now.timeIntervalSince(modified) < Self.refreshAfter else { return nil }
-        return image(forKey: key)
+        queue.async {
+            var image: NSImage?
+            if persist, let modified = try? self.file(for: key).resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate,
+               now.timeIntervalSince(modified) < Self.refreshAfter {
+                image = self.image(forKey: key)
+            }
+            DispatchQueue.main.async { completion(image) }
+        }
     }
 
     private func download(
         _ candidates: [URL], key: String, hostKey: String?, page: URL?, persist: Bool, context: RequestContext,
-        completion: @escaping (NSImage?) -> Void
+        includeCookies: Bool = false, completion: @escaping (NSImage?) -> Void
     ) {
         guard let url = candidates.first else {
             DispatchQueue.main.async { completion(nil) }
@@ -760,20 +1072,25 @@ final class FaviconStore {
         }
         let rest = Array(candidates.dropFirst())
         if url.scheme == "data" {
-            if let data = try? Data(contentsOf: url), let image = NSImage(data: data), image.isValid {
-                store(image, key: key, hostKey: hostKey, page: page, persist: persist, completion: completion)
-            } else {
-                download(rest, key: key, hostKey: hostKey, page: page, persist: persist, context: context, completion: completion)
+            queue.async {
+                if let data = try? Data(contentsOf: url), let image = NSImage(data: data), image.isValid {
+                    self.store(image, key: key, hostKey: hostKey, page: page, persist: persist, completion: completion)
+                } else {
+                    self.download(rest, key: key, hostKey: hostKey, page: page, persist: persist, context: context, completion: completion)
+                }
             }
             return
         }
-        request(for: url, context: context) { [weak self] request in
+        request(for: url, context: context, includeCookies: includeCookies) { [weak self] request in
             guard let self else { return }
             self.session.dataTask(with: request) { [weak self] data, response, _ in
                 guard let self else { return }
-                let ok = (response as? HTTPURLResponse).map { (200..<300).contains($0.statusCode) } ?? false
+                let http = response as? HTTPURLResponse
+                let ok = http.map { (200..<300).contains($0.statusCode) } ?? false
                 if ok, let data, let image = NSImage(data: data), image.isValid, image.size.width > 0 {
                     self.store(image, key: key, hostKey: hostKey, page: page, persist: persist, completion: completion)
+                } else if !includeCookies, context.cookieStore != nil, http?.statusCode == 401 || http?.statusCode == 403 {
+                    self.download([url] + rest, key: key, hostKey: hostKey, page: page, persist: persist, context: context, includeCookies: true, completion: completion)
                 } else {
                     self.download(rest, key: key, hostKey: hostKey, page: page, persist: persist, context: context, completion: completion)
                 }
@@ -783,7 +1100,7 @@ final class FaviconStore {
 
     /// The icon request, carrying the cookies the page's profile holds for the icon's address.
     /// The session itself keeps no cookies (it is ephemeral and never stores any it is sent).
-    private func request(for url: URL, context: RequestContext, completion: @escaping (URLRequest) -> Void) {
+    private func request(for url: URL, context: RequestContext, includeCookies: Bool, completion: @escaping (URLRequest) -> Void) {
         var request = URLRequest(url: url)
         request.httpShouldHandleCookies = false
         if let userAgent = context.userAgent { request.setValue(userAgent, forHTTPHeaderField: "User-Agent") }
@@ -795,7 +1112,7 @@ final class FaviconStore {
             request.setValue("\(scheme)://\(host)\(port)/", forHTTPHeaderField: "Referer")
         }
         request.setValue("image/avif,image/webp,image/png,image/svg+xml,image/*;q=0.8,*/*;q=0.5", forHTTPHeaderField: "Accept")
-        guard let store = context.cookieStore else { return completion(request) }
+        guard includeCookies, let store = context.cookieStore else { return completion(request) }
         store.getAllCookies { cookies in
             let matching = Self.cookies(cookies, for: url)
             for (field, value) in HTTPCookie.requestHeaderFields(with: matching) {
@@ -829,28 +1146,57 @@ final class FaviconStore {
         }
     }
 
+    private static func process(_ image: NSImage, smooth: Bool = true) -> (image: NSImage, png: Data)? {
+        var rect = CGRect.zero
+        guard let source = image.cgImage(forProposedRect: &rect, context: nil, hints: nil),
+              let context = CGContext(
+                data: nil, width: 64, height: 64, bitsPerComponent: 8, bytesPerRow: 0,
+                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+              ) else { return nil }
+        context.interpolationQuality = smooth ? .high : .none
+        context.draw(source, in: CGRect(x: 0, y: 0, width: 64, height: 64))
+        guard let scaled = context.makeImage() else { return nil }
+        let output = NSMutableData()
+        guard let destination = CGImageDestinationCreateWithData(output, "public.png" as CFString, 1, nil) else { return nil }
+        CGImageDestinationAddImage(destination, scaled, nil)
+        guard CGImageDestinationFinalize(destination) else { return nil }
+        return (NSImage(cgImage: scaled, size: NSSize(width: 32, height: 32)), output as Data)
+    }
+
     private func store(_ image: NSImage, key: String, hostKey: String?, page: URL?, persist: Bool, completion: @escaping (NSImage?) -> Void) {
-        DispatchQueue.main.async {
-            let small = image.resized(to: 64)
-            small.size = NSSize(width: 32, height: 32)
-            self.memory.setObject(small, forKey: key as NSString)
-            self.fetched[key] = Date()
-            if persist, let png = small.pngData { try? png.write(to: self.file(for: key), options: .atomic) }
-            if let hostKey {
-                self.remember(small, as: hostKey, page: page, persist: persist)
-                self.note(icon: key, for: page, persist: persist)
+        queue.async {
+            guard let (small, png) = Self.process(image) else {
+                DispatchQueue.main.async { completion(nil) }
+                return
             }
-            completion(small)
+            if persist {
+                var files = [self.file(for: key)]
+                if let hostKey {
+                    files.append(self.file(for: hostKey))
+                    if let bare = page.flatMap(self.bareHostKey(for:)) { files.append(self.file(for: bare)) }
+                }
+                for file in Set(files) { try? png.write(to: file, options: .atomic) }
+            }
+            DispatchQueue.main.async {
+                self.memory.setObject(small, forKey: key as NSString, cost: 64 * 64 * 4)
+                self.fetched[key] = Date()
+                if self.fetched.count > 1000 {
+                    self.fetched = self.fetched.filter { Date().timeIntervalSince($0.value) < Self.refreshAfter }
+                }
+                if let hostKey {
+                    self.remember(small, as: hostKey, page: page)
+                    self.note(icon: key, for: page, persist: persist)
+                }
+                completion(small)
+            }
         }
     }
 
-    /// Makes an icon its site's latest, unless it already is. A site on its own port also
-    /// sets the bare host's, which only the History page (sites by host) asks for.
-    private func remember(_ image: NSImage, as hostKey: String, page: URL?, persist: Bool) {
+    /// Makes an icon its site's latest in memory. Disk aliases are written once by `store`.
+    private func remember(_ image: NSImage, as hostKey: String, page: URL?) {
         for key in [hostKey] + (page.flatMap(bareHostKey(for:)).map { [$0] } ?? []) {
             if memory.object(forKey: key as NSString) === image { continue }
-            memory.setObject(image, forKey: key as NSString)
-            if persist, let png = image.pngData { try? png.write(to: file(for: key), options: .atomic) }
+            memory.setObject(image, forKey: key as NSString, cost: 64 * 64 * 4)
         }
     }
 }
@@ -884,9 +1230,14 @@ final class DownloadItem: Identifiable {
     @ObservationIgnored var saveLocation: DownloadManager.SaveLocation = .settings
     @ObservationIgnored var requestedFilename: String?
     @ObservationIgnored var conflictAction = DownloadConflictAction.uniquify
+    /// False when the request can't be repeated from its URL alone (an extension's POST or
+    /// custom headers), so Retry doesn't send a different request.
+    @ObservationIgnored var retryable = true
     /// The temporary file WebKit writes while replacing a file that is already there (WebKit
     /// won't overwrite); it takes the destination's place once the download has finished.
     @ObservationIgnored var partialFile: URL?
+    /// The format to save the file in once it has arrived ("Download Image › JPEG").
+    @ObservationIgnored var convertTo: ImageFormat?
     /// The unfinished download (what `resumeData` carries on from) is at `destination` itself,
     /// so clearing the entry may delete it. False for entries restored from older lists.
     @ObservationIgnored var incompleteAtDestination = true
@@ -900,16 +1251,28 @@ final class DownloadItem: Identifiable {
     @ObservationIgnored var isPrivate = false
     /// The website data (cookies) the download was made with, for Retry.
     @ObservationIgnored weak var dataStore: WKWebsiteDataStore?
+    /// The profile whose cookies it was made with, kept across relaunches so a retry uses them
+    /// again. Nil for Incognito downloads and ones from older lists.
+    @ObservationIgnored var profileID: UUID?
     @ObservationIgnored var lastSampleBytes: Int64 = 0
     @ObservationIgnored var lastSampleTime: Date?
     @ObservationIgnored var download: WKDownload?
     @ObservationIgnored var observation: NSKeyValueObservation?
+    @ObservationIgnored var pendingProgress: (fraction: Double, received: Int64, total: Int64)?
+    @ObservationIgnored var progressWork: DispatchWorkItem?
+    @ObservationIgnored var lastProgressUpdate = Date.distantPast
     /// The multi-connection engine while it runs (`TurboDownloads`), and what it needs to
     /// carry on after a pause, a failure or a relaunch.
     @ObservationIgnored var transfer: HTTPTransfer?
     @ObservationIgnored var transferState: HTTPTransfer.State?
     /// Connections the engine has open right now.
     var connections = 0
+    /// Latest segment map and server metadata pushed from `HTTPTransfer` so the downloads page
+    /// never blocks the main thread waiting on the transfer queue.
+    @ObservationIgnored var transferSegments: [[Int64]] = []
+    @ObservationIgnored var transferAcceptsRanges = false
+    @ObservationIgnored var transferETag: String?
+    @ObservationIgnored var transferLastModified: String?
 
     init(filename: String) { self.filename = filename }
 }
@@ -980,6 +1343,7 @@ final class DownloadManager: NSObject {
     /// closed (the files stay where they were saved). Ones still running stay until they end.
     func forgetPrivateItems() {
         items.removeAll { $0.isPrivate && $0.state != .running }
+        releaseHelpers { !$0.isPersistent }
     }
 
     /// Samples every running download once a second. Runs only while something is downloading.
@@ -1033,10 +1397,11 @@ final class DownloadManager: NSObject {
 
     func track(
         _ download: WKDownload, chromeID: Int? = nil, url: URL? = nil, saveLocation: SaveLocation = .settings,
-        isPrivate: Bool = false
+        isPrivate: Bool = false, convertTo: ImageFormat? = nil
     ) {
         let item = DownloadItem(filename: download.originalRequest?.url?.lastPathComponent ?? "Download")
         item.saveLocation = saveLocation
+        item.convertTo = convertTo
         // Extensions (`chrome.downloads`, its events) never see an Incognito window's downloads:
         // without an id an item is left out of both.
         item.chromeID = isPrivate ? nil : (chromeID ?? reserveChromeID())
@@ -1068,30 +1433,55 @@ final class DownloadManager: NSObject {
         download.delegate = self
         item.download = download
         item.dataStore = download.webView?.configuration.websiteDataStore ?? item.dataStore
+        if let store = item.dataStore, store.isPersistent {
+            item.profileID = BrowserState.shared.profiles.first { $0.dataStore === store }?.id ?? item.profileID
+        }
         item.state = .running
         item.resumeData = nil
         item.lastSampleTime = nil
         item.bytesPerSecond = nil
         // Observe the byte count rather than the fraction: with no Content-Length the fraction
         // never moves, but bytes still arrive.
-        item.observation = download.progress.observe(\.completedUnitCount, options: [.new]) { [weak item] progress, _ in
+        item.observation = download.progress.observe(\.completedUnitCount, options: [.new]) { [weak self, weak item] progress, _ in
             let value = progress.fractionCompleted
             let received = progress.completedUnitCount
             let total = progress.totalUnitCount
-            let totalChanged = item?.totalBytes != total
             DispatchQueue.main.async {
-                item?.fraction = value
-                item?.bytesReceived = received
-                item?.totalBytes = total
-                if totalChanged, let item { ExtensionDownloads.shared.changed(item) }
+                guard let self, let item else { return }
+                item.pendingProgress = (value, received, total)
+                let elapsed = Date().timeIntervalSince(item.lastProgressUpdate)
+                if elapsed >= 1.0 / 15.0 {
+                    self.flushDownloadProgress(item)
+                } else if item.progressWork == nil {
+                    let work = DispatchWorkItem { [weak self, weak item] in
+                        guard let self, let item else { return }
+                        self.flushDownloadProgress(item)
+                    }
+                    item.progressWork = work
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.0 / 15.0, execute: work)
+                }
             }
         }
         startSpeedSampling()
         ExtensionDownloads.shared.changed(item)
     }
 
+    func flushDownloadProgress(_ item: DownloadItem) {
+        item.progressWork?.cancel()
+        item.progressWork = nil
+        guard let pending = item.pendingProgress else { return }
+        item.pendingProgress = nil
+        item.lastProgressUpdate = Date()
+        let totalChanged = item.totalBytes != pending.total
+        item.fraction = pending.fraction
+        item.bytesReceived = pending.received
+        item.totalBytes = pending.total
+        if totalChanged { ExtensionDownloads.shared.changed(item) }
+    }
+
     /// Stops a download, keeping what has arrived when the server allows it, so Resume can carry on.
     func cancel(_ item: DownloadItem) {
+        flushDownloadProgress(item)
         if item.transfer != nil || item.isQueued || item.startPending {
             pause(item)
             item.state = .failed("Cancelled")
@@ -1177,19 +1567,43 @@ final class DownloadManager: NSObject {
         return clean.isEmpty ? "Download" : clean
     }
 
-    static func uniqueDestination(for filename: String) -> URL {
-        uniqueDestination(at: downloadsFolder().appendingPathComponent(cleanFilename(filename)))
+    static func uniqueDestination(for filename: String, excluding item: DownloadItem? = nil) -> URL {
+        uniqueDestination(at: downloadsFolder().appendingPathComponent(cleanFilename(filename)), excluding: item)
     }
 
-    static func uniqueDestination(at candidate: URL) -> URL {
+    static func uniqueDestination(at candidate: URL, excluding item: DownloadItem? = nil) -> URL {
         let clean = candidate.lastPathComponent
         let base = (clean as NSString).deletingPathExtension
         let ext = (clean as NSString).pathExtension
         var candidate = candidate
         var n = 2
-        // Downloads still running hold their names too: their files may not exist yet.
-        let taken = Set(shared.items.filter { $0.state == .running }.compactMap { $0.destination?.standardizedFileURL.path })
-        while FileManager.default.fileExists(atPath: candidate.path) || taken.contains(candidate.standardizedFileURL.path) {
+        // Running, paused, queued and resumable downloads hold their names and part files too.
+        var taken = Set<String>()
+        var takenParts = Set<String>()
+        for other in shared.items where other !== item {
+            let active = other.state == .running || other.transferState != nil || other.resumeData != nil || other.partialFile != nil
+            guard active else { continue }
+            if let path = other.destination?.standardizedFileURL.path {
+                taken.insert(path)
+                takenParts.insert(path + ".tuffpart")
+            }
+            if let path = other.transferState?.destination {
+                let standard = URL(fileURLWithPath: path).standardizedFileURL.path
+                taken.insert(standard)
+                takenParts.insert(standard + ".tuffpart")
+            }
+            if let part = other.transferState?.partPath {
+                takenParts.insert(URL(fileURLWithPath: part).standardizedFileURL.path)
+            }
+        }
+        while true {
+            let path = candidate.standardizedFileURL.path
+            let part = path + ".tuffpart"
+            let inUse = FileManager.default.fileExists(atPath: candidate.path)
+                || FileManager.default.fileExists(atPath: candidate.path + ".tuffpart")
+                || taken.contains(path)
+                || takenParts.contains(part)
+            if !inUse { break }
             let name = ext.isEmpty ? "\(base) \(n)" : "\(base) \(n).\(ext)"
             candidate = candidate.deletingLastPathComponent().appendingPathComponent(name)
             n += 1
@@ -1197,11 +1611,36 @@ final class DownloadManager: NSObject {
         return candidate
     }
 
+    /// A `.tuffpart` path for `destination` that doesn't collide with another download's part file
+    /// (matters even when explicitly overwriting an existing file).
+    static func uniquePartPath(for destination: URL, excluding item: DownloadItem? = nil) -> String {
+        var taken = Set<String>()
+        for other in shared.items where other !== item {
+            if let part = other.transferState?.partPath {
+                taken.insert(URL(fileURLWithPath: part).standardizedFileURL.path)
+            }
+        }
+        let standard = destination.standardizedFileURL.path
+        let direct = destination.path + ".tuffpart"
+        if !taken.contains(standard + ".tuffpart") && !FileManager.default.fileExists(atPath: direct) {
+            return direct
+        }
+        var n = 2
+        while true {
+            let candidate = "\(destination.path).\(n).tuffpart"
+            let candidateStandard = "\(standard).\(n).tuffpart"
+            if !taken.contains(candidateStandard) && !FileManager.default.fileExists(atPath: candidate) {
+                return candidate
+            }
+            n += 1
+        }
+    }
+
     static func preferredDestination(for item: DownloadItem?, suggested: String) -> URL {
-        guard let requested = item?.requestedFilename else { return uniqueDestination(for: suggested) }
+        guard let requested = item?.requestedFilename else { return uniqueDestination(for: suggested, excluding: item) }
         let parts = requested.split(separator: "/").map { cleanFilename(String($0)) }
         let destination = parts.reduce(downloadsFolder()) { $0.appendingPathComponent($1) }
-        return item?.conflictAction == .uniquify ? uniqueDestination(at: destination) : destination
+        return item?.conflictAction == .uniquify ? uniqueDestination(at: destination, excluding: item) : destination
     }
 
     static func shouldAsk(for item: DownloadItem?, destination: URL) -> Bool {
@@ -1298,6 +1737,23 @@ extension DownloadManager: WKDownloadDelegate {
 
     func downloadDidFinish(_ download: WKDownload) {
         guard let item = item(for: download) else { return }
+        flushDownloadProgress(item)
+        // An image to save in another format: converted off the main thread, then finished.
+        if let format = item.convertTo, item.partialFile == nil, let source = item.destination {
+            item.convertTo = nil
+            DispatchQueue.global(qos: .userInitiated).async {
+                let encoded = ImageConversion.encodedFile(source, as: format)
+                DispatchQueue.main.async {
+                    if let encoded, let destination = item.destination,
+                       let converted = ImageConversion.replace(destination, with: encoded, as: format) {
+                        item.destination = converted
+                        item.filename = converted.lastPathComponent
+                    }
+                    self.downloadDidFinish(download)
+                }
+            }
+            return
+        }
         if let temp = item.partialFile, let destination = item.destination {
             item.partialFile = nil
             do {
@@ -1341,6 +1797,7 @@ extension DownloadManager: WKDownloadDelegate {
 
     func download(_ download: WKDownload, didFailWithError error: Error, resumeData: Data?) {
         guard let item = item(for: download) else { return }
+        flushDownloadProgress(item)
         // With resume data the partial file is what Resume carries on from.
         if resumeData == nil { Self.discardPartialFile(of: item) }
         item.resumeData = resumeData

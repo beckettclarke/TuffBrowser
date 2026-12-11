@@ -66,14 +66,59 @@ final class BookmarkStore {
     @ObservationIgnored private let writer = HistoryWriter(label: "tuff.bookmarks-save")
     @ObservationIgnored private var unsaved = false
 
+    private struct IndexedPage {
+        let bookmark: Bookmark
+        let lowerTitle: String
+        let lowerURL: String
+        let urlLength: Int
+    }
+    private struct ProfileIndex {
+        var byMatchKey: [String: Bookmark] = [:]
+        var byID: [UUID: Bookmark] = [:]
+        var pages: [IndexedPage] = []
+    }
+    @ObservationIgnored private var indexByProfile: [UUID: ProfileIndex] = [:]
+
     init(file: URL = Paths.appSupport.appendingPathComponent("bookmarks.json")) {
         self.file = file
         // A small file, read when first needed (the bookmarks bar, the menu or the command bar).
         guard let data = try? Data(contentsOf: file),
               let saved = try? JSONDecoder().decode([String: [Bookmark]].self, from: data) else { return }
         for (key, list) in saved {
-            if let id = UUID(uuidString: key) { lists[id] = list }
+            if let id = UUID(uuidString: key) {
+                lists[id] = list
+                rebuildIndex(for: id)
+            }
         }
+    }
+
+    private func rebuildIndex(for profile: UUID) {
+        guard let list = lists[profile] else {
+            indexByProfile.removeValue(forKey: profile)
+            return
+        }
+        var idx = ProfileIndex()
+        func walk(_ items: [Bookmark]) {
+            for item in items {
+                idx.byID[item.id] = item
+                if item.isSeparator { continue }
+                if item.isFolder {
+                    walk(item.children)
+                } else if let url = item.url {
+                    let key = Bookmark.matchKey(url)
+                    if idx.byMatchKey[key] == nil { idx.byMatchKey[key] = item }
+                    let abs = url.absoluteString
+                    idx.pages.append(IndexedPage(
+                        bookmark: item,
+                        lowerTitle: item.title.lowercased(),
+                        lowerURL: abs.lowercased(),
+                        urlLength: abs.count
+                    ))
+                }
+            }
+        }
+        walk(list)
+        indexByProfile[profile] = idx
     }
 
     deinit {
@@ -84,32 +129,60 @@ final class BookmarkStore {
 
     /// The bookmark for this page, wherever it is.
     func bookmark(for url: URL, profile: UUID) -> Bookmark? {
-        let key = Bookmark.matchKey(url)
-        return Self.first(in: items(for: profile)) { $0.url.map(Bookmark.matchKey) == key }
+        _ = lists[profile]
+        return indexByProfile[profile]?.byMatchKey[Bookmark.matchKey(url)]
     }
 
     func bookmark(withID id: UUID, profile: UUID) -> Bookmark? {
-        Self.first(in: items(for: profile)) { $0.id == id }
+        _ = lists[profile]
+        return indexByProfile[profile]?.byID[id]
     }
 
     /// Pages whose title or address has every word typed, best first (title matches, then
     /// shorter addresses).
     func search(_ query: String, limit: Int, profile: UUID) -> [Bookmark] {
-        let words = query.lowercased().split(separator: " ").map(String.init)
-        guard !words.isEmpty else { return [] }
-        let pages = items(for: profile).flatMap { item -> [Bookmark] in
-            if item.isSeparator { return [] }
-            return item.isFolder ? item.pages : [item]
+        guard limit > 0 else { return [] }
+        let rawWords = query.lowercased().split(whereSeparator: \.isWhitespace).map(String.init)
+        guard !rawWords.isEmpty else { return [] }
+        let needles = rawWords.map(ByteNeedle.init)
+        let firstNeedle = needles[0]
+        _ = lists[profile]
+        guard let pages = indexByProfile[profile]?.pages, !pages.isEmpty else { return [] }
+
+        struct Hit {
+            let bookmark: Bookmark
+            let titleMatch: Bool
+            let urlLength: Int
         }
-        let hits = pages.filter { page in
-            let haystack = page.title.lowercased() + " " + (page.url?.absoluteString.lowercased() ?? "")
-            return words.allSatisfy(haystack.contains)
+        func better(_ a: Hit, _ b: Hit) -> Bool {
+            if a.titleMatch != b.titleMatch { return a.titleMatch }
+            return a.urlLength < b.urlLength
         }
-        return Array(hits.sorted { a, b in
-            let aTitle = a.title.lowercased().contains(words[0]), bTitle = b.title.lowercased().contains(words[0])
-            if aTitle != bTitle { return aTitle }
-            return (a.url?.absoluteString.count ?? 0) < (b.url?.absoluteString.count ?? 0)
-        }.prefix(limit))
+
+        var top: [Hit] = []
+        top.reserveCapacity(min(limit, 32))
+        for page in pages {
+            var matched = true
+            for needle in needles {
+                if !needle.isIn(page.lowerTitle) && !needle.isIn(page.lowerURL) {
+                    matched = false
+                    break
+                }
+            }
+            guard matched else { continue }
+            let hit = Hit(bookmark: page.bookmark, titleMatch: firstNeedle.isIn(page.lowerTitle), urlLength: page.urlLength)
+            if top.count < limit {
+                var pos = top.count
+                while pos > 0 && better(hit, top[pos - 1]) { pos -= 1 }
+                top.insert(hit, at: pos)
+            } else if better(hit, top[limit - 1]) {
+                var pos = limit - 1
+                while pos > 0 && better(hit, top[pos - 1]) { pos -= 1 }
+                top.removeLast()
+                top.insert(hit, at: pos)
+            }
+        }
+        return top.map(\.bookmark)
     }
 
     // MARK: Changes
@@ -172,10 +245,13 @@ final class BookmarkStore {
     func moveAll(from old: UUID, to new: UUID) {
         guard let moving = lists[old], !moving.isEmpty else {
             lists[old] = nil
+            rebuildIndex(for: old)
             return
         }
         lists[new, default: []].append(contentsOf: moving)
         lists[old] = nil
+        rebuildIndex(for: old)
+        rebuildIndex(for: new)
         scheduleSave()
     }
 
@@ -183,6 +259,7 @@ final class BookmarkStore {
     func replaceAll(_ list: [Bookmark], profile: UUID) {
         guard list != items(for: profile) else { return }
         lists[profile] = list
+        rebuildIndex(for: profile)
         scheduleSave(bulk: true)
     }
 
@@ -202,6 +279,7 @@ final class BookmarkStore {
         body(&list)
         guard list != items(for: profile) else { return }
         lists[profile] = list
+        rebuildIndex(for: profile)
         scheduleSave()
     }
 

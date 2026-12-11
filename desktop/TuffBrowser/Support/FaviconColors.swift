@@ -9,7 +9,11 @@ enum FaviconColors {
     }
 
     /// Keyed by the image object itself; a new favicon is a new image.
-    private static let cache = NSCache<NSImage, Entry>()
+    private static let cache: NSCache<NSImage, Entry> = {
+        let cache = NSCache<NSImage, Entry>()
+        cache.countLimit = 100
+        return cache
+    }()
 
     /// Up to three vivid colours, ordered from the icon's top-left to its bottom-right; nil when
     /// the icon is essentially colourless (black, white or grey) or missing.

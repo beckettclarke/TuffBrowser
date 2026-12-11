@@ -27,6 +27,7 @@ final class AppDelegate: NSObject {
     private var quitConfirmed = false
     /// Running downloads have been stopped for quitting (`pauseDownloadsThenQuit`).
     private var downloadsPausedForQuit = false
+    private var sessionCookiesCleared = false
     /// Debug scripts run with a test profile, which normally skips the quit card.
     static var confirmQuitInTests = false
     /// Set when another copy was already running; this one hands over and quits.
@@ -45,7 +46,13 @@ final class AppDelegate: NSObject {
         if windowController == nil {
             windowController = BrowserWindowController(state: mainState)
         }
+        #if DEBUG
+        LaunchClock.mark("windowBuilt")
+        #endif
         windowController?.show()
+        #if DEBUG
+        LaunchClock.mark("windowOrdered")
+        #endif
         NSApp.activate(ignoringOtherApps: true)
     }
 
@@ -54,7 +61,9 @@ final class AppDelegate: NSObject {
     func openIncognitoWindow(url: URL? = nil) -> BrowserState {
         let incognito = BrowserState.makeIncognito()
         let controller = BrowserWindowController(state: incognito)
+        ExtensionManager.shared.registerPrivateWindow(incognito)
         controller.onClose = { [weak self, weak controller] in
+            ExtensionManager.shared.unregisterPrivateWindow(incognito)
             incognito.tearDownAll()
             self?.incognitoControllers.removeAll { $0 === controller }
             // Site permissions answered in Incognito last only while some Incognito window is open.
@@ -136,6 +145,8 @@ final class AppDelegate: NSObject {
         // ⌘W closes whichever auxiliary window is in front (Settings, inspector), else the tab.
         if let key = NSApp.keyWindow, key !== state.window {
             key.performClose(sender)
+        } else if state.window?.isVisible != true {
+            return
         } else if state.commandBar != nil {
             state.closeCommandBar()
         } else {
@@ -143,7 +154,10 @@ final class AppDelegate: NSObject {
         }
     }
 
-    @objc func reopenClosedTab(_ sender: Any?) { state.reopenClosedTab() }
+    @objc func reopenClosedTab(_ sender: Any?) {
+        ensureBrowserWindow()
+        state.reopenClosedTab()
+    }
     @objc func toggleSidebar(_ sender: Any?) { state.toggleSidebar() }
     @objc func toggleSidePanel(_ sender: Any?) { SidePanelManager.shared.toggleLast() }
 
@@ -151,7 +165,8 @@ final class AppDelegate: NSObject {
 
     /// ⌘\: opens a page beside this one, or goes back to one page.
     @objc func toggleSplit(_ sender: Any?) { state.toggleSplit() }
-    /// ⌥⌘\: gives the keyboard to the other side.
+    @objc func addSplitPane(_ sender: Any?) { state.addSplitPane() }
+    /// ⌥⌘\: gives the keyboard to the next pane.
     @objc func focusOtherSplitSide(_ sender: Any?) { state.focusOtherSplitSide() }
     @objc func swapSplitSides(_ sender: Any?) { state.swapSplitSides() }
     @objc func reload(_ sender: Any?) { state.selectedTab?.reload() }
@@ -167,6 +182,10 @@ final class AppDelegate: NSObject {
 
     @objc func showImport(_ sender: Any?) { showSettings(tab: .importData) }
     @objc func copyLink(_ sender: Any?) { state.copyCurrentURL() }
+    @objc func copyCleanLink(_ sender: Any?) { state.copyCurrentCleanURL() }
+    @objc func copyMarkdownLink(_ sender: Any?) { state.copyCurrentMarkdownLink() }
+    @objc func sharePage(_ sender: Any?) { state.shareCurrentPage() }
+    @objc func takeScreenshot(_ sender: Any?) { Screenshotter.start(.area, in: state) }
     @objc func toggleReader(_ sender: Any?) { state.selectedTab?.toggleReader() }
     @objc func toggleTranslation(_ sender: Any?) { state.selectedTab?.toggleTranslation() }
     @objc func nextTab(_ sender: Any?) { state.selectAdjacentTab(offset: 1) }
@@ -207,6 +226,11 @@ final class AppDelegate: NSObject {
         state.selectedTab?.setZoom(CGFloat(AppSettings.shared.advanced.defaultZoom))
     }
 
+    @objc func toggleTextOnlyZoom(_ sender: Any?) {
+        AppSettings.shared.advanced.textOnlyZoom.toggle()
+        SiteZoom.shared.refreshOpenTabs()
+    }
+
     @objc func togglePin(_ sender: Any?) {
         guard let tab = state.selectedTab, let section = state.section(of: tab) else { return }
         state.move(tab, to: section == .tabs ? .pinned : .tabs, in: state.currentSpace)
@@ -243,10 +267,14 @@ extension AppDelegate: NSMenuItemValidation {
     /// on to the page instead of being swallowed.
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         let state = self.state
-        let tab = state.selectedTab
+        let windowVisible = state.window?.isVisible == true
+        let tab = windowVisible ? state.selectedTab : nil
         // An office document in the viewer: no page to print, zoom or search.
         let document = tab?.pdf.map { !$0.format.isPDF } ?? false
         switch menuItem.action {
+        case #selector(closeTab(_:)):
+            if let key = NSApp.keyWindow, key !== state.window { return true }
+            return windowVisible
         case #selector(goBack(_:)):
             return tab.map { $0.canGoBack || $0.pdfAwaitingCommit } ?? false
         case #selector(goForward(_:)):
@@ -260,8 +288,15 @@ extension AppDelegate: NSMenuItemValidation {
             return tab?.webView != nil
         case #selector(findInPage(_:)), #selector(zoomIn(_:)), #selector(zoomOut(_:)), #selector(zoomReset(_:)):
             return tab != nil && !document
-        case #selector(copyLink(_:)), #selector(duplicateTab(_:)):
+        case #selector(toggleTextOnlyZoom(_:)):
+            menuItem.state = AppSettings.shared.advanced.textOnlyZoom ? .on : .off
+            return true
+        case #selector(copyLink(_:)), #selector(copyCleanLink(_:)), #selector(copyMarkdownLink(_:)), #selector(duplicateTab(_:)):
             return tab?.url != nil
+        case #selector(sharePage(_:)):
+            return windowVisible && tab?.url != nil
+        case #selector(takeScreenshot(_:)):
+            return tab?.webView != nil && !(tab?.pdf?.isReady ?? false)
         case #selector(toggleReader(_:)):
             menuItem.title = tab?.reader != nil ? "Exit Reader Mode" : "Enter Reader Mode"
             return tab?.reader != nil || tab?.canUseReader == true
@@ -284,31 +319,37 @@ extension AppDelegate: NSMenuItemValidation {
             }
             return true
         case #selector(toggleSplit(_:)):
+            guard windowVisible else { return false }
             let showing = state.visibleSplit != nil
             menuItem.title = showing ? "Close Split View" : "New Split View…"
             return showing || tab != nil
+        case #selector(addSplitPane(_:)):
+            return windowVisible && state.visibleSplit?.canAddPane == true
         case #selector(focusOtherSplitSide(_:)), #selector(swapSplitSides(_:)):
-            return state.visibleSplit != nil
+            return windowVisible && state.visibleSplit != nil
         case #selector(toggleMute(_:)):
             menuItem.title = tab?.isMuted == true ? "Unmute Tab" : "Mute Tab"
             return tab != nil
         case #selector(showInspector(_:)):
             return tab?.webView != nil && AppSettings.shared.advanced.webInspector
         case #selector(togglePictureInPicture(_:)):
-            return tab?.isAwake == true || state.allTabs.contains { $0.isInPictureInPicture }
+            return windowVisible && (tab?.isAwake == true || state.allTabs.contains { $0.isInPictureInPicture })
         case #selector(toggleSidebar(_:)):
-            return state.tabLayout == .vertical
+            return windowVisible && state.tabLayout == .vertical
+        case #selector(toggleSidePanel(_:)):
+            return windowVisible
         case #selector(nextTab(_:)), #selector(previousTab(_:)):
-            return state.orderedTabs(in: state.currentSpace).count > 1
+            return windowVisible && state.orderedTabs(in: state.currentSpace).count > 1
         case #selector(selectTabByNumber(_:)):
+            guard windowVisible else { return false }
             let count = state.orderedTabs(in: state.currentSpace).count
             return menuItem.tag >= 9 ? count > 0 : count >= menuItem.tag
         case #selector(nextSpace(_:)):
-            return state.currentSpaceIndex + 1 < state.spaces.count
+            return windowVisible && state.currentSpaceIndex + 1 < state.spaces.count
         case #selector(previousSpace(_:)):
-            return state.currentSpaceIndex > 0
+            return windowVisible && state.currentSpaceIndex > 0
         case #selector(selectSpaceByNumber(_:)):
-            return state.spaces.count >= menuItem.tag
+            return windowVisible && state.spaces.count >= menuItem.tag
         default:
             return validateMoreMenuItems(menuItem)
         }
@@ -317,6 +358,9 @@ extension AppDelegate: NSMenuItemValidation {
 
 extension AppDelegate: NSApplicationDelegate {
     func applicationWillFinishLaunching(_ notification: Notification) {
+        #if DEBUG
+        LaunchClock.mark("willFinish")
+        #endif
         if let other = Self.otherRunningCopy() {
             // Two copies on one profile run two sets of extensions over the same storage, and
             // they overwrite each other's state (1Password goes unresponsive after signing in).
@@ -327,9 +371,21 @@ extension AppDelegate: NSApplicationDelegate {
         // A restore from a backup waits for this moment, before anything has read the files it replaces.
         BackupRestore.applyPendingFiles()
         BackupRestore.applyPendingSettings()
+        #if DEBUG
+        LaunchClock.mark("backupChecked")
+        #endif
         NSApp.mainMenu = MainMenu.build(target: self)
+        #if DEBUG
+        LaunchClock.mark("menu")
+        #endif
         ExtensionManager.shared.start()
+        #if DEBUG
+        LaunchClock.mark("extensions")
+        #endif
         mainState.restore()
+        #if DEBUG
+        LaunchClock.mark("restored")
+        #endif
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -337,19 +393,44 @@ extension AppDelegate: NSApplicationDelegate {
             // Quit without saving anything: this copy never loaded the profile.
             exit(0)
         }
+        #if DEBUG
+        LaunchClock.mark("didFinish")
+        #endif
         // Starts reading history from disk in the background, before the first page wants it.
         _ = HistoryStore.shared
         // Puts the compiled ad-blocking lists on (or builds them) before the first page loads.
         ContentBlocker.shared.start()
+        #if DEBUG
+        LaunchClock.mark("blockerStarted")
+        #endif
         // Puts back saved torrents; the client stays off the network if there are none.
         TorrentBridge.setUp()
+        #if DEBUG
+        LaunchClock.mark("beforeWindow")
+        #endif
         showMainWindow()
+        #if DEBUG
+        LaunchClock.mark("windowShown")
+        // The first frame is on screen once the first Core Animation transaction has gone out.
+        DispatchQueue.main.async {
+            LaunchClock.mark("firstTurn")
+            CATransaction.setCompletionBlock { LaunchClock.mark("firstFrame") }
+        }
+        #endif
         Onboarding.shared.showIfNeeded()
         SyncManager.shared.start()
         Task { @MainActor in
-            await BackupRestore.applyPendingCookies()
+            // Tabs already loading went out without the restored cookies (signed out, or with
+            // the old ones): load them again now that the cookies are in.
+            guard await BackupRestore.applyPendingCookies() else { return }
+            for tab in BrowserState.all.flatMap(\.allTabs) where tab.isAwake {
+                guard let scheme = tab.webView?.url?.scheme?.lowercased() ?? tab.url?.scheme?.lowercased(),
+                      scheme == "http" || scheme == "https" else { continue }
+                tab.reload()
+            }
         }
         #if DEBUG
+        LaunchClock.mark("launched")
         DebugHooks.runIfRequested()
         #else
         // Checks shortly after launch, then daily. Debug builds have their own bundle ID, which a
@@ -370,7 +451,16 @@ extension AppDelegate: NSApplicationDelegate {
             return
         }
         // Magnet links and .torrent files go to the torrent client's add sheet.
-        for url in urls where !TorrentBridge.open(url) { mainState.newTab(url: url) }
+        let sender = LinkRouter.currentEventSender()
+        for url in urls where !TorrentBridge.open(url) {
+            let targetURL = AppSettings.shared.mods.stripTrackingParams ? TrackingParameters.cleaned(url) : url
+            if let spaceID = LinkRouter.shared.matchingSpaceID(for: targetURL, sourceAppBundleID: sender.bundleID, sourceAppName: sender.name),
+               let space = mainState.spaces.first(where: { $0.id == spaceID }) {
+                mainState.newTab(url: targetURL, select: true, in: space)
+            } else {
+                mainState.newTab(url: targetURL)
+            }
+        }
         if windowController != nil { showMainWindow() }
     }
 
@@ -444,12 +534,30 @@ extension AppDelegate: NSApplicationDelegate {
     /// Logout and shutdown aren't held up; their downloads just stop.
     private func pauseDownloadsThenQuit() -> NSApplication.TerminateReply {
         guard runningCopy == nil, !downloadsPausedForQuit, !Self.isSystemQuit,
-              DownloadManager.shared.activeCount > 0 else { return .terminateNow }
+              DownloadManager.shared.activeCount > 0 else { return clearSessionCookiesThenQuit() }
         DownloadManager.shared.pauseAllForQuit { [weak self] in
             self?.downloadsPausedForQuit = true
             self?.quitConfirmed = true
             NSApp.terminate(nil)
         }
+        return .terminateCancel
+    }
+
+    /// Quits once the cookies of sites set to "until quit" are deleted, the same way as
+    /// `pauseDownloadsThenQuit`, or after a few seconds whatever happens. Logout and shutdown
+    /// don't wait; `applicationWillTerminate` starts the deletes for them.
+    private func clearSessionCookiesThenQuit() -> NSApplication.TerminateReply {
+        guard !sessionCookiesCleared, !Self.isSystemQuit, SiteSettings.shared.hasSessionOnlyCookies else { return .terminateNow }
+        sessionCookiesCleared = true
+        var called = false
+        let finish = { [weak self] in
+            guard !called else { return }
+            called = true
+            self?.quitConfirmed = true
+            NSApp.terminate(nil)
+        }
+        SiteSettings.shared.clearSessionOnlyCookies(then: finish)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3, execute: finish)
         return .terminateCancel
     }
 
@@ -481,8 +589,24 @@ extension AppDelegate: NSApplicationDelegate {
         ExtensionSessionValues.saveIfNeeded()
         PasswordStore.shared.flush()
         DownloadManager.shared.saveNow(quitting: true)
-        SiteSettings.shared.clearSessionOnlyCookies()
+        if !sessionCookiesCleared { SiteSettings.shared.clearSessionOnlyCookies() }
         TorrentSession.shared.shutdown()
+    }
+
+    func application(
+        _ application: NSApplication,
+        continue userActivity: NSUserActivity,
+        restorationHandler: @escaping ([any NSUserActivityRestoring]) -> Void
+    ) -> Bool {
+        guard userActivity.activityType == NSUserActivityTypeBrowsingWeb,
+              let url = userActivity.webpageURL,
+              let scheme = url.scheme?.lowercased(),
+              scheme == "http" || scheme == "https" else {
+            return false
+        }
+        showMainWindow()
+        mainState.newTab(url: url)
+        return true
     }
 
     func applicationSupportsSecureRestorableState(_ app: NSApplication) -> Bool { true }

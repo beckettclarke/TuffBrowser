@@ -22,12 +22,20 @@ struct ClosedTab: Codable {
     var spaceID: UUID
     /// Where it sat in its space's tab list.
     var index: Int?
-    /// Back / forward history (`Tab.sessionState`).
+    /// Back / forward history (`Tab.sessionState`) before it moves to `SessionHistory`.
     var sessionState: Data?
+    /// True when `sessionState` is on disk as `SessionHistory/<id>.bin`.
+    var historyStored: Bool?
     /// Stable identifier for `chrome.sessions`; optional so older sessions still decode.
     var id: UUID?
     /// When the tab was closed, for `chrome.sessions` `lastModified`.
     var closedAt: Date?
+
+    func loadSessionState() -> Data? {
+        if let sessionState { return sessionState }
+        guard historyStored == true, let id else { return nil }
+        return SessionHistory.read(id)
+    }
 }
 
 struct Toast: Identifiable, Equatable {
@@ -63,6 +71,8 @@ final class BrowserState {
     var toast: Toast?
     /// The dialog card covering a window, if one is up (see `PromptPresenter`).
     var prompt: Prompt?
+    /// The page's right-click menu, as Tuff's card (`PageContextMenu`), while it's open.
+    var pageContextMenu: PageContextMenu?
     var draggingTab: Tab?
     /// The tab a dragged tab would pair with in a split if dropped now (its row is outlined).
     var splitDropTargetID: UUID?
@@ -86,6 +96,11 @@ final class BrowserState {
     var screenshotProgress: Double?
     /// A captured screenshot open in the editor.
     var screenshot: ScreenshotSession?
+    /// The background tab most recently paused via the sidebar media mini player (so Resume stays handy).
+    var pausedMediaTabID: UUID?
+    /// Tabs currently highlighted together via ⌘-click or ⇧-click for bulk close/pin/move/drag.
+    var multiSelectedTabIDs: Set<UUID> = []
+    @ObservationIgnored private var multiSelectionAnchorID: UUID?
 
     @ObservationIgnored weak var window: NSWindow? {
         didSet { watchFirstResponder() }
@@ -95,8 +110,14 @@ final class BrowserState {
     @ObservationIgnored private var responderObservation: NSKeyValueObservation?
     @ObservationIgnored private var closedTabs: [ClosedTab] = []
     private static let closedTabLimit = 30
-    @ObservationIgnored private let saver = Debouncer(delay: 1)
+    @ObservationIgnored private let saver = Debouncer(delay: 3, maximumWait: 10)
+    /// Title-only changes on pinned tabs (unread counts, music players) save much less often.
+    @ObservationIgnored private let titleSaver = Debouncer(delay: 15, maximumWait: 60)
+    @ObservationIgnored private var sidebarDirty = true
+    /// How many `animate` blocks are open (see there).
+    @ObservationIgnored private var animateDepth = 0
     @ObservationIgnored private var sleepTimer: Timer?
+    @ObservationIgnored private var memoryPressureSource: DispatchSourceMemoryPressure?
     /// A sleeping tab waiting to be woken after the sidebar has slid to its space (`spaceDidChange`).
     @ObservationIgnored private var pendingSpaceActivation: (work: DispatchWorkItem, from: Tab?)?
     /// The tab that was on screen before a selection change still being handed over (see
@@ -123,7 +144,13 @@ final class BrowserState {
     let isPrivate: Bool
 
     /// Extensions are told about the main window's tabs only.
-    var ext: ExtensionManager? { isPrivate ? nil : ExtensionManager.shared }
+    /// Normal windows always report tab lifecycle to extensions; Incognito windows only do so
+    /// when the user explicitly approved at least one extension for Incognito (`allowIncognito`),
+    /// and WebKit delivers those events exclusively to contexts with `hasAccessToPrivateData`.
+    var ext: ExtensionManager? {
+        if !isPrivate { return ExtensionManager.shared }
+        return ExtensionManager.shared.hasIncognitoExtensions ? ExtensionManager.shared : nil
+    }
 
     /// The window tint of every Incognito window.
     static let incognitoTintHex = "#1C1B22"
@@ -158,6 +185,7 @@ final class BrowserState {
         profiles = [profile]
         spaces = [Space(name: "Incognito", icon: "eyeglasses", colorHex: Self.incognitoTintHex, profileID: profile.id)]
         restored = true
+        startSleepTimer()
     }
 
     /// The theme as this window shows it (Incognito can be Seamless on its own).
@@ -171,6 +199,11 @@ final class BrowserState {
 
     /// Closes every tab's web view, for an Incognito window that is going away.
     func tearDownAll() {
+        MainActor.assumeIsolated { PromptPresenter.withdrawAll(for: self) }
+        sleepTimer?.invalidate()
+        sleepTimer = nil
+        memoryPressureSource?.cancel()
+        memoryPressureSource = nil
         allTabs.forEach { $0.tearDown() }
         spaces.forEach { $0.tabs.removeAll(); $0.selectedTabID = nil }
         closedTabs.removeAll()
@@ -264,6 +297,16 @@ final class BrowserState {
         return baseTint
     }
 
+    /// The selected space's tint, without the fractional swipe position. Window-wide SwiftUI
+    /// environment values use this so a swipe doesn't invalidate every descendant each frame.
+    var settledTint: NSColor {
+        if theme.style == .seamless, let header = selectedTab?.headerColor { return header }
+        if isPrivate { return NSColor(hex: Self.incognitoTintHex) }
+        if let extensionTint { return extensionTint }
+        guard settings.theme.useSpaceColors, !spaces.isEmpty else { return NSColor(hex: settings.theme.tintHex) }
+        return currentSpace.color
+    }
+
     /// The tint from the space colours or the theme, before Seamless puts the page's colour in.
     var baseTint: NSColor {
         if isPrivate { return NSColor(hex: Self.incognitoTintHex) }
@@ -275,12 +318,20 @@ final class BrowserState {
         return spaces[lower].color.mixed(with: spaces[upper].color, fraction: CGFloat(p - Double(lower)))
     }
 
+    /// Runs `body` as one animated change. Inside another `animate` it joins that one.
+    ///
+    /// SwiftUI updates the window once for all the changes made in one transaction, but a change
+    /// that arrives with a different animation (or none) makes it lay out what is pending there
+    /// and then, in the middle of whatever is going on: opening a tab laid the sidebar out three
+    /// times over. So an action's changes go in one block, including the ones that animate nothing.
     private func animate(_ animation: Animation = Motion.snappy, _ body: () -> Void) {
-        if settings.animationsEnabled {
-            withAnimation(animation, body)
-        } else {
+        guard settings.animationsEnabled, animateDepth == 0 else {
             body()
+            return
         }
+        animateDepth += 1
+        defer { animateDepth -= 1 }
+        withAnimation(animation, body)
     }
 
     // MARK: Tabs
@@ -333,6 +384,7 @@ final class BrowserState {
         tab.openerTab = opener
         var index = settings.tabs.newTabPosition == .top ? 0 : space.tabs.count
         if let anchor = opener ?? beside, let i = space.tabs.firstIndex(where: { $0 === anchor }) { index = i + 1 }
+        // One change to the window: the tab arriving, its page starting, and its selection.
         animate {
             if let destination {
                 switch destination.section {
@@ -354,62 +406,80 @@ final class BrowserState {
             } else {
                 space.tabs.insert(tab, at: index)
             }
+            if configuration != nil || url != nil { tab.wake(configuration: configuration, opener: opener) }
+            ext?.didOpen(tab)
+            if select { self.select(tab) }
         }
-        if configuration != nil || url != nil { tab.wake(configuration: configuration, opener: opener) }
-        ext?.didOpen(tab)
-        if select { self.select(tab) }
         scheduleSave()
         return tab
     }
 
     func select(_ tab: Tab) {
-        let previous = selectedTab
+        if !multiSelectedTabIDs.isEmpty { multiSelectedTabIDs.removeAll() }
+        multiSelectionAnchorID = tab.id
+        let previous = pendingSpaceActivation?.from ?? selectedTab
+        pendingSpaceActivation?.work.cancel()
+        pendingSpaceActivation = nil
         if tab.isHidden { ExtensionTabs.shared.unhide(tab) }
         if let owner = space(containing: tab), owner !== currentSpace, let index = spaces.firstIndex(where: { $0 === owner }) {
-            switchSpace(to: index)
+            switchSpace(to: index, activate: false)
+        } else if let ownerProfile = profile(containing: tab), ownerProfile.id != currentSpace.profileID,
+                  let index = spaces.firstIndex(where: { $0.profileID == ownerProfile.id }) {
+            switchSpace(to: index, activate: false)
         }
         let space = currentSpace
-        previous?.lastActive = Date()
-        tab.lastActive = Date()
-        tab.wake()
-        // The page may have changed its header since it was last looked at.
-        tab.refreshHeaderColor()
-        if space.selectedTabID != tab.id {
-            animate(Motion.quick) { space.selectedTabID = tab.id }
+        if tabLayout == .horizontal, let previous, previous !== tab {
+            previous.capturePreviewSnapshot()
         }
-        // The other side of a split comes on screen with it.
-        if let partner = splitPartner {
-            partner.wake()
-            partner.didBecomeVisible()
+        animate(Motion.quick) {
+            previous?.lastActive = Date()
+            tab.lastActive = Date()
+            tab.wake()
+            // The page may have changed its header since it was last looked at.
+            tab.refreshHeaderColor()
+            if space.selectedTabID != tab.id { space.selectedTabID = tab.id }
+            // The other panes of a split come on screen with it.
+            for partner in splitPartners {
+                partner.wake()
+                partner.didBecomeVisible()
+            }
+            if findVisible {
+                if previous !== tab { previous?.clearFind() }
+                findVisible = false
+            }
+            if previous !== tab { ext?.didActivate(tab, previous: previous) }
+            selectionDidChange(from: previous)
+            updateWindowTitle()
+            focusWebView()
+            tab.didBecomeVisible()
         }
-        findVisible = false
-        if previous !== tab { ext?.didActivate(tab, previous: previous) }
-        selectionDidChange(from: previous)
-        updateWindowTitle()
-        focusWebView()
-        tab.didBecomeVisible()
         scheduleSave()
     }
 
     /// Closes a tab (unloads a pinned one). The page gets to ask first if it has unsaved
     /// changes (`beforeunload`); `force` skips that, for closes nobody is watching (idle tabs,
-    /// an extension's `tabs.remove`).
-    func close(_ tab: Tab, force: Bool = false) {
+    /// an extension's `tabs.remove`). Pass `recordClosed: false` for automatic idle closes so
+    /// ⇧⌘T (Reopen Closed Tab) keeps surfacing tabs closed by hand.
+    func close(_ tab: Tab, force: Bool = false, recordClosed: Bool = true) {
         guard section(of: tab) != nil else { return }
         if !force, tab.webView != nil {
             tab.requestClose { [weak self, weak tab] in
                 guard let self, let tab else { return }
-                self.closeNow(tab)
+                self.closeNow(tab, recordClosed: recordClosed)
             }
             return
         }
-        closeNow(tab)
+        closeNow(tab, recordClosed: recordClosed)
     }
 
-    private func closeNow(_ tab: Tab) {
+    private func closeNow(_ tab: Tab, recordClosed: Bool = true) {
         guard let section = section(of: tab) else { return }
         let wasSelected = selectedTab === tab
+        animate { closeNow(tab, in: section, wasSelected: wasSelected, recordClosed: recordClosed) }
+        scheduleSave()
+    }
 
+    private func closeNow(_ tab: Tab, in section: TabSection, wasSelected: Bool, recordClosed: Bool = true) {
         // Pick what each affected space should show next, before the lists change. In a split,
         // the other side takes the whole page.
         for space in spaces where space.selectedTabID == tab.id {
@@ -421,7 +491,13 @@ final class BrowserState {
             other.successorTab = adoptedSuccessor === other ? nil : adoptedSuccessor
         }
         for space in spaces where space.split?.contains(tab.id) == true {
-            animate { space.split = nil }
+            animate {
+                if var split = space.split, split.removing(tab.id) {
+                    space.split = split
+                } else {
+                    space.split = nil
+                }
+            }
         }
 
         switch section {
@@ -429,7 +505,7 @@ final class BrowserState {
             // Pinned tabs never go away; closing one unloads it and sends it home.
             tab.sleep(resetToHome: true)
         case .tabs:
-            if let url = tab.url, let space = space(containing: tab) {
+            if recordClosed, let url = tab.url, let space = space(containing: tab) {
                 let closedID = UUID()
                 closedTabs.append(ClosedTab(
                     url: url, title: tab.title, spaceID: space.id,
@@ -454,11 +530,13 @@ final class BrowserState {
                 ext?.didActivate(next, previous: nil)
                 next.didBecomeVisible()
             }
-            findVisible = false
+            if findVisible {
+                tab.clearFind()
+                findVisible = false
+            }
             updateWindowTitle()
             focusWebView()
         }
-        scheduleSave()
     }
 
     /// Closes every tab in the space's tab list (not pinned tabs or favourites) except the one the
@@ -490,7 +568,71 @@ final class BrowserState {
             ?? spaceTabs.filter { $0 !== tab && $0.isAwake }.max { $0.lastActive < $1.lastActive }
     }
 
+    /// Handles a tab row/strip click with ⌘ (toggle multi-select) or ⇧ (range select).
+    func handleTabClick(_ tab: Tab, modifiers: NSEvent.ModifierFlags) {
+        let flags = modifiers.intersection([.command, .shift])
+        guard !flags.isEmpty else {
+            select(tab)
+            return
+        }
+        if flags.contains(.command) {
+            if multiSelectedTabIDs.isEmpty, let current = selectedTab {
+                multiSelectedTabIDs.insert(current.id)
+            }
+            if multiSelectedTabIDs.contains(tab.id) {
+                multiSelectedTabIDs.remove(tab.id)
+            } else {
+                multiSelectedTabIDs.insert(tab.id)
+            }
+            multiSelectionAnchorID = tab.id
+        } else if flags.contains(.shift) {
+            let ordered = orderedTabs(in: currentSpace)
+            let anchorID = multiSelectionAnchorID ?? selectedTab?.id ?? tab.id
+            if let a = ordered.firstIndex(where: { $0.id == anchorID }),
+               let b = ordered.firstIndex(where: { $0.id == tab.id }) {
+                let lo = min(a, b), hi = max(a, b)
+                multiSelectedTabIDs = Set(ordered[lo...hi].map(\.id))
+            } else {
+                multiSelectedTabIDs.insert(tab.id)
+            }
+        }
+    }
+
+    /// Returns the multi-selected tabs (in space order) when `tab` is part of a multi-selection,
+    /// otherwise just `[tab]`.
+    func multiSelectedTabs(including tab: Tab) -> [Tab] {
+        guard multiSelectedTabIDs.count > 1, multiSelectedTabIDs.contains(tab.id) else { return [tab] }
+        let ordered = orderedTabs(in: currentSpace)
+        let matched = ordered.filter { multiSelectedTabIDs.contains($0.id) }
+        return matched.isEmpty ? [tab] : matched
+    }
+
+    func closeTabs(_ tabs: [Tab]) {
+        multiSelectedTabIDs.removeAll()
+        for tab in tabs { close(tab) }
+    }
+
+    func moveTabs(_ tabs: [Tab], to section: TabSection, in space: Space? = nil, folder: Folder? = nil, at index: Int? = nil) {
+        guard !tabs.isEmpty else { return }
+        if tabs.count == 1 {
+            move(tabs[0], to: section, in: space, folder: folder, at: index)
+            return
+        }
+        var insertAt = index
+        for tab in tabs {
+            move(tab, to: section, in: space, folder: folder, at: insertAt)
+            if let current = insertAt { insertAt = current + 1 }
+        }
+    }
+
     func closeSelectedTab() {
+        if multiSelectedTabIDs.count > 1 {
+            let targets = orderedTabs(in: currentSpace).filter { multiSelectedTabIDs.contains($0.id) }
+            if !targets.isEmpty {
+                closeTabs(targets)
+                return
+            }
+        }
         if let tab = selectedTab {
             close(tab)
         } else {
@@ -504,7 +646,7 @@ final class BrowserState {
         if !isPrivate { ExtensionEventPush.shared.emit("sessions.onChanged", args: []) }
         let space = spaces.first { $0.id == last.spaceID } ?? currentSpace
         if space !== currentSpace, let index = spaces.firstIndex(where: { $0 === space }) { switchSpace(to: index) }
-        let tab = Tab(url: last.url, title: last.title, sessionState: last.sessionState)
+        let tab = Tab(url: last.url, title: last.title, sessionState: last.loadSessionState())
         tab.browser = self
         if !isPrivate, let closedID = last.id { ExtensionSessionValues.shared.tabReopened(closedID, as: tab.id) }
         let index = min(last.index ?? (settings.tabs.newTabPosition == .top ? 0 : space.tabs.count), space.tabs.count)
@@ -606,7 +748,7 @@ final class BrowserState {
         if !isPrivate { ExtensionEventPush.shared.emit("sessions.onChanged", args: []) }
         let space = spaces.first { $0.id == closed.spaceID } ?? currentSpace
         if space !== currentSpace, let i = spaces.firstIndex(where: { $0 === space }) { switchSpace(to: i) }
-        let tab = Tab(url: closed.url, title: closed.title, sessionState: closed.sessionState)
+        let tab = Tab(url: closed.url, title: closed.title, sessionState: closed.loadSessionState())
         tab.browser = self
         if let closedID = closed.id { ExtensionSessionValues.shared.tabReopened(closedID, as: tab.id) }
         let atIndex = min(closed.index ?? (settings.tabs.newTabPosition == .top ? 0 : space.tabs.count), space.tabs.count)
@@ -679,8 +821,11 @@ final class BrowserState {
         let oldIndex = allTabs.firstIndex { $0 === tab }
         let oldPinned = self.section(of: tab).map { $0 != .tabs } ?? false
         let destination = space ?? self.space(containing: tab) ?? currentSpace
-        let origin = self.space(containing: tab)
-        let wasSelectedInOrigin = origin?.selectedTabID == tab.id
+        let previousSelected = selectedTab
+        var fallbacks: [UUID: Tab] = [:]
+        for s in spaces where s.selectedTabID == tab.id {
+            if let next = neighbour(of: tab, in: s) { fallbacks[s.id] = next }
+        }
 
         animate {
             profiles.forEach { $0.favorites.removeAll { $0 === tab } }
@@ -712,12 +857,21 @@ final class BrowserState {
         tab.moveToDataStore(dataStore(for: tab))
 
         pruneSplits()
-        if let origin, origin !== destination, section != .favorites, wasSelectedInOrigin {
-            origin.selectedTabID = origin.tabs.first?.id
-            if origin === currentSpace {
-                selectedTab?.wake()
-                updateWindowTitle()
-            }
+        // Any space that had `tab` selected and no longer holds it (e.g. "Move to Space" or
+        // "Remove from Favourites") gets a neighbour — including pinned/favourite tabs.
+        var currentSelectionChanged = false
+        for s in spaces where s.selectedTabID == tab.id && self.tab(withID: tab.id, in: s) == nil {
+            let candidate = fallbacks[s.id].flatMap { self.tab(withID: $0.id, in: s) }
+                ?? s.tabs.first
+                ?? s.allPinned.first
+                ?? favorites(in: s).first
+            s.selectedTabID = candidate?.id
+            if s === currentSpace { currentSelectionChanged = true }
+        }
+        if currentSelectionChanged {
+            activateSelection(previous: previousSelected)
+            selectionDidChange(from: previousSelected)
+            updateWindowTitle()
         }
         let newIndex = allTabs.firstIndex { $0 === tab }
         let newPinned = section != .tabs
@@ -728,43 +882,67 @@ final class BrowserState {
 
     // MARK: Split view
 
-    /// The split showing in the current space: its selected tab is one side, and both sides
-    /// are still in the space.
+    /// The split showing in the current space: its selected tab is one of the panes, and every
+    /// pane is still in the space.
     var visibleSplit: SplitPair? {
-        guard !spaces.isEmpty, let split = currentSpace.split, split.contains(currentSpace.selectedTabID),
-              tab(withID: split.leading, in: currentSpace) != nil, tab(withID: split.trailing, in: currentSpace) != nil
+        guard !spaces.isEmpty, let split = currentSpace.split, split.tabs.count >= 2,
+              split.contains(currentSpace.selectedTabID),
+              split.tabs.allSatisfy({ tab(withID: $0, in: currentSpace) != nil })
         else { return nil }
         return split
     }
 
-    /// The tab beside the selected one in a split.
+    /// All tabs showing in the current split, in left-to-right pane order.
+    var splitTabs: [Tab] {
+        guard let split = visibleSplit else { return [] }
+        return split.tabs.compactMap { tab(withID: $0, in: currentSpace) }
+    }
+
+    /// Every pane of the visible split other than the selected tab.
+    var splitPartners: [Tab] {
+        guard let selected = currentSpace.selectedTabID else { return [] }
+        return splitTabs.filter { $0.id != selected }
+    }
+
+    /// The next pane beside the selected one in a split.
     var splitPartner: Tab? {
         guard let split = visibleSplit, let id = split.partner(of: currentSpace.selectedTabID) else { return nil }
         return tab(withID: id, in: currentSpace)
     }
 
-    /// The selected tab, or the other side of its split: its page is on screen.
-    func isOnScreen(_ tab: Tab) -> Bool { tab === selectedTab || tab === splitPartner }
+    /// The selected tab, or any other pane of its split: its page is on screen.
+    func isOnScreen(_ tab: Tab) -> Bool {
+        tab === selectedTab || splitPartners.contains { $0 === tab }
+    }
 
-    /// Whether a space shows this tab when it is the current one (selected, or the other side of a split).
+    /// Whether a space shows this tab when it is the current one (selected, or another pane of its split).
     private func isShowing(_ tab: Tab, in space: Space) -> Bool {
         space.selectedTabID == tab.id || (space.split.map { $0.contains(tab.id) && $0.contains(space.selectedTabID) } ?? false)
     }
 
-    /// Whether this tab can go beside the selected one: another tab of the current space (or its favourites).
+    /// Whether this tab can join the current split (or start one beside the selected tab).
     func canSplit(with other: Tab) -> Bool {
-        guard !spaces.isEmpty, let current = selectedTab, current !== other, other !== splitPartner else { return false }
+        guard !spaces.isEmpty, let current = selectedTab, current !== other,
+              visibleSplit?.contains(other.id) != true else { return false }
         return tab(withID: other.id, in: currentSpace) != nil
     }
 
-    /// Shows `other` beside the selected tab and gives it the keyboard. In a split already, it
-    /// takes the place of the side that doesn't have the keyboard.
+    /// Opens `other` in split view beside the selected tab and gives it focus. When already in a
+    /// 2- or 3-pane split, adds a new pane (up to 4 panes); when at 4 panes, replaces the pane
+    /// next to the focused one.
     func split(with other: Tab) {
         guard canSplit(with: other), let current = selectedTab else { return }
         let space = currentSpace
         animate {
             if var split = visibleSplit {
-                if split.leading == current.id { split.trailing = other.id } else { split.leading = other.id }
+                if split.canAddPane {
+                    let insertAt = (split.tabs.firstIndex(of: current.id) ?? (split.tabs.count - 1)) + 1
+                    split.tabs.insert(other.id, at: min(insertAt, split.tabs.count))
+                    split.resetWeights()
+                } else if let idx = split.tabs.firstIndex(of: current.id) {
+                    let replaceAt = (idx + 1) % split.tabs.count
+                    split.tabs[replaceAt] = other.id
+                }
                 space.split = split
             } else {
                 space.split = SplitPair(leading: current.id, trailing: other.id)
@@ -795,39 +973,51 @@ final class BrowserState {
         return visibleSplit != nil || tab !== selectedTab
     }
 
-    /// A tab dropped on one side of the page: beside the page showing, or in place of that side
-    /// of a split (the two swap if it was already the other side).
+    /// A tab dropped on a specific pane (or leading/trailing side when single-pane): opens a split,
+    /// replaces that pane, or swaps panes if `tab` is already in the split.
     func place(_ tab: Tab, leading: Bool) {
+        place(tab, paneIndex: leading ? 0 : 1)
+    }
+
+    func place(_ tab: Tab, paneIndex: Int) {
         guard canPlace(tab), let current = selectedTab else { return }
         let space = currentSpace
         var split: SplitPair
         if let showing = visibleSplit {
             split = showing
-            let side = leading ? split.leading : split.trailing
-            if tab.id == side {
+            let clamped = max(0, min(paneIndex, split.tabs.count - 1))
+            if split.tabs[clamped] == tab.id {
                 select(tab)
                 return
             }
-            if split.contains(tab.id) {
-                swap(&split.leading, &split.trailing)
-                split.fraction = 1 - split.fraction
-            } else if leading {
-                split.leading = tab.id
+            if let existing = split.tabs.firstIndex(of: tab.id) {
+                split.tabs.swapAt(existing, clamped)
+                if existing < split.weights.count, clamped < split.weights.count {
+                    split.weights.swapAt(existing, clamped)
+                }
             } else {
-                split.trailing = tab.id
+                split.tabs[clamped] = tab.id
             }
         } else {
-            split = leading ? SplitPair(leading: tab.id, trailing: current.id) : SplitPair(leading: current.id, trailing: tab.id)
+            split = paneIndex == 0
+                ? SplitPair(leading: tab.id, trailing: current.id)
+                : SplitPair(leading: current.id, trailing: tab.id)
         }
         animate { space.split = split }
         select(tab)
         scheduleSave()
     }
 
-    /// Takes a tab out of its space's split (it was dragged somewhere else in the list).
+    /// Takes a tab out of its space's split; if 2+ panes remain, keeps the remaining split intact.
     func leaveSplit(_ tab: Tab) {
         for space in spaces where space.split?.contains(tab.id) == true {
-            animate { space.split = nil }
+            animate {
+                if var split = space.split, split.removing(tab.id) {
+                    space.split = split
+                } else {
+                    space.split = nil
+                }
+            }
         }
         scheduleSave()
     }
@@ -841,44 +1031,70 @@ final class BrowserState {
         }
     }
 
-    /// Back to one page: the side with the keyboard stays.
+    /// Opens the split command bar to add another pane (up to 4 panes total).
+    func addSplitPane() {
+        guard selectedTab != nil, visibleSplit == nil || visibleSplit?.canAddPane == true else { return }
+        openCommandBar(.splitTab)
+    }
+
+    /// Back to one page: the pane with the keyboard stays.
     func closeSplit() {
         guard visibleSplit != nil else { return }
         let space = currentSpace
-        let partner = splitPartner
+        let partners = splitPartners
         animate { space.split = nil }
-        partner?.lastActive = Date()
+        for partner in partners { partner.lastActive = Date() }
         focusWebView()
         scheduleSave()
     }
 
     func swapSplitSides() {
-        guard var split = visibleSplit else { return }
-        swap(&split.leading, &split.trailing)
-        split.fraction = 1 - split.fraction
+        guard var split = visibleSplit, split.tabs.count >= 2 else { return }
+        if split.tabs.count == 2 {
+            split.tabs.swapAt(0, 1)
+            split.weights.swapAt(0, 1)
+        } else {
+            let firstTab = split.tabs.removeFirst()
+            split.tabs.append(firstTab)
+            if !split.weights.isEmpty {
+                let firstWeight = split.weights.removeFirst()
+                split.weights.append(firstWeight)
+            }
+        }
         let space = currentSpace
         animate { space.split = split }
         scheduleSave()
     }
 
-    /// Gives the keyboard to the other side of the split.
+    /// Gives the keyboard to the next pane of the split.
     func focusOtherSplitSide() {
         if let partner = splitPartner { select(partner) }
     }
 
-    /// Sets the leading side's share of the width (dragging the divider). Saved by the caller
-    /// when the drag ends.
+    /// Sets the leading side's share of the width (2-pane compatibility).
     func setSplitFraction(_ fraction: Double) {
         guard var split = visibleSplit else { return }
         split.fraction = min(max(fraction, SplitPair.fractionRange.lowerBound), SplitPair.fractionRange.upperBound)
         currentSpace.split = split
     }
 
-    /// A click in a page. In a split, the side clicked becomes the selected tab, so the toolbar,
-    /// find and menus act on it. (Taking the keyboard is caught too, by `firstResponderDidChange`,
-    /// but a click doesn't always move it: a window that isn't key keeps its first responder.)
+    /// Sets normalized pane weights directly (e.g. after dragging any divider in a 2–4 pane split).
+    func setSplitWeights(_ weights: [Double]) {
+        guard var split = visibleSplit, weights.count == split.tabs.count else { return }
+        split = SplitPair(tabs: split.tabs, weights: weights)
+        currentSpace.split = split
+    }
+
+    func resetSplitWeights() {
+        guard var split = visibleSplit else { return }
+        split.resetWeights()
+        currentSpace.split = split
+    }
+
+    /// A click in a page. In a split, the pane clicked becomes the selected tab, so the toolbar,
+    /// find and menus act on it.
     func pageWasClicked(_ tab: Tab) {
-        if tab === splitPartner { select(tab) }
+        if splitPartners.contains(where: { $0 === tab }) { select(tab) }
     }
 
     private func watchFirstResponder() {
@@ -887,22 +1103,29 @@ final class BrowserState {
         }
     }
 
-    /// The other side of the split took the keyboard (it was clicked, or tabbed into): it
-    /// becomes the selected tab, so the toolbar, find and menus act on it.
+    /// Another pane of the split took the keyboard: it becomes the selected tab.
     private func firstResponderDidChange() {
-        guard let partner = splitPartner, let responder = window?.firstResponder as? NSView else { return }
-        let views = [partner.webView, partner.pdf?.isReady == true ? partner.pdf?.contentView : nil].compactMap { $0 }
-        if views.contains(where: { responder === $0 || responder.isDescendant(of: $0) }) {
-            select(partner)
+        guard let responder = window?.firstResponder as? NSView else { return }
+        for partner in splitPartners {
+            let views = [partner.webView, partner.pdf?.isReady == true ? partner.pdf?.contentView : nil].compactMap { $0 }
+            if views.contains(where: { responder === $0 || responder.isDescendant(of: $0) }) {
+                select(partner)
+                return
+            }
         }
     }
 
-    /// Forgets splits whose tabs have left their space (moved, or gone with a profile).
+    /// Forgets split panes whose tabs have left their space (moved, or gone with a profile).
     func pruneSplits() {
         for space in spaces {
             guard let split = space.split else { continue }
-            if tab(withID: split.leading, in: space) == nil || tab(withID: split.trailing, in: space) == nil {
+            let remaining = split.tabs.enumerated().filter { tab(withID: $0.element, in: space) != nil }
+            if remaining.count < 2 {
                 space.split = nil
+            } else if remaining.count != split.tabs.count {
+                let keptTabs = remaining.map(\.element)
+                let keptWeights = remaining.map { $0.offset < split.weights.count ? split.weights[$0.offset] : 1.0 }
+                space.split = SplitPair(tabs: keptTabs, weights: keptWeights)
             }
         }
     }
@@ -1028,6 +1251,37 @@ final class BrowserState {
         show(Toast(symbol: "link", text: "Copied link"))
     }
 
+    func copyCurrentCleanURL() {
+        guard let url = selectedTab?.url else { return }
+        let cleaned = TrackingParameters.cleaned(url)
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(cleaned.absoluteString, forType: .string)
+        show(Toast(symbol: "sparkles", text: cleaned == url ? "Copied link" : "Copied clean link"))
+    }
+
+    func copyCurrentMarkdownLink() {
+        guard let tab = selectedTab, let url = tab.url else { return }
+        let target = AppSettings.shared.mods.stripTrackingParams ? TrackingParameters.cleaned(url) : url
+        let escapedTitle = tab.displayTitle
+            .replacingOccurrences(of: "[", with: "\\[")
+            .replacingOccurrences(of: "]", with: "\\]")
+        let markdown = "[\(escapedTitle)](\(target.absoluteString))"
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(markdown, forType: .string)
+        show(Toast(symbol: "doc.plaintext", text: "Copied Markdown link"))
+    }
+
+    func shareCurrentPage() {
+        guard let url = selectedTab?.url, let window, let content = window.contentView else { return }
+        let picker = NSSharingServicePicker(items: [url])
+        if let anchor = PageMenu.anchor, anchor.window === window {
+            picker.show(relativeTo: anchor.bounds, of: anchor, preferredEdge: .minY)
+        } else {
+            let rect = NSRect(x: content.bounds.midX - 1, y: content.bounds.maxY - 40, width: 2, height: 2)
+            picker.show(relativeTo: rect, of: content, preferredEdge: .minY)
+        }
+    }
+
     func show(_ toast: Toast) {
         animate(Motion.snappy) { self.toast = toast }
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.8) { [weak self] in
@@ -1038,15 +1292,23 @@ final class BrowserState {
 
     // MARK: Spaces
 
-    func switchSpace(to index: Int) {
+    func switchSpace(to index: Int, activate: Bool = true) {
         guard spaces.indices.contains(index) else { return }
+        if !multiSelectedTabIDs.isEmpty { multiSelectedTabIDs.removeAll() }
         let previous = selectedTab
+        if tabLayout == .horizontal { previous?.capturePreviewSnapshot() }
         previous?.lastActive = Date()
         animate(Motion.smooth) {
             currentSpaceIndex = index
             pagerPosition = Double(index)
         }
-        spaceDidChange(previous: previous, settling: true)
+        if activate {
+            spaceDidChange(previous: previous, settling: true)
+        } else {
+            pendingSpaceActivation?.work.cancel()
+            pendingSpaceActivation = nil
+            ext?.spaceDidChange()
+        }
     }
 
     /// `settling` says the sidebar is sliding to the new space. Building a web view takes tens of
@@ -1058,7 +1320,7 @@ final class BrowserState {
         let from = pendingSpaceActivation?.from ?? previous
         pendingSpaceActivation?.work.cancel()
         pendingSpaceActivation = nil
-        if settling, selectedTab?.isAwake == false || splitPartner?.isAwake == false {
+        if settling, selectedTab?.isAwake == false || splitPartners.contains(where: { !$0.isAwake }) {
             let work = DispatchWorkItem { [weak self] in
                 self?.pendingSpaceActivation = nil
                 self?.activateSelection(previous: from)
@@ -1069,7 +1331,10 @@ final class BrowserState {
             activateSelection(previous: from)
         }
         selectionDidChange(from: previous)
-        findVisible = false
+        if findVisible {
+            previous?.clearFind()
+            findVisible = false
+        }
         updateWindowTitle()
         scheduleSave()
     }
@@ -1081,7 +1346,7 @@ final class BrowserState {
             if previous !== tab { ext?.didActivate(tab, previous: previous) }
             tab.didBecomeVisible()
         }
-        if let partner = splitPartner {
+        for partner in splitPartners {
             partner.wake()
             partner.didBecomeVisible()
         }
@@ -1209,6 +1474,14 @@ final class BrowserState {
         scheduleSave()
     }
 
+    func setColor(_ color: String?, for folder: Folder) {
+        let normalized = color?.lowercased()
+        guard folder.color != normalized else { return }
+        folder.color = normalized
+        if !isPrivate { ExtensionTabGroups.shared.folderChanged(folder) }
+        scheduleSave()
+    }
+
     func space(containing folder: Folder) -> Space? {
         spaces.first { $0.folders.contains { $0 === folder } }
     }
@@ -1328,6 +1601,7 @@ final class BrowserState {
         if !isPrivate {
             BookmarkStore.shared.moveAll(from: profile.id, to: fallback.id)
             PasswordStore.shared.moveAll(from: profile.id, to: fallback.id)
+            HistoryStore.shared.moveAll(from: profile.id, to: fallback.id)
         }
         if !profile.usesSharedStore, !profile.isPrivate { DataStores.removeStore(forProfile: profile.id) }
         ext?.profileDeleted(profile.id)
@@ -1462,17 +1736,57 @@ final class BrowserState {
         }
     }
 
+    /// Current Handoff browsing activity advertised to nearby Apple devices (normal windows only).
+    @ObservationIgnored private var handoffActivity: NSUserActivity?
+
     func updateWindowTitle() {
         window?.title = selectedTab?.displayTitle ?? "Tuff"
+        updateHandoff()
     }
+
+    /// Publishes an `NSUserActivityTypeBrowsingWeb` activity for the selected tab so nearby Macs,
+    /// iPhones and iPads can pick up the page via Handoff. Never advertises Incognito or internal pages.
+    func updateHandoff() {
+        guard !isPrivate,
+              let tab = selectedTab,
+              let url = tab.url,
+              let scheme = url.scheme?.lowercased(),
+              scheme == "http" || scheme == "https" else {
+            handoffActivity?.invalidate()
+            handoffActivity = nil
+            return
+        }
+        if let activity = handoffActivity, activity.webpageURL == url {
+            activity.title = tab.displayTitle
+            activity.needsSave = true
+            return
+        }
+        handoffActivity?.invalidate()
+        let activity = NSUserActivity(activityType: NSUserActivityTypeBrowsingWeb)
+        activity.webpageURL = url
+        activity.title = tab.displayTitle
+        activity.isEligibleForHandoff = true
+        activity.isEligibleForSearch = false
+        activity.becomeCurrent()
+        handoffActivity = activity
+    }
+
+    var activeHandoffURL: URL? { handoffActivity?.webpageURL }
 
     func tabDidChange(_ tab: Tab, properties: WKWebExtension.TabChangedProperties) {
         ext?.didChange(tab, properties: properties)
         if tab === selectedTab, properties.contains(.title) { updateWindowTitle() }
-        if properties.contains(.title) || properties.contains(.URL) { scheduleSave() }
+        if properties.contains(.URL) {
+            if tab === selectedTab { updateHandoff() }
+            scheduleSave()
+        } else if properties.contains(.title), tab.homeURL != nil {
+            scheduleTitleSave()
+        }
     }
 
     func tabDidNavigate(_ tab: Tab) {
+        tab.markSessionStateDirty()
+        scheduleSave()
         if tab === selectedTab { findVisible = false }
     }
 
@@ -1500,6 +1814,7 @@ final class BrowserState {
     /// into PiP, and the tab now showing takes back one that went there that way. Waits a turn
     /// of the run loop, since switching space and then tab passes through a tab in between.
     private func selectionDidChange(from previous: Tab?) {
+        previous?.refreshSessionState()
         if !pipHandoffPending {
             pipHandoffPending = true
             pipHandoffFrom = previous
@@ -1539,8 +1854,63 @@ final class BrowserState {
     // MARK: Tab sleeping
 
     private func startSleepTimer() {
-        sleepTimer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
+        guard sleepTimer == nil else { return }
+        let t = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
             self?.sleepIdleTabs()
+            self?.enforceAwakeTabLimit()
+        }
+        t.tolerance = 10
+        sleepTimer = t
+        startMemoryPressureMonitor()
+    }
+
+    private func startMemoryPressureMonitor() {
+        guard memoryPressureSource == nil else { return }
+        let source = DispatchSource.makeMemoryPressureSource(eventMask: [.warning, .critical], queue: .main)
+        source.setEventHandler { [weak self] in
+            guard let self else { return }
+            self.sleepForMemoryPressure(critical: self.memoryPressureSource?.data.contains(.critical) == true)
+        }
+        memoryPressureSource = source
+        source.resume()
+    }
+
+    private func sleepForMemoryPressure(critical: Bool) {
+        let cutoff = Date().addingTimeInterval(-5 * 60)
+        let candidates = allTabs
+            .filter { $0.isAwake && !isOnScreen($0) && !$0.isBusy }
+            .sorted { $0.lastActive < $1.lastActive }
+        let targets: [Tab]
+        if critical {
+            targets = candidates
+        } else {
+            let idle = candidates.filter { $0.lastActive < cutoff }
+            targets = idle.isEmpty ? Array(candidates.prefix((candidates.count + 1) / 2)) : idle
+        }
+        for tab in targets {
+            tab.checkUnsavedInput { [weak self, weak tab] unsaved in
+                guard let self, let tab, !unsaved, tab.isAwake, !self.isOnScreen(tab), !tab.isBusy else { return }
+                tab.sleep()
+            }
+        }
+    }
+
+    /// Keeps a burst of background tabs from retaining an unbounded number of web processes.
+    private func enforceAwakeTabLimit() {
+        let background = allTabs.filter { $0.isAwake && !isOnScreen($0) }
+        let overflow = background.count - 20
+        guard overflow > 0 else { return }
+        let cutoff = Date().addingTimeInterval(-2 * 60)
+        let candidates = background
+            .filter { !$0.isBusy && $0.lastActive < cutoff }
+            .sorted { $0.lastActive < $1.lastActive }
+            .prefix(overflow)
+        for tab in candidates {
+            tab.checkUnsavedInput { [weak self, weak tab] unsaved in
+                guard let self, let tab, !unsaved, tab.isAwake, !self.isOnScreen(tab), !tab.isBusy,
+                      tab.lastActive < cutoff else { return }
+                tab.sleep()
+            }
         }
     }
 
@@ -1571,7 +1941,7 @@ final class BrowserState {
         for tab in stale {
             tab.checkUnsavedInput { [weak self, weak tab] unsaved in
                 guard let self, let tab, !unsaved, !self.isOnScreen(tab), !tab.isBusy, tab.lastActive < cutoff else { return }
-                self.close(tab, force: true)
+                self.close(tab, force: true, recordClosed: false)
             }
         }
     }
@@ -1584,8 +1954,10 @@ final class BrowserState {
         var title: String
         var homeURL: URL?
         var lastActive: Date?
-        /// Back / forward history; missing in older sessions.
+        /// Legacy inline back / forward history; new sessions use `historyStored`.
         var history: Data?
+        /// History is in `SessionHistory/<id>.bin`; optional for older session files.
+        var historyStored: Bool?
         /// The user's name for the tab, if they gave it one.
         var customTitle: String?
         /// Where the pinned page redirected to (`Tab.homeLandingURL`).
@@ -1643,25 +2015,73 @@ final class BrowserState {
         var closedTabs: [ClosedTab]?
     }
 
-    func scheduleSave() {
+    func scheduleSave(sidebar: Bool = true) {
         guard restored, !isPrivate else { return }
+        if sidebar { sidebarDirty = true }
+        titleSaver.cancel()
         saver.schedule { [weak self] in self?.saveNow() }
     }
 
-    /// Writes the session. Gathering it (each tab's back / forward history) happens here; the
-    /// encoding and the write, which can be megabytes with many tabs, happen off the main
-    /// thread. `synchronously` waits for the write, for quitting.
+    private func scheduleTitleSave() {
+        guard restored, !isPrivate else { return }
+        titleSaver.schedule { [weak self] in self?.saveNow() }
+    }
+
+    /// Writes the session. Only tabs with dirty navigation state read `interactionState`;
+    /// encoding and the potentially large write happen off the main thread.
     func saveNow(synchronously: Bool = false) {
         guard restored, !isPrivate else { return }
+        saver.cancel()
+        titleSaver.cancel()
+        if synchronously { allTabs.forEach { $0.refreshSessionState() } }
+        let syncSidebar = sidebarDirty
+        if !synchronously { sidebarDirty = false }
         // With "Clear history when Tuff quits" on, tabs' history and closed tabs stay off disk.
         let keepHistory = !settings.privacy.clearHistoryOnQuit
+        if !keepHistory {
+            allTabs.forEach { $0.sessionHistoryFilesRemoved() }
+            for index in closedTabs.indices { closedTabs[index].historyStored = nil }
+        }
+        var historyWrites: [UUID: Data] = [:]
+        var referencedHistory: Set<UUID> = []
+        var tabHistorySaves: [(tab: Tab, state: Tab.SessionStateSave)] = []
+        var closedHistoryIDs: Set<UUID> = []
+        var snapshots: [ObjectIdentifier: TabSnapshot] = [:]
         func snap(_ t: Tab) -> TabSnapshot {
-            TabSnapshot(
+            if let saved = snapshots[ObjectIdentifier(t)] { return saved }
+            var history: Tab.SessionStateSave?
+            if keepHistory {
+                let state = t.sessionStateForSave()
+                history = state
+                tabHistorySaves.append((t, state))
+                if let data = state.data { historyWrites[t.id] = data }
+                if state.stored { referencedHistory.insert(t.id) }
+            }
+            let saved = TabSnapshot(
                 id: t.id, url: t.url, title: t.title, homeURL: t.homeURL, lastActive: t.lastActive,
-                history: keepHistory ? t.sessionState : nil, customTitle: t.customTitle,
+                history: nil, historyStored: history?.stored == true ? true : nil, customTitle: t.customTitle,
                 homeLanding: t.homeLandingURL
             )
+            snapshots[ObjectIdentifier(t)] = saved
+            return saved
         }
+        for index in closedTabs.indices {
+            if closedTabs[index].id == nil { closedTabs[index].id = UUID() }
+            if closedTabs[index].closedAt == nil { closedTabs[index].closedAt = Date() }
+        }
+        let closedSnapshots: [ClosedTab]? = keepHistory ? closedTabs.map { closed in
+            var copy = closed
+            copy.sessionState = nil
+            if let id = closed.id {
+                if let data = closed.sessionState { historyWrites[id] = data }
+                if closed.sessionState != nil || closed.historyStored == true {
+                    copy.historyStored = true
+                    referencedHistory.insert(id)
+                    closedHistoryIDs.insert(id)
+                }
+            }
+            return copy
+        } : nil
         let snapshot = SessionSnapshot(
             spaces: spaces.map { s in
                 SpaceSnapshot(
@@ -1675,9 +2095,14 @@ final class BrowserState {
                     },
                     tabs: s.tabs.filter { $0.url != nil }.map(snap), selected: s.selectedTabID,
                     split: s.split.flatMap { split in
-                        // Both sides must be tabs that are saved (a blank new tab isn't).
+                        // Keep only panes whose tabs are saved (blank new tabs aren't).
                         let saved = Set((s.tabs.filter { $0.url != nil } + s.allPinned + favorites(in: s)).map(\.id))
-                        return saved.contains(split.leading) && saved.contains(split.trailing) ? split : nil
+                        let kept = split.tabs.enumerated().filter { saved.contains($0.element) }
+                        guard kept.count >= 2 else { return nil }
+                        return SplitPair(
+                            tabs: kept.map(\.element),
+                            weights: kept.map { $0.offset < split.weights.count ? split.weights[$0.offset] : 1.0 }
+                        )
                     }
                 )
             },
@@ -1687,13 +2112,24 @@ final class BrowserState {
             favorites: nil,
             currentSpace: currentSpaceIndex,
             sidebarVisible: sidebarVisible,
-            closedTabs: keepHistory ? closedTabs : nil
+            closedTabs: closedSnapshots
         )
         let file = sessionFile
-        // An atomic write leaves the last good session.json in place when it fails.
+        let persist = {
+            for (tab, state) in tabHistorySaves { tab.didPersistSessionState(state) }
+            for index in self.closedTabs.indices {
+                if let id = self.closedTabs[index].id, closedHistoryIDs.contains(id) {
+                    self.closedTabs[index].sessionState = nil
+                    self.closedTabs[index].historyStored = true
+                }
+            }
+        }
+        // Blobs go first; the small JSON never references a file that wasn't written.
         let write = { () -> Bool in
             do {
+                for (id, data) in historyWrites { try SessionHistory.write(data, for: id) }
                 try JSONEncoder().encode(snapshot).write(to: file, options: .atomic)
+                SessionHistory.sweep(keeping: referencedHistory)
                 return true
             } catch {
                 NSLog("Tuff: couldn’t save the session: \(error.localizedDescription)")
@@ -1701,7 +2137,8 @@ final class BrowserState {
             }
         }
         if synchronously {
-            _ = Self.sessionWriter.sync(execute: write)
+            let saved = Self.sessionWriter.sync(execute: write)
+            if saved { persist() }
             return
         }
         Self.sessionWriter.async { [weak self] in
@@ -1709,9 +2146,13 @@ final class BrowserState {
             DispatchQueue.main.async {
                 guard let self else { return }
                 if saved {
+                    persist()
                     self.saveFailureShown = false
-                    NotificationCenter.default.post(name: Self.didSave, object: self)
-                } else if !self.saveFailureShown {
+                    NotificationCenter.default.post(name: Self.didSave, object: self, userInfo: ["sidebar": syncSidebar])
+                } else {
+                    self.sidebarDirty = self.sidebarDirty || syncSidebar
+                }
+                if !saved, !self.saveFailureShown {
                     // Once until a save works again, not on every change.
                     self.saveFailureShown = true
                     self.show(Toast(symbol: "exclamationmark.triangle", text: "Couldn’t save your tabs and spaces"))
@@ -1736,8 +2177,11 @@ final class BrowserState {
         let files = FileManager.default
         guard files.fileExists(atPath: sessionFile.path) else { return nil }
         if let snapshot = decode(sessionFile) {
-            try? files.removeItem(at: sessionBackupFile)
-            try? files.copyItem(at: sessionFile, to: sessionBackupFile)
+            let source = sessionFile, backup = sessionBackupFile
+            Self.sessionWriter.async {
+                try? files.removeItem(at: backup)
+                try? files.copyItem(at: source, to: backup)
+            }
             return snapshot
         }
         let stamp = ISO8601DateFormatter.string(from: Date(), timeZone: .current, formatOptions: [.withFullDate, .withTime])
@@ -1763,9 +2207,11 @@ final class BrowserState {
         func make(_ s: TabSnapshot) -> Tab {
             let reset = !keepOpenTabs && s.homeURL != nil
             let url = reset ? s.homeURL : s.url
+            let history = reset ? nil : s.history
+            let stored = !reset && history == nil && s.historyStored == true
             let tab = Tab(
                 id: s.id, url: url, title: reset && url != s.url ? "" : s.title, homeURL: s.homeURL,
-                sessionState: reset ? nil : s.history
+                sessionState: history, sessionStateStored: stored, deferFaviconHydration: true
             )
             if let date = s.lastActive { tab.lastActive = date }
             tab.customTitle = s.customTitle
@@ -1775,6 +2221,9 @@ final class BrowserState {
         }
 
         let saved = readSession()
+        #if DEBUG
+        LaunchClock.mark("sessionRead")
+        #endif
         // Closed tabs come back even when the session doesn't, so ⇧⌘T can reopen last time's tabs.
         if !settings.privacy.clearHistoryOnQuit {
             closedTabs = Array((saved?.closedTabs ?? []).suffix(Self.closedTabLimit))
@@ -1838,9 +2287,16 @@ final class BrowserState {
         restored = true
 
         allTabs.forEach { ext?.didOpen($0) }
+        #if DEBUG
+        LaunchClock.mark("tabsOpened")
+        #endif
         selectedTab?.lastActive = Date()
         selectedTab?.wake()
-        splitPartner?.wake()
+        #if DEBUG
+        LaunchClock.mark("tabAwake")
+        #endif
+
+        for partner in splitPartners { partner.wake() }
         let pending = pendingTabs
         pendingTabs.removeAll()
         for (tab, select) in pending {
@@ -1854,5 +2310,39 @@ final class BrowserState {
         if !pending.isEmpty { scheduleSave() }
         startSleepTimer()
         ext?.applyLinks()
+        hydrateRestoredFaviconsInBatches()
+        // Preload sleeping tabs in the current space off the main thread so switching tabs avoids disk I/O.
+        let visibleSleeping = (favorites(in: currentSpace) + currentSpace.allPinned + currentSpace.tabs)
+            .filter { !$0.isAwake }
+        for tab in visibleSleeping.prefix(24) {
+            tab.preloadSessionStateIfNeeded()
+        }
+    }
+
+    private func hydrateRestoredFaviconsInBatches() {
+        let visibleTabs = favorites(in: currentSpace) + currentSpace.allPinned + currentSpace.tabs
+        let visibleIDs = Set(visibleTabs.map(\.id))
+        let backgroundTabs = allTabs.filter { !visibleIDs.contains($0.id) }
+
+        func loadBatch(_ tabs: [Tab], then next: (() -> Void)? = nil) {
+            let need = tabs.filter { $0.favicon == nil && $0.url != nil }
+            let urls = need.compactMap(\.url)
+            guard !urls.isEmpty else {
+                next?()
+                return
+            }
+            FaviconStore.shared.cachedIconsBatch(for: urls) { resolved in
+                for tab in need {
+                    if let url = tab.url, let img = resolved[url] {
+                        tab.applyBatchedFavicon(img, for: url)
+                    }
+                }
+                next?()
+            }
+        }
+
+        loadBatch(visibleTabs) {
+            loadBatch(backgroundTabs)
+        }
     }
 }

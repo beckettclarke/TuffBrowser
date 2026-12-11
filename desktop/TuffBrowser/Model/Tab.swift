@@ -7,7 +7,7 @@ import WebKit
 @Observable
 final class Tab: NSObject, Identifiable {
     let id: UUID
-    var url: URL?
+    var url: URL? { didSet { if url != oldValue { updateAwayFromHome() } } }
     var title: String = ""
     /// A name the user gave the tab in the sidebar; shown instead of the page's title.
     var customTitle: String?
@@ -18,7 +18,6 @@ final class Tab: NSObject, Identifiable {
     /// redraws its icon, `LiveFavicon`) or land on the next page.
     @ObservationIgnored var faviconRequest = 0
     var isLoading = false
-    var progress: Double = 0
     var canGoBack = false
     var canGoForward = false
     var isPlayingAudio = false
@@ -44,6 +43,7 @@ final class Tab: NSObject, Identifiable {
     var permissionRequest: PermissionRequest?
     /// Saved logins offered under the sign-in field that has the keyboard (`PasswordAutofill`).
     var passwordSuggestions: PasswordSuggestions?
+    var contactSuggestions: ContactSuggestions?
     /// The page is being shown in another language (`PageTranslation`).
     var translation: PageTranslation?
     /// The link under the mouse, shown at the bottom of the page (see `LinkPreview`).
@@ -55,6 +55,10 @@ final class Tab: NSObject, Identifiable {
     var pdf: PDFViewer?
     /// Set while the tab is in reader mode: the article, shown over the page (see `Reader`).
     var reader: Reader?
+    /// On-device page summary and Q&A panel (`PageAssistant.swift`).
+    var pageAssistant: PageAssistant?
+    /// Thumbnail snapshot captured as the tab leaves screen for horizontal tab hover previews.
+    var previewImage: NSImage?
     /// Opened by ⌘T with the New Tab page on (`TabSettings.newTabPage`): it shows Tuff's mark
     /// until something is loaded in it.
     var isNewTabPage = false
@@ -65,18 +69,37 @@ final class Tab: NSObject, Identifiable {
     /// The page a pinned / favourite tab was pinned on: where it returns to when it is
     /// "closed", or when its icon is clicked after browsing away (see `isAwayFromHome`).
     var homeURL: URL? {
-        didSet { if homeURL != oldValue { homeLandingURL = nil } }
+        didSet {
+            if homeURL != oldValue {
+                homeLandingURL = nil
+                updateAwayFromHome()
+            }
+        }
     }
     /// Where loading `homeURL` last ended up, when the site redirected it (a sign-in hop, an
     /// added `/edit`…). Counts as being home, so a redirect alone doesn't look like browsing away.
-    var homeLandingURL: URL?
+    var homeLandingURL: URL? { didSet { updateAwayFromHome() } }
     /// The navigation in flight was started by loading `homeURL`.
     @ObservationIgnored var loadingHome = false
+    /// Avoids re-stripping a URL we already redirected to cleanly during the current navigation.
+    @ObservationIgnored var lastCleanedNavigationURL: URL?
     @ObservationIgnored private(set) var webView: TuffWebView?
     @ObservationIgnored var lastActive = Date()
     @ObservationIgnored weak var browser: BrowserState?
     @ObservationIgnored private var observations: [NSKeyValueObservation] = []
-    @ObservationIgnored private var savedInteractionState: Any?
+    @ObservationIgnored private var savedInteractionState: Data?
+    @ObservationIgnored private var cachedSessionState: Data?
+    @ObservationIgnored private var sessionStateOnDisk = false
+    @ObservationIgnored private var sessionStateNeedsWrite = false
+    @ObservationIgnored private var sessionStateVersion = 0
+    @ObservationIgnored private var sessionStateDirty = true {
+        didSet {
+            if sessionStateDirty {
+                sessionStateNeedsWrite = true
+                sessionStateVersion += 1
+            }
+        }
+    }
     /// History of the web view the tab left when it crossed into or out of an extension page
     /// (see `moveToNewWebView`). WebKit can't carry history across that boundary, so Back at the
     /// start of the new view's history puts this back instead.
@@ -173,18 +196,68 @@ final class Tab: NSObject, Identifiable {
 
     private static let audioKeyPath = "_isPlayingAudio"
 
-    /// `sessionState` is back / forward history from `sessionState` on an earlier tab (a saved
-    /// session or a closed tab); it is put back when the tab wakes.
-    init(id: UUID = UUID(), url: URL?, title: String = "", homeURL: URL? = nil, sessionState: Data? = nil) {
+    @ObservationIgnored private var sessionStatePreloading = false
+
+    private static let sessionPreloadQueue = DispatchQueue(label: "tuff.session-history.preload", qos: .userInitiated)
+
+    /// `sessionState` is back / forward history from an earlier tab; `sessionStateStored` says
+    /// its history is already in `SessionHistory/<id>.bin` and should be loaded only when used.
+    init(
+        id: UUID = UUID(), url: URL?, title: String = "", homeURL: URL? = nil,
+        sessionState: Data? = nil, sessionStateStored: Bool = false, deferFaviconHydration: Bool = false
+    ) {
         self.id = id
         self.url = url
         self.title = title
         self.homeURL = homeURL
         self.savedInteractionState = sessionState
+        self.cachedSessionState = sessionState
+        self.sessionStateOnDisk = sessionStateStored && sessionState == nil
+        self.sessionStateNeedsWrite = sessionState != nil
+        self.sessionStateDirty = false
         super.init()
+        updateAwayFromHome()
         if let url {
             favicon = InternalPage.icon(for: url) ?? FaviconStore.shared.cachedIcon(for: url)
             faviconHost = FaviconStore.siteKey(for: url)
+            if favicon == nil, !deferFaviconHydration { hydrateCachedFavicon(for: url) }
+        }
+    }
+
+    func applyBatchedFavicon(_ image: NSImage, for url: URL) {
+        guard self.url == url, favicon == nil else { return }
+        favicon = image
+        faviconHost = FaviconStore.siteKey(for: url)
+    }
+
+    /// Reads this sleeping tab's `SessionHistory/<id>.bin` off the main thread so switching to it
+    /// won't stall `wake()` with a synchronous disk read.
+    func preloadSessionStateIfNeeded() {
+        guard !isAwake, sessionStateOnDisk, savedInteractionState == nil, !sessionStatePreloading else { return }
+        sessionStatePreloading = true
+        let tabID = id
+        Self.sessionPreloadQueue.async { [weak self] in
+            let data = SessionHistory.read(tabID)
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.sessionStatePreloading = false
+                guard !self.isAwake, self.savedInteractionState == nil else { return }
+                if let data {
+                    self.savedInteractionState = data
+                    self.cachedSessionState = data
+                } else {
+                    self.sessionStateOnDisk = false
+                }
+            }
+        }
+    }
+
+    func hydrateCachedFavicon(for url: URL) {
+        let request = faviconRequest
+        FaviconStore.shared.cachedIconAsync(for: url) { [weak self] image in
+            guard let self, let image, self.faviconRequest == request, self.url == url else { return }
+            self.favicon = image
+            self.faviconHost = FaviconStore.siteKey(for: url)
         }
     }
 
@@ -203,22 +276,85 @@ final class Tab: NSObject, Identifiable {
     /// The tab's back / forward history (with scroll positions), in a form that can be saved
     /// and handed back to `init(sessionState:)`. Nil when there is nothing to keep.
     var sessionState: Data? {
-        if let webView, !awaitingExtension, webView.backForwardList.currentItem != nil {
-            return webView.interactionState as? Data
+        if sessionStateDirty {
+            sessionStateDirty = false
+            if let webView, !awaitingExtension, webView.backForwardList.currentItem != nil {
+                cachedSessionState = webView.interactionState as? Data
+            } else {
+                cachedSessionState = savedInteractionState
+            }
         }
-        return savedInteractionState as? Data
+        if cachedSessionState == nil {
+            if let savedInteractionState {
+                cachedSessionState = savedInteractionState
+            } else if sessionStateOnDisk {
+                cachedSessionState = SessionHistory.read(id)
+            }
+        }
+        return cachedSessionState
+    }
+
+    struct SessionStateSave {
+        var data: Data?
+        var stored: Bool
+        var version: Int
+    }
+
+    func sessionStateForSave() -> SessionStateSave {
+        if sessionStateDirty { _ = sessionState }
+        let data = cachedSessionState ?? savedInteractionState
+        return SessionStateSave(
+            data: sessionStateNeedsWrite ? data : nil,
+            stored: data != nil || (sessionStateOnDisk && !sessionStateNeedsWrite),
+            version: sessionStateVersion
+        )
+    }
+
+    func didPersistSessionState(_ saved: SessionStateSave) {
+        guard saved.version == sessionStateVersion else { return }
+        sessionStateNeedsWrite = false
+        sessionStateOnDisk = saved.stored
+        if !isAwake {
+            savedInteractionState = nil
+            cachedSessionState = nil
+        }
+    }
+
+    func sessionHistoryFilesRemoved() {
+        sessionStateOnDisk = false
+        if cachedSessionState != nil || savedInteractionState != nil { sessionStateNeedsWrite = true }
+    }
+
+    private func clearSavedInteractionState() {
+        savedInteractionState = nil
+        cachedSessionState = nil
+        sessionStateOnDisk = false
+    }
+
+    func markSessionStateDirty() { sessionStateDirty = true }
+
+    func refreshSessionState() {
+        guard webView != nil else { return }
+        sessionStateDirty = true
+        _ = sessionState
     }
 
     /// What the sidebar, command bar and window title show: the user's name for the tab, if
     /// it has one, else the page's.
     var displayTitle: String { customTitle ?? pageTitle }
 
-    /// A pinned tab that has been browsed away from the page it was pinned on.
-    var isAwayFromHome: Bool {
-        guard let homeURL, let url else { return false }
-        if Self.samePage(url, homeURL) { return false }
-        if let homeLandingURL, Self.samePage(url, homeLandingURL) { return false }
-        return true
+    /// A pinned tab that has been browsed away from the page it was pinned on. Recomputed only
+    /// when its URL inputs change, rather than in every row render.
+    private(set) var isAwayFromHome = false
+
+    private func updateAwayFromHome() {
+        let away: Bool
+        if let homeURL, let url {
+            away = !Self.samePage(url, homeURL) && (homeLandingURL == nil || !Self.samePage(url, homeLandingURL!))
+        } else {
+            away = false
+        }
+        if isAwayFromHome != away { isAwayFromHome = away }
     }
 
     /// Two addresses for the same page: ignores the #fragment, a trailing slash, "www." and
@@ -252,9 +388,10 @@ final class Tab: NSObject, Identifiable {
     // MARK: Lifecycle
 
     /// Creates the web view if needed and starts loading. Pass a configuration only for
-    /// `window.open` popups, where WebKit requires us to use the one it hands over.
+    /// `window.open` popups, where WebKit requires us to use the one it hands over. `request`:
+    /// what to load instead of a plain GET of `url` (its method, body and headers).
     @discardableResult
-    func wake(configuration: WKWebViewConfiguration? = nil, opener: Tab? = nil) -> TuffWebView {
+    func wake(configuration: WKWebViewConfiguration? = nil, opener: Tab? = nil, loading request: URLRequest? = nil) -> TuffWebView {
         if let webView { return webView }
         // Extension pages (options, onboarding…) only load in a web view built from that
         // extension's own configuration.
@@ -263,14 +400,24 @@ final class Tab: NSObject, Identifiable {
         extensionConfiguration.map(ExtensionCookieAccess.prepareExtensionPages)
         // Web pages use the cookies of the profile the tab belongs to.
         let store = browser?.dataStore(for: self) ?? DataStores.website
+        #if DEBUG
+        LaunchClock.mark("dataStore")
+        #endif
         let view = WebEngine.makeWebView(configuration: configuration ?? extensionConfiguration, dataStore: store)
-        // A popup's configuration is derived from its opener's, restrictions included.
+        #if DEBUG
+        LaunchClock.mark("webView")
+        #endif
+
+        // A popup's configuration is derived from its opener's, restrictions included. Its page
+        // scripts are the opener's own, so the blocker takes none away for either's sake.
+        if let configuration { ContentBlocker.shared.share(configuration.userContentController) }
         hostExtension = configuration == nil ? owner : opener?.hostExtension
         view.tab = self
         view.navigationDelegate = self
         view.uiDelegate = self
         pageZoom = CGFloat(SiteZoom.shared.zoom(for: url, incognito: browser?.isPrivate ?? false))
-        view.pageZoom = pageZoom
+        Self.applyZoomToWebView(pageZoom, to: view)
+        view.customUserAgent = SiteSettings.shared.resolvedUserAgent(for: url, incognito: browser?.isPrivate ?? false)
         siteMuted = !SiteSettings.shared.soundAllowed(for: url, incognito: browser?.isPrivate ?? false)
         if isMuted || siteMuted { Self.applyMute(true, to: view) }
         webView = view
@@ -283,18 +430,19 @@ final class Tab: NSObject, Identifiable {
                 // after launch). Loading now would fail; `rebuildForExtension()` is called
                 // once it is ready.
                 awaitingExtension = true
-            } else if let state = savedInteractionState, !InternalPage.isInternal(url) {
+            } else if let state = savedInteractionState ?? (sessionStateOnDisk ? SessionHistory.read(id) : nil), !InternalPage.isInternal(url) {
                 view.interactionState = state
-                savedInteractionState = nil
+                clearSavedInteractionState()
+                sessionStateDirty = true
                 // History that WebKit couldn't read back (from an older version, say) leaves
                 // the view empty; fall back to the page itself.
                 if view.backForwardList.currentItem == nil, let url { start(URLRequest(url: url), in: view) }
             } else if let url {
                 // Tuff's own pages (tuff://history) are built fresh each time rather than put
                 // back from saved history: a restored copy could come back blank.
-                savedInteractionState = nil
+                clearSavedInteractionState()
                 loadingHome = homeURL.map { Self.samePage(url, $0) } ?? false
-                start(URLRequest(url: url), in: view)
+                start(request ?? URLRequest(url: url), in: view)
             }
         }
         return view
@@ -304,7 +452,7 @@ final class Tab: NSObject, Identifiable {
     func rebuildForExtension() {
         guard isAwake else { return }
         // History waiting for the extension (restored at launch) is put back now.
-        if !awaitingExtension { savedInteractionState = nil }
+        if !awaitingExtension { clearSavedInteractionState() }
         awaitingExtension = false
         tearDownWebView()
         wake()
@@ -357,13 +505,10 @@ final class Tab: NSObject, Identifiable {
         pendingURL = url
         title = ""
         awaitingExtension = false
-        savedInteractionState = nil
+        clearSavedInteractionState()
         tearDownWebView()
-        let view = wake()
-        // `wake` starts a plain GET; replace it when the request carries more than that.
-        if request.httpMethod.map({ $0.uppercased() != "GET" }) ?? false || request.httpBody != nil {
-            start(request, in: view)
-        }
+        // The new view sends exactly the original request (method, body, headers), once.
+        let view = wake(loading: request)
         canGoBack = view.canGoBack || historyBeforeMove != nil
         browser?.tabDidChange(self, properties: .URL)
         emitTabReplaced()
@@ -384,7 +529,7 @@ final class Tab: NSObject, Identifiable {
     /// reloaded under that profile's store (back / forward history does not carry over).
     func moveToDataStore(_ store: WKWebsiteDataStore) {
         guard let view = webView, hostExtension == nil, view.configuration.websiteDataStore !== store else { return }
-        savedInteractionState = nil
+        clearSavedInteractionState()
         historyBeforeMove = nil
         tearDownWebView()
         wake()
@@ -402,27 +547,33 @@ final class Tab: NSObject, Identifiable {
             if resetToHome, let homeURL {
                 if url != homeURL { title = "" }
                 url = homeURL
-                savedInteractionState = nil
+                clearSavedInteractionState()
+                sessionStateDirty = true
                 historyBeforeMove = nil
             }
             return
         }
         if resetToHome {
-            savedInteractionState = nil
+            clearSavedInteractionState()
             historyBeforeMove = nil
             if let homeURL {
                 url = homeURL
                 title = ""
             }
         } else {
-            savedInteractionState = view.interactionState
+            let state = view.interactionState as? Data
+            savedInteractionState = state
+            cachedSessionState = state
+            sessionStateNeedsWrite = true
+            sessionStateVersion += 1
+            sessionStateDirty = false
         }
         tearDownWebView()
     }
 
     /// Called when the tab is closed for good.
     func tearDown() {
-        savedInteractionState = nil
+        clearSavedInteractionState()
         historyBeforeMove = nil
         tearDownWebView()
         PDFFiles.remove(pdfFiles.values)
@@ -455,11 +606,13 @@ final class Tab: NSObject, Identifiable {
         }
     }
 
+    private static let unsavedInputTrackingScript = WKUserScript(
+        source: contentEditableTrackingSource, injectionTime: .atDocumentStart,
+        forMainFrameOnly: true, in: WebEngine.scriptWorld
+    )
+
     static func installUnsavedInputTracking(into controller: WKUserContentController) {
-        controller.addUserScript(WKUserScript(
-            source: contentEditableTrackingSource, injectionTime: .atDocumentStart,
-            forMainFrameOnly: true, in: WebEngine.scriptWorld
-        ))
+        controller.addUserScript(unsavedInputTrackingScript)
     }
 
     private static let contentEditableTrackingSource = """
@@ -553,6 +706,10 @@ final class Tab: NSObject, Identifiable {
     }
 
     private func tearDownWebView() {
+        if savedInteractionState == nil {
+            cachedSessionState = nil
+            sessionStateDirty = true
+        }
         resolvePermission(granted: nil)
         // Dialogs still waiting for the tab to be shown are answered "Cancel".
         let waiters = dialogWaiters
@@ -577,11 +734,16 @@ final class Tab: NSObject, Identifiable {
         view.navigationDelegate = nil
         view.uiDelegate = nil
         ExtensionDebugger.shared.webViewWillTearDown(view)
+        ExtensionExternalMessaging.shared.pageGone(view)
+        ExtensionContentScripts.shared.pageGone(view)
+        ExtensionMenus.shared.pageGone(view)
+        WebNotifications.pageGone(view)
         view.removeFromSuperview()
         webView = nil
+        pageAssistant = nil
+        previewImage = nil
         isAwake = false
         isLoading = false
-        progress = 0
         isPlayingAudio = false
         isInPictureInPicture = false
         hasOnlySecureContent = true
@@ -593,6 +755,18 @@ final class Tab: NSObject, Identifiable {
         headerColor = nil
         canGoBack = false
         canGoForward = false
+    }
+
+    /// Captures a lightweight thumbnail of the page as it leaves the screen for horizontal tab
+    /// hover previews. No-op for sleeping tabs or tiny/offscreen views.
+    func capturePreviewSnapshot() {
+        guard isAwake, let webView, webView.bounds.width >= 40, webView.bounds.height >= 40 else { return }
+        let config = WKSnapshotConfiguration()
+        config.snapshotWidth = 240
+        webView.takeSnapshot(with: config) { [weak self] image, _ in
+            guard let self, let image else { return }
+            self.previewImage = image
+        }
     }
 
     private func observe(_ view: TuffWebView) {
@@ -626,9 +800,6 @@ final class Tab: NSObject, Identifiable {
             },
             view.observe(\.themeColor, options: [.new]) { [weak self] _, _ in
                 self?.refreshHeaderColor()
-            },
-            view.observe(\.estimatedProgress, options: [.new]) { [weak self] view, _ in
-                self?.progress = view.estimatedProgress
             },
             view.observe(\.isLoading, options: [.new]) { [weak self] view, _ in
                 guard let self else { return }
@@ -687,7 +858,6 @@ final class Tab: NSObject, Identifiable {
         var parts = [displayTitle.isEmpty ? (url?.displayHost ?? "New Tab") : displayTitle]
         if cameraInUse || microphoneInUse { parts.append(cameraInUse ? "using camera" : "using microphone") }
         if isMuted { parts.append("muted") } else if isPlayingAudio { parts.append("playing audio") }
-        if isLoading { parts.append("loading") }
         if !isAwake { parts.append("unloaded") }
         return parts.joined(separator: ", ")
     }
@@ -735,7 +905,7 @@ final class Tab: NSObject, Identifiable {
         }
         self.url = url
         pendingURL = url
-        savedInteractionState = nil
+        clearSavedInteractionState()
         loadingHome = homeURL.map { Self.samePage(url, $0) } ?? false
         if let webView {
             start(URLRequest(url: url), in: webView)
@@ -793,12 +963,23 @@ final class Tab: NSObject, Identifiable {
             return
         }
         // At the start of this web view's history: back to the one the tab came from.
+        returnToHistoryBeforeMove()
+    }
+
+    /// Puts back the web view (and history) the tab had before `moveToNewWebView`.
+    private func returnToHistoryBeforeMove() {
         guard let previous = historyBeforeMove else { return }
         historyBeforeMove = nil
         if let url = previous.url { self.url = url }
         title = ""
         awaitingExtension = false
-        savedInteractionState = previous.state
+        let state = previous.state as? Data
+        savedInteractionState = state
+        cachedSessionState = state
+        sessionStateOnDisk = false
+        sessionStateNeedsWrite = true
+        sessionStateVersion += 1
+        sessionStateDirty = false
         tearDownWebView()
         let view = wake()
         if previous.skipCurrent, view.canGoBack { view.goBack() }
@@ -813,6 +994,41 @@ final class Tab: NSObject, Identifiable {
             return
         }
         webView.goForward()
+    }
+
+    /// One page in the menu Back / Forward show when held down.
+    struct HistoryStep {
+        let title: String
+        let url: URL
+        /// Nil for the page the tab had before it moved to a new web view (`historyBeforeMove`).
+        fileprivate let item: WKBackForwardListItem?
+    }
+
+    /// The pages Back (or Forward) goes through, nearest first. Extra entries for the PDF on show
+    /// are left out, as `goBack` / `goForward` skip them.
+    func historySteps(forward: Bool) -> [HistoryStep] {
+        if pdfAwaitingCommit { return [] }
+        var steps: [HistoryStep] = []
+        if let list = webView?.backForwardList {
+            let items = forward ? list.forwardList : list.backList.reversed()
+            let pdfKey = pdf.map { PDFViewer.key($0.url) }
+            for item in items where pdfKey == nil || PDFViewer.key(item.url) != pdfKey {
+                steps.append(HistoryStep(title: item.title ?? "", url: item.url, item: item))
+            }
+        }
+        if !forward, let previous = historyBeforeMove, let url = previous.url {
+            steps.append(HistoryStep(title: "", url: url, item: nil))
+        }
+        return steps
+    }
+
+    /// Goes straight to a page from `historySteps`.
+    func go(to step: HistoryStep) {
+        if let item = step.item {
+            webView?.go(to: item)
+        } else {
+            returnToHistoryBeforeMove()
+        }
     }
 
     /// The page zoom levels ⌘+ / ⌘- step through, as in Safari and Chrome.
@@ -912,7 +1128,7 @@ final class Tab: NSObject, Identifiable {
         let old = pageZoom
         let changed = level != pageZoom
         pageZoom = level
-        if let webView, webView.pageZoom != level { webView.pageZoom = level }
+        if let webView { Self.applyZoomToWebView(level, to: webView) }
         guard changed else { return }
         browser?.tabDidChange(self, properties: .zoomFactor)
         // WebKit has no tabs.onZoomChange; Tuff sends it with the tab's zoom settings.
@@ -920,6 +1136,24 @@ final class Tab: NSObject, Identifiable {
             "oldZoomFactor": Double(old), "newZoomFactor": Double(level),
             "zoomSettings": zoomSettingsDictionary,
         ], tabs: ["tabId": self])
+    }
+
+    /// Applies either full-page zoom (`pageZoom`) or WebKit's text-only zoom (`_setTextZoomFactor:`)
+    /// according to `AppSettings.shared.advanced.textOnlyZoom`.
+    static func applyZoomToWebView(_ level: CGFloat, to webView: WKWebView) {
+        let textOnly = AppSettings.shared.advanced.textOnlyZoom
+        let textZoomSel = NSSelectorFromString("_setTextZoomFactor:")
+        if textOnly, webView.responds(to: textZoomSel), let imp = webView.method(for: textZoomSel) {
+            if webView.pageZoom != 1 { webView.pageZoom = 1 }
+            typealias Fn = @convention(c) (AnyObject, Selector, Double) -> Void
+            unsafeBitCast(imp, to: Fn.self)(webView, textZoomSel, Double(level))
+        } else {
+            if webView.responds(to: textZoomSel), let imp = webView.method(for: textZoomSel) {
+                typealias Fn = @convention(c) (AnyObject, Selector, Double) -> Void
+                unsafeBitCast(imp, to: Fn.self)(webView, textZoomSel, 1.0)
+            }
+            if webView.pageZoom != level { webView.pageZoom = level }
+        }
     }
 
     /// Mutes or unmutes the tab. A sleeping tab remembers it and is muted again when it wakes.

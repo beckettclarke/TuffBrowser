@@ -211,7 +211,9 @@ enum DataStores {
     /// Deletes a profile's store from disk. WebKit refuses while a web view still uses it, so
     /// this waits until the profile's tabs have gone.
     static func removeStore(forProfile id: UUID, attempts: Int = 5) {
-        profileStores[id] = nil
+        if let store = profileStores.removeValue(forKey: id) {
+            DownloadManager.shared.releaseHelpers { $0 === store }
+        }
         DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
             WKWebsiteDataStore.remove(forIdentifier: identifier(forProfile: id)) { error in
                 guard error != nil, attempts > 1 else { return }
@@ -239,17 +241,34 @@ enum DataStores {
 /// Coalesces bursts of calls into one, on the main queue.
 final class Debouncer {
     private var work: DispatchWorkItem?
+    private var firstSchedule: Date?
     private let delay: TimeInterval
-    init(delay: TimeInterval) { self.delay = delay }
-
-    func schedule(_ block: @escaping () -> Void) {
-        work?.cancel()
-        let item = DispatchWorkItem(block: block)
-        work = item
-        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: item)
+    private let maximumWait: TimeInterval?
+    init(delay: TimeInterval, maximumWait: TimeInterval? = nil) {
+        self.delay = delay
+        self.maximumWait = maximumWait
     }
 
-    func cancel() { work?.cancel() }
+    func schedule(_ block: @escaping () -> Void) {
+        let now = Date()
+        let first = firstSchedule ?? now
+        firstSchedule = first
+        work?.cancel()
+        let item = DispatchWorkItem { [weak self] in
+            self?.work = nil
+            self?.firstSchedule = nil
+            block()
+        }
+        work = item
+        let wait = maximumWait.map { min(delay, max(0, first.timeIntervalSince(now) + $0)) } ?? delay
+        DispatchQueue.main.asyncAfter(deadline: .now() + wait, execute: item)
+    }
+
+    func cancel() {
+        work?.cancel()
+        work = nil
+        firstSchedule = nil
+    }
 }
 
 // MARK: - SwiftUI building blocks
@@ -574,6 +593,45 @@ private final class MiddleClickRouter {
     private func target(at event: NSEvent) -> MiddleClickTarget? {
         let live = targets.values.compactMap(\.target).filter { $0.contains(event) }
         return live.first(where: \.hovered) ?? live.first { $0.isUncovered(at: event) }
+    }
+}
+
+/// Text to look for in a great many others, compared byte for byte.
+///
+/// `String.contains` goes through Foundation's general search, a few microseconds each time:
+/// looking through 20,000 pages of history for what was typed took 70–150 ms a keystroke. Both
+/// sides must already be in the same case (and the same Unicode form, as text that has only
+/// been lowercased is).
+struct ByteNeedle {
+    private let bytes: ContiguousArray<UInt8>
+
+    init(_ text: String) {
+        bytes = ContiguousArray(text.utf8)
+    }
+
+    var isEmpty: Bool { bytes.isEmpty }
+
+    func isIn(_ text: String) -> Bool {
+        if bytes.isEmpty { return true }
+        let found = text.utf8.withContiguousStorageIfAvailable { hay -> Bool in
+            guard hay.count >= bytes.count, let base = hay.baseAddress else { return false }
+            return bytes.withUnsafeBufferPointer { needle in
+                memmem(base, hay.count, needle.baseAddress, needle.count) != nil
+            }
+        }
+        // Text that isn't stored as UTF-8 (bridged from Objective-C): the slow way.
+        return found ?? text.contains(String(decoding: bytes, as: UTF8.self))
+    }
+
+    func isPrefix(of text: String) -> Bool {
+        if bytes.isEmpty { return true }
+        let found = text.utf8.withContiguousStorageIfAvailable { hay -> Bool in
+            guard hay.count >= bytes.count, let base = hay.baseAddress else { return false }
+            return bytes.withUnsafeBufferPointer { needle in
+                memcmp(base, needle.baseAddress, needle.count) == 0
+            }
+        }
+        return found ?? text.hasPrefix(String(decoding: bytes, as: UTF8.self))
     }
 }
 

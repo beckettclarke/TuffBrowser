@@ -36,6 +36,14 @@ enum TabLayout: String, Codable, CaseIterable, Identifiable {
     var symbol: String { self == .vertical ? "sidebar.left" : "rectangle.topthird.inset.filled" }
 }
 
+/// Which edge of the window the vertical sidebar sits on.
+enum SidebarSide: String, Codable, CaseIterable, Identifiable {
+    case left, right
+    var id: String { rawValue }
+    var label: String { self == .left ? "Left" : "Right" }
+    var symbol: String { self == .left ? "sidebar.left" : "sidebar.right" }
+}
+
 enum AppearanceMode: String, Codable, CaseIterable, Identifiable {
     case auto, light, dark
     var id: String { rawValue }
@@ -172,6 +180,9 @@ struct BehaviorSettings: Codable, Equatable {
     var confirmQuit = false
     /// Float the collapsed sidebar over the page when the pointer touches the window's left edge.
     var peekSidebarOnEdge = true
+    /// Right-clicking a page shows the standard macOS menu; off (the default), Tuff's own card
+    /// (`PageContextMenu`).
+    var nativeContextMenu = false
 }
 
 struct TabSettings: Codable, Equatable {
@@ -179,6 +190,8 @@ struct TabSettings: Codable, Equatable {
     var layout: TabLayout = .vertical
     /// The same choice for Incognito windows.
     var incognitoLayout: TabLayout = .vertical
+    /// Which edge of the window holds the vertical sidebar.
+    var sidebarSide: SidebarSide = .left
     var newTabPosition: NewTabPosition = .top
     var afterClose: AfterCloseSelection = .below
     /// ⌘-click opens links in the foreground (⇧ flips it either way).
@@ -197,6 +210,26 @@ struct TabSettings: Codable, Equatable {
     var newTabPageHorizontal = true
     var newTabPageVertical = false
 
+    init() {}
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let d = Self()
+        layout = try c.decodeIfPresent(TabLayout.self, forKey: .layout) ?? d.layout
+        incognitoLayout = try c.decodeIfPresent(TabLayout.self, forKey: .incognitoLayout) ?? d.incognitoLayout
+        sidebarSide = try c.decodeIfPresent(SidebarSide.self, forKey: .sidebarSide) ?? d.sidebarSide
+        newTabPosition = try c.decodeIfPresent(NewTabPosition.self, forKey: .newTabPosition) ?? d.newTabPosition
+        afterClose = try c.decodeIfPresent(AfterCloseSelection.self, forKey: .afterClose) ?? d.afterClose
+        foregroundLinks = try c.decodeIfPresent(Bool.self, forKey: .foregroundLinks) ?? d.foregroundLinks
+        closeIdleAfterHours = try c.decodeIfPresent(Int.self, forKey: .closeIdleAfterHours) ?? d.closeIdleAfterHours
+        alwaysShowCloseButton = try c.decodeIfPresent(Bool.self, forKey: .alwaysShowCloseButton) ?? d.alwaysShowCloseButton
+        compactRows = try c.decodeIfPresent(Bool.self, forKey: .compactRows) ?? d.compactRows
+        autoPictureInPicture = try c.decodeIfPresent(Bool.self, forKey: .autoPictureInPicture) ?? d.autoPictureInPicture
+        showBookmarksBar = try c.decodeIfPresent(Bool.self, forKey: .showBookmarksBar) ?? d.showBookmarksBar
+        newTabPageHorizontal = try c.decodeIfPresent(Bool.self, forKey: .newTabPageHorizontal) ?? d.newTabPageHorizontal
+        newTabPageVertical = try c.decodeIfPresent(Bool.self, forKey: .newTabPageVertical) ?? d.newTabPageVertical
+    }
+
     func newTabPage(for layout: TabLayout) -> Bool {
         layout == .horizontal ? newTabPageHorizontal : newTabPageVertical
     }
@@ -213,6 +246,20 @@ struct SearchSettings: Codable, Equatable {
 struct ModSettings: Codable, Equatable {
     /// DuckDuckGo-style `!bangs` in the command bar: `!yt cats` searches YouTube.
     var bangs = true
+    /// Strip `utm_*`, `fbclid`, `gclid` and other tracking parameters from clicked links.
+    var stripTrackingParams = true
+    /// Hide cookie-consent banners via uBO's cookie/annoyances list (off by default).
+    var hideCookieBanners = false
+
+    init() {}
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let d = Self()
+        bangs = try c.decodeIfPresent(Bool.self, forKey: .bangs) ?? d.bangs
+        stripTrackingParams = try c.decodeIfPresent(Bool.self, forKey: .stripTrackingParams) ?? d.stripTrackingParams
+        hideCookieBanners = try c.decodeIfPresent(Bool.self, forKey: .hideCookieBanners) ?? d.hideCookieBanners
+    }
 }
 
 struct PrivacySettings: Codable, Equatable {
@@ -230,6 +277,8 @@ struct PrivacySettings: Codable, Equatable {
     var httpsOnly = false
     /// Offer to save passwords, and suggest saved ones in sign-in forms (`PasswordAutofill`).
     var passwords = true
+    /// Offer contact details (name, email, phone, address) from your macOS Me card (`ContactAutofill`).
+    var contactAutofill = false
     /// When a page's language isn't on this Mac: ask, download it, or use Google Translate.
     var translationFallback: TranslationFallback = .ask
     var fraudWarnings = true
@@ -258,6 +307,7 @@ extension PrivacySettings {
         upgradeToHTTPS = try c.decodeIfPresent(Bool.self, forKey: .upgradeToHTTPS) ?? d.upgradeToHTTPS
         httpsOnly = try c.decodeIfPresent(Bool.self, forKey: .httpsOnly) ?? d.httpsOnly
         passwords = try c.decodeIfPresent(Bool.self, forKey: .passwords) ?? d.passwords
+        contactAutofill = try c.decodeIfPresent(Bool.self, forKey: .contactAutofill) ?? d.contactAutofill
         translationFallback = try c.decodeIfPresent(TranslationFallback.self, forKey: .translationFallback) ?? d.translationFallback
         fraudWarnings = try c.decodeIfPresent(Bool.self, forKey: .fraudWarnings) ?? d.fraudWarnings
         autoplay = try c.decodeIfPresent(AutoplayPolicy.self, forKey: .autoplay) ?? d.autoplay
@@ -284,12 +334,28 @@ struct DownloadSettings: Codable, Equatable {
 
 struct AdvancedSettings: Codable, Equatable {
     var defaultZoom: Double = 1
+    var textOnlyZoom = false
     var minimumFontSize: Double = 0
     var userAgent: UserAgentMode = .safari
     var customUserAgent = ""
     var swipeNavigation = true
     var linkPreviews = true
     var webInspector = true
+
+    init() {}
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let d = Self()
+        defaultZoom = try c.decodeIfPresent(Double.self, forKey: .defaultZoom) ?? d.defaultZoom
+        textOnlyZoom = try c.decodeIfPresent(Bool.self, forKey: .textOnlyZoom) ?? d.textOnlyZoom
+        minimumFontSize = try c.decodeIfPresent(Double.self, forKey: .minimumFontSize) ?? d.minimumFontSize
+        userAgent = try c.decodeIfPresent(UserAgentMode.self, forKey: .userAgent) ?? d.userAgent
+        customUserAgent = try c.decodeIfPresent(String.self, forKey: .customUserAgent) ?? d.customUserAgent
+        swipeNavigation = try c.decodeIfPresent(Bool.self, forKey: .swipeNavigation) ?? d.swipeNavigation
+        linkPreviews = try c.decodeIfPresent(Bool.self, forKey: .linkPreviews) ?? d.linkPreviews
+        webInspector = try c.decodeIfPresent(Bool.self, forKey: .webInspector) ?? d.webInspector
+    }
 
     static var chromeUserAgent: String {
         let major = currentMajorVersion(known: 142, releasedOn: (2025, 10, 28))
@@ -410,13 +476,38 @@ final class AppSettings {
         didSet {
             guard privacy != oldValue else { return }
             persist(Self.privacyKey)
-            webSettingsChanged()
+            let webChanged = privacy.javaScript != oldValue.javaScript
+                || privacy.blockPopups != oldValue.blockPopups
+                || privacy.blockCrossSiteCookies != oldValue.blockCrossSiteCookies
+                || privacy.upgradeToHTTPS != oldValue.upgradeToHTTPS
+                || privacy.httpsOnly != oldValue.httpsOnly
+                || privacy.passwords != oldValue.passwords
+                || privacy.fraudWarnings != oldValue.fraudWarnings
+                || privacy.autoplay != oldValue.autoplay
+                || privacy.rememberMediaPermissions != oldValue.rememberMediaPermissions
+                || privacy.blockLocationRequests != oldValue.blockLocationRequests
+            if webChanged {
+                for tab in BrowserState.all.flatMap(\.allTabs) {
+                    if let view = tab.webView { WebEngine.applyLiveSettings(to: view) }
+                }
+            }
+            if privacy.blockAds != oldValue.blockAds || privacy.adBlockAllowlist != oldValue.adBlockAllowlist {
+                ContentBlocker.shared.settingsChanged()
+            }
             if !privacy.shareUsageStats { Analytics.forgetID() }
         }
     }
     var downloads: DownloadSettings { didSet { if downloads != oldValue { persist(Self.downloadsKey) } } }
     var advanced: AdvancedSettings { didSet { if advanced != oldValue { persist(Self.advancedKey); webSettingsChanged() } } }
-    var mods: ModSettings { didSet { if mods != oldValue { persist(Self.modsKey) } } }
+    var mods: ModSettings {
+        didSet {
+            guard mods != oldValue else { return }
+            persist(Self.modsKey)
+            if mods.hideCookieBanners != oldValue.hideCookieBanners {
+                ContentBlocker.shared.settingsChanged()
+            }
+        }
+    }
 
     /// Groups changed since the last write. Dragging a slider or the sidebar's edge changes a
     /// setting on every mouse event; they are written once, when the changes stop coming.

@@ -309,6 +309,24 @@ final class ExtensionResourceTests: XCTestCase {
         XCTAssertEqual(ExtensionDownloads.chromeItem(item)["error"] as? String, "Server failed")
     }
 
+    func testDownloadListAndPersistenceAvoidInlineURLPayloads() {
+        let small = URL(string: "data:image/png;base64,AAAA")!
+        XCTAssertEqual(DownloadManager.persistenceFields(url: small, retryable: true).url, small)
+
+        let large = URL(string: "data:image/png;base64," + String(repeating: "A", count: 70 * 1024))!
+        let fields = DownloadManager.persistenceFields(url: large, retryable: true)
+        XCTAssertNil(fields.url)
+        XCTAssertFalse(fields.retryable)
+
+        let item = DownloadItem(filename: "image.png")
+        item.url = large
+        XCTAssertEqual(DownloadsWebPage.dict(item)["url"] as? String, "")
+        let web = URL(string: "https://example.com/image.png")!
+        item.url = web
+        XCTAssertEqual(DownloadsWebPage.dict(item)["url"] as? String, web.absoluteString)
+        XCTAssertEqual(DownloadManager.persistenceFields(url: web, retryable: true).url, web)
+    }
+
     /// Clearing a failed download that was replacing a file deletes only its temporary file,
     /// never the user's file at the destination, including after a relaunch from an older list.
     func testClearingFailedOverwriteKeepsOriginalFile() throws {
@@ -450,6 +468,150 @@ final class ExtensionAPITests: XCTestCase {
         XCTAssertEqual(ExtensionAPIPermissions.required(namespace: "__events", method: "subscribe", args: ["event": "history.onVisited"]), "history")
         XCTAssertNil(ExtensionAPIPermissions.required(namespace: "__events", method: "subscribe", args: ["event": "tabs.onZoomChange"]))
         XCTAssertNil(ExtensionAPIPermissions.required(namespace: "tabs", method: "extras"))
+    }
+
+    func testExtensionDownloadRequestOptions() throws {
+        let url = URL(string: "https://example.com/report")!
+        let post = try ExtensionDownloads.request(url: url, options: [
+            "method": "post", "body": "a=1", "headers": [["name": "X-Token", "value": "abc"]],
+        ])
+        XCTAssertEqual(post.httpMethod, "POST")
+        XCTAssertEqual(post.httpBody, Data("a=1".utf8))
+        XCTAssertEqual(post.value(forHTTPHeaderField: "X-Token"), "abc")
+        XCTAssertEqual(try ExtensionDownloads.request(url: url, options: [:]).httpMethod, "GET")
+        XCTAssertThrowsError(try ExtensionDownloads.request(url: url, options: ["method": "PUT"]))
+        XCTAssertThrowsError(try ExtensionDownloads.request(url: url, options: ["body": "x"]))
+        XCTAssertThrowsError(try ExtensionDownloads.request(url: url, options: ["headers": [["name": "Cookie", "value": "a=b"]]]))
+        XCTAssertThrowsError(try ExtensionDownloads.request(url: url, options: ["headers": [["name": "Sec-Fetch-Mode", "value": "x"]]]))
+        XCTAssertThrowsError(try ExtensionDownloads.request(url: url, options: ["headers": [["name": "X-A", "value": "a\r\nB: c"]]]))
+        XCTAssertThrowsError(try ExtensionDownloads.request(url: URL(string: "file:///etc/passwd")!, options: [:]))
+    }
+
+    func testIncognitoSiteOverridesKeepFollowingNormalSettings() {
+        let settings = SiteSettings.shared
+        let key = "overlay-\(UUID().uuidString.prefix(8).lowercased()).example"
+        let url = URL(string: "https://\(key)/page")
+        defer {
+            settings.remove(site: key)
+            settings.forgetIncognito()
+        }
+        settings.update(key: key, incognito: false) { $0.javaScript = false }
+        settings.update(key: key, incognito: true) { $0.images = false }
+        // A later normal change still reaches Incognito; Incognito's own choice stays its own.
+        settings.update(key: key, incognito: false) { $0.javaScript = true; $0.popups = false }
+        let incognito = settings.entry(for: url, incognito: true)
+        XCTAssertEqual(incognito.javaScript, true)
+        XCTAssertEqual(incognito.popups, false)
+        XCTAssertEqual(incognito.images, false)
+        XCTAssertNil(settings.entry(for: url, incognito: false).images)
+        XCTAssertEqual(settings.incognitoOverrides(for: url).images, false)
+        XCTAssertNil(settings.incognitoOverrides(for: url).javaScript)
+        // Incognito-only blocking never reaches normal windows' rules.
+        let quoted = NSRegularExpression.escapedPattern(for: key)
+        let mentions: ([[String: Any]]) -> Bool = { rules in
+            rules.contains { (($0["trigger"] as? [String: Any])?["if-top-url"] as? [String])?.contains { $0.contains(quoted) } == true }
+        }
+        XCTAssertTrue(mentions(settings.contentRulesJSON(incognito: true)))
+        XCTAssertFalse(mentions(settings.contentRulesJSON(incognito: false)))
+        settings.forgetIncognito()
+        XCTAssertNil(settings.entry(for: url, incognito: true).images)
+        XCTAssertFalse(mentions(settings.contentRulesJSON(incognito: true)))
+    }
+
+    func testSessionOnlyCookieMatching() {
+        func cookie(_ domain: String, secure: Bool) -> HTTPCookie {
+            var properties: [HTTPCookiePropertyKey: Any] = [.domain: domain, .path: "/", .name: "a", .value: "b"]
+            if secure { properties[.secure] = "TRUE" }
+            return HTTPCookie(properties: properties)!
+        }
+        XCTAssertEqual(SiteSettings.cookieOrigin(cookie(".example.com", secure: true))?.absoluteString, "https://example.com/")
+        XCTAssertEqual(SiteSettings.cookieOrigin(cookie("example.com", secure: false))?.absoluteString, "http://example.com/")
+
+        let settings = SiteSettings.shared
+        let base = "quit-\(UUID().uuidString.prefix(8).lowercased()).example"
+        let httpOnlyRule = "http://\(base)/*"
+        defer {
+            settings.remove(site: httpOnlyRule)
+            settings.remove(site: "keep.\(base)")
+            settings.remove(site: base)
+        }
+        // An http:-only rule covers the site's non-Secure cookies, not its Secure ones.
+        settings.update(key: httpOnlyRule, incognito: false) { $0.cookies = "session_only" }
+        XCTAssertTrue(settings.clearsAtQuit(cookie(base, secure: false)))
+        XCTAssertFalse(settings.clearsAtQuit(cookie(base, secure: true)))
+        // A more specific "allow" wins over a broader "until quit".
+        settings.update(key: base, incognito: false) { $0.cookies = "session_only" }
+        settings.update(key: "keep.\(base)", incognito: false) { $0.cookies = "allow" }
+        XCTAssertTrue(settings.clearsAtQuit(cookie(".shop.\(base)", secure: true)))
+        XCTAssertFalse(settings.clearsAtQuit(cookie("keep.\(base)", secure: true)))
+    }
+
+    func testHeldExtensionEventsAreBoundedAndDropped() {
+        let push = ExtensionEventPush.shared
+        let id = "held-\(UUID().uuidString)"
+        defer { push.extensionUnloaded(id) }
+        for n in 0..<(ExtensionEventPush.heldLimit + 20) {
+            push.emitWhenListening(ExtensionExternalMessaging.event, args: [n], to: id, extra: ["externalRequest": n])
+        }
+        XCTAssertEqual(push.heldCount(for: id), ExtensionEventPush.heldLimit)
+        push.dropHeld(extensionID: id) { ($0.extra["externalRequest"] as? Int) == ExtensionEventPush.heldLimit + 19 }
+        XCTAssertEqual(push.heldCount(for: id), ExtensionEventPush.heldLimit - 1)
+        push.dropHeld(extensionID: id) { _ in true }
+        XCTAssertEqual(push.heldCount(for: id), 0)
+    }
+
+    func testNavigationHeaderEffects() {
+        let original = [["name": "Content-Type", "value": "text/plain"], ["name": "Content-Security-Policy", "value": "default-src 'self'"]]
+        var modified = original.filter { $0["name"] != "Content-Security-Policy" }
+        modified[0]["value"] = "text/html; charset=utf-8"
+        modified.append(["name": "Set-Cookie", "value": "a=1; Path=/"])
+        let effects = ExtensionWebRequestBlocking.navigationHeaderEffects(original: original, modified: modified)
+        XCTAssertFalse(effects.download)
+        XCTAssertEqual(effects.addedCookies, ["a=1; Path=/"])
+        XCTAssertEqual(effects.contentType, "text/html; charset=utf-8")
+        XCTAssertEqual(effects.ignored, ["content-security-policy"])
+
+        let attachment = ExtensionWebRequestBlocking.navigationHeaderEffects(
+            original: original, modified: original + [["name": "Content-Disposition", "value": "attachment; filename=a.txt"]])
+        XCTAssertTrue(attachment.download)
+        XCTAssertTrue(attachment.ignored.isEmpty)
+        XCTAssertTrue(ExtensionWebRequestBlocking.navigationHeaderEffects(original: original, modified: original).ignored.isEmpty)
+    }
+
+    func testImportedBookmarksMergeIntoBookmarks() {
+        let page = { (title: String, url: String) in ImportedBookmark(title: title, url: URL(string: url)) }
+        var imported = ImportedBookmarks()
+        imported.bar = [
+            page("Apple", "https://apple.com/"),
+            ImportedBookmark(title: "Work", url: nil, children: [page("Docs", "https://docs.example/a"), page("Wiki", "https://wiki.example/")]),
+        ]
+        imported.roots = [ImportedBookmark(title: "Other Bookmarks", url: nil, children: [page("News", "https://news.example/")])]
+        let existing = [
+            Bookmark(title: "Apple", url: URL(string: "https://APPLE.com")),
+            Bookmark(title: "work", url: nil, children: [Bookmark(title: "Wiki", url: URL(string: "https://wiki.example"))]),
+        ]
+        let first = BrowserImporter.merge(imported, into: existing)
+        XCTAssertEqual(first.added, 2)
+        XCTAssertEqual(first.list.count, 3)
+        XCTAssertEqual(first.list[1].children.compactMap(\.url?.absoluteString), ["https://wiki.example", "https://docs.example/a"])
+        XCTAssertEqual(first.list[2].title, "Other Bookmarks")
+        XCTAssertEqual(first.list[2].children.first?.url?.absoluteString, "https://news.example/")
+        // Importing again adds nothing.
+        let again = BrowserImporter.merge(imported, into: first.list)
+        XCTAssertEqual(again.added, 0)
+        XCTAssertEqual(again.list, first.list)
+    }
+
+    func testMenuBridgeNeedsMenusPermission() {
+        for method in ["registerItem", "removeItem", "overrideContext"] {
+            XCTAssertEqual(ExtensionAPIPermissions.required(namespace: "menus", method: method), "menus")
+        }
+        XCTAssertEqual(ExtensionAPIPermissions.event("menus.onShown"), "menus")
+        XCTAssertFalse(ExtensionAPIPermissions.granted("menus", in: [.tabs, .storage]))
+        XCTAssertTrue(ExtensionAPIPermissions.granted("menus", in: [.menus]))
+        XCTAssertTrue(ExtensionAPIPermissions.granted("menus", in: [.contextMenus]))
+        XCTAssertTrue(ExtensionAPIPermissions.granted("history", in: [WKWebExtension.Permission(rawValue: "history")]))
+        XCTAssertFalse(ExtensionAPIPermissions.granted("history", in: [.contextMenus]))
     }
 
     func testContentSettingsPatterns() throws {
@@ -607,6 +769,55 @@ final class HistoryStoreTests: XCTestCase {
         XCTAssertEqual(store.browse(HistoryStore.Filter(), offset: 0, limit: 20, profileID: profile).total, 1)
         store.deleteVisit(url: url, at: yesterday.timeIntervalSince1970 * 1000, profileID: profile)
         XCTAssertEqual(store.chromeVisits(for: url, profileID: profile).count, 0)
+    }
+
+    func testLegacyAdoptionWaitsForTheHistoryRead() throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("tuff-history-\(UUID().uuidString)")
+        var store: HistoryStore! = HistoryStore(file: file, loadInBackground: false)
+        defer {
+            store = nil
+            try? FileManager.default.removeItem(at: file)
+        }
+        try Data("not ready".utf8).write(to: file)
+        let profile = UUID()
+        store.adoptLegacyEntries(profileID: profile)
+
+        // If adoption had forced a read above, this later valid read would never happen.
+        let entry = HistoryEntry(url: URL(string: "https://example.com/legacy")!, title: "Legacy", lastVisit: Date(), visits: 1)
+        try JSONEncoder().encode([entry]).write(to: file)
+        XCTAssertEqual(store.count(profileID: profile), 1)
+        XCTAssertEqual(store.entries(profileID: profile).first?.title, "Legacy")
+    }
+
+    func testHistoryIndexStaysConsistentAndVisitDatesAreBounded() {
+        let original = AppSettings.shared.privacy
+        var privacy = original
+        privacy.saveHistory = true
+        AppSettings.shared.privacy = privacy
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("tuff-history-\(UUID().uuidString)")
+        var store: HistoryStore! = HistoryStore(file: file, loadInBackground: false)
+        defer {
+            store = nil
+            AppSettings.shared.privacy = original
+            try? FileManager.default.removeItem(at: file)
+        }
+        let profile = UUID()
+        let url = URL(string: "https://example.com/popular")!
+        let now = Date()
+        let dates = (0..<120).map { now.addingTimeInterval(TimeInterval(-$0)) }
+        store.merge([HistoryEntry(url: url, title: "Original", lastVisit: now, visits: 120, visitDates: dates)], profileID: profile)
+        XCTAssertEqual(store.entries(profileID: profile).first?.visits, 120)
+        XCTAssertEqual(store.chromeVisits(for: url, profileID: profile).count, HistoryEntry.visitDateLimit)
+        XCTAssertEqual(store.hostCompletion(for: "exam", profileID: profile), "example.com")
+        XCTAssertEqual(store.search("Original", profileID: profile).count, 1)
+        XCTAssertEqual(store.topSites(profileID: profile).count, 1)
+
+        store.updateTitle(url: url, title: "Renamed", profileID: profile)
+        XCTAssertEqual(store.search("Renamed", profileID: profile).count, 1)
+        XCTAssertEqual(store.topSites(profileID: profile).first?["title"] as? String, "Renamed")
+        store.deleteUrl(url, profileID: profile)
+        XCTAssertNil(store.hostCompletion(for: "exam", profileID: profile))
+        XCTAssertTrue(store.topSites(profileID: profile).isEmpty)
     }
 }
 
@@ -852,8 +1063,8 @@ final class ContentBlockerFilterTests: XCTestCase {
 
     func testGenericCosmeticExceptionRestoresItsExcludedSubdomain() throws {
         let rules = try rules("""
-        ##.advert
-        a.example,~allowed.a.example#@#.advert
+        ##[data-advert]
+        a.example,~allowed.a.example#@#[data-advert]
         """)
         XCTAssertEqual(rules.count, 2)
         let generic = try XCTUnwrap(rules.first { trigger($0)?["unless-domain"] != nil })
@@ -868,9 +1079,9 @@ final class ContentBlockerFilterTests: XCTestCase {
         let rules = try rules("""
         news.example##.advert
         a.example,~allowed.a.example##.banner
-        ##.sponsor
-        b.example#@#.sponsor
-        ##.plain
+        ##[data-sponsor]
+        b.example#@#[data-sponsor]
+        ##[data-plain]
         """)
         let hiding = rules.filter { type($0) == "css-display-none" && trigger($0)?.count ?? 0 > 1 }
         XCTAssertEqual(hiding.count, 3)
@@ -895,10 +1106,15 @@ final class ContentBlockerFilterTests: XCTestCase {
         a.example,~allowed.a.example##.advert
         ##.advert
         ##.banner
+        ##[data-banner]
+        ##[data-advert]
         a.example,~allowed.a.example#@#.advert
+        a.example,~allowed.a.example#@#[data-advert]
         @@||quiet.example^$generichide
         """], validSelectors: { Set($0) })
         XCTAssertEqual(result.lists.count, 2)
+        XCTAssertEqual(result.generic.simple, [".banner"])
+        XCTAssertEqual(result.generic.keyed[".advert"]?.map(\.selector), [".advert"])
         let store = try XCTUnwrap(WKContentRuleListStore.default())
         for source in result.lists {
             let id = "test.\(UUID().uuidString)"
@@ -916,7 +1132,7 @@ final class ContentBlockerFilterTests: XCTestCase {
     /// list of its own where `$generichide` can switch it off without touching network blocking.
     func testGenericHidingIsUnconditionalInAListOfItsOwn() throws {
         let lists = try lists("""
-        ##.banner
+        ##[data-banner]
         ||ads.example^
         @@||quiet.example^$generichide
         """)
@@ -952,16 +1168,22 @@ final class ContentBlockerFilterTests: XCTestCase {
         }
         let rules = try rules("""
         ##body:not([style]) > .gate
-        ##.banner
+        ##.gate[style] > img
+        ##[data-banner]
         """)
         let selectors = rules.compactMap { ($0["action"] as? [String: Any])?["selector"] as? String }
-        XCTAssertEqual(selectors, [".banner"])
+        XCTAssertEqual(selectors, ["[data-banner]"])
+        // Not handed to the script either.
+        let parsed = FilterListParser.parse(["##.gate[style] > img\n##.banner"], validSelectors: { Set($0) })
+        XCTAssertEqual(parsed.generic.simple, [".banner"])
+        XCTAssertTrue(parsed.generic.keyed.isEmpty)
     }
 
     /// In WebKit itself: generic hiding applies to an ordinary page and not to a `$generichide` one.
     func testGenericHidingAppliesExceptOnGenerichideSites() throws {
+        // A selector that stays in the lists; hiding by class and id is `GenericHidingTests`.
         let result = FilterListParser.parse(["""
-        ##.banner
+        ##[class="banner"]
         @@||quiet.example^$generichide
         """], validSelectors: { Set($0) })
         let store = try XCTUnwrap(WKContentRuleListStore.default())
@@ -1037,6 +1259,27 @@ final class ContentBlockerFilterTests: XCTestCase {
         context.evaluateScript(compacted)
         XCTAssertNil(context.exception)
         XCTAssertEqual(context.objectForKeyedSubscript("result").toArray() as? [String], hosts)
+    }
+
+    func testScriptletGuardFailsOpen() {
+        let source = """
+        (function uBOL_scriptlets($SECRET_ID$) {
+        const scriptletHostnames = /* 2 */ ["example.com", "shop.*"];
+        const arglists = [];
+        })("secret-1");
+        """
+        let ruleset = AdvancedContentBlocker.ruleset(source)
+        XCTAssertTrue(ruleset.guarded.hasPrefix("if (__tuffScriptletNeeds(\"secret-1\", "))
+        XCTAssertTrue(ruleset.guarded.hasSuffix("\n}"))
+        XCTAssertEqual(ruleset.index.hosts, ["example.com", "shop.*"])
+        XCTAssertFalse(ruleset.index.everywhere)
+
+        // No secret to find the framework by, or data that isn't there: left as it is, for every site.
+        for unsupported in ["const scriptletHostnames = /* 1 */ [\"example.com\"];", "const scriptletHostnames = notJSON;\n})(\"s\");"] {
+            let left = AdvancedContentBlocker.ruleset(unsupported)
+            XCTAssertEqual(left.guarded, unsupported)
+            XCTAssertTrue(left.index.everywhere)
+        }
     }
 
     /// The cosmetic script finds a host's procedural filters (minus its exceptions), and doesn't
@@ -1510,6 +1753,191 @@ final class ExtensionStartupShimTests: XCTestCase {
         XCTAssertFalse(has("const important = 1;"))
     }
 
+    func testContentScriptsUseSmallShimAndMainWorldStaysUntouched() throws {
+        let directory = try makeDirectory([
+            "manifest.json": #"""
+            {
+              "manifest_version": 3,
+              "background": { "scripts": ["background.js"] },
+              "content_scripts": [
+                { "js": ["content.js"] },
+                { "world": "MAIN", "js": ["main.js"] },
+                { "world": "ISOLATED", "js": ["isolated.js"] },
+                { "js": [] }
+              ]
+            }
+            """#,
+            "background.js": "",
+            "content.js": "",
+            "main.js": "",
+            "isolated.js": "",
+            "popup.html": "<html><head><script src=\"popup.js\"></script></head></html>",
+        ])
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        ExtensionCompat.patch(extensionAt: directory)
+        let manifestData = try Data(contentsOf: directory.appendingPathComponent("manifest.json"))
+        let manifest = try XCTUnwrap(JSONSerialization.jsonObject(with: manifestData) as? [String: Any])
+        let entries = try XCTUnwrap(manifest["content_scripts"] as? [[String: Any]])
+        XCTAssertEqual(entries[0]["js"] as? [String], [ExtensionCompat.contentScriptShimName, "content.js"])
+        XCTAssertEqual(entries[1]["js"] as? [String], ["main.js"])
+        XCTAssertEqual(entries[2]["js"] as? [String], [ExtensionCompat.contentScriptShimName, "isolated.js"])
+        XCTAssertEqual(entries[3]["js"] as? [String], [])
+        let background = try XCTUnwrap(manifest["background"] as? [String: Any])
+        XCTAssertEqual(background["scripts"] as? [String], [ExtensionCompat.shimName, "background.js"])
+
+        let full = try String(contentsOf: directory.appendingPathComponent(ExtensionCompat.shimName), encoding: .utf8)
+        let small = try String(contentsOf: directory.appendingPathComponent(ExtensionCompat.contentScriptShimName), encoding: .utf8)
+        XCTAssertEqual(full, ExtensionCompat.shim)
+        XCTAssertEqual(small, ExtensionCompat.contentScriptShim)
+        XCTAssertLessThan(small.utf8.count, full.utf8.count / 4)
+        XCTAssertFalse(small.contains("tuff-api://"))
+        let html = try String(contentsOf: directory.appendingPathComponent("popup.html"), encoding: .utf8)
+        XCTAssertTrue(html.contains(#"<script src="/__tuff_compat.js"></script>"#))
+        XCTAssertFalse(html.contains(ExtensionCompat.contentScriptShimName))
+
+        ExtensionCompat.patch(extensionAt: directory)
+        XCTAssertEqual(try Data(contentsOf: directory.appendingPathComponent("manifest.json")), manifestData)
+        XCTAssertEqual(try String(contentsOf: directory.appendingPathComponent("popup.html"), encoding: .utf8), html)
+    }
+
+    func testRefreshReplacesOldFullContentScriptShim() throws {
+        let directory = try makeDirectory([
+            "manifest.json": #"""
+            {
+              "manifest_version": 3,
+              "content_scripts": [
+                { "js": ["__tuff_compat.js", "content.js", "__tuff_compat_cs.js"] },
+                { "js": ["already.js", "__tuff_compat_cs.js"] },
+                { "world": "MAIN", "js": ["main.js"] }
+              ]
+            }
+            """#,
+            "content.js": "",
+            "already.js": "",
+            "main.js": "",
+            "__tuff_compat.level": "4",
+        ])
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        ExtensionCompat.refresh(extensionAt: directory)
+        let manifestURL = directory.appendingPathComponent("manifest.json")
+        let manifestData = try Data(contentsOf: manifestURL)
+        let manifest = try XCTUnwrap(JSONSerialization.jsonObject(with: manifestData) as? [String: Any])
+        let entries = try XCTUnwrap(manifest["content_scripts"] as? [[String: Any]])
+        XCTAssertEqual(entries[0]["js"] as? [String], [ExtensionCompat.contentScriptShimName, "content.js"])
+        XCTAssertEqual(entries[1]["js"] as? [String], [ExtensionCompat.contentScriptShimName, "already.js"])
+        XCTAssertEqual(entries[2]["js"] as? [String], ["main.js"])
+        XCTAssertNotEqual(try String(contentsOf: directory.appendingPathComponent("__tuff_compat.level"), encoding: .utf8), "4")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: directory.appendingPathComponent(ExtensionCompat.contentScriptShimName).path))
+
+        ExtensionCompat.patch(extensionAt: directory)
+        XCTAssertEqual(try Data(contentsOf: manifestURL), manifestData)
+    }
+
+    func testContentScriptShimMatchesFullShimsNonPrivilegedFixes() throws {
+        func observed(_ shim: String) throws -> [String: Any] {
+            let context = try XCTUnwrap(JSContext())
+            var exception: String?
+            context.exceptionHandler = { _, value in exception = value?.toString() }
+            context.evaluateScript("""
+            var self = this;
+            var location = { protocol: 'https:' };
+            var idleCallbacks = [];
+            var setTimeout = (fn) => { idleCallbacks.push(fn); return idleCallbacks.length; };
+            var clearTimeout = (id) => { idleCallbacks[id - 1] = null; };
+            var sent = [];
+            function makeEvent() {
+              return {
+                listeners: [],
+                addListener(fn) { this.listeners.push(fn); },
+                removeListener(fn) { this.listeners = this.listeners.filter((f) => f !== fn); },
+                hasListener(fn) { return this.listeners.includes(fn); },
+              };
+            }
+            var chrome = {
+              runtime: {
+                getURL(path) { return this === chrome.runtime ? 'extension://' + path : 'wrong'; },
+                sendMessage(message) { return Promise.resolve(message); },
+                onMessage: makeEvent(),
+              },
+              i18n: {
+                getMessage(name) {
+                  if (!name || name === 'missing') throw new Error('Unknown message');
+                  return 'message:' + name;
+                },
+              },
+              tabs: {
+                sendMessage(...args) { sent.push(args); return Promise.resolve(); },
+                query() { return Promise.resolve([]); },
+              },
+              storage: {},
+              permissions: {
+                contains(details) {
+                  if (details.permissions.includes('clipboardRead')) throw new Error("'clipboardRead' is not a valid permission");
+                  return Promise.resolve(true);
+                },
+              },
+              contextMenus: {
+                create(properties) {
+                  if (properties.targetUrlPatterns.some((p) => p.startsWith('abp:'))) throw new Error('Unknown scheme');
+                  return properties.id;
+                },
+              },
+            };
+            var browser = chrome;
+            """)
+            XCTAssertNil(exception, "Setup failed: \(exception ?? "")")
+            context.evaluateScript(shim)
+            XCTAssertNil(exception, "Shim failed: \(exception ?? "")")
+            context.evaluateScript("""
+            var detachedGetURL = chrome.runtime.getURL;
+            chrome.tabs.sendMessage(1, { value: 1 }, { frameId: 3, documentId: 'document-1' });
+            var permissionResult = chrome.permissions.contains({ permissions: ['clipboardRead'] });
+            var menuID = chrome.contextMenus.create({ id: 'menu-1', targetUrlPatterns: ['abp:*'] });
+            var idleID = requestIdleCallback(() => {});
+            self.observed = JSON.stringify({
+              bound: detachedGetURL('a.js'),
+              emptyMessage: chrome.i18n.getMessage(''),
+              unknownMessage: chrome.i18n.getMessage('missing'),
+              knownMessage: chrome.i18n.getMessage('known'),
+              frameOptions: sent[0][2],
+              legacyRequests: typeof chrome.extension.sendRequest === 'function'
+                && typeof chrome.extension.onRequest.addListener === 'function'
+                && typeof chrome.tabs.sendRequest === 'function'
+                && typeof chrome.tabs.getAllInWindow === 'function',
+              enumValue: chrome.runtime.OnInstalledReason.UPDATE,
+              managedStorage: typeof chrome.storage.managed.get === 'function',
+              idle: idleID === 1 && idleCallbacks.length === 1 && typeof cancelIdleCallback === 'function',
+              permissionPromise: typeof permissionResult.then === 'function',
+              menuID,
+              noPrivilegedAPIs: chrome.history === undefined && chrome.tabGroups === undefined && chrome.gcm === undefined,
+            });
+            """)
+            XCTAssertNil(exception, "Checks failed: \(exception ?? "")")
+            let json = try XCTUnwrap(context.evaluateScript("observed")?.toString())
+            var result = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any])
+            context.evaluateScript("var originalGetURL = chrome.runtime.getURL")
+            context.evaluateScript(shim)
+            result["oncePerWorld"] = context.evaluateScript("chrome.runtime.getURL === originalGetURL")?.toBool()
+            return result
+        }
+
+        let small = try observed(ExtensionCompat.contentScriptShim)
+        let full = try observed(ExtensionCompat.shim)
+        XCTAssertEqual(small as NSDictionary, full as NSDictionary)
+        XCTAssertEqual(small["bound"] as? String, "extension://a.js")
+        XCTAssertEqual(small["emptyMessage"] as? String, "")
+        XCTAssertEqual(small["unknownMessage"] as? String, "")
+        XCTAssertEqual(small["knownMessage"] as? String, "message:known")
+        XCTAssertEqual(small["frameOptions"] as? [String: String], ["documentId": "document-1"])
+        XCTAssertEqual(small["enumValue"] as? String, "update")
+        XCTAssertEqual(small["menuID"] as? String, "menu-1")
+        for key in ["legacyRequests", "managedStorage", "idle", "permissionPromise", "noPrivilegedAPIs", "oncePerWorld"] {
+            XCTAssertEqual(small[key] as? Bool, true, key)
+        }
+    }
+
     // A worker that is only `import './real.js'` (Vite / CRXJS) ran an inline shim after the whole
     // extension had loaded, so Claude's worker died at startup on APIs the shim fills in.
     func testWorkerWithImportsLoadsTheShimAsAModuleFirst() throws {
@@ -1713,6 +2141,15 @@ final class ExtensionCookieAccessTests: XCTestCase {
         XCTAssertNil(ExtensionCookieAccess.domain(ofPattern: "https://*.com/*"))
         XCTAssertNil(ExtensionCookieAccess.domain(ofPattern: "https://*.*.com/*"))
         XCTAssertNil(ExtensionCookieAccess.domain(ofPattern: "localhost"))
+        // A public suffix would pair every site under it.
+        XCTAssertNil(ExtensionCookieAccess.domain(ofPattern: "https://*.github.io/*"))
+        XCTAssertNil(ExtensionCookieAccess.domain(ofPattern: "https://*.co.uk/*"))
+        XCTAssertEqual(ExtensionCookieAccess.domain(ofPattern: "https://alice.github.io/*"), "alice.github.io")
+        XCTAssertEqual(ExtensionCookieAccess.domain(ofPattern: "https://*.example.co.uk/*"), "example.co.uk")
+    }
+
+    func testSameSiteRecordIsBackedUp() {
+        XCTAssertTrue(BackupItem.extensions.paths.contains(ExtensionCookieAccess.fileName))
     }
 }
 
@@ -1810,5 +2247,201 @@ final class ExtensionPageConfigurationTests: XCTestCase {
             if answer == nil { try await Task.sleep(nanoseconds: 100_000_000) }
         }
         XCTAssertEqual(answer?["woke"], true)
+    }
+
+    /// Closing an Incognito window with a prompt card up (and another queued for it) cancels
+    /// those cards instead of leaving `PromptPresenter` permanently stuck for the main window.
+    @MainActor
+    func testClosingIncognitoWindowUnblocksPromptPresenter() async {
+        let incognito = BrowserState.makeIncognito()
+        let incWindow = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 320, height: 200),
+            styleMask: [.titled, .closable], backing: .buffered, defer: false
+        )
+        incognito.window = incWindow
+
+        let main = BrowserState.shared
+        let oldMainWindow = main.window
+        let mainWindow = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 320, height: 200),
+            styleMask: [.titled, .closable], backing: .buffered, defer: false
+        )
+        main.window = mainWindow
+        defer {
+            PromptPresenter.withdrawAll(for: incognito)
+            PromptPresenter.withdrawAll(for: main)
+            main.window = oldMainWindow
+            incognito.window = nil
+        }
+
+        let first = Task { @MainActor in
+            await PromptPresenter.present(Prompt(browser: incognito, title: "Incognito alert", confirmTitle: "OK"))
+        }
+        let queuedIncognito = Task { @MainActor in
+            await PromptPresenter.present(Prompt(browser: incognito, title: "Incognito queued", confirmTitle: "OK"))
+        }
+        let mainCard = Task { @MainActor in
+            await PromptPresenter.present(Prompt(browser: main, title: "Main card", confirmTitle: "OK"))
+        }
+
+        await Task.yield()
+        XCTAssertEqual(incognito.prompt?.title, "Incognito alert")
+        XCTAssertNil(main.prompt)
+
+        // Closing the Incognito window tears down its state and withdraws its cards.
+        incognito.tearDownAll()
+
+        let firstResult = await first.value
+        let queuedResult = await queuedIncognito.value
+        XCTAssertFalse(firstResult)
+        XCTAssertFalse(queuedResult)
+        XCTAssertNil(incognito.prompt)
+        XCTAssertEqual(main.prompt?.title, "Main card")
+
+        PromptPresenter.resolve(true)
+        let mainResult = await mainCard.value
+        XCTAssertTrue(mainResult)
+    }
+
+    /// Paused, queued and resumable downloads hold both their destination and `.tuffpart` path so
+    /// a second download of the same name never shares one part file.
+    @MainActor
+    func testUniqueDestinationAndPartPathRespectPausedAndQueuedDownloads() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("tuff-dl-part-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let manager = DownloadManager.shared
+        let savedItems = manager.items
+        defer {
+            manager.items = savedItems
+            try? FileManager.default.removeItem(at: dir)
+        }
+
+        let target = dir.appendingPathComponent("archive.zip")
+        // 1. A paused multi-connection download with transferState (and no final file yet) reserves the name.
+        let paused = DownloadItem(filename: "archive.zip")
+        paused.destination = target
+        paused.state = .failed(DownloadItem.pausedReason)
+        var state = HTTPTransfer.State(url: URL(string: "https://example.com/archive.zip")!)
+        state.destination = target.path
+        state.partPath = target.path + ".tuffpart"
+        paused.transferState = state
+        manager.items = [paused]
+
+        let secondDest = DownloadManager.uniqueDestination(at: target)
+        XCTAssertEqual(secondDest.lastPathComponent, "archive 2.zip")
+
+        // Even an explicit overwrite chooses a distinct `.tuffpart` path.
+        let overwritePart = DownloadManager.uniquePartPath(for: target)
+        XCTAssertNotEqual(overwritePart, target.path + ".tuffpart")
+
+        // 2. An orphaned `.tuffpart` on disk also prevents collisions.
+        manager.items = []
+        let orphan = dir.appendingPathComponent("movie.mp4")
+        try Data("partial".utf8).write(to: URL(fileURLWithPath: orphan.path + ".tuffpart"))
+        let nextMovie = DownloadManager.uniqueDestination(at: orphan)
+        XCTAssertEqual(nextMovie.lastPathComponent, "movie 2.mp4")
+    }
+
+    /// Selecting a favourite from another profile switches to a space in that profile so
+    /// `selectedTab` resolves instead of showing a blank window.
+    func testSelectingOtherProfilesFavouriteSwitchesToItsSpace() {
+        let state = BrowserState.makeIncognito()
+        defer { state.tearDownAll() }
+
+        let profileA = state.profiles[0]
+        let profileB = Profile(name: "Work", icon: "briefcase", privateStore: .nonPersistent())
+        let spaceB = Space(name: "Work", icon: "briefcase", colorHex: Space.palette[1], profileID: profileB.id)
+        let favB = Tab(url: URL(string: "https://work.example/")!, homeURL: URL(string: "https://work.example/")!)
+        favB.browser = state
+        profileB.favorites = [favB]
+        state.profiles.append(profileB)
+        state.spaces.append(spaceB)
+        state.currentSpaceIndex = 0
+        XCTAssertEqual(state.currentProfile.id, profileA.id)
+
+        state.select(favB)
+        XCTAssertEqual(state.currentSpaceIndex, 1)
+        XCTAssertEqual(state.currentProfile.id, profileB.id)
+        XCTAssertTrue(state.selectedTab === favB)
+    }
+
+    /// When the main window is hidden/closed, tab and page menu items are disabled so shortcuts
+    /// cannot act on an invisible window.
+    func testHiddenMainWindowDisablesTabAndPageMenuCommands() {
+        let app = AppDelegate()
+        let main = BrowserState.shared
+        let savedWindow = main.window
+        main.window = nil
+        defer { main.window = savedWindow }
+
+        let closeItem = NSMenuItem(title: "Close Tab", action: #selector(AppDelegate.closeTab(_:)), keyEquivalent: "w")
+        let reloadItem = NSMenuItem(title: "Reload", action: #selector(AppDelegate.reload(_:)), keyEquivalent: "r")
+        let nextTabItem = NSMenuItem(title: "Next Tab", action: #selector(AppDelegate.nextTab(_:)), keyEquivalent: "")
+        let bookmarkItem = NSMenuItem(title: "Bookmark", action: #selector(AppDelegate.bookmarkPage(_:)), keyEquivalent: "d")
+        XCTAssertFalse(app.validateMenuItem(closeItem))
+        XCTAssertFalse(app.validateMenuItem(reloadItem))
+        XCTAssertFalse(app.validateMenuItem(nextTabItem))
+        XCTAssertFalse(app.validateMenuItem(bookmarkItem))
+    }
+
+    /// `HistoryStore.browse` uses a bounded heap returning exact newest-first slices, `saveNow`
+    /// trims to ~90% of `limit` while keeping host completions consistent, and `topSites` ranks
+    /// without sorting the whole table.
+    func testHistoryBrowseHeapAndNinetyPercentCapTrim() {
+        let original = AppSettings.shared.privacy
+        var privacy = original
+        privacy.saveHistory = true
+        AppSettings.shared.privacy = privacy
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("tuff-hist-perf-\(UUID().uuidString)")
+        var store: HistoryStore! = HistoryStore(file: file, loadInBackground: false, limit: 20)
+        defer {
+            store = nil
+            AppSettings.shared.privacy = original
+            try? FileManager.default.removeItem(at: file)
+        }
+        let profile = UUID()
+        let base = Date(timeIntervalSince1970: 1_700_000_000)
+        var batch: [HistoryEntry] = []
+        for i in 0..<25 {
+            let url = URL(string: "https://site\(i).example/page")!
+            let d1 = base.addingTimeInterval(TimeInterval(i * 10))
+            let d2 = base.addingTimeInterval(TimeInterval(i * 10 + 5))
+            batch.append(HistoryEntry(url: url, title: "Site \(i)", lastVisit: d2, visits: i + 1, visitDates: [d1, d2], profileID: profile))
+        }
+        store.merge(batch, profileID: profile)
+
+        // Cap is 20 -> trimmed down to 90% (18 entries), keeping the newest 18 pages (site7..site24).
+        XCTAssertEqual(store.count(profileID: profile), 18)
+        XCTAssertNil(store.hostCompletion(for: "site0", profileID: profile))
+        XCTAssertEqual(store.hostCompletion(for: "site24", profileID: profile), "site24.example")
+
+        // browse returns exact newest-first page with accurate total (18 pages × 2 visits = 36).
+        let page1 = store.browse(HistoryStore.Filter(), offset: 0, limit: 3, profileID: profile)
+        XCTAssertEqual(page1.total, 36)
+        XCTAssertEqual(page1.items.count, 3)
+        XCTAssertEqual(page1.items[0].url.absoluteString, "https://site24.example/page")
+        XCTAssertEqual(page1.items[1].url.absoluteString, "https://site24.example/page")
+        XCTAssertEqual(page1.items[2].url.absoluteString, "https://site23.example/page")
+        XCTAssertGreaterThan(page1.items[0].lastVisit, page1.items[1].lastVisit)
+
+        let countOnly = store.browse(HistoryStore.Filter(), offset: 0, limit: 0, profileID: profile)
+        XCTAssertEqual(countOnly.total, 36)
+        XCTAssertTrue(countOnly.items.isEmpty)
+
+        let top = store.topSites(limit: 3, profileID: profile)
+        XCTAssertEqual(top.compactMap { $0["url"] as? String }, [
+            "https://site24.example/page",
+            "https://site23.example/page",
+            "https://site22.example/page",
+        ])
+    }
+
+    /// The downloads page refuses arbitrary filesystem paths not chosen through a native open panel.
+    func testDownloadsPageRejectsUnpickedFolderPaths() {
+        let arbitrary = "/tmp/tuff-unpicked-\(UUID().uuidString)"
+        XCTAssertFalse(DownloadsWebPage.isApprovedFolder(arbitrary))
+        let picked = URL(fileURLWithPath: "/tmp/tuff-picked-\(UUID().uuidString)", isDirectory: true)
+        DownloadsWebPage.recordChosenFolder(picked)
+        XCTAssertTrue(DownloadsWebPage.isApprovedFolder(picked.path))
     }
 }

@@ -17,21 +17,129 @@ enum PinnedItem: Identifiable {
     var folder: Folder? { if case .folder(let folder) = self { folder } else { nil } }
 }
 
-/// Two tabs shown side by side. The split shows whenever the space's selected tab is one of
-/// them; the selected one is the side that has the keyboard (the "focused" side).
+/// Two to four tabs shown side by side. The split shows whenever the space's selected tab is one
+/// of them; the selected one is the pane that has the keyboard (the "focused" pane).
 struct SplitPair: Equatable, Codable {
-    var leading: UUID
-    var trailing: UUID
-    /// The leading side's share of the width.
-    var fraction: Double = 0.5
-
+    static let maxPanes = 4
+    static let minPaneFraction = 0.15
     static let fractionRange = 0.2...0.8
 
-    func contains(_ id: UUID?) -> Bool { id == leading || id == trailing }
+    /// Ordered tab IDs from left to right (2...4 panes).
+    var tabs: [UUID]
+    /// Normalized width fractions for each pane (same count as `tabs`, sum == 1.0).
+    var weights: [Double]
 
-    /// The other side of `id`, if `id` is one side.
+    init(leading: UUID, trailing: UUID, fraction: Double = 0.5) {
+        let clamped = min(max(fraction, Self.fractionRange.lowerBound), Self.fractionRange.upperBound)
+        tabs = [leading, trailing]
+        weights = [clamped, 1 - clamped]
+    }
+
+    init(tabs: [UUID], weights: [Double]? = nil) {
+        let capped = Array(tabs.prefix(Self.maxPanes))
+        self.tabs = capped
+        if let weights, weights.count == capped.count, weights.allSatisfy({ $0 > 0 }) {
+            let sum = weights.reduce(0, +)
+            self.weights = sum > 0 ? weights.map { $0 / sum } : Self.evenWeights(count: capped.count)
+        } else {
+            self.weights = Self.evenWeights(count: capped.count)
+        }
+    }
+
+    static func evenWeights(count: Int) -> [Double] {
+        guard count > 0 else { return [] }
+        return Array(repeating: 1.0 / Double(count), count: count)
+    }
+
+    var leading: UUID {
+        get { tabs.first ?? UUID() }
+        set { if !tabs.isEmpty { tabs[0] = newValue } }
+    }
+
+    var trailing: UUID {
+        get { tabs.count > 1 ? tabs[1] : (tabs.last ?? UUID()) }
+        set { if tabs.count > 1 { tabs[1] = newValue } }
+    }
+
+    /// The leading pane's share of the width (exact for 2-pane splits).
+    var fraction: Double {
+        get { weights.first ?? 0.5 }
+        set {
+            guard tabs.count == 2 else { return }
+            let clamped = min(max(newValue, Self.fractionRange.lowerBound), Self.fractionRange.upperBound)
+            weights = [clamped, 1 - clamped]
+        }
+    }
+
+    var canAddPane: Bool { tabs.count < Self.maxPanes }
+
+    func contains(_ id: UUID?) -> Bool {
+        guard let id else { return false }
+        return tabs.contains(id)
+    }
+
+    /// The next pane after `id` (wrapping around), if `id` is in the split.
     func partner(of id: UUID?) -> UUID? {
-        id == leading ? trailing : id == trailing ? leading : nil
+        guard let id, let idx = tabs.firstIndex(of: id), tabs.count >= 2 else { return nil }
+        return tabs[(idx + 1) % tabs.count]
+    }
+
+    /// Every pane in this split other than `id`.
+    func others(excluding id: UUID?) -> [UUID] {
+        tabs.filter { $0 != id }
+    }
+
+    /// Adjusts the boundary between pane `index` and `index + 1`, preserving both panes' minimum width.
+    mutating func adjustDivider(at index: Int, delta: Double) {
+        guard index >= 0, index + 1 < weights.count else { return }
+        let pairSum = weights[index] + weights[index + 1]
+        let minShare = min(Self.minPaneFraction, pairSum / 2)
+        let nextLeft = min(max(weights[index] + delta, minShare), pairSum - minShare)
+        weights[index] = nextLeft
+        weights[index + 1] = pairSum - nextLeft
+    }
+
+    /// Removes `id` from the split; returns `false` if fewer than 2 panes remain.
+    mutating func removing(_ id: UUID) -> Bool {
+        guard let idx = tabs.firstIndex(of: id) else { return tabs.count >= 2 }
+        tabs.remove(at: idx)
+        if idx < weights.count { weights.remove(at: idx) }
+        guard tabs.count >= 2 else { return false }
+        let sum = weights.reduce(0, +)
+        weights = sum > 0 ? weights.map { $0 / sum } : Self.evenWeights(count: tabs.count)
+        return true
+    }
+
+    mutating func resetWeights() {
+        weights = Self.evenWeights(count: tabs.count)
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case leading, trailing, fraction, tabs, weights
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        if let decodedTabs = try c.decodeIfPresent([UUID].self, forKey: .tabs), decodedTabs.count >= 2 {
+            let decodedWeights = try c.decodeIfPresent([Double].self, forKey: .weights)
+            self.init(tabs: decodedTabs, weights: decodedWeights)
+        } else {
+            let leading = try c.decode(UUID.self, forKey: .leading)
+            let trailing = try c.decode(UUID.self, forKey: .trailing)
+            let fraction = try c.decodeIfPresent(Double.self, forKey: .fraction) ?? 0.5
+            self.init(leading: leading, trailing: trailing, fraction: fraction)
+        }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        if tabs.count == 2 {
+            try c.encode(tabs[0], forKey: .leading)
+            try c.encode(tabs[1], forKey: .trailing)
+            try c.encode(fraction, forKey: .fraction)
+        }
+        try c.encode(tabs, forKey: .tabs)
+        try c.encode(weights, forKey: .weights)
     }
 }
 

@@ -9,7 +9,14 @@ final class TuffApplication: NSApplication {
     }
 }
 
+#if DEBUG
+LaunchClock.mark("main")
+#endif
+Launch.warmUp()
 let app = TuffApplication.shared
+#if DEBUG
+LaunchClock.mark("app")
+#endif
 ExceptionLog.install()
 // Hosting unit tests (TuffBrowserTests): don't open windows, restore the session or start
 // extensions — the tests only call into the app's code, and must never touch the real profile.
@@ -17,5 +24,11 @@ let hostingTests = ProcessInfo.processInfo.environment["XCTestConfigurationFileP
     || ProcessInfo.processInfo.environment["XCTestBundlePath"] != nil
 let delegate: AppDelegate? = hostingTests ? nil : AppDelegate()
 app.delegate = delegate
+#if DEBUG
+LaunchClock.mark("delegate")
+#endif
 app.setActivationPolicy(.regular)
+#if DEBUG
+LaunchClock.mark("policy")
+#endif
 app.run()
