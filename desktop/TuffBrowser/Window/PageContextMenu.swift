@@ -1,0 +1,798 @@
+import AppKit
+import SwiftUI
+
+/// The page's right-click menu drawn as Tuff's own card (the strip's dropdown style), for when
+/// Settings › General › "Native right-click menu" is off.
+///
+/// WebKit still builds the menu: `TuffWebView.proposedMenu` moves its items (with Tuff's and
+/// extensions' additions) into `items` and tells WebKit to show no menu of its own. The
+/// items keep their own targets and actions, so Copy Image, Look Up, Services, an extension's
+/// items and the rest run exactly as they would from the native menu. Submenus open beside
+/// their row, as a menu's do.
+@Observable
+final class PageContextMenu {
+    /// Holds the items taken from WebKit's menu.
+    let items: NSMenu
+    /// Where the right click was, in window points from the top left.
+    let point: CGPoint
+    /// Whether the card opens left of the pointer, for want of room on the right.
+    let opensLeft: Bool
+    /// The items whose submenus are open, outermost first: level n + 1 is `path[n].submenu`.
+    private(set) var path: [NSMenuItem] = []
+    /// The lit row of each level (an index into its `entries`), by pointer or keyboard.
+    private(set) var highlights: [Int: Int] = [:]
+    /// Where the row of each open submenu is, in the layer, so its card can sit beside it.
+    private(set) var parentRowFrames: [Int: CGRect] = [:]
+    /// Where every row is, by level and index, in the layer.
+    @ObservationIgnored private var rowFrames: [Int: [Int: CGRect]] = [:]
+    /// Where each level's card is, in the layer: a click inside any of them isn't outside.
+    @ObservationIgnored var cardFrames: [Int: CGRect] = [:]
+    /// Runs once the card has gone (the extensions' `menus.onHidden`).
+    @ObservationIgnored var onClose: (() -> Void)?
+    /// The window it's open in.
+    @ObservationIgnored weak var state: BrowserState?
+    /// Bumped by each hover, so a submenu opened or closed after a pause skips stale ones.
+    @ObservationIgnored private var hoverToken = 0
+
+    /// Which icon of an icon row (`Entry.icons`) is lit, by level.
+    private(set) var iconHighlights: [Int: Int] = [:]
+
+    enum Entry {
+        case item(NSMenuItem)
+        /// Related items that explain themselves (Back, Forward, Reload; Cut, Copy, Paste), as
+        /// one row of icons at the top.
+        case icons([NSMenuItem])
+        case header(String)
+        case divider
+    }
+
+    init(items: NSMenu, point: CGPoint, areaWidth: CGFloat, state: BrowserState) {
+        self.items = items
+        self.point = point
+        self.opensLeft = point.x + PageContextMenuCard.width + 8 > areaWidth
+        self.state = state
+    }
+
+    /// The deepest open level, where the arrow keys act.
+    var activeLevel: Int { path.count }
+
+    func menu(at level: Int) -> NSMenu? {
+        level == 0 ? items : (path.indices.contains(level - 1) ? path[level - 1].submenu : nil)
+    }
+
+    /// The rows of a level: hidden and alternate items left out, groups of related ones as rows
+    /// of icons at the top, dividers only between rows.
+    func entries(at level: Int) -> [Entry] {
+        guard let menu = menu(at: level) else { return [] }
+        let shown = menu.items.filter { $0.isSeparatorItem || !($0.isHidden || $0.isAlternate || $0.view != nil) }
+        var grouped = Set<ObjectIdentifier>()
+        var iconRows: [Entry] = []
+        for group in Self.iconGroups {
+            let members = shown.filter { item in Self.iconKey(of: item).map(group.contains) ?? false }
+            guard members.count >= 2 else { continue }
+            members.forEach { grouped.insert(ObjectIdentifier($0)) }
+            iconRows.append(.icons(members))
+        }
+        var result = iconRows
+        if !iconRows.isEmpty { result.append(.divider) }
+        for item in shown where !grouped.contains(ObjectIdentifier(item)) {
+            if item.isSeparatorItem {
+                result.append(.divider)
+            } else if item.isSectionHeader {
+                result.append(.divider)
+                result.append(.header(Self.title(of: item)))
+            } else {
+                result.append(.item(item))
+            }
+        }
+        // Dividers only between rows, one at a time.
+        var cleaned: [Entry] = []
+        for entry in result {
+            if case .divider = entry {
+                guard let last = cleaned.last else { continue }
+                if case .divider = last { continue }
+            }
+            cleaned.append(entry)
+        }
+        while let last = cleaned.last, case .divider = last { cleaned.removeLast() }
+        return cleaned
+    }
+
+    /// Items that go in a row of icons together, when two or more of a group are there.
+    static let iconGroups: [[String]] = [["GoBack", "GoForward", "Reload", "Stop"], ["Cut", "Copy", "Paste"]]
+
+    /// The name `iconGroups` knows an item by (WebKit's identifier, or for an item without one,
+    /// its title).
+    static func iconKey(of item: NSMenuItem) -> String? {
+        let id = item.identifier?.rawValue ?? ""
+        if id.hasPrefix("WKMenuItemIdentifier") { return String(id.dropFirst("WKMenuItemIdentifier".count)) }
+        return switch item.title {
+        case "Back": "GoBack"
+        case "Forward": "GoForward"
+        case "Reload": "Reload"
+        case "Stop": "Stop"
+        case "Cut", "Copy", "Paste": item.title
+        default: nil
+        }
+    }
+
+    static func iconSymbol(for item: NSMenuItem) -> String {
+        switch iconKey(of: item) {
+        case "GoBack": "arrow.left"
+        case "GoForward": "arrow.right"
+        case "Reload": "arrow.clockwise"
+        case "Stop": "xmark"
+        case "Cut": "scissors"
+        case "Copy": "doc.on.doc"
+        case "Paste": "doc.on.clipboard"
+        default: symbol(for: item) ?? "circle"
+        }
+    }
+
+    /// Whether any row of a level has an icon; when none do, rows leave no room for one.
+    func showsIcons(at level: Int) -> Bool {
+        entries(at: level).contains { entry in
+            if case .item(let item) = entry { Self.symbol(for: item) != nil || item.image != nil } else { false }
+        }
+    }
+
+    /// How wide a level's card is: the page's own at a fixed width, a submenu just wide enough
+    /// for its rows ("Download Image ›" is a few short words).
+    func width(at level: Int) -> CGFloat {
+        let full = PageContextMenuCard.width
+        guard level > 0 else { return full }
+        let font = NSFont.systemFont(ofSize: 13)
+        let shortcutFont = NSFont.systemFont(ofSize: 11.5, weight: .medium)
+        let icons = showsIcons(at: level)
+        var widest: CGFloat = 0
+        for entry in entries(at: level) {
+            switch entry {
+            case .item(let item):
+                var row = (Self.title(of: item) as NSString).size(withAttributes: [.font: font]).width
+                if icons { row += 18 + 9 }
+                if let shortcut = Self.shortcut(for: item) {
+                    row += 8 + (shortcut as NSString).size(withAttributes: [.font: shortcutFont]).width
+                }
+                if item.state == .on { row += 9 + 11 }
+                if item.hasSubmenu { row += 9 + 8 }
+                widest = max(widest, row)
+            case .icons(let items):
+                widest = max(widest, CGFloat(items.count) * 40)
+            case .header(let title):
+                widest = max(widest, (title as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 11, weight: .semibold)]).width)
+            case .divider:
+                break
+            }
+        }
+        // Rows' own padding (9 each side), the card's (5 each side), and room to breathe.
+        return min(full, max(150, ceil(widest + 18 + 10 + 24)))
+    }
+
+    /// Whether a row can be picked: an enabled item, or a row of icons with one enabled.
+    static func isSelectable(_ entry: Entry) -> Bool {
+        switch entry {
+        case .item(let item): isEnabled(item)
+        case .icons(let items): items.contains(where: isEnabled)
+        default: false
+        }
+    }
+
+    /// Whether `item`'s submenu is the one open from `level`.
+    func isOpen(_ item: NSMenuItem, at level: Int) -> Bool {
+        path.indices.contains(level) && path[level] === item
+    }
+
+    static func title(of item: NSMenuItem) -> String {
+        let title = item.attributedTitle?.string ?? item.title
+        return title.isEmpty ? item.title : title
+    }
+
+    static func isEnabled(_ item: NSMenuItem) -> Bool {
+        item.isEnabled && (item.action != nil || item.hasSubmenu)
+    }
+
+    // MARK: Actions
+
+    func choose(_ item: NSMenuItem, at level: Int) {
+        guard Self.isEnabled(item) else { return }
+        // A split row (Download Image) does its own thing; its submenu opens on hover or →.
+        if item.hasSubmenu, !(item is SplitMenuItem) {
+            hoverToken += 1
+            open(item, at: level)
+            return
+        }
+        close()
+        // After the card has gone, as a menu would.
+        DispatchQueue.main.async {
+            if let menu = item.menu, let index = menu.items.firstIndex(of: item) {
+                menu.performActionForItem(at: index)
+            } else if let action = item.action {
+                NSApp.sendAction(action, to: item.target, from: item)
+            }
+        }
+    }
+
+    /// Opens `item`'s submenu beside its row, closing any deeper ones.
+    func open(_ item: NSMenuItem, at level: Int) {
+        guard let submenu = item.submenu, Self.isEnabled(item), !isOpen(item, at: level) else { return }
+        // Some (Services, Share) fill themselves in as they open.
+        submenu.delegate?.menuNeedsUpdate?(submenu)
+        submenu.update()
+        closeSubmenus(deeperThan: level)
+        let index = entries(at: level).firstIndex { if case .item(let row) = $0 { row === item } else { false } }
+        path.append(item)
+        if let index, let frame = rowFrames[level]?[index] { parentRowFrames[level] = frame }
+    }
+
+    func closeSubmenus(deeperThan level: Int) {
+        guard path.count > level else { return }
+        path.removeSubrange(level...)
+        highlights = highlights.filter { $0.key <= level }
+        parentRowFrames = parentRowFrames.filter { $0.key < level }
+        rowFrames = rowFrames.filter { $0.key <= level }
+        cardFrames = cardFrames.filter { $0.key <= level }
+    }
+
+    func rowMoved(_ item: NSMenuItem, index: Int, at level: Int, to frame: CGRect) {
+        rowFrames[level, default: [:]][index] = frame
+        if isOpen(item, at: level), parentRowFrames[level] != frame { parentRowFrames[level] = frame }
+    }
+
+    /// The pointer is over a row. A row with a submenu opens it after a moment, and moving to
+    /// another row closes an open submenu after a moment, so a pointer crossing rows on its
+    /// way into a submenu doesn't close it.
+    func hover(_ item: NSMenuItem, index: Int, at level: Int) {
+        highlights[level] = index
+        hoverToken += 1
+        let token = hoverToken
+        if isOpen(item, at: level) { return }
+        let apply = { [weak self] in
+            guard let self, self.hoverToken == token else { return }
+            if item.hasSubmenu, Self.isEnabled(item) {
+                self.open(item, at: level)
+            } else {
+                self.closeSubmenus(deeperThan: level)
+            }
+        }
+        let delay: TimeInterval = path.count > level ? 0.2 : (item.hasSubmenu ? 0.08 : 0)
+        if delay == 0 { apply() } else { DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: apply) }
+    }
+
+    func unhover(index: Int, at level: Int) {
+        if highlights[level] == index { highlights[level] = nil }
+    }
+
+    /// The pointer is over one icon of a row of them.
+    func hoverIcon(_ item: NSMenuItem, icon: Int, index: Int, at level: Int) {
+        iconHighlights[level] = icon
+        hover(item, index: index, at: level)
+    }
+
+    func unhoverIcon(_ icon: Int, index: Int, at level: Int) {
+        if highlights[level] == index, iconHighlights[level] == icon { highlights[level] = nil }
+    }
+
+    /// The pointer reached a submenu's card: whatever it crossed on the way doesn't count.
+    func enteredCard(at level: Int) {
+        guard level > 0, path.indices.contains(level - 1) else { return }
+        hoverToken += 1
+        let parent = path[level - 1]
+        highlights[level - 1] = entries(at: level - 1).firstIndex { if case .item(let item) = $0 { item === parent } else { false } }
+    }
+
+    func close() {
+        guard let state, state.pageContextMenu === self else { return }
+        state.pageContextMenu = nil
+        onClose?()
+        onClose = nil
+    }
+
+    /// Arrow keys, Return, Escape. Returns whether the key was used.
+    func handleKey(_ event: NSEvent) -> Bool {
+        let level = activeLevel
+        let rows = entries(at: level)
+        let selectable = rows.indices.filter { Self.isSelectable(rows[$0]) }
+        let highlighted = highlights[level].flatMap { rows.indices.contains($0) ? $0 : nil }
+        // On a row of icons, ← and → step through its enabled icons.
+        var icons: [NSMenuItem] = []
+        if let highlighted, case .icons(let row) = rows[highlighted] { icons = row }
+        let enabledIcons = icons.indices.filter { Self.isEnabled(icons[$0]) }
+        let icon = iconHighlights[level] ?? enabledIcons.first
+        switch event.keyCode {
+        case 53: // Escape
+            close()
+        case 125, 126: // Down, Up
+            guard !selectable.isEmpty else { return true }
+            let next = event.keyCode == 125
+                ? highlighted.flatMap { now in selectable.first { $0 > now } } ?? selectable.first
+                : highlighted.flatMap { now in selectable.last { $0 < now } } ?? selectable.last
+            highlights[level] = next
+            if let next, case .icons(let row) = rows[next] { iconHighlights[level] = row.indices.first { Self.isEnabled(row[$0]) } }
+        case 124: // Right
+            if !icons.isEmpty {
+                if let icon, let later = enabledIcons.first(where: { $0 > icon }) { iconHighlights[level] = later }
+            } else if let index = highlighted, case .item(let item) = rows[index], item.hasSubmenu {
+                hoverToken += 1
+                open(item, at: level)
+                highlightFirst(at: level + 1)
+            }
+        case 123: // Left
+            if !icons.isEmpty, let icon, let earlier = enabledIcons.last(where: { $0 < icon }) {
+                iconHighlights[level] = earlier
+            } else if level > 0 {
+                closeSubmenus(deeperThan: level - 1)
+            }
+        case 36, 76, 49: // Return, Enter, Space
+            if let index = highlighted {
+                switch rows[index] {
+                case .item(let item):
+                    choose(item, at: level)
+                    if item.hasSubmenu, !(item is SplitMenuItem) { highlightFirst(at: level + 1) }
+                case .icons(let row):
+                    if let icon, row.indices.contains(icon) { choose(row[icon], at: level) }
+                default:
+                    break
+                }
+            }
+        default:
+            return false
+        }
+        return true
+    }
+
+    private func highlightFirst(at level: Int) {
+        let rows = entries(at: level)
+        highlights[level] = rows.indices.first { Self.isSelectable(rows[$0]) }
+        if let first = highlights[level], case .icons(let row) = rows[first] {
+            iconHighlights[level] = row.indices.first { Self.isEnabled(row[$0]) }
+        }
+    }
+
+    // MARK: Icons
+
+    /// SF Symbols for WebKit's items (they carry no images of their own) and Tuff's additions.
+    static func symbol(for item: NSMenuItem) -> String? {
+        let id = item.identifier?.rawValue ?? ""
+        let symbol: String? = switch id.replacingOccurrences(of: "WKMenuItemIdentifier", with: "") {
+        case "OpenLink": "arrow.up.right.square"
+        case "OpenLinkInNewWindow", "OpenFrameInNewWindow": "plus.square.on.square"
+        case "DownloadLinkedFile", "DownloadImage", "DownloadMedia": "arrow.down.circle"
+        case "CopyLink", "CopyMediaLink", "CopyLinkWithHighlight", "CopyLinkToHighlight": "link"
+        case "OpenImageInNewWindow": "photo"
+        case "CopyImage": "photo.on.rectangle"
+        case "CopySubject", "CopyCroppedImage", "CopySubjectImage": "person.crop.rectangle"
+        case "OpenMediaInNewWindow": "play.rectangle"
+        case "Copy": "doc.on.doc"
+        case "Cut": "scissors"
+        case "Paste": "doc.on.clipboard"
+        case "SearchWeb": "magnifyingglass"
+        case "LookUp": "character.book.closed"
+        case "Translate": "translate"
+        case "GoBack": "chevron.backward"
+        case "GoForward": "chevron.forward"
+        case "Reload": "arrow.clockwise"
+        case "Stop": "xmark"
+        case "InspectElement": "hammer"
+        case "ShareMenu": "square.and.arrow.up"
+        case "SpeechMenu": "waveform"
+        case "SpellingMenu": "textformat.abc"
+        case "FontMenu": "textformat"
+        case "SubstitutionsMenu": "quote.opening"
+        case "TransformationsMenu": "textformat.size"
+        case "ToggleFullScreen", "ToggleEnhancedFullScreen": "arrow.up.left.and.arrow.down.right"
+        case "ShowHideMediaControls", "ShowHideMediaStats": "slider.horizontal.below.rectangle"
+        case "PlayPause": "playpause"
+        case "Mute": "speaker.slash"
+        case "Loop": "repeat"
+        case "PlayAllAnimations", "PlayAnimation": "play"
+        case "PauseAllAnimations", "PauseAnimation": "pause"
+        case "AddHighlightToCurrentQuickNote", "AddHighlightToNewQuickNote": "note.text.badge.plus"
+        case "RevealImage": "info.circle"
+        // Newer than some Macs Tuff runs on.
+        case "WritingTools": writingToolsSymbol
+        default: nil
+        }
+        if let symbol { return symbol }
+        return switch title(of: item) {
+        case "Save Image As…", "Save Linked File As…": "square.and.arrow.down"
+        case "Open Link in Split View": "rectangle.split.2x1"
+        case "Open Link in Incognito Window": "eyeglasses"
+        case "Open Link in Space": "square.stack"
+        case "Copy Clean Link": "sparkles"
+        case "Cut": "scissors"
+        case "Substitutions": "quote.opening"
+        case "Transformations": "textformat.size"
+        case "Font": "textformat"
+        case "Paragraph Direction": "text.alignleft"
+        case "Selection Direction": "arrow.left.arrow.right"
+        case "Services": "gearshape"
+        case "Speech": "waveform"
+        case "Share", "Share…": "square.and.arrow.up"
+        case "Inspect Element": "hammer"
+        default: nil
+        }
+    }
+
+    private static let writingToolsSymbol: String? =
+        NSImage(systemSymbolName: "apple.writing.tools", accessibilityDescription: nil) == nil ? nil : "apple.writing.tools"
+
+    /// The item's shortcut, like a menu writes it ("⇧⌘C").
+    static func shortcut(for item: NSMenuItem) -> String? {
+        let key = item.keyEquivalent
+        guard !key.isEmpty else { return nil }
+        let flags = item.keyEquivalentModifierMask
+        var text = ""
+        if flags.contains(.control) { text += "⌃" }
+        if flags.contains(.option) { text += "⌥" }
+        if flags.contains(.shift) || (key.count == 1 && key != key.lowercased()) { text += "⇧" }
+        if flags.contains(.command) { text += "⌘" }
+        let named: [String: String] = ["\r": "↩", "\u{1b}": "⎋", "\t": "⇥", " ": "Space", "\u{8}": "⌫", "\u{7f}": "⌫"]
+        return text + (named[key] ?? key.uppercased())
+    }
+}
+
+/// A row that does its own action when clicked and opens its submenu on hover or →, like
+/// "Download Image" (as it is; other formats in the submenu).
+final class SplitMenuItem: NSMenuItem {}
+
+// MARK: - Layer
+
+/// Draws the open `PageContextMenu` over the window: its card at the right click, and each open
+/// submenu's card beside its row.
+struct PageContextMenuLayer: View {
+    @Environment(BrowserState.self) private var state
+    @Environment(AppSettings.self) private var settings
+
+    static let space = "tuff.pageContextMenu"
+
+    var body: some View {
+        let animate = settings.animationsEnabled
+        ZStack(alignment: .topLeading) {
+            if let menu = state.pageContextMenu {
+                PageContextMenuStack(menu: menu, animate: animate)
+                    .id(ObjectIdentifier(menu))
+                    .transition(.asymmetric(
+                        insertion: .scale(scale: 0.97, anchor: menu.opensLeft ? .topTrailing : .topLeading)
+                            .combined(with: .opacity)
+                            .animation(animate ? .easeOut(duration: 0.12) : nil),
+                        removal: .opacity.animation(animate ? .easeOut(duration: 0.1) : nil)
+                    ))
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .coordinateSpace(name: Self.space)
+        .onChange(of: state.selectedTab?.id) { state.pageContextMenu?.close() }
+        .onDisappear { state.pageContextMenu?.close() }
+    }
+}
+
+private struct PageContextMenuStack: View {
+    let menu: PageContextMenu
+    let animate: Bool
+
+    var body: some View {
+        ZStack(alignment: .topLeading) {
+            MenuPlacement(anchor: CGRect(origin: menu.point, size: .zero), beside: false) {
+                PageContextMenuCard(menu: menu, level: 0)
+            }
+            ForEach(Array(menu.path.enumerated()), id: \.element) { index, item in
+                if let row = menu.parentRowFrames[index] {
+                    MenuPlacement(anchor: row, beside: true) {
+                        PageContextMenuCard(menu: menu, level: index + 1)
+                    }
+                    .transition(.opacity.animation(animate ? .easeOut(duration: 0.1) : nil))
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background(PageContextMenuDismissal(menu: menu))
+    }
+}
+
+/// Places a card in one pass, from its own size: at `anchor`'s corner (a right click), or
+/// beside it (a submenu's row), flipped or moved up to stay in the window.
+private struct MenuPlacement: Layout {
+    let anchor: CGRect
+    let beside: Bool
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        proposal.replacingUnspecifiedDimensions()
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard let card = subviews.first else { return }
+        let margin: CGFloat = 8
+        let size = card.sizeThatFits(ProposedViewSize(width: nil, height: max(120, bounds.height - margin * 2)))
+        let anchor = anchor.offsetBy(dx: bounds.minX, dy: bounds.minY)
+        var x: CGFloat
+        var y: CGFloat
+        if beside {
+            // The card's edge is 5 points out from its rows; 2 more leaves a hairline gap.
+            x = anchor.maxX + 7
+            if x + size.width > bounds.maxX - margin { x = anchor.minX - 7 - size.width }
+            y = anchor.minY - 5
+        } else {
+            x = anchor.minX
+            if x + size.width > bounds.maxX - margin { x = anchor.minX - size.width }
+            y = anchor.minY
+        }
+        x = max(bounds.minX + margin, x)
+        if y + size.height > bounds.maxY - margin { y = bounds.maxY - margin - size.height }
+        y = max(bounds.minY + margin, y)
+        card.place(at: CGPoint(x: x, y: y), proposal: ProposedViewSize(size))
+    }
+}
+
+// MARK: - Card
+
+struct PageContextMenuCard: View {
+    let menu: PageContextMenu
+    let level: Int
+
+    static let width: CGFloat = 268
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+        // The rows as they are when they fit; scrolling only when they don't.
+        ViewThatFits(in: .vertical) {
+            rows
+            ScrollView(.vertical) { rows }
+                .scrollIndicators(.never)
+        }
+        .frame(width: menu.width(at: level))
+        .background(shape.fill(.regularMaterial))
+        .overlay(shape.strokeBorder(.primary.opacity(0.14), lineWidth: 0.5))
+        .clipShape(shape)
+        .modifier(CardShadow(cornerRadius: 12, opacity: 0.32, radius: 16, y: 6, hollow: true))
+        .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(PageContextMenuLayer.space)) } action: { frame in
+            menu.cardFrames[level] = frame
+        }
+        .onHover { inside in
+            if inside { menu.enteredCard(at: level) }
+        }
+    }
+
+    private var rows: some View {
+        VStack(spacing: 2) {
+            PageContextMenuRows(menu: menu, level: level)
+        }
+        .padding(5)
+    }
+}
+
+private struct PageContextMenuRows: View {
+    let menu: PageContextMenu
+    let level: Int
+
+    var body: some View {
+        let entries = menu.entries(at: level)
+        let highlighted = menu.highlights[level]
+        let showsIcons = menu.showsIcons(at: level)
+        ForEach(Array(entries.enumerated()), id: \.offset) { index, entry in
+            switch entry {
+            case .divider:
+                StripMenuDivider()
+            case .icons(let items):
+                PageContextMenuIconRow(
+                    items: items, lit: highlighted == index ? menu.iconHighlights[level] : nil,
+                    hover: { icon, inside in
+                        if inside { menu.hoverIcon(items[icon], icon: icon, index: index, at: level) } else { menu.unhoverIcon(icon, index: index, at: level) }
+                    },
+                    choose: { menu.choose($0, at: level) }
+                )
+            case .header(let title):
+                Text(title)
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 9)
+                    .padding(.top, 2)
+            case .item(let item):
+                PageContextMenuRow(
+                    title: PageContextMenu.title(of: item),
+                    symbol: PageContextMenu.symbol(for: item),
+                    image: item.image,
+                    showsIcon: showsIcons,
+                    shortcut: PageContextMenu.shortcut(for: item),
+                    checked: item.state == .on,
+                    disabled: !PageContextMenu.isEnabled(item),
+                    disclosure: item.hasSubmenu,
+                    lit: highlighted == index || menu.isOpen(item, at: level),
+                    hover: { inside in
+                        if inside { menu.hover(item, index: index, at: level) } else { menu.unhover(index: index, at: level) }
+                    }
+                ) {
+                    menu.choose(item, at: level)
+                }
+                .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(PageContextMenuLayer.space)) } action: { frame in
+                    menu.rowMoved(item, index: index, at: level, to: frame)
+                }
+            }
+        }
+    }
+}
+
+/// Related items as a row of icons (Back, Forward, Reload), each with its title as a tooltip.
+private struct PageContextMenuIconRow: View {
+    let items: [NSMenuItem]
+    /// The lit icon, if this row is lit.
+    let lit: Int?
+    let hover: (Int, Bool) -> Void
+    let choose: (NSMenuItem) -> Void
+
+    var body: some View {
+        HStack(spacing: 2) {
+            ForEach(Array(items.enumerated()), id: \.offset) { index, item in
+                let enabled = PageContextMenu.isEnabled(item)
+                Button { choose(item) } label: {
+                    Image(systemName: PageContextMenu.iconSymbol(for: item))
+                        .font(.system(size: 14, weight: .medium))
+                        .foregroundStyle(.primary.opacity(0.8))
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 32)
+                        .background(
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .fill(.primary.opacity(lit == index && enabled ? 0.09 : 0))
+                        )
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(!enabled)
+                .opacity(enabled ? 1 : 0.38)
+                .help(PageContextMenu.title(of: item))
+                .accessibilityLabel(PageContextMenu.title(of: item))
+                .onHover { hover(index, $0) }
+            }
+        }
+    }
+}
+
+/// A row in the strip's menu style (`StripMenuRow`), lit by the menu so the pointer and the
+/// arrow keys light the same one.
+private struct PageContextMenuRow: View {
+    @Environment(\.accent) private var accent
+    let title: String
+    var symbol: String?
+    var image: NSImage?
+    /// False when no row of the card has an icon: then none leaves room for one.
+    var showsIcon = true
+    var shortcut: String?
+    var checked = false
+    var disabled = false
+    var disclosure = false
+    let lit: Bool
+    var hover: (Bool) -> Void = { _ in }
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 9) {
+                if showsIcon { icon }
+
+                Text(title)
+                    .font(.system(size: 13))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                Spacer(minLength: 8)
+                if let shortcut {
+                    Text(shortcut)
+                        .font(.system(size: 11.5, weight: .medium, design: .rounded))
+                        .foregroundStyle(.secondary)
+                }
+                if checked {
+                    Image(systemName: "checkmark")
+                        .font(.system(size: 11, weight: .bold))
+                        .foregroundStyle(accent)
+                }
+                if disclosure {
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .foregroundStyle(.primary)
+            .padding(.horizontal, 9)
+            .frame(height: 30)
+            .background(
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(.primary.opacity(lit && !disabled ? 0.09 : 0))
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(disabled)
+        .opacity(disabled ? 0.38 : 1)
+        .onHover(perform: hover)
+    }
+
+    private var icon: some View {
+        Group {
+            if let symbol {
+                Image(systemName: symbol)
+                    .font(.system(size: 13, weight: .medium))
+            } else if let image {
+                Image(nsImage: image)
+                    .resizable()
+                    .renderingMode(image.isTemplate ? .template : .original)
+                    .interpolation(.high)
+                    .aspectRatio(contentMode: .fit)
+                    .frame(width: 16, height: 16)
+            } else {
+                Color.clear
+            }
+        }
+        .foregroundStyle(.primary.opacity(0.75))
+        .frame(width: 18, height: 18)
+    }
+}
+
+// MARK: - Dismissal
+
+/// Closes the menu on a click or scroll outside its cards, Escape, or the window losing focus,
+/// and gives it the arrow keys and Return. A right click elsewhere closes it and goes through,
+/// so the next menu opens there.
+private struct PageContextMenuDismissal: NSViewRepresentable {
+    let menu: PageContextMenu
+
+    func makeNSView(context: Context) -> DismissalView {
+        let view = DismissalView()
+        view.card = menu
+        return view
+    }
+
+    func updateNSView(_ view: DismissalView, context: Context) {
+        view.card = menu
+    }
+
+    final class DismissalView: NSView {
+        weak var card: PageContextMenu?
+        private var monitor: Any?
+        private var observers: [NSObjectProtocol] = []
+
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            stop()
+            guard let window else { return }
+            monitor = NSEvent.addLocalMonitorForEvents(
+                matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown, .keyDown, .scrollWheel]
+            ) { [weak self] event in
+                guard let self, let menu = self.card else { return event }
+                if event.type == .keyDown {
+                    guard event.window === self.window || event.window == nil else { return event }
+                    return menu.handleKey(event) ? nil : event
+                }
+                guard event.window === self.window else {
+                    menu.close()
+                    return event
+                }
+                let location = self.convert(event.locationInWindow, from: nil)
+                let point = CGPoint(x: location.x, y: self.bounds.height - location.y)
+                if menu.cardFrames.values.contains(where: { $0.contains(point) }) { return event }
+                menu.close()
+                // A click outside only closes the menu, as with a native one; a right click or
+                // a scroll goes on to the page.
+                return event.type == .leftMouseDown || event.type == .otherMouseDown ? nil : event
+            }
+            let center = NotificationCenter.default
+            for name in [NSWindow.didResignKeyNotification, NSWindow.willCloseNotification] {
+                observers.append(center.addObserver(forName: name, object: window, queue: .main) { [weak self] _ in
+                    self?.card?.close()
+                })
+            }
+            observers.append(center.addObserver(forName: NSApplication.didResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
+                self?.card?.close()
+            })
+        }
+
+        private func stop() {
+            if let monitor { NSEvent.removeMonitor(monitor) }
+            monitor = nil
+            observers.forEach(NotificationCenter.default.removeObserver)
+            observers = []
+        }
+
+        deinit { stop() }
+    }
+}

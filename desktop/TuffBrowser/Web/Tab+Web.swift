@@ -14,10 +14,17 @@ extension Tab: WKNavigationDelegate {
         _ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction,
         preferences: WKWebpagePreferences, decisionHandler: @escaping (WKNavigationActionPolicy, WKWebpagePreferences) -> Void
     ) {
+        #if DEBUG
+        LaunchClock.mark("policyAction")
+        #endif
         // JavaScript, pop-ups and autoplay, as Settings and the site's own choices say. A
         // subframe's load follows the page it is in.
         let pageURL = (navigationAction.targetFrame?.isMainFrame ?? true) ? navigationAction.request.url : webView.url
         SiteSettings.apply(to: preferences, for: pageURL, incognito: browser?.isPrivate ?? false)
+        if navigationAction.targetFrame?.isMainFrame ?? true {
+            let ua = SiteSettings.shared.resolvedUserAgent(for: pageURL, incognito: browser?.isPrivate ?? false)
+            if webView.customUserAgent != ua { webView.customUserAgent = ua }
+        }
         if navigationAction.shouldPerformDownload {
             if navigationAction.navigationType == .other,
                SiteSettings.shared.automaticDownloadsSetting(for: webView.url ?? pageURL, incognito: browser?.isPrivate ?? false) == "block" {
@@ -88,13 +95,23 @@ extension Tab: WKNavigationDelegate {
         // ⌘-click or middle-click opens a background tab.
         let wantsNewTab = navigationAction.modifierFlags.contains(.command) || navigationAction.buttonNumber == 4
         if isLink, wantsNewTab, let browser {
+            let targetURL = AppSettings.shared.mods.stripTrackingParams ? TrackingParameters.cleaned(url) : url
             let foreground = navigationAction.modifierFlags.contains(.shift) != AppSettings.shared.tabs.foregroundLinks
-            browser.newTab(url: url, select: foreground, after: self)
+            browser.newTab(url: targetURL, select: foreground, after: self)
             decisionHandler(.cancel, preferences)
             return
         }
 
         let isMainFrame = navigationAction.targetFrame?.isMainFrame ?? false
+        // Strip known tracking parameters once per main-frame link navigation.
+        if isMainFrame, isLink, AppSettings.shared.mods.stripTrackingParams,
+           lastCleanedNavigationURL != url, let cleaned = TrackingParameters.strip(from: url) {
+            lastCleanedNavigationURL = cleaned
+            decisionHandler(.cancel, preferences)
+            webView.load(URLRequest(url: cleaned))
+            return
+        }
+        if isMainFrame { lastCleanedNavigationURL = nil }
         // A main-frame navigation is now in flight; extensions read it as `pendingUrl` until it commits.
         if isMainFrame {
             pendingURL = url
@@ -108,6 +125,16 @@ extension Tab: WKNavigationDelegate {
             }
             pdfNavigationWillStart(to: url, type: navigationAction.navigationType)
             ContentBlocker.shared.prepare(webView.configuration.userContentController, for: url)
+        } else if navigationAction.targetFrame != nil, pendingURL == nil {
+            // A frame of the page: the blocker's scripts for the frame's own site, if it has any.
+            // Not while the tab is on its way elsewhere: the page being left would hand its
+            // frames' scripts on to the next one.
+            ContentBlocker.shared.prepareFrame(webView.configuration.userContentController, for: url, in: webView.url)
+        }
+
+        // Response filters need to know whether the document can be fetched again (a GET).
+        if browser === BrowserState.shared, isMainFrame, ExtensionWebRequestBlocking.shared.hasResponseInterceptors {
+            ExtensionWebRequestBlocking.shared.noteMainFrameRequest(navigationAction.request, in: webView)
         }
 
         // Blocking webRequest.onBeforeRequest / onBeforeSendHeaders (zero cost when no blocking listener is registered).
@@ -160,6 +187,9 @@ extension Tab: WKNavigationDelegate {
         _ webView: WKWebView, decidePolicyFor navigationResponse: WKNavigationResponse,
         decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void
     ) {
+        #if DEBUG
+        LaunchClock.mark("policyResponse")
+        #endif
         let defaultPolicy: () -> WKNavigationResponsePolicy = {
             if let http = navigationResponse.response as? HTTPURLResponse,
                let disposition = http.value(forHTTPHeaderField: "Content-Disposition"),
@@ -276,11 +306,29 @@ extension Tab: WKNavigationDelegate {
     @objc(_webView:contextMenuDidCreateDownload:)
     func webView(_ webView: WKWebView, contextMenuDidCreateDownload download: WKDownload) {
         let asks = (webView as? TuffWebView)?.takeContextSaveAsRequest() ?? false
-        DownloadManager.shared.track(download, saveLocation: asks ? .ask : .downloadsFolder, isPrivate: browser?.isPrivate ?? false)
+        let format = (webView as? TuffWebView)?.takeContextFormatRequest()
+        DownloadManager.shared.track(
+            download, saveLocation: asks ? .ask : .downloadsFolder, isPrivate: browser?.isPrivate ?? false, convertTo: format
+        )
+    }
+
+    /// WebKit's (private) chance to change the page's context menu before it shows: Tuff's card
+    /// takes it from here (`TuffWebView.proposedMenu`), so no native menu opens first.
+    @objc(_webView:getContextMenuFromProposedMenu:forElement:userInfo:completionHandler:)
+    func webView(_ webView: WKWebView, getContextMenuFromProposedMenu menu: NSMenu, forElement element: AnyObject?, userInfo: AnyObject?, completionHandler: @escaping (NSMenu?) -> Void) {
+        completionHandler((webView as? TuffWebView).map { $0.proposedMenu(menu, element: element) } ?? menu)
     }
 
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        #if DEBUG
+        LaunchClock.mark("pageCommit")
+        #endif
         pendingURL = nil
+        // The old document's ports to extensions close with it.
+        ExtensionExternalMessaging.shared.pageGone(webView)
+        ExtensionContentScripts.shared.pageGone(webView)
+        ExtensionMenus.shared.pageGone(webView)
+        WebNotifications.pageGone(webView)
         lastSameDocumentURL = webView.url
         mediaFrame = nil
         // The certificate error page commits at the address that failed; anything else ends it.
@@ -293,6 +341,8 @@ extension Tab: WKNavigationDelegate {
         pageDialogsBlocked = false
         if hoveredLink != nil { hoveredLink = nil }
         if passwordSuggestions != nil { passwordSuggestions = nil }
+        if contactSuggestions != nil { contactSuggestions = nil }
+        if pageAssistant != nil { pageAssistant = nil }
         translationPageDidCommit()
         // A new page: reader mode was for the one before.
         closeReader()
@@ -323,6 +373,7 @@ extension Tab: WKNavigationDelegate {
                 ?? (sameSite ? favicon : nil) ?? FaviconStore.shared.cachedIcon(for: u) ?? favicon
             faviconHost = host
             faviconRequest += 1
+            hydrateCachedFavicon(for: u)
             pdfDidCommit(u)
         }
         browser?.tabDidNavigate(self)
@@ -332,6 +383,10 @@ extension Tab: WKNavigationDelegate {
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        #if DEBUG
+        LaunchClock.mark("pageFinish")
+        #endif
+        ExtensionManager.shared.firstPageDidFinish()
         guard let u = webView.url else { return }
         if loadingHome {
             loadingHome = false
@@ -383,6 +438,7 @@ extension Tab: WKNavigationDelegate {
     /// pages. The page's new title usually comes a moment later (`HistoryStore.updateTitle`).
     @objc(_webView:navigation:didSameDocumentNavigation:)
     func webView(_ webView: WKWebView, navigation: WKNavigation?, didSameDocumentNavigation type: Int) {
+        markSessionStateDirty()
         // _WKSameDocumentNavigationType: 0 anchor, 1 push, 2 replace, 3 pop.
         // A single-page app moving to another page leaves the article reader mode showed.
         if type != 0, let reader, let u = webView.url, !Self.samePage(u, reader.url) { closeReader() }
