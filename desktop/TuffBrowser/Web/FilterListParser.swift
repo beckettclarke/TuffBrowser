@@ -11,11 +11,14 @@ import Foundation
 /// filters and scriptlets are handled separately by `AdvancedContentBlocker`.
 struct FilterListParser {
     /// Bump when the output changes, so cached compiled lists are rebuilt.
-    static let version = 8
+    static let version = 10
 
     struct Result {
         /// Content rule lists as JSON, each under WebKit's 150,000-rule limit.
         var lists: [String]
+        /// Generic hiding by class or id, which a script applies on demand (`GenericHiding`)
+        /// instead of the lists.
+        var generic = GenericHiding.Rules()
         var networkFilters = 0
         var cosmeticFilters = 0
         var skipped = 0
@@ -29,6 +32,10 @@ struct FilterListParser {
     private var important: [Rule] = []
     /// `@@…$document`: pages where nothing is blocked.
     private var pageExceptions: [Rule] = []
+    private var seenBlocks = Set<Data>()
+    private var seenExceptions = Set<Data>()
+    private var seenImportant = Set<Data>()
+    private var seenPageExceptions = Set<Data>()
     /// Hosts excluded from generic element hiding (`@@||host^$generichide` / `$elemhide`).
     private var genericHideOff = Set<String>()
     private var genericSelectors: [String] = []
@@ -170,6 +177,15 @@ struct FilterListParser {
     private static let defaultTypes = ["script", "image", "style-sheet", "font", "media", "ping", "fetch", "websocket", "other", "subdocument"]
     private static let ignoredOptions: Set<String> = ["_", "stealth", "~stealth"]
 
+    /// Sorted keys canonicalize nested dictionaries; JSON keeps nested array order significant.
+    private static func appendUnique(_ rule: Rule, to rules: inout [Rule], seen: inout Set<Data>) {
+        guard let key = try? JSONSerialization.data(withJSONObject: rule, options: [.sortedKeys]) else {
+            rules.append(rule)
+            return
+        }
+        if seen.insert(key).inserted { rules.append(rule) }
+    }
+
     private mutating func addNetwork(_ line: Substring) {
         var text = line
         var isException = false
@@ -237,7 +253,10 @@ struct FilterListParser {
         // `@@…$document`: nothing is blocked on matching pages.
         if isException, types.contains("document") {
             for regex in regexes {
-                pageExceptions.append(["trigger": ["url-filter": ".*", "if-top-url": [regex]], "action": ["type": "ignore-previous-rules"]])
+                Self.appendUnique(
+                    ["trigger": ["url-filter": ".*", "if-top-url": [regex]], "action": ["type": "ignore-previous-rules"]],
+                    to: &pageExceptions, seen: &seenPageExceptions
+                )
             }
             types.remove("document")
             if types.isEmpty { stats.networkFilters += 1; return }
@@ -270,10 +289,10 @@ struct FilterListParser {
                 var trigger = base.merging(group) { _, new in new }
                 trigger["url-filter"] = regex
                 let rule: Rule = ["trigger": trigger, "action": action]
-                if isException { exceptions.append(rule) }
-                else if isImportant { important.append(rule) }
+                if isException { Self.appendUnique(rule, to: &exceptions, seen: &seenExceptions) }
+                else if isImportant { Self.appendUnique(rule, to: &important, seen: &seenImportant) }
                 else {
-                    blocks.append(rule)
+                    Self.appendUnique(rule, to: &blocks, seen: &seenBlocks)
                     // WebKit forbids if-domain and unless-domain together. A later exception
                     // keeps a normal block from reaching the excluded domains.
                     if !included.isEmpty {
@@ -281,7 +300,10 @@ struct FilterListParser {
                             var exceptionTrigger = trigger
                             exceptionTrigger.removeValue(forKey: "unless-domain")
                             exceptionTrigger["if-domain"] = ["*" + domain]
-                            exceptions.append(["trigger": exceptionTrigger, "action": ["type": "ignore-previous-rules"]])
+                            Self.appendUnique(
+                                ["trigger": exceptionTrigger, "action": ["type": "ignore-previous-rules"]],
+                                to: &exceptions, seen: &seenExceptions
+                            )
                         }
                     }
                 }
@@ -519,7 +541,7 @@ struct FilterListParser {
 
     // MARK: Output
 
-    private static let rulesPerList = 80_000
+    private static let rulesPerList = 140_000
     private static let selectorsPerRule = 100
 
     private mutating func finish(validSelectors: ([String]) -> Set<String>) -> Result {
@@ -532,6 +554,8 @@ struct FilterListParser {
         let hideOff = Set(genericHideOff)
         var plainGeneric: [String] = []
         var complexGeneric: [String: (variant: DomainVariant, selectors: [String])] = [:]
+        /// Generic selectors with exceptions that the script can look up (`GenericHiding`).
+        var keyedGeneric: [String: [GenericHiding.Entry]] = [:]
         var seen = Set<String>()
         for selector in genericSelectors where valid.contains(selector) && seen.insert(selector).inserted {
             if Self.readsStyleAttributeAboveSubject(selector) { stats.skipped += 1; continue }
@@ -541,19 +565,44 @@ struct FilterListParser {
                 plainGeneric.append(selector)
                 continue
             }
+            if let key = GenericHiding.key(of: selector) {
+                // The script leaves the `$generichide` sites alone on its own. As rules these
+                // each carried all ~900 of those sites, and WebKit parsed every one of them
+                // again for every document.
+                let variants = Self.domainVariants(included: ["*"], excluded: exclusions, exceptions: exceptions)
+                if !variants.isEmpty {
+                    keyedGeneric[key.name, default: []].append(GenericHiding.Entry(
+                        selector: selector,
+                        variants: variants.map { GenericHiding.Variant(included: $0.included, excluded: $0.excluded.sorted()) }
+                    ))
+                }
+                continue
+            }
             let variants = Self.domainVariants(included: ["*"], excluded: exclusions.union(hideOff), exceptions: exceptions)
             for variant in variants {
                 let key = variant.included + "|" + variant.excluded.sorted().joined(separator: "|")
                 complexGeneric[key, default: (variant, [])].selectors.append(selector)
             }
         }
-        // Generic hiding gets a list of its own, with no conditions at all. WebKit then builds it
+        // Nearly all generic hiding is by a class, an id or the site a link goes to, and a script
+        // applies those where a document uses them (`GenericHiding`): as a style sheet, WebKit
+        // indexes every selector again for each frame of each page (13–17 ms a frame for ~13,000
+        // of them).
+        let partition = GenericHiding.partition(plainGeneric)
+        stats.generic = partition.rules
+        stats.generic.keyed.merge(keyedGeneric) { $0 + $1 }
+        stats.generic.hideOffHosts = hideOff.sorted()
+        stats.generic.pageExceptions = pageExceptions.compactMap { rule in
+            ((rule["trigger"] as? [String: Any])?["if-top-url"] as? [String])?.first
+        }
+        plainGeneric = partition.other
+        // What is left gets a list of its own, with no conditions at all. WebKit then builds it
         // into a single style sheet once per web content process and hands every document that
         // one sheet. Any condition (an `unless-domain` for the `$generichide` sites, say) makes
-        // WebKit evaluate each rule on every load instead, and add its ~14,000 selectors to each
-        // page and frame one rule at a time, parsing them afresh. `$generichide` sites are
-        // switched off by an `ignore-previous-rules` after them, which only reaches rules in its
-        // own list (as AdGuard's Safari converter does it).
+        // WebKit evaluate each rule on every load instead, and add its selectors to each page
+        // and frame one rule at a time, parsing them afresh. `$generichide` sites are switched
+        // off by an `ignore-previous-rules` after them, which only reaches rules in its own list
+        // (as AdGuard's Safari converter does it).
         var genericList: [Rule] = []
         for batch in stride(from: 0, to: plainGeneric.count, by: Self.selectorsPerRule) {
             let selectors = plainGeneric[batch..<min(batch + Self.selectorsPerRule, plainGeneric.count)]

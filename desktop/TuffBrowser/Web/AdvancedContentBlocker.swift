@@ -6,48 +6,224 @@ import WebKit
 /// maintained, precompiled uBlock Origin Lite rulesets, downloaded and cached like filter lists.
 final class AdvancedContentBlocker {
     struct Sources {
+        /// The page-world scriptlets: everything, for the sites named in it.
         var main: String
         var isolated: String
         var cosmetic: String
+        /// The page-world scriptlets every site gets and nothing else: what a site with no
+        /// entry of its own runs in place of `main`. Empty if there are none.
+        var everywhere = ""
+        /// Which sites each script has something for. nil when that isn't known (scripts cached
+        /// by an older version): they then go to every site, as they used to.
+        var needs: Needs?
+    }
+
+    /// The sites one of the scripts has entries for, in the forms uBO looks a frame up by.
+    struct HostIndex: Codable, Equatable {
+        struct Pattern: Codable, Equatable {
+            /// Text every host the regex matches contains (uBO's own first test).
+            var needle: String
+            var pattern: String
+            /// A regex the page's path must match as well, if any.
+            var path: String?
+        }
+
+        /// Hostnames, and `name.*` for a name under any suffix.
+        var hosts: Set<String> = []
+        /// The same, for frames inside a page of that host (uBO's `host>>`).
+        var ancestors: Set<String> = []
+        var regexes: [Pattern] = []
+        /// Couldn't be worked out, or has an entry for every site.
+        var everywhere = false
+
+        /// A host with its parent domains, then the `name.*` form of each: the lookups uBO's
+        /// scripts make (`scriptletGlobals.origins`, and the cosmetic script's needles).
+        static func names(of host: String) -> (hosts: [String], entities: [String]) {
+            var hosts = [host]
+            var rest = host[...]
+            while let dot = rest.firstIndex(of: ".") {
+                rest = rest[rest.index(after: dot)...]
+                if !rest.isEmpty { hosts.append(String(rest)) }
+            }
+            var entities: [String] = []
+            for name in hosts {
+                var value = name[...]
+                while let dot = value.lastIndex(of: ".") {
+                    value = value[..<dot]
+                    entities.append(value + ".*")
+                }
+            }
+            return (hosts, entities)
+        }
+
+        private static var compiled: [String: NSRegularExpression?] = [:]
+
+        private static func regex(_ pattern: String) -> NSRegularExpression? {
+            if let known = compiled[pattern] { return known }
+            let regex = try? NSRegularExpression(pattern: pattern)
+            compiled[pattern] = regex
+            return regex
+        }
+
+        /// Whether a frame at `host` (and `path`), in a page at `top` (nil for the page itself),
+        /// may have an entry. Errs on the side of yes: the script then makes uBO's own, exact
+        /// lookup.
+        func has(host: String, top: String?, path: String? = nil) -> Bool {
+            if everywhere { return true }
+            let own = Self.names(of: host)
+            if own.hosts.contains(where: hosts.contains) || own.entities.contains(where: hosts.contains) { return true }
+            if !ancestors.isEmpty {
+                // A page's own frames are looked up under it; so is the page (they come later).
+                let above = Self.names(of: top ?? host)
+                if above.hosts.contains(where: ancestors.contains) || above.entities.contains(where: ancestors.contains) { return true }
+            }
+            for entry in regexes {
+                let candidates = own.hosts.filter { $0.contains(entry.needle) }
+                if candidates.isEmpty { continue }
+                // A pattern only JavaScript understands: leave it to the script.
+                guard let regex = Self.regex(entry.pattern) else { return true }
+                guard candidates.contains(where: { regex.firstMatch(in: $0, range: NSRange($0.startIndex..., in: $0)) != nil }) else { continue }
+                guard let pathPattern = entry.path, let path, !path.isEmpty else { return true }
+                guard let pathRegex = Self.regex(pathPattern) else { return true }
+                if pathRegex.firstMatch(in: path, range: NSRange(path.startIndex..., in: path)) != nil { return true }
+            }
+            return false
+        }
+    }
+
+    struct Needs: Codable, Equatable {
+        var main = HostIndex()
+        var isolated = HostIndex()
+        var cosmetic = HostIndex()
     }
 
     private var sources: Sources?
-    private var scripts: [WKUserScript] = []
+    /// Generic element hiding (`GenericHiding`), made from the filter lists rather than uBO Lite's.
+    private var generic: String?
+    /// "generic", "main", "everywhere", "isolated", "cosmetic".
+    private var scripts: [String: WKUserScript] = [:]
+    private static let order = ["generic", "everywhere", "main", "isolated", "cosmetic"]
     private let controllers = NSHashTable<WKUserContentController>.weakObjects()
     private let skipped = NSHashTable<WKUserContentController>.weakObjects()
+    /// Which of the scripts each tab has now.
+    private let attached = NSMapTable<WKUserContentController, NSSet>.weakToStrongObjects()
+    /// Tabs that share their scripts with another (a pop-up and the page that opened it):
+    /// scripts are added for the one and never taken away from the other.
+    private let shared = NSHashTable<WKUserContentController>.weakObjects()
     private var started = false
     private var folder: URL?
     private var settingsKey = ""
+    private var cacheRevision = 0
+    private var genericRevision = 0
+    private static let cacheQueue = DispatchQueue(label: "Tuff.AdvancedContentBlocker.cache", qos: .utility)
+    private static let webPatterns = ["http://*/*", "https://*/*"]
 
     private var enabled: Bool { AppSettings.shared.privacy.blockAds }
-    private var isolatedWorld: WKContentWorld { .world(name: "Tuff content blocker") }
 
-    func start(in folder: URL) {
+    /// Whether the generic hiding script is in place: without it, lists made for it hide much less.
+    var hasGeneric: Bool { generic != nil }
+
+    func start(in folder: URL, then ready: @escaping () -> Void = {}) {
         guard !started else { return }
         started = true
         self.folder = folder
-        guard let sources = Self.read(from: folder) else { return }
-        self.sources = sources
-        rebuildScripts()
+        let revision = cacheRevision, genericRevision = genericRevision
+        Self.cacheQueue.async { [weak self] in
+            let sources = Self.read(from: folder)
+            let generic = try? String(contentsOf: folder.appendingPathComponent("generic.js"), encoding: .utf8)
+            DispatchQueue.main.async {
+                guard let self else { return }
+                var changed = false
+                if let sources, self.cacheRevision == revision, self.sources == nil {
+                    self.sources = sources
+                    changed = true
+                }
+                if let generic, !generic.isEmpty, self.genericRevision == genericRevision, self.generic == nil {
+                    self.generic = generic
+                    changed = true
+                }
+                if changed { self.rebuildScripts() }
+                ready()
+            }
+        }
     }
+
+    // MARK: Tabs
 
     func attach(_ controller: WKUserContentController) {
         controllers.add(controller)
         guard enabled, !skipped.contains(controller) else { return }
-        scripts.forEach(controller.addUserScript)
+        // Everything, until the tab says where it is going (`prepare`).
+        apply(everything, to: controller, trimming: false)
     }
 
+    /// Before a tab's main frame navigates: off on sites the user allowed ads on, and otherwise
+    /// only the scripts that have something for the site.
     func prepare(_ controller: WKUserContentController, for url: URL) {
         guard enabled else { return }
-        let allowed = ContentBlocker.shared.isAllowed(host: url.host)
-        if allowed, !skipped.contains(controller) {
-            scripts.forEach { remove($0, from: controller) }
-            skipped.add(controller)
-        } else if !allowed, skipped.contains(controller) {
-            scripts.forEach(controller.addUserScript)
-            skipped.remove(controller)
+        if ContentBlocker.shared.isAllowed(host: url.host) {
+            if !skipped.contains(controller) {
+                apply([], to: controller, trimming: true)
+                skipped.add(controller)
+            }
+            return
         }
+        skipped.remove(controller)
+        apply(wanted(for: url, top: nil), to: controller, trimming: !shared.contains(controller))
     }
+
+    /// Before a frame inside a tab's page navigates: adds the scripts that have something for
+    /// the frame's own site.
+    func prepareFrame(_ controller: WKUserContentController, for url: URL, in page: URL?) {
+        guard enabled, !skipped.contains(controller), sources?.needs != nil else { return }
+        apply(wanted(for: url, top: page?.host), to: controller, trimming: false)
+    }
+
+    /// The tab's scripts are also another tab's (a pop-up takes its opener's).
+    func share(_ controller: WKUserContentController) {
+        shared.add(controller)
+    }
+
+    #if DEBUG
+    func debugNames(of controller: WKUserContentController) -> [String] {
+        let names = (attached.object(forKey: controller) as? Set<String>) ?? []
+        return Self.order.filter(names.contains) + (sources?.needs == nil ? ["(no index)"] : [])
+    }
+    #endif
+
+    private var everything: Set<String> {
+        Set(["generic", "main", "isolated", "cosmetic"].filter { scripts[$0] != nil })
+    }
+
+    /// The scripts with something for a frame at `url` in a page at `top` (nil: the page itself).
+    private func wanted(for url: URL, top: String?) -> Set<String> {
+        guard Self.canRemove, let needs = sources?.needs, let host = url.host?.lowercased(), !host.isEmpty else { return everything }
+        let top = top?.lowercased()
+        // As `location.pathname` has it.
+        let path = url.path(percentEncoded: true)
+        var names: Set<String> = ["generic"]
+        names.insert(needs.main.has(host: host, top: top, path: path) ? "main" : "everywhere")
+        if needs.isolated.has(host: host, top: top, path: path) { names.insert("isolated") }
+        if needs.cosmetic.has(host: host, top: top) { names.insert("cosmetic") }
+        return names.filter { scripts[$0] != nil }
+    }
+
+    private func apply(_ names: Set<String>, to controller: WKUserContentController, trimming: Bool) {
+        let have = (attached.object(forKey: controller) as? Set<String>) ?? []
+        var names = trimming ? names : names.union(have)
+        // `main` does what `everywhere` does, and more.
+        if names.contains("main") { names.remove("everywhere") }
+        guard names != have else { return }
+        for name in have.subtracting(names) {
+            if let script = scripts[name] { remove(script, from: controller) }
+        }
+        for name in Self.order where names.contains(name) && !have.contains(name) {
+            if let script = scripts[name] { controller.addUserScript(script) }
+        }
+        attached.setObject(names as NSSet, forKey: controller)
+    }
+
+    // MARK: On / off
 
     func settingsChanged() {
         let key = "\(enabled)|\(AppSettings.shared.privacy.adBlockAllowlist.joined(separator: ","))"
@@ -57,58 +233,85 @@ final class AdvancedContentBlocker {
     }
 
     func activate(_ sources: Sources) {
+        cacheRevision += 1
         self.sources = sources
         settingsKey = ""
         rebuildScripts()
-        if let folder { Self.save(sources, to: folder) }
-        ExtensionManager.shared.trace("blocker: advanced scripts active (main \(sources.main.count), isolated \(sources.isolated.count), cosmetic \(sources.cosmetic.count) chars)")
+        if let folder {
+            Self.cacheQueue.async { Self.save(sources, to: folder) }
+        }
+        ExtensionManager.shared.trace("blocker: advanced scripts active (main \(sources.main.count), everywhere \(sources.everywhere.count), isolated \(sources.isolated.count), cosmetic \(sources.cosmetic.count) chars)")
+    }
+
+    /// The generic hiding script that goes with the content rule lists now in use (nil: none).
+    func activate(generic script: String?) {
+        genericRevision += 1
+        generic = script
+        settingsKey = ""
+        rebuildScripts()
+        if let folder {
+            Self.cacheQueue.async {
+                try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                let file = folder.appendingPathComponent("generic.js")
+                if let script {
+                    try? script.write(to: file, atomically: true, encoding: .utf8)
+                } else {
+                    try? FileManager.default.removeItem(at: file)
+                }
+            }
+        }
     }
 
     private func rebuildScripts() {
         for controller in controllers.allObjects {
-            for script in scripts { remove(script, from: controller) }
+            for name in (attached.object(forKey: controller) as? Set<String>) ?? [] {
+                if let script = scripts[name] { remove(script, from: controller) }
+            }
         }
-        scripts = []
+        attached.removeAllObjects()
+        scripts = [:]
         settingsKey = "\(enabled)|\(AppSettings.shared.privacy.adBlockAllowlist.joined(separator: ","))"
-        guard enabled, let sources else { return }
+        guard enabled else { return }
         let guardPrefix = Self.allowlistGuard(AppSettings.shared.privacy.adBlockAllowlist)
         #if DEBUG
         let disabled = Set((ProcessInfo.processInfo.environment["TUFF_BLOCKER_DISABLE"] ?? "").split(separator: ",").map(String.init))
         #endif
-        scripts = [
-            (name: "main", source: sources.main, world: WKContentWorld.page),
-            (name: "isolated", source: sources.isolated, world: isolatedWorld),
-            (name: "cosmetic", source: sources.cosmetic, world: isolatedWorld),
-        ].filter { entry in
-            if entry.source.isEmpty { return false }
+        let entries: [(name: String, source: String, world: WKContentWorld)] = [
+            (name: "generic", source: generic ?? "", world: WebEngine.scriptWorld),
+            (name: "everywhere", source: sources?.everywhere ?? "", world: WKContentWorld.page),
+            (name: "main", source: sources?.main ?? "", world: WKContentWorld.page),
+            (name: "isolated", source: sources?.isolated ?? "", world: WebEngine.scriptWorld),
+            (name: "cosmetic", source: sources?.cosmetic ?? "", world: WebEngine.scriptWorld),
+        ]
+        for entry in entries where !entry.source.isEmpty {
             #if DEBUG
-            if disabled.contains(entry.name) { return false }
+            // `main` off takes what it gives every site with it.
+            if disabled.contains(entry.name) || (entry.name == "everywhere" && disabled.contains("main")) { continue }
             #endif
-            return true
-        }.map { entry in
-            WKUserScript(
-                source: guardPrefix + entry.source + "\n})();\n", injectionTime: .atDocumentStart,
-                forMainFrameOnly: false, in: entry.world
+            scripts[entry.name] = ExtensionContentScripts.makeScript(
+                source: guardPrefix + entry.source + "\n})();\n", time: .atDocumentStart,
+                mainFrameOnly: false, include: Self.webPatterns, exclude: [], world: entry.world
             )
         }
         for controller in controllers.allObjects where !skipped.contains(controller) {
-            scripts.forEach(controller.addUserScript)
+            apply(everything, to: controller, trimming: false)
         }
     }
 
     private func remove(_ script: WKUserScript, from controller: WKUserContentController) {
-        guard controller.responds(to: Self.removeSelector) else { return }
+        guard Self.canRemove else { return }
         controller.perform(Self.removeSelector, with: script)
     }
 
     private static let removeSelector = NSSelectorFromString("_removeUserScript:")
+    /// Without WebKit's (private) way to take one script off a tab, every script stays on every tab.
+    private static let canRemove = WKUserContentController.instancesRespond(to: removeSelector)
 
     private static func allowlistGuard(_ hosts: [String]) -> String {
         let data = try? JSONSerialization.data(withJSONObject: hosts.map { $0.lowercased() })
         let json = data.flatMap { String(data: $0, encoding: .utf8) } ?? "[]"
         return """
         (() => {
-        if (!/^https?:$/.test(location.protocol)) return;
         const allowed = \(json);
         let hostname = location.hostname.toLowerCase();
         try {
@@ -129,13 +332,26 @@ final class AdvancedContentBlocker {
             try? String(contentsOf: folder.appendingPathComponent(name + ".js"), encoding: .utf8)
         }
         guard let main = read("main"), let isolated = read("isolated"), let cosmetic = read("cosmetic") else { return nil }
-        return Sources(main: main, isolated: isolated, cosmetic: cosmetic)
+        var sources = Sources(main: main, isolated: isolated, cosmetic: cosmetic)
+        // Written last (`save`): there only when the scripts beside it are the ones it describes.
+        if let data = try? Data(contentsOf: folder.appendingPathComponent("needs.json")),
+           let needs = try? JSONDecoder().decode(Needs.self, from: data) {
+            sources.needs = needs
+            sources.everywhere = read("everywhere") ?? ""
+        }
+        return sources
     }
 
     private static func save(_ sources: Sources, to folder: URL) {
-        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        for (name, source) in [("main", sources.main), ("isolated", sources.isolated), ("cosmetic", sources.cosmetic)] {
+        let files = FileManager.default
+        try? files.createDirectory(at: folder, withIntermediateDirectories: true)
+        let needsFile = folder.appendingPathComponent("needs.json")
+        try? files.removeItem(at: needsFile)
+        for (name, source) in [("main", sources.main), ("isolated", sources.isolated), ("cosmetic", sources.cosmetic), ("everywhere", sources.everywhere)] {
             try? source.write(to: folder.appendingPathComponent(name + ".js"), atomically: true, encoding: .utf8)
+        }
+        if let needs = sources.needs, let data = try? JSONEncoder().encode(needs) {
+            try? data.write(to: needsFile, options: .atomic)
         }
     }
 
@@ -157,8 +373,14 @@ final class AdvancedContentBlocker {
         async let main = downloadWorld("main", available: availability["MAIN"] ?? [], session: session)
         async let isolated = downloadWorld("isolated", available: availability["ISOLATED"] ?? [], session: session)
         async let cosmetic = downloadCosmetic(specific: specific, session: session)
-        guard let mainSource = await main, let isolatedSource = await isolated, let cosmeticSource = await cosmetic else { return nil }
-        return Sources(main: mainSource, isolated: isolatedSource, cosmetic: cosmeticSource)
+        guard let mainWorld = await main, let isolatedWorld = await isolated, let cosmeticWorld = await cosmetic else { return nil }
+        var needs = Needs(main: mainWorld.index, isolated: isolatedWorld.index, cosmetic: cosmeticWorld.index)
+        // Only the page's world has a lighter script for the sites with no entry.
+        if !isolatedWorld.everywhere.isEmpty { needs.isolated.everywhere = true }
+        return Sources(
+            main: mainWorld.full, isolated: isolatedWorld.full, cosmetic: cosmeticWorld.script,
+            everywhere: mainWorld.everywhere, needs: needs
+        )
     }
 
     private static func fetch(_ path: String, session: URLSession) async -> Data? {
@@ -196,23 +418,202 @@ final class AdvancedContentBlocker {
         })
     }
 
-    private static func downloadWorld(_ world: String, available: Set<String>, session: URLSession) async -> String? {
+    /// One line of a ruleset's data, `const name = /* count */ <json>;`, decoded.
+    private static func dataLiteral(_ name: String, in lines: [Substring]) -> Any? {
+        for line in lines where line.contains("const " + name + " = ") {
+            guard let declaration = line.range(
+                of: #"^\s*const "# + NSRegularExpression.escapedPattern(for: name) + #" = (/\* \d+ \*/ )?"#, options: .regularExpression
+            ), line.hasSuffix(";") else { continue }
+            let literal = line[declaration.upperBound..<line.index(before: line.endIndex)]
+            guard let data = literal.data(using: .utf8) else { continue }
+            return try? JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed])
+        }
+        return nil
+    }
+
+    private static func flag(_ name: String, in source: String) -> Bool {
+        source.contains("const $\(name)$ = true;")
+    }
+
+    /// One ruleset's scriptlets, taken apart.
+    struct Ruleset {
+        /// The ruleset behind a test of whether the frame has an entry in it.
+        var guarded: String
+        /// What it does on a site with no entry of its own (JavaScript; empty if nothing).
+        var everywhere = ""
+        var index = HostIndex()
+    }
+
+    static func guardingScriptlet(_ source: String) -> String { ruleset(source).guarded }
+
+    /// Wraps one ruleset's scriptlets so that a frame they have nothing for skips them, and
+    /// lists the sites they are for (so a tab elsewhere needn't be given them at all).
+    ///
+    /// Unwrapped, every frame of every page decodes the ruleset's tables to find that out: about
+    /// 570 KB of JSON and 35,000 strings in the page's world and as much again in Tuff's, each
+    /// time. The guard asks the same question (this host and its parents, their `name.*` forms,
+    /// the top page's with `>>`, and the ruleset's host regexes) of a table of hashes that takes
+    /// nothing to set up. A scriptlet the ruleset gives every site (`*`) is called directly, with
+    /// its arguments worked out here, when nothing else applies; a host with an entry of its own
+    /// runs the ruleset as uBO wrote it, exceptions and all.
+    ///
+    /// Anything not in the expected shape is left as it was, and goes to every site.
+    static func ruleset(_ source: String) -> Ruleset {
+        let unknown = Ruleset(guarded: source, index: HostIndex(everywhere: true))
+        let lines = source.split(separator: "\n", omittingEmptySubsequences: false)
+        guard let hosts = dataLiteral("scriptletHostnames", in: lines) as? [String], !hosts.isEmpty,
+              let secret = scriptletSecret(source), !secret.contains("\""), !secret.contains("\\") else { return unknown }
+        var index = HostIndex()
+        var regexes = "null"
+        if flag("hasRegexes", in: source) {
+            // Kept as uBO wrote it; the guard runs the host regexes itself.
+            guard let line = lines.first(where: { $0.contains("const scriptletFromRegexes = ") }),
+                  let declaration = line.range(of: #"^\s*const scriptletFromRegexes = (/\* \d+ \*/ )?"#, options: .regularExpression),
+                  line.hasSuffix(";") else { return unknown }
+            let literal = String(line[declaration.upperBound..<line.index(before: line.endIndex)])
+            guard let data = literal.data(using: .utf8), let entries = (try? JSONSerialization.jsonObject(with: data)) as? [Any] else { return unknown }
+            for position in stride(from: 0, to: entries.count, by: 2) {
+                guard let entry = entries[position] as? [String: Any], let needle = entry["needle"] as? String,
+                      let pattern = entry["hn"] as? String else { return unknown }
+                index.regexes.append(HostIndex.Pattern(needle: needle, pattern: pattern, path: entry["pn"] as? String))
+            }
+            regexes = literal
+        }
+        var everywhere = ""
+        if let star = hosts.firstIndex(of: "*") {
+            guard let calls = scriptletCalls(forHostAt: star, in: lines) else { return unknown }
+            everywhere = """
+            (function (id) {
+            const globals = self[id];
+            if (!globals || !globals.origins || globals.origins.length === 0) return;
+            const f = globals.functionRefs;
+            \(calls.map { "try { \($0); } catch (e) {}" }.joined(separator: "\n"))
+            })("\(secret)");
+            """
+        }
+        for host in hosts where host != "*" {
+            if host.hasSuffix(">>") { index.ancestors.insert(String(host.dropLast(2)).lowercased()) } else { index.hosts.insert(host.lowercased()) }
+        }
+        let table = GenericHiding.table(hosts.filter { $0 != "*" })
+        let ancestors = flag("hasAncestors", in: source)
+        var guarded = "if (__tuffScriptletNeeds(\"\(secret)\", \"\(table)\", \(ancestors), \(regexes))) {\n" + source + "\n}"
+        if !everywhere.isEmpty { guarded += " else {\n" + everywhere + "\n}" }
+        return Ruleset(guarded: guarded, everywhere: everywhere, index: index)
+    }
+
+    /// The calls a ruleset makes for the host at `index` of its table, as JavaScript on
+    /// `f` (its `functionRefs`). nil if they can't be worked out, or include an exception.
+    private static func scriptletCalls(forHostAt index: Int, in lines: [Substring]) -> [String]? {
+        func text(_ value: Any?) -> String? {
+            if let value = value as? String { return value }
+            if let value = value as? NSNumber { return value.stringValue }
+            return nil
+        }
+        guard let refs = dataLiteral("arglistRefs", in: lines) as? [Any], refs.indices.contains(index),
+              let arglists = dataLiteral("arglists", in: lines) as? [Any],
+              let args = dataLiteral("args", in: lines) as? [Any],
+              let own = text(refs[index]) else { return nil }
+        var calls: [String] = []
+        for token in own.split(separator: ",") {
+            // 0 switches every scriptlet off and a negative number is an exception: neither
+            // belongs to "every site".
+            guard let ref = Int(token.trimmingCharacters(in: .whitespaces)), ref > 0, arglists.indices.contains(ref),
+                  let arglist = text(arglists[ref]) else { return nil }
+            let numbers = arglist.split(separator: ",").map { Int($0.trimmingCharacters(in: .whitespaces)) }
+            guard let function = numbers.first ?? nil, function >= 0 else { return nil }
+            var values: [String] = []
+            for number in numbers.dropFirst() {
+                guard let number, args.indices.contains(number),
+                      let data = try? JSONSerialization.data(withJSONObject: args[number], options: [.fragmentsAllowed, .withoutEscapingSlashes]),
+                      let literal = String(data: data, encoding: .utf8) else { return nil }
+                values.append(literal)
+            }
+            calls.append("f[\(function)](\(values.joined(separator: ", ")))")
+        }
+        return calls
+    }
+
+    /// `__tuffScriptletNeeds(secret, table, ancestors, regexes)`: whether a ruleset has an entry
+    /// for this frame, other than what it gives every site. The lookups are uBO's own
+    /// (`indicesFromHostname` and the regex loop of each ruleset), on `GenericHiding.table`.
+    private static let scriptletHostGuard = """
+    const __tuffScriptletNeeds = (() => {
+      \(GenericHiding.lookupSource)
+      const hasKey = (t, key) => { hash(key); return has(t); };
+      return (secret, table, ancestors, regexes) => {
+        const globals = self[secret];
+        const origins = globals && globals.origins;
+        // Nothing runs in a frame with no origin; the ruleset says so itself.
+        if (!origins || origins.length === 0) return true;
+        const own = origins[0];
+        for (const hn of own.hns) if (hn !== '*' && hasKey(table, hn)) return true;
+        for (const en of own.ens) if (hasKey(table, en)) return true;
+        if (ancestors) {
+          for (const entry of origins) {
+            if (entry.i === 0) continue;
+            for (const hn of entry.hns) if (hasKey(table, hn + '>>')) return true;
+            for (const en of entry.ens) if (hasKey(table, en + '>>')) return true;
+          }
+        }
+        if (regexes) {
+          const path = own.path;
+          for (let i = 0; i < regexes.length; i += 2) {
+            const { needle, hn, pn } = regexes[i];
+            let pattern;
+            for (const target of own.hns) {
+              if (target.includes(needle) === false) continue;
+              try {
+                if (pattern === undefined) pattern = new RegExp(hn);
+                if (pattern.test(target) === false) continue;
+                if (pn && path && new RegExp(pn).test(path) === false) continue;
+                return true;
+              } catch (e) {
+                return true;
+              }
+            }
+          }
+        }
+        return false;
+      };
+    })();
+    """
+
+    /// One world's scriptlets: all of them (`full`), only what every site gets (`everywhere`,
+    /// empty if nothing), and the sites the rest is for.
+    private static func downloadWorld(
+        _ world: String, available: Set<String>, session: URLSession
+    ) async -> (full: String, everywhere: String, index: HostIndex)? {
         let base = "rulesets/scripting/scriptlet/\(world)/"
         guard let beginData = await fetch(base + "scriptlet-begin.js", session: session),
               let endData = await fetch(base + "scriptlet-end.js", session: session),
               let begin = String(data: beginData, encoding: .utf8),
               let end = String(data: endData, encoding: .utf8),
               begin.contains("scriptletGlobals.functionRefs"), end.contains("scriptletFrameworkEnd") else { return nil }
-        var parts = [begin]
+        var sources: [String] = []
         for id in rulesetIDs where available.contains(id) {
             guard let data = await fetch(base + id + ".js", session: session),
                   let source = String(data: data, encoding: .utf8), source.contains("const arglists") else { return nil }
-            parts.append(source)
+            sources.append(source)
         }
-        parts.append(end)
+        return assembleWorld(begin: begin, rulesets: sources, end: end)
+    }
+
+    static func assembleWorld(begin: String, rulesets sources: [String], end: String) -> (full: String, everywhere: String, index: HostIndex)? {
+        let rulesets = sources.map(ruleset)
+        let parts = [begin] + rulesets.map(\.guarded) + [end]
         let secrets = parts.compactMap(scriptletSecret)
         guard parts.count > 2, secrets.count == parts.count, Set(secrets).count == 1 else { return nil }
-        return compactingDataLiterals(parts.joined(separator: "\n"))
+        var index = HostIndex()
+        for ruleset in rulesets {
+            index.hosts.formUnion(ruleset.index.hosts)
+            index.ancestors.formUnion(ruleset.index.ancestors)
+            index.regexes += ruleset.index.regexes
+            if ruleset.index.everywhere { index.everywhere = true }
+        }
+        let full = compactingDataLiterals(([begin, scriptletHostGuard] + rulesets.map(\.guarded) + [end]).joined(separator: "\n"))
+        let calls = rulesets.map(\.everywhere).filter { !$0.isEmpty }
+        let everywhere = calls.isEmpty ? "" : ([begin] + calls + [end]).joined(separator: "\n")
+        return (full, everywhere, index)
     }
 
     /// These scripts run in every frame of every page, and most of their bulk is data: arrays of
@@ -251,7 +652,7 @@ final class AdvancedContentBlocker {
         return String(source[start..<end])
     }
 
-    private static func downloadCosmetic(specific: Set<String>, session: URLSession) async -> String? {
+    private static func downloadCosmetic(specific: Set<String>, session: URLSession) async -> (script: String, index: HostIndex)? {
         guard let apiData = await fetch("js/scripting/css-procedural-api.js", session: session),
               let api = String(data: apiData, encoding: .utf8), api.contains("self.ProceduralFiltererAPI") else { return nil }
         var sets: [String] = []
@@ -261,7 +662,16 @@ final class AdvancedContentBlocker {
             if filtered.isEmpty { continue }
             sets.append(filtered)
         }
-        return cosmeticScript(api: api, dataSets: sets)
+        return (cosmeticScript(api: api, dataSets: sets), cosmeticHosts(cosmeticIndex(sets)))
+    }
+
+    /// The sites the cosmetic script has filters for.
+    static func cosmeticHosts(_ index: CosmeticIndex) -> HostIndex {
+        var hosts = HostIndex(hosts: Set(index.hosts.keys.map { $0.lowercased() }))
+        hosts.regexes = index.regexes.map { HostIndex.Pattern(needle: $0.needle, pattern: $0.pattern) }
+        // The script looks `*` up too.
+        if hosts.hosts.contains("*") { hosts.everywhere = true }
+        return hosts
     }
 
     /// Drops ordinary selectors (already handled natively) and reindexes the compressed selector

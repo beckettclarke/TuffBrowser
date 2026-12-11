@@ -33,13 +33,36 @@ final class ContentBlocker {
                    url: URL(string: "https://pgl.yoyo.org/adservers/serverlist.php?hostformat=adblockplus&showintro=1&mimetype=plaintext")!),
     ]
 
+    /// Optional cookie-consent / annoyances lists (off by default in Settings → Mods).
+    /// Compiled through the exact same `FilterListParser` + `GenericHiding` pipeline so generic
+    /// selectors never inflate WebKit's shared stylesheet.
+    static let cookieBannerLists: [FilterList] = [
+        FilterList(
+            id: "ublock-annoyances-cookies",
+            name: "uBlock filters – Cookie Notices",
+            url: URL(string: "https://ublockorigin.github.io/uAssets/filters/annoyances-cookies.txt")!
+        ),
+        FilterList(
+            id: "easylist-cookies",
+            name: "EasyList – Cookie Notices",
+            url: URL(string: "https://secure.fanboy.co.nz/fanboy-cookiemonster.txt")!
+        ),
+    ]
+
+    private var activeLists: [FilterList] {
+        Self.lists + (AppSettings.shared.mods.hideCookieBanners ? Self.cookieBannerLists : [])
+    }
+
     private static let refreshInterval: TimeInterval = 12 * 3600
+    private static let cleanupQueue = DispatchQueue(label: "tuff.content-blocker-cleanup", qos: .utility)
 
     private struct Saved: Codable {
         var fingerprint: String
         var identifiers: [String]
         var updated: Date
         var parserVersion: Int?
+        /// The lists leave generic hiding by class and id to a script (`GenericHiding`).
+        var generic: Bool?
     }
 
     private var active: [WKContentRuleList] = []
@@ -81,6 +104,16 @@ final class ContentBlocker {
         if enabled { active.forEach(controller.add) }
     }
 
+    /// Before a frame inside a tab's page navigates (`AdvancedContentBlocker.prepareFrame`).
+    func prepareFrame(_ controller: WKUserContentController, for url: URL, in page: URL?) {
+        advanced.prepareFrame(controller, for: url, in: page)
+    }
+
+    /// The tab's scripts and lists are also another tab's (a pop-up takes its opener's).
+    func share(_ controller: WKUserContentController) {
+        advanced.share(controller)
+    }
+
     /// Before a tab's main frame navigates: lists off on sites the user allowed ads on.
     func prepare(_ controller: WKUserContentController, for url: URL) {
         guard enabled else { return }
@@ -97,13 +130,29 @@ final class ContentBlocker {
 
     func isSkipping(_ controller: WKUserContentController) -> Bool { skipped.contains(controller) }
 
+    #if DEBUG
+    /// What a tab carries of the blocker, for `blockerscripts` in a debug script.
+    func debugSummary(of controller: WKUserContentController) -> String {
+        "lists=\(skipped.contains(controller) ? 0 : active.count) scripts=[\(advanced.debugNames(of: controller).joined(separator: ","))] generic=\(advanced.hasGeneric)"
+    }
+    #endif
+
     // MARK: Sites the user allows ads on
+
+    private var cachedAllowlist: [String]?
+    private var allowedHosts: Set<String> = []
+    private var lastEnabled: Bool?
+    private var lastCookieBanners: Bool?
 
     func isAllowed(host: String?) -> Bool {
         guard var candidate = host?.lowercased(), !candidate.isEmpty else { return false }
-        let hosts = Set(AppSettings.shared.privacy.adBlockAllowlist)
+        let list = AppSettings.shared.privacy.adBlockAllowlist
+        if cachedAllowlist != list {
+            cachedAllowlist = list
+            allowedHosts = Set(list)
+        }
         while true {
-            if hosts.contains(candidate) { return true }
+            if allowedHosts.contains(candidate) { return true }
             guard let dot = candidate.firstIndex(of: ".") else { return false }
             candidate = String(candidate[candidate.index(after: dot)...])
         }
@@ -128,16 +177,26 @@ final class ContentBlocker {
     // MARK: On / off
 
     func settingsChanged() {
+        cachedAllowlist = AppSettings.shared.privacy.adBlockAllowlist
+        allowedHosts = Set(cachedAllowlist ?? [])
         advanced.settingsChanged()
-        if enabled {
-            for controller in controllers.allObjects where !skipped.contains(controller) {
-                active.forEach(controller.remove)
-                active.forEach(controller.add)
+        let cookieBanners = AppSettings.shared.mods.hideCookieBanners
+        let cookieBannersChanged = lastCookieBanners != nil && lastCookieBanners != cookieBanners
+        lastCookieBanners = cookieBanners
+        if lastEnabled != enabled {
+            lastEnabled = enabled
+            if enabled {
+                for controller in controllers.allObjects where !skipped.contains(controller) {
+                    active.forEach(controller.remove)
+                    active.forEach(controller.add)
+                }
+                refreshIfNeeded(force: cookieBannersChanged)
+            } else {
+                for controller in controllers.allObjects { active.forEach(controller.remove) }
+                skipped.removeAllObjects()
             }
-            refreshIfNeeded()
-        } else {
-            for controller in controllers.allObjects { active.forEach(controller.remove) }
-            skipped.removeAllObjects()
+        } else if cookieBannersChanged, enabled {
+            refreshIfNeeded(force: true)
         }
     }
 
@@ -153,20 +212,64 @@ final class ContentBlocker {
 
     // MARK: Startup and updates
 
+    private func sweepOrphanedStores() {
+        let files = FileManager.default
+        let legacy = Paths.appSupport.appendingPathComponent("ContentRuleLists", isDirectory: true)
+        let compiled = folder.appendingPathComponent("Compiled", isDirectory: true)
+        let live = Set(saved?.identifiers ?? [])
+        Self.cleanupQueue.async {
+            try? files.removeItem(at: legacy)
+            guard !live.isEmpty, let enumerator = files.enumerator(
+                at: compiled, includingPropertiesForKeys: [.isRegularFileKey], options: [.skipsHiddenFiles]
+            ) else { return }
+            for case let url as URL in enumerator {
+                guard (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true else { continue }
+                let name = url.lastPathComponent
+                let owned = name.hasPrefix("tuff.blocker.") || name.hasPrefix("tuff.ubo.")
+                    || name.hasPrefix("ContentRuleList-tuff.blocker.") || name.hasPrefix("ContentRuleList-tuff.ubo.")
+                guard owned else { continue }
+                let current = live.contains { name == $0 || name == "ContentRuleList-" + $0 || name.contains($0 + ".") }
+                if !current { try? files.removeItem(at: url) }
+            }
+        }
+    }
+
     func start() {
         guard !started else { return }
         started = true
-        advanced.start(in: advancedFolder)
-        if let saved, saved.parserVersion == FilterListParser.version, let store {
+        sweepOrphanedStores()
+        // Lists from an older version of the parser go on working (they need nothing beside
+        // them) until the ones this version makes are ready; without them nothing would be
+        // blocked for the first half minute after an update.
+        let current = saved?.parserVersion == FilterListParser.version
+        var scriptsRead = false, listsRead = saved == nil
+        let finish = { [weak self] in
+            guard let self, scriptsRead, listsRead else { return }
+            // Lists made for the generic hiding script, and no script: make both again.
+            if current, !self.active.isEmpty, !self.advanced.hasGeneric, self.saved?.generic == true {
+                self.refreshIfNeeded(force: true)
+            } else {
+                self.refreshIfNeeded()
+            }
+        }
+        advanced.start(in: advancedFolder) {
+            scriptsRead = true
+            finish()
+        }
+        if let saved, let store {
             lookUp(saved.identifiers, in: store) { [weak self] lists in
                 guard let self else { return }
                 if let lists { self.activate(lists) }
-                self.refreshIfNeeded()
+                listsRead = true
+                finish()
             }
         } else {
+            listsRead = true
             DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in self?.refreshIfNeeded() }
         }
-        timer = Timer.scheduledTimer(withTimeInterval: 6 * 3600, repeats: true) { [weak self] _ in self?.refreshIfNeeded() }
+        let t = Timer.scheduledTimer(withTimeInterval: 6 * 3600, repeats: true) { [weak self] _ in self?.refreshIfNeeded() }
+        t.tolerance = 3600
+        timer = t
     }
 
     /// Downloads the lists when they're missing or older than `refreshInterval`, and rebuilds
@@ -183,17 +286,19 @@ final class ContentBlocker {
             guard let self else { return }
             async let advancedSources = AdvancedContentBlocker.download()
             let texts = await self.download()
+            let fingerprint = Self.fingerprint(texts)
             if let sources = await advancedSources {
                 await MainActor.run { self.advanced.activate(sources) }
             }
-            await MainActor.run { self.build(from: texts) }
+            await MainActor.run { self.build(from: texts, fingerprint: fingerprint) }
         }
     }
 
     /// The lists' text, from the network when it can be had and the cached copy otherwise.
     private func download() async -> [String] {
         var texts: [String] = []
-        for list in Self.lists {
+        let chosen = await MainActor.run { self.activeLists }
+        for list in chosen {
             let file = listsFolder.appendingPathComponent(list.id + ".txt")
             if let text = await fetch(list.url, depth: 0) {
                 try? text.write(to: file, atomically: true, encoding: .utf8)
@@ -226,12 +331,12 @@ final class ContentBlocker {
     }
 
     @MainActor
-    private func build(from texts: [String]) {
+    private func build(from texts: [String], fingerprint: String) {
         guard !texts.isEmpty, let store else { building = false; return }
-        let fingerprint = Self.fingerprint(texts)
-        if let saved, saved.fingerprint == fingerprint, !active.isEmpty {
+        if let saved, saved.fingerprint == fingerprint, saved.parserVersion == FilterListParser.version, !active.isEmpty,
+           saved.generic != true || advanced.hasGeneric {
             // Unchanged: just note that it was checked.
-            save(Saved(fingerprint: fingerprint, identifiers: saved.identifiers, updated: Date(), parserVersion: FilterListParser.version))
+            save(Saved(fingerprint: fingerprint, identifiers: saved.identifiers, updated: Date(), parserVersion: FilterListParser.version, generic: saved.generic))
             building = false
             return
         }
@@ -241,18 +346,19 @@ final class ContentBlocker {
                 let result = FilterListParser.parse(texts) { selectors in
                     SelectorValidator.shared.validSync(selectors)
                 }
+                let generic = GenericHiding.script(for: result.generic)
                 await MainActor.run {
                     guard let self else { return }
                     let seconds = String(format: "%.1f", Date().timeIntervalSince(started))
                     NSLog("Tuff: content blocker translated \(result.networkFilters) network and \(result.cosmeticFilters) cosmetic filters (\(result.skipped) skipped) into \(result.webkitRules) rules in \(result.lists.count) lists (\(seconds)s)")
                     ExtensionManager.shared.trace("blocker: \(result.networkFilters) network + \(result.cosmeticFilters) cosmetic filters, \(result.skipped) skipped, \(result.webkitRules) rules in \(result.lists.count) lists (\(seconds)s)")
-                    self.compile(result.lists, fingerprint: fingerprint, in: store)
+                    self.compile(result.lists, generic: generic, fingerprint: fingerprint, in: store)
                 }
             }
         }
     }
 
-    private func compile(_ sources: [String], fingerprint: String, in store: WKContentRuleListStore) {
+    private func compile(_ sources: [String], generic: String?, fingerprint: String, in store: WKContentRuleListStore) {
         let started = Date()
         let prefix = "tuff.blocker.\(fingerprint.prefix(12))."
         var compiled: [WKContentRuleList?] = Array(repeating: nil, count: sources.count)
@@ -272,10 +378,15 @@ final class ContentBlocker {
                 if !failures.isEmpty { NSLog("Tuff: some filter rules did not compile: \(failures)") }
                 guard !lists.isEmpty else { return }
                 let old = self.saved
+                // The lists and the script that hides what they leave to it change together.
+                self.advanced.activate(generic: generic)
                 self.activate(lists)
                 let identifiers = compiled.enumerated().compactMap { $0.element == nil ? nil : prefix + String($0.offset) }
                 // With a failure the fingerprint isn't kept, so the next check tries again.
-                self.save(Saved(fingerprint: failures.isEmpty ? fingerprint : "", identifiers: identifiers, updated: Date(), parserVersion: FilterListParser.version))
+                self.save(Saved(
+                    fingerprint: failures.isEmpty ? fingerprint : "", identifiers: identifiers, updated: Date(),
+                    parserVersion: FilterListParser.version, generic: generic != nil
+                ))
                 for identifier in old?.identifiers ?? [] where !identifiers.contains(identifier) {
                     store.removeContentRuleList(forIdentifier: identifier) { _ in }
                 }

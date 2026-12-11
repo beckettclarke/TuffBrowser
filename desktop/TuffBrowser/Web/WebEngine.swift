@@ -1,9 +1,12 @@
 import AppKit
+import UniformTypeIdentifiers
 import WebKit
 
 /// The web view used for every tab.
 final class TuffWebView: WKWebView {
     weak var tab: Tab?
+    /// System uptime of the last real mouse or keyboard event on this web view (clickjacking guard).
+    var lastUserInteractionAt: TimeInterval = 0
     /// "Save Image As…" / "Save Linked File As…" was just picked from the page's context menu:
     /// the download WebKit creates next asks where to save.
     var contextSaveAsRequested: Date?
@@ -12,6 +15,15 @@ final class TuffWebView: WKWebView {
         let asks = contextSaveAsRequested.map { Date().timeIntervalSince($0) < 10 } ?? false
         contextSaveAsRequested = nil
         return asks
+    }
+
+    /// "Download Image › JPEG" (or another format) was just picked from Tuff's right-click menu:
+    /// the download WebKit creates next is saved in that format.
+    private var contextFormatRequested: (format: ImageFormat, at: Date)?
+
+    func takeContextFormatRequest() -> ImageFormat? {
+        defer { contextFormatRequested = nil }
+        return contextFormatRequested.flatMap { Date().timeIntervalSince($0.at) < 10 ? $0.format : nil }
     }
 
     /// While Tuff's PDF viewer covers the page, the keyboard belongs to it, not to the empty
@@ -25,13 +37,28 @@ final class TuffWebView: WKWebView {
     // A click in the other side of a split makes it the selected tab (see `pageWasClicked`).
     // Synthetic clicks from `chrome.debugger` never switch the active tab or steal focus.
     override func mouseDown(with event: NSEvent) {
-        if !ExtensionDebugger.isSynthetic(event), let tab { tab.browser?.pageWasClicked(tab) }
+        if event.modifierFlags.contains(.control) { lastMenuClick = (event.locationInWindow, event.timestamp) }
+        if !ExtensionDebugger.isSynthetic(event) {
+            lastUserInteractionAt = ProcessInfo.processInfo.systemUptime
+            if let tab { tab.browser?.pageWasClicked(tab) }
+        }
         super.mouseDown(with: event)
     }
 
     override func rightMouseDown(with event: NSEvent) {
-        if !ExtensionDebugger.isSynthetic(event), let tab { tab.browser?.pageWasClicked(tab) }
+        lastMenuClick = (event.locationInWindow, event.timestamp)
+        if !ExtensionDebugger.isSynthetic(event) {
+            lastUserInteractionAt = ProcessInfo.processInfo.systemUptime
+            if let tab { tab.browser?.pageWasClicked(tab) }
+        }
         super.rightMouseDown(with: event)
+    }
+
+    override func keyDown(with event: NSEvent) {
+        if !ExtensionDebugger.isSynthetic(event) {
+            lastUserInteractionAt = ProcessInfo.processInfo.systemUptime
+        }
+        super.keyDown(with: event)
     }
 
     // A drag begun by an extension's synthetic mouse is the extension's to play back.
@@ -61,6 +88,25 @@ final class TuffWebView: WKWebView {
             DispatchQueue.main.async { menu.cancelTrackingWithoutAnimation() }
             return
         }
+        let extensionItems = addTuffItems(to: menu)
+        ExtensionMenus.shared.menuWillOpen(menu, in: self, tab: tab, extensionItems: extensionItems)
+        #if DEBUG
+        DebugHooks.pickFromContextMenu(menu)
+        #endif
+    }
+
+    override func didCloseMenu(_ menu: NSMenu, with event: NSEvent?) {
+        super.didCloseMenu(menu, with: event)
+        ExtensionMenus.shared.menuDidClose()
+    }
+
+    /// Link URL from the latest WebKit context-menu hit test (`proposedMenu`).
+    private var lastContextLinkURL: URL?
+
+    /// Tuff's changes to the menu WebKit made for the page: clearer titles, "Save … As…",
+    /// extra link actions, and extensions' items. Returns the extensions' items (for `menus.onShown`).
+    private func addTuffItems(to menu: NSMenu, element: AnyObject? = nil) -> [(extensionID: String, items: [NSMenuItem])] {
+        let linkURL = Self.linkURL(element) ?? lastContextLinkURL ?? tab?.hoveredLink
         // "New Window" requests land in `createWebViewWith`, which opens a tab — so say so.
         for item in menu.items {
             switch item.identifier?.rawValue {
@@ -70,6 +116,43 @@ final class TuffWebView: WKWebView {
             case "WKMenuItemIdentifierOpenMediaInNewWindow": item.title = "Open Video in New Tab"
             default: break
             }
+        }
+        // Extra link actions: Split View, Incognito Window, Space submenu, and Copy Clean Link.
+        if let linkURL, ["http", "https", "file"].contains(linkURL.scheme?.lowercased() ?? ""),
+           let openIndex = menu.items.firstIndex(where: { $0.identifier?.rawValue == "WKMenuItemIdentifierOpenLinkInNewWindow" }) {
+            var insertAt = openIndex + 1
+            let splitItem = NSMenuItem(title: "Open Link in Split View", action: #selector(openContextLinkInSplit(_:)), keyEquivalent: "")
+            splitItem.target = self
+            splitItem.representedObject = linkURL
+            menu.insertItem(splitItem, at: insertAt)
+            insertAt += 1
+
+            let incognitoItem = NSMenuItem(title: "Open Link in Incognito Window", action: #selector(openContextLinkInIncognito(_:)), keyEquivalent: "")
+            incognitoItem.target = self
+            incognitoItem.representedObject = linkURL
+            menu.insertItem(incognitoItem, at: insertAt)
+            insertAt += 1
+
+            if let browser = tab?.browser, browser.spaces.count > 1 {
+                let spaceParent = NSMenuItem(title: "Open Link in Space", action: nil, keyEquivalent: "")
+                let sub = NSMenu(title: "Open Link in Space")
+                sub.autoenablesItems = false
+                for space in browser.spaces {
+                    let entry = NSMenuItem(title: space.name, action: #selector(openContextLinkInSpace(_:)), keyEquivalent: "")
+                    entry.target = self
+                    entry.representedObject = ContextSpaceLink(url: linkURL, spaceID: space.id)
+                    sub.addItem(entry)
+                }
+                spaceParent.submenu = sub
+                menu.insertItem(spaceParent, at: insertAt)
+            }
+        }
+        if let linkURL, ["http", "https"].contains(linkURL.scheme?.lowercased() ?? ""),
+           let copyIndex = menu.items.firstIndex(where: { $0.identifier?.rawValue == "WKMenuItemIdentifierCopyLink" }) {
+            let cleanItem = NSMenuItem(title: "Copy Clean Link", action: #selector(copyCleanContextLink(_:)), keyEquivalent: "")
+            cleanItem.target = self
+            cleanItem.representedObject = linkURL
+            menu.insertItem(cleanItem, at: copyIndex + 1)
         }
         // "Download Image" / "Download Linked File" save straight to the downloads folder; each
         // gets a "Save … As…" beside it that asks for a name and place.
@@ -83,24 +166,197 @@ final class TuffWebView: WKWebView {
             saveAs.representedObject = menu.items[index]
             menu.insertItem(saveAs, at: index + 1)
         }
-        var extensionItems: [(extensionID: String, items: [NSMenuItem])] = []
-        if let tab {
-            extensionItems = ExtensionManager.shared.contextMenuItemsByExtension(for: tab)
-            let extra = extensionItems.flatMap(\.items)
-            if !extra.isEmpty {
-                menu.addItem(.separator())
-                extra.forEach { menu.addItem($0) }
-            }
+        guard let tab else { return [] }
+        let extensionItems = ExtensionManager.shared.contextMenuItemsByExtension(for: tab)
+        let extra = extensionItems.filter { !Self.menu(menu, listsItemsOf: $0.extensionID, $0.items) }.flatMap(\.items)
+        if !extra.isEmpty {
+            if menu.items.last?.isSeparatorItem == false { menu.addItem(.separator()) }
+            extra.forEach { menu.addItem($0) }
         }
+        return extensionItems
+    }
+
+    /// Whether WebKit already put this extension's items in the page's menu. It does for an
+    /// extension with access to the site, under the extension's short name when it has several;
+    /// Tuff adds the items of the others (Chrome shows them whatever the site access), and
+    /// adding them again showed an extension twice.
+    private static func menu(_ menu: NSMenu, listsItemsOf extensionID: String, _ items: [NSMenuItem]) -> Bool {
+        let webExtension = ExtensionManager.shared.contexts[extensionID]?.webExtension
+        var titles = Set(items.map(\.title))
+        if let name = webExtension?.displayShortName { titles.insert(name) }
+        if let name = webExtension?.displayName { titles.insert(name) }
+        let performAction = NSSelectorFromString("_performAction:")
+        return menu.items.contains { $0.action == performAction && titles.contains($0.title) }
+    }
+
+    /// Where the last right click (or Control-click) was, in the window: the menu WebKit opens
+    /// for it comes later, with an event of its own whose location isn't the click's.
+    private var lastMenuClick: (location: NSPoint, time: TimeInterval)?
+
+    /// The menu WebKit is about to show (`Tab`'s `getContextMenuFromProposedMenu`), or nil for
+    /// none. With "Native right-click menu" off, Tuff's card (`PageContextMenu`) takes its items
+    /// and shows right away, and WebKit shows nothing: opening even an empty native menu held
+    /// the card back by 100–200 ms. The items keep WebKit's actions, which still work.
+    func proposedMenu(_ menu: NSMenu, element: AnyObject?) -> NSMenu? {
+        lastContextLinkURL = Self.linkURL(element)
+        guard !AppSettings.shared.behavior.nativeContextMenu, let window, let state = tab?.browser,
+              state.window === window else { return menu }
+        #if DEBUG
+        if DebugHooks.contextMenuPick != nil { return menu }
+        #endif
+        // An extension's synthetic right-click shows no menu at all.
+        if ExtensionDebugger.takesContextMenu() { return nil }
+        let extensionItems = addTuffItems(to: menu, element: element)
         ExtensionMenus.shared.menuWillOpen(menu, in: self, tab: tab, extensionItems: extensionItems)
         #if DEBUG
         DebugHooks.pickFromContextMenu(menu)
         #endif
+        guard menu.items.contains(where: { !$0.isSeparatorItem && !$0.isHidden }) else { return menu }
+
+        // Enabled states are worked out now, while the items are still in the menu WebKit made.
+        menu.update()
+        addImageFormats(to: menu, element: element)
+        addMissingHistoryItems(to: menu)
+        let holder = NSMenu(title: menu.title)
+        holder.autoenablesItems = false
+        let items = menu.items
+        menu.removeAllItems()
+        items.forEach(holder.addItem)
+
+        let location = lastMenuClick.flatMap { ProcessInfo.processInfo.systemUptime - $0.time < 5 ? $0.location : nil }
+            ?? window.mouseLocationOutsideOfEventStream
+        let bounds = window.contentView?.bounds ?? window.frame
+        state.pageContextMenu?.close()
+        let card = PageContextMenu(
+            items: holder, point: CGPoint(x: location.x, y: bounds.height - location.y), areaWidth: bounds.width, state: state
+        )
+        card.onClose = { ExtensionMenus.shared.menuDidClose() }
+        state.pageContextMenu = card
+        return nil
     }
 
-    override func didCloseMenu(_ menu: NSMenu, with event: NSEvent?) {
-        super.didCloseMenu(menu, with: event)
-        ExtensionMenus.shared.menuDidClose()
+    /// WebKit leaves out Back or Forward when there's nowhere to go; the card's row of icons
+    /// shows both, the one that can't be used greyed out, so they stay where the hand expects.
+    private func addMissingHistoryItems(to menu: NSMenu) {
+        func index(_ name: String) -> Int? {
+            menu.items.firstIndex { $0.identifier?.rawValue == "WKMenuItemIdentifier" + name }
+        }
+        func unavailable(_ title: String, _ name: String) -> NSMenuItem {
+            let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+            item.identifier = NSUserInterfaceItemIdentifier("WKMenuItemIdentifier" + name)
+            item.isEnabled = false
+            return item
+        }
+        guard let first = index("GoBack") ?? index("GoForward") ?? index("Reload") ?? index("Stop") else { return }
+        if index("GoBack") == nil { menu.insertItem(unavailable("Back", "GoBack"), at: first) }
+        if index("GoForward") == nil, let back = index("GoBack") { menu.insertItem(unavailable("Forward", "GoForward"), at: back + 1) }
+    }
+
+    /// Makes "Download Image" (in Tuff's card) download the image as it is when clicked, and
+    /// offer other formats in a submenu.
+    private func addImageFormats(to menu: NSMenu, element: AnyObject?) {
+        guard let index = menu.items.firstIndex(where: { $0.identifier?.rawValue == "WKMenuItemIdentifierDownloadImage" }) else { return }
+        let original = menu.items[index]
+        let split = SplitMenuItem(title: original.title, action: #selector(downloadImage(_:)), keyEquivalent: "")
+        split.identifier = original.identifier
+        split.target = self
+        split.representedObject = original
+        split.isEnabled = original.isEnabled
+        let formats = NSMenu(title: original.title)
+        formats.autoenablesItems = false
+        let asIs = NSMenuItem(
+            title: Self.imageFileExtension(element).map { "Original (.\($0))" } ?? "Original",
+            action: #selector(downloadImage(_:)), keyEquivalent: ""
+        )
+        asIs.target = self
+        asIs.representedObject = original
+        formats.addItem(asIs)
+        formats.addItem(.separator())
+        for (tag, format) in ImageFormat.allCases.enumerated() {
+            let item = NSMenuItem(title: format.title, action: #selector(downloadImage(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = original
+            item.tag = tag + 1
+            formats.addItem(item)
+        }
+        split.submenu = formats
+        menu.removeItem(at: index)
+        menu.insertItem(split, at: index)
+    }
+
+    /// The right-clicked image's file extension, from WebKit's hit test: its type if WebKit
+    /// knows it, else its address.
+    private static func imageFileExtension(_ element: AnyObject?) -> String? {
+        func value(_ object: NSObject?, _ key: String) -> Any? {
+            guard let object, object.responds(to: NSSelectorFromString(key)) else { return nil }
+            return object.value(forKey: key)
+        }
+        let hit = value(element as? NSObject, "hitTestResult") as? NSObject
+        if let mime = value(hit, "imageMIMEType") as? String, let type = UTType(mimeType: mime),
+           let ext = type.preferredFilenameExtension {
+            return ext == "jpeg" ? "jpg" : ext
+        }
+        if let url = value(hit, "absoluteImageURL") as? URL, ["http", "https", "file"].contains(url.scheme ?? ""),
+           let type = UTType(filenameExtension: url.pathExtension), type.conforms(to: .image) {
+            return url.pathExtension.lowercased()
+        }
+        return nil
+    }
+
+    /// Runs WebKit's Download Image, in a format of its own when the item's tag names one
+    /// (`ImageFormat.allCases[tag - 1]`).
+    @objc private func downloadImage(_ sender: NSMenuItem) {
+        guard let original = sender.representedObject as? NSMenuItem, let action = original.action else { return }
+        let formats = ImageFormat.allCases
+        contextFormatRequested = formats.indices.contains(sender.tag - 1) ? (formats[sender.tag - 1], Date()) : nil
+        NSApp.sendAction(action, to: original.target, from: original)
+    }
+
+    private final class ContextSpaceLink: NSObject {
+        let url: URL
+        let spaceID: UUID
+        init(url: URL, spaceID: UUID) {
+            self.url = url
+            self.spaceID = spaceID
+        }
+    }
+
+    private static func linkURL(_ element: AnyObject?) -> URL? {
+        func value(_ object: NSObject?, _ key: String) -> Any? {
+            guard let object, object.responds(to: NSSelectorFromString(key)) else { return nil }
+            return object.value(forKey: key)
+        }
+        let hit = value(element as? NSObject, "hitTestResult") as? NSObject
+        return value(hit, "absoluteLinkURL") as? URL
+    }
+
+    @objc private func openContextLinkInSplit(_ sender: NSMenuItem) {
+        guard let rawURL = sender.representedObject as? URL, let tab, let browser = tab.browser else { return }
+        let url = AppSettings.shared.mods.stripTrackingParams ? TrackingParameters.cleaned(rawURL) : rawURL
+        let created = browser.newTab(url: url, select: false, after: tab)
+        browser.split(with: created)
+    }
+
+    @objc private func openContextLinkInIncognito(_ sender: NSMenuItem) {
+        guard let rawURL = sender.representedObject as? URL else { return }
+        let url = AppSettings.shared.mods.stripTrackingParams ? TrackingParameters.cleaned(rawURL) : rawURL
+        AppDelegate.shared?.openIncognitoWindow(url: url)
+    }
+
+    @objc private func openContextLinkInSpace(_ sender: NSMenuItem) {
+        guard let payload = sender.representedObject as? ContextSpaceLink, let browser = tab?.browser,
+              let space = browser.spaces.first(where: { $0.id == payload.spaceID }) else { return }
+        let url = AppSettings.shared.mods.stripTrackingParams ? TrackingParameters.cleaned(payload.url) : payload.url
+        browser.newTab(url: url, select: false, in: space)
+        browser.show(Toast(symbol: "square.stack", text: "Opened in \(space.name)"))
+    }
+
+    @objc private func copyCleanContextLink(_ sender: NSMenuItem) {
+        guard let rawURL = sender.representedObject as? URL else { return }
+        let cleaned = TrackingParameters.cleaned(rawURL)
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(cleaned.absoluteString, forType: .string)
+        tab?.browser?.show(Toast(symbol: "sparkles", text: cleaned == rawURL ? "Copied link" : "Copied clean link"))
     }
 
     /// Runs WebKit's own Download Image / Download Linked File (which handles blob: and data:
@@ -162,7 +418,6 @@ enum WebEngine {
         let config = WKWebViewConfiguration()
         config.websiteDataStore = dataStore
         WebCryptoKey.attach(to: dataStore)
-        SiteSettings.applyCookiePolicy(to: [dataStore])
         config.applicationNameForUserAgent = userAgentApplicationName
         config.allowsAirPlayForMediaPlayback = true
         config.upgradeKnownHostsToHTTPS = settings.privacy.upgradeToHTTPS
@@ -200,21 +455,26 @@ enum WebEngine {
         PopupBlocker.install(into: config.userContentController)
         Passkeys.install(into: config.userContentController)
         PasswordAutofill.install(into: config.userContentController)
+        ContactAutofill.install(into: config.userContentController)
         PageTranslator.install(into: config.userContentController)
-        WebNotifications.install(into: config.userContentController)
+        WebNotifications.install(into: config.userContentController, isPrivate: !dataStore.isPersistent)
         EmbeddedSignIn.install(into: config.userContentController)
         Tab.installUnsavedInputTracking(into: config.userContentController)
-        // Scripts extensions register at run time; Incognito windows don't run extensions.
+        // Scripts extensions register at run time. Incognito windows only receive dynamic content
+        // scripts from extensions explicitly approved for Incognito (`allowIncognito == true`).
         if dataStore.isPersistent {
-            ExtensionContentScripts.shared.attach(config.userContentController)
+            ExtensionContentScripts.shared.attach(config.userContentController, incognito: false)
             ExtensionExternalMessaging.shared.attach(config.userContentController)
             ExtensionCookieAccess.shared.watch(dataStore)
             ExtensionWebAuthn.shared.attach(config.userContentController)
             ExtensionWebRequestBlocking.shared.attach(config.userContentController)
             ExtensionMenus.shared.attach(config.userContentController)
             ExtensionCapture.shared.attach(config.userContentController)
+        } else {
+            ExtensionContentScripts.shared.attach(config.userContentController, incognito: true)
         }
-        SiteSettings.shared.attachContentRules(to: config.userContentController)
+        SiteSettings.shared.attachContentRules(to: config.userContentController, incognito: !dataStore.isPersistent)
+        SiteMods.shared.attach(config.userContentController)
         ContentBlocker.shared.attach(config.userContentController)
         InternalPageHandler.shared.install(into: config)
         config.userContentController.add(CertificateErrorHandler.shared, contentWorld: .page, name: CertificateErrorHandler.name)
@@ -227,6 +487,9 @@ enum WebEngine {
 
     static func makeWebView(configuration: WKWebViewConfiguration? = nil, dataStore: WKWebsiteDataStore = DataStores.website) -> TuffWebView {
         let config = configuration ?? makeConfiguration(dataStore: dataStore)
+        #if DEBUG
+        LaunchClock.mark("configuration")
+        #endif
         let view = TuffWebView(frame: NSRect(x: 0, y: 0, width: 1024, height: 768), configuration: config)
         view.allowsMagnification = true
         view.autoresizingMask = [.width, .height]
@@ -239,7 +502,8 @@ enum WebEngine {
     /// for every open one whenever these settings change.
     static func applyLiveSettings(to view: WKWebView) {
         let settings = AppSettings.shared
-        view.customUserAgent = settings.advanced.resolvedUserAgent
+        let tab = (view as? TuffWebView)?.tab
+        view.customUserAgent = SiteSettings.shared.resolvedUserAgent(for: tab?.url, incognito: tab?.browser?.isPrivate ?? false)
         view.allowsBackForwardNavigationGestures = settings.advanced.swipeNavigation
         view.allowsLinkPreview = settings.advanced.linkPreviews
         view.isInspectable = settings.advanced.webInspector
