@@ -34,7 +34,7 @@ enum BackupItem: String, CaseIterable, Identifiable, Codable {
         case .cookies: "Cookies of every profile, so you stay signed in to sites."
         case .extensions: "Installed extensions and their settings, not what they store inside pages."
         case .sites: "Camera, location and other permissions, zoom levels and per-site settings."
-        case .downloads: "The list of downloads, not the downloaded files."
+        case .downloads: "The list of downloads and torrents, not the downloaded files."
         }
     }
 
@@ -60,8 +60,9 @@ enum BackupItem: String, CaseIterable, Identifiable, Codable {
     /// Settings, open tabs and cookies live elsewhere or inside another item's file.
     var paths: [String] {
         switch self {
-        case .settings, .tabs, .cookies: []
-        case .spaces: ["session.json"]
+        case .settings: ["custom-bangs.json"]
+        case .tabs, .cookies: []
+        case .spaces: ["session.json", "SessionHistory", "link-routes.json"]
         case .bookmarks: ["bookmarks.json", "reading-list.json"]
         case .history: ["history.json"]
         case .passwords: ["passwords.sealed", "passwords.key"]
@@ -69,11 +70,11 @@ enum BackupItem: String, CaseIterable, Identifiable, Codable {
             "extensions.json", "Extensions", "Unpacked", "extension-settings.json", "extension-commands.json",
             "extension-content-settings.json", "extension-declarative-content.json",
             "extension-dnr-disabled.json", "extension-sync-storage.json", "extension-gcm.json",
-            "extension-session-values.json",
+            "extension-session-values.json", "extension-event-subscriptions.json", ExtensionCookieAccess.fileName,
             "pkcs11-modules.json", "ManagedStorage", "PKCS11Modules",
         ]
-        case .sites: ["site-permissions.json", "site-settings.json", "site-zoom.json"]
-        case .downloads: ["downloads.json"]
+        case .sites: ["site-permissions.json", "site-settings.json", "site-zoom.json", "site-mods.json"]
+        case .downloads: ["downloads.json", "Torrents"]
         }
     }
 
@@ -231,6 +232,98 @@ private enum Zip {
     static func extract(_ file: URL, to folder: URL) throws {
         try run(["-x", "-k", file.path, folder.path])
     }
+
+    /// Inspects a ZIP archive's Central Directory before extraction so a crafted archive can't
+    /// plant symlinks, absolute paths, or `..` traversals during `ditto -x -k`.
+    static func validateArchive(_ data: Data) throws {
+        let bytes = [UInt8](data)
+        let count = bytes.count
+        guard count >= 22 else { throw BackupError.notABackup }
+
+        func u16(_ offset: Int) -> UInt16 {
+            UInt16(bytes[offset]) | (UInt16(bytes[offset + 1]) << 8)
+        }
+        func u32(_ offset: Int) -> UInt32 {
+            UInt32(bytes[offset])
+                | (UInt32(bytes[offset + 1]) << 8)
+                | (UInt32(bytes[offset + 2]) << 16)
+                | (UInt32(bytes[offset + 3]) << 24)
+        }
+        func u64(_ offset: Int) -> UInt64 {
+            UInt64(u32(offset)) | (UInt64(u32(offset + 4)) << 32)
+        }
+
+        // Locate End of Central Directory (PK\x05\x06), scanning back up to max 64 KiB comment.
+        let minOffset = max(0, count - 65_557)
+        var eocdOffset: Int?
+        var pos = count - 22
+        while pos >= minOffset {
+            if u32(pos) == 0x06054b50 {
+                let commentLen = Int(u16(pos + 20))
+                if pos + 22 + commentLen == count {
+                    eocdOffset = pos
+                    break
+                }
+            }
+            pos -= 1
+        }
+        guard let eocd = eocdOffset else { throw BackupError.notABackup }
+
+        var entryCount = UInt64(u16(eocd + 10))
+        var cdSize = UInt64(u32(eocd + 12))
+        var cdOffset = UInt64(u32(eocd + 16))
+
+        // Handle ZIP64 archives if any field overflows standard 16/32-bit EOCD limits.
+        if entryCount == 0xFFFF || cdSize == 0xFFFF_FFFF || cdOffset == 0xFFFF_FFFF {
+            guard eocd >= 20 else { throw BackupError.notABackup }
+            let locator = eocd - 20
+            guard u32(locator) == 0x07064b50 else { throw BackupError.notABackup }
+            let z64Offset64 = u64(locator + 8)
+            guard z64Offset64 <= UInt64(count), Int(z64Offset64) + 56 <= count else { throw BackupError.notABackup }
+            let z64 = Int(z64Offset64)
+            guard u32(z64) == 0x06064b50 else { throw BackupError.notABackup }
+            entryCount = u64(z64 + 32)
+            cdSize = u64(z64 + 40)
+            cdOffset = u64(z64 + 48)
+        }
+
+        guard cdOffset <= UInt64(count), cdSize <= UInt64(count) - cdOffset else { throw BackupError.notABackup }
+        var cursor = Int(cdOffset)
+        let cdEnd = cursor + Int(cdSize)
+
+        for _ in 0..<entryCount {
+            guard cursor + 46 <= cdEnd, u32(cursor) == 0x02014b50 else { throw BackupError.notABackup }
+            let nameLen = Int(u16(cursor + 28))
+            let extraLen = Int(u16(cursor + 30))
+            let commentLen = Int(u16(cursor + 32))
+            let externalAttr = u32(cursor + 38)
+            let nameStart = cursor + 46
+            let nameEnd = nameStart + nameLen
+            let next = nameEnd + extraLen + commentLen
+            guard next <= cdEnd else { throw BackupError.notABackup }
+
+            // Check Unix mode bits in external attributes: refuse symlinks and special files.
+            let unixMode = (externalAttr >> 16) & 0o170000
+            if unixMode != 0 && unixMode != 0o100000 && unixMode != 0o040000 {
+                throw BackupError.notABackup
+            }
+
+            let nameSlice = bytes[nameStart..<nameEnd]
+            if nameSlice.contains(0) { throw BackupError.notABackup }
+            guard let name = String(bytes: nameSlice, encoding: .utf8), !name.isEmpty else {
+                throw BackupError.notABackup
+            }
+            if name.hasPrefix("/") || name.hasPrefix("\\") {
+                throw BackupError.notABackup
+            }
+            let components = name.split(whereSeparator: { $0 == "/" || $0 == "\\" })
+            if components.contains("..") {
+                throw BackupError.notABackup
+            }
+
+            cursor = next
+        }
+    }
 }
 
 // MARK: - Creating
@@ -252,6 +345,7 @@ enum BackupBuilder {
         BookmarkStore.shared.saveNow(synchronously: true)
         HistoryStore.shared.saveNow(synchronously: true)
         DownloadManager.shared.saveNow()
+        TorrentSession.shared.flushSync()
         AppSettings.shared.saveNow()
         ExtensionSessionValues.saveIfNeeded()
         PasswordStore.shared.flush()
@@ -389,15 +483,20 @@ enum BackupReader {
                 var temporary: URL?
                 defer { if let temporary { try? fm.removeItem(at: temporary) } }
                 let data = try Data(contentsOf: file)
+                let zipData: Data
                 if BackupCrypto.isProtected(data) {
                     let plain = try BackupCrypto.open(data, password: password ?? "")
                     let copy = fm.temporaryDirectory.appendingPathComponent("tuff-restore-\(UUID().uuidString).zip")
                     try plain.write(to: copy)
                     zip = copy
                     temporary = copy
+                    zipData = plain
                 } else if !data.starts(with: Data("PK".utf8)) {
                     throw BackupError.notABackup
+                } else {
+                    zipData = data
                 }
+                try Zip.validateArchive(zipData)
                 do { try Zip.extract(zip, to: folder) } catch { throw BackupError.notABackup }
 
                 guard !containsSymbolicLink(folder) else { throw BackupError.notABackup }
@@ -425,6 +524,32 @@ enum BackupRestore {
         var items: [BackupItem]
         /// Paths in Application Support the restore replaces (removed if the backup has none).
         var replace: [String]
+        /// Subset of `replace` that actually had a staged copy in `PendingRestore/files/`.
+        var present: Set<String> = []
+        /// Set before touching `Before Restore` or Application Support so an interrupted run
+        /// won't wipe `Before Restore` on retry.
+        var started: Bool = false
+        /// Paths whose replacement already finished in an earlier interrupted launch.
+        var completed: Set<String> = []
+
+        enum CodingKeys: String, CodingKey { case items, replace, present, started, completed }
+
+        init(items: [BackupItem], replace: [String], present: Set<String> = [], started: Bool = false, completed: Set<String> = []) {
+            self.items = items
+            self.replace = replace
+            self.present = present
+            self.started = started
+            self.completed = completed
+        }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            items = try c.decode([BackupItem].self, forKey: .items)
+            replace = try c.decode([String].self, forKey: .replace)
+            present = try c.decodeIfPresent(Set<String>.self, forKey: .present) ?? []
+            started = try c.decodeIfPresent(Bool.self, forKey: .started) ?? false
+            completed = try c.decodeIfPresent(Set<String>.self, forKey: .completed) ?? []
+        }
     }
 
     private static var pending: URL { Paths.appSupport.appendingPathComponent("PendingRestore", isDirectory: true) }
@@ -451,6 +576,7 @@ enum BackupRestore {
         try fm.createDirectory(at: files, withIntermediateDirectories: true)
 
         var replace: [String] = []
+        var present: Set<String> = []
         for item in BackupItem.allCases where items.contains(item) {
             for path in item.paths {
                 replace.append(path)
@@ -459,6 +585,7 @@ enum BackupRestore {
                 let target = files.appendingPathComponent(path)
                 try fm.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
                 try fm.copyItem(at: source, to: target)
+                present.insert(path)
             }
         }
         // Open tabs left out of a backup that holds them.
@@ -477,38 +604,94 @@ enum BackupRestore {
         if items.contains(.sites) { try carry("external-app-links.json") }
         if items.contains(.cookies) { try carry("cookies.json") }
 
-        try JSONEncoder().encode(Plan(items: BackupItem.allCases.filter(items.contains), replace: replace))
-            .write(to: pending.appendingPathComponent("plan.json"))
+        try JSONEncoder().encode(Plan(items: BackupItem.allCases.filter(items.contains), replace: replace, present: present))
+            .write(to: pending.appendingPathComponent("plan.json"), options: .atomic)
     }
 
     /// First thing at launch: moves the staged files into place, keeping what they replace.
+    /// Safe to re-run after a mid-restore crash: never deletes an in-progress `Before Restore`,
+    /// skips paths already finished or whose staged copy is already gone, and logs failures.
     static func applyPendingFiles() {
         let fm = FileManager.default
         let planFile = pending.appendingPathComponent("plan.json")
-        guard let data = try? Data(contentsOf: planFile), let plan = try? JSONDecoder().decode(Plan.self, from: data) else {
+        guard let data = try? Data(contentsOf: planFile), var plan = try? JSONDecoder().decode(Plan.self, from: data) else {
             // A restore that was cut short while staging.
             if fm.fileExists(atPath: pending.path), !fm.fileExists(atPath: planFile.path) { try? fm.removeItem(at: pending) }
             return
         }
-        try? fm.removeItem(at: beforeRestore)
-        try? fm.createDirectory(at: beforeRestore, withIntermediateDirectories: true)
+        func persistPlan() {
+            do {
+                try JSONEncoder().encode(plan).write(to: planFile, options: .atomic)
+            } catch {
+                NSLog("Tuff: failed to save restore progress: \(error)")
+            }
+        }
+        if !plan.started {
+            if fm.fileExists(atPath: beforeRestore.path) {
+                do { try fm.removeItem(at: beforeRestore) } catch {
+                    NSLog("Tuff: couldn't clear previous Before Restore folder: \(error)")
+                }
+            }
+            do { try fm.createDirectory(at: beforeRestore, withIntermediateDirectories: true) } catch {
+                NSLog("Tuff: couldn't create Before Restore folder: \(error)")
+            }
+            plan.started = true
+            persistPlan()
+        } else if !fm.fileExists(atPath: beforeRestore.path) {
+            try? fm.createDirectory(at: beforeRestore, withIntermediateDirectories: true)
+        }
+
         for path in plan.replace {
+            if plan.completed.contains(path) { continue }
             let current = Paths.appSupport.appendingPathComponent(path)
             let staged = pending.appendingPathComponent("files/" + path)
+            let kept = beforeRestore.appendingPathComponent(path)
+            let stagedExists = fm.fileExists(atPath: staged.path)
+            let keptExists = fm.fileExists(atPath: kept.path)
+
+            // If a staged copy was expected for this path and is already gone, a previous
+            // interrupted run already moved it into place — don't move the restored file out.
+            if plan.present.contains(path), !stagedExists {
+                plan.completed.insert(path)
+                persistPlan()
+                continue
+            }
+
             if fm.fileExists(atPath: current.path) {
-                let kept = beforeRestore.appendingPathComponent(path)
-                try? fm.createDirectory(at: kept.deletingLastPathComponent(), withIntermediateDirectories: true)
-                try? fm.moveItem(at: current, to: kept)
+                if !keptExists {
+                    do {
+                        try fm.createDirectory(at: kept.deletingLastPathComponent(), withIntermediateDirectories: true)
+                        try fm.moveItem(at: current, to: kept)
+                    } catch {
+                        NSLog("Tuff: restore skipped \(path) because backing up the current file failed: \(error)")
+                        continue
+                    }
+                } else {
+                    // The original is already safely in Before Restore; remove the partial copy.
+                    do { try fm.removeItem(at: current) } catch {
+                        NSLog("Tuff: restore couldn't replace \(path): \(error)")
+                        continue
+                    }
+                }
             }
-            if fm.fileExists(atPath: staged.path) {
-                try? fm.createDirectory(at: current.deletingLastPathComponent(), withIntermediateDirectories: true)
-                try? fm.moveItem(at: staged, to: current)
+            if stagedExists {
+                do {
+                    try fm.createDirectory(at: current.deletingLastPathComponent(), withIntermediateDirectories: true)
+                    try fm.moveItem(at: staged, to: current)
+                } catch {
+                    NSLog("Tuff: restore failed to move \(path) into place: \(error)")
+                    continue
+                }
             }
+            plan.completed.insert(path)
+            persistPlan()
         }
         if plan.replace.contains("session.json") {
             // The copy kept from the last launch would otherwise win if the new file can't be read.
             try? fm.removeItem(at: Paths.appSupport.appendingPathComponent("session.backup.json"))
         }
+        // Restoring an older backup must not make Sync upload tombstones for items created since.
+        SyncManager.resetForRestore(Set(plan.items))
         let linksFile = pending.appendingPathComponent("external-app-links.json")
         if let answers = (try? Data(contentsOf: linksFile)).flatMap({ try? JSONDecoder().decode([String].self, from: $0) }) {
             UserDefaults.standard.set(answers, forKey: ExternalAppLinks.defaultsKey)
@@ -530,11 +713,12 @@ enum BackupRestore {
         finishIfDone()
     }
 
-    /// Once profiles exist: puts the backed-up cookies into their profiles' stores.
-    @MainActor
-    static func applyPendingCookies() async {
+    /// Once profiles exist: puts the backed-up cookies into their profiles' stores. Returns
+    /// whether there were any to put back.
+    @MainActor @discardableResult
+    static func applyPendingCookies() async -> Bool {
         let file = pending.appendingPathComponent("cookies.json")
-        guard let data = try? Data(contentsOf: file), let sets = try? JSONDecoder().decode([BackupCookieSet].self, from: data) else { return }
+        guard let data = try? Data(contentsOf: file), let sets = try? JSONDecoder().decode([BackupCookieSet].self, from: data) else { return false }
         let profiles = BrowserState.shared.profiles
         for set in sets {
             let store: WKWebsiteDataStore
@@ -553,6 +737,7 @@ enum BackupRestore {
         }
         try? FileManager.default.removeItem(at: file)
         finishIfDone()
+        return true
     }
 
     private static func finishIfDone() {

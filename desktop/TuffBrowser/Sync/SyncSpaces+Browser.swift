@@ -38,6 +38,10 @@ extension BrowserState {
     /// A tab's icon for another device: a small PNG as a data: URL.
     func syncIcon(for id: UUID) -> String? {
         guard let image = allTabs.first(where: { $0.id == id })?.favicon else { return nil }
+        return Self.encodedSyncIcon(image)
+    }
+
+    static func encodedSyncIcon(_ image: NSImage) -> String? {
         let size = NSSize(width: 32, height: 32)
         let small = NSImage(size: size, flipped: false) { rect in
             image.draw(in: rect)

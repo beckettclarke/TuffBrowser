@@ -1,6 +1,7 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
-/// Settings › Import: bring history, bookmarks and spaces over from another browser.
+/// Settings › Import: bring history, bookmarks, cookies, passwords and spaces over from another browser.
 struct ImportPage: View {
     @Environment(BrowserState.self) private var state
     @Environment(AppSettings.self) private var settings
@@ -12,6 +13,7 @@ struct ImportPage: View {
     @State private var profile: BrowserProfile?
     @State private var kinds: Set<ImportKind> = Set(ImportKind.allCases)
     @State private var phase: Phase = .idle
+    @State private var fileImportStatus: String?
 
     private enum Phase: Equatable {
         case idle
@@ -67,6 +69,31 @@ struct ImportPage: View {
                     importRow(source)
                 }
             }
+
+            SettingsGroup(
+                title: "Passwords & Cookies from File",
+                footer: "On macOS, Chrome, Safari, Brave, Edge and Firefox encrypt saved passwords and (for Chromium/Safari) cookies inside macOS Keychain or protected containers. Export a CSV of passwords from your other browser, or a Netscape cookies.txt file, to import them here."
+            ) {
+                SettingsRow(
+                    title: "Import passwords from CSV",
+                    detail: "Works with CSV exports from Chrome, Safari, Firefox, Edge, Brave, Arc, 1Password and Bitwarden.",
+                    symbol: "key.fill"
+                ) {
+                    Button("Choose CSV…") { importPasswordsCSV() }
+                        .buttonStyle(TuffButtonStyle())
+                }
+                SettingsRow(
+                    title: "Import cookies from file",
+                    detail: "Imports a Netscape cookies.txt file into the “\(state.currentProfile.name)” profile.",
+                    symbol: "lock.open"
+                ) {
+                    Button("Choose File…") { importCookiesFile() }
+                        .buttonStyle(TuffButtonStyle())
+                }
+                if let fileImportStatus {
+                    SettingsRow(title: fileImportStatus, symbol: "checkmark.circle.fill")
+                }
+            }
         }
         .onAppear(perform: refresh)
     }
@@ -109,6 +136,7 @@ struct ImportPage: View {
         switch kind {
         case .history: "History"
         case .bookmarks: "Bookmarks"
+        case .cookies: "Cookies"
         case .spaces: "Spaces & pinned tabs"
         }
     }
@@ -117,6 +145,7 @@ struct ImportPage: View {
         switch kind {
         case .history: "clock.arrow.circlepath"
         case .bookmarks: "bookmark"
+        case .cookies: "lock.open"
         case .spaces: "square.stack.3d.up"
         }
     }
@@ -127,7 +156,9 @@ struct ImportPage: View {
             let limit = BrowserImporter.historyLimit.formatted()
             return "Up to the \(limit) most recent pages, for the History page (⌘Y) and command bar suggestions."
         case .bookmarks:
-            return "Added as a new “\(source.shortName) Bookmarks” space: the bookmarks bar pinned, every folder a folder."
+            return "Added to your bookmarks, folders and all: the bookmarks bar on Tuff’s bar, other bookmarks in folders at its end. Pages you’ve already bookmarked aren’t added twice."
+        case .cookies:
+            return "Active sign-in and site cookies from \(source.name)’s profile, added to “\(state.currentProfile.name)”."
         case .spaces:
             return source.id == "arc"
                 ? "Each Arc space becomes a space with its pinned tabs and folders. Favorites join your favorites grid."
@@ -140,11 +171,15 @@ struct ImportPage: View {
         if source.engine == .safari {
             lines.append("Safari keeps its data private: Tuff needs Full Disk Access (System Settings › Privacy & Security) to read it.")
         }
-        lines.append("Tuff reads copies and never changes \(source.name)’s data. Spaces are added to the “\(state.currentProfile.name)” profile.")
+        lines.append("Tuff reads copies and never changes \(source.name)’s data. Spaces and cookies are added to the “\(state.currentProfile.name)” profile.")
         if settings.privacy.clearHistoryOnQuit {
             lines.append("“Clear history when Tuff quits” is on, so imported history is removed when you quit.")
         }
-        lines.append("Passwords aren’t imported: \(source.name) can export them for your password manager.")
+        if source.engine == .firefox {
+            lines.append("Passwords are encrypted by \(source.name) and can be imported below from a CSV export.")
+        } else {
+            lines.append("Passwords and cookies are encrypted by \(source.name) on macOS; import passwords from a CSV export below.")
+        }
         return lines.joined(separator: " ")
     }
 
@@ -181,9 +216,47 @@ struct ImportPage: View {
         Task.detached(priority: .userInitiated) {
             let bundle = BrowserImporter.read(source, profile: profile, kinds: chosen)
             await MainActor.run {
-                let summary = BrowserImporter.apply(bundle, from: source, to: state)
-                withAnimation(Motion.snappy) { phase = outcome(of: bundle, summary: summary, source: source, chosen: chosen) }
+                var summary = BrowserImporter.apply(bundle, from: source, to: state)
+                if let cookies = bundle.cookies, !cookies.isEmpty {
+                    Task { @MainActor in
+                        summary.cookies = await BrowserImporter.applyCookies(cookies, to: state.currentProfile)
+                        withAnimation(Motion.snappy) { phase = outcome(of: bundle, summary: summary, source: source, chosen: chosen) }
+                    }
+                } else {
+                    withAnimation(Motion.snappy) { phase = outcome(of: bundle, summary: summary, source: source, chosen: chosen) }
+                }
             }
+        }
+    }
+
+    private func importPasswordsCSV() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.commaSeparatedText, .plainText]
+        panel.allowsMultipleSelection = false
+        guard panel.runModal() == .OK, let url = panel.url,
+              let text = try? String(contentsOf: url, encoding: .utf8) else { return }
+        let profileID = state.bookmarksProfileID ?? state.currentProfile.id
+        let added = PasswordStore.shared.importCSV(text, profile: profileID)
+        fileImportStatus = added == 0
+            ? "No new passwords found in \(url.lastPathComponent)."
+            : "Imported \(added) \(added == 1 ? "password" : "passwords") into “\(state.currentProfile.name)”."
+    }
+
+    private func importCookiesFile() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.plainText]
+        panel.allowsMultipleSelection = false
+        guard panel.runModal() == .OK, let url = panel.url,
+              let text = try? String(contentsOf: url, encoding: .utf8) else { return }
+        let parsed = BrowserImporter.parseNetscapeCookies(text)
+        guard !parsed.isEmpty else {
+            fileImportStatus = "No active cookies found in \(url.lastPathComponent)."
+            return
+        }
+        let targetProfile = state.currentProfile
+        Task { @MainActor in
+            let added = await BrowserImporter.applyCookies(parsed, to: targetProfile)
+            fileImportStatus = "Imported \(added) \(added == 1 ? "cookie" : "cookies") into “\(targetProfile.name)”."
         }
     }
 

@@ -246,4 +246,61 @@ final class SyncTests: XCTestCase {
         XCTAssertEqual(plan.batches.map { $0.map(\.count) }, [[2, 1], [2, 1], [1]])
         XCTAssertEqual(plan.batches.flatMap { $0.flatMap { $0.map(\.id) } }, (0 ..< 7).map { "r\($0)" })
     }
+
+    /// Restoring an older backup resets the restored Sync engines' mirrors and lastSync timestamps
+    /// while preserving GUID maps so the next sync merges instead of deleting newer server items.
+    func testResetForRestoreClearsMirrorsAndKeepsGUIDMaps() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("tuff-sync-restore-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let bmID = UUID(), loginID = UUID(), spaceID = UUID()
+        var state = SyncState()
+        state.bookmarkIDs = [bmID: "bm-guid"]
+        state.bookmarkMirror = ["bm-guid": "{\"id\":\"bm-guid\"}"]
+        state.loginIDs = [loginID: "{login-guid}"]
+        state.loginMirror = ["{login-guid}": "{\"id\":\"{login-guid}\"}"]
+        state.historyGUIDs = ["https://a.example/": "hist-guid"]
+        state.historySynced = ["https://a.example/": 500]
+        state.historyRemoved = ["old-guid"]
+        state.sidebar = SidebarSync.Memory(
+            ids: [spaceID: "space-guid"],
+            mirror: ["space-guid": "{\"id\":\"space-guid\"}"],
+            local: ["space-guid": "digest-1"],
+            appearance: [:]
+        )
+        state.extensionStorageGUIDs = ["ext-1": "ext-guid"]
+        state.extensionStorageMirror = ["ext-guid": "{\"id\":\"ext-guid\"}"]
+        for kind in SyncKind.allCases {
+            state.engines[kind.rawValue] = SyncState.Engine(syncID: "sid-\(kind.rawValue)", lastSync: 1234.5)
+        }
+
+        let vault = SealedFolder(folder: dir)
+        vault.write(try JSONEncoder().encode(state), to: "state.sealed")
+
+        // Restore only bookmarks, passwords and spaces (leave history and extensions untouched).
+        SyncManager.resetForRestore([.bookmarks, .passwords, .spaces], folder: dir)
+
+        let reloaded = try JSONDecoder().decode(SyncState.self, from: try XCTUnwrap(vault.read("state.sealed")))
+        // Mirrors and local digests cleared; lastSync reset to 0; GUID maps & syncIDs kept.
+        XCTAssertTrue(reloaded.bookmarkMirror.isEmpty)
+        XCTAssertEqual(reloaded.bookmarkIDs, [bmID: "bm-guid"])
+        XCTAssertEqual(reloaded.engines[SyncKind.bookmarks.rawValue]?.lastSync, 0)
+        XCTAssertEqual(reloaded.engines[SyncKind.bookmarks.rawValue]?.syncID, "sid-bookmarks")
+
+        XCTAssertTrue(reloaded.loginMirror.isEmpty)
+        XCTAssertEqual(reloaded.loginIDs, [loginID: "{login-guid}"])
+        XCTAssertEqual(reloaded.engines[SyncKind.passwords.rawValue]?.lastSync, 0)
+
+        XCTAssertEqual(reloaded.sidebar?.mirror, [:])
+        XCTAssertEqual(reloaded.sidebar?.local, [:])
+        XCTAssertEqual(reloaded.sidebar?.ids, [spaceID: "space-guid"])
+        XCTAssertEqual(reloaded.engines[SyncKind.spaces.rawValue]?.lastSync, 0)
+
+        // Unrestored engines are unaffected.
+        XCTAssertEqual(reloaded.historySynced["https://a.example/"], 500)
+        XCTAssertEqual(reloaded.historyRemoved, ["old-guid"])
+        XCTAssertEqual(reloaded.engines[SyncKind.history.rawValue]?.lastSync, 1234.5)
+        XCTAssertEqual(reloaded.extensionStorageMirror?["ext-guid"], "{\"id\":\"ext-guid\"}")
+        XCTAssertEqual(reloaded.engines[SyncKind.extensionStorage.rawValue]?.lastSync, 1234.5)
+    }
 }

@@ -3,16 +3,25 @@ import Compression
 import SQLite3
 import SwiftUI
 
-// Brings history, bookmarks and spaces over from other browsers on this Mac.
+// Brings history, bookmarks, cookies and spaces over from other browsers on this Mac.
 //
 // Everything is read from copies: a running browser holds its databases locked, and Tuff never
 // writes to another browser's files. Reading happens off the main thread (`BrowserImporter.read`);
 // what was read is then added to Tuff on the main thread (`BrowserImporter.apply`).
+//
+// Platform restrictions on macOS:
+// - Cookies: Firefox and Zen keep `cookies.sqlite` unencrypted and are imported directly. Chromium
+//   browsers encrypt `Cookies` with a Keychain key (`Chrome Safe Storage` etc.), and Safari keeps
+//   `Cookies.binarycookies` in a protected container, so those cannot be read silently without
+//   repeated Keychain prompts. Standard Netscape `cookies.txt` import is provided as a fallback.
+// - Passwords: Safari uses iCloud Keychain / macOS Passwords (no third-party read API); Chromium
+//   encrypts `Login Data` with its Keychain key; Firefox / Zen encrypt `logins.json` with NSS
+//   (`key4.db`). All of them export standard CSV, which Tuff imports via `PasswordStore.importCSV`.
 
 // MARK: - Sources
 
 enum ImportKind: String, CaseIterable, Identifiable {
-    case history, bookmarks, spaces
+    case history, bookmarks, cookies, spaces
     var id: String { rawValue }
 }
 
@@ -132,11 +141,38 @@ struct ImportedLayout {
     var favorites: [ImportedTab] = []
 }
 
+struct ImportedCookie {
+    var name: String
+    var value: String
+    var domain: String
+    var path: String
+    var expires: Date?
+    var isSecure: Bool
+    var isHTTPOnly: Bool
+    var sameSite: HTTPCookieStringPolicy?
+
+    var httpCookie: HTTPCookie? {
+        guard !name.isEmpty, !domain.isEmpty else { return nil }
+        var props: [HTTPCookiePropertyKey: Any] = [
+            .name: name,
+            .value: value,
+            .domain: domain,
+            .path: path.isEmpty ? "/" : path,
+        ]
+        if let expires { props[.expires] = expires } else { props[.discard] = "TRUE" }
+        if isSecure { props[.secure] = "TRUE" }
+        if isHTTPOnly { props[HTTPCookiePropertyKey("HttpOnly")] = "TRUE" }
+        if let sameSite { props[.sameSitePolicy] = sameSite }
+        return HTTPCookie(properties: props)
+    }
+}
+
 /// Everything read from one browser profile. A kind that couldn't be read is nil and has its
 /// reason in `problems`.
 struct ImportBundle {
     var history: [HistoryEntry]?
     var bookmarks: ImportedBookmarks?
+    var cookies: [ImportedCookie]?
     var layout: ImportedLayout?
     var problems: [ImportKind: ImportProblem] = [:]
 
@@ -147,12 +183,12 @@ struct ImportBundle {
 struct ImportSummary {
     var pages = 0
     var bookmarks = 0
-    var bookmarkSpace: String?
+    var cookies = 0
     var spaces = 0
     var pinnedTabs = 0
     var favorites = 0
 
-    var isEmpty: Bool { pages == 0 && bookmarks == 0 && spaces == 0 && favorites == 0 }
+    var isEmpty: Bool { pages == 0 && bookmarks == 0 && cookies == 0 && spaces == 0 && favorites == 0 }
 
     var text: String {
         func n(_ count: Int, _ one: String, _ many: String) -> String {
@@ -160,11 +196,8 @@ struct ImportSummary {
         }
         var parts: [String] = []
         if pages > 0 { parts.append(n(pages, "page of history", "pages of history")) }
-        if bookmarks > 0 {
-            var part = n(bookmarks, "bookmark", "bookmarks")
-            if let bookmarkSpace { part += " (in the “\(bookmarkSpace)” space)" }
-            parts.append(part)
-        }
+        if bookmarks > 0 { parts.append(n(bookmarks, "bookmark", "bookmarks")) }
+        if cookies > 0 { parts.append(n(cookies, "cookie", "cookies")) }
         if spaces > 0 { parts.append(n(spaces, "space", "spaces") + " with " + n(pinnedTabs, "pinned tab", "pinned tabs")) }
         if favorites > 0 { parts.append(n(favorites, "favorite", "favorites")) }
         guard !parts.isEmpty else { return "Nothing new to import." }
@@ -191,8 +224,8 @@ enum BrowserImporter {
             BrowserSource(id: "chrome", name: "Google Chrome", engine: .chromium, root: at("Google/Chrome"), bundleIDs: ["com.google.Chrome"], kinds: both),
             BrowserSource(id: "arc", name: "Arc", engine: .chromium, root: at("Arc/User Data"),
                           bundleIDs: ["company.thebrowser.Browser"], kinds: [.history, .spaces]),
-            BrowserSource(id: "zen", name: "Zen", engine: .firefox, root: at("zen"), bundleIDs: ["app.zen-browser.zen"], kinds: [.history, .bookmarks, .spaces]),
-            BrowserSource(id: "firefox", name: "Firefox", engine: .firefox, root: at("Firefox"), bundleIDs: ["org.mozilla.firefox"], kinds: both),
+            BrowserSource(id: "zen", name: "Zen", engine: .firefox, root: at("zen"), bundleIDs: ["app.zen-browser.zen"], kinds: [.history, .bookmarks, .cookies, .spaces]),
+            BrowserSource(id: "firefox", name: "Firefox", engine: .firefox, root: at("Firefox"), bundleIDs: ["org.mozilla.firefox"], kinds: [.history, .bookmarks, .cookies]),
             BrowserSource(id: "edge", name: "Microsoft Edge", engine: .chromium, root: at("Microsoft Edge"), bundleIDs: ["com.microsoft.edgemac"], kinds: both),
             BrowserSource(id: "brave", name: "Brave", engine: .chromium, root: at("BraveSoftware/Brave-Browser"), bundleIDs: ["com.brave.Browser"], kinds: both),
             BrowserSource(id: "dia", name: "Dia", engine: .chromium, root: at("Dia/User Data"), bundleIDs: ["company.thebrowser.dia"], kinds: both),
@@ -325,6 +358,9 @@ enum BrowserImporter {
                 case .safari: try safariBookmarks(profile.dir)
                 }
             }
+        }
+        if kinds.contains(.cookies), source.kinds.contains(.cookies), source.engine == .firefox {
+            bundle.cookies = attempt(.cookies) { try firefoxCookies(profile.dir) }
         }
         if kinds.contains(.spaces), source.kinds.contains(.spaces) {
             bundle.layout = attempt(.spaces) {
@@ -731,7 +767,51 @@ enum BrowserImporter {
 
     // MARK: Adding to Tuff
 
-    /// Adds what was read to the browser: history to `HistoryStore`, bookmarks as a new space,
+    /// Adds imported bookmarks to a profile's list: the bar's at the end of the bar, every other
+    /// collection as a folder at the end. A page already bookmarked anywhere isn't added again,
+    /// and a folder with the same name at the same place takes the new pages, so importing twice
+    /// adds nothing. Folders left with nothing new aren't made.
+    static func merge(_ imported: ImportedBookmarks, into list: [Bookmark], now: Date = Date()) -> (list: [Bookmark], added: Int) {
+        var seen = Set<String>()
+        func collect(_ items: [Bookmark]) {
+            for item in items {
+                if let url = item.url { seen.insert(Bookmark.matchKey(url)) }
+                collect(item.children)
+            }
+        }
+        collect(list)
+        func add(_ items: [ImportedBookmark], into target: inout [Bookmark]) -> Int {
+            var added = 0
+            for item in items {
+                if let url = item.url {
+                    guard seen.insert(Bookmark.matchKey(url)).inserted else { continue }
+                    target.append(Bookmark(title: item.title.trimmed, url: url, dateAdded: now))
+                    added += 1
+                    continue
+                }
+                let name = item.title.trimmed.isEmpty ? "Folder" : item.title.trimmed
+                if let index = target.firstIndex(where: { $0.isFolder && $0.title.trimmed.caseInsensitiveCompare(name) == .orderedSame }) {
+                    let count = add(item.children, into: &target[index].children)
+                    if count > 0 { target[index].dateGroupModified = now }
+                    added += count
+                } else {
+                    var folder = Bookmark(title: name, url: nil, dateAdded: now, dateGroupModified: now)
+                    let count = add(item.children, into: &folder.children)
+                    if count > 0 {
+                        target.append(folder)
+                        added += count
+                    }
+                }
+            }
+            return added
+        }
+        var result = list
+        var added = add(imported.bar, into: &result)
+        added += add(imported.roots, into: &result)
+        return (result, added)
+    }
+
+    /// Adds what was read to the browser: history to `HistoryStore`, bookmarks to `BookmarkStore`,
     /// spaces as spaces on the current profile, favourites to its favourites grid.
     @MainActor
     static func apply(_ bundle: ImportBundle, from source: BrowserSource, to state: BrowserState) -> ImportSummary {
@@ -768,41 +848,13 @@ enum BrowserImporter {
             return "\(name) \(n)"
         }
 
-        // Bookmarks: one space, the bar's bookmarks pinned loose, every folder a (closed) folder.
+        // Bookmarks go into Tuff's bookmarks: the bar's onto the bar, each other collection
+        // ("Other Bookmarks", "Bookmarks Menu") a folder at its end, as the Firefox sync does.
         if let bookmarks = bundle.bookmarks, bookmarks.count > 0 {
-            func flatten(_ folder: ImportedBookmark, prefix: String?) -> [ImportedFolder] {
-                let title = folder.title.trimmed
-                let name = [prefix, title.isEmpty ? "Folder" : title].compactMap { $0 }.joined(separator: " › ")
-                let own = folder.children.compactMap { b in b.url.map { ImportedTab(title: b.title, url: $0) } }
-                let nested = folder.children.filter { $0.url == nil }.flatMap { flatten($0, prefix: name) }
-                return (own.isEmpty ? [] : [ImportedFolder(name: name, tabs: own)]) + nested
-            }
-            var items: [PinnedItem] = []
-            func add(_ folders: [ImportedFolder]) {
-                for f in folders {
-                    let folder = Folder(name: f.name, isOpen: false)
-                    folder.tabs = f.tabs.map(makeTab)
-                    items.append(.folder(folder))
-                }
-            }
-            for b in bookmarks.bar {
-                if let url = b.url {
-                    items.append(.tab(makeTab(ImportedTab(title: b.title, url: url))))
-                } else {
-                    add(flatten(b, prefix: nil))
-                }
-            }
-            for root in bookmarks.roots {
-                // A collection's own bookmarks get a folder named after it; its folders keep their names.
-                let loose = root.children.compactMap { b in b.url.map { ImportedTab(title: b.title, url: $0) } }
-                if !loose.isEmpty { add([ImportedFolder(name: root.title, tabs: loose)]) }
-                for sub in root.children where sub.url == nil { add(flatten(sub, prefix: nil)) }
-            }
-            let name = uniqueName("\(source.shortName) Bookmarks")
-            let space = makeSpace(name: name, icon: usedIcons.contains("bookmark.fill") ? nil : "bookmark.fill", color: nil)
-            space.pinnedItems = items
-            summary.bookmarks = bookmarks.count
-            summary.bookmarkSpace = name
+            let store = BookmarkStore.shared
+            let merged = merge(bookmarks, into: store.items(for: profile.id))
+            if merged.added > 0 { store.replaceAll(merged.list, profile: profile.id) }
+            summary.bookmarks = merged.added
         }
 
         if let layout = bundle.layout {
@@ -832,6 +884,97 @@ enum BrowserImporter {
         }
         if !newTabs.isEmpty { state.adopt(newTabs) }
         return summary
+    }
+
+    // MARK: Cookies (Firefox / Zen + Netscape cookies.txt)
+
+    /// Reads non-expired cookies from Firefox / Zen's unencrypted `cookies.sqlite`.
+    static func firefoxCookies(_ profileDir: URL) throws -> [ImportedCookie] {
+        let file = profileDir.appending(path: "cookies.sqlite")
+        guard FileManager.default.fileExists(atPath: file.path) else { throw ImportProblem.missing }
+        let db = try SQLiteCopy(file)
+        guard db.hasTable("moz_cookies") else { return [] }
+        let now = Date()
+        var out: [ImportedCookie] = []
+        try db.query("SELECT name, value, host, path, expiry, isSecure, isHttpOnly, sameSite FROM moz_cookies") { row in
+            let name = row.text(0)
+            let value = row.text(1)
+            let host = row.text(2)
+            let path = row.text(3)
+            let expirySeconds = row.double(4)
+            let secure = row.int(5) != 0
+            let httpOnly = row.int(6) != 0
+            let sameSiteRaw = row.int(7)
+            guard !name.isEmpty, !host.isEmpty else { return }
+            let expires: Date?
+            if expirySeconds > 0 {
+                // Newer Firefox stores milliseconds (>1e12) or seconds.
+                let seconds = expirySeconds > 1_000_000_000_000 ? expirySeconds / 1000 : expirySeconds
+                let d = Date(timeIntervalSince1970: seconds)
+                if d <= now { return }
+                expires = d
+            } else {
+                expires = nil
+            }
+            let sameSite: HTTPCookieStringPolicy? = switch sameSiteRaw {
+            case 1: .sameSiteLax
+            case 2: .sameSiteStrict
+            default: nil
+            }
+            out.append(ImportedCookie(
+                name: name, value: value, domain: host, path: path,
+                expires: expires, isSecure: secure, isHTTPOnly: httpOnly, sameSite: sameSite
+            ))
+        }
+        return out
+    }
+
+    /// Parses a standard Netscape `cookies.txt` file (7 tab-separated columns).
+    static func parseNetscapeCookies(_ text: String) -> [ImportedCookie] {
+        let now = Date()
+        var out: [ImportedCookie] = []
+        for rawLine in text.components(separatedBy: .newlines) {
+            let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !line.isEmpty else { continue }
+            let httpOnly = line.hasPrefix("#HttpOnly_")
+            let body = httpOnly ? String(line.dropFirst("#HttpOnly_".count)) : line
+            if !httpOnly && body.hasPrefix("#") { continue }
+            let fields = body.split(separator: "\t", omittingEmptySubsequences: false).map(String.init)
+            guard fields.count >= 7 else { continue }
+            let domain = fields[0].trimmed
+            let path = fields[2].trimmed
+            let secure = fields[3].uppercased() == "TRUE"
+            let expiryVal = Double(fields[4].trimmed) ?? 0
+            let name = fields[5]
+            let value = fields[6]
+            guard !name.isEmpty, !domain.isEmpty else { continue }
+            let expires: Date?
+            if expiryVal > 0 {
+                let d = Date(timeIntervalSince1970: expiryVal)
+                if d <= now { continue }
+                expires = d
+            } else {
+                expires = nil
+            }
+            out.append(ImportedCookie(
+                name: name, value: value, domain: domain, path: path.isEmpty ? "/" : path,
+                expires: expires, isSecure: secure, isHTTPOnly: httpOnly, sameSite: nil
+            ))
+        }
+        return out
+    }
+
+    /// Writes imported cookies into `profile`'s `WKHTTPCookieStore`.
+    @MainActor
+    static func applyCookies(_ cookies: [ImportedCookie], to profile: Profile) async -> Int {
+        let store = profile.dataStore.httpCookieStore
+        var added = 0
+        for item in cookies {
+            guard let cookie = item.httpCookie else { continue }
+            await store.setCookie(cookie)
+            added += 1
+        }
+        return added
     }
 }
 
