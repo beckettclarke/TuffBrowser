@@ -254,6 +254,8 @@ Committing is not publishing. Commit freely; publishing is a separate step the u
 
 Work goes straight to `main`. Do **not** create branches on your own. If the user wants a risky overhaul kept separate, they start a worktree/branch and tell you so. If you are already on a branch, commit there and push that branch — don't switch branches on your own.
 
+**Before pushing to `main`, make sure pushing to `main` does not publish anything.** In these repos it doesn't — sites deploy from the `live` branch. But a repo you've just cloned or created may not be set up that way yet. If pushing to `main` would deploy a site — GitHub Pages set to "Deploy from branch: `main`", or a workflow with `on: push: branches: [main]` that deploys — then do **not** push your work to `main`: it would publish unverified. Instead, commit locally, tell the user the repo isn't on the `live` split yet, and either set up the split first (move its deploy to a `live` branch, starting `live` at what's public now) or wait for the user. When in doubt, commit locally and ask before the first push.
+
 **Publishing is the user's call, never automatic:**
 
 - Websites deploy from the `live` branch, not `main`. Pushing to `main` never changes a live site. When the user says to publish a site, run `ship site` from inside the repo (preview locally first if you can).
