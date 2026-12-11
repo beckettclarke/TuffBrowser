@@ -20,9 +20,11 @@ enum Passkeys {
         return (value as? Bool) == true
     }()
 
+    private static let installedScript = WKUserScript(source: script, injectionTime: .atDocumentStart, forMainFrameOnly: false, in: .page)
+
     static func install(into controller: WKUserContentController) {
         guard !available else { return }
-        controller.addUserScript(WKUserScript(source: script, injectionTime: .atDocumentStart, forMainFrameOnly: false, in: .page))
+        controller.addUserScript(installedScript)
     }
 
     private static let script = #"""

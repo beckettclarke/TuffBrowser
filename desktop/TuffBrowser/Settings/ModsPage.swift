@@ -11,6 +11,10 @@ struct ModsPage: View {
         @Bindable var settings = settings
         SettingsPage(title: "Mods", subtitle: "Small extras that change how Tuff works. Switch off any you don’t want.") {
             BangsMod(isOn: $settings.mods.bangs)
+            TrackingParamsMod(isOn: $settings.mods.stripTrackingParams)
+            CookieBannersMod(isOn: $settings.mods.hideCookieBanners)
+            SiteModsSection()
+            LinkRoutingSection()
         }
     }
 }
@@ -112,11 +116,52 @@ private struct BangsMod: View {
                         .buttonStyle(TuffButtonStyle())
                         .disabled(store.isUpdating)
                 }
+
+                SettingsRow(title: "Your bangs", detail: store.customBangs.isEmpty ? "Define your own !bangs or override built-in ones." : "\(store.customBangs.count) custom \(store.customBangs.count == 1 ? "bang" : "bangs").") {
+                    Button("Add Bang…") { addOrEditBang(nil) }
+                        .buttonStyle(TuffButtonStyle())
+                }
+
+                ForEach(store.customBangs, id: \.trigger) { bang in
+                    SettingsRow(title: "!\(bang.trigger) · \(bang.name)", detail: bang.template) {
+                        HStack(spacing: 6) {
+                            Button("Edit") { addOrEditBang(bang) }
+                                .buttonStyle(TuffButtonStyle())
+                            Button("Remove") { store.removeCustomBang(trigger: bang.trigger) }
+                                .buttonStyle(TuffButtonStyle(kind: .destructive))
+                        }
+                    }
+                }
             }
         }
         .animation(Motion.snappy, value: isOn)
         .onAppear { if isOn { store.prepare() } }
         .onChange(of: isOn) { _, on in if on { store.prepare() } }
+    }
+
+    private func addOrEditBang(_ existing: Bang?) {
+        Task { @MainActor in
+            let prompt = Prompt(
+                host: .settings,
+                symbol: "exclamationmark.magnifyingglass",
+                title: existing == nil ? "Add Custom Bang" : "Edit !\(existing!.trigger)",
+                message: "Use %s or {{{s}}} where the search query goes.",
+                confirmTitle: existing == nil ? "Add" : "Save",
+                fields: [
+                    Prompt.Field(placeholder: "Trigger (e.g. jira)", text: existing?.trigger ?? ""),
+                    Prompt.Field(placeholder: "Name (e.g. Jira)", text: existing?.name ?? ""),
+                    Prompt.Field(placeholder: "Search URL (e.g. https://jira.example.com/search?q=%s)", text: existing?.template ?? ""),
+                ]
+            )
+            let result = await PromptPresenter.ask(prompt)
+            guard result.confirmed, result.fields.count >= 3 else { return }
+            _ = store.saveCustomBang(
+                trigger: result.fields[0],
+                name: result.fields[1],
+                template: result.fields[2],
+                replacing: existing?.trigger
+            )
+        }
     }
 
     private var lookupDetail: String {
@@ -135,5 +180,193 @@ private struct BangsMod: View {
         let formatter = RelativeDateTimeFormatter()
         formatter.unitsStyle = .full
         return "\(count) bangs from DuckDuckGo, updated \(formatter.localizedString(for: updated, relativeTo: Date()))."
+    }
+}
+
+// MARK: Strip tracking parameters
+
+private struct TrackingParamsMod: View {
+    @Binding var isOn: Bool
+    @Environment(\.accent) private var accent
+
+    var body: some View {
+        SettingsGroup(
+            footer: isOn
+                ? "Removes utm_*, fbclid, gclid, msclkid, igshid, and similar tracking parameters from clicked links. You can also use Edit → Copy Clean Link or right-click any link."
+                : nil
+        ) {
+            ModHeader(
+                title: "Strip Tracking Parameters",
+                detail: "Clean tracking query parameters from links as you open or copy them.",
+                isOn: $isOn
+            ) {
+                Image(systemName: "sparkles")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(accent)
+            }
+        }
+        .animation(Motion.snappy, value: isOn)
+    }
+}
+
+// MARK: Cookie banners
+
+private struct CookieBannersMod: View {
+    @Binding var isOn: Bool
+    @Environment(\.accent) private var accent
+
+    var body: some View {
+        SettingsGroup(
+            footer: isOn
+                ? "Adds uBlock Origin’s Cookie Notices list to Tuff’s built-in blocker (routed through generic hiding). Turning this on adds extra selectors to pages."
+                : "Off by default to keep every page as fast as possible. Requires the built-in ad blocker to be enabled."
+        ) {
+            ModHeader(
+                title: "Hide Cookie Banners",
+                detail: "Hide cookie-consent pop-ups using uBO’s cookie notices filter list.",
+                isOn: $isOn
+            ) {
+                Image(systemName: "hand.raised.slash")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(accent)
+            }
+        }
+        .animation(Motion.snappy, value: isOn)
+    }
+}
+
+// MARK: Per-site CSS / JS & Element Zapper
+
+private struct SiteModsSection: View {
+    private let store = SiteMods.shared
+
+    var body: some View {
+        SettingsGroup(
+            title: "Per-Site Mods & Zapped Elements",
+            footer: "Inject custom CSS or JavaScript only on the sites you choose — other pages pay nothing. Use “Zap Element” in the page menu to click and permanently hide any element."
+        ) {
+            SettingsRow(
+                title: "Site mods",
+                detail: store.mods.isEmpty ? "No site mods yet." : "\(store.mods.count) \(store.mods.count == 1 ? "site" : "sites") customized."
+            ) {
+                Button("Add Site Mod…") { editMod(nil) }
+                    .buttonStyle(TuffButtonStyle())
+            }
+            .settingsAnchor("Per-Site Mods")
+
+            ForEach(store.mods) { mod in
+                let detail = summary(for: mod)
+                SettingsRow(title: mod.host, detail: detail) {
+                    HStack(spacing: 6) {
+                        Button(mod.enabled ? "Pause" : "Enable") { store.toggle(id: mod.id) }
+                            .buttonStyle(TuffButtonStyle())
+                        Button("Edit") { editMod(mod) }
+                            .buttonStyle(TuffButtonStyle())
+                        if !mod.zappedSelectors.isEmpty {
+                            Button("Unzap") { store.clearZapped(for: mod.id) }
+                                .buttonStyle(TuffButtonStyle())
+                        }
+                        Button("Remove") { store.remove(id: mod.id) }
+                            .buttonStyle(TuffButtonStyle(kind: .destructive))
+                    }
+                }
+            }
+        }
+    }
+
+    private func summary(for mod: SiteMod) -> String {
+        var parts: [String] = []
+        if !mod.zappedSelectors.isEmpty {
+            parts.append("\(mod.zappedSelectors.count) zapped")
+        }
+        if !mod.css.trimmed.isEmpty { parts.append("CSS") }
+        if !mod.js.trimmed.isEmpty { parts.append("JS") }
+        let base = parts.isEmpty ? "Empty" : parts.joined(separator: " · ")
+        return mod.enabled ? base : "Paused · \(base)"
+    }
+
+    private func editMod(_ existing: SiteMod?) {
+        Task { @MainActor in
+            let prompt = Prompt(
+                host: .settings,
+                symbol: "paintbrush.pointed",
+                title: existing == nil ? "Add Site Mod" : "Edit Mod for \(existing!.host)",
+                message: "CSS and JS run only on matching sites in Tuff’s isolated world.",
+                confirmTitle: existing == nil ? "Add" : "Save",
+                fields: [
+                    Prompt.Field(placeholder: "Site (e.g. news.ycombinator.com)", text: existing?.host ?? ""),
+                    Prompt.Field(placeholder: "Custom CSS (optional)", text: existing?.css ?? ""),
+                    Prompt.Field(placeholder: "Custom JS (optional)", text: existing?.js ?? ""),
+                ]
+            )
+            let result = await PromptPresenter.ask(prompt)
+            guard result.confirmed, result.fields.count >= 3 else { return }
+            store.upsert(host: result.fields[0], css: result.fields[1], js: result.fields[2], enabled: existing?.enabled ?? true)
+        }
+    }
+}
+
+// MARK: Link routing
+
+private struct LinkRoutingSection: View {
+    @Environment(\.accent) private var accent
+    private let router = LinkRouter.shared
+    private let browser = BrowserState.shared
+
+    var body: some View {
+        SettingsGroup(
+            title: "Link Routing",
+            footer: "Route external links from other apps (like Slack or Mail) or matching hosts (like *.figma.com) into a specific space automatically."
+        ) {
+            SettingsRow(
+                title: "Routing rules",
+                detail: router.rules.isEmpty ? "No rules yet. Add a rule for any space." : "\(router.rules.count) \(router.rules.count == 1 ? "rule" : "rules") active."
+            ) {
+                Menu("Add Rule…") {
+                    ForEach(browser.spaces) { space in
+                        Button {
+                            addRule(for: space)
+                        } label: {
+                            Label("Open in \(space.name)", systemImage: space.icon)
+                        }
+                    }
+                }
+                .menuStyle(.borderlessButton)
+                .fixedSize()
+                .disabled(browser.spaces.isEmpty)
+            }
+            .settingsAnchor("Link Routing")
+
+            ForEach(router.rules) { rule in
+                let spaceName = browser.spaces.first(where: { $0.id == rule.spaceID })?.name ?? "Deleted Space"
+                SettingsRow(title: "\(rule.summary) → \(spaceName)", detail: rule.enabled ? "Active" : "Paused") {
+                    HStack(spacing: 6) {
+                        Button(rule.enabled ? "Pause" : "Enable") { router.toggle(id: rule.id) }
+                            .buttonStyle(TuffButtonStyle())
+                        Button("Remove") { router.remove(id: rule.id) }
+                            .buttonStyle(TuffButtonStyle(kind: .destructive))
+                    }
+                }
+            }
+        }
+    }
+
+    private func addRule(for space: Space) {
+        Task { @MainActor in
+            let prompt = Prompt(
+                host: .settings,
+                symbol: "arrow.triangle.branch",
+                title: "Route links to \(space.name)",
+                message: "Fill in a sending app, a host pattern, or both.",
+                confirmTitle: "Add Rule",
+                fields: [
+                    Prompt.Field(placeholder: "Sending app (optional, e.g. Slack)", text: ""),
+                    Prompt.Field(placeholder: "Host pattern (optional, e.g. *.figma.com)", text: ""),
+                ]
+            )
+            let result = await PromptPresenter.ask(prompt)
+            guard result.confirmed, result.fields.count >= 2 else { return }
+            router.add(LinkRouteRule(sourceApp: result.fields[0].trimmed, hostPattern: result.fields[1].trimmed, spaceID: space.id))
+        }
     }
 }

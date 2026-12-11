@@ -12,9 +12,10 @@ enum LiveFavicon {
     static let handlerName = "tuffFavicon"
     static let world = WebEngine.scriptWorld
     private static let handler = LiveFaviconMessageHandler()
+    private static let installedScript = WKUserScript(source: script, injectionTime: .atDocumentStart, forMainFrameOnly: true, in: world)
 
     static func install(into controller: WKUserContentController) {
-        controller.addUserScript(WKUserScript(source: script, injectionTime: .atDocumentStart, forMainFrameOnly: true, in: world))
+        controller.addUserScript(installedScript)
         controller.add(handler, contentWorld: world, name: handlerName)
     }
 

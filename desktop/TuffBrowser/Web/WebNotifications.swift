@@ -1,6 +1,6 @@
 import AppKit
 import UniformTypeIdentifiers
-import UserNotifications
+@preconcurrency import UserNotifications
 import WebKit
 
 /// Website notifications (`new Notification(…)`, `Notification.requestPermission()`).
@@ -29,6 +29,13 @@ final class WebNotifications: NSObject {
     nonisolated static let permissionQuery = "\u{1F}tuff:notification-permission"
     nonisolated private static let idPrefix = "tuff.web."
     nonisolated private static let category = "tuff.web"
+    private static let messageHandler = MessageHandler()
+    private static let normalControllers = NSHashTable<WKUserContentController>.weakObjects()
+    private static var currentNormalScript: WKUserScript?
+    private static let incognitoScript = WKUserScript(
+        source: makeScript(incognito: true, tableJSON: "{}", hasWildcards: false),
+        injectionTime: .atDocumentStart, forMainFrameOnly: false, in: .page
+    )
 
     private let center = UNUserNotificationCenter.current()
 
@@ -57,21 +64,90 @@ final class WebNotifications: NSObject {
         }
     }
 
-    nonisolated static func install(into controller: WKUserContentController) {
-        controller.addUserScript(WKUserScript(source: script, injectionTime: .atDocumentStart, forMainFrameOnly: false, in: .page))
-        controller.addScriptMessageHandler(MessageHandler(), contentWorld: .page, name: handlerName)
+    nonisolated static func install(into controller: WKUserContentController, isPrivate: Bool = false) {
+        MainActor.assumeIsolated {
+            if isPrivate {
+                controller.addUserScript(incognitoScript)
+            } else {
+                normalControllers.add(controller)
+                let script = currentNormalScript ?? rebuildNormalScript()
+                controller.addUserScript(script)
+            }
+            controller.addScriptMessageHandler(messageHandler, contentWorld: .page, name: handlerName)
+        }
+    }
+
+    /// Rebuilds the injected notification permission table whenever `SitePermissions` changes
+    /// and pushes the updated table to live normal-window pages so `Notification.permission`
+    /// never needs a synchronous `prompt()` round-trip.
+    nonisolated static func permissionsDidChange() {
+        Task { @MainActor in
+            let oldScript = currentNormalScript
+            let (tableJSON, hasWildcards) = currentTablePayload()
+            let newScript = WKUserScript(
+                source: makeScript(incognito: false, tableJSON: tableJSON, hasWildcards: hasWildcards),
+                injectionTime: .atDocumentStart, forMainFrameOnly: false, in: .page
+            )
+            currentNormalScript = newScript
+            let removeSel = NSSelectorFromString("_removeUserScript:")
+            for controller in normalControllers.allObjects {
+                if let oldScript, controller.responds(to: removeSel) {
+                    controller.perform(removeSel, with: oldScript)
+                }
+                controller.addUserScript(newScript)
+            }
+            let updateJS = "window.__tuffNotifyUpdate && window.__tuffNotifyUpdate(\(tableJSON), \(hasWildcards ? "true" : "false"))"
+            for state in BrowserState.all where !state.isPrivate {
+                for tab in state.allTabs {
+                    tab.webView?.evaluateJavaScript(updateJS, completionHandler: nil)
+                }
+            }
+        }
+    }
+
+    private static func currentTablePayload() -> (json: String, hasWildcards: Bool) {
+        let info = SitePermissions.shared.notificationPermissionTable()
+        let json: String
+        if let data = try? JSONSerialization.data(withJSONObject: info.exact, options: [.sortedKeys]),
+           let str = String(data: data, encoding: .utf8) {
+            json = str
+        } else {
+            json = "{}"
+        }
+        return (json, info.hasWildcards)
+    }
+
+    @discardableResult
+    private static func rebuildNormalScript() -> WKUserScript {
+        let (tableJSON, hasWildcards) = currentTablePayload()
+        let script = WKUserScript(
+            source: makeScript(incognito: false, tableJSON: tableJSON, hasWildcards: hasWildcards),
+            injectionTime: .atDocumentStart, forMainFrameOnly: false, in: .page
+        )
+        currentNormalScript = script
+        return script
     }
 
     nonisolated static func isWebNotification(_ identifier: String) -> Bool { identifier.hasPrefix(idPrefix) }
 
+    nonisolated static func pageGone(_ webView: WKWebView) {
+        MainActor.assumeIsolated { shared.removeRoutes(for: webView) }
+    }
+
+    private func removeRoutes(for webView: WKWebView) {
+        routes = routes.filter { $0.value.webView != nil && $0.value.webView !== webView }
+    }
+
     /// The page's `Notification.permission`: "granted", "denied" or "default".
     nonisolated static func permission(for frame: WKFrameInfo, in tab: Tab) -> String {
-        // Like Safari and Chrome, Incognito windows don't get notifications.
-        if tab.browser?.isPrivate == true { return "denied" }
-        switch SitePermissions.shared.decision(origin: SitePermissions.origin(of: frame.securityOrigin), kind: .notifications, incognito: false) {
-        case true?: return "granted"
-        case false?: return "denied"
-        case nil: return "default"
+        MainActor.assumeIsolated {
+            // Like Safari and Chrome, Incognito windows don't get notifications.
+            if tab.browser?.isPrivate == true { return "denied" }
+            switch SitePermissions.shared.decision(origin: SitePermissions.origin(of: frame.securityOrigin), kind: .notifications, incognito: false) {
+            case true?: return "granted"
+            case false?: return "denied"
+            case nil: return "default"
+            }
         }
     }
 
@@ -241,7 +317,8 @@ final class WebNotifications: NSObject {
 
     // MARK: Page script
 
-    nonisolated private static let script = """
+    nonisolated static func makeScript(incognito: Bool, tableJSON: String, hasWildcards: Bool) -> String {
+    """
     (function () {
       if (window.__tuffNotify) return;
       var bridge = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.\(handlerName);
@@ -249,10 +326,21 @@ final class WebNotifications: NSObject {
       var send = function (m) { return bridge.postMessage(m); };
       var ask = window.prompt;
       var QUERY = \(jsString(permissionQuery));
-      // Read again after a second, so Allow / Block changed in Tuff apply without a reload
-      // (pages that read it in a loop still cost one native call a second at most).
+      var INCOGNITO = \(incognito ? "true" : "false");
+      var TABLE = \(tableJSON);
+      var HAS_WILDCARDS = \(hasWildcards ? "true" : "false");
       var cached = null, cachedAt = 0;
+      window.__tuffNotifyUpdate = function (nextTable, nextWildcards) {
+        TABLE = nextTable || {};
+        HAS_WILDCARDS = !!nextWildcards;
+        cached = null;
+        cachedAt = 0;
+      };
       function permission() {
+        if (INCOGNITO) return 'denied';
+        var exact = TABLE[location.origin];
+        if (exact === 'granted' || exact === 'denied') return exact;
+        if (!HAS_WILDCARDS) return cached !== null ? cached : 'default';
         var now = Date.now();
         if (cached === null || now - cachedAt > 1000) {
           var answer = null;
@@ -391,6 +479,7 @@ final class WebNotifications: NSObject {
       }
     })();
     """
+    }
 
     nonisolated private static func jsString(_ value: String) -> String {
         let data = try? JSONSerialization.data(withJSONObject: [value])

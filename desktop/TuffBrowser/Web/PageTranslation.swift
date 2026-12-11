@@ -78,12 +78,12 @@ enum PageTranslator {
     static func batchSize(for engine: PageTranslation.Engine) -> Int { engine == .device ? 60 : 400 }
 
     static func install(into controller: WKUserContentController) {
-        controller.addUserScript(WKUserScript(source: script, injectionTime: .atDocumentStart, forMainFrameOnly: true, in: world))
         controller.add(handler, contentWorld: world, name: handlerName)
     }
 
     /// The page's language: what its text reads as, else what its `lang` attribute says.
     static func detectLanguage(in webView: WKWebView) async -> Locale.Language? {
+        _ = await webView.evaluateJavaScript(script + "\nvoid 0;", in: nil, in: world)
         let result = try? await webView.callAsyncJavaScript(
             "return window.__tuffTranslate ? window.__tuffTranslate.sample() : null", contentWorld: world
         )

@@ -92,7 +92,7 @@ enum SettingsTab: String, CaseIterable, Identifiable {
 // MARK: - Window
 
 /// The Settings window wears the same tinted glass as the browser window.
-final class SettingsWindowController: NSObject {
+final class SettingsWindowController: NSObject, @unchecked Sendable {
     /// The Settings window, once it has been opened (there is only ever one).
     private(set) static weak var current: SettingsWindowController?
 
@@ -445,6 +445,10 @@ struct GeneralPage: View {
                 SwitchRow(title: "Ask before quitting", detail: "Confirm ⌘Q so a stray keystroke doesn’t close everything.", isOn: $settings.behavior.confirmQuit)
             }
 
+            SettingsGroup(title: "Menus") {
+                SwitchRow(title: "Native right-click menu", detail: "Use the standard macOS menu instead of Tuff’s when you right-click a page, link or image.", isOn: $settings.behavior.nativeContextMenu)
+            }
+
             SettingsGroup(title: "Motion", footer: "Tuff also follows Reduce Motion in System Settings › Accessibility.") {
                 SwitchRow(title: "Reduce animations", detail: "Switch tabs and spaces without springs and fades.", isOn: $settings.general.reduceMotion)
             }
@@ -779,10 +783,13 @@ struct LayoutPage: View {
             }
 
             SettingsGroup(title: "Sidebar") {
+                SettingsRow(title: "Position", detail: "Which side of the window holds the vertical sidebar.") {
+                    TuffSegmented(selection: $settings.tabs.sidebarSide, options: SidebarSide.allCases) { $0.label }
+                }
                 SliderRow(title: "Width", value: $settings.general.sidebarWidth, range: 200...420, step: 1, format: { "\(Int($0)) pt" })
                 SwitchRow(
                     title: "Show when the pointer reaches the edge",
-                    detail: "With the sidebar hidden (⌘S), touch the window’s left edge to float it over the page.",
+                    detail: "With the sidebar hidden (⌘S), touch the window’s \(settings.tabs.sidebarSide == .right ? "right" : "left") edge to float it over the page.",
                     isOn: $settings.behavior.peekSidebarOnEdge
                 )
             }
@@ -1250,6 +1257,12 @@ struct WebsitesPage: View {
                     TuffMenu(selection: $settings.advanced.defaultZoom, options: Self.zoomOptions) { "\(Int(($0 * 100).rounded()))%" }
                         .onChange(of: settings.advanced.defaultZoom) { siteZoom.refreshOpenTabs() }
                 }
+                SwitchRow(
+                    title: "Zoom text only",
+                    detail: "Scale text size without enlarging images or page layout.",
+                    isOn: $settings.advanced.textOnlyZoom
+                )
+                .onChange(of: settings.advanced.textOnlyZoom) { siteZoom.refreshOpenTabs() }
                 ForEach(siteZoom.saved.keys.sorted(), id: \.self) { site in
                     SettingsRow(title: site, symbol: "plus.magnifyingglass") {
                         Text("\(Int(((siteZoom.saved[site] ?? 1) * 100).rounded()))%")
@@ -1432,10 +1445,31 @@ struct ShortcutsPage: View {
         SettingsPage(title: "Shortcuts & Gestures", subtitle: "Trackpad gestures, and every keyboard shortcut straight from the menus.") {
             SettingsGroup(title: "Gestures") {
                 SwitchRow(title: "Swipe between pages", detail: "Two-finger swipe on the page to go back and forward.", symbol: "hand.point.left", isOn: $settings.advanced.swipeNavigation)
-                SwitchRow(title: "Link previews", detail: "Force click a link to peek at it.", symbol: "hand.tap", isOn: $settings.advanced.linkPreviews)
+                SwitchRow(title: "Force-click link previews", detail: "Force click a link on a Force Touch trackpad to preview it.", symbol: "hand.tap", isOn: $settings.advanced.linkPreviews)
                 SettingsRow(title: "Switch spaces", detail: "Swipe sideways with two fingers on the sidebar.", symbol: "hand.draw")
-                SettingsRow(title: "Show the hidden sidebar", detail: "Move the pointer to the window’s left edge.", symbol: "sidebar.left") {
+                SettingsRow(
+                    title: "Show the hidden sidebar",
+                    detail: "Move the pointer to the window’s \(settings.tabs.sidebarSide == .right ? "right" : "left") edge.",
+                    symbol: settings.tabs.sidebarSide.symbol
+                ) {
                     SettingsLink(title: "Layout", tab: .layout, anchor: "Show when the pointer reaches the edge")
+                }
+            }
+            SettingsGroup(
+                title: "Customizing shortcuts",
+                footer: "Keys Tuff handles before the menu bar — Esc, ⌃Tab, ⌃⇧Tab, and page-reserved shortcuts (⌘T, ⌘L, ⌘W, ⇧⌘T, ⌘Q, ⇧⌘N, ⌃⌘N, ⌥⌘N) — stay fixed while a page has focus."
+            ) {
+                SettingsRow(
+                    title: "Change menu shortcuts in macOS",
+                    detail: "Open System Settings → Keyboard → Keyboard Shortcuts → App Shortcuts, add Tuff, and enter the exact menu item title.",
+                    symbol: "keyboard"
+                ) {
+                    Button("Open Keyboard Settings") {
+                        if let url = URL(string: "x-apple.systempreferences:com.apple.Keyboard-Settings.extension") {
+                            NSWorkspace.shared.open(url)
+                        }
+                    }
+                    .buttonStyle(TuffButtonStyle())
                 }
             }
             ForEach(sections) { section in

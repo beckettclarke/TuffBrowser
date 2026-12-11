@@ -157,6 +157,7 @@ enum SettingsSearch {
         .group("Default browser", .general, named: "Default browser", "make default links other apps open"),
         .row("Reopen tabs", .general, in: "Startup & quitting", "restore session startup launch last windows"),
         .row("Ask before quitting", .general, in: "Startup & quitting", "confirm quit ⌘q command q close"),
+        .row("Native right-click menu", .general, in: "Menus", "context menu right click control click secondary click custom tuff style links images"),
         .row("Reduce animations", .general, in: "Motion", "motion animation springs fades accessibility"),
 
         // Import
@@ -186,6 +187,7 @@ enum SettingsSearch {
         .row("Main browsing", .layout, in: "Tabs", named: "Tab position", "vertical horizontal tabs sidebar top tab bar layout"),
         .row("Incognito", .layout, in: "Tabs", named: "Tab position in Incognito", "private vertical horizontal tabs layout"),
         .row("Show the bookmarks bar", .layout, in: "Bookmarks", named: "Bookmarks bar", "bookmarks bar favourites toolbar star saved pages"),
+        .row("Position", .layout, in: "Sidebar", named: "Sidebar position", "left right side position sidebar"),
         .row("Width", .layout, in: "Sidebar", named: "Sidebar width", "size wide narrow"),
         .row("Show when the pointer reaches the edge", .layout, in: "Sidebar", named: "Show the hidden sidebar at the edge",
              "peek hover float sidebar auto hide"),
@@ -245,6 +247,7 @@ enum SettingsSearch {
 
         // Passwords
         .row("Save and fill passwords", .passwords, in: nil, "passwords logins autofill sign in save offer"),
+        .row("Autofill contact details", .passwords, in: "Contact autofill", "me card contacts name email phone address autofill"),
         .group("Saved passwords", .passwords, named: "Saved passwords", "passwords logins show copy edit delete add"),
         .row("Import passwords", .passwords, in: "Import and export", "csv import passwords chrome safari 1password bitwarden"),
         .row("Export passwords", .passwords, in: "Import and export", "csv export passwords backup"),
@@ -259,6 +262,7 @@ enum SettingsSearch {
         .row("Allow JavaScript", .websites, in: "Content", "js scripts disable"),
         .row("Autoplay video and audio", .websites, in: "Content", "media sound video mute"),
         .row("Default zoom", .websites, in: "Zoom & text", "page zoom size scale bigger smaller"),
+        .row("Zoom text only", .websites, in: "Zoom & text", "text-only zoom font size scale without images"),
         .group("Zoom & text", .websites, named: "Zoom for each site", "per site zoom remembered reset"),
         .row("Never use font sizes smaller than", .websites, in: "Zoom & text", named: "Minimum font size",
              "text font size small readability"),
@@ -272,11 +276,17 @@ enum SettingsSearch {
         .row("DuckDuckGo Bangs", .mods, in: nil, "bangs ! !yt !w search shortcuts"),
         .row("Look up a bang", .mods, in: nil, "bangs search"),
         .row("Bang list", .mods, in: nil, named: "Update bang list", "bangs download"),
+        .row("Your bangs", .mods, in: nil, "custom bangs add keyword"),
+        .row("Strip Tracking Parameters", .mods, in: nil, "utm fbclid gclid clean link tracking"),
+        .row("Hide Cookie Banners", .mods, in: nil, "cookies consent annoyances ubo hide banners"),
+        .row("Per-Site Mods", .mods, in: nil, "css js boosts zap element custom styles"),
+        .row("Link Routing", .mods, in: nil, "air traffic control slack figma space route links"),
 
         // Shortcuts & Gestures
         .page(.shortcuts, named: "Keyboard shortcuts", "keys hotkeys keyboard"),
         .row("Swipe between pages", .shortcuts, in: "Gestures", "back forward trackpad two finger swipe navigation"),
-        .row("Link previews", .shortcuts, in: "Gestures", "force click peek quick look trackpad"),
+        .row("Force-click link previews", .shortcuts, in: "Gestures", "link previews force click peek quick look trackpad"),
+        .row("Change menu shortcuts in macOS", .shortcuts, in: "Customizing shortcuts", "customize keyboard shortcuts app shortcuts system settings remap"),
         .row("Switch spaces", .shortcuts, in: "Gestures", "swipe trackpad sidebar"),
 
         // Advanced

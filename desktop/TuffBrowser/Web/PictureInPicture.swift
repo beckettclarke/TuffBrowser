@@ -16,6 +16,7 @@ enum PictureInPicture {
     static let handlerName = "tuffPiP"
     static let world = WebEngine.scriptWorld
     private static let handler = PictureInPictureMessageHandler()
+    private static let installedScript = WKUserScript(source: script, injectionTime: .atDocumentStart, forMainFrameOnly: false, in: world)
 
     /// What the page script did when asked.
     enum Outcome: String {
@@ -38,7 +39,7 @@ enum PictureInPicture {
     }
 
     static func install(into controller: WKUserContentController) {
-        controller.addUserScript(WKUserScript(source: script, injectionTime: .atDocumentStart, forMainFrameOnly: false, in: world))
+        controller.addUserScript(installedScript)
         controller.add(handler, contentWorld: world, name: handlerName)
     }
 

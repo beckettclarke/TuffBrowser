@@ -231,6 +231,9 @@ final class SitePermissions {
         } else {
             session[entry.id] = granted
         }
+        if kind == .notifications {
+            WebNotifications.permissionsDidChange()
+        }
     }
 
     // MARK: Per-site settings
@@ -269,11 +272,36 @@ final class SitePermissions {
         return saved.map(\.origin).filter { seen.insert($0).inserted }
     }
 
+    /// Every origin with a remembered or session notification decision (exact origins only),
+    /// plus whether any wildcard notification rule exists.
+    func notificationPermissionTable() -> (exact: [String: String], hasWildcards: Bool) {
+        var exact: [String: String] = [:]
+        var hasWildcards = false
+        for entry in saved where entry.kind == .notifications {
+            if entry.origin.contains("*") {
+                hasWildcards = true
+            } else {
+                exact[entry.origin] = entry.granted ? "granted" : "denied"
+            }
+        }
+        let suffix = "|\(SitePermissionKind.notifications.rawValue)"
+        for (key, granted) in session where key.hasSuffix(suffix) {
+            let origin = String(key.dropLast(suffix.count))
+            if origin.contains("*") {
+                hasWildcards = true
+            } else {
+                exact[origin] = granted ? "granted" : "denied"
+            }
+        }
+        return (exact, hasWildcards)
+    }
+
     /// Forgets every answer for one site.
     func removeAll(origin: String) {
         saved.removeAll { $0.origin == origin }
         session = session.filter { !$0.key.hasPrefix(origin + "|") }
         save()
+        WebNotifications.permissionsDidChange()
     }
 
     /// Turns off the camera or microphone in open tabs showing `origin`.
@@ -300,12 +328,14 @@ final class SitePermissions {
         saved.removeAll { $0.id == entry.id }
         session[entry.id] = nil
         save()
+        if entry.kind == .notifications { WebNotifications.permissionsDidChange() }
     }
 
     func removeAll() {
         saved.removeAll()
         session.removeAll()
         save()
+        WebNotifications.permissionsDidChange()
     }
 
     private func sort() {

@@ -15,14 +15,30 @@ struct ContentSettingPattern {
             + (scheme == "*" ? 0 : 100) + (port == nil || port == "*" ? 0 : 10)
     }
 
+    private static let parser = try! NSRegularExpression(pattern: #"^(\*|https?)://(\*|(?:\*\.)?[^/:*]+)(?::([0-9]+|\*))?(?:/.*)?$"#)
+    private final class Cached {
+        let value: ContentSettingPattern
+        init(_ value: ContentSettingPattern) { self.value = value }
+    }
+    private static let cache: NSCache<NSString, Cached> = {
+        let cache = NSCache<NSString, Cached>()
+        cache.countLimit = 512
+        return cache
+    }()
+
     init?(pattern: String) {
-        let regex = try? NSRegularExpression(pattern: #"^(\*|https?)://(\*|(?:\*\.)?[^/:*]+)(?::([0-9]+|\*))?(?:/.*)?$"#)
-        guard let match = regex?.firstMatch(in: pattern, range: NSRange(pattern.startIndex..., in: pattern)),
+        if let cached = Self.cache.object(forKey: pattern as NSString) {
+            self = cached.value
+            return
+        }
+        let regex = Self.parser
+        guard let match = regex.firstMatch(in: pattern, range: NSRange(pattern.startIndex..., in: pattern)),
               let schemeRange = Range(match.range(at: 1), in: pattern),
               let hostRange = Range(match.range(at: 2), in: pattern) else { return nil }
         scheme = String(pattern[schemeRange]).lowercased()
         host = String(pattern[hostRange]).lowercased()
         port = Range(match.range(at: 3), in: pattern).map { String(pattern[$0]) }
+        Self.cache.setObject(Cached(self), forKey: pattern as NSString)
     }
 
     func matches(_ url: URL?) -> Bool {
@@ -69,10 +85,28 @@ final class SiteSettings {
         var clipboard: String?
         /// `true` = allow, `false` = block (Chrome `contentSettings.autoVerify`).
         var autoVerify: Bool?
+        /// Per-site user-agent mode override (nil = follow Settings → Advanced).
+        var userAgent: UserAgentMode?
+        /// Custom user-agent string when `userAgent == .custom`.
+        var customUserAgent: String?
 
         var isEmpty: Bool {
             javaScript == nil && popups == nil && autoplay == nil && sound == nil
                 && images == nil && cookies == nil && automaticDownloads == nil && clipboard == nil && autoVerify == nil
+                && userAgent == nil && (customUserAgent?.isEmpty ?? true)
+        }
+
+        /// This entry's choices, with `other`'s wherever this one has none.
+        func filling(from other: Entry?) -> Entry {
+            guard let other else { return self }
+            return Entry(
+                javaScript: javaScript ?? other.javaScript, popups: popups ?? other.popups,
+                autoplay: autoplay ?? other.autoplay, sound: sound ?? other.sound, images: images ?? other.images,
+                cookies: cookies ?? other.cookies, automaticDownloads: automaticDownloads ?? other.automaticDownloads,
+                clipboard: clipboard ?? other.clipboard, autoVerify: autoVerify ?? other.autoVerify,
+                userAgent: userAgent ?? other.userAgent,
+                customUserAgent: userAgent != nil ? customUserAgent : (customUserAgent ?? other.customUserAgent)
+            )
         }
     }
 
@@ -105,14 +139,33 @@ final class SiteSettings {
     var defaultAutoVerify: Bool? {
         didSet { save(); rebuildAutoVerifyScript() }
     }
+    /// Incognito's own choices: only the fields changed there, so everything else keeps
+    /// following the normal entry, including later changes to it.
     @ObservationIgnored private var incognitoSites: [String: Entry] = [:]
     @ObservationIgnored private var incognitoStorageAccess: [String: Bool] = [:]
     @ObservationIgnored private let file = Paths.appSupport.appendingPathComponent("site-settings.json")
-    @ObservationIgnored private let controllers = NSHashTable<WKUserContentController>.weakObjects()
-    @ObservationIgnored private var activeContentRules: WKContentRuleList?
-    @ObservationIgnored private var activeClipboardScript: WKUserScript?
-    @ObservationIgnored private var activeAutoVerifyScript: WKUserScript?
-    @ObservationIgnored private var rulesGeneration = 0
+
+    /// The rule list and scripts installed in one kind of window. Normal and Incognito web
+    /// views get their own, so Incognito-only choices never reach a normal page.
+    private final class Installed {
+        let controllers = NSHashTable<WKUserContentController>.weakObjects()
+        var contentRules: WKContentRuleList?
+        var clipboardScript: WKUserScript?
+        var autoVerifyScript: WKUserScript?
+        var rulesGeneration = 0
+    }
+    @ObservationIgnored private let normalInstall = Installed()
+    @ObservationIgnored private let incognitoInstall = Installed()
+
+    private func installed(_ incognito: Bool) -> Installed { incognito ? incognitoInstall : normalInstall }
+
+    /// Every site's settings as one kind of window sees them.
+    private func effectiveSites(incognito: Bool) -> [String: Entry] {
+        guard incognito else { return sites }
+        var merged = sites
+        for (key, overlay) in incognitoSites { merged[key] = overlay.filling(from: sites[key]) }
+        return merged
+    }
 
     private struct Saved: Codable {
         var sites: [String: Entry]
@@ -162,44 +215,70 @@ final class SiteSettings {
         entry(for: url, incognito: incognito).autoVerify ?? defaultAutoVerify ?? true
     }
 
-    func attachContentRules(to controller: WKUserContentController) {
-        controllers.add(controller)
-        if let activeContentRules {
-            controller.add(activeContentRules)
-        } else if !contentRulesJSON().isEmpty {
-            rebuildContentRules()
-        }
-        if let activeClipboardScript {
-            controller.addUserScript(activeClipboardScript)
-        } else if hasBlockedClipboardRule {
-            rebuildClipboardScript()
-        }
-        if let activeAutoVerifyScript {
-            controller.addUserScript(activeAutoVerifyScript)
-        } else if hasBlockedAutoVerifyRule {
-            rebuildAutoVerifyScript()
+    /// Effective user agent string for `url` (nil = WebKit's default Safari UA).
+    /// Applies a per-site override when configured; otherwise falls back to Settings → Advanced.
+    func resolvedUserAgent(for url: URL?, incognito: Bool) -> String? {
+        let e = entry(for: url, incognito: incognito)
+        guard let mode = e.userAgent else { return AppSettings.shared.advanced.resolvedUserAgent }
+        switch mode {
+        case .safari: return nil
+        case .chrome: return AdvancedSettings.chromeUserAgent
+        case .firefox: return AdvancedSettings.firefoxUserAgent
+        case .custom:
+            let trimmed = (e.customUserAgent ?? "").trimmed
+            return trimmed.isEmpty ? nil : trimmed
         }
     }
 
-    private var hasBlockedAutoVerifyRule: Bool {
+    /// Installs the image / cookie rules and clipboard / auto-verify scripts in a new web view's
+    /// controller: Incognito's (`incognito`) or the normal windows' set.
+    func attachContentRules(to controller: WKUserContentController, incognito: Bool) {
+        let target = installed(incognito)
+        target.controllers.add(controller)
+        if let rules = target.contentRules {
+            controller.add(rules)
+        } else if !contentRulesJSON(incognito: incognito).isEmpty {
+            rebuildContentRules(incognito: incognito)
+        }
+        if let script = target.clipboardScript {
+            controller.addUserScript(script)
+        } else if hasBlockedClipboardRule(incognito: incognito) {
+            rebuildClipboardScript(incognito: incognito)
+        }
+        if let script = target.autoVerifyScript {
+            controller.addUserScript(script)
+        } else if hasBlockedAutoVerifyRule(incognito: incognito) {
+            rebuildAutoVerifyScript(incognito: incognito)
+        }
+    }
+
+    private static func removeScript(_ script: WKUserScript?, from target: Installed) {
+        guard let script else { return }
+        let removeSel = NSSelectorFromString("_removeUserScript:")
+        for controller in target.controllers.allObjects where controller.responds(to: removeSel) {
+            controller.perform(removeSel, with: script)
+        }
+    }
+
+    private func hasBlockedAutoVerifyRule(incognito: Bool) -> Bool {
         if defaultAutoVerify == false { return true }
-        return sites.values.contains { $0.autoVerify == false }
-            || incognitoSites.values.contains { $0.autoVerify == false }
+        return effectiveSites(incognito: incognito).values.contains { $0.autoVerify == false }
     }
 
     /// Installs or removes a lightweight `.atDocumentStart` script enforcing `contentSettings.autoVerify`
     /// `"block"` rules. Zero page overhead when no auto-verify block rules exist.
     func rebuildAutoVerifyScript() {
-        let removeSel = NSSelectorFromString("_removeUserScript:")
-        if let old = activeAutoVerifyScript {
-            for controller in controllers.allObjects where controller.responds(to: removeSel) {
-                controller.perform(removeSel, with: old)
-            }
-            activeAutoVerifyScript = nil
-        }
-        guard hasBlockedAutoVerifyRule else { return }
+        rebuildAutoVerifyScript(incognito: false)
+        rebuildAutoVerifyScript(incognito: true)
+    }
 
-        let allSites = sites.merging(incognitoSites) { _, overlay in overlay }
+    private func rebuildAutoVerifyScript(incognito: Bool) {
+        let target = installed(incognito)
+        Self.removeScript(target.autoVerifyScript, from: target)
+        target.autoVerifyScript = nil
+        guard hasBlockedAutoVerifyRule(incognito: incognito) else { return }
+
+        let allSites = effectiveSites(incognito: incognito)
         func matchPatterns(for key: String) -> [String] {
             if let p = ContentSettingPattern(pattern: key) {
                 let schemes = p.scheme == "*" ? ["http", "https"] : [p.scheme]
@@ -252,31 +331,31 @@ final class SiteSettings {
             source: source, time: .atDocumentStart, mainFrameOnly: false,
             include: include, exclude: exclude, world: .page
         )
-        activeAutoVerifyScript = script
-        for controller in controllers.allObjects {
+        target.autoVerifyScript = script
+        for controller in target.controllers.allObjects {
             controller.addUserScript(script)
         }
     }
 
-    private var hasBlockedClipboardRule: Bool {
+    private func hasBlockedClipboardRule(incognito: Bool) -> Bool {
         if defaultClipboard == "block" { return true }
-        return sites.values.contains { $0.clipboard == "block" }
-            || incognitoSites.values.contains { $0.clipboard == "block" }
+        return effectiveSites(incognito: incognito).values.contains { $0.clipboard == "block" }
     }
 
     /// Installs or removes a lightweight `.atDocumentStart` script enforcing `contentSettings.clipboard`
     /// `"block"` rules. Does nothing (zero page overhead) when no clipboard block rules exist.
     func rebuildClipboardScript() {
-        let removeSel = NSSelectorFromString("_removeUserScript:")
-        if let old = activeClipboardScript {
-            for controller in controllers.allObjects where controller.responds(to: removeSel) {
-                controller.perform(removeSel, with: old)
-            }
-            activeClipboardScript = nil
-        }
-        guard hasBlockedClipboardRule else { return }
+        rebuildClipboardScript(incognito: false)
+        rebuildClipboardScript(incognito: true)
+    }
 
-        let allSites = sites.merging(incognitoSites) { _, overlay in overlay }
+    private func rebuildClipboardScript(incognito: Bool) {
+        let target = installed(incognito)
+        Self.removeScript(target.clipboardScript, from: target)
+        target.clipboardScript = nil
+        guard hasBlockedClipboardRule(incognito: incognito) else { return }
+
+        let allSites = effectiveSites(incognito: incognito)
         func matchPatterns(for key: String) -> [String] {
             if let p = ContentSettingPattern(pattern: key) {
                 let schemes = p.scheme == "*" ? ["http", "https"] : [p.scheme]
@@ -322,15 +401,15 @@ final class SiteSettings {
             source: source, time: .atDocumentStart, mainFrameOnly: false,
             include: include, exclude: exclude, world: .page
         )
-        activeClipboardScript = script
-        for controller in controllers.allObjects {
+        target.clipboardScript = script
+        for controller in target.controllers.allObjects {
             controller.addUserScript(script)
         }
     }
 
     /// Builds the `WKContentRuleList` rules enforcing per-site / global image and cookie blocking.
     /// Empty when nothing blocks images or cookies (so zero cost on pages).
-    func contentRulesJSON() -> [[String: Any]] {
+    func contentRulesJSON(incognito: Bool = false) -> [[String: Any]] {
         var rules: [[String: Any]] = []
 
         func topURLRegex(for key: String) -> String? {
@@ -353,7 +432,7 @@ final class SiteSettings {
         }
 
         // Images rules.
-        let allSites = sites.merging(incognitoSites) { _, overlay in overlay }
+        let allSites = effectiveSites(incognito: incognito)
         let blockedImageURLs = allSites.compactMap { key, entry -> String? in
             entry.images == false ? topURLRegex(for: key) : nil
         }
@@ -393,24 +472,32 @@ final class SiteSettings {
     }
 
     func rebuildContentRules() {
-        rulesGeneration += 1
-        let generation = rulesGeneration
-        let rules = contentRulesJSON()
-        guard !rules.isEmpty else {
-            if let old = activeContentRules {
-                for controller in controllers.allObjects { controller.remove(old) }
-                activeContentRules = nil
-            }
+        rebuildContentRules(incognito: false)
+        rebuildContentRules(incognito: true)
+    }
+
+    private func rebuildContentRules(incognito: Bool) {
+        let target = installed(incognito)
+        target.rulesGeneration += 1
+        let generation = target.rulesGeneration
+        let rules = contentRulesJSON(incognito: incognito)
+        let live = target.controllers.allObjects
+        // Nothing to block, or no web view of this kind left (the last Incognito window has
+        // closed): the old list comes out now. Otherwise it stays until its successor is in.
+        if rules.isEmpty || live.isEmpty {
+            if let old = target.contentRules { live.forEach { $0.remove(old) } }
+            target.contentRules = nil
             return
         }
         guard let data = try? JSONSerialization.data(withJSONObject: rules),
               let json = String(data: data, encoding: .utf8) else { return }
-        WKContentRuleListStore.default()?.compileContentRuleList(forIdentifier: "tuff-content-settings", encodedContentRuleList: json) { [weak self] list, _ in
+        let identifier = incognito ? "tuff-content-settings-incognito" : "tuff-content-settings"
+        WKContentRuleListStore.default()?.compileContentRuleList(forIdentifier: identifier, encodedContentRuleList: json) { [weak target] list, _ in
             DispatchQueue.main.async {
-                guard let self, self.rulesGeneration == generation, let list else { return }
-                let old = self.activeContentRules
-                self.activeContentRules = list
-                for controller in self.controllers.allObjects {
+                guard let target, target.rulesGeneration == generation, let list else { return }
+                let old = target.contentRules
+                target.contentRules = list
+                for controller in target.controllers.allObjects {
                     if let old { controller.remove(old) }
                     controller.add(list)
                 }
@@ -418,34 +505,52 @@ final class SiteSettings {
         }
     }
 
-    /// Clears cookies belonging to sites configured as `session_only` (called on quit).
-    func clearSessionOnlyCookies() {
-        let globalSessionOnly = defaultCookies == "session_only"
-        let sessionOnlyPatterns: [ContentSettingPattern] = sites.compactMap { key, entry in
-            guard entry.cookies == "session_only" else { return nil }
-            return ContentSettingPattern(pattern: key) ?? ContentSettingPattern(pattern: "*://*.\(key)/*")
+    /// Whether anything is set to keep cookies only until quit.
+    var hasSessionOnlyCookies: Bool {
+        defaultCookies == "session_only" || sites.values.contains { $0.cookies == "session_only" }
+    }
+
+    /// The origin a cookie belongs to, as Chrome works it out for content settings: its domain
+    /// without the leading dot, `https` for a Secure cookie and `http` otherwise, default port
+    /// (cookies aren't tied to a port).
+    static func cookieOrigin(_ cookie: HTTPCookie) -> URL? {
+        var host = cookie.domain.hasPrefix(".") ? String(cookie.domain.dropFirst()) : cookie.domain
+        guard !host.isEmpty else { return nil }
+        if host.contains(":"), !host.hasPrefix("[") { host = "[\(host)]" }
+        return URL(string: "\(cookie.isSecure ? "https" : "http")://\(host)/")
+    }
+
+    /// Whether the cookie settings say to delete `cookie` at quit.
+    func clearsAtQuit(_ cookie: HTTPCookie) -> Bool {
+        guard let origin = Self.cookieOrigin(cookie) else { return false }
+        func pattern(_ key: String) -> ContentSettingPattern? {
+            ContentSettingPattern(pattern: key) ?? ContentSettingPattern(pattern: "*://*.\(key)/*")
         }
-        let allowedPatterns: [ContentSettingPattern] = sites.compactMap { key, entry in
-            guard entry.cookies == "allow" else { return nil }
-            return ContentSettingPattern(pattern: key) ?? ContentSettingPattern(pattern: "*://*.\(key)/*")
-        }
-        guard globalSessionOnly || !sessionOnlyPatterns.isEmpty else { return }
+        // The most specific site rule decides; with none, the default does.
+        let rule = sites.compactMap { key, entry -> (String, Int)? in
+            guard let cookies = entry.cookies, let pattern = pattern(key), pattern.matches(origin) else { return nil }
+            return (cookies, pattern.specificity)
+        }.max { $0.1 < $1.1 }?.0
+        return (rule ?? defaultCookies) == "session_only"
+    }
+
+    /// Deletes the cookies of sites set to `session_only` from every profile's store (called on
+    /// quit), then calls `done` once every delete has finished.
+    func clearSessionOnlyCookies(then done: @escaping () -> Void = {}) {
+        guard hasSessionOnlyCookies else { done(); return }
+        let group = DispatchGroup()
         for store in DataStores.all {
             let cookieStore = store.httpCookieStore
-            cookieStore.getAllCookies { cookies in
-                for cookie in cookies {
-                    let host = cookie.domain.hasPrefix(".") ? String(cookie.domain.dropFirst()) : cookie.domain
-                    let probe = URL(string: "https://\(host)/")
-                    let shouldClear: Bool
-                    if globalSessionOnly {
-                        shouldClear = !allowedPatterns.contains { $0.matches(probe) }
-                    } else {
-                        shouldClear = sessionOnlyPatterns.contains { $0.matches(probe) }
-                    }
-                    if shouldClear { cookieStore.delete(cookie) }
+            group.enter()
+            cookieStore.getAllCookies { [weak self] cookies in
+                for cookie in cookies where self?.clearsAtQuit(cookie) == true {
+                    group.enter()
+                    cookieStore.delete(cookie) { group.leave() }
                 }
+                group.leave()
             }
         }
+        group.notify(queue: .main, execute: done)
     }
 
     /// The key a page's settings are kept under: its host, lowercased, without "www.".
@@ -469,19 +574,29 @@ final class SiteSettings {
         }.max { $0.2 < $1.2 }.map { ($0.0, $0.1) }
     }
 
+    /// The entry for `url` in `entries` (a site's own key, else the most specific pattern),
+    /// with how specific it is.
+    private func resolve(in entries: [String: Entry], key: String, url: URL?) -> (entry: Entry, specificity: Int)? {
+        if let exact = entries[key] { return (exact, .max) }
+        return matchingEntry(in: entries, for: url).map { ($0.entry, ContentSettingPattern(pattern: $0.key)?.specificity ?? 0) }
+    }
+
+    /// A site's settings. In Incognito, its own choices win field by field over the normal
+    /// ones, unless the normal entry is for a more specific site.
     func entry(for url: URL?, incognito: Bool) -> Entry {
         guard let key = Self.key(for: url) else { return Entry() }
-        if incognito, let overlay = incognitoSites[key] { return overlay }
-        if let exact = sites[key] { return exact }
-        let normal = matchingEntry(in: sites, for: url)
-        guard incognito else { return normal?.entry ?? Entry() }
-        let overlay = matchingEntry(in: incognitoSites, for: url)
-        if let overlay, let normal {
-            let overlayPattern = ContentSettingPattern(pattern: overlay.key)?.specificity ?? 0
-            let normalPattern = ContentSettingPattern(pattern: normal.key)?.specificity ?? 0
-            return overlayPattern >= normalPattern ? overlay.entry : normal.entry
-        }
-        return (overlay ?? normal)?.entry ?? Entry()
+        let normal = resolve(in: sites, key: key, url: url)
+        guard incognito, let overlay = resolve(in: incognitoSites, key: key, url: url) else { return normal?.entry ?? Entry() }
+        guard let normal else { return overlay.entry }
+        return overlay.specificity >= normal.specificity
+            ? overlay.entry.filling(from: normal.entry)
+            : normal.entry.filling(from: overlay.entry)
+    }
+
+    /// Only Incognito's own choices for `url`, without what it inherits from normal windows.
+    func incognitoOverrides(for url: URL?) -> Entry {
+        guard let key = Self.key(for: url) else { return Entry() }
+        return resolve(in: incognitoSites, key: key, url: url)?.entry ?? Entry()
     }
 
     func update(_ url: URL?, incognito: Bool, _ change: (inout Entry) -> Void) {
@@ -491,9 +606,10 @@ final class SiteSettings {
 
     func update(key: String, incognito: Bool, _ change: (inout Entry) -> Void) {
         if incognito {
-            var entry = incognitoSites[key] ?? sites[key] ?? Entry()
+            // Only what Incognito changes; the rest keeps following the normal entry.
+            var entry = incognitoSites[key] ?? Entry()
             change(&entry)
-            incognitoSites[key] = entry
+            incognitoSites[key] = entry.isEmpty ? nil : entry
             return
         }
         var entry = sites[key] ?? Entry()
@@ -544,8 +660,13 @@ final class SiteSettings {
 
     /// Called when the last Incognito window closes.
     func forgetIncognito() {
+        let hadSites = !incognitoSites.isEmpty
         incognitoSites.removeAll()
         incognitoStorageAccess.removeAll()
+        guard hadSites else { return }
+        rebuildContentRules(incognito: true)
+        rebuildClipboardScript(incognito: true)
+        rebuildAutoVerifyScript(incognito: true)
     }
 
     private func save() {
@@ -610,7 +731,10 @@ struct SiteSettingsPanel: View {
         let tab = state.selectedTab
         let url = tab?.url
         let incognito = state.isPrivate
-        let entry = store.entry(for: url, incognito: incognito)
+        // In Incognito, "Default" is whatever normal windows use for the site.
+        let normal = store.entry(for: url, incognito: false)
+        let entry = incognito ? store.incognitoOverrides(for: url) : normal
+        let inherited = incognito ? normal : SiteSettings.Entry()
         let privacy = AppSettings.shared.privacy
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 6) {
@@ -633,15 +757,22 @@ struct SiteSettingsPanel: View {
             }
 
             VStack(spacing: 4) {
-                row("JavaScript", symbol: "curlybraces", value: entry.javaScript, fallback: privacy.javaScript) { value in
+                row("JavaScript", symbol: "curlybraces", value: entry.javaScript, fallback: inherited.javaScript ?? privacy.javaScript) { value in
                     change(url, tab) { $0.javaScript = value }
                 }
-                row("Pop-ups", symbol: "macwindow.on.rectangle", value: entry.popups, fallback: !privacy.blockPopups) { value in
+                row("Pop-ups", symbol: "macwindow.on.rectangle", value: entry.popups, fallback: inherited.popups ?? !privacy.blockPopups) { value in
                     change(url, tab) { $0.popups = value }
                 }
-                autoplayRow(entry.autoplay, fallback: privacy.autoplay) { value in
+                autoplayRow(entry.autoplay, fallback: inherited.autoplay ?? privacy.autoplay) { value in
                     change(url, tab) { $0.autoplay = value }
                 }
+                userAgentRow(
+                    entry.userAgent,
+                    customString: entry.customUserAgent,
+                    fallback: inherited.userAgent ?? AppSettings.shared.advanced.userAgent,
+                    url: url,
+                    tab: tab
+                )
             }
 
             if !incognito, let origin = SitePermissions.origin(of: url) {
@@ -746,6 +877,66 @@ struct SiteSettingsPanel: View {
             }
         }
     }
+
+    private func userAgentRow(
+        _ value: UserAgentMode?,
+        customString: String?,
+        fallback: UserAgentMode,
+        url: URL?,
+        tab: Tab?
+    ) -> some View {
+        SiteSettingRow(title: "User Agent", symbol: "desktopcomputer") {
+            Menu {
+                Button("Default (\(fallback.label))") {
+                    change(url, tab) {
+                        $0.userAgent = nil
+                        $0.customUserAgent = nil
+                    }
+                }
+                Divider()
+                ForEach(UserAgentMode.allCases) { mode in
+                    if mode == .custom {
+                        Button("Custom…") {
+                            let existing = customString ?? ""
+                            state.pageMenuVisible = false
+                            state.toolbarMenuVisible = false
+                            Task { @MainActor in
+                                var prompt = Prompt(
+                                    symbol: "desktopcomputer",
+                                    title: "Custom User Agent",
+                                    message: "Override the User-Agent header for \(SiteSettings.key(for: url) ?? "this site").",
+                                    confirmTitle: "Save",
+                                    fields: [Prompt.Field(placeholder: "Mozilla/5.0 …", text: existing)]
+                                )
+                                prompt.browser = state
+                                let result = await PromptPresenter.ask(prompt)
+                                guard result.confirmed else { return }
+                                let typed = (result.fields.first ?? "").trimmed
+                                change(url, tab) {
+                                    if typed.isEmpty {
+                                        $0.userAgent = nil
+                                        $0.customUserAgent = nil
+                                    } else {
+                                        $0.userAgent = .custom
+                                        $0.customUserAgent = typed
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        Button(mode.label) {
+                            change(url, tab) {
+                                $0.userAgent = mode
+                                $0.customUserAgent = nil
+                            }
+                        }
+                    }
+                }
+            } label: {
+                Text(value?.label ?? "Default")
+            }
+        }
+    }
 }
 
 private struct SiteSettingRow<Control: View>: View {
@@ -840,14 +1031,17 @@ enum EmbeddedSignIn {
     })();
     """
 
+    private static let installedScript = ExtensionContentScripts.makeScript(
+        source: script, time: .atDocumentEnd, mainFrameOnly: false,
+        include: hosts.sorted().map { "https://\($0)/*" }, exclude: [], world: world
+    )
+    private static let messageHandler = MessageHandler()
+
     static func install(into controller: WKUserContentController) {
         // Only into those hosts' frames: a script in a world of its own costs every other frame a
         // second JavaScript global object for nothing.
-        controller.addUserScript(ExtensionContentScripts.makeScript(
-            source: script, time: .atDocumentEnd, mainFrameOnly: false,
-            include: hosts.sorted().map { "https://\($0)/*" }, exclude: [], world: world
-        ))
-        controller.add(MessageHandler(), contentWorld: world, name: handlerName)
+        controller.addUserScript(installedScript)
+        controller.add(messageHandler, contentWorld: world, name: handlerName)
     }
 
     private final class MessageHandler: NSObject, WKScriptMessageHandler {

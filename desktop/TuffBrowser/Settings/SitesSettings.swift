@@ -196,7 +196,6 @@ struct SiteDetailPage: View {
     var body: some View {
         let name = SitePermissions.displayName(origin)
         let key = SiteList.settingsKey(for: origin)
-        let entry = key.flatMap { siteSettings.sites[$0] } ?? SiteSettings.Entry()
         let privacy = settings.privacy
         SettingsPage(title: name, subtitle: name == origin ? nil : origin, back: SettingsBack(title: "Websites") { router?.site = nil }) {
             SettingsGroup(title: "Permissions", footer: "Ask: the site asks you each time it wants one. Changes apply the next time the site asks.") {
@@ -222,6 +221,11 @@ struct SiteDetailPage: View {
                     SettingsRow(title: "Autoplay", symbol: "play.rectangle") {
                         TuffMenu(selection: contentBinding(key, \.autoplay), options: [nil] + AutoplayPolicy.allCases) {
                             $0?.label ?? "Default (\(privacy.autoplay.label))"
+                        }
+                    }
+                    SettingsRow(title: "User agent", symbol: "desktopcomputer") {
+                        TuffMenu(selection: contentBinding(key, \.userAgent), options: [nil, .safari, .chrome, .firefox]) {
+                            $0?.label ?? "Default (\(settings.advanced.userAgent.label))"
                         }
                     }
                 }
