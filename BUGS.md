@@ -2,7 +2,8 @@
 
 Last updated 2026-11-19. The extension / keyboard / focus sweep, the 2026-11-16 security / bug
 audit, the 2026-11-17 app correctness pass, and the 18-item `CDL-HANDOFF.md` correctness pass are
-fixed. Two older limitations are left over. Missing features are in TODOS.md (section K).
+fixed. Two older limitations are left over. Missing features are in TODOS.md (section K), and the
+open bugs from the 2026-11-25 deep audit are in TODOS.md (section L).
 
 ## Left over
 
