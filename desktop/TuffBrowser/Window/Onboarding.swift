@@ -838,6 +838,7 @@ private struct FinishChoice: View {
     private let columns = Array(repeating: GridItem(.flexible(), spacing: 10), count: 5)
 
     var body: some View {
+        @Bindable var settings = AppSettings.shared
         VStack(alignment: .leading, spacing: 18) {
             SettingsGroup {
                 SettingsRow(title: "Default browser", symbol: isDefault ? "checkmark.seal.fill" : "globe") {
@@ -852,6 +853,14 @@ private struct FinishChoice: View {
                         .buttonStyle(TuffButtonStyle(kind: .prominent))
                     }
                 }
+            }
+
+            SettingsGroup {
+                SwitchRow(
+                    title: "Share anonymous usage statistics",
+                    detail: "Helps improve Tuff. No browsing history, addresses, or personal data are ever sent.",
+                    isOn: $settings.privacy.shareUsageStats
+                )
             }
 
             if !browsers.isEmpty {

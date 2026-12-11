@@ -143,6 +143,7 @@ extension AppDelegate {
             ("text.magnifyingglass", "⌘F  Find · ⌘G / ⇧⌘G  Next / previous match"),
             ("arrow.down.circle", "⌥⌘L  Downloads · ⌘Y  History"),
             ("chevron.left.forwardslash.chevron.right", "⌥⌘U  View source · ⌥⌘I  Web Inspector"),
+            ("camera.viewfinder", "⇧⌘2  Take screenshot"),
             ("eyeglasses", "⇧⌘N  New Incognito window"),
         ]
         Task { @MainActor in
@@ -160,7 +161,8 @@ extension AppDelegate {
 
     /// The commands above, for `validateMenuItem`.
     func validateMoreMenuItems(_ menuItem: NSMenuItem) -> Bool {
-        let tab = state.selectedTab
+        let windowVisible = state.window?.isVisible == true
+        let tab = windowVisible ? state.selectedTab : nil
         let isWebPage = tab?.webView != nil && !(tab?.pdf?.isReady ?? false)
         switch menuItem.action {
         case #selector(savePageAs(_:)):
@@ -170,7 +172,7 @@ extension AppDelegate {
         case #selector(findNext(_:)), #selector(findPrevious(_:)):
             return tab != nil
         case #selector(pasteAndGo(_:)):
-            return state.pasteAndGoText != nil
+            return windowVisible && state.pasteAndGoText != nil
         case #selector(clearHistory(_:)):
             return HistoryStore.shared.count(profileID: state.currentProfile.id) > 0 || state.hasClosedTabs
         default:

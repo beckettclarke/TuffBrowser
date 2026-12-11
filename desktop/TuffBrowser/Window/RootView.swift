@@ -15,6 +15,7 @@ struct RootView: View {
     var body: some View {
         let theme = state.theme
         let horizontal = state.tabLayout == .horizontal
+        let sidebarOnRight = settings.tabs.sidebarSide == .right
         let width = CGFloat(settings.general.sidebarWidth)
         // Seamless runs the page into the window's edges and its chrome.
         let inset = theme.style == .seamless ? 0 : CGFloat(theme.cardInset)
@@ -24,7 +25,7 @@ struct RootView: View {
             + (state.bookmarksBarShowing ? BrowserWindowController.bookmarksBarHeight : 0)
 
         ZStack(alignment: .topLeading) {
-            WindowBackground(tint: Color(nsColor: state.currentTint), theme: theme)
+            WindowBackground(theme: theme)
 
             // One page area for both layouts, so switching keeps the same web view host. (Two
             // hosts, one fading out, would fight over the web view and could leave it in the
@@ -35,27 +36,33 @@ struct RootView: View {
                         .transition(.opacity)
                 }
                 PageArea(inset: inset)
-                    .padding(.leading, horizontal ? inset : (docked ? width : inset))
-                    .padding([.bottom, .trailing], inset)
+                    .padding(.leading, horizontal ? inset : (docked && !sidebarOnRight ? width : inset))
+                    .padding(.trailing, horizontal ? inset : (docked && sidebarOnRight ? width : inset))
+                    .padding(.bottom, inset)
                     .padding(.top, horizontal ? max(0, inset - 4) : inset)
             }
 
             if !horizontal {
-                SidebarView()
-                    .frame(width: width)
-                    .background {
-                        if !docked { FloatingSidebarBackdrop(tint: Color(nsColor: state.currentTint)) }
-                    }
-                    .padding(docked ? 0 : BrowserWindowController.floatingSidebarMargin)
-                    // The sidebar slides and fades as one piece. Without this, SwiftUI re-places
-                    // every row, icon and label inside it on each frame of the peek / dock animation.
-                    .geometryGroup()
-                    .offset(x: shown ? 0 : -(width + 40))
-                    .opacity(shown ? 1 : 0)
+                HStack(spacing: 0) {
+                    if sidebarOnRight { Spacer(minLength: 0) }
+                    SidebarView()
+                        .frame(width: width)
+                        .background {
+                            if !docked { FloatingSidebarBackdrop() }
+                        }
+                        .padding(docked ? 0 : BrowserWindowController.floatingSidebarMargin)
+                        // The sidebar slides and fades as one piece. Without this, SwiftUI re-places
+                        // every row, icon and label inside it on each frame of the peek / dock animation.
+                        .geometryGroup()
+                        .offset(x: shown ? 0 : (sidebarOnRight ? (width + 40) : -(width + 40)))
+                        .opacity(shown ? 1 : 0)
+                    if !sidebarOnRight { Spacer(minLength: 0) }
+                }
 
                 if docked {
-                    SidebarResizeHandle()
-                        .offset(x: width - 4)
+                    SidebarResizeHandle(onRight: sidebarOnRight)
+                        .frame(maxWidth: .infinity, alignment: sidebarOnRight ? .trailing : .leading)
+                        .offset(x: sidebarOnRight ? -(width - 4) : (width - 4))
                 }
             }
 
@@ -76,7 +83,7 @@ struct RootView: View {
                 ToastView(toast: toast)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                     .padding(.top, (horizontal ? chromeHeight : inset) + 14)
-                    .padding(.leading, docked ? width : 0)
+                    .padding(sidebarOnRight ? .trailing : .leading, docked ? width : 0)
                     .transition(.move(edge: .top).combined(with: .opacity))
                     .zIndex(11)
                     .allowsHitTesting(false)
@@ -104,22 +111,22 @@ struct RootView: View {
         }
         .coordinateSpace(name: Self.space)
         .overlayPreferenceValue(StripDropdownAnchorKey.self) { anchors in
-            if horizontal {
-                StripDropdownLayer(controller: stripDropdown, anchors: anchors)
-                    .zIndex(9)
-            }
+            // Both layouts: the history lists hang from Back / Forward in the sidebar too.
+            StripDropdownLayer(controller: stripDropdown, anchors: anchors)
+                .zIndex(9)
         }
+        .overlay { PageContextMenuLayer() }
         .onPreferenceChange(URLPillFrameKey.self) { pillFrame = $0 }
         .environment(stripDropdown)
-        .environment(\.accent, Color(nsColor: state.currentTint.derivedAccent))
+        .environment(\.accent, Color(nsColor: state.settledTint.derivedAccent))
         .animation(settings.animationsEnabled ? Motion.snappy : nil, value: horizontal)
         .animation(settings.animationsEnabled ? Motion.snappy : nil, value: state.bookmarksBarShowing)
         .ignoresSafeArea()
     }
 }
 
-/// The web page card (two side by side in a split), with an extension's side panel beside it
-/// when one is open.
+/// The web page card (one page, or 2–4 panes side by side in a split), with an extension's side
+/// panel beside it when one is open.
 private struct PageArea: View {
     @Environment(BrowserState.self) private var state
     @Environment(AppSettings.self) private var settings
@@ -131,13 +138,14 @@ private struct PageArea: View {
         let panel = state.isPrivate ? nil : panels.openID.flatMap { id in panels.host.map { (id, $0) } }
         let selected = state.selectedTab
         let split = state.visibleSplit
-        let sides = split.map { split in
-            (state.tab(withID: split.leading, in: state.currentSpace), state.tab(withID: split.trailing, in: state.currentSpace))
-        }
+        let panes: [Tab] = split != nil ? state.splitTabs : (selected.map { [$0] } ?? [])
+        let weights: [Double] = split?.weights ?? (panes.isEmpty ? [] : [1.0])
         HStack(spacing: max(inset, 6)) {
             SplitPages(
-                leading: sides?.0 ?? selected, trailing: sides?.1, selected: selected,
-                fraction: split?.fraction ?? 0.5, gap: max(inset, 6)
+                panes: panes,
+                selected: selected,
+                weights: weights,
+                gap: max(inset, 6)
             )
             if let (id, host) = panel {
                 SidePanelCard(id: id, webView: host.webView)
@@ -152,57 +160,99 @@ private struct PageArea: View {
     }
 }
 
-/// One page, or two side by side with a divider between them that sets their widths. The
-/// leading card keeps its place either way, so going into or out of a split doesn't rebuild it.
+/// One page, or 2–4 panes side by side with interactive dividers between every adjacent pair.
 private struct SplitPages: View {
     @Environment(BrowserState.self) private var state
     @Environment(AppSettings.self) private var settings
     @Environment(\.accent) private var accent
-    let leading: Tab?
-    let trailing: Tab?
+    let panes: [Tab]
     let selected: Tab?
-    let fraction: Double
+    let weights: [Double]
     let gap: CGFloat
-    /// The side a tab dragged over the page would go to if dropped now.
-    @State private var dropSide: PageDropSide?
+    /// The pane index a dragged tab would land on if dropped now.
+    @State private var dropPaneIndex: Int?
+    @State private var dragWeights: [Double]?
 
     var body: some View {
         GeometryReader { geo in
-            let available = geo.size.width - (trailing == nil ? 0 : gap)
-            let width = trailing == nil ? geo.size.width : max(0, (available * fraction).rounded())
-            // Where each side is, or (one page) would be after the drop: an even split.
-            let split = trailing != nil
-            let leadingWidth = split ? width : max(0, (geo.size.width - gap) / 2)
-            let sideFrame = { (side: PageDropSide) -> CGRect in
-                side == .leading
-                    ? CGRect(x: 0, y: 0, width: leadingWidth, height: geo.size.height)
-                    : CGRect(x: leadingWidth + gap, y: 0, width: max(0, geo.size.width - leadingWidth - gap), height: geo.size.height)
-            }
+            let isSplit = panes.count >= 2
+            let activeWeights: [Double] = {
+                if let dragWeights, dragWeights.count == panes.count { return dragWeights }
+                if weights.count == panes.count { return weights }
+                return SplitPair.evenWeights(count: max(1, panes.count))
+            }()
+            let totalGap = isSplit ? gap * CGFloat(panes.count - 1) : 0
+            let available = max(0, geo.size.width - totalGap)
+            let paneWidths: [CGFloat] = {
+                guard isSplit else { return [geo.size.width] }
+                var result: [CGFloat] = []
+                var used: CGFloat = 0
+                for (i, w) in activeWeights.enumerated() {
+                    if i == activeWeights.count - 1 {
+                        result.append(max(0, available - used))
+                    } else {
+                        let px = max(0, (available * w).rounded())
+                        result.append(px)
+                        used += px
+                    }
+                }
+                return result
+            }()
+
+            let paneFrames: [CGRect] = {
+                if !isSplit {
+                    let half = max(0, (geo.size.width - gap) / 2)
+                    return [
+                        CGRect(x: 0, y: 0, width: half, height: geo.size.height),
+                        CGRect(x: half + gap, y: 0, width: max(0, geo.size.width - half - gap), height: geo.size.height),
+                    ]
+                }
+                var frames: [CGRect] = []
+                var x: CGFloat = 0
+                for w in paneWidths {
+                    frames.append(CGRect(x: x, y: 0, width: w, height: geo.size.height))
+                    x += w + gap
+                }
+                return frames
+            }()
+
             HStack(spacing: gap) {
-                WebCard(tab: leading, focused: trailing == nil || leading === selected, split: trailing != nil)
-                    .frame(width: width)
-                if let trailing {
-                    WebCard(tab: trailing, focused: trailing === selected, split: true)
-                        .transition(.move(edge: .trailing).combined(with: .opacity))
+                if panes.isEmpty {
+                    WebCard(tab: nil, focused: true, split: false)
+                        .frame(width: geo.size.width)
+                } else {
+                    ForEach(Array(panes.enumerated()), id: \.element.id) { index, tab in
+                        let w = index < paneWidths.count ? paneWidths[index] : available / CGFloat(max(1, panes.count))
+                        WebCard(tab: tab, focused: !isSplit || tab === selected, split: isSplit)
+                            .frame(width: w)
+                    }
                 }
             }
             .overlay(alignment: .topLeading) {
-                if trailing != nil {
-                    SplitDivider(available: available)
+                if isSplit {
+                    ForEach(0..<(panes.count - 1), id: \.self) { dividerIndex in
+                        let boundaryX = paneFrames[dividerIndex].maxX + gap / 2 - SplitDivider.width / 2
+                        SplitDivider(
+                            dividerIndex: dividerIndex,
+                            available: available,
+                            baseWeights: activeWeights,
+                            dragWeights: $dragWeights
+                        )
                         .frame(height: geo.size.height)
-                        .offset(x: width + gap / 2 - SplitDivider.width / 2)
+                        .offset(x: boundaryX)
                         .transition(.opacity)
+                    }
                 }
             }
-            // A tab dragged over the page: the side it would take is tinted.
+            // A tab dragged over the page: the pane it would take is tinted.
             .overlay(alignment: .topLeading) {
-                if let dropSide {
-                    let frame = sideFrame(dropSide)
+                if let dropPaneIndex, paneFrames.indices.contains(dropPaneIndex) {
+                    let frame = paneFrames[dropPaneIndex]
                     let shape = RoundedRectangle(cornerRadius: max(8, CGFloat(settings.theme.cardRadius)), style: .continuous)
                     shape.fill(accent.opacity(0.16))
                         .overlay(shape.strokeBorder(accent.opacity(0.85), lineWidth: 2))
                         .overlay {
-                            Label(split ? "Replace this side" : "Open in Split View", systemImage: "rectangle.split.2x1")
+                            Label(isSplit ? "Replace this pane" : "Open in Split View", systemImage: "rectangle.split.2x1")
                                 .font(.system(size: 13, weight: .semibold))
                                 .foregroundStyle(.white)
                                 .padding(.horizontal, 14)
@@ -218,41 +268,42 @@ private struct SplitPages: View {
             .overlay {
                 if state.draggingTab != nil {
                     PageDropCatcher(
-                        side: { point in
-                            point.x < (split ? width + gap / 2 : geo.size.width / 2) ? .leading : .trailing
+                        paneIndex: { point in
+                            for (i, frame) in paneFrames.enumerated() {
+                                if point.x <= frame.maxX + gap / 2 { return i }
+                            }
+                            return max(0, paneFrames.count - 1)
                         },
-                        hovered: $dropSide
+                        hovered: $dropPaneIndex
                     )
                 }
             }
-            .animation(Motion.quick, value: dropSide)
+            .animation(Motion.quick, value: dropPaneIndex)
         }
     }
 }
 
-enum PageDropSide { case leading, trailing }
-
 /// Takes a tab dragged from the sidebar or tab strip over the page, VS Code style: dropped on
-/// one half it opens there in a split (in place of that side, if there is a split already).
+/// a pane it opens there in a split (replacing that pane, or swapping if already in the split).
 /// An AppKit view on purpose: the web view under it registers for dragged text itself, and
 /// would otherwise take the drag (and type the tab's ID into the page).
 private struct PageDropCatcher: NSViewRepresentable {
     @Environment(BrowserState.self) private var state
-    let side: (CGPoint) -> PageDropSide
-    @Binding var hovered: PageDropSide?
+    let paneIndex: (CGPoint) -> Int
+    @Binding var hovered: Int?
 
     func makeNSView(context: Context) -> PageDropView { PageDropView() }
 
     func updateNSView(_ view: PageDropView, context: Context) {
         let state = self.state
-        let side = self.side
+        let paneIndex = self.paneIndex
         let hovered = $hovered
         view.update = { point in
             guard let point, let tab = state.draggingTab, state.canPlace(tab) else {
                 if hovered.wrappedValue != nil { hovered.wrappedValue = nil }
                 return false
             }
-            let new = side(point)
+            let new = paneIndex(point)
             if hovered.wrappedValue != new { hovered.wrappedValue = new }
             return true
         }
@@ -260,7 +311,7 @@ private struct PageDropCatcher: NSViewRepresentable {
             hovered.wrappedValue = nil
             defer { endSidebarDrag(state) }
             guard let tab = state.draggingTab, state.canPlace(tab) else { return false }
-            state.place(tab, leading: side(point) == .leading)
+            state.place(tab, paneIndex: paneIndex(point))
             return true
         }
         view.staleClick = {
@@ -270,7 +321,7 @@ private struct PageDropCatcher: NSViewRepresentable {
     }
 
     static func dismantleNSView(_ view: PageDropView, coordinator: ()) {
-        view.update?(nil)
+        _ = view.update?(nil)
     }
 }
 
@@ -307,20 +358,22 @@ final class PageDropView: NSView {
     override func mouseDown(with event: NSEvent) { staleClick?() }
 }
 
-/// The strip between the two sides of a split: drag to share out the width, double-click to
-/// even it up again.
+/// The strip between two adjacent split panes: drag to resize, double-click to even out all panes.
 private struct SplitDivider: View {
     static let width: CGFloat = 10
 
     @Environment(BrowserState.self) private var state
-    /// The width the two sides share.
+    let dividerIndex: Int
+    /// Total width shared by all panes (excluding gaps).
     let available: CGFloat
-    @State private var start: Double?
+    let baseWeights: [Double]
+    @Binding var dragWeights: [Double]?
+    @State private var startWeights: [Double]?
     @State private var hovering = false
 
     var body: some View {
         Capsule()
-            .fill(.primary.opacity(hovering || start != nil ? 0.35 : 0))
+            .fill(.primary.opacity(hovering || startWeights != nil ? 0.35 : 0))
             .frame(width: 3, height: 36)
             .frame(width: Self.width)
             .frame(maxHeight: .infinity)
@@ -334,33 +387,51 @@ private struct SplitDivider: View {
                 DragGesture(minimumDistance: 1, coordinateSpace: .global)
                     .onChanged { value in
                         guard available > 0 else { return }
-                        let base = start ?? state.visibleSplit?.fraction ?? 0.5
-                        if start == nil { start = base }
-                        state.setSplitFraction(base + Double(value.translation.width / available))
+                        let origin = startWeights ?? dragWeights ?? state.visibleSplit?.weights ?? baseWeights
+                        if startWeights == nil { startWeights = origin }
+                        guard dividerIndex + 1 < origin.count else { return }
+                        var next = origin
+                        let pairSum = next[dividerIndex] + next[dividerIndex + 1]
+                        let minShare = min(SplitPair.minPaneFraction, pairSum / 2)
+                        let delta = Double(value.translation.width / available)
+                        let left = min(max(next[dividerIndex] + delta, minShare), pairSum - minShare)
+                        next[dividerIndex] = left
+                        next[dividerIndex + 1] = pairSum - left
+                        dragWeights = next
                     }
                     .onEnded { _ in
-                        start = nil
+                        if let dragWeights { state.setSplitWeights(dragWeights) }
+                        startWeights = nil
+                        dragWeights = nil
                         state.scheduleSave()
                     }
             )
             .simultaneousGesture(TapGesture(count: 2).onEnded {
-                withAnimation(Motion.snappy) { state.setSplitFraction(0.5) }
+                dragWeights = nil
+                withAnimation(Motion.snappy) { state.resetSplitWeights() }
                 state.scheduleSave()
             })
             .animation(Motion.quick, value: hovering)
-            .help("Drag to resize · Double-click to make both sides the same width")
+            .help("Drag to resize · Double-click to make panes equal width")
     }
 }
 
 /// Tint + sheen + grain, drawn over whatever blur the window has behind it.
 struct WindowBackground: View {
     @Environment(AppSettings.self) private var settings
-    let tint: Color
+    @Environment(BrowserState.self) private var state
+    let tint: Color?
     /// The window's own theme (`BrowserState.theme`); nil for the app-wide one.
     var theme: Theme?
 
+    init(tint: Color? = nil, theme: Theme? = nil) {
+        self.tint = tint
+        self.theme = theme
+    }
+
     var body: some View {
         let theme = theme ?? settings.theme
+        let tint = tint ?? Color(nsColor: state.currentTint)
         ZStack {
             if theme.style == .vibrancy {
                 VisualEffect(material: .underWindowBackground, blending: .behindWindow)
@@ -416,11 +487,11 @@ struct WindowBackground: View {
 }
 
 struct FloatingSidebarBackdrop: View {
-    let tint: Color
+    @Environment(BrowserState.self) private var state
 
     var body: some View {
         RoundedRectangle(cornerRadius: 14, style: .continuous)
-            .fill(tint)
+            .fill(Color(nsColor: state.currentTint))
             .overlay(
                 RoundedRectangle(cornerRadius: 14, style: .continuous)
                     .strokeBorder(.primary.opacity(0.12), lineWidth: 1)
@@ -432,6 +503,7 @@ struct FloatingSidebarBackdrop: View {
 /// Invisible strip on the sidebar's edge that resizes it.
 struct SidebarResizeHandle: View {
     @Environment(AppSettings.self) private var settings
+    var onRight: Bool = false
     @State private var startWidth: Double?
     @State private var hovering = false
 
@@ -451,7 +523,8 @@ struct SidebarResizeHandle: View {
                     .onChanged { value in
                         let base = startWidth ?? settings.general.sidebarWidth
                         if startWidth == nil { startWidth = base }
-                        settings.general.sidebarWidth = max(200, min(420, base + value.translation.width))
+                        let delta = onRight ? -value.translation.width : value.translation.width
+                        settings.general.sidebarWidth = max(200, min(420, base + delta))
                     }
                     .onEnded { _ in startWidth = nil }
             )
@@ -579,6 +652,21 @@ struct WebCard: View {
                     .offset(x: suggestions.rect.map { max(8, $0.minX) } ?? 0, y: suggestions.rect.map { $0.maxY + 4 } ?? 14)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: suggestions.rect == nil ? .top : .topLeading)
                     .transition(.opacity)
+                    .zIndex(2)
+            } else if focused, let tab, let suggestions = tab.contactSuggestions {
+                ContactSuggestionList(tab: tab, suggestions: suggestions)
+                    .offset(x: suggestions.rect.map { max(8, $0.minX) } ?? 0, y: suggestions.rect.map { $0.maxY + 4 } ?? 14)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: suggestions.rect == nil ? .top : .topLeading)
+                    .transition(.opacity)
+                    .zIndex(2)
+            }
+
+            if focused, let tab, let assistant = tab.pageAssistant {
+                PageAssistantCard(tab: tab, assistant: assistant)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+                    .padding(.top, tab.reader != nil ? 54 : 12)
+                    .padding(.trailing, 12)
+                    .transition(.move(edge: .trailing).combined(with: .opacity))
                     .zIndex(2)
             }
 

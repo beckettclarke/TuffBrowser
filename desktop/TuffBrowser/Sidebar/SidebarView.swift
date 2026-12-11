@@ -24,6 +24,7 @@ struct SidebarView: View {
             ExtensionBar()
             FavoritesGrid()
             SpacePager()
+            MediaMiniPlayer()
             BottomBar()
         }
         .background(WindowDragArea())
@@ -40,14 +41,14 @@ struct TopControls: View {
         HStack(spacing: 2) {
             // Room for the traffic lights, which the window controller centres in this row.
             Color.clear.frame(width: state.isFullscreen ? 4 : 74, height: 1)
-            IconButton(symbol: "sidebar.left", size: 14, help: "Hide Sidebar  ⌘S") { state.toggleSidebar() }
+            IconButton(
+                symbol: AppSettings.shared.tabs.sidebarSide == .right ? "sidebar.right" : "sidebar.left",
+                size: 14,
+                help: "Hide Sidebar  ⌘S"
+            ) { state.toggleSidebar() }
             Spacer(minLength: 0)
-            IconButton(symbol: "arrow.left", size: 13, weight: .semibold, help: "Back", disabled: !(tab?.canGoBack ?? false)) {
-                tab?.goBack()
-            }
-            IconButton(symbol: "arrow.right", size: 13, weight: .semibold, help: "Forward", disabled: !(tab?.canGoForward ?? false)) {
-                tab?.goForward()
-            }
+            HistoryNavButton(forward: false, tab: tab)
+            HistoryNavButton(forward: true, tab: tab)
             IconButton(
                 symbol: (tab?.isLoading ?? false) ? "xmark" : "arrow.clockwise", size: 13, weight: .semibold,
                 help: (tab?.isLoading ?? false) ? "Stop" : "Reload", disabled: tab == nil
@@ -129,7 +130,7 @@ struct URLPill: View {
                 // The horizontal layout keeps only extensions here; the page actions are in the
                 // toolbar's ⋯ menu.
                 let horizontal = state.tabLayout == .horizontal
-                if showButtons, tab != nil, !(horizontal && state.isPrivate) {
+                if showButtons, tab != nil, !(horizontal && state.isPrivate && !extensions.hasIncognitoExtensions) {
                     PillButton(
                         symbol: horizontal ? "puzzlepiece.extension" : "slider.horizontal.3", size: 11.5, side: height > 32 ? 24 : 22,
                         help: horizontal ? "Extensions" : "Page Menu", active: state.pageMenuVisible
@@ -479,34 +480,96 @@ struct TabIcon: View {
     }
 }
 
-/// A ring whose tail fades out as it spins. Driven by a timeline rather than a repeating
-/// animation, so it can't pick up (or leak into) the row's own layout animations, and it only
-/// exists while a tab is loading.
+/// A ring animated by Core Animation, so loading tabs don't redraw SwiftUI at display refresh.
 struct LoadingSpinner: View {
     @Environment(\.accent) private var accent
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var size: CGFloat = 16
 
-    var body: some View {
-        let inset = size * 0.12
-        let line = max(1.6, size * 0.13)
-        TimelineView(.animation(paused: reduceMotion)) { context in
-            let turn = context.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 0.8) / 0.8
-            Circle()
-                .trim(from: 0, to: 0.8)
-                .stroke(
-                    AngularGradient(
-                        colors: [accent.opacity(0), accent.opacity(0.45), accent],
-                        center: .center,
-                        startAngle: .degrees(0), endAngle: .degrees(288)
-                    ),
-                    style: StrokeStyle(lineWidth: line, lineCap: .round)
-                )
-                .rotationEffect(.degrees(turn * 360))
+    private struct Representable: NSViewRepresentable {
+        let tint: NSColor
+        let reduceMotion: Bool
+        let size: CGFloat
+
+        final class SpinnerView: NSView {
+            private let ring = CAShapeLayer()
+            private let gradient = CAGradientLayer()
+            var tint: NSColor = .controlAccentColor { didSet { updateColors() } }
+            var reduceMotion = false { didSet { updateAnimation() } }
+            var ringSize: CGFloat = 16 { didSet { needsLayout = true } }
+
+            override init(frame frameRect: NSRect) {
+                super.init(frame: frameRect)
+                wantsLayer = true
+                gradient.type = .conic
+                gradient.startPoint = CGPoint(x: 0.5, y: 0.5)
+                gradient.endPoint = CGPoint(x: 0.5, y: 0)
+                gradient.mask = ring
+                ring.fillColor = nil
+                ring.lineCap = .round
+                ring.strokeStart = 0
+                ring.strokeEnd = 0.8
+                layer?.addSublayer(gradient)
+                updateColors()
+                updateAnimation()
+            }
+
+            required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+            override func layout() {
+                super.layout()
+                let inset = ringSize * 0.12
+                let line = max(1.6, ringSize * 0.13)
+                let rect = bounds.insetBy(dx: inset + line / 2, dy: inset + line / 2)
+                gradient.frame = bounds
+                ring.frame = bounds
+                ring.path = CGPath(ellipseIn: rect, transform: nil)
+                ring.lineWidth = line
+            }
+
+            private func updateColors() {
+                let color = tint.usingColorSpace(.deviceRGB) ?? tint
+                gradient.colors = [
+                    color.withAlphaComponent(0).cgColor,
+                    color.withAlphaComponent(0.45).cgColor,
+                    color.cgColor,
+                ]
+                ring.strokeColor = NSColor.white.cgColor
+            }
+
+            private func updateAnimation() {
+                ring.removeAnimation(forKey: "spin")
+                gradient.removeAnimation(forKey: "spin")
+                guard !reduceMotion else { return }
+                let spin = CABasicAnimation(keyPath: "transform.rotation.z")
+                spin.fromValue = 0
+                spin.toValue = CGFloat.pi * 2
+                spin.duration = 0.8
+                spin.repeatCount = .infinity
+                spin.isRemovedOnCompletion = false
+                gradient.add(spin, forKey: "spin")
+            }
         }
-        .padding(inset)
-        .frame(width: size, height: size)
-        .allowsHitTesting(false)
+
+        func makeNSView(context: Context) -> SpinnerView {
+            let view = SpinnerView(frame: NSRect(x: 0, y: 0, width: size, height: size))
+            view.tint = tint
+            view.reduceMotion = reduceMotion
+            view.ringSize = size
+            return view
+        }
+
+        func updateNSView(_ view: SpinnerView, context: Context) {
+            view.tint = tint
+            view.reduceMotion = reduceMotion
+            view.ringSize = size
+        }
+    }
+
+    var body: some View {
+        Representable(tint: NSColor(accent), reduceMotion: reduceMotion, size: size)
+            .frame(width: size, height: size)
+            .allowsHitTesting(false)
     }
 }
 
@@ -570,24 +633,24 @@ struct SpacePage: View {
         // The selected row is worked out here, once, and handed to the rows. A row is selected
         // only while its space is the one showing.
         let selectedID = !state.spaces.isEmpty && state.currentSpace === space ? space.selectedTabID : nil
-        // The other side of a split showing with the selected tab.
-        let partnerID = space.split?.partner(of: selectedID)
+        // The other panes of a split showing with the selected tab.
+        let partnerIDs = Set(space.split?.contains(selectedID) == true ? (space.split?.others(excluding: selectedID) ?? []) : [])
         VStack(spacing: 0) {
             SpaceHeader(space: space)
 
             ScrollView(.vertical, showsIndicators: false) {
-                VStack(spacing: 2) {
+                LazyVStack(spacing: 2) {
                     let pinnedPair = SplitTabRow.Pair(in: space.pinned, split: space.split)
                     ForEach(space.pinnedItems) { item in
                         switch item {
                         case .tab(let tab):
                             if let pair = pinnedPair, tab === pair.first {
                                 SplitTabRow(pair: pair, section: .pinned, space: space, selectedID: selectedID)
-                            } else if pinnedPair?.second !== tab {
+                            } else if pinnedPair?.containsSecondary(tab) != true {
                                 SidebarTabRow(tab: tab, section: .pinned, selected: tab.id == selectedID, space: space, split: split(tab))
                             }
                         case .folder(let folder):
-                            FolderSection(folder: folder, space: space, selectedID: selectedID, partnerID: partnerID)
+                            FolderSection(folder: folder, space: space, selectedID: selectedID, partnerIDs: partnerIDs)
                                 .transition(.scale(scale: 0.92, anchor: .leading).combined(with: .opacity))
                         }
                     }
@@ -602,10 +665,10 @@ struct SpacePage: View {
                     let visibleTabs = space.tabs.filter { !$0.isHidden }
                     let tabsPair = SplitTabRow.Pair(in: visibleTabs, split: space.split)
                     ForEach(visibleTabs) { tab in
-                        // A split's two tabs share one row, where the first of them is.
+                        // A split's tabs share one row, where the first of them is.
                         if let pair = tabsPair, tab === pair.first {
                             SplitTabRow(pair: pair, section: .tabs, space: space, selectedID: selectedID)
-                        } else if tabsPair?.second !== tab {
+                        } else if tabsPair?.containsSecondary(tab) != true {
                             SidebarTabRow(tab: tab, section: .tabs, selected: tab.id == selectedID, space: space, split: split(tab))
                         }
                     }
@@ -624,9 +687,9 @@ struct SpacePage: View {
 
     /// How a row shows its place in the space's split.
     private func split(_ tab: Tab) -> TabRow.SplitRole {
-        guard space.split?.contains(tab.id) == true else { return .none }
+        guard let split = space.split, split.contains(tab.id) else { return .none }
         let selectedID = !state.spaces.isEmpty && state.currentSpace === space ? space.selectedTabID : nil
-        return space.split?.partner(of: selectedID) == tab.id ? .showing : .paired
+        return split.contains(selectedID) && selectedID != tab.id ? .showing : .paired
     }
 }
 
@@ -641,7 +704,10 @@ struct SidebarTabRow: View {
     var split: TabRow.SplitRole = .none
 
     var body: some View {
-        TabRow(tab: tab, section: section, selected: selected, split: split)
+        TabRow(
+            tab: tab, section: section, selected: selected,
+            multiSelected: state.multiSelectedTabIDs.contains(tab.id), split: split
+        )
             .onDrag {
                 state.draggingTab = tab
                 return NSItemProvider(object: tab.id.uuidString as NSString)
@@ -656,27 +722,32 @@ struct SidebarTabRow: View {
     }
 }
 
-/// A split's two tabs on one row, as Arc shows them: left and right halves in the order they
-/// sit on screen. Each half selects, closes, drags and right-clicks as its own tab; dragging one
-/// to another place in the list takes it out of the split.
+/// A split's 2–4 tabs on one row, in the left-to-right order they sit on screen. Each segment
+/// selects, closes, drags and right-clicks as its own tab; dragging one out leaves the split.
 struct SplitTabRow: View {
-    /// The two tabs of a space's split when both are in the same list: `first` / `second` in
-    /// list order (the row stands where `first` is), `leading` / `trailing` on screen.
+    /// The tabs of a space's split when all of them are in the same list: `first` is the earliest
+    /// in list order (where the row stands), `tabs` are in left-to-right screen order.
     struct Pair {
         let first: Tab
         let second: Tab
-        let leading: Tab
-        let trailing: Tab
+        let tabs: [Tab]
+        private let secondaryIDs: Set<UUID>
 
         init?(in list: [Tab], split: SplitPair?) {
-            guard let split,
-                  let l = list.firstIndex(where: { $0.id == split.leading }),
-                  let t = list.firstIndex(where: { $0.id == split.trailing }) else { return nil }
-            leading = list[l]
-            trailing = list[t]
-            first = list[min(l, t)]
-            second = list[max(l, t)]
+            guard let split, split.tabs.count >= 2 else { return nil }
+            var found: [(index: Int, tab: Tab)] = []
+            for id in split.tabs {
+                guard let idx = list.firstIndex(where: { $0.id == id }) else { return nil }
+                found.append((idx, list[idx]))
+            }
+            tabs = found.map(\.tab)
+            let sorted = found.sorted { $0.index < $1.index }
+            first = sorted[0].tab
+            second = sorted[1].tab
+            secondaryIDs = Set(sorted.dropFirst().map(\.tab.id))
         }
+
+        func containsSecondary(_ tab: Tab) -> Bool { secondaryIDs.contains(tab.id) }
     }
 
     @Environment(BrowserState.self) private var state
@@ -688,14 +759,17 @@ struct SplitTabRow: View {
     let selectedID: UUID?
 
     var body: some View {
-        let showing = selectedID == pair.leading.id || selectedID == pair.trailing.id
+        let showing = pair.tabs.contains { $0.id == selectedID }
         let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
         HStack(spacing: 0) {
-            SplitTabHalf(tab: pair.leading, section: section, focused: selectedID == pair.leading.id)
-            Rectangle()
-                .fill(.primary.opacity(0.14))
-                .frame(width: 1, height: 16)
-            SplitTabHalf(tab: pair.trailing, section: section, focused: selectedID == pair.trailing.id)
+            ForEach(Array(pair.tabs.enumerated()), id: \.element.id) { index, tab in
+                if index > 0 {
+                    Rectangle()
+                        .fill(.primary.opacity(0.14))
+                        .frame(width: 1, height: 16)
+                }
+                SplitTabHalf(tab: tab, section: section, focused: selectedID == tab.id)
+            }
         }
         .frame(height: AppSettings.shared.tabs.compactRows ? 30 : 36)
         .background(shape.fill(.primary.opacity(showing ? 0.08 : 0.04)))
@@ -738,12 +812,7 @@ private struct SplitTabHalf: View {
                     .foregroundStyle(.primary.opacity(focused ? 0.96 : (tab.isAwake ? 0.82 : 0.6)))
                     .lineLimit(1)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .mask(
-                        LinearGradient(
-                            stops: [.init(color: .black, location: 0), .init(color: .black, location: 0.8), .init(color: .clear, location: 1)],
-                            startPoint: .leading, endPoint: .trailing
-                        )
-                    )
+                    .truncationMode(.tail)
             }
             if tab.cameraInUse || tab.microphoneInUse {
                 CaptureIndicator(tab: tab, size: 18)
@@ -773,12 +842,11 @@ private struct SplitTabHalf: View {
         .padding(.leading, 9)
         .padding(.trailing, 5)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .fill(.primary.opacity(focused ? 0.14 : (hovering ? 0.07 : 0)))
-                .shadow(color: .black.opacity(focused ? 0.12 : 0), radius: 3, y: 1)
-                .padding(2)
-        )
+        .background {
+            let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
+            let fill = shape.fill(.primary.opacity(focused ? 0.14 : (hovering ? 0.07 : 0)))
+            if focused { fill.shadow(color: .black.opacity(0.12), radius: 3, y: 1).padding(2) } else { fill.padding(2) }
+        }
         .contentShape(Rectangle())
         .onTapGesture {
             guard !renaming else { return }
@@ -788,7 +856,10 @@ private struct SplitTabHalf: View {
                 state.select(tab)
             }
         }
-        .onHover { hovering = $0 }
+        .onHover { over in
+            hovering = over
+            if over { tab.preloadSessionStateIfNeeded() }
+        }
         .onMiddleClick { state.close(tab) }
         .animation(Motion.quick, value: hovering)
         .animation(Motion.quick, value: focused)
@@ -814,11 +885,11 @@ struct FolderSection: View {
     let folder: Folder
     let space: Space
     let selectedID: UUID?
-    /// The other side of a split showing with the selected tab.
-    var partnerID: UUID?
+    /// Other panes of a split showing with the selected tab.
+    var partnerIDs: Set<UUID> = []
 
     var body: some View {
-        let visible = folder.isOpen ? folder.tabs : folder.tabs.filter { $0.id == selectedID || $0.id == partnerID }
+        let visible = folder.isOpen ? folder.tabs : folder.tabs.filter { $0.id == selectedID || partnerIDs.contains($0.id) }
         let pair = SplitTabRow.Pair(in: visible, split: space.split)
         VStack(spacing: 2) {
             FolderRow(folder: folder, space: space)
@@ -826,10 +897,10 @@ struct FolderSection: View {
                 if let pair, tab === pair.first {
                     SplitTabRow(pair: pair, section: .pinned, space: space, folder: folder, selectedID: selectedID)
                         .padding(.leading, 16)
-                } else if pair?.second !== tab {
+                } else if pair?.containsSecondary(tab) != true {
                     SidebarTabRow(
                         tab: tab, section: .pinned, selected: tab.id == selectedID, space: space, folder: folder,
-                        split: space.split?.contains(tab.id) == true ? (tab.id == partnerID ? .showing : .paired) : .none
+                        split: space.split?.contains(tab.id) == true ? (partnerIDs.contains(tab.id) ? .showing : .paired) : .none
                     )
                     .padding(.leading, 16)
                 }
@@ -893,10 +964,7 @@ struct FolderRow: View {
     var body: some View {
         let renaming = state.renamingFolderID == folder.id
         HStack(spacing: 10) {
-            Image(systemName: folder.isOpen ? "folder" : "folder.fill")
-                .font(.system(size: 13, weight: .semibold))
-                .frame(width: 16, height: 16)
-                .contentTransition(.symbolEffect(.replace))
+            FolderIcon(isOpen: folder.isOpen, size: 16, tint: folder.tintColor)
             if renaming {
                 InlineRenameField(
                     initial: folder.name, placeholder: "Folder name", weight: .semibold,
@@ -939,6 +1007,22 @@ struct FolderRow: View {
         .contextMenu {
             Button(folder.isOpen ? "Collapse" : "Expand") { state.toggle(folder) }
             Button("Rename…") { state.renamingFolderID = folder.id }
+            Menu("Color") {
+                Button {
+                    state.setColor(nil, for: folder)
+                } label: {
+                    Label("Default", systemImage: folder.color == nil ? "checkmark" : "circle.slash")
+                }
+                Divider()
+                ForEach(Folder.colorOptions) { option in
+                    Button {
+                        state.setColor(option.name, for: folder)
+                    } label: {
+                        Label(option.label, systemImage: folder.color == option.name ? "checkmark.circle.fill" : "circle.fill")
+                    }
+                    .tint(option.color)
+                }
+            }
             Divider()
             Button("Move Up") { state.move(folder, by: -1) }
                 .disabled(space.pinnedItems.first?.id == folder.id)
@@ -1247,9 +1331,11 @@ struct TabRow: View {
     }
 
     @Environment(BrowserState.self) private var state
+    @Environment(\.accent) private var accent
     let tab: Tab
     let section: TabSection
     let selected: Bool
+    var multiSelected: Bool = false
     var split: SplitRole = .none
     @State private var hovering = false
     /// The mouse is over the "back to pinned page" icon.
@@ -1326,12 +1412,7 @@ struct TabRow: View {
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .mask(
-                    LinearGradient(
-                        stops: [.init(color: .black, location: 0), .init(color: .black, location: 0.86), .init(color: .clear, location: 1)],
-                        startPoint: .leading, endPoint: .trailing
-                    )
-                )
+                .truncationMode(.tail)
             }
 
             if split != .none, !hovering {
@@ -1397,23 +1478,33 @@ struct TabRow: View {
         .padding(.leading, 10)
         .padding(.trailing, 8)
         .frame(height: AppSettings.shared.tabs.compactRows ? 30 : 36)
-        .background(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(.primary.opacity(selected ? 0.15 : (split == .showing ? 0.09 : (hovering ? 0.07 : 0))))
-                .shadow(color: .black.opacity(selected ? 0.12 : 0), radius: 3, y: 1)
-        )
+        .background {
+            let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
+            let fill = shape.fill(.primary.opacity(selected ? 0.15 : (multiSelected ? 0.12 : (split == .showing ? 0.09 : (hovering ? 0.07 : 0)))))
+            if selected {
+                fill.shadow(color: .black.opacity(0.12), radius: 3, y: 1)
+            } else if multiSelected {
+                fill.overlay(shape.strokeBorder(accent.opacity(0.55), lineWidth: 1))
+            } else {
+                fill
+            }
+        }
         .contentShape(Rectangle())
         .onTapGesture {
             guard !renaming else { return }
-            // A single-click gesture fires on each click, so selecting stays instant; the second
-            // click of a double-click starts renaming.
-            if (NSApp.currentEvent?.clickCount ?? 1) >= 2 {
+            let flags = NSApp.currentEvent?.modifierFlags ?? []
+            if !flags.intersection([.command, .shift]).isEmpty {
+                state.handleTabClick(tab, modifiers: flags)
+            } else if (NSApp.currentEvent?.clickCount ?? 1) >= 2 {
                 state.renamingTabID = tab.id
             } else {
                 state.select(tab)
             }
         }
-        .onHover { hovering = $0 }
+        .onHover { over in
+            hovering = over
+            if over { tab.preloadSessionStateIfNeeded() }
+        }
         .onMiddleClick { state.close(tab) }
         .animation(Motion.quick, value: hovering)
         .animation(Motion.quick, value: selected)
@@ -1451,6 +1542,57 @@ struct TabContextMenu: View {
     let section: TabSection
 
     var body: some View {
+        let targets = state.multiSelectedTabs(including: tab)
+        let bulk = targets.count > 1
+        let countLabel = "\(targets.count) Tabs"
+        if bulk {
+            if section == .tabs {
+                Button("Pin \(countLabel)") { state.moveTabs(targets, to: .pinned) }
+                Button("Add \(countLabel) to Favourites") { state.moveTabs(targets, to: .favorites) }
+            } else if section == .pinned {
+                Button("Unpin \(countLabel)") { state.moveTabs(targets, to: .tabs) }
+                Button("Add \(countLabel) to Favourites") { state.moveTabs(targets, to: .favorites) }
+            } else {
+                Button("Remove \(countLabel) from Favourites") { state.moveTabs(targets, to: .tabs, in: state.currentSpace) }
+            }
+            if section != .favorites, let space = state.space(containing: tab) {
+                if state.spaces.count > 1 {
+                    Menu("Move \(countLabel) to Space") {
+                        ForEach(state.spaces) { other in
+                            if other !== space {
+                                Button {
+                                    state.moveTabs(targets, to: section, in: other)
+                                    state.multiSelectedTabIDs.removeAll()
+                                } label: {
+                                    Label(other.name, systemImage: other.icon)
+                                }
+                            }
+                        }
+                    }
+                }
+                Menu("Add \(countLabel) to Folder") {
+                    ForEach(space.folders) { folder in
+                        Button {
+                            state.moveTabs(targets, to: .pinned, in: space, folder: folder)
+                            state.multiSelectedTabIDs.removeAll()
+                        } label: {
+                            Label(folder.name, systemImage: "folder")
+                        }
+                    }
+                }
+                .disabled(space.folders.isEmpty)
+            }
+            Divider()
+            Button("Reload \(countLabel)") { targets.forEach { $0.reload() } }
+            let allMuted = targets.allSatisfy(\.isMuted)
+            Button(allMuted ? "Unmute \(countLabel)" : "Mute \(countLabel)") {
+                targets.forEach { $0.setMuted(!allMuted) }
+            }
+            Divider()
+            Button(section == .tabs ? "Close \(countLabel)" : "Unload \(countLabel)") {
+                state.closeTabs(targets)
+            }
+        } else {
         if section == .tabs {
             Button("Pin Tab") { state.move(tab, to: .pinned) }
             Button("Add to Favourites") { state.move(tab, to: .favorites) }
@@ -1501,11 +1643,16 @@ struct TabContextMenu: View {
             }
         }
         Divider()
-        if state.visibleSplit?.contains(tab.id) == true {
+        if let split = state.visibleSplit, split.contains(tab.id) {
+            if split.tabs.count > 2 {
+                Button("Remove from Split View") { state.leaveSplit(tab) }
+            }
             Button("Close Split View") { state.closeSplit() }
-            Button("Swap Split Sides") { state.swapSplitSides() }
+            Button(split.tabs.count > 2 ? "Rotate Split Panes" : "Swap Split Sides") { state.swapSplitSides() }
         } else if state.canSplit(with: tab) {
-            Button("Open in Split View") { state.split(with: tab) }
+            Button(state.visibleSplit?.canAddPane == true ? "Add to Split View" : "Open in Split View") {
+                state.split(with: tab)
+            }
         }
         Divider()
         Button("Rename…") { state.renamingTabID = tab.id }
@@ -1564,6 +1711,7 @@ struct TabContextMenu: View {
                 space.tabs.filter { $0 !== tab }.forEach { state.close($0) }
             }
             .disabled((state.space(containing: tab)?.tabs.count ?? 0) < 2)
+        }
         }
     }
 }
@@ -1675,9 +1823,11 @@ struct TabDropDelegate: DropDelegate {
     }
 
     private func move(_ dragged: Tab, at index: Int) {
-        // A tab dragged to a new place in the list leaves its split.
-        if state.spaces.contains(where: { $0.split?.contains(dragged.id) == true }) { state.leaveSplit(dragged) }
-        state.move(dragged, to: section, in: space, folder: folder, at: index)
+        let moving = state.multiSelectedTabs(including: dragged)
+        for item in moving {
+            if state.spaces.contains(where: { $0.split?.contains(item.id) == true }) { state.leaveSplit(item) }
+        }
+        state.moveTabs(moving, to: section, in: space, folder: folder, at: index)
     }
 }
 
@@ -1696,29 +1846,35 @@ struct TabDropTarget: ViewModifier {
     @State private var size: CGSize = .zero
 
     func body(content: Content) -> some View {
-        let outlined = state.splitDropTargetID == tab.id
-        content
-            .overlay {
-                let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                shape.fill(accent.opacity(outlined ? 0.14 : 0))
-                    .overlay(shape.strokeBorder(accent.opacity(outlined ? 0.9 : 0), lineWidth: 2))
-                    .overlay(alignment: axis == .vertical ? .trailing : .topTrailing) {
-                        if outlined {
-                            Image(systemName: "rectangle.split.2x1.fill")
-                                .font(.system(size: 10, weight: .semibold))
-                                .foregroundStyle(accent)
-                                .padding(axis == .vertical ? 8 : 4)
-                                .transition(.scale.combined(with: .opacity))
-                        }
+        Group {
+            if state.draggingTab != nil {
+                let outlined = state.splitDropTargetID == tab.id
+                content
+                    .overlay {
+                        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                        shape.fill(accent.opacity(outlined ? 0.14 : 0))
+                            .overlay(shape.strokeBorder(accent.opacity(outlined ? 0.9 : 0), lineWidth: 2))
+                            .overlay(alignment: axis == .vertical ? .trailing : .topTrailing) {
+                                if outlined {
+                                    Image(systemName: "rectangle.split.2x1.fill")
+                                        .font(.system(size: 10, weight: .semibold))
+                                        .foregroundStyle(accent)
+                                        .padding(axis == .vertical ? 8 : 4)
+                                        .transition(.scale.combined(with: .opacity))
+                                }
+                            }
+                            .allowsHitTesting(false)
+                            .animation(Motion.quick, value: outlined)
                     }
-                    .allowsHitTesting(false)
-                    .animation(Motion.quick, value: outlined)
+                    .onGeometryChange(for: CGSize.self) { $0.size } action: { size = $0 }
+            } else {
+                content
             }
-            .onGeometryChange(for: CGSize.self) { $0.size } action: { size = $0 }
-            .onDrop(of: [.text], delegate: TabDropDelegate(
-                target: tab, section: section, space: space, folder: folder, state: state,
-                axis: axis, size: size, pairedWith: pairedWith
-            ))
+        }
+        .onDrop(of: [.text], delegate: TabDropDelegate(
+            target: tab, section: section, space: space, folder: folder, state: state,
+            axis: axis, size: size, pairedWith: pairedWith
+        ))
     }
 }
 

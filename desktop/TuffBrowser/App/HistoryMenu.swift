@@ -14,7 +14,13 @@ final class HistoryMenuFiller: NSObject, NSMenuDelegate {
     /// Items this delegate added, so they can be replaced next time.
     private static let marker = 0x7475_6666  // "tuff"
 
-    func menuNeedsUpdate(_ menu: NSMenu) {
+    /// Filled only when the menu actually opens (not in `menuNeedsUpdate`, which AppKit calls on
+    /// every key-equivalent scan such as ⌃Tab or ⌘1–9).
+    func menuWillOpen(_ menu: NSMenu) {
+        populate(menu)
+    }
+
+    func populate(_ menu: NSMenu) {
         for item in menu.items where item.tag == Self.marker { menu.removeItem(item) }
         guard let app = AppDelegate.shared else { return }
         let state = app.state

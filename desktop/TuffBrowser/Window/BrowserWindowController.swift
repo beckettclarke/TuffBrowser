@@ -19,7 +19,7 @@ final class BrowserWindow: NSWindow {
 
 /// Owns the single browser window: transparent chrome, background blur, traffic-light
 /// placement, and the event monitors that drive space swiping and sidebar peeking.
-final class BrowserWindowController: NSObject {
+final class BrowserWindowController: NSObject, @unchecked Sendable {
     let window: BrowserWindow
     private let state: BrowserState
     private let boundsDebouncer = Debouncer(delay: 0.3)
@@ -64,6 +64,9 @@ final class BrowserWindowController: NSObject {
             backing: .buffered, defer: false
         )
         super.init()
+        #if DEBUG
+        LaunchClock.mark("nsWindow")
+        #endif
 
         window.titlebarAppearsTransparent = true
         window.titleVisibility = .hidden
@@ -86,7 +89,13 @@ final class BrowserWindowController: NSObject {
         hostingView = NSHostingView(rootView: AnyView(root))
         hostingView.sizingOptions = []
         hostingView.safeAreaRegions = []
+        #if DEBUG
+        LaunchClock.mark("hostingView")
+        #endif
         window.contentView = hostingView
+        #if DEBUG
+        LaunchClock.mark("contentView")
+        #endif
 
         if state.isPrivate {
             // Opens over the main window, a step down and to the right, and never remembers
@@ -127,7 +136,14 @@ final class BrowserWindowController: NSObject {
 
         installMonitors()
         observeModel()
+        #if DEBUG
+        LaunchClock.mark("observing")
+        #endif
         applyTheme()
+        #if DEBUG
+        LaunchClock.mark("themed")
+        #endif
+
         appearanceObservation = NSApp.observe(\.effectiveAppearance) { [weak self] _, _ in
             DispatchQueue.main.async { self?.applyWebAppearance() }
         }
@@ -149,20 +165,37 @@ final class BrowserWindowController: NSObject {
 
     /// Re-applies window-level effects whenever something they depend on changes.
     private func observeModel() {
+        observeTheme()
+        observeTrafficLightLayout()
+    }
+
+    private func observeTheme() {
         withObservationTracking {
             _ = settings.theme
-            _ = state.tabLayout
-            _ = state.selectedTab?.headerColor
-            _ = state.sidebarVisible
-            _ = state.sidebarPeeking
-            _ = state.isFullscreen
             _ = state.currentSpaceIndex
             _ = state.spaces.map(\.colorHex)
+            _ = state.extensionTint
+            if state.theme.style == .seamless { _ = state.selectedTab?.headerColor }
         } onChange: { [weak self] in
             DispatchQueue.main.async {
                 self?.applyTheme()
+                self?.observeTheme()
+            }
+        }
+    }
+
+    private func observeTrafficLightLayout() {
+        withObservationTracking {
+            _ = state.tabLayout
+            _ = state.sidebarVisible
+            _ = state.sidebarPeeking
+            _ = state.isFullscreen
+            _ = settings.tabs.sidebarSide
+            _ = settings.general.sidebarWidth
+        } onChange: { [weak self] in
+            DispatchQueue.main.async {
                 self?.layoutTrafficLights()
-                self?.observeModel()
+                self?.observeTrafficLightLayout()
             }
         }
     }
@@ -174,10 +207,8 @@ final class BrowserWindowController: NSObject {
             for tab in state.allTabs where tab.isAwake { tab.refreshHeaderColor() }
         }
         lastStyle = theme.style
-        // Not `currentTint`, which blends spaces mid-swipe: this runs only when it settles.
-        let header = theme.style == .seamless ? state.selectedTab?.headerColor : nil
-        let tint = header ?? state.extensionTint
-            ?? (state.isPrivate || theme.useSpaceColors && !state.spaces.isEmpty ? state.baseTint : NSColor(hex: theme.tintHex))
+        // The settled tint doesn't read `pagerPosition`, so this never runs per swipe frame.
+        let tint = state.settledTint
         surface.apply(theme, tint: tint, to: window)
 
         let dark = settings.chromeScheme(for: tint) == .dark
@@ -236,7 +267,12 @@ final class BrowserWindowController: NSObject {
 
         let spacing = buttons[1].frame.minX - buttons[0].frame.minX
         let buttonHeight = buttons[0].frame.height
-        let inset = Self.trafficLightInset + margin
+        let onRight = !horizontal && settings.tabs.sidebarSide == .right
+        let inset: CGFloat = if onRight {
+            window.frame.width - sidebarWidth - margin + Self.trafficLightInset
+        } else {
+            Self.trafficLightInset + margin
+        }
         for (i, button) in buttons.enumerated() {
             let origin = NSPoint(x: inset + CGFloat(i) * spacing, y: ((height - buttonHeight) / 2).rounded())
             if button.frame.origin != origin { button.setFrameOrigin(origin) }
@@ -281,6 +317,9 @@ final class BrowserWindowController: NSObject {
 
     private func isOverSidebar(_ event: NSEvent) -> Bool {
         guard event.window === window, state.tabLayout == .vertical, state.sidebarVisible || state.sidebarPeeking else { return false }
+        if settings.tabs.sidebarSide == .right {
+            return event.locationInWindow.x >= window.frame.width - sidebarWidth
+        }
         return event.locationInWindow.x <= sidebarWidth
     }
 
@@ -336,27 +375,39 @@ final class BrowserWindowController: NSObject {
         return event
     }
 
-    /// With the sidebar collapsed, touching the window's left edge floats it over the page.
+    /// With the sidebar collapsed, touching the window's sidebar edge floats it over the page.
     private func handleMouseMoved(_ event: NSEvent) {
         guard state.tabLayout == .vertical, !state.sidebarVisible, event.window === window, state.commandBar == nil else { return }
         let x = event.locationInWindow.x
-        if !state.sidebarPeeking, x <= 5, settings.behavior.peekSidebarOnEdge {
+        let onRight = settings.tabs.sidebarSide == .right
+        let edgeDistance = onRight ? (window.frame.width - x) : x
+        if !state.sidebarPeeking, edgeDistance <= 5, settings.behavior.peekSidebarOnEdge {
             state.setPeeking(true)
-        } else if state.sidebarPeeking, x > sidebarWidth + 28, state.editingSpaceID == nil, !state.downloadsVisible {
+        } else if state.sidebarPeeking, edgeDistance > sidebarWidth + 28, state.editingSpaceID == nil, !state.downloadsVisible {
             state.setPeeking(false)
         }
     }
 
     private func handleKeyDown(_ event: NSEvent) -> NSEvent? {
         guard event.window === window else { return event }
-        if event.keyCode == 53, state.commandBar == nil, state.findVisible { // Esc
-            state.closeFind()
-            return nil
+        if !ExtensionDebugger.isSynthetic(event), let webView = window.firstResponder as? TuffWebView {
+            webView.lastUserInteractionAt = ProcessInfo.processInfo.systemUptime
+        }
+        if event.keyCode == 53, state.commandBar == nil, state.prompt == nil, state.pageContextMenu == nil { // Esc
+            if state.findVisible {
+                state.closeFind()
+                return nil
+            }
+            if !state.multiSelectedTabIDs.isEmpty {
+                state.multiSelectedTabIDs.removeAll()
+                return nil
+            }
         }
         let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
-        // The saved-password list under a sign-in field takes ↓ ↑ Return Esc from the page.
+        // The saved-password / contact autofill lists under a form field take ↓ ↑ Return Esc from the page.
         if window.firstResponder is WKWebView, flags.intersection([.command, .control, .option]).isEmpty,
-           let tab = state.selectedTab, tab.handlePasswordSuggestionKey(event) {
+           let tab = state.selectedTab,
+           tab.handlePasswordSuggestionKey(event) || tab.handleContactSuggestionKey(event) {
             return nil
         }
         // Browser shortcuts a page must not take (Chrome reserves the same ones). Left to the

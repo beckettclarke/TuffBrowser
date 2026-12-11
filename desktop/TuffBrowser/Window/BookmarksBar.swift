@@ -110,8 +110,7 @@ private struct BookmarkBarItem: View {
             if let url = bookmark.url {
                 BookmarkFavicon(url: url)
             } else {
-                Image(systemName: showingFolder ? "folder.fill" : "folder")
-                    .font(.system(size: 12, weight: .semibold))
+                FolderIcon(isOpen: showingFolder, size: 15)
                     .frame(width: 16, height: 16)
             }
             if !title.isEmpty {
@@ -212,7 +211,7 @@ private struct BookmarkListMenu: View {
                 if item.isSeparator {
                     StripMenuDivider()
                 } else if item.isFolder {
-                    StripMenuRow(title: item.displayTitle, symbol: "folder", disclosure: true) {
+                    StripMenuRow(title: item.displayTitle, folder: true, disclosure: true) {
                         path.append(item)
                     }
                     .contextMenu { rowMenu(item) }

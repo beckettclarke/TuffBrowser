@@ -142,11 +142,10 @@ private struct StripTile: ViewModifier {
         let shape = RoundedRectangle(cornerRadius: 9, style: .continuous)
         content
             .frame(height: TabStrip.height)
-            .background(
-                shape
-                    .fill(.primary.opacity(selected ? 0.17 : (hovering ? 0.10 : 0.05)))
-                    .shadow(color: .black.opacity(selected ? 0.14 : 0), radius: 2.5, y: 1)
-            )
+            .background {
+                let fill = shape.fill(.primary.opacity(selected ? 0.17 : (hovering ? 0.10 : 0.05)))
+                if selected { fill.shadow(color: .black.opacity(0.14), radius: 2.5, y: 1) } else { fill }
+            }
             .overlay(shape.strokeBorder(.primary.opacity(selected ? 0.08 : 0), lineWidth: 0.5))
             .contentShape(shape)
     }
@@ -155,17 +154,25 @@ private struct StripTile: ViewModifier {
 /// A regular tab: icon, title, and a close button on hover (or always on the tab on screen).
 struct StripTab: View {
     @Environment(BrowserState.self) private var state
+    @Environment(\.accent) private var accent
     let tab: Tab
     let selected: Bool
     let space: Space
     @State private var hovering = false
+    @State private var showPreview = false
+    @State private var previewTask: Task<Void, Never>?
 
     var body: some View {
         let renaming = state.renamingTabID == tab.id
         let showClose = hovering || selected || AppSettings.shared.tabs.alwaysShowCloseButton
+        let multiSelected = state.multiSelectedTabIDs.contains(tab.id) && !selected
         HStack(spacing: 7) {
+            // The icon and title don't take clicks, so a press on them lands on the tile. The
+            // strip is in the title bar, and AppKit drags the window from any view there that
+            // doesn't claim the click itself, so grabbing a tab by its title moved the window.
             TabIcon(tab: tab, size: 15)
                 .opacity(tab.isAwake || selected ? 1 : 0.7)
+                .allowsHitTesting(false)
 
             if renaming {
                 InlineRenameField(
@@ -180,12 +187,8 @@ struct StripTab: View {
                     .foregroundStyle(.primary.opacity(selected ? 0.95 : (tab.isAwake ? 0.75 : 0.55)))
                     .lineLimit(1)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .mask(
-                        LinearGradient(
-                            stops: [.init(color: .black, location: 0), .init(color: .black, location: 0.82), .init(color: .clear, location: 1)],
-                            startPoint: .leading, endPoint: .trailing
-                        )
-                    )
+                    .truncationMode(.tail)
+                    .allowsHitTesting(false)
             }
 
             if tab.cameraInUse || tab.microphoneInUse {
@@ -227,15 +230,45 @@ struct StripTab: View {
         .padding(.leading, 10)
         .padding(.trailing, showClose ? 6 : 10)
         .modifier(StripTile(selected: selected, hovering: hovering))
+        .overlay(
+            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                .strokeBorder(multiSelected ? accent.opacity(0.6) : .clear, lineWidth: 1)
+                .allowsHitTesting(false)
+        )
         .onTapGesture {
+            showPreview = false
+            previewTask?.cancel()
             guard !renaming else { return }
-            if (NSApp.currentEvent?.clickCount ?? 1) >= 2 {
+            let flags = NSApp.currentEvent?.modifierFlags ?? []
+            if !flags.intersection([.command, .shift]).isEmpty {
+                state.handleTabClick(tab, modifiers: flags)
+            } else if (NSApp.currentEvent?.clickCount ?? 1) >= 2 {
                 state.renamingTabID = tab.id
             } else {
                 state.select(tab)
             }
         }
-        .onHover { hovering = $0 }
+        .onHover { over in
+            hovering = over
+            if over { tab.preloadSessionStateIfNeeded() }
+            previewTask?.cancel()
+            if over, !selected, !renaming {
+                previewTask = Task { @MainActor in
+                    try? await Task.sleep(for: .milliseconds(400))
+                    guard !Task.isCancelled, hovering, !selected else { return }
+                    showPreview = true
+                }
+            } else {
+                showPreview = false
+            }
+        }
+        .onDisappear {
+            previewTask?.cancel()
+            showPreview = false
+        }
+        .popover(isPresented: $showPreview, arrowEdge: .bottom) {
+            TabHoverPreviewCard(tab: tab)
+        }
         .onMiddleClick { state.close(tab) }
         .animation(Motion.quick, value: hovering)
         .animation(Motion.quick, value: selected)
@@ -255,9 +288,70 @@ struct StripTab: View {
     }
 }
 
+/// Hover preview card for a tab in the horizontal strip: thumbnail, title, host, and sleep state.
+private struct TabHoverPreviewCard: View {
+    let tab: Tab
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            ZStack {
+                if let image = tab.previewImage {
+                    Image(nsImage: image)
+                        .resizable()
+                        .aspectRatio(contentMode: .fill)
+                        .frame(width: 224, height: 132)
+                        .clipped()
+                } else {
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .fill(.primary.opacity(0.06))
+                        .frame(width: 224, height: 96)
+                        .overlay {
+                            VStack(spacing: 6) {
+                                TabIcon(tab: tab, size: 22)
+                                Text(tab.isAwake ? "No preview yet" : "Sleeping tab")
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(.primary.opacity(0.45))
+                            }
+                        }
+                }
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(.primary.opacity(0.1), lineWidth: 0.5))
+
+            VStack(alignment: .leading, spacing: 3) {
+                Text(tab.displayTitle)
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(.primary.opacity(0.92))
+                    .lineLimit(2)
+                if let host = tab.url?.displayHost, !host.isEmpty {
+                    Text(host)
+                        .font(.system(size: 11))
+                        .foregroundStyle(.primary.opacity(0.55))
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+                HStack(spacing: 6) {
+                    if !tab.isAwake {
+                        Label("Sleeping", systemImage: "moon.zzz.fill")
+                            .font(.system(size: 10.5, weight: .medium))
+                            .foregroundStyle(.secondary)
+                    } else if tab.isPlayingAudio {
+                        Label(tab.isMuted ? "Muted" : "Playing audio", systemImage: tab.isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
+                            .font(.system(size: 10.5, weight: .medium))
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+        }
+        .padding(10)
+        .frame(width: 244)
+    }
+}
+
 /// A favourite or pinned tab: just its icon, in a square tile.
 struct CompactStripTab: View {
     @Environment(BrowserState.self) private var state
+    @Environment(\.accent) private var accent
     let tab: Tab
     let section: TabSection
     let selected: Bool
@@ -268,6 +362,7 @@ struct CompactStripTab: View {
     var body: some View {
         TabIcon(tab: tab, size: 15)
             .opacity(tab.isAwake || selected ? 1 : 0.7)
+            .allowsHitTesting(false)
             .frame(width: 36)
             .overlay(alignment: .bottom) {
                 // A pinned tab that has wandered from its page, as the sidebar's "/" shows.
@@ -314,8 +409,7 @@ struct StripFolder: View {
                 dropdown.toggle(menuID)
             } label: {
                 HStack(spacing: 6) {
-                    Image(systemName: "folder.fill")
-                        .font(.system(size: 11.5, weight: .semibold))
+                    FolderIcon(isOpen: showingMenu, size: 14, tint: folder.tintColor)
                     Text(folder.name)
                         .font(.system(size: 12, weight: .semibold))
                         .lineLimit(1)
@@ -362,6 +456,37 @@ private struct FolderStripMenu: View {
         if folder.tabs.isEmpty {
             StripMenuRow(title: "Empty folder", symbol: "folder", disabled: true) {}
         }
+        StripMenuDivider()
+        HStack(spacing: 6) {
+            Button {
+                state.setColor(nil, for: folder)
+            } label: {
+                Image(systemName: "circle.slash")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(.primary.opacity(folder.color == nil ? 0.9 : 0.45))
+                    .frame(width: 16, height: 16)
+            }
+            .buttonStyle(.plain)
+            .help("Default color")
+            ForEach(Folder.colorOptions) { option in
+                Button {
+                    state.setColor(option.name, for: folder)
+                } label: {
+                    Circle()
+                        .fill(option.color)
+                        .frame(width: 12, height: 12)
+                        .overlay {
+                            if folder.color == option.name {
+                                Circle().strokeBorder(.white, lineWidth: 1.5)
+                            }
+                        }
+                }
+                .buttonStyle(.plain)
+                .help(option.label)
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
         StripMenuDivider()
         StripMenuRow(title: "Rename…", symbol: "pencil") {
             closeThen {
@@ -414,14 +539,19 @@ struct StripMenuRow: View {
     let title: String
     var symbol: String?
     var image: NSImage?
+    var folder = false
     var shortcut: String?
     var checked = false
     var disabled = false
     var destructive = false
     /// A chevron at the end, for a row that opens a list of its own.
     var disclosure = false
+    /// Drawn as hovered (a held press dragged over it).
+    var highlighted = false
     let action: () -> Void
     @State private var hovering = false
+
+    private var lit: Bool { hovering || highlighted }
 
     var body: some View {
         Button(action: action) {
@@ -432,6 +562,8 @@ struct StripMenuRow: View {
                             .resizable()
                             .interpolation(.high)
                             .clipShape(RoundedRectangle(cornerRadius: 3, style: .continuous))
+                    } else if folder {
+                        FolderIcon(isOpen: false, size: 15)
                     } else if let symbol {
                         Image(systemName: symbol)
                             .font(.system(size: 13, weight: .medium))
@@ -468,7 +600,7 @@ struct StripMenuRow: View {
             .frame(height: 30)
             .background(
                 RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .fill(checked ? accent.opacity(hovering ? 0.24 : 0.16) : .primary.opacity(hovering && !disabled ? 0.09 : 0))
+                    .fill(checked ? accent.opacity(lit ? 0.24 : 0.16) : .primary.opacity(lit && !disabled ? 0.09 : 0))
             )
             .contentShape(Rectangle())
         }
@@ -521,12 +653,8 @@ struct HorizontalToolbar: View {
         @Bindable var state = state
         let tab = state.selectedTab
         HStack(spacing: 2) {
-            IconButton(symbol: "arrow.left", size: 13, weight: .semibold, help: "Back", disabled: !(tab?.canGoBack ?? false)) {
-                tab?.goBack()
-            }
-            IconButton(symbol: "arrow.right", size: 13, weight: .semibold, help: "Forward", disabled: !(tab?.canGoForward ?? false)) {
-                tab?.goForward()
-            }
+            HistoryNavButton(forward: false, tab: tab)
+            HistoryNavButton(forward: true, tab: tab)
             IconButton(
                 symbol: (tab?.isLoading ?? false) ? "xmark" : "arrow.clockwise", size: 13, weight: .semibold,
                 help: (tab?.isLoading ?? false) ? "Stop" : "Reload", disabled: tab == nil
@@ -643,9 +771,16 @@ final class StripDropdownController {
     enum ID: Hashable {
         case spaces
         case folder(UUID)
+        /// The pages Back (or Forward) goes through, shown when it's held (`HistoryNavButton`).
+        case history(forward: Bool)
     }
 
-    var open: ID?
+    var open: ID? {
+        didSet { if open == nil { dragPoint = nil } }
+    }
+    /// Where a press that opened the list (holding Back) is being dragged, in window points from
+    /// the top left: rows under it highlight, since hover isn't tracked during a drag.
+    var dragPoint: CGPoint?
 
     func toggle(_ id: ID) {
         open = open == id ? nil : id
@@ -671,8 +806,14 @@ struct StripDropdownLayer: View {
         GeometryReader { geo in
             if let open = controller.open, let anchor = anchors[open] {
                 let button = geo[anchor]
-                let width: CGFloat = open == .spaces ? 232 : 260
-                let x = max(8, min(button.midX - width / 2, geo.size.width - width - 8))
+                let width: CGFloat = switch open {
+                case .spaces: 232
+                case .folder: 260
+                case .history: 300
+                }
+                // History lists hang from the button's left edge, like a menu; the others are centred.
+                let left = if case .history = open { button.minX } else { button.midX - width / 2 }
+                let x = max(8, min(left, geo.size.width - width - 8))
                 let top = button.maxY + 6
                 let maxHeight = max(120, min(360, geo.size.height - top - 10))
                 ZStack(alignment: .topLeading) {
@@ -703,6 +844,10 @@ struct StripDropdownLayer: View {
         case .folder(let id):
             if let folder = state.spaces.flatMap({ $0.folders }).first(where: { $0.id == id }) {
                 card(width: width, maxHeight: maxHeight) { FolderStripMenu(folder: folder) }
+            }
+        case .history(let forward):
+            if let tab = state.selectedTab {
+                card(width: width, maxHeight: maxHeight) { HistoryStripMenu(tab: tab, forward: forward) }
             }
         }
     }

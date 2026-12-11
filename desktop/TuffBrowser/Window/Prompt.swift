@@ -109,6 +109,7 @@ enum PromptPresenter {
         guard let (_, continuation) = current else { return }
         current = nil
         let state = currentState
+        currentState = .shared
         let live = state.prompt
         let result = PromptResult(
             confirmed: confirmed,
@@ -132,12 +133,41 @@ enum PromptPresenter {
         continuation.resume(returning: PromptResult(confirmed: false, fields: prompt.fields.map(\.text), checked: prompt.checked))
     }
 
+    /// Cancels every card currently shown or queued for a closing window so it can't block
+    /// cards in other windows.
+    static func withdrawAll(for state: BrowserState) {
+        var removed: [(Prompt, CheckedContinuation<PromptResult, Never>)] = []
+        queue.removeAll { entry in
+            if entry.0.host == .browser && entry.0.browser === state {
+                removed.append(entry)
+                return true
+            }
+            return false
+        }
+        for (prompt, continuation) in removed {
+            continuation.resume(returning: PromptResult(
+                confirmed: false, fields: prompt.fields.map(\.text), checked: prompt.checked
+            ))
+        }
+        guard let (_, continuation) = current, currentState === state else { return }
+        current = nil
+        currentState = .shared
+        let live = state.prompt
+        state.prompt = nil
+        continuation.resume(returning: PromptResult(
+            confirmed: false,
+            fields: live?.fields.map(\.text) ?? [],
+            checked: live?.checked ?? false,
+            selectedChoiceID: live?.selectedChoiceID
+        ))
+        showNext()
+    }
+
     private static func showNext() {
         guard current == nil, !queue.isEmpty else { return }
         let (prompt, continuation) = queue.removeFirst()
         // Settings belongs to the main window's state, so its cards are drawn from there.
         let state = prompt.host == .settings ? BrowserState.shared : (prompt.browser ?? BrowserState.active)
-        currentState = state
         let host: NSWindow? = switch prompt.host {
         case .browser: state.window
         case .settings: AppDelegate.shared?.visibleSettingsWindow ?? state.window
@@ -158,6 +188,7 @@ enum PromptPresenter {
             showNext()
             return
         }
+        currentState = state
         current = (prompt.id, continuation)
         NSApp.activate(ignoringOtherApps: true)
         window.makeKeyAndOrderFront(nil)

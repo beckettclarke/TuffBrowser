@@ -49,16 +49,13 @@ struct PageMenu: View {
     private var main: some View {
         let tab = state.selectedTab
         let canCapture = tab?.isAwake == true && tab?.webView != nil && tab?.pdf == nil
-        // Sized from the menu's width rather than left to the layout, which let the tiles shrink
-        // to their icons after coming back from a sub-page.
-        let count = AppSettings.shared.privacy.blockAds ? 5 : 4
-        let side = ((width - 24) - 6 * CGFloat(count - 1)) / CGFloat(count)
+        let tileWidth = ((width - 24) - 6 * 3) / 4
         return VStack(alignment: .leading, spacing: 14) {
             if kind != .extensions {
-                pageActions(tab: tab, canCapture: canCapture, side: side)
+                pageActions(tab: tab, canCapture: canCapture, tileWidth: tileWidth)
             }
 
-            if kind != .toolbar, !state.isPrivate {
+            if kind != .toolbar, !state.isPrivate || extensions.hasIncognitoExtensions {
                 PageMenuExtensions(close: closeThen)
             }
 
@@ -72,14 +69,16 @@ struct PageMenu: View {
         }
     }
 
-    private func pageActions(tab: Tab?, canCapture: Bool, side: CGFloat) -> some View {
-        HStack(spacing: 6) {
-            PageMenuTile(side: side, symbol: "camera", help: "Screenshot", disabled: !canCapture) {
+    private func pageActions(tab: Tab?, canCapture: Bool, tileWidth: CGFloat) -> some View {
+        let columns = Array(repeating: GridItem(.fixed(tileWidth), spacing: 6), count: 4)
+        let tileHeight: CGFloat = 36
+        return LazyVGrid(columns: columns, spacing: 6) {
+            PageMenuTile(width: tileWidth, height: tileHeight, symbol: "camera", help: "Screenshot  ⇧⌘2", disabled: !canCapture) {
                 withAnimation(Motion.snappy) { page = .screenshot }
             }
             let reading = tab?.reader != nil
             PageMenuTile(
-                side: side,
+                width: tileWidth, height: tileHeight,
                 symbol: reading ? "doc.plaintext.fill" : "doc.plaintext",
                 help: reading ? "Exit Reader Mode  ⌥⌘R" : "Reader Mode  ⌥⌘R",
                 disabled: !reading && tab?.canUseReader != true,
@@ -89,7 +88,7 @@ struct PageMenu: View {
             }
             let translated = tab?.translation != nil
             PageMenuTile(
-                side: side,
+                width: tileWidth, height: tileHeight,
                 symbol: "translate",
                 help: translated ? "Show Original" : "Translate to \(PageTranslation.name(of: PageTranslation.preferredTarget))",
                 disabled: !(tab?.isAwake ?? false) || tab?.pdf != nil || tab?.url == nil,
@@ -97,11 +96,23 @@ struct PageMenu: View {
             ) {
                 closeThen { tab?.toggleTranslation() }
             }
+            let assistantOpen = tab?.pageAssistant != nil
+            PageMenuTile(
+                width: tileWidth, height: tileHeight,
+                symbol: "sparkles",
+                help: assistantOpen ? "Close Page Summary" : "Summarize & Ask About This Page",
+                disabled: !(tab?.isAwake ?? false) || tab?.pdf != nil || tab?.url == nil,
+                active: assistantOpen
+            ) {
+                closeThen {
+                    if tab?.pageAssistant != nil { tab?.closePageAssistant() } else { tab?.openPageAssistant() }
+                }
+            }
             if AppSettings.shared.privacy.blockAds {
                 let host = tab?.url?.host
                 let allowed = ContentBlocker.shared.isAllowed(host: host)
                 PageMenuTile(
-                    side: side,
+                    width: tileWidth, height: tileHeight,
                     symbol: allowed ? "shield.slash" : "shield.lefthalf.filled",
                     help: allowed ? "Block Ads on This Site" : "Allow Ads on This Site",
                     disabled: host == nil || tab?.pdf != nil
@@ -115,7 +126,17 @@ struct PageMenu: View {
                 }
             }
             PageMenuTile(
-                side: side,
+                width: tileWidth, height: tileHeight,
+                symbol: "wand.and.stars",
+                help: "Zap Element on This Site",
+                disabled: !(tab?.isAwake ?? false) || tab?.pdf != nil || tab?.url?.host == nil
+            ) {
+                closeThen {
+                    if let tab { SiteMods.shared.startZapper(in: tab) }
+                }
+            }
+            PageMenuTile(
+                width: tileWidth, height: tileHeight,
                 symbol: tab?.isInPictureInPicture == true ? "pip.exit" : "pip.enter",
                 help: tab?.isInPictureInPicture == true ? "Exit Picture in Picture" : "Picture in Picture",
                 disabled: !(tab?.isAwake ?? false)
@@ -125,6 +146,14 @@ struct PageMenu: View {
                         if outcome == .none { state.show(Toast(symbol: "pip", text: "No video to play in Picture in Picture")) }
                     }
                 }
+            }
+            PageMenuTile(
+                width: tileWidth, height: tileHeight,
+                symbol: "square.and.arrow.up",
+                help: "Share Page",
+                disabled: tab?.url == nil
+            ) {
+                closeThen { state.shareCurrentPage() }
             }
         }
     }
@@ -148,11 +177,11 @@ struct PageMenu: View {
 
 }
 
-/// A square button in the menu's top row. The row shares its width between however many tiles
-/// it has, and each tile stays square at that width.
+/// An action tile in the menu's top grid.
 private struct PageMenuTile: View {
     @Environment(\.accent) private var accent
-    let side: CGFloat
+    let width: CGFloat
+    let height: CGFloat
     let symbol: String
     let help: String
     var disabled = false
@@ -167,7 +196,7 @@ private struct PageMenuTile: View {
             Image(systemName: symbol)
                 .font(.system(size: 13.5, weight: .medium))
                 .foregroundStyle(.primary.opacity(disabled ? 0.28 : 0.88))
-                .frame(width: side, height: side)
+                .frame(width: width, height: height)
                 .background(
                     shape.fill(active
                         ? AnyShapeStyle(accent.opacity(hovering ? 0.34 : 0.26))
