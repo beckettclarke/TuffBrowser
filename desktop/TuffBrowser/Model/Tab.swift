@@ -618,6 +618,7 @@ final class Tab: NSObject, Identifiable {
     private static let contentEditableTrackingSource = """
     (() => {
       const initial = new WeakMap(), dirty = new WeakSet();
+      const textOf = (el) => ((el.innerText || el.textContent || '').replace(/[\\u200B-\\u200D\\uFEFF]/g, '').trim());
       // Runs on every keystroke and focus change. `isContentEditable` can bring style up to date,
       // so it is only asked inside a [contenteditable] (the only kind `unsavedInputScript` looks
       // at); text fields, the usual target, leave at once.
@@ -630,26 +631,33 @@ final class Tab: NSObject, Identifiable {
       };
       const remember = (event) => {
         const el = editor(event.target);
-        if (el && !initial.has(el)) initial.set(el, el.innerHTML);
+        if (el && !initial.has(el)) initial.set(el, textOf(el));
       };
       document.addEventListener('focusin', remember, true);
       document.addEventListener('beforeinput', remember, true);
       document.addEventListener('input', (event) => {
         const el = editor(event.target);
         if (!el) return;
-        if (!initial.has(el) || el.innerHTML !== initial.get(el)) dirty.add(el);
+        const current = textOf(el);
+        // Empty editors (e.g., a chat composer after pressing Enter) have no unsaved text even if
+        // frameworks like Slate/ProseMirror leave empty wrapper markup that differs from initial HTML.
+        if (current.length > 0 && (!initial.has(el) || current !== initial.get(el))) dirty.add(el);
         else dirty.delete(el);
       }, true);
-      Object.defineProperty(window, '__tuffContentEditableDirty', { value: (el) => dirty.has(el) });
+      Object.defineProperty(window, '__tuffContentEditableDirty', {
+        value: (el) => dirty.has(el) && textOf(el).length > 0
+      });
     })()
     """
 
     static let unsavedInputScript = """
     (() => {
-      const skip = new Set(['hidden', 'submit', 'button', 'reset', 'image', 'file', 'checkbox', 'radio', 'range', 'color']);
+      const skip = new Set(['hidden', 'submit', 'button', 'reset', 'image', 'file', 'checkbox', 'radio', 'range', 'color', 'search']);
       for (const el of document.querySelectorAll('textarea, input')) {
         if (skip.has((el.type || '').toLowerCase()) || el.disabled || el.readOnly) continue;
-        if (el.value && el.value !== el.defaultValue) return true;
+        const role = (el.getAttribute('role') || '').toLowerCase();
+        if (role === 'searchbox' || role === 'combobox' || el.closest('[role="search"]')) continue;
+        if (el.value && el.value.trim().length > 0 && el.value !== el.defaultValue) return true;
       }
       for (const el of document.querySelectorAll('[contenteditable]')) {
         if (el.isContentEditable && window.__tuffContentEditableDirty && window.__tuffContentEditableDirty(el)) return true;

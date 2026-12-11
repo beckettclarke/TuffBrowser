@@ -1171,9 +1171,18 @@ enum ExtensionCompat {
         const isEvent = (event) => event && typeof event === 'object' && typeof event.addListener === 'function';
         // tabId -> { page: WebKit's id for the page frame, urls: Map(frameId -> document URL) }
         const frames = new Map();
+        const maxTrackedTabs = 256;
+        const maxFramesPerTab = 256;
         const tabFrames = (tabId) => {
           let entry = frames.get(tabId);
-          if (!entry) { entry = { page: undefined, urls: new Map() }; frames.set(tabId, entry); }
+          if (!entry) {
+            if (frames.size >= maxTrackedTabs) {
+              const oldest = frames.keys().next().value;
+              if (oldest !== undefined) frames.delete(oldest);
+            }
+            entry = { page: undefined, urls: new Map() };
+            frames.set(tabId, entry);
+          }
           return entry;
         };
         const isDocument = (details) => details.type === 'main_frame' || details.type === 'sub_frame';
@@ -1187,10 +1196,19 @@ enum ExtensionCompat {
         const observe = (details) => {
           if (!details || typeof details.tabId !== 'number' || details.tabId < 0 || !isDocument(details)) return;
           if (details.frameId === 0) {
+            if (!frames.has(details.tabId) && frames.size >= maxTrackedTabs) {
+              const oldest = frames.keys().next().value;
+              if (oldest !== undefined) frames.delete(oldest);
+            }
             frames.set(details.tabId, { page: undefined, urls: new Map([[0, details.url]]) });
           } else if (typeof details.frameId === 'number') {
             const entry = tabFrames(details.tabId);
             parentOf(entry, details.parentFrameId);
+            if (!entry.urls.has(details.frameId) && entry.urls.size >= maxFramesPerTab) {
+              for (const k of entry.urls.keys()) {
+                if (k !== 0) { entry.urls.delete(k); break; }
+              }
+            }
             entry.urls.set(details.frameId, details.url);
           }
         };
@@ -1303,14 +1321,20 @@ enum ExtensionCompat {
             const wrappers = new Map();
             const tolerant = (listener, filter, ...rest) => {
               if (typeof listener !== 'function') return addListener(listener, filter, ...rest);
-              startTracking(webRequest, root);
+              // Only attach the `<all_urls>` frame tracker when the extension actually observes
+              // subframes or subresources. Extensions that only watch `onAuthRequired` or
+              // `main_frame` redirects (such as 1Password) would otherwise have their MV3 service
+              // worker woken on every page and iframe load just to populate unused frame URLs.
+              const needsFrameTracking = name !== 'onAuthRequired'
+                && (!filter || typeof filter !== 'object' || !Array.isArray(filter.types) || filter.types.some((t) => t !== 'main_frame'));
+              if (needsFrameTracking) startTracking(webRequest, root);
               const blocking = ignored.custom && rest.some((options) => Array.isArray(options) && (options.includes('blocking') || options.includes('asyncBlocking')));
               let wanted = null;
               if (filter && typeof filter === 'object' && Array.isArray(filter.types)) {
                 wanted = new Set(filter.types);
-                if (wanted.has('main_frame') !== wanted.has('sub_frame')) {
-                  filter = Object.assign({}, filter, { types: [...new Set([...filter.types, 'main_frame', 'sub_frame'])] });
-                } else {
+                if (wanted.has('sub_frame') && !wanted.has('main_frame')) {
+                  filter = Object.assign({}, filter, { types: [...new Set([...filter.types, 'main_frame'])] });
+                } else if (!(wanted.has('main_frame') && !wanted.has('sub_frame'))) {
                   wanted = null;
                 }
               }

@@ -760,6 +760,12 @@ final class FaviconStore {
         }
     }
 
+    /// Drops decoded favicons from memory under memory pressure; disk files stay intact.
+    func trimMemory() {
+        memory.removeAllObjects()
+        pageMemory.removeAllObjects()
+    }
+
     /// Page / section key → the icon key it showed last (`pages.json`).
     private var pages: [String: PageIcon] = [:]
     private var pagesLoaded = false

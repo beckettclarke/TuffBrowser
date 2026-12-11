@@ -98,7 +98,7 @@ final class ExtensionManager: NSObject {
     @ObservationIgnored private var privateWindowAdapters: [ObjectIdentifier: BrowserWindowAdapter] = [:]
     @ObservationIgnored private(set) var contexts: [String: WKWebExtensionContext] = [:]
     @ObservationIgnored private let anchors = NSMapTable<NSString, NSView>.strongToWeakObjects()
-    @ObservationIgnored private var nativePorts: [ObjectIdentifier: NativeMessagingHost] = [:]
+    @ObservationIgnored private var nativePorts: [ObjectIdentifier: (extensionID: String, host: NativeMessagingHost)] = [:]
     /// Hidden pages that open WebSockets for extensions' service workers (see ExtensionCompat).
     @ObservationIgnored private var socketRelays: [String: SocketRelay] = [:]
     @ObservationIgnored private var started = false
@@ -159,6 +159,7 @@ final class ExtensionManager: NSObject {
             self?.firstPageDidFinish()
         }
         scheduleUpdateChecks()
+        ExtensionMemoryMonitor.shared.start()
     }
 
     /// Called once the first tab finishes loading so extension background pages don't compete
@@ -547,6 +548,10 @@ final class ExtensionManager: NSObject {
             ExtensionEventPush.shared.emit("runtime.onSuspend", args: [], to: id)
         }
         socketRelays.removeValue(forKey: id)?.stop()
+        for (portKey, entry) in nativePorts where entry.extensionID == id {
+            entry.host.stop()
+            nativePorts.removeValue(forKey: portKey)
+        }
         deferredBackgroundIDs.remove(id)
         ExtensionSystem.shared.extensionUnloaded(id)
         ExtensionNotifications.shared.extensionUnloaded(id)
@@ -637,6 +642,44 @@ final class ExtensionManager: NSObject {
             await self.clearCaches(forExtension: id)
             await self.load(record, reloaded: true)
         }
+    }
+
+    /// Whether an extension is idle enough to recycle its WebContent process without disrupting
+    /// visible UI, active debugging, screen capture, or an in-flight WebAuthn prompt.
+    func canSafelyRecycle(id: String) -> Bool {
+        guard contexts[id] != nil, !loading.contains(id) else { return false }
+        if openPopups[id] != nil { return false }
+        if SidePanelManager.shared.isShowing, SidePanelManager.shared.openID == id { return false }
+        if ExtensionDebugger.shared.isDebugging(extensionID: id) { return false }
+        if ExtensionCapture.shared.hasActiveCapture(extensionID: id) { return false }
+        if ExtensionWebAuthn.shared.hasPendingRequest(extensionID: id) { return false }
+        if browser.allTabs.contains(where: {
+            $0.isAwake && browser.isOnScreen($0) && context(forPage: $0.url)?.uniqueIdentifier == id
+        }) {
+            return false
+        }
+        return true
+    }
+
+    /// Unloads and restarts an idle extension whose WebKit WebContent process has leaked past the
+    /// memory ceiling, freeing its process cleanly without clearing its persisted storage.
+    func recycleForMemory(id: String, footprintMB: Int) {
+        guard let record = records.first(where: { $0.id == id }), record.enabled, canSafelyRecycle(id: id) else { return }
+        NSLog("Tuff: recycling extension \(record.name) (memory footprint \(footprintMB) MB)")
+        trace("recycling \(record.name) for memory (\(footprintMB) MB)")
+        unload(id)
+        guard shouldRun(record) else { return }
+        Task { @MainActor in
+            // Let WebKit finish terminating the old extension WebContent process before loading a fresh one.
+            try? await Task.sleep(nanoseconds: 500_000_000)
+            guard let current = self.records.first(where: { $0.id == id }),
+                  current.enabled, self.shouldRun(current), self.contexts[id] == nil else { return }
+            await self.load(current, reloaded: true)
+        }
+    }
+
+    func checkMemoryPressure(critical: Bool) {
+        ExtensionMemoryMonitor.shared.checkNow(underPressure: true)
     }
 
     @MainActor
@@ -1888,7 +1931,7 @@ extension ExtensionManager: WKWebExtensionControllerDelegate {
             return
         }
         let key = ObjectIdentifier(port)
-        nativePorts[key] = host
+        nativePorts[key] = (extensionID: extensionContext.uniqueIdentifier, host: host)
         host.onMessage = { [weak port] message in port?.sendMessage(message, completionHandler: nil) }
         host.onExit = { [weak self, weak port] error in
             port?.disconnect(throwing: error)

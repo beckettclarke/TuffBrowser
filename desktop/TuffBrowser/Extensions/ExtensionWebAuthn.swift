@@ -33,6 +33,10 @@ final class ExtensionWebAuthn: NSObject {
     private let controllers = NSHashTable<WKUserContentController>.weakObjects()
     private var installedScript: WKUserScript?
     private var pending: [Int: PendingRequest] = [:]
+
+    func hasPendingRequest(extensionID: String) -> Bool {
+        attachedExtensionID == extensionID && !pending.isEmpty
+    }
     private var nextRequestID = 1
     private var workspaceObservers: [NSObjectProtocol] = []
 

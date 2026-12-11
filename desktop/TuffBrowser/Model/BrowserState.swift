@@ -1853,10 +1853,29 @@ final class BrowserState {
 
     // MARK: Tab sleeping
 
+    /// Scales how many background tabs may stay awake concurrently to the Mac's physical RAM.
+    static func maxAwakeBackgroundTabs(physicalMemory: UInt64) -> Int {
+        let gib: UInt64 = 1024 * 1024 * 1024
+        if physicalMemory <= 8 * gib { return 6 }
+        if physicalMemory <= 16 * gib { return 12 }
+        return 20
+    }
+
+    /// Physical footprint ceiling above which an idle background tab is unloaded early so a single
+    /// heavy app (Google Docs, Discord, etc.) cannot starve the system.
+    static func heavyBackgroundTabBytes(physicalMemory: UInt64) -> UInt64 {
+        let gib: UInt64 = 1024 * 1024 * 1024
+        let mib: UInt64 = 1024 * 1024
+        if physicalMemory <= 8 * gib { return 640 * mib }
+        if physicalMemory <= 16 * gib { return 1024 * mib }
+        return 1536 * mib
+    }
+
     private func startSleepTimer() {
         guard sleepTimer == nil else { return }
         let t = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
             self?.sleepIdleTabs()
+            self?.sleepHeavyBackgroundTabs()
             self?.enforceAwakeTabLimit()
         }
         t.tolerance = 10
@@ -1869,13 +1888,19 @@ final class BrowserState {
         let source = DispatchSource.makeMemoryPressureSource(eventMask: [.warning, .critical], queue: .main)
         source.setEventHandler { [weak self] in
             guard let self else { return }
-            self.sleepForMemoryPressure(critical: self.memoryPressureSource?.data.contains(.critical) == true)
+            let critical = self.memoryPressureSource?.data.contains(.critical) == true
+            self.sleepForMemoryPressure(critical: critical)
         }
         memoryPressureSource = source
         source.resume()
     }
 
     private func sleepForMemoryPressure(critical: Bool) {
+        FaviconStore.shared.trimMemory()
+        FaviconColors.trimMemory()
+        if !isPrivate {
+            ExtensionManager.shared.checkMemoryPressure(critical: critical)
+        }
         let cutoff = Date().addingTimeInterval(-5 * 60)
         let candidates = allTabs
             .filter { $0.isAwake && !isOnScreen($0) && !$0.isBusy }
@@ -1888,6 +1913,12 @@ final class BrowserState {
             targets = idle.isEmpty ? Array(candidates.prefix((candidates.count + 1) / 2)) : idle
         }
         for tab in targets {
+            // Under critical memory pressure, background tabs idle for at least 5 minutes are
+            // unloaded even if a web app (e.g. Google Docs) keeps a contenteditable node dirty.
+            if critical && tab.lastActive < cutoff {
+                tab.sleep()
+                continue
+            }
             tab.checkUnsavedInput { [weak self, weak tab] unsaved in
                 guard let self, let tab, !unsaved, tab.isAwake, !self.isOnScreen(tab), !tab.isBusy else { return }
                 tab.sleep()
@@ -1895,10 +1926,33 @@ final class BrowserState {
         }
     }
 
+    /// Unloads idle background tabs whose WebContent process has grown past the RAM-scaled ceiling.
+    private func sleepHeavyBackgroundTabs() {
+        let limit = Self.heavyBackgroundTabBytes(physicalMemory: ProcessInfo.processInfo.physicalMemory)
+        let idleCutoff = Date().addingTimeInterval(-5 * 60)
+        let forceCutoff = Date().addingTimeInterval(-2 * 3600)
+        for tab in allTabs where tab.isAwake && !isOnScreen(tab) && !tab.isBusy && tab.lastActive < idleCutoff {
+            guard let webView = tab.webView,
+                  let pid = ProcessMemory.webContentPID(of: webView),
+                  let bytes = ProcessMemory.physicalFootprint(pid: pid),
+                  bytes >= limit else { continue }
+            if tab.lastActive < forceCutoff {
+                tab.sleep()
+                continue
+            }
+            tab.checkUnsavedInput { [weak self, weak tab] unsaved in
+                guard let self, let tab, !unsaved, tab.isAwake, !self.isOnScreen(tab), !tab.isBusy,
+                      tab.lastActive < idleCutoff else { return }
+                tab.sleep()
+            }
+        }
+    }
+
     /// Keeps a burst of background tabs from retaining an unbounded number of web processes.
     private func enforceAwakeTabLimit() {
+        let maxAwake = Self.maxAwakeBackgroundTabs(physicalMemory: ProcessInfo.processInfo.physicalMemory)
         let background = allTabs.filter { $0.isAwake && !isOnScreen($0) }
-        let overflow = background.count - 20
+        let overflow = background.count - maxAwake
         guard overflow > 0 else { return }
         let cutoff = Date().addingTimeInterval(-2 * 60)
         let candidates = background
@@ -1921,7 +1975,15 @@ final class BrowserState {
         let minutes = settings.general.sleepAfterMinutes
         guard minutes > 0 else { return }
         let cutoff = Date().addingTimeInterval(-Double(minutes) * 60)
+        // Auto-saving web apps (Google Docs, Notion, etc.) keep `[contenteditable]` dirty forever;
+        // once a background tab has been untouched for at least 2 hours (or twice the sleep window),
+        // unload it anyway unless it is actively busy (audio, call, PiP, dialog).
+        let forceCutoff = Date().addingTimeInterval(-Double(max(minutes * 2, 120)) * 60)
         for tab in allTabs where tab.isAwake && !isOnScreen(tab) && !tab.isBusy && tab.lastActive < cutoff {
+            if tab.lastActive < forceCutoff {
+                tab.sleep()
+                continue
+            }
             // Text typed into the page and not sent yet would be lost; such a tab stays awake.
             tab.checkUnsavedInput { [weak self, weak tab] unsaved in
                 guard let self, let tab, !unsaved, tab.isAwake, !self.isOnScreen(tab), !tab.isBusy,

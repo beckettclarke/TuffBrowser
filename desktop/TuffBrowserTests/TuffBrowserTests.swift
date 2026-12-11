@@ -1005,7 +1005,99 @@ final class BrowserRegressionTests: XCTestCase {
         """)
         value = await dirty()
         XCTAssertFalse(value)
+
+        // Cleared rich-text editors (like Discord's Slate box after hitting Enter) leave empty
+        // wrapper markup / zero-width spaces and must not trap a background tab awake forever.
+        await run("""
+        var editor = document.getElementById('editor');
+        editor.innerHTML = 'Draft message';
+        editor.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText' }));
+        editor.innerHTML = '<span data-slate-zero-width="n">\\u200B<br></span>';
+        editor.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'deleteContentBackward' }));
+        """)
+        value = await dirty()
+        XCTAssertFalse(value)
+
+        // Search inputs are excluded from unsaved-form protection.
+        await run("""
+        var search = document.createElement('input');
+        search.type = 'search';
+        search.value = 'query';
+        document.body.appendChild(search);
+        """)
+        value = await dirty()
+        XCTAssertFalse(value)
         view.navigationDelegate = nil
+    }
+
+    func testMemoryThresholdsScaleWithPhysicalRAM() {
+        let gib: UInt64 = 1024 * 1024 * 1024
+        let mib: UInt64 = 1024 * 1024
+
+        XCTAssertEqual(ExtensionMemoryMonitor.limitBytes(physicalMemory: 8 * gib, underPressure: false), 384 * mib)
+        XCTAssertEqual(ExtensionMemoryMonitor.limitBytes(physicalMemory: 8 * gib, underPressure: true), 256 * mib)
+        XCTAssertEqual(ExtensionMemoryMonitor.limitBytes(physicalMemory: 16 * gib, underPressure: false), 512 * mib)
+        XCTAssertEqual(ExtensionMemoryMonitor.limitBytes(physicalMemory: 32 * gib, underPressure: false), 768 * mib)
+
+        XCTAssertEqual(BrowserState.maxAwakeBackgroundTabs(physicalMemory: 8 * gib), 6)
+        XCTAssertEqual(BrowserState.maxAwakeBackgroundTabs(physicalMemory: 16 * gib), 12)
+        XCTAssertEqual(BrowserState.maxAwakeBackgroundTabs(physicalMemory: 32 * gib), 20)
+
+        XCTAssertEqual(BrowserState.heavyBackgroundTabBytes(physicalMemory: 8 * gib), 640 * mib)
+        XCTAssertEqual(BrowserState.heavyBackgroundTabBytes(physicalMemory: 16 * gib), 1024 * mib)
+
+        let ownFootprint = ProcessMemory.physicalFootprint(pid: getpid())
+        XCTAssertNotNil(ownFootprint)
+        XCTAssertGreaterThan(ownFootprint ?? 0, 0)
+    }
+
+    func testWebRequestShimSkipsFrameTrackerForAuthAndMainFrameOnlyListeners() throws {
+        let context = try XCTUnwrap(JSContext())
+        context.evaluateScript("""
+        var self = this;
+        var globalThis = this;
+        var location = { protocol: 'chrome-extension:', href: 'chrome-extension://test/bg.js' };
+        var makeEvent = () => {
+          const list = [];
+          return {
+            addListener: (fn, filter) => list.push({ fn, filter }),
+            removeListener: (fn) => { const i = list.findIndex((x) => x.fn === fn); if (i >= 0) list.splice(i, 1); },
+            hasListener: (fn) => list.some((x) => x.fn === fn),
+            hasListeners: () => list.length > 0,
+            _list: list,
+          };
+        };
+        var chrome = {
+          tabs: {
+            create: () => Promise.reject(new Error('__tuff_api__:{"value":null}')),
+            onRemoved: makeEvent(),
+          },
+          runtime: { onMessage: makeEvent(), getManifest: () => ({}) },
+          webRequest: {
+            onBeforeRequest: makeEvent(),
+            onBeforeRedirect: makeEvent(),
+            onBeforeSendHeaders: makeEvent(),
+            onAuthRequired: makeEvent(),
+          },
+        };
+        var browser = chrome;
+        """)
+        XCTAssertNil(context.exception)
+        context.evaluateScript(ExtensionCompat.shim)
+        XCTAssertNil(context.exception)
+
+        context.evaluateScript("""
+        chrome.webRequest.onAuthRequired.addListener(() => {}, { urls: ['<all_urls>'] }, ['asyncBlocking']);
+        chrome.webRequest.onBeforeRedirect.addListener(() => {}, { urls: ['<all_urls>'], types: ['main_frame'] });
+        var beforeReqCountAfterMainFrameOnly = chrome.webRequest.onBeforeRequest._list.length;
+        var redirectTypes = JSON.stringify(chrome.webRequest.onBeforeRedirect._list[0].filter.types);
+        chrome.webRequest.onBeforeSendHeaders.addListener(() => {}, { urls: ['<all_urls>'], types: ['xmlhttprequest'] });
+        var beforeReqCountAfterSubresource = chrome.webRequest.onBeforeRequest._list.length;
+        """)
+        XCTAssertNil(context.exception)
+        XCTAssertEqual(context.objectForKeyedSubscript("beforeReqCountAfterMainFrameOnly")?.toInt32(), 0)
+        XCTAssertEqual(context.objectForKeyedSubscript("redirectTypes")?.toString(), "[\"main_frame\"]")
+        XCTAssertEqual(context.objectForKeyedSubscript("beforeReqCountAfterSubresource")?.toInt32(), 1)
     }
 }
 

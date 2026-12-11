@@ -68,6 +68,11 @@ final class ExtensionCapture: NSObject, WKScriptMessageHandlerWithReply {
     private var captures: [String: ActiveCapture] = [:]
     /// Open `desktopCapture.chooseDesktopMedia` prompts keyed by `(extensionID, requestID)`.
     private var pendingDesktopPrompts: [String: UUID] = [:]
+
+    func hasActiveCapture(extensionID: String) -> Bool {
+        captures.values.contains { $0.extensionID == extensionID }
+            || pendingDesktopPrompts.keys.contains { $0.hasPrefix(extensionID + ":") }
+    }
     private let controllers = NSHashTable<WKUserContentController>.weakObjects()
     private var consumerScript: WKUserScript?
     private static let removeSelector = NSSelectorFromString("_removeUserScript:")

@@ -25,6 +25,10 @@ enum FaviconColors {
         return colors
     }
 
+    static func trimMemory() {
+        cache.removeAllObjects()
+    }
+
     private struct Bucket {
         var weight: CGFloat = 0
         var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0

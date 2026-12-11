@@ -123,6 +123,7 @@ final class ExtensionDebugger {
 
     var isActive: Bool { !sessions.isEmpty }
     func isDebugging(_ tab: Tab) -> Bool { sessions.contains { $0.tab === tab } }
+    func isDebugging(extensionID: String) -> Bool { sessions.contains { $0.extensionID == extensionID } }
     var backingWindowCount: Int { sessions.compactMap(\.backingWindow).count }
 
     // MARK: attach / detach / getTargets
