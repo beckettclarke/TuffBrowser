@@ -114,6 +114,9 @@ Every frame of every page pays for what Tuff injects, on top of what WebKit cost
   end, the total time, and the full output in `build/<label>.log`. It exits with xcodebuild's status, so a
   failed build stops `make run`.
 - `make run` builds and launches.
+- `make install` builds Release and copies it to `/Applications` (~3.5 min: whole-module optimisation
+  recompiles every file, plus a dSYM). `make install-fast` does the same but compiles only what changed
+  and skips the dSYM, in its own derived data (`build/FastRelease`). Releases (`release.sh`) don't use it.
 - `make web` serves `website/` locally at `http://127.0.0.1:4173`.
 - `make test` runs the unit tests (`TuffBrowserTests`). Under XCTest the host app opens no window and
   loads no profile (`App/main.swift`), so tests must not rely on `AppDelegate.shared`.

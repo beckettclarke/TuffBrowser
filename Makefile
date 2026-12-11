@@ -1,7 +1,7 @@
-.PHONY: gen build test run release install size icon clean web website website-assets
+.PHONY: gen build test run release install install-fast size icon clean web website website-assets
 
 ## Desktop app (macOS) — delegates to desktop/Makefile
-gen build test run release install size icon clean:
+gen build test run release install install-fast size icon clean:
 	@$(MAKE) -C desktop $@
 
 ## Serve the website locally on http://127.0.0.1:4173
