@@ -29,19 +29,23 @@ enum DebugHooks {
 
     /// Called by the page's context menu as it opens: logs its items, and picks the one a
     /// `rightclick` command named.
-    static func pickFromContextMenu(_ menu: NSMenu) {
-        guard ProcessInfo.processInfo.environment["TUFF_DEBUG_SCRIPT"] != nil else { return }
+    /// Returns whether it picked one (the menu then stays native, whatever the setting).
+    @discardableResult
+    static func pickFromContextMenu(_ menu: NSMenu) -> Bool {
+        guard ProcessInfo.processInfo.environment["TUFF_DEBUG_SCRIPT"] != nil else { return false }
         log("contextmenu \(menu.items.map(\.title).filter { !$0.isEmpty })")
-        guard let title = contextMenuPick else { return }
+        log("contextmenu ids \(menu.items.compactMap { $0.identifier?.rawValue })")
+        guard let title = contextMenuPick else { return false }
         contextMenuPick = nil
         guard let index = menu.items.firstIndex(where: { $0.title == title }) else {
             log("contextmenu: no item \(title)")
-            return
+            return false
         }
         DispatchQueue.main.async {
             menu.performActionForItem(at: index)
             menu.cancelTracking()
         }
+        return true
     }
 
     private static func log(_ line: String) {
@@ -162,6 +166,11 @@ enum DebugHooks {
             log("zoom \(tab?.url?.absoluteString ?? "-") tab=\(tab?.pageZoom ?? 0) view=\(tab?.webView?.pageZoom ?? 0)")
         case "load":
             if let url = URL(string: argument) { state.selectedTab?.load(url) }
+        case "taburl":
+            // taburl — the selected tab's address, its web view's, and the history's current item.
+            let tab = state.selectedTab
+            log("taburl tabs=\(state.allTabs.count) tab=\(tab?.url?.absoluteString ?? "-") view=\(tab?.webView?.url?.absoluteString ?? "-") "
+                + "item=\(tab?.webView?.backForwardList.currentItem?.url.absoluteString ?? "-") pending=\(tab?.pendingURL?.absoluteString ?? "-")")
         case "snap":
             snapshot(window: state.window, to: argument)
         case "favicon":
@@ -334,6 +343,31 @@ enum DebugHooks {
             state.closeSelectedTab()
         case "back":
             state.selectedTab?.goBack()
+        case "navmenu":
+            // navmenu back|forward [n] — logs the pages Back / Forward list when held, and with
+            // n, goes to the nth (from 0).
+            let parts = argument.split(separator: " ")
+            let steps = state.selectedTab?.historySteps(forward: parts.first == "forward") ?? []
+            log("navmenu \(steps.map(HistoryStripMenu.title))")
+            if parts.count > 1, let n = Int(parts[1]), steps.indices.contains(n) {
+                state.selectedTab?.go(to: steps[n])
+            }
+        case "mouse":
+            // mouse down|drag|up x y — one left-button event at a window point (origin bottom-left),
+            // posted through the event queue (a press held across `wait`s, as in a hold).
+            let parts = argument.split(separator: " ")
+            let types: [Substring: NSEvent.EventType] = ["down": .leftMouseDown, "drag": .leftMouseDragged, "up": .leftMouseUp]
+            if parts.count == 3, let type = types[parts[0]], let x = Double(parts[1]), let y = Double(parts[2]),
+               let window = state.window,
+               let event = NSEvent.mouseEvent(
+                   with: type, location: NSPoint(x: x, y: y), modifierFlags: [],
+                   timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                   context: nil, eventNumber: 0, clickCount: 1, pressure: type == .leftMouseUp ? 0 : 1
+               ) {
+                let hit = window.contentView?.superview?.hitTest(NSPoint(x: x, y: y))
+                log("mouse \(parts[0]) hit=\(hit.map { String(describing: Swift.type(of: $0)) } ?? "nil") movable=\(window.isMovable) key=\(window.isKeyWindow) height=\(window.frame.height)")
+                NSApp.postEvent(event, atStart: false)
+            }
         case "reopen":
             state.reopenClosedTab()
         case "history":
@@ -725,7 +759,7 @@ enum DebugHooks {
         case "historymenu":
             // historymenu — fills the History menu as if it opened, and logs its items.
             if let menu = NSApp.mainMenu?.item(withTitle: "History")?.submenu {
-                HistoryMenuFiller.shared.menuNeedsUpdate(menu)
+                HistoryMenuFiller.shared.populate(menu)
                 let closed = menu.item(withTitle: "Recently Closed")?.submenu?.items.map(\.title) ?? []
                 log("historymenu items=\(menu.items.map { $0.isSeparatorItem ? "—" : $0.title }) closed=\(closed)")
             }
@@ -799,6 +833,53 @@ enum DebugHooks {
                 DispatchQueue.main.async { run(rest2) }
             }
             return
+        case "loadstat":
+            // loadstat <url> — opens a tab, waits for the page to finish, and logs how long it took,
+            // the CPU time its web process has used, and the page's own timings; then closes the tab.
+            guard let url = URL(string: argument) else { break }
+            let rest2 = rest
+            let start = CACurrentMediaTime()
+            let tab = state.newTab(url: url)
+            var observation: NSKeyValueObservation?
+            var began = false
+            observation = tab.webView?.observe(\.isLoading, options: [.initial, .new]) { view, _ in
+                if view.isLoading { began = true; return }
+                guard began else { return }
+                observation?.invalidate()
+                observation = nil
+                let finish = (CACurrentMediaTime() - start) * 1000
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
+                    let pid = (view.value(forKey: "_webProcessIdentifier") as? NSNumber)?.int32Value ?? 0
+                    let cpu = PerfProbe.cpuMillis(of: pid)
+                    view.evaluateJavaScript(PerfProbe.pageTimings) { result, _ in
+                        log(String(format: "loadstat %@ finish=%.0f cpu=%.0f page=%@", url.lastPathComponent, finish, cpu, "\(result ?? "nil")"))
+                        state.close(tab)
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { run(rest2) }
+                    }
+                }
+            }
+            return
+        case "launchclock":
+            // launchclock — how long after the process started each step of launching came.
+            log("launchclock " + LaunchClock.report())
+        case "blockerscripts":
+            // blockerscripts — which of the blocker's scripts and lists the selected tab carries.
+            if let controller = state.selectedTab?.webView?.configuration.userContentController {
+                log("blockerscripts " + ContentBlocker.shared.debugSummary(of: controller) + " userScripts=\(controller.userScripts.count)")
+            }
+        case "dumpscripts":
+            // dumpscripts <folder> — writes the user scripts of the selected tab, one file each.
+            guard let controller = state.selectedTab?.webView?.configuration.userContentController else { break }
+            try? FileManager.default.createDirectory(atPath: argument, withIntermediateDirectories: true)
+            var lines: [String] = []
+            for (index, script) in controller.userScripts.enumerated() {
+                let world = (script.value(forKey: "_contentWorld") as? WKContentWorld).map { $0 === WKContentWorld.page ? "page" : ($0.name ?? "client") } ?? "?"
+                let name = String(format: "%02d", index) + ".js"
+                try? script.source.write(toFile: argument + "/" + name, atomically: true, encoding: .utf8)
+                lines.append("\(name)\t\(script.injectionTime == .atDocumentStart ? "start" : "end")\t\(script.isForMainFrameOnly ? "main" : "all")\t\(world)\t\(script.source.utf16.count)")
+            }
+            try? lines.joined(separator: "\n").write(toFile: argument + "/index.tsv", atomically: true, encoding: .utf8)
+            log("dumpscripts \(lines.count) scripts -> \(argument)")
         case "pattern":
             // pattern — puts a high-contrast test pattern behind the window, to judge the glass.
             PerfProbe.showPattern(behind: state.window)
@@ -1118,6 +1199,52 @@ enum DebugHooks {
                         window.sendEvent(event)
                     }
                 }
+            }
+        case "rightmenu":
+            // rightmenu native|tuff — which right-click menu pages get; rightmenu list — the
+            // open Tuff card's rows; rightmenu pick <title> — chooses one; rightmenu key <code>.
+            let words = argument.split(separator: " ", maxSplits: 1).map(String.init)
+            let card = state.pageContextMenu
+            switch words.first ?? "" {
+            case "native": AppSettings.shared.behavior.nativeContextMenu = true
+            case "tuff": AppSettings.shared.behavior.nativeContextMenu = false
+            case "downloads":
+                // rightmenu downloads <folder> — where downloads go (not saved under TUFF_DATA_DIR).
+                AppSettings.shared.downloads.folderPath = words.count > 1 ? words[1] : ""
+            case "list":
+                let rows = card.map { $0.entries(at: $0.activeLevel) }?.map { entry -> String in
+                    switch entry {
+                    case .divider: "—"
+                    case .icons(let items): "[icons \(items.map { PageContextMenu.title(of: $0) + "<" + PageContextMenu.iconSymbol(for: $0) + ">" + (PageContextMenu.isEnabled($0) ? "" : "(off)") })]"
+                    case .header(let title): "[\(title)]"
+                    case .item(let item):
+                        "\(PageContextMenu.title(of: item))\(PageContextMenu.isEnabled(item) ? "" : " (off)")\(item.hasSubmenu ? " ›" : "") <\(PageContextMenu.symbol(for: item) ?? "-")>"
+                    }
+                }
+                log("rightmenu \(card == nil ? "closed" : "open at \(card!.point) level=\(card!.activeLevel) highlighted=\(card!.highlights[card!.activeLevel].map(String.init) ?? "-") cards=\(card!.cardFrames.sorted { $0.key < $1.key }.map { "\($0.value)" })") \(rows ?? [])")
+            case "pick", "open":
+                // pick clicks the row; open opens its submenu (a split row's click doesn't).
+                let title = words.count > 1 ? words[1] : ""
+                // The deepest open level that has it (the real pointer may have opened a submenu).
+                let found = card.flatMap { card in
+                    (0...card.activeLevel).reversed().lazy.compactMap { level in
+                        card.menu(at: level)?.items.first { PageContextMenu.title(of: $0) == title }.map { (level, $0) }
+                    }.first
+                }
+                guard let card, let (level, item) = found else {
+                    log("rightmenu: no item \(title)")
+                    break
+                }
+                if words[0] == "open" { card.open(item, at: level) } else { card.choose(item, at: level) }
+            case "key":
+                let code = UInt16(words.count > 1 ? words[1] : "") ?? 0
+                if let card, let event = NSEvent.keyEvent(
+                    with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil,
+                    characters: "", charactersIgnoringModifiers: "", isARepeat: false, keyCode: code
+                ) {
+                    log("rightmenu key \(code) used=\(card.handleKey(event))")
+                }
+            default: break
             }
         case "resolve":
             // resolve <text> — what typing it in the command bar would open.

@@ -46,9 +46,23 @@
   the tries measured.
 - Rows and tiles get `selected` from their list, not by asking `state.selectedTab`; views that
   change many times a second (`LoadingSpinner`, `LinkPreview`) read their own state so their parents don't re-run.
+- **Launching** (`App/Launch.swift`): AppKit loads the Writing Tools framework on the main thread to
+  decide about an Edit menu item (260–380 ms between the two launch callbacks), so `main` starts loading
+  it on another thread first. Letting the run loop turn between launch steps (so WebKit could get on
+  with the first page meanwhile) was tried and taken out: the window came 0.4 s later and the page no
+  sooner. `launchclock` in a debug script prints when each step happened.
 - Measuring: `hitch start` / `hitch stop <label>`, `layers <path>`, `timeopen <url>`,
-  `timeload <url>`, `snapscreen <path>` in `TUFF_DEBUG_SCRIPT` (see `Support/PerfProbe.swift`).
-  Page benchmarks need the screen unlocked: a locked Mac reports every page as hidden.
+  `timeload <url>`, `loadstat <url>` (with the web process's CPU time and the page's own timings),
+  `launchclock`, `blockerscripts`, `snapscreen <path>` in `TUFF_DEBUG_SCRIPT` (see
+  `Support/PerfProbe.swift`). Page benchmarks need the screen unlocked: a locked Mac reports every
+  page as hidden. Compare medians of several runs taken while the Mac is otherwise idle: with other
+  work going on, wall-clock numbers double (run the two things being compared turn about, and trust
+  the web process's CPU time over the clock).
+- Those commands only exist in Debug builds, which are unoptimised. For numbers that mean something,
+  build Release with them compiled in, somewhere of its own:
+  `xcodebuild … -configuration Release -derivedDataPath <dir> SWIFT_ACTIVE_COMPILATION_CONDITIONS=DEBUG
+  PRODUCT_BUNDLE_IDENTIFIER=ca.beckettclarke.TuffBrowser.debug CODE_SIGN_IDENTITY=-`, and always give it
+  a `TUFF_DATA_DIR`. A real Release build ignores `TUFF_DATA_DIR` and opens the real profile.
 
 ## Page cost: what Tuff adds to every page
 
@@ -58,17 +72,35 @@ Every frame of every page pays for what Tuff injects, on top of what WebKit cost
   world (`WebEngine.scriptWorld`; each extra world is a whole JS global per frame). A script for one or
   two sites gets URL patterns (`ExtensionContentScripts.makeScript`), not a check inside it. No
   document-wide MutationObserver in pages (`LiveFavicon` watches only `<head>`).
-- **Content blocker:** generic element hiding stays in a list of its own with no trigger conditions, so
-  WebKit compiles it once per process into one shared style sheet (`$generichide` is an
-  `ignore-previous-rules` after it). Generic selectors that test `[style]` above the subject are left
-  out: one on a page makes every `element.style.x = …` sync the attribute and run invalidation. The uBO
-  Lite scripts keep their big data arrays as `JSON.parse` strings (`compactingDataLiterals`).
+- **Content blocker, generic hiding:** hiding by a class, an id or the site a link goes to (12,800 of the
+  lists' ~13,500 generic selectors, and those with per-site exceptions) is applied by a script where a
+  document uses them (`Web/GenericHiding.swift`, a table of hashes searched in place), not by a rule
+  list. As one style sheet WebKit indexed every selector again for each document: 13–17 ms in every
+  frame of every page, and a page with 24 frames loaded in 550 ms instead of 220 (bare WebKit: 160).
+  The script uses no MutationObserver: it looks before each frame while the document loads, then when
+  the page changes size or element count, and every 4–16 s. What it can't look up stays in a list of
+  its own with no trigger conditions, so WebKit compiles it once per process into one shared style
+  sheet (`$generichide` is an `ignore-previous-rules` after it). Generic selectors that test `[style]`
+  above the subject are left out: one on a page makes every `element.style.x = …` sync the attribute
+  and run invalidation.
+- **Content blocker, uBO Lite scriptlets:** a tab only carries the bundles its site (or a frame's site)
+  has entries in, decided at navigation (`AdvancedContentBlocker.prepare` / `prepareFrame`, from the
+  host index kept beside the scripts); elsewhere the page world gets `everywhere.js` (what uBO gives
+  every site) and nothing else. Each ruleset sits behind `__tuffScriptletNeeds`, which asks uBO's own
+  question of a hash table instead of decoding its tables in every frame. Every new web process parsed
+  all three bundles (+14 ms before the first paint; now +3). Checking a change to the guard: run the
+  bundle with the guard and with it forced true over a few thousand hosts and compare the calls made.
+  The scripts keep their big data arrays as `JSON.parse` strings (`compactingDataLiterals`).
 - **Site-bound hiding rules fire on document loads only** (`"resource-type": ["document"]`,
   `FilterListParser.domainTrigger`). As `url-filter: .*` rules on every load, each image / script /
   fetch ran through all ~11,000 of them: Speedometer NewsSite 3.5× slower, on a site none were for.
 - **Nothing in Tuff's page scripts runs on every click, key press or scroll** unless the page needs it.
   `PasswordAutofill` adds those listeners only after a sign-in field shows up; searching the document on
   each click made Speedometer's TodoMVC delete / add steps 2–4× slower.
+- `desktop/scripts/perf/` has the harness: `bare.swift` (the bare `WKWebView` host, which takes rule
+  lists and user scripts one at a time), `tuff.py` (runs a build with a debug script and timestamps
+  its log), `loadstat.py` / `launchab.py` / `uibench.sh` (page loads, launch, UI frame hitches), and
+  `scriptlet-guard-check.js`. `withservers.sh` serves the test pages around a command.
 - Measuring page cost without the app: a bare `WKWebView` host running
   `browserbench.org/Speedometer3.1/?startAutomatically&suites=…` and reading `benchmarkClient._metrics`,
   with Tuff's rule lists / scripts added one at a time. It needs
@@ -114,6 +146,18 @@ Examples:
 - New space selector dropdown in horizontal tabs mode
 - Added onboarding screen
 - Revamped adblocker
+
+## Right-click menu
+
+- Pages get Tuff's own card (`Window/PageContextMenu.swift`) unless Settings → General → "Native
+  right-click menu" is on (off by default). `TuffWebView.proposedMenu`, from WebKit's private
+  `_webView:getContextMenuFromProposedMenu:…` (in `Tab+Web`), takes WebKit's items and returns nil, so
+  no native menu opens (even an empty one cost 100–200 ms). The items keep WebKit's actions, which
+  still work afterwards. Tuff's changes to the menu (`addTuffItems`) serve both paths.
+- Back / Forward / Reload and Cut / Copy / Paste show as a row of icons; "Download Image" is a split
+  row (click: as is; submenu: other formats, converted in `Downloads/ImageConversion.swift`, which has
+  its own lossless WebP encoder because ImageIO can't write WebP).
+- Debug script: `rightmenu native|tuff|list|pick <title>|open <title>|key <code>|downloads <folder>`.
 
 ## Bookmarks
 

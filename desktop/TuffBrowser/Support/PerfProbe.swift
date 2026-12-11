@@ -13,6 +13,27 @@ enum PerfProbe {
     private static var meter: HitchMeter?
     private static var swipe: SwipeDriver?
 
+    // MARK: Page loads
+
+    /// CPU time (user + system, ms) a process has used so far: a web process's bill for a page.
+    static func cpuMillis(of pid: pid_t) -> Double {
+        var info = rusage_info_v2()
+        let status = withUnsafeMutablePointer(to: &info) { pointer in
+            pointer.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) { proc_pid_rusage(pid, RUSAGE_INFO_V2, $0) }
+        }
+        guard status == 0 else { return -1 }
+        var timebase = mach_timebase_info_data_t()
+        mach_timebase_info(&timebase)
+        return Double(info.ri_user_time + info.ri_system_time) * Double(timebase.numer) / Double(timebase.denom) / 1_000_000
+    }
+
+    /// The page's own account of its load, as JSON (ms since the navigation started).
+    static let pageTimings = """
+    (() => { const n = performance.getEntriesByType('navigation')[0] || {}; const p = performance.getEntriesByType('paint');
+    const f = p.find(e => e.name === 'first-contentful-paint');
+    return JSON.stringify({resp: Math.round(n.responseStart||0), dcl: Math.round(n.domContentLoadedEventEnd||0), load: Math.round(n.loadEventEnd||0), fcp: f ? Math.round(f.startTime) : null}) })()
+    """
+
     // MARK: Frame hitches
 
     /// SwiftUI animations tick on the main thread, so a late display-link callback is a frame
@@ -238,6 +259,31 @@ private final class HitchMeter: NSObject {
             gaps.count, seconds, frame, percentile(0.95), percentile(0.99), gaps[gaps.count - 1], late, dropped,
             100 * Double(dropped) / Double(gaps.count + dropped), mainWait
         )
+    }
+}
+
+/// When each step of launching happened, counted from the start of the process (`launchclock`).
+enum LaunchClock {
+    private static var marks: [(name: String, at: Double)] = []
+    private static var seen = Set<String>()
+
+    private static let processStart: Double = {
+        var info = kinfo_proc()
+        var size = MemoryLayout<kinfo_proc>.stride
+        var mib: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, getpid()]
+        guard sysctl(&mib, 4, &info, &size, nil, 0) == 0 else { return Date().timeIntervalSince1970 }
+        let started = info.kp_proc.p_starttime
+        return Double(started.tv_sec) + Double(started.tv_usec) / 1_000_000
+    }()
+
+    /// Records the first time `name` happens.
+    static func mark(_ name: String) {
+        guard seen.insert(name).inserted else { return }
+        marks.append((name, (Date().timeIntervalSince1970 - processStart) * 1000))
+    }
+
+    static func report() -> String {
+        marks.map { String(format: "%@=%.0f", $0.name, $0.at) }.joined(separator: " ")
     }
 }
 
