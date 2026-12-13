@@ -8,7 +8,7 @@
   const REPO = 'beckettclarke/TuffBrowser';
   const REPO_URL = `https://github.com/${REPO}`;
   const LATEST_DMG_URL = `${REPO_URL}/releases/latest/download/Tuff.dmg`;
-  const FALLBACK_VERSION = '0.5.5';
+  const FALLBACK_VERSION = '0.6.0';
   const FALLBACK_ZIP_URL = `${REPO_URL}/releases/download/v${FALLBACK_VERSION}/Tuff-${FALLBACK_VERSION}.zip`;
   const FALLBACK_SIZE = '6.8 MB';
   const RELEASE_CACHE_KEY = 'tuff.release.v2';
