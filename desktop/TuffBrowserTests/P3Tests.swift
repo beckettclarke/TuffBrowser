@@ -390,4 +390,26 @@ final class P3Tests: XCTestCase {
         XCTAssertTrue(addItems.contains { $0.title == "New Tab" })
         XCTAssertTrue(addItems.contains { $0.title == "Settings…" })
     }
+
+    func testMoveSpaceKeepsSelectedSpaceAndPagerPositionInSync() {
+        let browser = BrowserState.makeIncognito()
+        let s0 = browser.currentSpace
+        let s1 = browser.addSpace(select: false)
+        let s2 = browser.addSpace(select: false)
+        browser.switchSpace(to: 1) // s1 selected
+
+        // Move active space from 1 -> 2 without animation (as drag-reorder does on drop).
+        browser.moveSpace(from: 1, to: 2, animated: false)
+        XCTAssertEqual(browser.spaces.map(\.id), [s0.id, s2.id, s1.id])
+        XCTAssertEqual(browser.currentSpaceIndex, 2)
+        XCTAssertEqual(browser.pagerPosition, 2.0)
+        XCTAssertTrue(browser.currentSpace === s1)
+
+        // Move inactive space s0 from 0 -> 2; active space s1 shifts to index 1.
+        browser.moveSpace(from: 0, to: 2, animated: false)
+        XCTAssertEqual(browser.spaces.map(\.id), [s2.id, s1.id, s0.id])
+        XCTAssertEqual(browser.currentSpaceIndex, 1)
+        XCTAssertEqual(browser.pagerPosition, 1.0)
+        XCTAssertTrue(browser.currentSpace === s1)
+    }
 }

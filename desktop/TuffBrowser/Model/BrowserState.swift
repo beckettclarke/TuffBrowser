@@ -1391,15 +1391,16 @@ final class BrowserState {
     }
 
     /// Reorders spaces, keeping the one on screen selected.
-    func moveSpace(from source: Int, to destination: Int) {
+    func moveSpace(from source: Int, to destination: Int, animated: Bool = true) {
         guard spaces.indices.contains(source), spaces.indices.contains(destination), source != destination else { return }
         let current = currentSpace
-        animate {
-            let space = spaces.remove(at: source)
-            spaces.insert(space, at: destination)
-            currentSpaceIndex = spaces.firstIndex { $0 === current } ?? 0
-            pagerPosition = Double(currentSpaceIndex)
+        let apply = {
+            let space = self.spaces.remove(at: source)
+            self.spaces.insert(space, at: destination)
+            self.currentSpaceIndex = self.spaces.firstIndex { $0 === current } ?? 0
+            self.pagerPosition = Double(self.currentSpaceIndex)
         }
+        if animated { animate { apply() } } else { apply() }
         scheduleSave()
     }
 

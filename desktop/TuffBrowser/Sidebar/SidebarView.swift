@@ -1666,12 +1666,7 @@ struct BottomBar: View {
             if state.isPrivate {
                 IncognitoBadge()
             } else {
-                HStack(spacing: 2) {
-                    ForEach(Array(state.spaces.enumerated()), id: \.element.id) { index, space in
-                        SpaceSwitcherButton(space: space, index: index)
-                    }
-                }
-                .animation(Motion.snappy, value: state.currentSpaceIndex)
+                SpaceSwitcherBar()
             }
 
             Spacer(minLength: 4)
@@ -1709,34 +1704,170 @@ struct HoverPlate: ViewModifier {
     }
 }
 
+/// The row of space icons in the bottom bar: click to switch, click and drag horizontally to
+/// reorder spaces.
+struct SpaceSwitcherBar: View {
+    @Environment(BrowserState.self) private var state
+    @Environment(AppSettings.self) private var settings
+
+    static let slotWidth: CGFloat = 30
+    static let spacing: CGFloat = 2
+    static let step: CGFloat = slotWidth + spacing
+    static let coordinateSpace = "tuff.spaceSwitcher"
+
+    @State private var draggingID: UUID?
+    @State private var originIndex = 0
+    @State private var targetIndex = 0
+    @State private var dragTranslation: CGFloat = 0
+    @State private var dragToken = 0
+
+    var body: some View {
+        let count = state.spaces.count
+        HStack(spacing: Self.spacing) {
+            ForEach(Array(state.spaces.enumerated()), id: \.element.id) { index, space in
+                let isDragged = draggingID == space.id
+                SpaceSwitcherButton(
+                    space: space,
+                    index: index,
+                    isDragged: isDragged,
+                    xOffset: offset(for: index, isDragged: isDragged, count: count),
+                    onDragChanged: { translation in
+                        handleDragChanged(space: space, index: index, translation: translation)
+                    },
+                    onDragEnded: { translation in
+                        handleDragEnded(space: space, index: index, translation: translation)
+                    }
+                )
+                .zIndex(isDragged ? 1 : 0)
+            }
+        }
+        .coordinateSpace(name: Self.coordinateSpace)
+        .onDisappear {
+            draggingID = nil
+            dragTranslation = 0
+        }
+    }
+
+    private func clampedTranslation(_ raw: CGFloat, count: Int) -> CGFloat {
+        let low = -CGFloat(originIndex) * Self.step - 6
+        let high = CGFloat(max(0, count - 1 - originIndex)) * Self.step + 6
+        return max(low, min(high, raw))
+    }
+
+    private func offset(for index: Int, isDragged: Bool, count: Int) -> CGFloat {
+        guard draggingID != nil else { return 0 }
+        if isDragged { return clampedTranslation(dragTranslation, count: count) }
+        if originIndex < targetIndex, index > originIndex, index <= targetIndex { return -Self.step }
+        if originIndex > targetIndex, index >= targetIndex, index < originIndex { return Self.step }
+        return 0
+    }
+
+    private func handleDragChanged(space: Space, index: Int, translation: CGSize) {
+        let count = state.spaces.count
+        guard count > 1 else { return }
+        if draggingID == nil {
+            guard abs(translation.width) >= 4 else { return }
+            dragToken += 1
+            draggingID = space.id
+            originIndex = state.spaces.firstIndex(where: { $0.id == space.id }) ?? index
+            targetIndex = originIndex
+        }
+        guard draggingID == space.id else { return }
+        dragTranslation = translation.width
+        let clamped = clampedTranslation(translation.width, count: count)
+        let proposed = max(0, min(count - 1, originIndex + Int((clamped / Self.step).rounded())))
+        if proposed != targetIndex {
+            withAnimation(settings.animationsEnabled ? Motion.snappy : nil) {
+                targetIndex = proposed
+            }
+        }
+    }
+
+    private func handleDragEnded(space: Space, index: Int, translation: CGSize) {
+        guard draggingID == space.id else {
+            // Normal click without dragging: switch spaces if released near the button.
+            if abs(translation.width) < 30, abs(translation.height) < 30 {
+                state.switchSpace(to: index)
+            }
+            return
+        }
+        let count = state.spaces.count
+        let clamped = clampedTranslation(translation.width, count: count)
+        let currentSource = state.spaces.firstIndex(where: { $0.id == space.id }) ?? originIndex
+        let destination = max(0, min(count - 1, targetIndex))
+        let settleOffset = clamped - CGFloat(destination - currentSource) * Self.step
+
+        if currentSource != destination {
+            // Commit the new order without animation while keeping the dragged icon at its exact
+            // on-screen position, then spring the remaining sub-slot offset to zero.
+            state.moveSpace(from: currentSource, to: destination, animated: false)
+            originIndex = destination
+            targetIndex = destination
+            dragTranslation = settleOffset
+            let token = dragToken
+            DispatchQueue.main.async {
+                guard dragToken == token else { return }
+                withAnimation(settings.animationsEnabled ? Motion.snappy : nil) {
+                    draggingID = nil
+                    dragTranslation = 0
+                }
+            }
+        } else {
+            withAnimation(settings.animationsEnabled ? Motion.snappy : nil) {
+                draggingID = nil
+                dragTranslation = 0
+            }
+        }
+    }
+}
+
 /// One space icon in the bottom bar, with a soft rounded background on hover.
 struct SpaceSwitcherButton: View {
     @Environment(BrowserState.self) private var state
     let space: Space
     let index: Int
+    var isDragged = false
+    var xOffset: CGFloat = 0
+    var onDragChanged: (CGSize) -> Void = { _ in }
+    var onDragEnded: (CGSize) -> Void = { _ in }
     @State private var hovering = false
+    @State private var pressed = false
 
     var body: some View {
         let active = index == state.currentSpaceIndex
-        Button {
-            state.switchSpace(to: index)
-        } label: {
-            Image(systemName: space.icon)
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(.primary.opacity(active || hovering ? 0.95 : 0.4))
-                .scaleEffect(active ? 1.08 : 1)
-                .frame(width: 30, height: 28)
-                .background(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .fill(.primary.opacity(hovering ? 0.1 : 0))
-                )
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(SquishButtonStyle())
-        .onHover { hovering = $0 }
-        .animation(Motion.quick, value: hovering)
-        .help("\(space.name)  ⌃\(index + 1)")
-        .tuffContextMenu { SidebarMenus.spaceSwitcher(space, index: index, state: state) }
+        Image(systemName: space.icon)
+            .font(.system(size: 13, weight: .semibold))
+            .foregroundStyle(.primary.opacity(isDragged ? 0.98 : (active || hovering ? 0.95 : 0.4)))
+            .scaleEffect(isDragged ? 1.12 : (pressed ? 0.92 : (active ? 1.08 : 1)))
+            .frame(width: SpaceSwitcherBar.slotWidth, height: 28)
+            .background(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(.primary.opacity(isDragged ? 0.14 : (hovering ? 0.1 : 0)))
+            )
+            .contentShape(Rectangle())
+            .animation(Motion.quick, value: hovering)
+            .animation(Motion.snappy, value: active)
+            .animation(.spring(response: 0.22, dampingFraction: 0.6), value: pressed)
+            .animation(Motion.quick, value: isDragged)
+            .offset(x: xOffset)
+            .gesture(
+                DragGesture(minimumDistance: 0, coordinateSpace: .named(SpaceSwitcherBar.coordinateSpace))
+                    .onChanged { value in
+                        if !pressed { pressed = true }
+                        onDragChanged(value.translation)
+                    }
+                    .onEnded { value in
+                        pressed = false
+                        onDragEnded(value.translation)
+                    }
+            )
+            .onHover { hovering = $0 }
+            .help("\(space.name)  ⌃\(index + 1)")
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(Text(space.name))
+            .accessibilityAddTraits(active ? [.isButton, .isSelected] : .isButton)
+            .accessibilityAction { state.switchSpace(to: index) }
+            .tuffContextMenu { SidebarMenus.spaceSwitcher(space, index: index, state: state) }
     }
 }
 
