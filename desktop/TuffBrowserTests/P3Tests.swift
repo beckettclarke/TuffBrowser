@@ -412,4 +412,42 @@ final class P3Tests: XCTestCase {
         XCTAssertEqual(browser.pagerPosition, 1.0)
         XCTAssertTrue(browser.currentSpace === s1)
     }
+
+    func testSpringLoadedFolderOpensOnlyAfterHoverAndClosesWhenDragEnds() {
+        let browser = BrowserState.makeIncognito()
+        let space = browser.currentSpace
+        let tab = Tab(url: URL(string: "https://drag.example"), title: "Drag")
+        tab.browser = browser
+        space.tabs = [tab]
+
+        let collapsed = browser.addFolder(in: space, interactive: false)
+        browser.toggle(collapsed) // now collapsed
+        let alreadyOpen = browser.addFolder(in: space, interactive: false)
+        XCTAssertFalse(collapsed.isOpen)
+        XCTAssertTrue(alreadyOpen.isOpen)
+
+        // Passing over a collapsed folder highlights it without opening immediately.
+        browser.draggingTab = tab
+        browser.hoverFolderForDrop(collapsed, springDelay: 0.55)
+        XCTAssertEqual(browser.folderDropTargetID, collapsed.id)
+        XCTAssertFalse(collapsed.isOpen)
+
+        // Leaving cancels the spring-open timer.
+        browser.leaveFolderForDrop(collapsed)
+        XCTAssertNil(browser.folderDropTargetID)
+        XCTAssertFalse(collapsed.isOpen)
+
+        // Spring-opening opens the collapsed folder and tracks it; ending the drag closes it
+        // back while leaving already-open folders open.
+        browser.springOpen(collapsed)
+        XCTAssertTrue(collapsed.isOpen)
+        XCTAssertTrue(browser.springOpenedFolderIDs.contains(collapsed.id))
+
+        endSidebarDrag(browser)
+        XCTAssertFalse(collapsed.isOpen)
+        XCTAssertTrue(alreadyOpen.isOpen)
+        XCTAssertTrue(browser.springOpenedFolderIDs.isEmpty)
+        XCTAssertNil(browser.draggingTab)
+        XCTAssertNil(browser.folderDropTargetID)
+    }
 }

@@ -366,7 +366,7 @@ struct FavoritesGrid: View {
                     ForEach(favorites) { tab in
                         FavoriteTile(tab: tab, selected: tab.id == selectedID)
                             .onDrag {
-                                state.draggingTab = tab
+                                state.beginSidebarDrag(tab: tab)
                                 return NSItemProvider(object: tab.id.uuidString as NSString)
                             }
                             .modifier(TabDropTarget(tab: tab, section: .favorites, space: state.currentSpace, axis: .horizontal, cornerRadius: 12))
@@ -698,7 +698,7 @@ struct SidebarTabRow: View {
             multiSelected: state.multiSelectedTabIDs.contains(tab.id), split: split
         )
             .onDrag {
-                state.draggingTab = tab
+                state.beginSidebarDrag(tab: tab)
                 return NSItemProvider(object: tab.id.uuidString as NSString)
             }
             .modifier(TabDropTarget(tab: tab, section: section, space: space, folder: folder, axis: .vertical))
@@ -859,7 +859,7 @@ private struct SplitTabHalf: View {
         .accessibilityAction { state.select(tab) }
         .tuffContextMenu { SidebarMenus.tab(tab, section: section, state: state) }
         .onDrag {
-            state.draggingTab = tab
+            state.beginSidebarDrag(tab: tab)
             return NSItemProvider(object: tab.id.uuidString as NSString)
         }
     }
@@ -947,6 +947,7 @@ struct InlineRenameField: View {
 
 struct FolderRow: View {
     @Environment(BrowserState.self) private var state
+    @Environment(\.accent) private var accent
     let folder: Folder
     let space: Space
     @State private var hovering = false
@@ -956,6 +957,7 @@ struct FolderRow: View {
 
     var body: some View {
         let renaming = state.renamingFolderID == folder.id
+        let dropTargeted = state.folderDropTargetID == folder.id
         HStack(spacing: 10) {
             FolderIcon(isOpen: folder.isOpen, size: 16, tint: folder.tintColor)
             if renaming {
@@ -982,10 +984,15 @@ struct FolderRow: View {
         .padding(.leading, 10)
         .padding(.trailing, 10)
         .frame(height: AppSettings.shared.tabs.compactRows ? 30 : 36)
-        .background(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(.primary.opacity(hovering && !renaming ? 0.07 : 0))
-        )
+        .background {
+            let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
+            if dropTargeted {
+                shape.fill(accent.opacity(0.14))
+                    .overlay(shape.strokeBorder(accent.opacity(0.85), lineWidth: 1.5))
+            } else {
+                shape.fill(.primary.opacity(hovering && !renaming ? 0.07 : 0))
+            }
+        }
         .contentShape(Rectangle())
         .onTapGesture {
             guard !renaming else { return }
@@ -1003,10 +1010,11 @@ struct FolderRow: View {
         }
         .onHover { hovering = $0 }
         .animation(Motion.quick, value: hovering)
+        .animation(Motion.quick, value: dropTargeted)
         .animation(Motion.snappy, value: folder.isOpen)
         .help(folder.isOpen ? "Collapse Folder" : "Expand Folder")
         .onDrag {
-            state.draggingFolder = folder
+            state.beginSidebarDrag(folder: folder)
             return NSItemProvider(object: folder.id.uuidString as NSString)
         }
         .onDrop(of: [.text], delegate: FolderDropDelegate(folder: folder, space: space, state: state))
@@ -1014,16 +1022,23 @@ struct FolderRow: View {
     }
 }
 
-/// Dragging over a folder's header: a tab from elsewhere goes into the folder (opening it); one
-/// of the folder's own tabs comes out, just above it; another folder takes its place.
+/// Dragging over a folder's header (or empty-folder drop zone):
+/// - Another folder takes this folder's place immediately.
+/// - One of this folder's own tabs dragged onto its header pulls it out just above the folder.
+/// - A tab from elsewhere highlights the folder as a drop target and only adds it on drop;
+///   hovering over a collapsed folder for a moment spring-opens it, and it closes again once the
+///   drag moves away or ends.
 struct FolderDropDelegate: DropDelegate {
     let folder: Folder
     let space: Space
     let state: BrowserState
+    /// False for the horizontal strip's folder tile, which doesn't expand inline.
+    var springOpen = true
 
     func validateDrop(info: DropInfo) -> Bool { state.draggingTab != nil || state.draggingFolder != nil }
 
     func dropEntered(info: DropInfo) {
+        state.noteDropActivity()
         if let dragged = state.draggingFolder {
             guard dragged !== folder, let index = space.pinnedIndex(of: folder.id) else { return }
             state.move(dragged, to: index)
@@ -1033,24 +1048,45 @@ struct FolderDropDelegate: DropDelegate {
         if folder.tabs.contains(where: { $0 === dragged }) {
             state.move(dragged, to: .pinned, in: space, at: space.pinnedIndex(of: folder.id))
         } else {
-            if !folder.isOpen { state.toggle(folder) }
-            state.move(dragged, to: .pinned, in: space, folder: folder)
+            state.hoverFolderForDrop(folder, springDelay: springOpen ? 0.55 : nil)
         }
     }
 
-    func dropUpdated(info: DropInfo) -> DropProposal? { DropProposal(operation: .move) }
+    func dropUpdated(info: DropInfo) -> DropProposal? {
+        state.noteDropActivity()
+        return DropProposal(operation: .move)
+    }
 
-    func performDrop(info: DropInfo) -> Bool { endSidebarDrag(state) }
+    func dropExited(info: DropInfo) {
+        state.leaveFolderForDrop(folder)
+    }
+
+    func performDrop(info: DropInfo) -> Bool {
+        if let dragged = state.draggingTab, !folder.tabs.contains(where: { $0 === dragged }) {
+            let moving = state.multiSelectedTabs(including: dragged)
+            for item in moving {
+                if state.spaces.contains(where: { $0.split?.contains(item.id) == true }) { state.leaveSplit(item) }
+            }
+            state.moveTabs(moving, to: .pinned, in: space, folder: folder)
+            state.multiSelectedTabIDs.removeAll()
+        }
+        return endSidebarDrag(state)
+    }
 }
 
-/// Clears what is being dragged once it is dropped.
+/// Clears what is being dragged once it is dropped or cancelled, and collapses any folders that
+/// were spring-opened during the drag.
 @discardableResult
 func endSidebarDrag(_ state: BrowserState) -> Bool {
+    state.cancelSpringOpen()
+    state.stopDragCleanupWatch()
+    state.closeSpringOpenedFolders()
     withAnimation(Motion.quick) {
         state.draggingTab = nil
         state.draggingFolder = nil
         state.draggingBookmarkID = nil
         state.splitDropTargetID = nil
+        state.folderDropTargetID = nil
     }
     return true
 }
@@ -1510,6 +1546,8 @@ struct TabDropDelegate: DropDelegate {
     }
 
     func dropEntered(info: DropInfo) {
+        state.noteDropActivity()
+        state.closeSpringOpenedFolders(except: folder?.id)
         if let dragged = state.draggingFolder {
             guard takesFolders else { return }
             state.move(dragged, to: target.flatMap { space.pinnedIndex(of: $0.id) } ?? space.pinnedItems.count)
@@ -1528,6 +1566,7 @@ struct TabDropDelegate: DropDelegate {
     }
 
     func dropUpdated(info: DropInfo) -> DropProposal? {
+        state.noteDropActivity()
         if state.draggingFolder == nil, let dragged = state.draggingTab, dragged !== target, dragged !== pairedWith,
            zone(info) != nil {
             update(dragged, info)

@@ -78,8 +78,15 @@ final class BrowserState {
     var splitDropTargetID: UUID?
     /// A folder being dragged within its space's pinned section.
     var draggingFolder: Folder?
+    /// The folder currently targeted by a dragged tab (outlined as a drop target).
+    var folderDropTargetID: UUID?
+    /// Collapsed folders spring-opened during a drag; closed again when the drag moves away or ends.
+    var springOpenedFolderIDs: Set<UUID> = []
     /// A bookmark being dragged along the bookmarks bar.
     var draggingBookmarkID: UUID?
+    @ObservationIgnored private var springOpenWork: DispatchWorkItem?
+    @ObservationIgnored private var dragCleanupTimer: Timer?
+    @ObservationIgnored private var lastDropActivity: TimeInterval = 0
     var editingSpaceID: UUID?
     /// The folder whose name is being edited in the sidebar.
     var renamingFolderID: UUID?
@@ -1509,6 +1516,101 @@ final class BrowserState {
 
     func space(containing folder: Folder) -> Space? {
         spaces.first { $0.folders.contains { $0 === folder } }
+    }
+
+    // MARK: Sidebar drag & spring-loaded folders
+
+    func beginSidebarDrag(tab: Tab) {
+        draggingTab = tab
+        startDragCleanupWatch()
+    }
+
+    func beginSidebarDrag(folder: Folder) {
+        draggingFolder = folder
+        startDragCleanupWatch()
+    }
+
+    func noteDropActivity() {
+        lastDropActivity = ProcessInfo.processInfo.systemUptime
+    }
+
+    /// Highlights `folder` as the current drop target and, when collapsed and `springDelay` is set,
+    /// schedules spring-opening it if the user keeps hovering over it.
+    func hoverFolderForDrop(_ folder: Folder, springDelay: TimeInterval? = 0.55) {
+        noteDropActivity()
+        folderDropTargetID = folder.id
+        cancelSpringOpen()
+        closeSpringOpenedFolders(except: folder.id)
+        guard let delay = springDelay, !folder.isOpen else { return }
+        let work = DispatchWorkItem { [weak self, weak folder] in
+            guard let self, let folder,
+                  self.draggingTab != nil,
+                  self.folderDropTargetID == folder.id,
+                  !folder.isOpen else { return }
+            self.springOpen(folder)
+        }
+        springOpenWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+    }
+
+    /// Opens a collapsed folder temporarily during a drag so it closes again when the drag ends.
+    func springOpen(_ folder: Folder) {
+        guard !folder.isOpen else { return }
+        springOpenedFolderIDs.insert(folder.id)
+        toggle(folder)
+    }
+
+    func leaveFolderForDrop(_ folder: Folder) {
+        if folderDropTargetID == folder.id {
+            folderDropTargetID = nil
+            cancelSpringOpen()
+        }
+    }
+
+    func cancelSpringOpen() {
+        springOpenWork?.cancel()
+        springOpenWork = nil
+    }
+
+    /// Collapses any folders that were spring-opened during the current drag (except `keepID`).
+    func closeSpringOpenedFolders(except keepID: UUID? = nil) {
+        let toClose = springOpenedFolderIDs.filter { $0 != keepID }
+        guard !toClose.isEmpty else { return }
+        for id in toClose {
+            springOpenedFolderIDs.remove(id)
+            if let folder = spaces.flatMap(\.folders).first(where: { $0.id == id }), folder.isOpen {
+                toggle(folder)
+            }
+        }
+    }
+
+    func stopDragCleanupWatch() {
+        dragCleanupTimer?.invalidate()
+        dragCleanupTimer = nil
+    }
+
+    /// Cleans up drag state and spring-opened folders if a drag is cancelled outside any drop target.
+    private func startDragCleanupWatch() {
+        lastDropActivity = ProcessInfo.processInfo.systemUptime
+        dragCleanupTimer?.invalidate()
+        let timer = Timer(timeInterval: 0.2, repeats: true) { [weak self] _ in
+            guard let self else { return }
+            guard self.draggingTab != nil || self.draggingFolder != nil || !self.springOpenedFolderIDs.isEmpty else {
+                self.stopDragCleanupWatch()
+                return
+            }
+            let idle = ProcessInfo.processInfo.systemUptime - self.lastDropActivity > 0.25
+            if NSEvent.pressedMouseButtons & 1 == 0, idle {
+                DispatchQueue.main.async { [weak self] in
+                    guard let self else { return }
+                    if self.draggingTab != nil || self.draggingFolder != nil || !self.springOpenedFolderIDs.isEmpty {
+                        endSidebarDrag(self)
+                    }
+                }
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        dragCleanupTimer = timer
     }
 
     /// Removes a folder. Its tabs stay pinned where the folder was, so nothing is lost.

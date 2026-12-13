@@ -279,7 +279,7 @@ struct StripTab: View {
         .accessibilityAction { state.select(tab) }
         .tuffContextMenu { SidebarMenus.tab(tab, section: .tabs, state: state) }
         .onDrag {
-            state.draggingTab = tab
+            state.beginSidebarDrag(tab: tab)
             return NSItemProvider(object: tab.id.uuidString as NSString)
         }
         .modifier(TabDropTarget(tab: tab, section: .tabs, space: space, axis: .horizontal, cornerRadius: 9))
@@ -381,7 +381,7 @@ struct CompactStripTab: View {
             .accessibilityAction { state.select(tab) }
             .tuffContextMenu { SidebarMenus.tab(tab, section: section, state: state) }
             .onDrag {
-                state.draggingTab = tab
+                state.beginSidebarDrag(tab: tab)
                 return NSItemProvider(object: tab.id.uuidString as NSString)
             }
             .modifier(TabDropTarget(tab: tab, section: section, space: space, folder: folder, axis: .horizontal, cornerRadius: 9))
@@ -394,6 +394,7 @@ struct CompactStripTab: View {
 struct StripFolder: View {
     @Environment(BrowserState.self) private var state
     @Environment(StripDropdownController.self) private var dropdown
+    @Environment(\.accent) private var accent
     let folder: Folder
     let space: Space
     let selectedID: UUID?
@@ -401,6 +402,7 @@ struct StripFolder: View {
 
     var body: some View {
         let renaming = state.renamingFolderID == folder.id
+        let dropTargeted = state.folderDropTargetID == folder.id
         let showing = folder.tabs.first { $0.id == selectedID }
         let menuID = StripDropdownController.ID.folder(folder.id)
         let showingMenu = dropdown.open == menuID
@@ -430,6 +432,12 @@ struct StripFolder: View {
             .foregroundStyle(.primary.opacity(0.75))
             .padding(.horizontal, 10)
             .modifier(StripTile(selected: false, hovering: hovering || showingMenu))
+            .overlay(
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .strokeBorder(accent.opacity(dropTargeted ? 0.85 : 0), lineWidth: 1.5)
+                    .allowsHitTesting(false)
+            )
+            .animation(Motion.quick, value: dropTargeted)
             .fixedSize()
             .onTapGesture {
                 guard !renaming else { return }
@@ -444,7 +452,7 @@ struct StripFolder: View {
             .onHover { hovering = $0 }
             .help(folder.name)
             .tuffContextMenu { SidebarMenus.folder(folder, in: space, state: state) }
-            .onDrop(of: [.text], delegate: FolderDropDelegate(folder: folder, space: space, state: state))
+            .onDrop(of: [.text], delegate: FolderDropDelegate(folder: folder, space: space, state: state, springOpen: false))
             .onDisappear { if dropdown.open == menuID { dropdown.open = nil } }
 
             if let showing {
