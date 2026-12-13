@@ -88,7 +88,7 @@ struct URLPill: View {
                 }
             } else if let url, url.isFileURL {
                 HStack(spacing: 6) {
-                    Image(systemName: MarkdownRenderer.isMarkdownURL(url) ? "doc.text.fill" : "doc")
+                    Image(systemName: RenderedFileKind.of(localURL: url)?.symbolName ?? "doc")
                         .font(.system(size: 10, weight: .semibold))
                         .foregroundStyle(.primary.opacity(0.45))
                     Text(url.lastPathComponent.isEmpty ? url.path : url.lastPathComponent)

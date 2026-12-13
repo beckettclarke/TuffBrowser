@@ -2,19 +2,94 @@ import AppKit
 import Foundation
 import WebKit
 
-/// Handles opening local (`file://`) and remote (`http(s)://`) Markdown documents in a tab.
+/// Text-based file formats Tuff renders directly as styled HTML pages in a tab.
+enum RenderedFileKind: Equatable {
+    case markdown
+    case json
+    case text
+
+    static func of(localURL url: URL) -> RenderedFileKind? {
+        guard url.isFileURL else { return nil }
+        if MarkdownRenderer.isMarkdownURL(url) { return .markdown }
+        if JSONRenderer.isJSONURL(url) { return .json }
+        if TextRenderer.isTextURL(url) { return .text }
+        return nil
+    }
+
+    static func of(response: URLResponse) -> RenderedFileKind? {
+        guard let url = response.url,
+              let scheme = url.scheme?.lowercased(),
+              scheme == "file" || scheme == "http" || scheme == "https" else {
+            return nil
+        }
+        if MarkdownRenderer.isMarkdownResponse(response) { return .markdown }
+        if JSONRenderer.isJSONResponse(response) { return .json }
+        if TextRenderer.isTextResponse(response) { return .text }
+        return nil
+    }
+
+    var favicon: NSImage {
+        switch self {
+        case .markdown: MarkdownRenderer.favicon
+        case .json: JSONRenderer.favicon
+        case .text: TextRenderer.favicon
+        }
+    }
+
+    var symbolName: String {
+        switch self {
+        case .markdown: "doc.text.fill"
+        case .json: "curlybraces"
+        case .text: "doc.plaintext.fill"
+        }
+    }
+
+    var updateFunctionName: String {
+        switch self {
+        case .markdown: "__tuffMarkdownUpdate"
+        case .json: "__tuffJSONUpdate"
+        case .text: "__tuffTextUpdate"
+        }
+    }
+
+    var tempFileExtension: String {
+        switch self {
+        case .markdown: "md"
+        case .json: "json"
+        case .text: "txt"
+        }
+    }
+
+    func pageHTML(for text: String, url: URL, accentHex: String) -> String {
+        switch self {
+        case .markdown: MarkdownRenderer.pageHTML(for: text, url: url, accentHex: accentHex)
+        case .json: JSONRenderer.pageHTML(for: text, url: url, accentHex: accentHex)
+        case .text: TextRenderer.pageHTML(for: text, url: url, accentHex: accentHex)
+        }
+    }
+
+    func updatePayload(for text: String, url: URL) -> [String: Any] {
+        switch self {
+        case .markdown: MarkdownRenderer.updatePayload(for: text, url: url)
+        case .json: JSONRenderer.updatePayload(for: text, url: url)
+        case .text: TextRenderer.updatePayload(for: text, url: url)
+        }
+    }
+}
+
+/// Handles opening local (`file://`) and remote (`http(s)://`) Markdown, JSON, and plain-text
+/// documents in a tab.
 ///
-/// 1. Local `.md` files are intercepted before WebKit tries to display them as raw text (or
+/// 1. Local `.md`, `.json`, and `.txt` files are intercepted before WebKit displays raw text (or
 ///    rejects cross-file links), read off the main thread, rendered to HTML, and committed at the
 ///    file's own `file://` URL via `loadSimulatedRequest`.
-/// 2. Remote Markdown responses (`text/markdown`, or `text/plain` for `.md` URLs) are turned into
-///    a one-shot `WKDownload` (reusing WebKit's in-flight response, cookies and TLS trust), read
-///    from a short-lived temp file that is immediately deleted, rendered to HTML, and committed
-///    at the document's real URL.
-/// 3. Reloading (`⌘R`) a Markdown page updates the rendered DOM in place when possible, keeping
-///    scroll position, view mode (Rendered / Raw), and a clean back/forward history.
+/// 2. Remote Markdown, JSON, and plain-text responses are turned into a one-shot `WKDownload`
+///    (reusing WebKit's in-flight response, cookies and TLS trust), read from a short-lived temp
+///    file that is immediately deleted, rendered to HTML, and committed at the document's real URL.
+/// 3. Reloading (`⌘R`) updates the rendered DOM in place when possible, keeping scroll position,
+///    view mode, and a clean back/forward history.
 extension Tab {
-    private static let markdownQueue = DispatchQueue(label: "tuff.markdown", qos: .userInitiated)
+    private static let renderedFileQueue = DispatchQueue(label: "tuff.rendered-file", qos: .userInitiated)
 
     /// URL without `#fragment`, used to match a simulated commit to the URL that started it.
     static func markdownKey(_ url: URL) -> String {
@@ -26,18 +101,18 @@ extension Tab {
     // MARK: Navigation hooks
 
     /// From `decidePolicyFor navigationAction` for main-frame navigations.
-    /// Returns a policy when Markdown handling takes over, or `nil` to carry on normally.
+    /// Returns a policy when a rendered file viewer takes over, or `nil` to carry on normally.
     func markdownActionPolicy(for navigationAction: WKNavigationAction, in webView: WKWebView) -> WKNavigationActionPolicy? {
         guard let url = navigationAction.request.url else { return nil }
         let key = Self.markdownKey(url)
 
         // Our own simulated HTML commit passes straight through.
-        if committingMarkdown == key {
+        if committingRenderedFile?.key == key {
             return .allow
         }
 
-        // Same-document #fragment jump inside an already-rendered Markdown page.
-        if showingMarkdown,
+        // Same-document #fragment jump inside an already-rendered document.
+        if showingRenderedFile,
            navigationAction.navigationType != .reload,
            let current = webView.url,
            Self.markdownKey(current) == key,
@@ -47,15 +122,15 @@ extension Tab {
 
         cancelPendingMarkdown()
 
-        // Local `.md` files: render directly when the file exists and is readable so relative
-        // links between local `.md` files always work and there is no wasted plain-text load.
+        // Local `.md`, `.json`, and `.txt` files: render directly when the file exists and is
+        // readable so relative links between local files always work with no wasted plain-text load.
         // Missing files fall through so WebKit triggers Tuff's normal error page.
-        if url.isFileURL, MarkdownRenderer.isMarkdownURL(url) {
+        if let kind = RenderedFileKind.of(localURL: url) {
             var isDir: ObjCBool = false
             if FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir),
                !isDir.boolValue,
                FileManager.default.isReadableFile(atPath: url.path) {
-                renderLocalMarkdown(url: url, in: webView, reloadInPlace: false)
+                renderLocalFile(url: url, kind: kind, in: webView, reloadInPlace: false)
                 return .cancel
             }
         }
@@ -63,19 +138,21 @@ extension Tab {
     }
 
     /// From `decidePolicyFor navigationResponse`. Returns `.download` / `.cancel` when the
-    /// response is a Markdown document that Tuff renders, or `nil` to carry on normally.
+    /// response is a Markdown, JSON, or plain-text document that Tuff renders, or `nil` otherwise.
     func markdownResponsePolicy(for navigationResponse: WKNavigationResponse, in webView: WKWebView) -> WKNavigationResponsePolicy? {
         guard navigationResponse.isForMainFrame else { return nil }
         let response = navigationResponse.response
-        guard MarkdownRenderer.isMarkdownResponse(response), let responseURL = response.url else { return nil }
+        guard let kind = RenderedFileKind.of(response: response), let responseURL = response.url else { return nil }
 
         let key = Self.markdownKey(responseURL)
         let shown = pendingURL.flatMap { Self.markdownKey($0) == key ? $0 : nil } ?? responseURL
-        let reloadInPlace = markdownReloadInPlace && showingMarkdown && webView.url.map { Self.markdownKey($0) == key } == true
+        let reloadInPlace = markdownReloadInPlace
+            && renderedFileKind == kind
+            && webView.url.map { Self.markdownKey($0) == key } == true
         markdownReloadInPlace = false
 
         if responseURL.isFileURL {
-            renderLocalMarkdown(url: shown, in: webView, reloadInPlace: reloadInPlace)
+            renderLocalFile(url: shown, kind: kind, in: webView, reloadInPlace: reloadInPlace)
             return .cancel
         }
 
@@ -85,6 +162,7 @@ extension Tab {
         let accent = (browser ?? BrowserState.active).baseTint.derivedAccent.hexString
         let transfer = MarkdownDownload(
             url: shown,
+            kind: kind,
             textEncodingName: response.textEncodingName,
             accentHex: accent,
             reloadInPlace: reloadInPlace
@@ -94,9 +172,9 @@ extension Tab {
             switch outcome {
             case .rendered(let html, let payload, let inPlace):
                 if inPlace, let payload {
-                    self.applyMarkdownUpdate(payload, fallbackHTML: html, url: shown, in: webView)
+                    self.applyRenderedFileUpdate(payload, kind: kind, fallbackHTML: html, url: shown, in: webView)
                 } else {
-                    self.commitMarkdownPage(html: html, url: shown, in: webView)
+                    self.commitRenderedFilePage(html: html, kind: kind, url: shown, in: webView)
                 }
             case .failed(let error):
                 self.pendingURL = nil
@@ -107,46 +185,46 @@ extension Tab {
         return .download
     }
 
-    /// From `navigationResponse:didBecome:`. Returns `true` when the download is a Markdown fetch.
+    /// From `navigationResponse:didBecome:`. Returns `true` when the download is a rendered text fetch.
     func adoptMarkdownDownload(_ download: WKDownload) -> Bool {
         guard let transfer = markdownDownload, !transfer.attached else { return false }
         transfer.attach(download)
         return true
     }
 
-    /// From `didCommit`. Tracks whether the committed document is a rendered Markdown page.
+    /// From `didCommit`. Tracks whether the committed document is a rendered text file.
     func markdownDidCommit(_ url: URL) {
         let key = Self.markdownKey(url)
-        if committingMarkdown == key {
-            committingMarkdown = nil
-            showingMarkdown = true
+        if let pending = committingRenderedFile, pending.key == key {
+            committingRenderedFile = nil
+            renderedFileKind = pending.kind
             if url.isFileURL || favicon == nil {
-                favicon = MarkdownRenderer.favicon
+                favicon = pending.kind.favicon
             }
             return
         }
         // Restored from WebKit's back/forward cache.
-        if !mainResponseSeen, renderedMarkdownKeys.contains(key) {
-            showingMarkdown = true
+        if !mainResponseSeen, let kind = renderedFileKeys[key] {
+            renderedFileKind = kind
             if url.isFileURL || favicon == nil {
-                favicon = MarkdownRenderer.favicon
+                favicon = kind.favicon
             }
             return
         }
-        showingMarkdown = false
+        renderedFileKind = nil
     }
 
-    /// Reloads a currently displayed Markdown page (re-reading from disk or origin).
+    /// Reloads a currently displayed Markdown, JSON, or plain-text page (re-reading from disk or origin).
     func reloadMarkdown(in webView: WKWebView) {
-        guard let url = webView.url ?? self.url else { return }
+        guard let url = webView.url ?? self.url, let kind = renderedFileKind else { return }
         if url.isFileURL {
             var isDir: ObjCBool = false
             guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir), !isDir.boolValue else {
-                showingMarkdown = false
+                renderedFileKind = nil
                 webView.load(URLRequest(url: url))
                 return
             }
-            renderLocalMarkdown(url: url, in: webView, reloadInPlace: true)
+            renderLocalFile(url: url, kind: kind, in: webView, reloadInPlace: true)
         } else {
             markdownReloadInPlace = true
             webView.load(URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData))
@@ -162,24 +240,24 @@ extension Tab {
 
     // MARK: Rendering & Committing
 
-    private func renderLocalMarkdown(url: URL, in webView: WKWebView, reloadInPlace: Bool) {
+    private func renderLocalFile(url: URL, kind: RenderedFileKind, in webView: WKWebView, reloadInPlace: Bool) {
         cancelPendingMarkdown()
         markdownGeneration += 1
         let gen = markdownGeneration
         let accent = (browser ?? BrowserState.active).baseTint.derivedAccent.hexString
 
-        Self.markdownQueue.async { [weak self, weak webView] in
+        Self.renderedFileQueue.async { [weak self, weak webView] in
             do {
                 let data = try Data(contentsOf: url)
                 let text = MarkdownRenderer.decodeText(data)
-                let html = MarkdownRenderer.pageHTML(for: text, url: url, accentHex: accent)
-                let payload = reloadInPlace ? MarkdownRenderer.updatePayload(for: text, url: url) : nil
+                let html = kind.pageHTML(for: text, url: url, accentHex: accent)
+                let payload = reloadInPlace ? kind.updatePayload(for: text, url: url) : nil
                 DispatchQueue.main.async {
                     guard let self, let webView, self.webView === webView, self.markdownGeneration == gen else { return }
                     if reloadInPlace, let payload {
-                        self.applyMarkdownUpdate(payload, fallbackHTML: html, url: url, in: webView)
+                        self.applyRenderedFileUpdate(payload, kind: kind, fallbackHTML: html, url: url, in: webView)
                     } else {
-                        self.commitMarkdownPage(html: html, url: url, in: webView)
+                        self.commitRenderedFilePage(html: html, kind: kind, url: url, in: webView)
                     }
                 }
             } catch {
@@ -192,10 +270,10 @@ extension Tab {
         }
     }
 
-    private func commitMarkdownPage(html: String, url: URL, in webView: WKWebView) {
+    private func commitRenderedFilePage(html: String, kind: RenderedFileKind, url: URL, in webView: WKWebView) {
         let key = Self.markdownKey(url)
-        committingMarkdown = key
-        renderedMarkdownKeys.insert(key)
+        committingRenderedFile = (key, kind)
+        renderedFileKeys[key] = kind
         let data = Data(html.utf8)
         guard let response = HTTPURLResponse(
             url: url,
@@ -206,16 +284,23 @@ extension Tab {
                 "Content-Length": String(data.count),
             ]
         ) else {
-            committingMarkdown = nil
+            committingRenderedFile = nil
             return
         }
         webView.loadSimulatedRequest(URLRequest(url: url), response: response, responseData: data)
     }
 
-    private func applyMarkdownUpdate(_ payload: [String: Any], fallbackHTML: String, url: URL, in webView: WKWebView) {
+    private func applyRenderedFileUpdate(
+        _ payload: [String: Any],
+        kind: RenderedFileKind,
+        fallbackHTML: String,
+        url: URL,
+        in webView: WKWebView
+    ) {
+        let fn = kind.updateFunctionName
         let js = """
-        if (typeof window.__tuffMarkdownUpdate === 'function') {
-          window.__tuffMarkdownUpdate(payload);
+        if (typeof window.\(fn) === 'function') {
+          window.\(fn)(payload);
           return true;
         }
         return false;
@@ -228,16 +313,16 @@ extension Tab {
                     self.browser?.tabDidChange(self, properties: .title)
                 }
             } else {
-                self.commitMarkdownPage(html: fallbackHTML, url: url, in: webView)
+                self.commitRenderedFilePage(html: fallbackHTML, kind: kind, url: url, in: webView)
             }
         }
     }
 }
 
-// MARK: - Remote Markdown download
+// MARK: - Remote text-file download
 
-/// Streams a remote Markdown response to a short-lived temporary file, renders it off the main
-/// thread, and deletes the temporary file immediately.
+/// Streams a remote Markdown, JSON, or plain-text response to a short-lived temporary file,
+/// renders it off the main thread, and deletes the temporary file immediately.
 final class MarkdownDownload: NSObject, WKDownloadDelegate {
     enum Outcome {
         case rendered(html: String, payload: [String: Any]?, inPlace: Bool)
@@ -245,6 +330,7 @@ final class MarkdownDownload: NSObject, WKDownloadDelegate {
     }
 
     private let url: URL
+    private let kind: RenderedFileKind
     private let textEncodingName: String?
     private let accentHex: String
     private let reloadInPlace: Bool
@@ -254,16 +340,18 @@ final class MarkdownDownload: NSObject, WKDownloadDelegate {
     private(set) var attached = false
     private var cancelled = false
 
-    private static let renderQueue = DispatchQueue(label: "tuff.markdown.download", qos: .userInitiated)
+    private static let renderQueue = DispatchQueue(label: "tuff.rendered-file.download", qos: .userInitiated)
 
     init(
         url: URL,
+        kind: RenderedFileKind,
         textEncodingName: String?,
         accentHex: String,
         reloadInPlace: Bool,
         completion: @escaping (Outcome) -> Void
     ) {
         self.url = url
+        self.kind = kind
         self.textEncodingName = textEncodingName
         self.accentHex = accentHex
         self.reloadInPlace = reloadInPlace
@@ -292,7 +380,7 @@ final class MarkdownDownload: NSObject, WKDownloadDelegate {
     ) {
         guard !cancelled else { completionHandler(nil); return }
         let file = FileManager.default.temporaryDirectory
-            .appendingPathComponent("tuff-md-\(UUID().uuidString).md")
+            .appendingPathComponent("tuff-view-\(UUID().uuidString).\(kind.tempFileExtension)")
         tempFile = file
         completionHandler(file)
     }
@@ -300,6 +388,7 @@ final class MarkdownDownload: NSObject, WKDownloadDelegate {
     func downloadDidFinish(_ download: WKDownload) {
         guard !cancelled, let file = tempFile else { removeTempFile(); return }
         let url = self.url
+        let kind = self.kind
         let encoding = self.textEncodingName
         let accent = self.accentHex
         let inPlace = self.reloadInPlace
@@ -312,8 +401,8 @@ final class MarkdownDownload: NSObject, WKDownloadDelegate {
             do {
                 let data = try Data(contentsOf: file)
                 let text = MarkdownRenderer.decodeText(data, textEncodingName: encoding)
-                let html = MarkdownRenderer.pageHTML(for: text, url: url, accentHex: accent)
-                let payload = inPlace ? MarkdownRenderer.updatePayload(for: text, url: url) : nil
+                let html = kind.pageHTML(for: text, url: url, accentHex: accent)
+                let payload = inPlace ? kind.updatePayload(for: text, url: url) : nil
                 DispatchQueue.main.async { finish?(.rendered(html: html, payload: payload, inPlace: inPlace)) }
             } catch {
                 DispatchQueue.main.async { finish?(.failed(error)) }

@@ -57,6 +57,11 @@ enum MarkdownRenderer {
     /// Whether a main-frame response should be rendered as Markdown.
     /// Never hijacks HTML, JSON, XML or media responses that happen to end in `.md`.
     static func isMarkdownResponse(_ response: URLResponse) -> Bool {
+        guard let url = response.url,
+              let scheme = url.scheme?.lowercased(),
+              scheme == "file" || scheme == "http" || scheme == "https" else {
+            return false
+        }
         let type = response.mimeType?.lowercased().trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         if mimeTypes.contains(type) { return true }
 
@@ -67,7 +72,7 @@ enum MarkdownRenderer {
             return false
         }
 
-        if let url = response.url, url.isFileURL, isMarkdownURL(url) {
+        if url.isFileURL, isMarkdownURL(url) {
             return true
         }
 
