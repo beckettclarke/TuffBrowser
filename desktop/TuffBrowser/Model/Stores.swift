@@ -738,22 +738,31 @@ final class FaviconStore {
 
     private let memory = NSCache<NSString, NSImage>()
     private let pageMemory = NSCache<NSString, NSString>()
+    private let dataURLMemory = NSCache<NSString, NSString>()
     private let queue = DispatchQueue(label: "tuff.favicon-store", qos: .utility)
     /// When each icon was last fetched this run, so every page load on a site doesn't
     /// download its icon again.
     private var fetched: [String: Date] = [:]
+    /// When a page's declared icon failed and fell back to another candidate (e.g. /favicon.ico),
+    /// maps the declared key to the candidate URL that actually loaded.
+    private var resolvedURLs: [String: URL] = [:]
     /// How long an icon is trusted before a page load checks for a new one.
     private static let refreshAfter: TimeInterval = 24 * 3600
+    /// Largest data: favicon URL surfaced to extensions (larger ones aren't shipped over IPC).
+    static let maxDataURLBytes = 65_536
+    /// Largest cached PNG converted to a data: fallback when no icon URL was recorded yet.
+    private static let maxFallbackPNGBytes = 32_768
     private let dir: URL
     private let session: URLSession
 
-    private init() {
-        dir = Paths.caches.appendingPathComponent("favicons", isDirectory: true)
+    init(directory: URL = Paths.caches.appendingPathComponent("favicons", isDirectory: true)) {
+        dir = directory
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = 10
         session = URLSession(configuration: config)
         memory.countLimit = 400
         memory.totalCostLimit = 16 * 1024 * 1024
+        dataURLMemory.countLimit = 256
         queue.async {
             try? FileManager.default.createDirectory(at: self.dir, withIntermediateDirectories: true)
             self.loadPages()
@@ -764,6 +773,7 @@ final class FaviconStore {
     func trimMemory() {
         memory.removeAllObjects()
         pageMemory.removeAllObjects()
+        dataURLMemory.removeAllObjects()
     }
 
     /// Page / section key → the icon key it showed last (`pages.json`).
@@ -893,10 +903,108 @@ final class FaviconStore {
         for (key, entry) in saved { pageMemory.setObject(entry.icon as NSString, forKey: key as NSString) }
     }
 
+    /// Whether `url` is a favicon URL safe and small enough to expose to extensions as `favIconUrl`.
+    static func usableFavIconURL(_ url: URL?) -> URL? {
+        guard let url, usableFavIconURLString(url.absoluteString) != nil else { return nil }
+        return url
+    }
+
+    static func usableFavIconURLString(_ raw: String) -> String? {
+        guard !raw.isEmpty, let url = URL(string: raw), let scheme = url.scheme?.lowercased() else { return nil }
+        switch scheme {
+        case "http", "https":
+            return raw
+        case "data":
+            return raw.utf8.count <= maxDataURLBytes ? raw : nil
+        default:
+            return nil
+        }
+    }
+
+    /// Extracts the underlying icon URL from a `"icon:<url>"` cache key.
+    private static func iconURLString(fromIconKey iconKey: String) -> String? {
+        guard iconKey.hasPrefix("icon:") else { return nil }
+        return usableFavIconURLString(String(iconKey.dropFirst("icon:".count)))
+    }
+
+    /// The page-specific icon URL already present in memory; never touches disk.
+    func cachedPageIconURL(for url: URL) -> URL? {
+        for key in pageKeys(for: url) {
+            if let iconKey = pageMemory.object(forKey: key as NSString) as String?,
+               let raw = Self.iconURLString(fromIconKey: iconKey),
+               let iconURL = URL(string: raw) {
+                return iconURL
+            }
+        }
+        return nil
+    }
+
+    /// Resolves cached favicon URLs for a batch of page URLs in one background pass.
+    /// Prefers the recorded page/section/site icon URL from `pages.json`, falling back to a
+    /// `data:image/png;base64,...` URI from the cached host PNG when no URL was recorded yet.
+    func cachedIconURLsBatch(for urls: [URL], completion: @escaping ([URL: String]) -> Void) {
+        var unique: [URL] = []
+        var seen = Set<URL>()
+        for url in urls where seen.insert(url).inserted {
+            unique.append(url)
+        }
+        guard !unique.isEmpty else {
+            DispatchQueue.main.async { completion([:]) }
+            return
+        }
+        queue.async {
+            self.loadPages()
+            var resolved: [URL: String] = [:]
+            resolved.reserveCapacity(unique.count)
+            for url in unique {
+                if let iconURL = self.resolveCachedIconURLOnQueue(for: url) {
+                    resolved[url] = iconURL
+                }
+            }
+            DispatchQueue.main.async { completion(resolved) }
+        }
+    }
+
+    private func resolveCachedIconURLOnQueue(for url: URL) -> String? {
+        guard url.scheme == "http" || url.scheme == "https" else { return nil }
+        for pageKey in pageKeys(for: url) {
+            if let entry = pages[pageKey], let iconURL = Self.iconURLString(fromIconKey: entry.icon) {
+                return iconURL
+            }
+        }
+        if let site = key(for: url) {
+            if let entry = pages["site:" + site], let iconURL = Self.iconURLString(fromIconKey: entry.icon) {
+                return iconURL
+            }
+            if let dataURL = dataURLOnQueue(forSite: site) {
+                return dataURL
+            }
+        }
+        return nil
+    }
+
+    private func dataURLOnQueue(forSite site: String) -> String? {
+        if let cached = dataURLMemory.object(forKey: site as NSString) { return cached as String }
+        let path = file(for: site)
+        guard let data = try? Data(contentsOf: path), !data.isEmpty, data.count <= Self.maxFallbackPNGBytes else { return nil }
+        let dataURL = "data:image/png;base64," + data.base64EncodedString()
+        dataURLMemory.setObject(dataURL as NSString, forKey: site as NSString)
+        return dataURL
+    }
+
+    /// Notes which icon a page showed (not in Incognito: nothing about its pages is kept).
+    func recordIconURL(_ iconURL: URL, for pageURL: URL, persist: Bool = true) {
+        guard Self.usableFavIconURL(iconURL) != nil else { return }
+        note(icon: key(forIcon: iconURL), for: pageURL, persist: persist)
+    }
+
     /// Notes which icon a page showed (not in Incognito: nothing about its pages is kept).
     private func note(icon iconKey: String, for pageURL: URL?, persist: Bool) {
         guard persist, let pageURL else { return }
-        let keys = pageKeys(for: pageURL)
+        var keys = pageKeys(for: pageURL)
+        if let site = key(for: pageURL), pageURL.scheme == "http" || pageURL.scheme == "https" {
+            keys.append("site:" + site)
+        }
         guard !keys.isEmpty else { return }
         queue.async {
             self.loadPages()
@@ -972,10 +1080,10 @@ final class FaviconStore {
 
     /// Finds the page's declared icon (falling back to /favicon.ico), downloads and caches it.
     /// `persist: false` (Incognito) keeps the icon in memory only, for this run of the app.
-    func fetchIcon(from webView: WKWebView, persist: Bool = true, completion: @escaping (NSImage?) -> Void) {
+    func fetchIcon(from webView: WKWebView, persist: Bool = true, completion: @escaping (NSImage?, URL?) -> Void) {
         guard let pageURL = webView.url, let hostKey = key(for: pageURL),
               pageURL.scheme == "http" || pageURL.scheme == "https" else {
-            completion(nil)
+            completion(nil, nil)
             return
         }
         // Which icon the page declares is asked every time (it's cheap); the download is what
@@ -987,13 +1095,15 @@ final class FaviconStore {
             var candidates: [URL] = []
             if let s = info?["href"] as? String, let u = URL(string: s) { candidates.append(u) }
             if let fallback = URL(string: "/favicon.ico", relativeTo: pageURL)?.absoluteURL { candidates.append(fallback) }
-            guard let first = candidates.first else { return completion(nil) }
+            guard let first = candidates.first else { return completion(nil, nil) }
             let iconKey = self.key(forIcon: first)
             self.freshIcon(for: iconKey, persist: persist) { image in
                 if let image {
+                    let resolved = self.resolvedURLs[iconKey] ?? first
+                    let noteKey = self.key(forIcon: resolved)
                     self.remember(image, as: hostKey, page: pageURL)
-                    self.note(icon: iconKey, for: pageURL, persist: persist)
-                    completion(image)
+                    self.note(icon: noteKey, for: pageURL, persist: persist)
+                    completion(image, resolved)
                 } else {
                     self.download(candidates, key: iconKey, hostKey: hostKey, page: pageURL, persist: persist, context: context, completion: completion)
                 }
@@ -1029,7 +1139,9 @@ final class FaviconStore {
                     self.note(icon: iconKey, for: pageURL, persist: persist)
                     completion(image)
                 } else {
-                    self.download([iconURL], key: iconKey, hostKey: hostKey, page: pageURL, persist: persist, context: context, completion: completion)
+                    self.download([iconURL], key: iconKey, hostKey: hostKey, page: pageURL, persist: persist, context: context) { image, _ in
+                        completion(image)
+                    }
                 }
             }
         default:
@@ -1045,7 +1157,9 @@ final class FaviconStore {
         cachedIconAsync(for: site) { [weak self] image in
             if let image { return completion(image) }
             guard let self, let url = URL(string: "https://\(key)/favicon.ico") else { return completion(nil) }
-            self.download([url], key: key, hostKey: nil, page: nil, persist: true, context: RequestContext(), completion: completion)
+            self.download([url], key: key, hostKey: nil, page: nil, persist: true, context: RequestContext()) { image, _ in
+                completion(image)
+            }
         }
     }
 
@@ -1070,17 +1184,17 @@ final class FaviconStore {
 
     private func download(
         _ candidates: [URL], key: String, hostKey: String?, page: URL?, persist: Bool, context: RequestContext,
-        includeCookies: Bool = false, completion: @escaping (NSImage?) -> Void
+        includeCookies: Bool = false, completion: @escaping (NSImage?, URL?) -> Void
     ) {
         guard let url = candidates.first else {
-            DispatchQueue.main.async { completion(nil) }
+            DispatchQueue.main.async { completion(nil, nil) }
             return
         }
         let rest = Array(candidates.dropFirst())
         if url.scheme == "data" {
             queue.async {
                 if let data = try? Data(contentsOf: url), let image = NSImage(data: data), image.isValid {
-                    self.store(image, key: key, hostKey: hostKey, page: page, persist: persist, completion: completion)
+                    self.store(image, key: key, resolvedURL: url, hostKey: hostKey, page: page, persist: persist, completion: completion)
                 } else {
                     self.download(rest, key: key, hostKey: hostKey, page: page, persist: persist, context: context, completion: completion)
                 }
@@ -1094,7 +1208,7 @@ final class FaviconStore {
                 let http = response as? HTTPURLResponse
                 let ok = http.map { (200..<300).contains($0.statusCode) } ?? false
                 if ok, let data, let image = NSImage(data: data), image.isValid, image.size.width > 0 {
-                    self.store(image, key: key, hostKey: hostKey, page: page, persist: persist, completion: completion)
+                    self.store(image, key: key, resolvedURL: url, hostKey: hostKey, page: page, persist: persist, completion: completion)
                 } else if !includeCookies, context.cookieStore != nil, http?.statusCode == 401 || http?.statusCode == 403 {
                     self.download([url] + rest, key: key, hostKey: hostKey, page: page, persist: persist, context: context, includeCookies: true, completion: completion)
                 } else {
@@ -1169,31 +1283,41 @@ final class FaviconStore {
         return (NSImage(cgImage: scaled, size: NSSize(width: 32, height: 32)), output as Data)
     }
 
-    private func store(_ image: NSImage, key: String, hostKey: String?, page: URL?, persist: Bool, completion: @escaping (NSImage?) -> Void) {
+    private func store(_ image: NSImage, key: String, resolvedURL: URL, hostKey: String?, page: URL?, persist: Bool, completion: @escaping (NSImage?, URL?) -> Void) {
+        let noteKey = key.hasPrefix("icon:") ? self.key(forIcon: resolvedURL) : key
         queue.async {
             guard let (small, png) = Self.process(image) else {
-                DispatchQueue.main.async { completion(nil) }
+                DispatchQueue.main.async { completion(nil, nil) }
                 return
             }
             if persist {
                 var files = [self.file(for: key)]
+                if noteKey != key { files.append(self.file(for: noteKey)) }
                 if let hostKey {
                     files.append(self.file(for: hostKey))
-                    if let bare = page.flatMap(self.bareHostKey(for:)) { files.append(self.file(for: bare)) }
+                    self.dataURLMemory.removeObject(forKey: hostKey as NSString)
+                    if let bare = page.flatMap(self.bareHostKey(for:)) {
+                        files.append(self.file(for: bare))
+                        self.dataURLMemory.removeObject(forKey: bare as NSString)
+                    }
                 }
                 for file in Set(files) { try? png.write(to: file, options: .atomic) }
             }
             DispatchQueue.main.async {
                 self.memory.setObject(small, forKey: key as NSString, cost: 64 * 64 * 4)
+                if noteKey != key {
+                    self.memory.setObject(small, forKey: noteKey as NSString, cost: 64 * 64 * 4)
+                    self.resolvedURLs[key] = resolvedURL
+                }
                 self.fetched[key] = Date()
                 if self.fetched.count > 1000 {
                     self.fetched = self.fetched.filter { Date().timeIntervalSince($0.value) < Self.refreshAfter }
                 }
                 if let hostKey {
                     self.remember(small, as: hostKey, page: page)
-                    self.note(icon: key, for: page, persist: persist)
+                    self.note(icon: noteKey, for: page, persist: persist)
                 }
-                completion(small)
+                completion(small, resolvedURL)
             }
         }
     }

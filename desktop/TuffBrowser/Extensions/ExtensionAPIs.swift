@@ -597,12 +597,26 @@ final class ExtensionAPIBridge {
             try ExtensionTabGroups.shared.ungroup(args)
             finish(nil)
         case ("tabs", "extras"):
-            // Fields WebKit's tab objects lack, per index: groupId, cookieStoreId, hidden.
-            finish([
-                "groupIds": ExtensionTabGroups.shared.groupIDs(),
-                "cookieStoreIds": ExtensionContainers.shared.cookieStoreIDs(),
-                "hidden": ExtensionTabs.shared.hiddenFlags(),
-            ])
+            // Fields WebKit's tab objects lack, per index: groupId, cookieStoreId, hidden, favIconUrl.
+            let wantsGroups = (args["groups"] as? Bool) ?? true
+            let wantsContainers = (args["containers"] as? Bool) ?? true
+            let wantsHide = (args["hidden"] as? Bool) ?? true
+            let wantsFavIcons = (args["favIcons"] as? Bool) ?? false
+            var reply: [String: Any] = [:]
+            if wantsGroups { reply["groupIds"] = ExtensionTabGroups.shared.groupIDs() }
+            if wantsContainers { reply["cookieStoreIds"] = ExtensionContainers.shared.cookieStoreIDs() }
+            if wantsHide { reply["hidden"] = ExtensionTabs.shared.hiddenFlags() }
+            guard wantsFavIcons else {
+                finish(reply)
+                return
+            }
+            Self.favIconURLs(for: context, in: browser) { favIconURLs, privateFavIconURLs in
+                reply["favIconUrls"] = favIconURLs
+                if !privateFavIconURLs.isEmpty {
+                    reply["privateFavIconUrls"] = privateFavIconURLs
+                }
+                finish(reply)
+            }
         case ("tabs", "hide"):
             finish(ExtensionTabs.shared.hide(indexes: args["tabs"] as? [Int] ?? [], extensionID: context.uniqueIdentifier))
         case ("tabs", "show"):
@@ -1645,6 +1659,88 @@ final class ExtensionAPIBridge {
                 "modificationTime": (values?.contentModificationDate?.timeIntervalSince1970 ?? 0) * 1000,
             ]
         }.sorted { ($0["name"] as? String ?? "") < ($1["name"] as? String ?? "") }
+    }
+
+    // MARK: tabs.favIconUrl
+
+    /// Resolves `favIconUrl` per tab index for `tabs.query` / `tabs.get`. Awake tabs use their
+    /// live `faviconURL` immediately; sleeping/unloaded tabs resolve from `FaviconStore` in a
+    /// single background pass. Respects `tabs` permission and per-tab host/`activeTab` access.
+    static func favIconURLs(
+        for context: WKWebExtensionContext,
+        in browser: BrowserState,
+        store: FaviconStore = .shared,
+        completion: @escaping ([Any], [String: String]) -> Void
+    ) {
+        let hasTabs = context.currentPermissions.contains(.tabs)
+        let allowed: (Tab, URL?) -> Bool = { tab, pageURL in
+            if hasTabs { return true }
+            guard let pageURL else { return false }
+            return context.hasAccess(to: pageURL, in: tab)
+        }
+        var privateFavs: [String: String] = [:]
+        if context.hasAccessToPrivateData {
+            for priv in ExtensionManager.shared.privateBrowsers {
+                for tab in priv.allTabs {
+                    guard let pageURL = tab.webView?.url ?? tab.url,
+                          allowed(tab, pageURL),
+                          let iconURL = FaviconStore.usableFavIconURL(tab.faviconURL) else { continue }
+                    privateFavs[pageURL.absoluteString] = iconURL.absoluteString
+                }
+            }
+        }
+        resolveFavIconURLs(for: browser.allTabs, allowed: allowed, store: store) { urls in
+            completion(urls, privateFavs)
+        }
+    }
+
+    static func resolveFavIconURLs(
+        for tabs: [Tab],
+        allowed: (Tab, URL?) -> Bool,
+        store: FaviconStore = .shared,
+        completion: @escaping ([Any]) -> Void
+    ) {
+        enum Slot {
+            case none
+            case ready(String)
+            case lookup(URL)
+        }
+        var slots: [Slot] = []
+        slots.reserveCapacity(tabs.count)
+        var lookupURLs: [URL] = []
+        for tab in tabs {
+            let pageURL = tab.webView?.url ?? tab.url
+            guard allowed(tab, pageURL) else {
+                slots.append(.none)
+                continue
+            }
+            if let direct = FaviconStore.usableFavIconURL(tab.faviconURL) {
+                slots.append(.ready(direct.absoluteString))
+            } else if let pageURL, pageURL.scheme == "http" || pageURL.scheme == "https" {
+                slots.append(.lookup(pageURL))
+                lookupURLs.append(pageURL)
+            } else {
+                slots.append(.none)
+            }
+        }
+        guard !lookupURLs.isEmpty else {
+            let result: [Any] = slots.map { slot in
+                if case .ready(let value) = slot { return value }
+                return NSNull()
+            }
+            completion(result)
+            return
+        }
+        store.cachedIconURLsBatch(for: lookupURLs) { resolved in
+            let result: [Any] = slots.map { slot in
+                switch slot {
+                case .none: return NSNull()
+                case .ready(let value): return value
+                case .lookup(let url): return resolved[url] ?? NSNull()
+                }
+            }
+            completion(result)
+        }
     }
 
     // MARK: management

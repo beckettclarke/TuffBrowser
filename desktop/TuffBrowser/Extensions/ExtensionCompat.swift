@@ -1745,6 +1745,17 @@ enum ExtensionCompat {
               } catch (e) {}
               args.push(tab);
             }
+            if (typeof msg.favIconTabIndex === 'number') {
+              const favIconUrl = args[0];
+              let tab;
+              try {
+                const all = await root.tabs.query({});
+                tab = all.find((t) => t.index === msg.favIconTabIndex && !t.incognito);
+              } catch (e) {}
+              if (!tab) return null;
+              if (typeof favIconUrl === 'string' && favIconUrl) tab.favIconUrl = favIconUrl;
+              return [tab.id, { favIconUrl: favIconUrl }, tab];
+            }
             return args;
           };
           const seenDeliveries = new Set();
@@ -1762,6 +1773,7 @@ enum ExtensionCompat {
                 const listeners = nativeEvents[msg.__tuffEvent];
                 if (!listeners.size) return;
                 resolve(msg).then((args) => {
+                  if (!Array.isArray(args)) return;
                   for (const [fn, filter] of [...listeners]) {
                     if (!passes(filter, args)) continue;
                     try { fn(...args); } catch (e) {}
@@ -2082,9 +2094,15 @@ enum ExtensionCompat {
           const focusedWindowId = async () => { try { return (await root.windows.getLastFocused()).id; } catch (e) { return -1; } };
           const inWindow = async (group) => { if (group && typeof group === 'object') group.windowId = await focusedWindowId(); return group; };
           let declared = [];
+          let hasHostPermissions = false;
           try {
             const manifest = root.runtime.getManifest() || {};
             declared = [].concat(manifest.permissions || [], manifest.optional_permissions || []);
+            hasHostPermissions = !!(
+              (manifest.host_permissions && manifest.host_permissions.length) ||
+              (manifest.optional_host_permissions && manifest.optional_host_permissions.length) ||
+              declared.some((p) => typeof p === 'string' && (p.includes('://') || p === '<all_urls>'))
+            );
           } catch (e) {}
           // Tuff's events reach every page of the extension, so what Tuff asks the extension itself
           // to do is done by its background alone (the service worker, or a Manifest V2 page).
@@ -2181,20 +2199,49 @@ enum ExtensionCompat {
             const wantsGroups = declared.includes('tabGroups');
             const wantsContainers = declared.includes('contextualIdentities');
             const wantsHide = declared.includes('tabHide');
+            const wantsFavIcons = declared.includes('tabs') || declared.includes('activeTab') || hasHostPermissions;
             const query = t.query, get = t.get, createTab = t.create;
-            if ((wantsGroups || wantsContainers || wantsHide) && typeof query === 'function' && typeof get === 'function') {
+            if ((wantsGroups || wantsContainers || wantsHide || wantsFavIcons) && typeof query === 'function' && typeof get === 'function' && !query.__tuffDecorated) {
+              const cachedFavIcons = new Map();
+              const rememberFavIcon = (tabId, url, favIconUrl) => {
+                if (typeof tabId !== 'number' || typeof url !== 'string' || !url || typeof favIconUrl !== 'string' || !favIconUrl) return;
+                if (!cachedFavIcons.has(tabId) && cachedFavIcons.size >= 512) {
+                  const oldest = cachedFavIcons.keys().next().value;
+                  if (oldest !== undefined) cachedFavIcons.delete(oldest);
+                }
+                cachedFavIcons.set(tabId, { url, favIconUrl });
+              };
               const decorate = async (list) => {
+                if (!Array.isArray(list) || !list.length) return list;
+                const needsFavIcons = wantsFavIcons && list.some((tab) => tab && typeof tab.url === 'string' && tab.url && !tab.favIconUrl);
+                if (!wantsGroups && !wantsContainers && !wantsHide && !needsFavIcons) return list;
                 let extras = {};
-                try { extras = (await call('tabs', 'extras', {})) || {}; } catch (e) {}
+                try {
+                  extras = (await call('tabs', 'extras', {
+                    groups: wantsGroups,
+                    containers: wantsContainers,
+                    hidden: wantsHide,
+                    favIcons: needsFavIcons,
+                  })) || {};
+                } catch (e) {}
+                const favUrls = Array.isArray(extras.favIconUrls) ? extras.favIconUrls : [];
+                const privateFavUrls = extras.privateFavIconUrls && typeof extras.privateFavIconUrls === 'object' ? extras.privateFavIconUrls : null;
                 for (const tab of list) {
                   if (!tab || typeof tab.index !== 'number') continue;
                   if (wantsGroups) { const g = (extras.groupIds || [])[tab.index]; tab.groupId = typeof g === 'number' ? g : -1; }
                   if (wantsContainers) tab.cookieStoreId = (extras.cookieStoreIds || [])[tab.index] || 'firefox-default';
                   if (wantsHide) tab.hidden = !!(extras.hidden || [])[tab.index];
+                  if (needsFavIcons && typeof tab.url === 'string' && tab.url && !tab.favIconUrl) {
+                    const f = tab.incognito ? (privateFavUrls && privateFavUrls[tab.url]) : favUrls[tab.index];
+                    if (typeof f === 'string' && f) {
+                      tab.favIconUrl = f;
+                      rememberFavIcon(tab.id, tab.url, f);
+                    }
+                  }
                 }
                 return list;
               };
-              add(t, 'query', api(async (queryInfo) => {
+              const wrappedQuery = api(async (queryInfo) => {
                 const q = Object.assign({}, queryInfo);
                 const groupId = q.groupId, cookieStoreId = q.cookieStoreId, hidden = q.hidden;
                 delete q.groupId;
@@ -2205,8 +2252,15 @@ enum ExtensionCompat {
                 if (cookieStoreId !== undefined) list = list.filter((tab) => tab.cookieStoreId === cookieStoreId);
                 if (typeof hidden === 'boolean') list = list.filter((tab) => !!tab.hidden === hidden);
                 return list;
-              }));
-              add(t, 'get', api(async (tabId) => (await decorate([await get.call(t, tabId)]))[0]));
+              });
+              wrappedQuery.__tuffDecorated = true;
+              add(t, 'query', wrappedQuery);
+              const wrappedGet = api(async (tabId) => {
+                const tab = await get.call(t, tabId);
+                return tab ? (await decorate([tab]))[0] : tab;
+              });
+              wrappedGet.__tuffDecorated = true;
+              add(t, 'get', wrappedGet);
               if (wantsContainers && typeof createTab === 'function') {
                 add(t, 'create', api(async (properties) => {
                   const p = Object.assign({}, properties);
@@ -2219,6 +2273,65 @@ enum ExtensionCompat {
                   const all = (await query.call(t, {})) || [];
                   return (await decorate(all.filter((tab) => tab.index === index)))[0];
                 }));
+              }
+              if (wantsFavIcons && t.onUpdated && typeof t.onUpdated.addListener === 'function' && !t.onUpdated.__tuffFavIcon) {
+                const origOnUpdated = t.onUpdated;
+                const favEvent = event('tabs.onFavIconUpdated');
+                const wrappers = new Map();
+                const favHandlers = new Map();
+                const wrappedOnUpdated = {
+                  addListener: (fn, filter) => {
+                    if (typeof fn !== 'function' || wrappers.has(fn)) return;
+                    const wrapper = (tabId, changeInfo, tab) => {
+                      if (changeInfo && typeof changeInfo.url === 'string') {
+                        const prev = cachedFavIcons.get(tabId);
+                        if (prev && prev.url !== changeInfo.url) cachedFavIcons.delete(tabId);
+                      }
+                      if (tab && typeof tab === 'object' && typeof tab.url === 'string' && tab.url && !tab.favIconUrl) {
+                        const cached = cachedFavIcons.get(tabId);
+                        if (cached && cached.url === tab.url) tab.favIconUrl = cached.favIconUrl;
+                      }
+                      return fn(tabId, changeInfo, tab);
+                    };
+                    wrappers.set(fn, wrapper);
+                    if (filter !== undefined) {
+                      try { origOnUpdated.addListener(wrapper, filter); } catch (e) { origOnUpdated.addListener(wrapper); }
+                    } else {
+                      origOnUpdated.addListener(wrapper);
+                    }
+                    const wantsProp = !filter || !Array.isArray(filter.properties) || filter.properties.includes('favIconUrl');
+                    if (wantsProp) {
+                      const favFn = (tabId, changeInfo, tab) => {
+                        if (filter && typeof filter === 'object') {
+                          if (typeof filter.tabId === 'number' && filter.tabId !== tabId) return;
+                          if (typeof filter.windowId === 'number' && tab && tab.windowId !== filter.windowId) return;
+                        }
+                        if (tab && typeof tab.url === 'string' && changeInfo && typeof changeInfo.favIconUrl === 'string') {
+                          rememberFavIcon(tabId, tab.url, changeInfo.favIconUrl);
+                        }
+                        return fn(tabId, changeInfo, tab);
+                      };
+                      favHandlers.set(fn, favFn);
+                      favEvent.addListener(favFn);
+                    }
+                  },
+                  removeListener: (fn) => {
+                    const wrapper = wrappers.get(fn);
+                    if (wrapper) {
+                      wrappers.delete(fn);
+                      origOnUpdated.removeListener(wrapper);
+                    }
+                    const favFn = favHandlers.get(fn);
+                    if (favFn) {
+                      favHandlers.delete(fn);
+                      favEvent.removeListener(favFn);
+                    }
+                  },
+                  hasListener: (fn) => wrappers.has(fn),
+                  hasListeners: () => wrappers.size > 0,
+                };
+                wrappedOnUpdated.__tuffFavIcon = true;
+                add(t, 'onUpdated', wrappedOnUpdated);
               }
               pins.push(t);
             }

@@ -372,6 +372,7 @@ extension Tab: WKNavigationDelegate {
                 ?? FaviconStore.shared.pageIcon(for: u)
                 ?? (sameSite ? favicon : nil) ?? FaviconStore.shared.cachedIcon(for: u) ?? favicon
             faviconHost = host
+            faviconURL = FaviconStore.shared.cachedPageIconURL(for: u) ?? (sameSite ? faviconURL : nil)
             faviconRequest += 1
             hydrateCachedFavicon(for: u)
             pdfDidCommit(u)
@@ -424,10 +425,11 @@ extension Tab: WKNavigationDelegate {
         refreshHeaderColor(after: 2.5)
         faviconRequest += 1
         let request = faviconRequest
-        FaviconStore.shared.fetchIcon(from: webView, persist: !incognito) { [weak self] image in
+        FaviconStore.shared.fetchIcon(from: webView, persist: !incognito) { [weak self] image, iconURL in
             guard let self, let image, request == self.faviconRequest else { return }
             self.favicon = image
             self.faviconHost = FaviconStore.siteKey(for: u)
+            self.updateFaviconURL(iconURL)
         }
         browser?.scheduleSave()
     }

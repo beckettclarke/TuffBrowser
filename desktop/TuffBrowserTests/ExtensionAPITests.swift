@@ -895,9 +895,10 @@ final class ExtensionAPIExpansionTests: XCTestCase {
         try highPolicy.write(to: dirB.appendingPathComponent("ext-id-1.json"), atomically: true, encoding: .utf8)
 
         let savedRecords = ExtensionManager.shared.records
+        // A policy file is named after the Gecko ID on the record of an AMO install.
         ExtensionManager.shared.records.append(ExtensionRecord(
             id: "ext-id-1", source: .firefox, storeID: "my-amo-addon", name: "Test",
-            version: "1.0", enabled: true, path: nil, geckoID: "my-addon@example.org"
+            version: "1.0", enabled: true, path: nil, geckoID: "policy@example.org"
         ))
         defer { ExtensionManager.shared.records = savedRecords }
 
@@ -2853,5 +2854,231 @@ final class ExtensionAPIExpansionTests: XCTestCase {
         XCTAssertNil(decision["requestHeaders"], "Extension-added headers must never be returned to page JS")
         XCTAssertEqual(capturedFrameID, 1)
         XCTAssertEqual(capturedInitiator, "https://app.corp.example")
+    }
+
+    // MARK: - Tab favIconUrl (sleeping tabs + live updates)
+
+    func testFaviconStoreResolvesPageSectionSiteAndPNGFallback() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("tuff-favicon-test-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let store = FaviconStore(directory: dir)
+        let docsURL = URL(string: "https://docs.google.com/document/d/123")!
+        let sheetsURL = URL(string: "https://docs.google.com/spreadsheets/d/456")!
+        let rootURL = URL(string: "https://discord.com/")!
+        let legacyURL = URL(string: "https://legacy.example/")!
+
+        let docsIcon = URL(string: "https://ssl.gstatic.com/docs/doc.ico")!
+        let sheetsIcon = URL(string: "https://ssl.gstatic.com/docs/sheet.ico")!
+        let discordIcon = URL(string: "https://discord.com/assets/hashed-icon.ico")!
+
+        store.recordIconURL(docsIcon, for: docsURL, persist: true)
+        store.recordIconURL(sheetsIcon, for: sheetsURL, persist: true)
+        store.recordIconURL(discordIcon, for: rootURL, persist: true)
+
+        // Pre-existing host PNG on disk with no pages.json entry yet.
+        let fakePNG = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x01, 0x02])
+        try fakePNG.write(to: dir.appendingPathComponent("legacy.example.png"))
+
+        let exp = expectation(description: "batch icon URLs")
+        var resolved: [URL: String] = [:]
+        store.cachedIconURLsBatch(for: [docsURL, sheetsURL, rootURL, legacyURL]) { result in
+            resolved = result
+            exp.fulfill()
+        }
+        wait(for: [exp], timeout: 5)
+
+        XCTAssertEqual(resolved[docsURL], docsIcon.absoluteString)
+        XCTAssertEqual(resolved[sheetsURL], sheetsIcon.absoluteString)
+        XCTAssertEqual(resolved[rootURL], discordIcon.absoluteString)
+        XCTAssertEqual(resolved[legacyURL], "data:image/png;base64," + fakePNG.base64EncodedString())
+
+        // Usable URL filtering: http/https and bounded data: pass; javascript:/oversized data: fail.
+        XCTAssertEqual(FaviconStore.usableFavIconURLString("https://cdn.example/a.png"), "https://cdn.example/a.png")
+        XCTAssertEqual(FaviconStore.usableFavIconURLString("data:image/png;base64,AA=="), "data:image/png;base64,AA==")
+        XCTAssertNil(FaviconStore.usableFavIconURLString("javascript:alert(1)"))
+        XCTAssertNil(FaviconStore.usableFavIconURLString("data:image/png;base64," + String(repeating: "A", count: FaviconStore.maxDataURLBytes + 1)))
+    }
+
+    func testResolveFavIconURLsRespectsLiveCacheSleepingAndPermissions() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("tuff-favicon-bridge-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let store = FaviconStore(directory: dir)
+        let sleepingURL = URL(string: "https://chat.google.com/room/abc")!
+        let cachedChatIcon = URL(string: "https://ssl.gstatic.com/chat/icon-v2.png")!
+        store.recordIconURL(cachedChatIcon, for: sleepingURL, persist: true)
+
+        let awakeTab = Tab(url: URL(string: "https://example.com/"), deferFaviconHydration: true)
+        awakeTab.faviconURL = URL(string: "https://example.com/live.svg")!
+
+        let sleepingTab = Tab(url: sleepingURL, deferFaviconHydration: true)
+        let deniedTab = Tab(url: sleepingURL, deferFaviconHydration: true)
+        let internalTab = Tab(url: URL(string: "tuff://downloads")!, deferFaviconHydration: true)
+
+        let exp = expectation(description: "resolveFavIconURLs")
+        var values: [Any] = []
+        ExtensionAPIBridge.resolveFavIconURLs(
+            for: [awakeTab, sleepingTab, deniedTab, internalTab],
+            allowed: { tab, _ in tab !== deniedTab },
+            store: store
+        ) { result in
+            values = result
+            exp.fulfill()
+        }
+        wait(for: [exp], timeout: 5)
+
+        XCTAssertEqual(values.count, 4)
+        XCTAssertEqual(values[0] as? String, "https://example.com/live.svg")
+        XCTAssertEqual(values[1] as? String, cachedChatIcon.absoluteString)
+        XCTAssertTrue(values[2] is NSNull, "Denied tab must not leak favIconUrl")
+        XCTAssertTrue(values[3] is NSNull, "Internal tuff:// tab should not report a web favIconUrl")
+    }
+
+    func testCompatShimPopulatesFavIconUrlOnQueryGetAndOnUpdated() throws {
+        let js = JSContext()!
+        var exception: String?
+        js.exceptionHandler = { _, val in exception = val?.toString() }
+
+        js.evaluateScript("""
+        var globalThis = this;
+        var location = { protocol: 'webkit-extension:', href: 'webkit-extension://ext-fav/bg.html' };
+        var runtimeListeners = [];
+        var nativeOnUpdated = [];
+        var extraCalls = [];
+        var mockTabs = [
+          { id: 10, index: 0, url: 'https://discord.com/channels/1', incognito: false },
+          { id: 11, index: 1, url: 'https://homeassistant.local:8123/', incognito: false },
+          { id: 12, index: 0, url: 'https://secret.example/', incognito: true },
+        ];
+        var chrome = {
+          runtime: {
+            id: 'ext-fav',
+            getManifest: () => ({ permissions: ['tabs'] }),
+            getURL: (p) => 'webkit-extension://ext-fav/' + p,
+            onMessage: {
+              addListener(fn) { runtimeListeners.push(fn); },
+              removeListener() {},
+              hasListener() { return false; },
+              hasListeners() { return runtimeListeners.length > 0; },
+            },
+            sendMessage: () => Promise.resolve(),
+          },
+          tabs: {
+            create: (opts) => {
+              const u = opts && opts.url || '';
+              if (u.startsWith('tuff-api://tabs/extras/')) {
+                extraCalls.push(u);
+                const payload = {
+                  value: {
+                    favIconUrls: ['https://discord.com/assets/123.ico', 'data:image/png;base64,AAAA'],
+                    privateFavIconUrls: { 'https://secret.example/': 'https://secret.example/priv.ico' },
+                  },
+                };
+                return Promise.reject(new Error('__tuff_api__:' + JSON.stringify(payload)));
+              }
+              return Promise.reject(new Error('__tuff_api__:{"value":null}'));
+            },
+            query: () => Promise.resolve(mockTabs.map((t) => Object.assign({}, t))),
+            get: (id) => Promise.resolve(Object.assign({}, mockTabs.find((t) => t.id === id))),
+            onUpdated: {
+              addListener(fn) { nativeOnUpdated.push(fn); },
+              removeListener(fn) { const i = nativeOnUpdated.indexOf(fn); if (i >= 0) nativeOnUpdated.splice(i, 1); },
+              hasListener(fn) { return nativeOnUpdated.includes(fn); },
+              hasListeners() { return nativeOnUpdated.length > 0; },
+            },
+            onRemoved: { addListener() {} },
+          },
+        };
+        var browser = chrome;
+        """)
+        js.evaluateScript(ExtensionCompat.shim)
+        XCTAssertNil(exception, "Compat shim threw: \(exception ?? "")")
+
+        js.evaluateScript("""
+        var queryResult = null;
+        var getResult = null;
+        var updatedEvents = [];
+        function onTabUpdated(tabId, changeInfo, tab) {
+          updatedEvents.push({ tabId, changeInfo, favIconUrl: tab && tab.favIconUrl });
+        }
+        chrome.tabs.onUpdated.addListener(onTabUpdated);
+        chrome.tabs.query({}).then((res) => { queryResult = res; });
+        chrome.tabs.get(11).then((res) => { getResult = res; });
+        """)
+        XCTAssertNil(exception)
+        XCTAssertEqual(js.evaluateScript("queryResult && queryResult[0].favIconUrl")?.toString(), "https://discord.com/assets/123.ico")
+        XCTAssertEqual(js.evaluateScript("queryResult && queryResult[1].favIconUrl")?.toString(), "data:image/png;base64,AAAA")
+        XCTAssertEqual(js.evaluateScript("queryResult && queryResult[2].favIconUrl")?.toString(), "https://secret.example/priv.ico")
+        XCTAssertEqual(js.evaluateScript("getResult && getResult.favIconUrl")?.toString(), "data:image/png;base64,AAAA")
+
+        // Native onUpdated carries the cached favIconUrl synchronously for the same URL.
+        js.evaluateScript("""
+        nativeOnUpdated[0](10, { title: 'Discord' }, { id: 10, index: 0, url: 'https://discord.com/channels/1' });
+        """)
+        XCTAssertEqual(js.evaluateScript("updatedEvents.length")?.toInt32(), 1)
+        XCTAssertEqual(js.evaluateScript("updatedEvents[0].favIconUrl")?.toString(), "https://discord.com/assets/123.ico")
+
+        // Pushed tabs.onFavIconUpdated delivers (tabId, { favIconUrl }, tab) to tabs.onUpdated listeners.
+        js.evaluateScript("""
+        runtimeListeners.forEach((fn) => fn({
+          __tuffEvent: 'tabs.onFavIconUpdated',
+          __tuffDelivery: 'd:1',
+          args: ['https://discord.com/assets/unread.ico'],
+          favIconTabIndex: 0,
+        }));
+        """)
+        XCTAssertEqual(js.evaluateScript("updatedEvents.length")?.toInt32(), 2)
+        XCTAssertEqual(js.evaluateScript("updatedEvents[1].tabId")?.toInt32(), 10)
+        XCTAssertEqual(js.evaluateScript("updatedEvents[1].changeInfo.favIconUrl")?.toString(), "https://discord.com/assets/unread.ico")
+        XCTAssertEqual(js.evaluateScript("updatedEvents[1].favIconUrl")?.toString(), "https://discord.com/assets/unread.ico")
+
+        // removeListener cleans up.
+        js.evaluateScript("chrome.tabs.onUpdated.removeListener(onTabUpdated);")
+        XCTAssertEqual(js.evaluateScript("chrome.tabs.onUpdated.hasListener(onTabUpdated)")?.toBool(), false)
+        XCTAssertEqual(js.evaluateScript("nativeOnUpdated.length")?.toInt32(), 0)
+    }
+
+    func testCompatShimSkipsFavIconExtrasWithoutTabOrHostPermissions() throws {
+        let js = JSContext()!
+        var exception: String?
+        js.exceptionHandler = { _, val in exception = val?.toString() }
+
+        js.evaluateScript("""
+        var globalThis = this;
+        var location = { protocol: 'webkit-extension:', href: 'webkit-extension://ext-min/bg.html' };
+        var extrasCalled = false;
+        var chrome = {
+          runtime: {
+            id: 'ext-min',
+            getManifest: () => ({ permissions: ['storage'] }),
+            getURL: (p) => 'webkit-extension://ext-min/' + p,
+            onMessage: { addListener() {}, removeListener() {}, hasListener() { return false; }, hasListeners() { return false; } },
+            sendMessage: () => Promise.resolve(),
+          },
+          tabs: {
+            create: (opts) => {
+              if (opts && opts.url && opts.url.startsWith('tuff-api://tabs/extras/')) extrasCalled = true;
+              return Promise.reject(new Error('__tuff_api__:{"value":null}'));
+            },
+            query: () => Promise.resolve([{ id: 1, index: 0 }]),
+            get: () => Promise.resolve({ id: 1, index: 0 }),
+            onUpdated: { addListener() {}, removeListener() {}, hasListener() { return false; }, hasListeners() { return false; } },
+            onRemoved: { addListener() {} },
+          },
+        };
+        var browser = chrome;
+        """)
+        js.evaluateScript(ExtensionCompat.shim)
+        XCTAssertNil(exception)
+
+        js.evaluateScript("""
+        var queryResult = null;
+        chrome.tabs.query({}).then((res) => { queryResult = res; });
+        """)
+        XCTAssertEqual(js.evaluateScript("extrasCalled")?.toBool(), false)
+        XCTAssertEqual(js.evaluateScript("queryResult && queryResult[0].favIconUrl === undefined")?.toBool(), true)
     }
 }

@@ -127,6 +127,7 @@ extension Tab {
             guard let self, let image, request == self.faviconRequest else { return }
             self.favicon = image
             self.faviconHost = FaviconStore.siteKey(for: page)
+            self.updateFaviconURL(iconURL)
         }
     }
 }

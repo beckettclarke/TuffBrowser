@@ -170,6 +170,23 @@ final class ExtensionEventPush {
         return true
     }
 
+    /// Notifies extensions listening to `tabs.onUpdated` that a tab's `favIconUrl` resolved or
+    /// changed. Only delivered to extensions permitted to see that tab's URL (`tabs` permission or
+    /// host/activeTab access). Incognito tabs are never pushed.
+    func emitFavIconUpdated(_ tab: Tab, favIconURL: String) {
+        guard tab.browser === BrowserState.shared, !(tab.browser?.isPrivate ?? true) else { return }
+        let event = "tabs.onFavIconUpdated"
+        let listening = listeners(for: event)
+        guard !listening.isEmpty,
+              let index = BrowserState.shared.allTabs.firstIndex(where: { $0 === tab }),
+              let pageURL = tab.webView?.url ?? tab.url else { return }
+        for id in listening {
+            guard let context = ExtensionManager.shared.contexts[id],
+                  context.currentPermissions.contains(.tabs) || context.hasAccess(to: pageURL, in: tab) else { continue }
+            relay(for: id)?.send(event: event, args: [favIconURL], extra: ["favIconTabIndex": index])
+        }
+    }
+
     /// Sends a window event; the shim passes the listener the window as `windows.getLastFocused`
     /// reports it (Tuff has the one).
     func emitWindowEvent(_ event: String) {

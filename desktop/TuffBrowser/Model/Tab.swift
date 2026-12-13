@@ -14,6 +14,8 @@ final class Tab: NSObject, Identifiable {
     var favicon: NSImage?
     /// The site `favicon` came from, so moving within a site can keep it on show (`didCommit`).
     @ObservationIgnored var faviconHost: String?
+    /// The URL of the current favicon (surfaced to extensions as `tab.favIconUrl`).
+    @ObservationIgnored var faviconURL: URL?
     /// Counts icon lookups, so one that finishes late can't replace a newer icon (a page that
     /// redraws its icon, `LiveFavicon`) or land on the next page.
     @ObservationIgnored var faviconRequest = 0
@@ -228,6 +230,15 @@ final class Tab: NSObject, Identifiable {
         guard self.url == url, favicon == nil else { return }
         favicon = image
         faviconHost = FaviconStore.siteKey(for: url)
+    }
+
+    func updateFaviconURL(_ newURL: URL?) {
+        let usable = FaviconStore.usableFavIconURL(newURL)
+        guard usable != faviconURL else { return }
+        faviconURL = usable
+        if let usable {
+            ExtensionManager.shared.didChangeFavicon(self, url: usable.absoluteString)
+        }
     }
 
     /// Reads this sleeping tab's `SessionHistory/<id>.bin` off the main thread so switching to it
@@ -541,7 +552,10 @@ final class Tab: NSObject, Identifiable {
         let oldURL = url
         defer {
             // Extensions (tabs.onUpdated) see a pinned tab go back to its page.
-            if resetToHome, url != oldURL { browser?.tabDidChange(self, properties: [.URL, .title]) }
+            if resetToHome, url != oldURL {
+                faviconURL = nil
+                browser?.tabDidChange(self, properties: [.URL, .title])
+            }
         }
         guard let view = webView else {
             if resetToHome, let homeURL {

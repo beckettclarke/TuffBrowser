@@ -1364,6 +1364,11 @@ final class ExtensionManager: NSObject {
         records.contains { $0.enabled && $0.allowIncognito == true }
     }
 
+    /// All live Incognito windows registered with the extension controller.
+    var privateBrowsers: [BrowserState] {
+        privateWindowAdapters.values.compactMap(\.browserRef)
+    }
+
     /// Returns the window adapter representing `state` (its private adapter if Incognito).
     func windowAdapter(for state: BrowserState?) -> BrowserWindowAdapter {
         guard let state, state.isPrivate else { return windowAdapter }
@@ -1552,6 +1557,9 @@ final class ExtensionManager: NSObject {
         // The toolbar shows the selected tab's actions; a background tab navigating changes
         // nothing in it, and shouldn't make it rebuild every extension's button.
         if tab === tab.browser?.selectedTab, properties.contains(.URL) || properties.contains(.loading) { revision += 1 }
+    }
+    func didChangeFavicon(_ tab: Tab, url: String) {
+        ExtensionEventPush.shared.emitFavIconUpdated(tab, favIconURL: url)
     }
 }
 
