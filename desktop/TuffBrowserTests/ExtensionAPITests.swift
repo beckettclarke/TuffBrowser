@@ -2527,21 +2527,28 @@ final class ExtensionAPIExpansionTests: XCTestCase {
         XCTAssertNotNil(enabled["debuggerId"] as? String)
         XCTAssertNotNil(ExtensionDevTools.inspectorFrontendWebView(for: webView))
 
-        // Wait briefly for Debugger.scriptParsed event for the page script.
+        // Wait briefly for Debugger.scriptParsed event for the page script. A script Tuff injects into
+        // the page is reported under the page's URL as well, so the page's own is the reported one whose
+        // source has the function.
+        var scriptID = ""
+        var scriptSource = ""
         let scriptDeadline = Date().addingTimeInterval(3)
-        while Date() < scriptDeadline {
-            if recordedEvents.contains(where: { $0.0 == "Debugger.scriptParsed" && (($0.1["url"] as? String) ?? "").contains("jsdbg.example") }) {
-                break
+        while scriptSource.isEmpty, Date() < scriptDeadline {
+            var seen: Set<String> = []
+            for (method, params) in recordedEvents where method == "Debugger.scriptParsed" {
+                guard (params["url"] as? String ?? "").contains("jsdbg.example"),
+                      let id = params["scriptId"] as? String, seen.insert(id).inserted else { continue }
+                // 2. Debugger.getScriptSource returns the loaded script text.
+                if let source = try? await cdp("Debugger.getScriptSource", ["scriptId": id])["scriptSource"] as? String,
+                   source.contains("computeAnswer") {
+                    scriptID = id
+                    scriptSource = source
+                    break
+                }
             }
-            try await Task.sleep(nanoseconds: 30_000_000)
+            if scriptSource.isEmpty { try await Task.sleep(nanoseconds: 30_000_000) }
         }
-        let parsedScript = recordedEvents.first { $0.0 == "Debugger.scriptParsed" && (($0.1["url"] as? String) ?? "").contains("jsdbg.example") }
-        let scriptID = try XCTUnwrap(parsedScript?.1["scriptId"] as? String)
-
-        // 2. Debugger.getScriptSource returns the loaded script text.
-        let sourceRes = try await cdp("Debugger.getScriptSource", ["scriptId": scriptID])
-        let scriptSource = try XCTUnwrap(sourceRes["scriptSource"] as? String)
-        XCTAssertTrue(scriptSource.contains("computeAnswer"))
+        XCTAssertFalse(scriptID.isEmpty, "the page's script wasn't reported among the scripts for its URL")
 
         // 3. Debugger.setBreakpointByUrl sets a real breakpoint on `return doubled + 1;`.
         let bpRes = try await cdp("Debugger.setBreakpointByUrl", [
