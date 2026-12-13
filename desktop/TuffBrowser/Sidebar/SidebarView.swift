@@ -936,6 +936,7 @@ struct FolderSection: View {
 struct InlineRenameField: View {
     let initial: String
     var placeholder = "Name"
+    var size: CGFloat = 13.5
     var weight: Font.Weight = .medium
     let commit: (String) -> Void
     let cancel: () -> Void
@@ -946,7 +947,7 @@ struct InlineRenameField: View {
     var body: some View {
         TextField(placeholder, text: $draft)
             .textFieldStyle(.plain)
-            .font(.system(size: 13.5, weight: weight))
+            .font(.system(size: size, weight: weight))
             .focused($focused)
             .onSubmit { finish { commit(draft) } }
             .onExitCommand { finish(cancel) }
@@ -971,6 +972,9 @@ struct FolderRow: View {
     let folder: Folder
     let space: Space
     @State private var hovering = false
+    /// Timestamp of a single click that toggled the folder, so a second click of a double-click
+    /// restores its open/closed state while starting the rename.
+    @State private var firstClickTime: TimeInterval = 0
 
     var body: some View {
         let renaming = state.renamingFolderID == folder.id
@@ -1005,7 +1009,20 @@ struct FolderRow: View {
                 .fill(.primary.opacity(hovering && !renaming ? 0.07 : 0))
         )
         .contentShape(Rectangle())
-        .onTapGesture { if !renaming { state.toggle(folder) } }
+        .onTapGesture {
+            guard !renaming else { return }
+            let now = NSApp.currentEvent?.timestamp ?? ProcessInfo.processInfo.systemUptime
+            if (NSApp.currentEvent?.clickCount ?? 1) >= 2 {
+                if now - firstClickTime <= NSEvent.doubleClickInterval {
+                    firstClickTime = 0
+                    state.toggle(folder)
+                }
+                state.renamingFolderID = folder.id
+            } else {
+                firstClickTime = now
+                state.toggle(folder)
+            }
+        }
         .onHover { hovering = $0 }
         .animation(Motion.quick, value: hovering)
         .animation(Motion.snappy, value: folder.isOpen)

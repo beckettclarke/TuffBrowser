@@ -176,11 +176,10 @@ struct StripTab: View {
 
             if renaming {
                 InlineRenameField(
-                    initial: tab.displayTitle, placeholder: tab.pageTitle,
+                    initial: tab.displayTitle, placeholder: tab.pageTitle, size: 12.5,
                     commit: { state.rename(tab, to: $0) },
                     cancel: { state.renamingTabID = nil }
                 )
-                .font(.system(size: 12.5, weight: .medium))
             } else {
                 Text(tab.displayTitle)
                     .font(.system(size: 12.5, weight: .medium))
@@ -401,29 +400,46 @@ struct StripFolder: View {
     @State private var hovering = false
 
     var body: some View {
+        let renaming = state.renamingFolderID == folder.id
         let showing = folder.tabs.first { $0.id == selectedID }
         let menuID = StripDropdownController.ID.folder(folder.id)
         let showingMenu = dropdown.open == menuID
         HStack(spacing: TabStrip.gap) {
-            Button {
-                dropdown.toggle(menuID)
-            } label: {
-                HStack(spacing: 6) {
-                    FolderIcon(isOpen: showingMenu, size: 14, tint: folder.tintColor)
+            HStack(spacing: 6) {
+                FolderIcon(isOpen: showingMenu, size: 14, tint: folder.tintColor)
+                    .allowsHitTesting(false)
+                if renaming {
+                    InlineRenameField(
+                        initial: folder.name, placeholder: "Folder name", size: 12, weight: .semibold,
+                        commit: { state.rename(folder, to: $0) },
+                        cancel: { state.renamingFolderID = nil }
+                    )
+                    .frame(width: 90)
+                } else {
                     Text(folder.name)
                         .font(.system(size: 12, weight: .semibold))
                         .lineLimit(1)
                         .frame(maxWidth: 90, alignment: .leading)
+                        .allowsHitTesting(false)
                     Image(systemName: "chevron.down")
                         .font(.system(size: 8, weight: .bold))
                         .foregroundStyle(.primary.opacity(0.5))
+                        .allowsHitTesting(false)
                 }
-                .foregroundStyle(.primary.opacity(0.75))
-                .padding(.horizontal, 10)
-                .modifier(StripTile(selected: false, hovering: hovering || showingMenu))
             }
-            .buttonStyle(.plain)
+            .foregroundStyle(.primary.opacity(0.75))
+            .padding(.horizontal, 10)
+            .modifier(StripTile(selected: false, hovering: hovering || showingMenu))
             .fixedSize()
+            .onTapGesture {
+                guard !renaming else { return }
+                if (NSApp.currentEvent?.clickCount ?? 1) >= 2 {
+                    if dropdown.open == menuID { dropdown.open = nil }
+                    state.renamingFolderID = folder.id
+                } else {
+                    dropdown.toggle(menuID)
+                }
+            }
             .anchorPreference(key: StripDropdownAnchorKey.self, value: .bounds) { [menuID: $0] }
             .onHover { hovering = $0 }
             .help(folder.name)
