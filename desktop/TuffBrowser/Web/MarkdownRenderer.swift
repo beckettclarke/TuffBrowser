@@ -240,7 +240,7 @@ enum MarkdownRenderer {
     }
 
     private static func rawLinesHTML(_ text: String) -> String {
-        text.components(separatedBy: "\n").map { "<span>\(escapeHTML($0))</span>" }.joined(separator: "\n")
+        text.components(separatedBy: "\n").map { "<span>\(escapeHTML($0))</span>" }.joined()
     }
 
     private static func buildPage(_ doc: RenderedDocument, url: URL, accentHex: String) -> String {
@@ -296,7 +296,7 @@ enum MarkdownRenderer {
             <div class="toc-title">On this page</div>
             <nav id="tocNav">\(tocMarkup)</nav>
           </aside>
-          <main class="md-main">
+          <main class="md-main" id="mdMain" tabindex="-1">
             <article class="md-article" id="renderedView">
               <div id="frontmatterSlot">\(fmMarkup)</div>
               <div id="articleBody">\(doc.bodyHTML)</div>
@@ -311,6 +311,7 @@ enum MarkdownRenderer {
         (() => {
           let rawSource = \(rawJSON);
           const root = document.documentElement;
+          const mdMain = document.getElementById('mdMain');
           const tocBtn = document.getElementById('tocBtn');
           const tocNav = document.getElementById('tocNav');
           const modeRendered = document.getElementById('modeRendered');
@@ -332,12 +333,13 @@ enum MarkdownRenderer {
             modeRendered.setAttribute('aria-selected', mode === 'rendered');
             modeRaw.setAttribute('aria-selected', mode === 'raw');
           }
-          modeRendered.addEventListener('click', () => setMode('rendered'));
-          modeRaw.addEventListener('click', () => setMode('raw'));
+          modeRendered.addEventListener('click', (e) => { setMode('rendered'); if (e.detail) mdMain.focus({ preventScroll: true }); });
+          modeRaw.addEventListener('click', (e) => { setMode('raw'); if (e.detail) mdMain.focus({ preventScroll: true }); });
 
-          tocBtn.addEventListener('click', () => {
+          tocBtn.addEventListener('click', (e) => {
             if (root.dataset.toc === 'none') return;
             root.dataset.toc = root.dataset.toc === 'open' ? 'closed' : 'open';
+            if (e.detail) mdMain.focus({ preventScroll: true });
           });
 
           async function copyText(text, btn) {
@@ -379,7 +381,7 @@ enum MarkdownRenderer {
           function updateActiveHeading() {
             if (!headingEls.length || root.dataset.mode !== 'rendered') return;
             let active = headingEls[0].id;
-            const threshold = 96;
+            const threshold = mdMain.getBoundingClientRect().top + 50;
             for (const el of headingEls) {
               if (el.getBoundingClientRect().top <= threshold) active = el.id;
               else break;
@@ -389,12 +391,13 @@ enum MarkdownRenderer {
             }
           }
           let spyTick = false;
-          window.addEventListener('scroll', () => {
+          mdMain.addEventListener('scroll', () => {
             if (spyTick) return;
             spyTick = true;
             requestAnimationFrame(() => { spyTick = false; updateActiveHeading(); });
           }, { passive: true });
           refreshHeadingSpy();
+          mdMain.focus({ preventScroll: true });
 
           // Called by Tuff on ⌘R reload to refresh a local .md file without losing scroll position.
           window.__tuffMarkdownUpdate = (payload) => {
@@ -426,7 +429,6 @@ enum MarkdownRenderer {
           color-scheme: light dark;
           --accent: \(accentHex);
           --bg: #fbfaf8;
-          --bar: rgba(251, 250, 248, .86);
           --side: #f4f3ef;
           --fg: #1d1d1f;
           --dim: rgba(29, 29, 31, .58);
@@ -455,7 +457,6 @@ enum MarkdownRenderer {
         @media (prefers-color-scheme: dark) {
           :root {
             --bg: #1b1b1e;
-            --bar: rgba(27, 27, 30, .86);
             --side: #161619;
             --fg: #ececef;
             --dim: rgba(236, 236, 239, .58);
@@ -481,16 +482,19 @@ enum MarkdownRenderer {
           }
         }
         * { box-sizing: border-box; }
-        html { background: var(--bg); color: var(--fg); scroll-behavior: smooth; scroll-padding-top: 64px; }
-        body { margin: 0; font: 15.5px/1.68 var(--sans); -webkit-font-smoothing: antialiased; text-rendering: optimizeLegibility; }
+        html, body { height: 100%; overflow: hidden; overscroll-behavior-y: none; }
+        html { background: var(--bg); color: var(--fg); }
+        body {
+          margin: 0; display: flex; flex-direction: column;
+          font: 15.5px/1.68 var(--sans); -webkit-font-smoothing: antialiased; text-rendering: optimizeLegibility;
+        }
         button { font: inherit; color: inherit; border: 0; background: none; cursor: pointer; }
 
         /* Top bar */
         .md-bar {
-          position: sticky; top: 0; z-index: 20; height: 46px; padding: 0 16px;
+          flex: none; position: relative; z-index: 20; height: 46px; padding: 0 16px;
           display: flex; align-items: center; justify-content: space-between; gap: 12px;
-          background: var(--bar); backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
-          border-bottom: .5px solid var(--line); font-size: 12.5px;
+          background: var(--bg); border-bottom: .5px solid var(--line); font-size: 12.5px;
         }
         .bar-left, .bar-right { display: flex; align-items: center; gap: 8px; min-width: 0; }
         .file-badge {
@@ -524,10 +528,11 @@ enum MarkdownRenderer {
         .pill.copied { color: var(--alert-tip); }
 
         /* Shell + Outline */
-        .md-shell { display: flex; min-height: calc(100vh - 46px); }
+        .md-shell { flex: 1; min-height: 0; display: flex; overflow: hidden; }
         .md-toc {
-          flex: none; width: 240px; position: sticky; top: 46px; height: calc(100vh - 46px);
-          overflow-y: auto; padding: 20px 14px 32px; border-right: .5px solid var(--line);
+          flex: none; width: 240px; height: 100%;
+          overflow-y: auto; overscroll-behavior-y: contain;
+          padding: 20px 14px 32px; border-right: .5px solid var(--line);
           background: var(--side); font-size: 12.5px; line-height: 1.4;
         }
         .md-toc::-webkit-scrollbar { width: 0; }
@@ -548,7 +553,11 @@ enum MarkdownRenderer {
         .toc-item.d3 { padding-left: 38px; font-size: 11.5px; }
 
         /* Main column */
-        .md-main { flex: 1; min-width: 0; }
+        .md-main {
+          flex: 1; min-width: 0; height: 100%; overflow-y: auto;
+          overscroll-behavior-y: contain; scroll-behavior: smooth; scroll-padding-top: 24px;
+        }
+        .md-main:focus { outline: none; }
         .md-article { max-width: 820px; margin: 0 auto; padding: 36px 36px 96px; overflow-wrap: break-word; }
         html[data-mode="raw"] .md-article { display: none; }
         html[data-mode="rendered"] .md-raw { display: none; }
@@ -683,10 +692,13 @@ enum MarkdownRenderer {
         /* Raw view */
         .md-raw { max-width: 1080px; margin: 0 auto; padding: 14px 0 64px; }
         .md-raw pre {
-          margin: 0; font: 12.5px/1.6 var(--mono); counter-reset: line;
+          margin: 0; font: 12.5px/1.5 var(--mono); counter-reset: line;
+          white-space: normal; tab-size: 4;
+        }
+        .md-raw pre span {
+          display: block; padding: 0 24px 0 68px; position: relative; min-height: 1.5em;
           white-space: pre-wrap; word-break: break-word;
         }
-        .md-raw pre span { display: block; padding: 0 24px 0 68px; position: relative; min-height: 1.6em; }
         .md-raw pre span::before {
           counter-increment: line; content: counter(line); position: absolute; left: 0; width: 50px;
           text-align: right; color: var(--faint); user-select: none;
@@ -698,6 +710,7 @@ enum MarkdownRenderer {
         }
         @media print {
           :root { --bg: #fff; --fg: #000; --dim: #444; --faint: #666; --line: #ddd; --code-bg: #f6f6f6; --link: #000; }
+          html, body, .md-shell, .md-main { height: auto !important; overflow: visible !important; display: block !important; }
           .md-bar, .md-toc, .code-copy, .h-anchor { display: none !important; }
           .md-article { max-width: none; padding: 0; }
           .code-block, blockquote, .md-alert, table { break-inside: avoid; }

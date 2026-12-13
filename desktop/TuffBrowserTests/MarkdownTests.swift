@@ -285,10 +285,33 @@ final class MarkdownTests: XCTestCase {
         XCTAssertEqual(initialHeading, "First Page")
         XCTAssertEqual(webView.url?.standardizedFileURL.path, first.standardizedFileURL.path)
 
-        // Toggle Raw / Rendered mode via the toolbar buttons.
+        // Toggle Raw / Rendered mode via the toolbar buttons and verify raw line spacing + fixed top bar.
         _ = try await webView.evaluateJavaScript("document.getElementById('modeRaw').click()")
         let rawMode = try await webView.evaluateJavaScript("document.documentElement.dataset.mode") as? String
         XCTAssertEqual(rawMode, "raw")
+        let layoutMetrics = try await webView.evaluateJavaScript("""
+        (() => {
+          const spans = document.querySelectorAll('#rawPre > span');
+          const r0 = spans[0].getBoundingClientRect();
+          const r1 = spans[1].getBoundingClientRect();
+          const bar = document.querySelector('.md-bar').getBoundingClientRect();
+          const bodyOverflow = getComputedStyle(document.body).overflowY;
+          const mainOverflow = getComputedStyle(document.getElementById('mdMain')).overflowY;
+          return {
+            gap: Math.abs(r1.top - r0.bottom),
+            lineHeight: r0.height,
+            barTop: bar.top,
+            bodyOverflow,
+            mainOverflow
+          };
+        })()
+        """) as? [String: Any]
+        XCTAssertEqual((layoutMetrics?["gap"] as? Double) ?? -1, 0, accuracy: 0.5)
+        XCTAssertLessThan((layoutMetrics?["lineHeight"] as? Double) ?? 999, 25)
+        XCTAssertEqual((layoutMetrics?["barTop"] as? Double) ?? -1, 0, accuracy: 0.5)
+        XCTAssertEqual(layoutMetrics?["bodyOverflow"] as? String, "hidden")
+        XCTAssertEqual(layoutMetrics?["mainOverflow"] as? String, "auto")
+
         _ = try await webView.evaluateJavaScript("document.getElementById('modeRendered').click()")
         let renderedMode = try await webView.evaluateJavaScript("document.documentElement.dataset.mode") as? String
         XCTAssertEqual(renderedMode, "rendered")
