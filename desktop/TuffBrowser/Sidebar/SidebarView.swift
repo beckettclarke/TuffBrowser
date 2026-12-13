@@ -1598,8 +1598,11 @@ struct TabContextMenu: View {
                         }
                     }
                 }
+                let availableFolders = space.folders.filter { folder in
+                    targets.contains { target in !folder.tabs.contains { $0 === target } }
+                }
                 Menu("Add \(countLabel) to Folder") {
-                    ForEach(space.folders) { folder in
+                    ForEach(availableFolders) { folder in
                         Button {
                             state.moveTabs(targets, to: .pinned, in: space, folder: folder)
                             state.multiSelectedTabIDs.removeAll()
@@ -1607,8 +1610,9 @@ struct TabContextMenu: View {
                             Label(folder.name, systemImage: "folder")
                         }
                     }
+                    if !availableFolders.isEmpty { Divider() }
+                    Button("New Folder") { state.addFolder(in: space, with: targets) }
                 }
-                .disabled(space.folders.isEmpty)
             }
             Divider()
             Button("Reload \(countLabel)") { targets.forEach { $0.reload() } }

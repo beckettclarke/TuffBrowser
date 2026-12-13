@@ -1450,18 +1450,29 @@ final class BrowserState {
     /// the sidebar, space and name field are left alone.
     @discardableResult
     func addFolder(in space: Space? = nil, with tab: Tab? = nil, interactive: Bool = true) -> Folder {
+        addFolder(in: space, with: tab.map { [$0] } ?? [], interactive: interactive)
+    }
+
+    /// Adds a folder to a space's pinned section, moving `tabs` into it in order, and starts
+    /// editing its name.
+    @discardableResult
+    func addFolder(in space: Space? = nil, with tabs: [Tab], interactive: Bool = true) -> Folder {
         let space = space ?? currentSpace
         let taken = Set(space.folders.map(\.name))
         var name = "New Folder"
         var n = 2
         while taken.contains(name) { name = "New Folder \(n)"; n += 1 }
         let folder = Folder(name: name)
-        // A folder made from a pinned tab takes that tab's place; otherwise it goes at the end.
-        let index = tab.flatMap { space.pinnedIndex(of: $0.id) }
-            ?? tab.flatMap { t in space.folder(containing: t).flatMap { space.pinnedIndex(of: $0.id) }.map { $0 + 1 } }
+        // A folder made from pinned tabs takes the first one's place; otherwise it goes at the end.
+        let first = tabs.first
+        let index = first.flatMap { space.pinnedIndex(of: $0.id) }
+            ?? first.flatMap { t in space.folder(containing: t).flatMap { space.pinnedIndex(of: $0.id) }.map { $0 + 1 } }
             ?? space.pinnedItems.count
         animate { space.pinnedItems.insert(.folder(folder), at: index) }
-        if let tab { move(tab, to: .pinned, in: space, folder: folder) }
+        if !tabs.isEmpty {
+            moveTabs(tabs, to: .pinned, in: space, folder: folder)
+            multiSelectedTabIDs.removeAll()
+        }
         if interactive {
             if space !== currentSpace, let index = spaces.firstIndex(where: { $0 === space }) { switchSpace(to: index) }
             if !sidebarVisible { toggleSidebar() }
