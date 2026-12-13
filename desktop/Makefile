@@ -16,7 +16,7 @@ XCODEBUILD := xcodebuild -project TuffBrowser.xcodeproj -scheme $(SCHEME) -deriv
 # app icons by path and that date, so without a touch every rebuild shows the first build's icon.
 LSREGISTER := /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
 
-.PHONY: gen build test run release install install-fast copy-to-applications size icon clean
+.PHONY: gen build test test-full run release install install-fast copy-to-applications size icon clean
 
 ## Generate the Xcode project from project.yml (needs `brew install xcodegen`)
 gen:
@@ -27,9 +27,15 @@ build:
 	@scripts/xcbuild.py --label "Debug build" --gen -- $(XCODEBUILD) -configuration Debug build
 	@touch $(DEBUG_APP)
 
-## Unit tests (TuffBrowserTests). Hosted in a Tuff that opens no windows and loads no profile.
+## Unit tests (TuffBrowserTests), without those that only wait on a timer. Hosted in a Tuff that
+## opens no windows and loads no profile.
 test:
 	@scripts/xcbuild.py --label "Unit tests" --gen --tests -- $(XCODEBUILD) -configuration Debug test
+
+## The unit tests with the slow ones `make test` leaves out. xcodebuild hands the test host only the
+## variables it is given as TEST_RUNNER_<name>.
+test-full:
+	@TEST_RUNNER_TUFF_SLOW_TESTS=1 scripts/xcbuild.py --label "Unit tests (full)" --gen --tests -- $(XCODEBUILD) -configuration Debug test
 
 ## Build and launch
 run: build

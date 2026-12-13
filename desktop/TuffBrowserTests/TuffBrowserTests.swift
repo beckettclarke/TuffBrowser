@@ -2279,7 +2279,10 @@ final class ExtensionPageConfigurationTests: XCTestCase {
         _ = WKWebView(frame: .zero, configuration: same)
     }
 
+    /// Waits 35 s for WebKit to put the extension's background worker to sleep before the message
+    /// below wakes it, so `make test` leaves it out: `make test-full` runs it.
     func testBackgroundWakeWithRelatedViewInAnotherStore() async throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["TUFF_SLOW_TESTS"] == "1", "waits 35 s; run make test-full")
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("extension-wake-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -2364,6 +2367,12 @@ final class ExtensionPageConfigurationTests: XCTestCase {
             PromptPresenter.withdrawAll(for: main)
             main.window = oldMainWindow
             incognito.window = nil
+            // Showing the cards put both windows on screen; left open, one stays the key window
+            // for the tests that follow.
+            for window in [incWindow, mainWindow] {
+                window.isReleasedWhenClosed = false
+                window.close()
+            }
         }
 
         let first = Task { @MainActor in

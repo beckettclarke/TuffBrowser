@@ -119,7 +119,11 @@ Every frame of every page pays for what Tuff injects, on top of what WebKit cost
   and skips the dSYM, in its own derived data (`build/FastRelease`). Releases (`release.sh`) don't use it.
 - `make web` serves `website/` locally at `http://127.0.0.1:4173`.
 - `make test` runs the unit tests (`TuffBrowserTests`). Under XCTest the host app opens no window and
-  loads no profile (`App/main.swift`), so tests must not rely on `AppDelegate.shared`.
+  loads no profile (`App/main.swift`), so tests must not rely on `AppDelegate.shared`. A test that can only
+  run by waiting on a long timer skips itself unless `TUFF_SLOW_TESTS` is set (the one such test waits 35 s
+  for an extension's background worker to go idle). `make test-full` sets it, as `TEST_RUNNER_TUFF_SLOW_TESTS=1`:
+  xcodebuild passes the test host only variables named that way. A test that puts a window on
+  screen (showing a `Prompt` does) closes it before it ends, or it stays `NSApp.keyWindow` for later tests.
 - Debug builds can be scripted with `TUFF_DEBUG_SCRIPT` (see `desktop/TuffBrowser/Support/DebugHooks.swift`),
   e.g. `snap` / `snapall` for screenshots and `prompt yes|no` to answer an on-screen card.
 
