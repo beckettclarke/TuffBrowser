@@ -1,22 +1,113 @@
 import AppKit
 import SwiftUI
+import WebKit
 
-/// The page's right-click menu drawn as Tuff's own card (the strip's dropdown style), for when
-/// Settings › General › "Native right-click menu" is off.
+/// An `NSMenuItem` carrying a Swift closure, optional SF Symbol, symbol tint, and destructive
+/// style — usable in both `PageContextMenu` and a native `NSMenu` when "Native right-click menu"
+/// is on.
+final class TuffMenuItem: NSMenuItem {
+    var handler: (() -> Void)?
+    var symbolName: String?
+    var symbolTint: Color?
+    var isDestructive = false
+
+    convenience init(
+        _ title: String,
+        symbol: String? = nil,
+        tint: Color? = nil,
+        keyEquivalent: String = "",
+        modifiers: NSEvent.ModifierFlags = [],
+        checked: Bool = false,
+        enabled: Bool = true,
+        destructive: Bool = false,
+        action: (() -> Void)? = nil
+    ) {
+        self.init(title: title, action: action != nil ? #selector(invoke) : nil, keyEquivalent: keyEquivalent)
+        self.keyEquivalentModifierMask = modifiers
+        self.handler = action
+        self.symbolName = symbol
+        self.symbolTint = tint
+        self.isDestructive = destructive
+        self.state = checked ? .on : .off
+        self.isEnabled = enabled
+        if action != nil { self.target = self }
+        self.image = Self.nativeImage(symbol: symbol, tint: tint, destructive: destructive, description: title)
+    }
+
+    convenience init(
+        submenu title: String,
+        symbol: String? = nil,
+        tint: Color? = nil,
+        enabled: Bool = true,
+        items: [NSMenuItem]
+    ) {
+        self.init(title: title, action: nil, keyEquivalent: "")
+        self.symbolName = symbol
+        self.symbolTint = tint
+        self.isEnabled = enabled
+        let sub = NSMenu(title: title)
+        sub.autoenablesItems = false
+        items.forEach(sub.addItem)
+        self.submenu = sub
+        self.image = Self.nativeImage(symbol: symbol, tint: tint, destructive: false, description: title)
+    }
+
+    static func menu(_ items: [NSMenuItem]) -> NSMenu {
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        items.forEach(menu.addItem)
+        return menu
+    }
+
+    private static func nativeImage(symbol: String?, tint: Color?, destructive: Bool, description: String) -> NSImage? {
+        guard let symbol, let img = NSImage(systemSymbolName: symbol, accessibilityDescription: description) else { return nil }
+        if let tint {
+            return img.withSymbolConfiguration(NSImage.SymbolConfiguration(paletteColors: [NSColor(tint)]))
+        }
+        if destructive {
+            return img.withSymbolConfiguration(NSImage.SymbolConfiguration(paletteColors: [.systemRed]))
+        }
+        return img
+    }
+
+    @objc private func invoke() {
+        handler?()
+    }
+}
+
+/// A right-click or dropdown menu drawn as Tuff's own card (the strip's dropdown style), for web
+/// pages (when Settings › General › "Native right-click menu" is off) and sidebar / chrome menus.
 ///
-/// WebKit still builds the menu: `TuffWebView.proposedMenu` moves its items (with Tuff's and
-/// extensions' additions) into `items` and tells WebKit to show no menu of its own. The
-/// items keep their own targets and actions, so Copy Image, Look Up, Services, an extension's
+/// For web pages, WebKit still builds the menu: `TuffWebView.proposedMenu` moves its items (with
+/// Tuff's and extensions' additions) into `items` and tells WebKit to show no menu of its own.
+/// The items keep their own targets and actions, so Copy Image, Look Up, Services, an extension's
 /// items and the rest run exactly as they would from the native menu. Submenus open beside
 /// their row, as a menu's do.
 @Observable
 final class PageContextMenu {
-    /// Holds the items taken from WebKit's menu.
+    enum Placement {
+        /// Opens at a point (right-click): right & below, flipping to stay in the window.
+        case point
+        /// Opens above an anchor button (e.g. bottom-bar `+`), trailing-aligned with it.
+        case above
+        /// Opens below an anchor button (e.g. a tab-row or panel button), leading-aligned.
+        case below
+    }
+
+    /// Holds the items taken from WebKit's menu or built by Tuff.
     let items: NSMenu
-    /// Where the right click was, in window points from the top left.
-    let point: CGPoint
+    /// The click point (zero-sized) or anchor button's frame, in window points from the top left.
+    let anchor: CGRect
+    /// Where the right click was (or the anchor's top-left corner), in window points.
+    var point: CGPoint { anchor.origin }
+    /// How the root card sits relative to `anchor`.
+    let placement: Placement
     /// Whether the card opens left of the pointer, for want of room on the right.
     let opensLeft: Bool
+    /// Whether to collapse navigation/editing items into top icon rows (web page menus only).
+    let groupIcons: Bool
+    /// Whether level 0 uses the fixed page-menu width (web page menus) or sizes to its rows.
+    let fixedWidth: Bool
     /// The items whose submenus are open, outermost first: level n + 1 is `path[n].submenu`.
     private(set) var path: [NSMenuItem] = []
     /// The lit row of each level (an index into its `entries`), by pointer or keyboard.
@@ -46,11 +137,94 @@ final class PageContextMenu {
         case divider
     }
 
-    init(items: NSMenu, point: CGPoint, areaWidth: CGFloat, state: BrowserState) {
+    init(
+        items: NSMenu,
+        anchor: CGRect,
+        placement: Placement = .point,
+        areaWidth: CGFloat,
+        state: BrowserState,
+        groupIcons: Bool = true,
+        fixedWidth: Bool = true
+    ) {
         self.items = items
-        self.point = point
-        self.opensLeft = point.x + PageContextMenuCard.width + 8 > areaWidth
+        self.anchor = anchor
+        self.placement = placement
+        self.groupIcons = groupIcons
+        self.fixedWidth = fixedWidth
         self.state = state
+        let cardWidth = fixedWidth ? PageContextMenuCard.width : Self.measureWidth(of: items, level: 0, groupIcons: groupIcons)
+        self.opensLeft = anchor.minX + cardWidth + 8 > areaWidth
+    }
+
+    convenience init(items: NSMenu, point: CGPoint, areaWidth: CGFloat, state: BrowserState) {
+        self.init(items: items, anchor: CGRect(origin: point, size: .zero), placement: .point, areaWidth: areaWidth, state: state)
+    }
+
+    /// Anchor point for the card's scale-in animation.
+    var scaleAnchor: UnitPoint {
+        switch placement {
+        case .point, .below: opensLeft ? .topTrailing : .topLeading
+        case .above: anchor.maxX - width(at: 0) < 8 ? .bottomLeading : .bottomTrailing
+        }
+    }
+
+    /// Shows `menu` at `point` (window top-left coordinates), either as Tuff's card or as a
+    /// native `NSMenu` when "Native right-click menu" is on.
+    static func present(
+        _ menu: NSMenu,
+        at point: CGPoint,
+        in state: BrowserState,
+        nativeAllowed: Bool = true
+    ) {
+        guard let window = state.window, let contentView = window.contentView else { return }
+        guard menu.items.contains(where: { !$0.isSeparatorItem && !$0.isHidden }) else { return }
+        if nativeAllowed, AppSettings.shared.behavior.nativeContextMenu {
+            state.pageContextMenu?.close()
+            let appKitPoint = NSPoint(x: point.x, y: contentView.bounds.height - point.y)
+            DispatchQueue.main.async {
+                menu.popUp(positioning: nil, at: appKitPoint, in: contentView)
+            }
+            return
+        }
+        state.pageContextMenu?.close()
+        state.pageContextMenu = PageContextMenu(
+            items: menu,
+            anchor: CGRect(origin: point, size: .zero),
+            placement: .point,
+            areaWidth: contentView.bounds.width,
+            state: state,
+            groupIcons: false,
+            fixedWidth: false
+        )
+    }
+
+    /// Shows `menu` anchored above or below `anchorView` (e.g. a sidebar button), always as Tuff's
+    /// custom card.
+    static func present(
+        _ menu: NSMenu,
+        from anchorView: NSView,
+        placement: Placement,
+        in state: BrowserState
+    ) {
+        guard let window = anchorView.window ?? state.window, let contentView = window.contentView else { return }
+        guard menu.items.contains(where: { !$0.isSeparatorItem && !$0.isHidden }) else { return }
+        let frameInWindow = anchorView.convert(anchorView.bounds, to: nil)
+        let topLeftRect = CGRect(
+            x: frameInWindow.minX,
+            y: contentView.bounds.height - frameInWindow.maxY,
+            width: frameInWindow.width,
+            height: frameInWindow.height
+        )
+        state.pageContextMenu?.close()
+        state.pageContextMenu = PageContextMenu(
+            items: menu,
+            anchor: topLeftRect,
+            placement: placement,
+            areaWidth: contentView.bounds.width,
+            state: state,
+            groupIcons: false,
+            fixedWidth: false
+        )
     }
 
     /// The deepest open level, where the arrow keys act.
@@ -61,17 +235,23 @@ final class PageContextMenu {
     }
 
     /// The rows of a level: hidden and alternate items left out, groups of related ones as rows
-    /// of icons at the top, dividers only between rows.
+    /// of icons at the top (when `groupIcons` is true), dividers only between rows.
     func entries(at level: Int) -> [Entry] {
         guard let menu = menu(at: level) else { return [] }
+        return Self.buildEntries(for: menu, groupIcons: groupIcons)
+    }
+
+    private static func buildEntries(for menu: NSMenu, groupIcons: Bool) -> [Entry] {
         let shown = menu.items.filter { $0.isSeparatorItem || !($0.isHidden || $0.isAlternate || $0.view != nil) }
         var grouped = Set<ObjectIdentifier>()
         var iconRows: [Entry] = []
-        for group in Self.iconGroups {
-            let members = shown.filter { item in Self.iconKey(of: item).map(group.contains) ?? false }
-            guard members.count >= 2 else { continue }
-            members.forEach { grouped.insert(ObjectIdentifier($0)) }
-            iconRows.append(.icons(members))
+        if groupIcons {
+            for group in Self.iconGroups {
+                let members = shown.filter { item in Self.iconKey(of: item).map(group.contains) ?? false }
+                guard members.count >= 2 else { continue }
+                members.forEach { grouped.insert(ObjectIdentifier($0)) }
+                iconRows.append(.icons(members))
+            }
         }
         var result = iconRows
         if !iconRows.isEmpty { result.append(.divider) }
@@ -136,21 +316,29 @@ final class PageContextMenu {
         }
     }
 
-    /// How wide a level's card is: the page's own at a fixed width, a submenu just wide enough
-    /// for its rows ("Download Image ›" is a few short words).
+    /// How wide a level's card is: fixed width for web page root menus, otherwise sized to fit
+    /// its rows cleanly.
     func width(at level: Int) -> CGFloat {
+        if level == 0, fixedWidth { return PageContextMenuCard.width }
+        guard let menu = menu(at: level) else { return PageContextMenuCard.width }
+        return Self.measureWidth(of: menu, level: level, groupIcons: groupIcons)
+    }
+
+    private static func measureWidth(of menu: NSMenu, level: Int, groupIcons: Bool) -> CGFloat {
         let full = PageContextMenuCard.width
-        guard level > 0 else { return full }
+        let rows = buildEntries(for: menu, groupIcons: groupIcons)
         let font = NSFont.systemFont(ofSize: 13)
         let shortcutFont = NSFont.systemFont(ofSize: 11.5, weight: .medium)
-        let icons = showsIcons(at: level)
+        let icons = rows.contains { entry in
+            if case .item(let item) = entry { symbol(for: item) != nil || item.image != nil } else { false }
+        }
         var widest: CGFloat = 0
-        for entry in entries(at: level) {
+        for entry in rows {
             switch entry {
             case .item(let item):
-                var row = (Self.title(of: item) as NSString).size(withAttributes: [.font: font]).width
+                var row = (title(of: item) as NSString).size(withAttributes: [.font: font]).width
                 if icons { row += 18 + 9 }
-                if let shortcut = Self.shortcut(for: item) {
+                if let shortcut = shortcut(for: item) {
                     row += 8 + (shortcut as NSString).size(withAttributes: [.font: shortcutFont]).width
                 }
                 if item.state == .on { row += 9 + 11 }
@@ -165,7 +353,8 @@ final class PageContextMenu {
             }
         }
         // Rows' own padding (9 each side), the card's (5 each side), and room to breathe.
-        return min(full, max(150, ceil(widest + 18 + 10 + 24)))
+        let minWidth: CGFloat = level == 0 ? 188 : 150
+        return min(full, max(minWidth, ceil(widest + 18 + 10 + 24)))
     }
 
     /// Whether a row can be picked: an enabled item, or a row of icons with one enabled.
@@ -201,10 +390,13 @@ final class PageContextMenu {
             open(item, at: level)
             return
         }
+        let menu = item.menu
         close()
         // After the card has gone, as a menu would.
         DispatchQueue.main.async {
-            if let menu = item.menu, let index = menu.items.firstIndex(of: item) {
+            if let custom = item as? TuffMenuItem {
+                custom.handler?()
+            } else if let menu, let index = menu.items.firstIndex(of: item) {
                 menu.performActionForItem(at: index)
             } else if let action = item.action {
                 NSApp.sendAction(action, to: item.target, from: item)
@@ -350,8 +542,9 @@ final class PageContextMenu {
 
     // MARK: Icons
 
-    /// SF Symbols for WebKit's items (they carry no images of their own) and Tuff's additions.
+    /// SF Symbols for Tuff's custom items and WebKit's items (which carry no images of their own).
     static func symbol(for item: NSMenuItem) -> String? {
+        if let custom = item as? TuffMenuItem { return custom.symbolName }
         let id = item.identifier?.rawValue ?? ""
         let symbol: String? = switch id.replacingOccurrences(of: "WKMenuItemIdentifier", with: "") {
         case "OpenLink": "arrow.up.right.square"
@@ -452,7 +645,7 @@ struct PageContextMenuLayer: View {
                 PageContextMenuStack(menu: menu, animate: animate)
                     .id(ObjectIdentifier(menu))
                     .transition(.asymmetric(
-                        insertion: .scale(scale: 0.97, anchor: menu.opensLeft ? .topTrailing : .topLeading)
+                        insertion: .scale(scale: 0.97, anchor: menu.scaleAnchor)
                             .combined(with: .opacity)
                             .animation(animate ? .easeOut(duration: 0.12) : nil),
                         removal: .opacity.animation(animate ? .easeOut(duration: 0.1) : nil)
@@ -462,6 +655,7 @@ struct PageContextMenuLayer: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .coordinateSpace(name: Self.space)
         .onChange(of: state.selectedTab?.id) { state.pageContextMenu?.close() }
+        .onChange(of: state.currentSpaceIndex) { state.pageContextMenu?.close() }
         .onDisappear { state.pageContextMenu?.close() }
     }
 }
@@ -472,7 +666,7 @@ private struct PageContextMenuStack: View {
 
     var body: some View {
         ZStack(alignment: .topLeading) {
-            MenuPlacement(anchor: CGRect(origin: menu.point, size: .zero), beside: false) {
+            MenuPlacement(anchor: menu.anchor, beside: false, placement: menu.placement) {
                 PageContextMenuCard(menu: menu, level: 0)
             }
             ForEach(Array(menu.path.enumerated()), id: \.element) { index, item in
@@ -489,11 +683,12 @@ private struct PageContextMenuStack: View {
     }
 }
 
-/// Places a card in one pass, from its own size: at `anchor`'s corner (a right click), or
-/// beside it (a submenu's row), flipped or moved up to stay in the window.
+/// Places a card in one pass, from its own size: at `anchor`'s corner (a right click), above or
+/// below a button, or beside a submenu's row, flipped or nudged to stay in the window.
 private struct MenuPlacement: Layout {
     let anchor: CGRect
     let beside: Bool
+    var placement: PageContextMenu.Placement = .point
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
         proposal.replacingUnspecifiedDimensions()
@@ -512,9 +707,22 @@ private struct MenuPlacement: Layout {
             if x + size.width > bounds.maxX - margin { x = anchor.minX - 7 - size.width }
             y = anchor.minY - 5
         } else {
-            x = anchor.minX
-            if x + size.width > bounds.maxX - margin { x = anchor.minX - size.width }
-            y = anchor.minY
+            switch placement {
+            case .point:
+                x = anchor.minX
+                if x + size.width > bounds.maxX - margin { x = anchor.minX - size.width }
+                y = anchor.minY
+            case .above:
+                x = anchor.maxX - size.width
+                if x + size.width > bounds.maxX - margin { x = bounds.maxX - margin - size.width }
+                y = anchor.minY - 6 - size.height
+                if y < bounds.minY + margin { y = anchor.maxY + 6 }
+            case .below:
+                x = anchor.minX
+                if x + size.width > bounds.maxX - margin { x = anchor.maxX - size.width }
+                y = anchor.maxY + 6
+                if y + size.height > bounds.maxY - margin { y = anchor.minY - 6 - size.height }
+            }
         }
         x = max(bounds.minX + margin, x)
         if y + size.height > bounds.maxY - margin { y = bounds.maxY - margin - size.height }
@@ -588,14 +796,17 @@ private struct PageContextMenuRows: View {
                     .padding(.horizontal, 9)
                     .padding(.top, 2)
             case .item(let item):
+                let custom = item as? TuffMenuItem
                 PageContextMenuRow(
                     title: PageContextMenu.title(of: item),
                     symbol: PageContextMenu.symbol(for: item),
+                    symbolTint: custom?.symbolTint,
                     image: item.image,
                     showsIcon: showsIcons,
                     shortcut: PageContextMenu.shortcut(for: item),
                     checked: item.state == .on,
                     disabled: !PageContextMenu.isEnabled(item),
+                    destructive: custom?.isDestructive ?? false,
                     disclosure: item.hasSubmenu,
                     lit: highlighted == index || menu.isOpen(item, at: level),
                     hover: { inside in
@@ -653,12 +864,14 @@ private struct PageContextMenuRow: View {
     @Environment(\.accent) private var accent
     let title: String
     var symbol: String?
+    var symbolTint: Color?
     var image: NSImage?
     /// False when no row of the card has an icon: then none leaves room for one.
     var showsIcon = true
     var shortcut: String?
     var checked = false
     var disabled = false
+    var destructive = false
     var disclosure = false
     let lit: Bool
     var hover: (Bool) -> Void = { _ in }
@@ -690,7 +903,7 @@ private struct PageContextMenuRow: View {
                         .foregroundStyle(.secondary)
                 }
             }
-            .foregroundStyle(.primary)
+            .foregroundStyle(destructive ? Color.red : .primary)
             .padding(.horizontal, 9)
             .frame(height: 30)
             .background(
@@ -721,7 +934,7 @@ private struct PageContextMenuRow: View {
                 Color.clear
             }
         }
-        .foregroundStyle(.primary.opacity(0.75))
+        .foregroundStyle(destructive ? AnyShapeStyle(Color.red) : (symbolTint.map(AnyShapeStyle.init) ?? AnyShapeStyle(.primary.opacity(0.75))))
         .frame(width: 18, height: 18)
     }
 }
@@ -794,5 +1007,210 @@ private struct PageContextMenuDismissal: NSViewRepresentable {
         }
 
         deinit { stop() }
+    }
+}
+
+// MARK: - Right-click routing for SwiftUI views
+
+private struct ContextMenusEnabledKey: EnvironmentKey {
+    static let defaultValue = true
+}
+
+extension EnvironmentValues {
+    /// Disabled on off-screen neighbouring spaces in `SpacePager` so their rows can't catch
+    /// right-clicks over the page.
+    var contextMenusEnabled: Bool {
+        get { self[ContextMenusEnabledKey.self] }
+        set { self[ContextMenusEnabledKey.self] = newValue }
+    }
+}
+
+extension View {
+    /// Attaches a right-click (and Control-click) menu shown with `PageContextMenu`, or a native
+    /// `NSMenu` when Settings › General › "Native right-click menu" is on.
+    func tuffContextMenu(_ build: @escaping @MainActor () -> [NSMenuItem]) -> some View {
+        modifier(TuffContextMenuModifier(build: build))
+    }
+
+    /// Captures the view's backing `NSView` in `box` without mutating SwiftUI state, so a button
+    /// can anchor `PageContextMenu.present(_:from:placement:in:)`.
+    func menuAnchor(_ box: MenuAnchorBox) -> some View {
+        background(MenuAnchorView(box: box))
+    }
+}
+
+final class MenuAnchorBox {
+    weak var view: NSView?
+}
+
+private struct MenuAnchorView: NSViewRepresentable {
+    let box: MenuAnchorBox
+
+    final class View: NSView {
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    }
+
+    func makeNSView(context: Context) -> View {
+        let view = View()
+        box.view = view
+        return view
+    }
+
+    func updateNSView(_ view: View, context: Context) {
+        box.view = view
+    }
+}
+
+private struct TuffContextMenuModifier: ViewModifier {
+    @Environment(BrowserState.self) private var state
+    @Environment(\.contextMenusEnabled) private var enabled
+    let build: @MainActor () -> [NSMenuItem]
+    @State private var target = ContextMenuTarget()
+
+    func body(content: Content) -> some View {
+        content
+            .background(ContextMenuAnchor(target: target, state: state, enabled: enabled, build: build))
+            .onHover { target.hovered = $0 }
+            .onAppear { ContextMenuRouter.shared.add(target) }
+            .onDisappear {
+                target.hovered = false
+                ContextMenuRouter.shared.remove(target)
+            }
+    }
+}
+
+@MainActor
+private final class ContextMenuTarget {
+    var build: (@MainActor () -> [NSMenuItem])?
+    weak var state: BrowserState?
+    weak var anchor: NSView?
+    var enabled = true
+    var hovered = false
+
+    var area: CGFloat {
+        guard let bounds = anchor?.bounds else { return .infinity }
+        return bounds.width * bounds.height
+    }
+
+    func contains(_ event: NSEvent) -> Bool {
+        guard enabled, let anchor, let window = anchor.window, let state else { return false }
+        guard !anchor.isHiddenOrHasHiddenAncestor, anchor.alphaValue > 0.01 else { return false }
+        guard state.prompt == nil, state.commandBar == nil, state.screenshot == nil,
+              state.isPrivate || !Onboarding.shared.isShowing else { return false }
+        guard let inWindow = point(of: event) else { return false }
+        guard anchor.bounds.intersection(anchor.visibleRect).contains(anchor.convert(inWindow, from: nil)) else {
+            return false
+        }
+        guard let root = window.contentView?.superview ?? window.contentView,
+              let hit = root.hitTest(root.convert(inWindow, from: nil)) else { return false }
+        // Never steal right-clicks that belong to a web view.
+        if Self.isInWebView(hit) { return false }
+        // Inside a scroll view, the hit must also be in that scroll view (not a view over it).
+        if let scrollView = anchor.enclosingScrollView,
+           !(hit === scrollView || hit.isDescendant(of: scrollView)) {
+            return false
+        }
+        return true
+    }
+
+    func topLeftPoint(for event: NSEvent) -> CGPoint? {
+        guard let window = anchor?.window, let contentView = window.contentView,
+              let inWindow = point(of: event) else { return nil }
+        return CGPoint(x: inWindow.x, y: contentView.bounds.height - inWindow.y)
+    }
+
+    private func point(of event: NSEvent) -> NSPoint? {
+        guard let window = anchor?.window else { return nil }
+        if let eventWindow = event.window { return eventWindow === window ? event.locationInWindow : nil }
+        return window.convertPoint(fromScreen: event.locationInWindow)
+    }
+
+    private static func isInWebView(_ view: NSView) -> Bool {
+        var current: NSView? = view
+        while let v = current {
+            if v is WKWebView { return true }
+            current = v.superview
+        }
+        return false
+    }
+}
+
+private struct ContextMenuAnchor: NSViewRepresentable {
+    let target: ContextMenuTarget
+    let state: BrowserState
+    let enabled: Bool
+    let build: @MainActor () -> [NSMenuItem]
+
+    final class AnchorView: NSView {
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    }
+
+    func makeNSView(context: Context) -> AnchorView {
+        let view = AnchorView()
+        update(view)
+        return view
+    }
+
+    func updateNSView(_ view: AnchorView, context: Context) {
+        update(view)
+    }
+
+    private func update(_ view: AnchorView) {
+        target.anchor = view
+        target.state = state
+        target.enabled = enabled
+        target.build = build
+    }
+}
+
+/// Routes right-clicks and Control-clicks on `.tuffContextMenu` views to `PageContextMenu`
+/// (or a native `NSMenu` when "Native right-click menu" is on).
+@MainActor
+private final class ContextMenuRouter {
+    static let shared = ContextMenuRouter()
+    private struct Entry { weak var target: ContextMenuTarget? }
+    private var targets: [ObjectIdentifier: Entry] = [:]
+    private var monitor: Any?
+
+    func add(_ target: ContextMenuTarget) {
+        targets[ObjectIdentifier(target)] = Entry(target: target)
+        guard monitor == nil else { return }
+        monitor = NSEvent.addLocalMonitorForEvents(matching: [.rightMouseDown, .leftMouseDown]) { [weak self] event in
+            let consumed = MainActor.assumeIsolated { self?.handle(event) ?? false }
+            return consumed ? nil : event
+        }
+    }
+
+    func remove(_ target: ContextMenuTarget) {
+        targets[ObjectIdentifier(target)] = nil
+        targets = targets.filter { $0.value.target != nil }
+    }
+
+    /// Returns whether the event was consumed (swallowed).
+    private func handle(_ event: NSEvent) -> Bool {
+        let isRightClick = event.type == .rightMouseDown
+        let isControlClick = event.type == .leftMouseDown
+            && event.modifierFlags.intersection([.control, .command, .option, .shift]) == .control
+        guard isRightClick || isControlClick else { return false }
+
+        let live = targets.values.compactMap(\.target).filter { $0.contains(event) }
+        guard !live.isEmpty else { return false }
+
+        // Pick the innermost target (smallest area; break ties by hover state).
+        guard let winner = live.min(by: { a, b in
+            if abs(a.area - b.area) > 1 { return a.area < b.area }
+            return a.hovered && !b.hovered
+        }), let state = winner.state, let point = winner.topLeftPoint(for: event) else {
+            return false
+        }
+
+        // Don't steal right-clicks landing inside an already-open context menu card.
+        if let open = state.pageContextMenu, open.cardFrames.values.contains(where: { $0.contains(point) }) {
+            return false
+        }
+
+        guard let items = winner.build?(), !items.isEmpty else { return false }
+        PageContextMenu.present(TuffMenuItem.menu(items), at: point, in: state)
+        return true
     }
 }

@@ -3,10 +3,12 @@ import WebKit
 
 /// An extension's side panel, docked to the right of the web card (see `SidePanelManager`).
 struct SidePanelCard: View {
+    @Environment(BrowserState.self) private var state
     @Environment(AppSettings.self) private var settings
     @Environment(ExtensionManager.self) private var extensions
     let id: String
     let webView: WKWebView
+    @State private var moreAnchor = MenuAnchorBox()
 
     var body: some View {
         let panels = SidePanelManager.shared
@@ -32,31 +34,15 @@ struct SidePanelCard: View {
 
                 Spacer(minLength: 4)
 
-                Menu {
-                    let others = panels.panelExtensionIDs.filter { $0 != id }
-                    if !others.isEmpty {
-                        Section("Switch To") {
-                            ForEach(others, id: \.self) { other in
-                                Button(panels.title(for: other)) { panels.open(other) }
-                            }
-                        }
+                IconButton(symbol: "ellipsis", size: 12, weight: .semibold, side: 24, help: "More") {
+                    if let view = moreAnchor.view {
+                        PageContextMenu.present(
+                            TuffMenuItem.menu(SidebarMenus.sidePanel(id: id, extensions: extensions)),
+                            from: view, placement: .below, in: state
+                        )
                     }
-                    Button("Reload Panel") { panels.reload() }
-                    if extensions.hasOptions(id: id) {
-                        Button("Extension Options…") { extensions.openOptions(id: id) }
-                    }
-                } label: {
-                    Image(systemName: "ellipsis")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(.primary.opacity(0.6))
-                        .frame(width: 24, height: 24)
-                        .contentShape(Rectangle())
                 }
-                .menuStyle(.button)
-                .buttonStyle(.plain)
-                .menuIndicator(.hidden)
-                .fixedSize()
-                .help("More")
+                .menuAnchor(moreAnchor)
 
                 IconButton(symbol: "xmark", size: 10, weight: .bold, side: 24, help: "Close Panel  ⌥⌘S") { panels.close() }
             }

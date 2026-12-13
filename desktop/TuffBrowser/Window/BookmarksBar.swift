@@ -44,11 +44,7 @@ struct BookmarksBar: View {
         .padding(.horizontal, 10)
         .padding(.bottom, 2)
         .contentShape(Rectangle())
-        .contextMenu {
-            Button("New Folder…") { Task { @MainActor in await state.addBookmarkFolder() } }
-            Divider()
-            Button("Hide Bookmarks Bar") { state.toggleBookmarksBar() }
-        }
+        .tuffContextMenu { SidebarMenus.bookmarksBar(state: state) }
         .animation(Motion.snappy, value: items.map(\.id))
     }
 
@@ -94,9 +90,7 @@ private struct BookmarkBarItem: View {
                 .frame(width: 1, height: 14)
                 .frame(width: width, height: BookmarksBar.itemHeight)
                 .contentShape(Rectangle())
-                .contextMenu {
-                    Button("Delete Separator") { Task { @MainActor in await state.delete(bookmark) } }
-                }
+                .tuffContextMenu { SidebarMenus.bookmarkSeparator(bookmark, state: state) }
         } else {
             itemBody
         }
@@ -149,7 +143,7 @@ private struct BookmarkBarItem: View {
         .popover(isPresented: $showingFolder, arrowEdge: .bottom) {
             BookmarkListMenu(items: bookmark.children, folder: bookmark) { showingFolder = false }
         }
-        .contextMenu { BookmarkContextMenu(bookmark: bookmark, index: index) }
+        .tuffContextMenu { SidebarMenus.bookmark(bookmark, index: index, state: state) }
         .onDrag {
             state.draggingBookmarkID = bookmark.id
             if let url = bookmark.url { return NSItemProvider(object: url as NSURL) }
@@ -256,35 +250,6 @@ private struct BookmarkListMenu: View {
     private func closeThen(_ action: @escaping () -> Void) {
         close()
         DispatchQueue.main.async(execute: action)
-    }
-}
-
-/// The right-click menu of a bookmark or folder on the bar.
-private struct BookmarkContextMenu: View {
-    @Environment(BrowserState.self) private var state
-    let bookmark: Bookmark
-    let index: Int
-
-    var body: some View {
-        if bookmark.isFolder {
-            Button("Open All in New Tabs") { state.openAll(in: bookmark) }
-                .disabled(bookmark.pages.isEmpty)
-            Divider()
-            Button("Rename…") { Task { @MainActor in await state.edit(bookmark) } }
-            Button("Delete Folder") { Task { @MainActor in await state.delete(bookmark) } }
-        } else {
-            Button("Open in New Tab") { state.open(bookmark, inNewTab: true) }
-            if let url = bookmark.url, state.selectedTab != nil {
-                Button("Open in Split View") { state.open(url: url, mode: .splitTab) }
-            }
-            Divider()
-            Button("Edit…") { Task { @MainActor in await state.edit(bookmark) } }
-            Button("Copy Link") { copy(bookmark.url) }
-            Button("Delete") { Task { @MainActor in await state.delete(bookmark) } }
-        }
-        Divider()
-        Button("New Folder…") { Task { @MainActor in await state.addBookmarkFolder(at: index + 1) } }
-        Button("Hide Bookmarks Bar") { state.toggleBookmarksBar() }
     }
 }
 

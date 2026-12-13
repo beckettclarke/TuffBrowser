@@ -323,4 +323,71 @@ final class P3Tests: XCTestCase {
         browser.swapSplitSides()
         XCTAssertEqual(browser.visibleSplit?.tabs, [id3, id4, id1])
     }
+
+    // MARK: - Sidebar custom menus & multi-tab New Folder
+
+    @MainActor
+    func testBulkTabMenuOffersNewFolderAndMovesAllSelectedTabs() {
+        let browser = BrowserState.makeIncognito()
+        let space = browser.currentSpace
+        let t1 = Tab(url: URL(string: "https://one.example"), title: "One")
+        let t2 = Tab(url: URL(string: "https://two.example"), title: "Two")
+        let t3 = Tab(url: URL(string: "https://three.example"), title: "Three")
+        for t in [t1, t2, t3] { t.browser = browser }
+        space.tabs = [t1, t2, t3]
+        space.selectedTabID = t1.id
+        browser.multiSelectedTabIDs = [t1.id, t2.id]
+
+        // Even with no existing folders, "Add 2 Tabs to Folder" is enabled and has "New Folder".
+        let items = SidebarMenus.tab(t1, section: .tabs, state: browser)
+        let folderMenu = items.first { $0.title == "Add 2 Tabs to Folder" }
+        XCTAssertNotNil(folderMenu)
+        XCTAssertTrue(folderMenu?.isEnabled == true)
+        let newFolderItem = folderMenu?.submenu?.items.first { $0.title == "New Folder" } as? TuffMenuItem
+        XCTAssertNotNil(newFolderItem)
+
+        newFolderItem?.handler?()
+        XCTAssertEqual(space.folders.count, 1)
+        let folder = space.folders[0]
+        XCTAssertEqual(folder.tabs.map(\.id), [t1.id, t2.id])
+        XCTAssertEqual(space.tabs.map(\.id), [t3.id])
+        XCTAssertTrue(browser.multiSelectedTabIDs.isEmpty)
+        XCTAssertEqual(browser.renamingFolderID, folder.id)
+    }
+
+    @MainActor
+    func testCustomSidebarMenusRenderInPageContextMenu() {
+        let browser = BrowserState.makeIncognito()
+        let space = browser.currentSpace
+        let folder = browser.addFolder(in: space, interactive: false)
+        browser.setColor("blue", for: folder)
+
+        let folderItems = SidebarMenus.folder(folder, in: space, state: browser)
+        let card = PageContextMenu(
+            items: TuffMenuItem.menu(folderItems),
+            anchor: CGRect(x: 40, y: 120, width: 0, height: 0),
+            placement: .point,
+            areaWidth: 1200,
+            state: browser,
+            groupIcons: false,
+            fixedWidth: false
+        )
+        XCTAssertTrue(card.showsIcons(at: 0))
+        XCTAssertGreaterThanOrEqual(card.width(at: 0), 188)
+        XCTAssertLessThanOrEqual(card.width(at: 0), PageContextMenuCard.width)
+
+        let colorItem = folderItems.first { $0.title == "Color" }
+        XCTAssertNotNil(colorItem?.submenu)
+        let blueItem = colorItem?.submenu?.items.first { $0.title == "Blue" } as? TuffMenuItem
+        XCTAssertEqual(blueItem?.state, .on)
+        XCTAssertNotNil(blueItem?.symbolTint)
+
+        let deleteItem = folderItems.first { $0.title == "Delete Folder" } as? TuffMenuItem
+        XCTAssertEqual(deleteItem?.isDestructive, true)
+
+        let addItems = SidebarMenus.addMenu(state: browser)
+        XCTAssertTrue(addItems.contains { $0.title == "New Folder" })
+        XCTAssertTrue(addItems.contains { $0.title == "New Tab" })
+        XCTAssertTrue(addItems.contains { $0.title == "Settings…" })
+    }
 }

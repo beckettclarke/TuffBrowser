@@ -446,7 +446,7 @@ struct GeneralPage: View {
             }
 
             SettingsGroup(title: "Menus") {
-                SwitchRow(title: "Native right-click menu", detail: "Use the standard macOS menu instead of Tuff’s when you right-click a page, link or image.", isOn: $settings.behavior.nativeContextMenu)
+                SwitchRow(title: "Native right-click menu", detail: "Use the standard macOS menu instead of Tuff’s when you right-click a page, tab or sidebar item.", isOn: $settings.behavior.nativeContextMenu)
             }
 
             SettingsGroup(title: "Motion", footer: "Tuff also follows Reduce Motion in System Settings › Accessibility.") {

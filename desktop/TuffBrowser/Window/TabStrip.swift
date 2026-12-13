@@ -277,7 +277,7 @@ struct StripTab: View {
         .accessibilityLabel(Text(tab.accessibilityDescription))
         .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
         .accessibilityAction { state.select(tab) }
-        .contextMenu { TabContextMenu(tab: tab, section: .tabs) }
+        .tuffContextMenu { SidebarMenus.tab(tab, section: .tabs, state: state) }
         .onDrag {
             state.draggingTab = tab
             return NSItemProvider(object: tab.id.uuidString as NSString)
@@ -379,7 +379,7 @@ struct CompactStripTab: View {
             .accessibilityLabel(Text(tab.accessibilityDescription))
             .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
             .accessibilityAction { state.select(tab) }
-            .contextMenu { TabContextMenu(tab: tab, section: section) }
+            .tuffContextMenu { SidebarMenus.tab(tab, section: section, state: state) }
             .onDrag {
                 state.draggingTab = tab
                 return NSItemProvider(object: tab.id.uuidString as NSString)
@@ -443,6 +443,7 @@ struct StripFolder: View {
             .anchorPreference(key: StripDropdownAnchorKey.self, value: .bounds) { [menuID: $0] }
             .onHover { hovering = $0 }
             .help(folder.name)
+            .tuffContextMenu { SidebarMenus.folder(folder, in: space, state: state) }
             .onDrop(of: [.text], delegate: FolderDropDelegate(folder: folder, space: space, state: state))
             .onDisappear { if dropdown.open == menuID { dropdown.open = nil } }
 
@@ -1058,16 +1059,22 @@ struct IncognitoBadge: View {
 /// The camera / microphone in-use indicator on a tab (sidebar rows and horizontal tabs). Red
 /// while the page is capturing, grey while paused; its menu pauses, resumes or stops it.
 struct CaptureIndicator: View {
+    @Environment(BrowserState.self) private var state
     let tab: Tab
     var size: CGFloat = 20
+    @State private var anchor = MenuAnchorBox()
 
     var body: some View {
         let muted = tab.captureMuted
         let symbol = tab.cameraInUse ? (muted ? "video.slash.fill" : "video.fill") : (muted ? "mic.slash.fill" : "mic.fill")
         let what = tab.cameraInUse && tab.microphoneInUse ? "camera and microphone" : (tab.cameraInUse ? "camera" : "microphone")
-        Menu {
-            Button(muted ? "Resume \(what.capitalizedFirst)" : "Pause \(what.capitalizedFirst)") { tab.setCaptureMuted(!muted) }
-            Button("Stop Using \(what.capitalizedFirst)") { tab.stopCapture() }
+        Button {
+            if let view = anchor.view {
+                PageContextMenu.present(
+                    TuffMenuItem.menu(SidebarMenus.capture(tab: tab)),
+                    from: view, placement: .below, in: state
+                )
+            }
         } label: {
             Image(systemName: symbol)
                 .font(.system(size: size * 0.5, weight: .semibold))
@@ -1075,9 +1082,8 @@ struct CaptureIndicator: View {
                 .frame(width: size, height: size)
                 .contentShape(Rectangle())
         }
-        .menuStyle(.button)
-        .buttonStyle(.plain)
-        .menuIndicator(.hidden)
+        .buttonStyle(SquishButtonStyle())
+        .menuAnchor(anchor)
         .fixedSize()
         .help(muted ? "This page’s \(what) is paused" : "This page is using your \(what)")
         .accessibilityLabel(muted ? "\(what.capitalizedFirst) paused" : "Using \(what)")

@@ -179,16 +179,7 @@ struct URLPill: View {
         )
         .contentShape(RoundedRectangle(cornerRadius: height * 0.3, style: .continuous))
         .onTapGesture { state.openCommandBar(.editCurrent) }
-        .contextMenu {
-            Button("Paste and Go") { state.pasteAndGo() }
-                .disabled(state.pasteAndGoText == nil)
-            Button("Paste and Go in New Tab") { state.pasteAndGo(inNewTab: true) }
-                .disabled(state.pasteAndGoText == nil)
-            Divider()
-            Button("Copy Link") { state.copyCurrentURL() }
-                .disabled(url == nil)
-            Button("Edit Address") { state.openCommandBar(.editCurrent) }
-        }
+        .tuffContextMenu { SidebarMenus.urlPill(url: url, state: state) }
         .accessibilityElement(children: .contain)
         .accessibilityLabel(url.map { "Address: \($0.absoluteString)" } ?? "Search or enter address")
         .accessibilityAddTraits(.isButton)
@@ -284,6 +275,7 @@ struct ExtensionBar: View {
 }
 
 struct ExtensionActionButton: View {
+    @Environment(BrowserState.self) private var state
     @Environment(ExtensionManager.self) private var extensions
     @Environment(\.accent) private var accent
     let action: ExtensionActionInfo
@@ -332,22 +324,7 @@ struct ExtensionActionButton: View {
         .animation(Motion.quick, value: action.panelOpen)
         .help(action.name)
         .accessibilityLabel(Text(action.badge.isEmpty ? action.name : "\(action.name), \(action.badge)"))
-        .contextMenu {
-            if action.hasPanel {
-                Button(action.panelOpen ? "Close Side Panel" : "Open Side Panel") { SidePanelManager.shared.toggle(action.id) }
-                Divider()
-            }
-            if extensions.hasOptions(id: action.id) {
-                Button("Options…") { extensions.openOptions(id: action.id) }
-            }
-            Menu("Use In") { ExtensionLinkMenuItems(id: action.id) }
-            Button("Unpin") {
-                withAnimation(Motion.snappy) { extensions.setPinned(false, id: action.id) }
-            }
-            Button("Manage Extensions…") { AppDelegate.shared?.showSettings(tab: .extensions) }
-            Divider()
-            Button("Remove “\(action.name)”", role: .destructive) { extensions.uninstall(id: action.id) }
-        }
+        .tuffContextMenu { SidebarMenus.extensionAction(action, state: state, extensions: extensions) }
     }
 }
 
@@ -459,7 +436,7 @@ struct FavoriteTile: View {
         .help(tab.displayTitle)
         .accessibilityLabel(Text(tab.accessibilityDescription))
         .accessibilityAddTraits(selected ? .isSelected : [])
-        .contextMenu { TabContextMenu(tab: tab, section: .favorites) }
+        .tuffContextMenu { SidebarMenus.tab(tab, section: .favorites, state: state) }
     }
 }
 
@@ -612,6 +589,7 @@ struct SpacePager: View {
                     // Neighbouring pages sit off to the side, over the web page. Clipping
                     // only hides them — they must also be barred from taking mouse events.
                     .allowsHitTesting(space === state.currentSpace)
+                    .environment(\.contextMenusEnabled, space === state.currentSpace)
                 }
             }
             .offset(x: -CGFloat(state.pagerPosition) * width)
@@ -879,7 +857,7 @@ private struct SplitTabHalf: View {
         .accessibilityLabel(Text(tab.accessibilityDescription))
         .accessibilityAddTraits(focused ? [.isButton, .isSelected] : .isButton)
         .accessibilityAction { state.select(tab) }
-        .contextMenu { TabContextMenu(tab: tab, section: section) }
+        .tuffContextMenu { SidebarMenus.tab(tab, section: section, state: state) }
         .onDrag {
             state.draggingTab = tab
             return NSItemProvider(object: tab.id.uuidString as NSString)
@@ -1032,47 +1010,7 @@ struct FolderRow: View {
             return NSItemProvider(object: folder.id.uuidString as NSString)
         }
         .onDrop(of: [.text], delegate: FolderDropDelegate(folder: folder, space: space, state: state))
-        .contextMenu {
-            Button(folder.isOpen ? "Collapse" : "Expand") { state.toggle(folder) }
-            Button("Rename…") { state.renamingFolderID = folder.id }
-            Menu("Color") {
-                Button {
-                    state.setColor(nil, for: folder)
-                } label: {
-                    Label("Default", systemImage: folder.color == nil ? "checkmark" : "circle.slash")
-                }
-                Divider()
-                ForEach(Folder.colorOptions) { option in
-                    Button {
-                        state.setColor(option.name, for: folder)
-                    } label: {
-                        Label(option.label, systemImage: folder.color == option.name ? "checkmark.circle.fill" : "circle.fill")
-                    }
-                    .tint(option.color)
-                }
-            }
-            Divider()
-            Button("Move Up") { state.move(folder, by: -1) }
-                .disabled(space.pinnedItems.first?.id == folder.id)
-            Button("Move Down") { state.move(folder, by: 1) }
-                .disabled(space.pinnedItems.last?.id == folder.id)
-            if state.spaces.count > 1 {
-                Menu("Move to Space") {
-                    ForEach(state.spaces) { other in
-                        if other !== space {
-                            Button {
-                                state.move(folder, toSpace: other)
-                            } label: {
-                                Label(other.name, systemImage: other.icon)
-                            }
-                        }
-                    }
-                }
-            }
-            Divider()
-            Button("New Folder") { state.addFolder(in: space) }
-            Button("Delete Folder", role: .destructive) { state.delete(folder) }
-        }
+        .tuffContextMenu { SidebarMenus.folder(folder, in: space, state: state) }
     }
 }
 
@@ -1188,26 +1126,7 @@ struct SpaceHeader: View {
         .popover(isPresented: editing, arrowEdge: .trailing) {
             SpaceEditor(space: space)
         }
-        .contextMenu {
-            Button("Edit Space…") { state.editingSpaceID = space.id }
-            Button("New Space") { state.addSpace() }
-            Button("New Folder") { state.addFolder(in: space) }
-            Menu("Profile") {
-                ForEach(state.profiles) { profile in
-                    Toggle(isOn: Binding(get: { space.profileID == profile.id }, set: { _ in state.setProfile(profile, for: space) })) {
-                        Label(profile.name, systemImage: profile.icon)
-                    }
-                }
-                Divider()
-                Button("New Profile…") {
-                    state.setProfile(state.addProfile(), for: space)
-                    state.editingSpaceID = space.id
-                }
-            }
-            Divider()
-            Button("Delete Space…", role: .destructive) { state.confirmDelete(space) }
-                .disabled(state.spaces.count < 2)
-        }
+        .tuffContextMenu { SidebarMenus.spaceHeader(space, state: state) }
     }
 }
 
@@ -1546,7 +1465,7 @@ struct TabRow: View {
         .accessibilityLabel(Text(tab.accessibilityDescription))
         .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
         .accessibilityAction { state.select(tab) }
-        .contextMenu { TabContextMenu(tab: tab, section: section) }
+        .tuffContextMenu { SidebarMenus.tab(tab, section: section, state: state) }
     }
 }
 
@@ -1561,190 +1480,6 @@ private struct HomeSectionButtonStyle: ButtonStyle {
                     .padding(.trailing, 1)
             )
             .animation(Motion.quick, value: configuration.isPressed)
-    }
-}
-
-struct TabContextMenu: View {
-    @Environment(BrowserState.self) private var state
-    let tab: Tab
-    let section: TabSection
-
-    var body: some View {
-        let targets = state.multiSelectedTabs(including: tab)
-        let bulk = targets.count > 1
-        let countLabel = "\(targets.count) Tabs"
-        if bulk {
-            if section == .tabs {
-                Button("Pin \(countLabel)") { state.moveTabs(targets, to: .pinned) }
-                Button("Add \(countLabel) to Favourites") { state.moveTabs(targets, to: .favorites) }
-            } else if section == .pinned {
-                Button("Unpin \(countLabel)") { state.moveTabs(targets, to: .tabs) }
-                Button("Add \(countLabel) to Favourites") { state.moveTabs(targets, to: .favorites) }
-            } else {
-                Button("Remove \(countLabel) from Favourites") { state.moveTabs(targets, to: .tabs, in: state.currentSpace) }
-            }
-            if section != .favorites, let space = state.space(containing: tab) {
-                if state.spaces.count > 1 {
-                    Menu("Move \(countLabel) to Space") {
-                        ForEach(state.spaces) { other in
-                            if other !== space {
-                                Button {
-                                    state.moveTabs(targets, to: section, in: other)
-                                    state.multiSelectedTabIDs.removeAll()
-                                } label: {
-                                    Label(other.name, systemImage: other.icon)
-                                }
-                            }
-                        }
-                    }
-                }
-                let availableFolders = space.folders.filter { folder in
-                    targets.contains { target in !folder.tabs.contains { $0 === target } }
-                }
-                Menu("Add \(countLabel) to Folder") {
-                    ForEach(availableFolders) { folder in
-                        Button {
-                            state.moveTabs(targets, to: .pinned, in: space, folder: folder)
-                            state.multiSelectedTabIDs.removeAll()
-                        } label: {
-                            Label(folder.name, systemImage: "folder")
-                        }
-                    }
-                    if !availableFolders.isEmpty { Divider() }
-                    Button("New Folder") { state.addFolder(in: space, with: targets) }
-                }
-            }
-            Divider()
-            Button("Reload \(countLabel)") { targets.forEach { $0.reload() } }
-            let allMuted = targets.allSatisfy(\.isMuted)
-            Button(allMuted ? "Unmute \(countLabel)" : "Mute \(countLabel)") {
-                targets.forEach { $0.setMuted(!allMuted) }
-            }
-            Divider()
-            Button(section == .tabs ? "Close \(countLabel)" : "Unload \(countLabel)") {
-                state.closeTabs(targets)
-            }
-        } else {
-        if section == .tabs {
-            Button("Pin Tab") { state.move(tab, to: .pinned) }
-            Button("Add to Favourites") { state.move(tab, to: .favorites) }
-        } else if section == .pinned {
-            Button("Unpin Tab") { state.move(tab, to: .tabs) }
-            Button("Add to Favourites") { state.move(tab, to: .favorites) }
-        } else {
-            Button("Remove from Favourites") { state.move(tab, to: .tabs, in: state.currentSpace) }
-        }
-        if section != .favorites, let space = state.space(containing: tab) {
-            let current = space.folder(containing: tab)
-            Menu("Add to Folder") {
-                ForEach(space.folders) { folder in
-                    if folder !== current {
-                        Button {
-                            state.move(tab, to: .pinned, in: space, folder: folder)
-                        } label: {
-                            Label(folder.name, systemImage: "folder")
-                        }
-                    }
-                }
-                if space.folders.contains(where: { $0 !== current }) { Divider() }
-                Button("New Folder") { state.addFolder(in: space, with: tab) }
-            }
-            if current != nil {
-                Button("Remove from Folder") { state.move(tab, to: .pinned, in: space) }
-            }
-            if state.spaces.count > 1 {
-                Menu("Move to Space") {
-                    ForEach(state.spaces) { other in
-                        if other !== space {
-                            Button {
-                                // A tab in a folder lands loose in the other space's pinned section.
-                                state.move(tab, to: section, in: other)
-                            } label: {
-                                Label(other.name, systemImage: other.icon)
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        if section != .tabs, tab.isAwayFromHome {
-            Button("Back to Pinned Page") { state.returnHome(tab) }
-            Button("Pin Current Page Instead") {
-                tab.homeURL = tab.url
-                state.scheduleSave()
-            }
-        }
-        Divider()
-        if let split = state.visibleSplit, split.contains(tab.id) {
-            if split.tabs.count > 2 {
-                Button("Remove from Split View") { state.leaveSplit(tab) }
-            }
-            Button("Close Split View") { state.closeSplit() }
-            Button(split.tabs.count > 2 ? "Rotate Split Panes" : "Swap Split Sides") { state.swapSplitSides() }
-        } else if state.canSplit(with: tab) {
-            Button(state.visibleSplit?.canAddPane == true ? "Add to Split View" : "Open in Split View") {
-                state.split(with: tab)
-            }
-        }
-        Divider()
-        Button("Rename…") { state.renamingTabID = tab.id }
-        if tab.customTitle != nil {
-            Button("Use Page Title") { state.rename(tab, to: "") }
-        }
-        Button("Reload") { tab.reload() }
-            .disabled(tab.url == nil)
-        Button("Duplicate") { state.duplicate(tab) }
-            .disabled(tab.url == nil)
-        Button("Copy Link") {
-            guard let url = tab.url else { return }
-            NSPasteboard.general.clearContents()
-            NSPasteboard.general.setString(url.absoluteString, forType: .string)
-            state.show(Toast(symbol: "link", text: "Copied link"))
-        }
-        .disabled(tab.url == nil)
-        if let url = tab.url, ["http", "https"].contains(url.scheme?.lowercased() ?? ""), !SyncManager.shared.sendTargets.isEmpty {
-            Menu("Send to Device") {
-                ForEach(SyncManager.shared.sendTargets) { target in
-                    Button {
-                        SyncManager.shared.send(url, title: tab.displayTitle, to: target)
-                    } label: {
-                        Label(target.name, systemImage: target.symbol)
-                    }
-                }
-            }
-        }
-        Button(tab.isMuted ? "Unmute" : "Mute") { tab.setMuted(!tab.isMuted) }
-        if tab.cameraInUse || tab.microphoneInUse {
-            Button("Stop Camera and Microphone") { tab.stopCapture() }
-        }
-        if tab.isInPictureInPicture {
-            Button("Exit Picture in Picture") { tab.togglePictureInPicture() }
-        } else if tab.isAwake {
-            Button("Picture in Picture") {
-                tab.togglePictureInPicture { outcome in
-                    if outcome == .none { state.show(Toast(symbol: "pip", text: "No video to play in Picture in Picture")) }
-                }
-            }
-        }
-        if tab.isAwake, !state.isOnScreen(tab) {
-            Button("Unload to Save Memory") { tab.sleep() }
-        }
-        Divider()
-        Button(section == .tabs ? "Close Tab" : "Unload Tab") { state.close(tab) }
-        if section == .tabs {
-            Button("Close Tabs Below") {
-                guard let space = state.space(containing: tab), let index = space.tabs.firstIndex(where: { $0 === tab }) else { return }
-                space.tabs.suffix(from: index + 1).forEach { state.close($0) }
-            }
-            Button("Close Other Tabs") {
-                // The space's other regular tabs; pinned tabs and favourites stay.
-                guard let space = state.space(containing: tab) else { return }
-                if space.selectedTabID != tab.id { state.select(tab) }
-                space.tabs.filter { $0 !== tab }.forEach { state.close($0) }
-            }
-            .disabled((state.space(containing: tab)?.tabs.count ?? 0) < 2)
-        }
-        }
     }
 }
 
@@ -1916,6 +1651,7 @@ struct BottomBar: View {
     @Environment(BrowserState.self) private var state
     @Environment(DownloadManager.self) private var downloads
     @Environment(\.accent) private var accent
+    @State private var addAnchor = MenuAnchorBox()
 
     var body: some View {
         @Bindable var state = state
@@ -1940,26 +1676,15 @@ struct BottomBar: View {
 
             Spacer(minLength: 4)
 
-            Menu {
-                if !state.isPrivate { Button("New Space") { state.addSpace() } }
-                Button("New Folder") { state.addFolder() }
-                Button("New Tab") { state.openNewTab() }
-                Button("New Incognito Window") { AppDelegate.shared?.openIncognitoWindow() }
-                Divider()
-                if !state.isPrivate { Button("Extensions…") { AppDelegate.shared?.showSettings(tab: .extensions) } }
-                Button("Settings…") { AppDelegate.shared?.showSettings() }
-            } label: {
-                Image(systemName: "plus")
-                    .font(.system(size: 14, weight: .semibold))
-                    .frame(width: 28, height: 28)
-                    .contentShape(Rectangle())
+            IconButton(symbol: "plus", size: 14, weight: .semibold, help: "New Space, Settings…") {
+                if let view = addAnchor.view {
+                    PageContextMenu.present(
+                        TuffMenuItem.menu(SidebarMenus.addMenu(state: state)),
+                        from: view, placement: .above, in: state
+                    )
+                }
             }
-            .menuStyle(.button)
-            .buttonStyle(.plain)
-            .menuIndicator(.hidden)
-            .fixedSize()
-            .modifier(HoverPlate())
-            .help("New Space, Settings…")
+            .menuAnchor(addAnchor)
         }
         .padding(.horizontal, 10)
         .frame(height: 40)
@@ -2011,14 +1736,7 @@ struct SpaceSwitcherButton: View {
         .onHover { hovering = $0 }
         .animation(Motion.quick, value: hovering)
         .help("\(space.name)  ⌃\(index + 1)")
-        .contextMenu {
-            Button("Edit Space…") {
-                state.switchSpace(to: index)
-                state.editingSpaceID = space.id
-            }
-            Button("Delete Space…", role: .destructive) { state.confirmDelete(space) }
-                .disabled(state.spaces.count < 2)
-        }
+        .tuffContextMenu { SidebarMenus.spaceSwitcher(space, index: index, state: state) }
     }
 }
 
