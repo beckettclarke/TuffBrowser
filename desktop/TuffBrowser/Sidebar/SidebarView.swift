@@ -86,7 +86,18 @@ struct URLPill: View {
                         .foregroundStyle(.primary.opacity(0.92))
                         .lineLimit(1)
                 }
-            } else if let url, url.host != nil {
+            } else if let url, url.isFileURL {
+                HStack(spacing: 6) {
+                    Image(systemName: MarkdownRenderer.isMarkdownURL(url) ? "doc.text.fill" : "doc")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(.primary.opacity(0.45))
+                    Text(url.lastPathComponent.isEmpty ? url.path : url.lastPathComponent)
+                        .font(.system(size: 13.5, weight: .medium))
+                        .foregroundStyle(.primary.opacity(0.92))
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+            } else if let url, let host = url.host, !host.isEmpty {
                 if tab?.isNotSecure == true {
                     NotSecureBadge(mixedContent: url.scheme?.lowercased() == "https")
                         .padding(.trailing, 6)

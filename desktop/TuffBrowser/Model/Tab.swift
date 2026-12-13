@@ -152,6 +152,18 @@ final class Tab: NSObject, Identifiable {
     @ObservationIgnored var mainResponseSeen = false
     /// How the last main-frame navigation started (a Reload fetches a PDF again).
     @ObservationIgnored var lastMainNavigationType: WKNavigationType = .other
+    /// True while the tab is displaying a rendered Markdown document (`Tab+Markdown`).
+    @ObservationIgnored var showingMarkdown = false
+    /// URL key (`Tab.markdownKey`) whose rendered Markdown page is being committed via `loadSimulatedRequest`.
+    @ObservationIgnored var committingMarkdown: String?
+    /// URL keys this tab has rendered as Markdown, so back/forward cache restores recognize them.
+    @ObservationIgnored var renderedMarkdownKeys: Set<String> = []
+    /// In-flight remote Markdown download (`Tab+Markdown`).
+    @ObservationIgnored var markdownDownload: MarkdownDownload?
+    /// Bumped whenever a Markdown load starts or is cancelled, ignoring stale async completions.
+    @ObservationIgnored var markdownGeneration = 0
+    /// Reloading a remote Markdown page updates the rendered DOM in place when possible.
+    @ObservationIgnored var markdownReloadInPlace = false
     /// Page dialogs (`alert`, sign-in…) asked for while the tab was in the background, waiting
     /// to be shown when it comes to the front. Resumed with false if the page goes away first.
     @ObservationIgnored var dialogWaiters: [CheckedContinuation<Bool, Never>] = []
@@ -220,7 +232,9 @@ final class Tab: NSObject, Identifiable {
         super.init()
         updateAwayFromHome()
         if let url {
-            favicon = InternalPage.icon(for: url) ?? FaviconStore.shared.cachedIcon(for: url)
+            favicon = InternalPage.icon(for: url)
+                ?? (url.isFileURL && MarkdownRenderer.isMarkdownURL(url) ? MarkdownRenderer.favicon : nil)
+                ?? FaviconStore.shared.cachedIcon(for: url)
             faviconHost = FaviconStore.siteKey(for: url)
             if favicon == nil, !deferFaviconHydration { hydrateCachedFavicon(for: url) }
         }
@@ -741,6 +755,9 @@ final class Tab: NSObject, Identifiable {
         pageDialogsBlocked = false
         crashedWhileHidden = false
         closePDF()
+        cancelPendingMarkdown()
+        showingMarkdown = false
+        committingMarkdown = nil
         closeReader(focus: false)
         if isFullScreen { FullScreenBanner.shared.hide(for: self) }
         cameraInUse = false
@@ -950,6 +967,11 @@ final class Tab: NSObject, Identifiable {
             pdf.reload(using: webView)
             return
         }
+        // A Markdown page re-reads from disk (or origin) and updates in place.
+        if showingMarkdown {
+            reloadMarkdown(in: webView)
+            return
+        }
         if webView.url == nil, let url {
             start(URLRequest(url: url), in: webView)
         } else if fromOrigin {
@@ -965,6 +987,7 @@ final class Tab: NSObject, Identifiable {
             if pdfAwaitingCommit { dropPendingPDF() } else { pdf.phase = .failed("Loading was stopped.") }
             return
         }
+        cancelPendingMarkdown()
         webView?.stopLoading()
     }
 

@@ -12,7 +12,8 @@ extension AppDelegate {
         let panel = NSOpenPanel()
         panel.allowsMultipleSelection = true
         panel.canChooseDirectories = false
-        panel.allowedContentTypes = [.html, .image, .plainText, .svg, .webArchive, .xml, .json, .movie, .audio] + DocumentFormat.contentTypes
+        panel.allowedContentTypes = [.html, .image, .plainText, .svg, .webArchive, .xml, .json, .movie, .audio]
+            + MarkdownRenderer.contentTypes + DocumentFormat.contentTypes
         panel.allowsOtherFileTypes = true
         let state = self.state
         let open: (NSApplication.ModalResponse) -> Void = { response in

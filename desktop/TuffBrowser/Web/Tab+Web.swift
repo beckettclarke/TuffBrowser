@@ -124,6 +124,10 @@ extension Tab: WKNavigationDelegate {
                 httpsUpgradeURL = nil
             }
             pdfNavigationWillStart(to: url, type: navigationAction.navigationType)
+            if let policy = markdownActionPolicy(for: navigationAction, in: webView) {
+                decisionHandler(policy, preferences)
+                return
+            }
             ContentBlocker.shared.prepare(webView.configuration.userContentController, for: url)
         } else if navigationAction.targetFrame != nil, pendingURL == nil {
             // A frame of the page: the blocker's scripts for the frame's own site, if it has any.
@@ -200,6 +204,10 @@ extension Tab: WKNavigationDelegate {
             if let policy = self.pdfPolicy(for: navigationResponse) {
                 return policy
             }
+            // Markdown files render as styled HTML (see Tab+Markdown).
+            if let policy = self.markdownResponsePolicy(for: navigationResponse, in: webView) {
+                return policy
+            }
             if navigationResponse.canShowMIMEType || Self.isRenderable(navigationResponse.response.mimeType) {
                 return .allow
             }
@@ -274,6 +282,7 @@ extension Tab: WKNavigationDelegate {
 
     func webView(_ webView: WKWebView, navigationResponse: WKNavigationResponse, didBecome download: WKDownload) {
         if adoptPDFDownload(download) { return }
+        if adoptMarkdownDownload(download) { return }
         DownloadManager.shared.track(download, isPrivate: browser?.isPrivate ?? false)
         if navigationResponse.isForMainFrame { mainFrameBecameDownload(in: webView) }
     }
@@ -375,6 +384,7 @@ extension Tab: WKNavigationDelegate {
             faviconURL = FaviconStore.shared.cachedPageIconURL(for: u) ?? (sameSite ? faviconURL : nil)
             faviconRequest += 1
             hydrateCachedFavicon(for: u)
+            markdownDidCommit(u)
             pdfDidCommit(u)
         }
         browser?.tabDidNavigate(self)
@@ -407,6 +417,12 @@ extension Tab: WKNavigationDelegate {
             // WebKit hands the keyboard to a page it brings back from the back / forward
             // cache; it belongs to the viewer.
             pdf.focus()
+            browser?.scheduleSave()
+            return
+        }
+        if showingMarkdown, u.isFileURL {
+            favicon = MarkdownRenderer.favicon
+            refreshHeaderColor()
             browser?.scheduleSave()
             return
         }

@@ -116,9 +116,10 @@ extension String {
 }
 
 extension URL {
-    /// Host without a leading "www.".
+    /// Host without a leading "www.", or the filename for local `file://` URLs.
     var displayHost: String {
-        guard let host = host(percentEncoded: false) else { return absoluteString }
+        if isFileURL { return lastPathComponent.isEmpty ? path : lastPathComponent }
+        guard let host = host(percentEncoded: false), !host.isEmpty else { return absoluteString }
         return host.hasPrefix("www.") ? String(host.dropFirst(4)) : host
     }
 

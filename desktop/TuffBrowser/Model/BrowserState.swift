@@ -1211,6 +1211,19 @@ final class BrowserState {
         let text = input.trimmed
         if let bang = BangStore.resolve(text) { return bang }
         let lower = text.lowercased()
+        // Local file URLs (including unencoded spaces) or existing local paths (/..., ~/...).
+        if lower.hasPrefix("file://") {
+            let rawPath = String(text.dropFirst(7))
+            if let url = URL(string: text), url.scheme != nil { return url }
+            let decoded = rawPath.removingPercentEncoding ?? rawPath
+            if !decoded.isEmpty { return URL(fileURLWithPath: decoded) }
+        }
+        if text.hasPrefix("/") || text.hasPrefix("~/") {
+            let expanded = (text as NSString).expandingTildeInPath
+            if FileManager.default.fileExists(atPath: expanded) {
+                return URL(fileURLWithPath: expanded)
+            }
+        }
         if !text.contains(" ") {
             if lower.contains("://") || lower.hasPrefix("about:") || lower.hasPrefix("data:") || lower.hasPrefix("file:"),
                let url = URL(string: text), url.scheme != nil {

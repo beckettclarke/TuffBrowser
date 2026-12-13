@@ -120,7 +120,7 @@ final class ReaderWebView: WKWebView {
 extension Tab {
     /// The page is something reader mode can try (a web page or file, not a PDF or a Tuff page).
     var canUseReader: Bool {
-        guard isAwake, webView != nil, pdf == nil, !isExtensionPage, let scheme = url?.scheme?.lowercased() else { return false }
+        guard isAwake, webView != nil, pdf == nil, !showingMarkdown, !isExtensionPage, let scheme = url?.scheme?.lowercased() else { return false }
         return scheme == "http" || scheme == "https" || scheme == "file"
     }
 
