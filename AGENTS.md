@@ -253,11 +253,15 @@ Examples:
 
 Committing is not publishing. Commit freely; publishing is a separate step the user asks for.
 
-**When a task is done and the code builds, commit it — don't wait to be asked:**
+**Commit each change as soon as it's done — one commit per change, not one per turn.** Don't wait to be asked.
 
-1. `git add` **only the files your task changed**. Never `git add -A` or `git add .` — another session may have unrelated changes in the tree.
-2. Commit with a plain, present-tense message describing the change for a human (e.g. "Add path suggestions to the prompt"). One commit per task; split clearly unrelated work into separate commits. Never add AI co-author or "Generated with" lines.
-3. `git push origin main`.
+A change is one thing you can describe in one line and could revert on its own: one bug fix, one feature, one tweak. If a turn fixes six bugs, that's six commits. Commit each one as soon as it's done and builds, *before* starting the next, so their edits never get tangled in the same files. One feature that touches many files is still one commit.
+
+1. `git add` **only the files that change touched**. Never `git add -A` or `git add .` — another session may have unrelated changes in the tree.
+2. Commit with a plain, present-tense message describing that one change for a human (e.g. "Fix the crash when a tab closes mid-run"). If the message needs "and" or a semicolon to join two unrelated things, it's two commits. Never add AI co-author or "Generated with" lines.
+3. When the turn is done, `git push origin main` (one push for all of the turn's commits is fine).
+
+**Version numbers change only at a public release.** Don't bump an app's version, or add a user-facing changelog / "What's new" entry, as part of ordinary changes. The version moves only when the user asks for a release and it goes public; that release gets one version number and one changelog entry covering everything since the previous release. If a repo needs to tell internal builds apart, its own AGENTS.md says how (a letter suffix on the last version, e.g. `1.35.0a`, `1.35.0b`); otherwise leave the version alone.
 
 Work goes straight to `main`. Do **not** create branches on your own. If the user wants a risky overhaul kept separate, they start a worktree/branch and tell you so. If you are already on a branch, commit there and push that branch — don't switch branches on your own.
 
