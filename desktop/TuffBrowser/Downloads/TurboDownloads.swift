@@ -250,8 +250,8 @@ extension DownloadManager {
             item.transferLastModified = update.lastModified
             if totalChanged { ExtensionDownloads.shared.changed(item) }
         }
-        transfer.onFinish = { [weak self, weak item] result in
-            guard let self, let item, item.transfer === transfer else { return }
+        transfer.onFinish = { [weak self, weak item, weak transfer] result in
+            guard let self, let item, let transfer, item.transfer === transfer else { return }
             item.transferState = transfer.snapshot()
             item.transfer = nil
             item.connections = 0
