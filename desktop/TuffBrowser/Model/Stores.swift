@@ -1923,6 +1923,7 @@ extension DownloadManager: WKDownloadDelegate {
             NSWorkspace.shared.open(url)
         }
         fileDidFinish(item)
+        releaseIdleHelpers()
     }
 
     func download(_ download: WKDownload, didFailWithError error: Error, resumeData: Data?) {
@@ -1936,5 +1937,6 @@ extension DownloadManager: WKDownloadDelegate {
         item.observation = nil
         scheduleSave()
         ExtensionDownloads.shared.changed(item)
+        releaseIdleHelpers()
     }
 }

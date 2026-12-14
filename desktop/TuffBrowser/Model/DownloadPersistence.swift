@@ -193,11 +193,14 @@ extension DownloadManager {
             bumpPulse(isPrivate: item.isPrivate)
             return
         }
+        let key = ObjectIdentifier(store)
         let view = Self.helperWebView(for: store)
         if let data = item.resumeData {
             item.state = .running
+            Self.pendingHelperStarts[key, default: 0] += 1
             view.resumeDownload(fromResumeData: data) { [weak self, weak item] download in
-                guard let self, let item else { return }
+                Self.decrementPendingHelperStart(key)
+                guard let self, let item else { self?.releaseIdleHelpers(); return }
                 self.attach(download, to: item)
             }
         } else if let url = item.url, item.retryable {
@@ -207,8 +210,10 @@ extension DownloadManager {
             item.bytesReceived = 0
             item.state = .running
             item.startedAt = Date()
+            Self.pendingHelperStarts[key, default: 0] += 1
             view.startDownload(using: URLRequest(url: url)) { [weak self, weak item] download in
-                guard let self, let item else { return }
+                Self.decrementPendingHelperStart(key)
+                guard let self, let item else { self?.releaseIdleHelpers(); return }
                 self.attach(download, to: item)
             }
         }
@@ -237,6 +242,12 @@ extension DownloadManager {
 
     /// Hidden web views that start retried downloads, one per website data store.
     private static var helpers: [ObjectIdentifier: WKWebView] = [:]
+    private static var pendingHelperStarts: [ObjectIdentifier: Int] = [:]
+
+    private static func decrementPendingHelperStart(_ key: ObjectIdentifier) {
+        let remaining = (pendingHelperStarts[key] ?? 1) - 1
+        if remaining > 0 { pendingHelperStarts[key] = remaining } else { pendingHelperStarts.removeValue(forKey: key) }
+    }
 
     private static func helperWebView(for store: WKWebsiteDataStore) -> WKWebView {
         if let view = helpers[ObjectIdentifier(store)] { return view }
@@ -249,15 +260,21 @@ extension DownloadManager {
     }
 
     /// Lets go of the hidden web views made for `stores`, so an Incognito store's data can be
-    /// dropped and a deleted profile's store removed from disk. One still running a download
-    /// is kept until the next call.
+    /// dropped, a deleted profile's store removed from disk, and idle helper processes reclaimed.
+    /// One still starting or running a download is kept until the next call.
     func releaseHelpers(for stores: (WKWebsiteDataStore) -> Bool) {
         for (key, view) in Self.helpers {
             let store = view.configuration.websiteDataStore
-            guard stores(store), !items.contains(where: { $0.state == .running && $0.dataStore === store }) else { continue }
-            view.stopLoading()
+            guard stores(store),
+                  (Self.pendingHelperStarts[key] ?? 0) == 0,
+                  !items.contains(where: { $0.state == .running && $0.dataStore === store }) else { continue }
+            WebEngine.closeWebView(view)
             Self.helpers[key] = nil
         }
+    }
+
+    func releaseIdleHelpers() {
+        releaseHelpers { _ in true }
     }
 
     /// Deletes the part-downloaded file a stopped download left behind for Resume (the list
