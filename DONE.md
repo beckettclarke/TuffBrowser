@@ -6,6 +6,28 @@ Archive of all completed features, extension APIs, performance optimizations, au
 
 ---
 
+## 0. Arc / Zen Parity Features (2026-12-13)
+
+- [x] **[P1]** **Actions in the command bar** (`CommandBar/CommandActions.swift`) — menu commands (walked from
+      `NSApp.mainMenu` and validated, so disabled ones are left out and toggles carry their current name),
+      spaces by name and Settings pages show as rows with their shortcut as a `KeyHint`; "settings: …" searches
+      single settings (`SettingsSearch`) and opens Settings scrolled to them. An exact match goes above the search row.
+- [x] **[P1]** **Peek** (`Window/Peek.swift`) — shift-click (or right-click → Open Link in Peek) opens the link in a
+      card over the page; Esc closes it, ⌘↩ keeps it as a tab, ⇧⌘↩ puts it in split view. The peeked `Tab` is in
+      no space until kept. Its web view is taken out of the card's host before moving, or WebKit kept the card's size.
+- [x] **[P1]** **Archive for tabs closed automatically** (`Model/TabArchive.swift`) — `closeIdleTabs` archives
+      instead of dropping; kept 30 days (max 2,000) in `session.json`, shown as History › Archived Tabs
+      (`tuff://history#archived`, click to reopen in its space), found by the command bar, cleared with history.
+      Debug: `idleclose`, `archive`.
+- [x] **[P1]** **AppleScript** (`App/Scripting.swift`, `Resources/Tuff.sdef`) — Chrome-style dictionary over the
+      Standard Suite: `tabs` of a window (`id`, `title`, `URL` r/w, `loading`), `active tab`, `active tab index`,
+      `mode`, `make new tab`, `close`, `reload`, `go back` / `go forward`, `select`. Debug: `osa <file>` runs a
+      script inside the app (no Automation permission needed).
+- [x] **[WONTFIX → documented]** No Widevine and the single-window `windows.*` semantics — README › Known
+      limitations and the website's Extensions page.
+
+---
+
 ## 1. Performance, Memory & Bundle-Size Plan (17/19 Completed)
 
 Synthesized from a multi-model audit of `desktop/` (Claude Opus 5.5, Gemini 4 Neon, K3.1 Pro, GLM 5.4), preserving all measured invariants in `AGENTS.md`. Two conditional/optional items remain in [TODO.md](TODO.md).

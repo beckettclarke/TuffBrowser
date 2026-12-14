@@ -11,27 +11,6 @@ Everything still left to do, consolidated from `TODOS.md`, `TODO_EXTENSIONS.md`,
 
 ---
 
-## Features — P1 (ready to build)
-
-- [ ] **[P1]** **Actions in the command bar.** Type "reader", "split", "new space", "clear history" or
-      "settings: passwords" in ⌘T / ⌘L and run it (Arc, Zen, Vivaldi, Dia). Add a `Suggestion.Kind.action`
-      built by walking `NSApp.mainMenu`, as `ShortcutsPage` already does (`Settings/SettingsView.swift`),
-      plus spaces, profiles and settings pages; show each shortcut as a `KeyHint`. Effort S–M.
-- [ ] **[P1]** **Peek: open a link in a card over the page.** Shift-click (or the right-click menu) opens
-      the link in a floating card; Esc closes it, buttons send it to a new tab or to split view (Arc
-      Peek, Zen Glance). A temporary `Tab` drawn over `RootView` with `CardShadow`. Shift-click without ⌘
-      is unused (`Web/Tab+Web.swift`). Effort M.
-- [ ] **[P1]** **A real archive for tabs closed automatically.** A searchable "Archived" list, kept 30
-      days and found by the command bar (Arc, Zen). The setting already promises "an automatic archive"
-      (`Settings/SettingsView.swift`), while `closeIdleTabs` currently skips `closedTabs`. Show it as a
-      section of `tuff://history`. Effort S–M.
-- [ ] **[P1]** **AppleScript support.** Raycast, Alfred, Hookmark and time trackers read the current
-      tab's address and title, list tabs and open pages (Safari, Chrome, Arc). An `.sdef`,
-      `NSAppleScriptEnabled`, and small `NSScriptCommand` classes over `BrowserState`; no entitlement
-      needed. Effort M.
-
----
-
 ## Features — P1 (blocked or major architecture)
 
 - [ ] **[P1]** **Passkeys / WebAuthn.** Third-party `WKWebView` browsers need Apple's
@@ -41,8 +20,8 @@ Everything still left to do, consolidated from `TODOS.md`, `TODO_EXTENSIONS.md`,
       which prevents redirect loops while keeping passkey extensions (e.g. 1Password) working; the
       script turns itself off automatically once the entitlement arrives.
 - [ ] **[P1]** **More than one normal window.** Arc and Zen users keep a second window on another display.
-      Currently Tuff uses a single normal browser window (plus Incognito windows); see `windows.*` note
-      under Limitations below.
+      Currently Tuff uses a single normal browser window (plus Incognito windows); the `windows.*`
+      semantics that follow from it are documented in README › Known limitations.
 
 ---
 
@@ -76,10 +55,6 @@ From the multi-model performance audit (17/19 items completed in [DONE.md](DONE.
 ---
 
 ## Docs / Limitations / Won't Fix
-
-### Documentation items
-- [ ] **[WONTFIX]** Document **No Widevine (FairPlay only)** clearly for users / extensions.
-- [ ] **[WONTFIX]** Document **Single browser window** `windows.*` semantics (unless multi-window is built).
 
 ### Known limitations (not bugs to chase)
 - **uBO's block page still says "Close this window" instead of "Go back."** Its own page history is
