@@ -755,7 +755,10 @@ enum ExtensionCompat {
             let ns;
             try { ns = root[nsName]; } catch (e) {}
             if (!ns && nsName === 'menus') {
-              ns = {};
+              // Firefox's name for contextMenus, which some extensions prefer when it exists
+              // (browser.menus || chrome.contextMenus): an empty one broke their menus.
+              try { ns = root.contextMenus; } catch (e) {}
+              if (!ns) ns = {};
               add(root, 'menus', ns);
             }
             if (ns && typeof ns === 'object' && absent(ns, 'getTargetElement')) {
@@ -4742,7 +4745,10 @@ enum ExtensionCompat {
             let ns;
             try { ns = root[nsName]; } catch (e) {}
             if (!ns && nsName === 'menus') {
-              ns = {};
+              // Firefox's name for contextMenus, which some extensions prefer when it exists
+              // (browser.menus || chrome.contextMenus): an empty one broke their menus.
+              try { ns = root.contextMenus; } catch (e) {}
+              if (!ns) ns = {};
               add(root, 'menus', ns);
             }
             if (ns && typeof ns === 'object' && absent(ns, 'getTargetElement')) {
