@@ -1427,6 +1427,22 @@ final class ExtensionManager: NSObject {
         }
     }
 
+    /// Puts the buttons whose IDs are given in that order (dragged in the sidebar or toolbar).
+    /// They swap among the places they already hold in `records`; other extensions stay put.
+    func reorderActions(_ ids: [String]) {
+        let slots = records.indices.filter { ids.contains(records[$0].id) }
+        guard slots.count == ids.count else { return }
+        var reordered = records
+        for (slot, id) in zip(slots, ids) {
+            guard let record = records.first(where: { $0.id == id }) else { return }
+            reordered[slot] = record
+        }
+        guard reordered.map(\.id) != records.map(\.id) else { return }
+        records = reordered
+        saveRecords()
+        revision += 1
+    }
+
     /// Moves an extension's button between the sidebar and the page menu.
     func setPinned(_ pinned: Bool, id: String) {
         let wasPinned = records.first(where: { $0.id == id })?.isPinned ?? false

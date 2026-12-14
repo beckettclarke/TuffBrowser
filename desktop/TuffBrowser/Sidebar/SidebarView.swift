@@ -260,12 +260,8 @@ struct ExtensionBar: View {
         let actions = state.isPrivate ? [] : extensions.actions(for: state.selectedTab).filter(\.pinned)
         if !actions.isEmpty {
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 4) {
-                    ForEach(actions) { action in
-                        ExtensionActionButton(action: action)
-                    }
-                }
-                .padding(.horizontal, 10)
+                ExtensionActionRow(actions: actions, spacing: 4)
+                    .padding(.horizontal, 10)
             }
             .frame(height: 30)
             .padding(.top, 6)
@@ -274,56 +270,191 @@ struct ExtensionBar: View {
     }
 }
 
+/// Pinned extension buttons in a row: click one to use it, click and drag sideways to reorder
+/// them (the order is saved, and the sidebar and toolbar share it).
+struct ExtensionActionRow: View {
+    @Environment(ExtensionManager.self) private var extensions
+    @Environment(AppSettings.self) private var settings
+    let actions: [ExtensionActionInfo]
+    var spacing: CGFloat
+
+    static let slotWidth: CGFloat = 28
+    static let coordinateSpace = "tuff.extensionActionRow"
+
+    @State private var draggingID: String?
+    @State private var originIndex = 0
+    @State private var targetIndex = 0
+    @State private var dragTranslation: CGFloat = 0
+    @State private var dragToken = 0
+
+    private var step: CGFloat { Self.slotWidth + spacing }
+
+    var body: some View {
+        HStack(spacing: spacing) {
+            ForEach(Array(actions.enumerated()), id: \.element.id) { index, action in
+                let isDragged = draggingID == action.id
+                ExtensionActionButton(
+                    action: action,
+                    isDragged: isDragged,
+                    xOffset: offset(for: index, isDragged: isDragged),
+                    onDragChanged: { handleDragChanged(id: action.id, index: index, translation: $0) },
+                    onDragEnded: { handleDragEnded(id: action.id, translation: $0) }
+                )
+                .zIndex(isDragged ? 1 : 0)
+            }
+        }
+        .coordinateSpace(name: Self.coordinateSpace)
+        .onDisappear {
+            draggingID = nil
+            dragTranslation = 0
+        }
+    }
+
+    private func clampedTranslation(_ raw: CGFloat) -> CGFloat {
+        let low = -CGFloat(originIndex) * step - 6
+        let high = CGFloat(max(0, actions.count - 1 - originIndex)) * step + 6
+        return max(low, min(high, raw))
+    }
+
+    private func offset(for index: Int, isDragged: Bool) -> CGFloat {
+        guard draggingID != nil else { return 0 }
+        if isDragged { return clampedTranslation(dragTranslation) }
+        if originIndex < targetIndex, index > originIndex, index <= targetIndex { return -step }
+        if originIndex > targetIndex, index >= targetIndex, index < originIndex { return step }
+        return 0
+    }
+
+    private func handleDragChanged(id: String, index: Int, translation: CGSize) {
+        let count = actions.count
+        guard count > 1 else { return }
+        if draggingID == nil {
+            guard abs(translation.width) >= 4 else { return }
+            dragToken += 1
+            draggingID = id
+            originIndex = actions.firstIndex(where: { $0.id == id }) ?? index
+            targetIndex = originIndex
+        }
+        guard draggingID == id else { return }
+        dragTranslation = translation.width
+        let clamped = clampedTranslation(translation.width)
+        let proposed = max(0, min(count - 1, originIndex + Int((clamped / step).rounded())))
+        if proposed != targetIndex {
+            withAnimation(settings.animationsEnabled ? Motion.snappy : nil) {
+                targetIndex = proposed
+            }
+        }
+    }
+
+    /// Returns whether the gesture was a reorder (so the button shouldn't act on the click).
+    private func handleDragEnded(id: String, translation: CGSize) -> Bool {
+        guard draggingID == id else { return false }
+        let clamped = clampedTranslation(translation.width)
+        let source = actions.firstIndex(where: { $0.id == id }) ?? originIndex
+        let destination = max(0, min(actions.count - 1, targetIndex))
+        let settleOffset = clamped - CGFloat(destination - source) * step
+
+        if source != destination {
+            // Save the new order without animation, keeping the dragged icon where it is on
+            // screen, then spring what's left of the offset to zero.
+            var ids = actions.map(\.id)
+            ids.insert(ids.remove(at: source), at: destination)
+            extensions.reorderActions(ids)
+            originIndex = destination
+            targetIndex = destination
+            dragTranslation = settleOffset
+            let token = dragToken
+            DispatchQueue.main.async {
+                guard dragToken == token else { return }
+                withAnimation(settings.animationsEnabled ? Motion.snappy : nil) {
+                    draggingID = nil
+                    dragTranslation = 0
+                }
+            }
+        } else {
+            withAnimation(settings.animationsEnabled ? Motion.snappy : nil) {
+                draggingID = nil
+                dragTranslation = 0
+            }
+        }
+        return true
+    }
+}
+
 struct ExtensionActionButton: View {
     @Environment(BrowserState.self) private var state
     @Environment(ExtensionManager.self) private var extensions
     @Environment(\.accent) private var accent
     let action: ExtensionActionInfo
+    var isDragged = false
+    var xOffset: CGFloat = 0
+    var onDragChanged: (CGSize) -> Void = { _ in }
+    /// Returns true when the gesture moved the button rather than clicking it.
+    var onDragEnded: (CGSize) -> Bool = { _ in false }
     @State private var hovering = false
+    @State private var pressed = false
 
     var body: some View {
-        Button {
-            extensions.performAction(id: action.id)
-        } label: {
-            ZStack(alignment: .bottomTrailing) {
-                Group {
-                    if let icon = action.icon {
-                        Image(nsImage: icon)
-                            .resizable()
-                            .interpolation(.high)
-                            .frame(width: 16, height: 16)
-                    } else {
-                        Image(systemName: "puzzlepiece.extension.fill")
-                            .font(.system(size: 13))
-                            .foregroundStyle(.primary.opacity(0.7))
-                    }
-                }
-                .frame(width: 28, height: 28)
-                .opacity(action.enabled ? 1 : 0.4)
-
-                if !action.badge.isEmpty {
-                    Text(action.badge)
-                        .font(.system(size: 8, weight: .bold, design: .rounded))
-                        .foregroundStyle(action.badgeTextColor.map { Color(nsColor: $0) } ?? .white)
-                        .padding(.horizontal, 3)
-                        .padding(.vertical, 1)
-                        .background(Capsule().fill(action.badgeColor.map { Color(nsColor: $0) } ?? .red))
-                        .offset(x: 2, y: 1)
+        ZStack(alignment: .bottomTrailing) {
+            Group {
+                if let icon = action.icon {
+                    Image(nsImage: icon)
+                        .resizable()
+                        .interpolation(.high)
+                        .frame(width: 16, height: 16)
+                } else {
+                    Image(systemName: "puzzlepiece.extension.fill")
+                        .font(.system(size: 13))
+                        .foregroundStyle(.primary.opacity(0.7))
                 }
             }
-            .background(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(action.panelOpen ? AnyShapeStyle(accent.opacity(hovering ? 0.34 : 0.26)) : AnyShapeStyle(.primary.opacity(hovering ? 0.12 : 0.06)))
-            )
-            .background(AnchorView { extensions.setAnchor($0, for: action.id) })
-            .contentShape(Rectangle())
+            .frame(width: ExtensionActionRow.slotWidth, height: 28)
+            .opacity(action.enabled ? 1 : 0.4)
+
+            if !action.badge.isEmpty {
+                Text(action.badge)
+                    .font(.system(size: 8, weight: .bold, design: .rounded))
+                    .foregroundStyle(action.badgeTextColor.map { Color(nsColor: $0) } ?? .white)
+                    .padding(.horizontal, 3)
+                    .padding(.vertical, 1)
+                    .background(Capsule().fill(action.badgeColor.map { Color(nsColor: $0) } ?? .red))
+                    .offset(x: 2, y: 1)
+            }
         }
-        .buttonStyle(SquishButtonStyle())
+        .background(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(action.panelOpen
+                    ? AnyShapeStyle(accent.opacity(hovering || isDragged ? 0.34 : 0.26))
+                    : AnyShapeStyle(.primary.opacity(isDragged ? 0.16 : (hovering ? 0.12 : 0.06))))
+        )
+        .background(AnchorView { extensions.setAnchor($0, for: action.id) })
+        .contentShape(Rectangle())
+        .scaleEffect(isDragged ? 1.1 : (pressed ? 0.92 : 1))
+        .animation(.spring(response: 0.22, dampingFraction: 0.6), value: pressed)
+        .animation(Motion.quick, value: isDragged)
+        .offset(x: xOffset)
+        .gesture(
+            DragGesture(minimumDistance: 0, coordinateSpace: .named(ExtensionActionRow.coordinateSpace))
+                .onChanged { value in
+                    if !pressed { pressed = true }
+                    onDragChanged(value.translation)
+                }
+                .onEnded { value in
+                    pressed = false
+                    let moved = onDragEnded(value.translation)
+                    // A plain click: act if released over (or near) the button.
+                    if !moved, abs(value.translation.width) < 20, abs(value.translation.height) < 20 {
+                        extensions.performAction(id: action.id)
+                    }
+                }
+        )
         .onHover { hovering = $0 }
         .animation(Motion.quick, value: hovering)
         .animation(Motion.quick, value: action.panelOpen)
         .help(action.name)
+        .accessibilityElement(children: .ignore)
         .accessibilityLabel(Text(action.badge.isEmpty ? action.name : "\(action.name), \(action.badge)"))
+        .accessibilityAddTraits(.isButton)
+        .accessibilityAction { extensions.performAction(id: action.id) }
         .tuffContextMenu { SidebarMenus.extensionAction(action, state: state, extensions: extensions) }
     }
 }
