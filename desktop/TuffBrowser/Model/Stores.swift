@@ -11,22 +11,51 @@ struct HistoryEntry: Codable {
     var title: String
     var lastVisit: Date
     var visits: Int
-    var visitDates: [Date]
+    /// `nil` represents `[lastVisit]`, avoiding a heap-allocated `[Date]` buffer for single-visit pages.
+    private var storedVisitDates: [Date]?
     var profileID: UUID?
-    var searchHost = ""
-    var searchTitle = ""
-    var searchURL = ""
 
     static let visitDateLimit = 100
 
-    mutating func refreshSearchFields() {
-        searchHost = url.displayHost.lowercased()
-        searchTitle = title.lowercased()
-        searchURL = url.absoluteString.lowercased()
+    var visitDates: [Date] {
+        get { storedVisitDates ?? [lastVisit] }
+        set {
+            if newValue.count == 1 && newValue[0] == lastVisit {
+                storedVisitDates = nil
+            } else {
+                storedVisitDates = newValue
+            }
+        }
+    }
+
+    var visitDateCount: Int { storedVisitDates?.count ?? 1 }
+
+    func forEachVisitDate(_ body: (Date) -> Void) {
+        if let storedVisitDates {
+            for date in storedVisitDates { body(date) }
+        } else {
+            body(lastVisit)
+        }
+    }
+
+    mutating func appendVisitDate(_ date: Date) {
+        if storedVisitDates == nil {
+            storedVisitDates = [lastVisit, date]
+        } else {
+            storedVisitDates?.append(date)
+        }
     }
 
     mutating func capVisitDates() {
-        if visitDates.count > Self.visitDateLimit { visitDates = Array(visitDates.sorted().suffix(Self.visitDateLimit)) }
+        guard var dates = storedVisitDates else { return }
+        if dates.count > Self.visitDateLimit {
+            dates = Array(dates.sorted().suffix(Self.visitDateLimit))
+        }
+        if dates.count == 1 && dates[0] == lastVisit {
+            storedVisitDates = nil
+        } else {
+            storedVisitDates = dates
+        }
     }
 
     init(url: URL, title: String, lastVisit: Date, visits: Int, visitDates: [Date] = [], profileID: UUID? = nil) {
@@ -34,10 +63,13 @@ struct HistoryEntry: Codable {
         self.title = title
         self.lastVisit = lastVisit
         self.visits = visits
-        self.visitDates = visitDates.isEmpty ? [lastVisit] : visitDates
         self.profileID = profileID
+        if visitDates.isEmpty || (visitDates.count == 1 && visitDates[0] == lastVisit) {
+            storedVisitDates = nil
+        } else {
+            storedVisitDates = visitDates
+        }
         capVisitDates()
-        refreshSearchFields()
     }
 
     private enum CodingKeys: String, CodingKey { case url, title, lastVisit, visits, visitDates, profileID }
@@ -48,10 +80,24 @@ struct HistoryEntry: Codable {
         title = try values.decode(String.self, forKey: .title)
         lastVisit = try values.decode(Date.self, forKey: .lastVisit)
         visits = try values.decode(Int.self, forKey: .visits)
-        visitDates = try values.decodeIfPresent([Date].self, forKey: .visitDates) ?? [lastVisit]
+        let decodedDates = try values.decodeIfPresent([Date].self, forKey: .visitDates)
+        if let decodedDates, !(decodedDates.count == 1 && decodedDates[0] == lastVisit) {
+            storedVisitDates = decodedDates
+        } else {
+            storedVisitDates = nil
+        }
         profileID = try values.decodeIfPresent(UUID.self, forKey: .profileID)
         capVisitDates()
-        refreshSearchFields()
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(url, forKey: .url)
+        try container.encode(title, forKey: .title)
+        try container.encode(lastVisit, forKey: .lastVisit)
+        try container.encode(visits, forKey: .visits)
+        try container.encode(visitDates, forKey: .visitDates)
+        try container.encodeIfPresent(profileID, forKey: .profileID)
     }
 
     var storageKey: String { Self.storageKey(url: url, profileID: profileID) }
@@ -97,11 +143,11 @@ final class HistoryStore {
     }
 
     private func addToHostIndex(_ entry: HistoryEntry, visits: Int? = nil) {
-        hostVisits[hostKey(entry.searchHost, profileID: entry.profileID), default: 0] += visits ?? entry.visits
+        hostVisits[hostKey(entry.url.displayHost.lowercased(), profileID: entry.profileID), default: 0] += visits ?? entry.visits
     }
 
     private func removeFromHostIndex(_ entry: HistoryEntry, visits: Int? = nil) {
-        let key = hostKey(entry.searchHost, profileID: entry.profileID)
+        let key = hostKey(entry.url.displayHost.lowercased(), profileID: entry.profileID)
         let remaining = (hostVisits[key] ?? 0) - (visits ?? entry.visits)
         if remaining > 0 { hostVisits[key] = remaining } else { hostVisits.removeValue(forKey: key) }
     }
@@ -111,7 +157,6 @@ final class HistoryStore {
         topSitesCache.removeAll()
         for key in entries.keys {
             entries[key]?.capVisitDates()
-            entries[key]?.refreshSearchFields()
             if let entry = entries[key] { addToHostIndex(entry) }
         }
     }
@@ -156,7 +201,6 @@ final class HistoryStore {
                 e.capVisitDates()
                 if e.title.isEmpty, !old.title.isEmpty {
                     e.title = old.title
-                    e.refreshSearchFields()
                 }
                 entries[key] = e
                 addToHostIndex(e, visits: old.visits)
@@ -206,15 +250,14 @@ final class HistoryStore {
         let now = Date()
         if var e = entries[key] {
             e.visits += 1
+            e.appendVisitDate(now)
             e.lastVisit = now
-            e.visitDates.append(now)
             e.capVisitDates()
             if !title.isEmpty { e.title = title }
-            e.refreshSearchFields()
             entries[key] = e
             addToHostIndex(e, visits: 1)
         } else {
-            let entry = HistoryEntry(url: url, title: title, lastVisit: now, visits: 1, visitDates: [now], profileID: profileID)
+            let entry = HistoryEntry(url: url, title: title, lastVisit: now, visits: 1, profileID: profileID)
             entries[key] = entry
             addToHostIndex(entry)
         }
@@ -238,7 +281,6 @@ final class HistoryStore {
         let key = HistoryEntry.storageKey(url: url, profileID: profileID)
         guard !title.isEmpty, var e = entries[key], e.title != title else { return }
         e.title = title
-        e.refreshSearchFields()
         entries[key] = e
         topSitesCache.removeAll()
         saver.schedule { [weak self] in self?.saveNow() }
@@ -265,7 +307,6 @@ final class HistoryStore {
                 existing.visitDates = Array(Set(existing.visitDates + old.visitDates)).sorted()
                 existing.capVisitDates()
                 if existing.title.isEmpty { existing.title = old.title }
-                existing.refreshSearchFields()
                 entries[key] = existing
                 addToHostIndex(existing)
             } else {
@@ -298,11 +339,9 @@ final class HistoryStore {
                 e.visitDates = Array(Set(e.visitDates + item.visitDates)).sorted()
                 e.capVisitDates()
                 if e.title.isEmpty { e.title = item.title }
-                e.refreshSearchFields()
                 entries[key] = e
             } else {
                 item.capVisitDates()
-                item.refreshSearchFields()
                 entries[key] = item
                 added += 1
             }
@@ -322,8 +361,10 @@ final class HistoryStore {
 
         /// Whether a page is one to show, whenever it was visited.
         func matchesPage(_ e: HistoryEntry, words: [ByteNeedle]) -> Bool {
-            if let host, e.searchHost != host { return false }
-            return words.allSatisfy { $0.isIn(e.searchTitle) || $0.isIn(e.searchURL) }
+            if let host, !ByteNeedle.matchesDisplayHost(host, of: e.url) { return false }
+            if words.isEmpty { return true }
+            let rawURL = e.url.absoluteString
+            return words.allSatisfy { $0.isInCaseInsensitive(e.title) || $0.isInCaseInsensitive(rawURL) }
         }
 
         func includes(_ visit: Date) -> Bool {
@@ -383,9 +424,10 @@ final class HistoryStore {
         for (key, entry) in entries where entry.profileID == profileID {
             // The words are the page's, whichever visit it is.
             guard filter.matchesPage(entry, words: words) else { continue }
-            for date in entry.visitDates where filter.includes(date) {
+            entry.forEachVisitDate { date in
+                guard filter.includes(date) else { return }
                 total += 1
-                guard need > 0 else { continue }
+                guard need > 0 else { return }
                 let t = date.timeIntervalSinceReferenceDate
                 if heap.count < need {
                     heap.append((t, key))
@@ -418,7 +460,7 @@ final class HistoryStore {
         var counts = ranges.mapValues { _ in 0 }
         var sites: [String: (pages: Int, visits: Int)] = [:]
         for e in scoped {
-            for date in e.visitDates {
+            e.forEachVisitDate { date in
                 for (name, range) in ranges where date >= range.start && date <= range.end {
                     counts[name, default: 0] += 1
                 }
@@ -430,7 +472,7 @@ final class HistoryStore {
         let top = sites.sorted { $0.value.visits != $1.value.visits ? $0.value.visits > $1.value.visits : $0.key < $1.key }
             .prefix(siteLimit)
             .map { (host: $0.key, pages: $0.value.pages, visits: $0.value.visits) }
-        return (scoped.reduce(0) { $0 + $1.visitDates.count }, counts, Array(top))
+        return (scoped.reduce(0) { $0 + $1.visitDateCount }, counts, Array(top))
     }
 
     /// Removes every page from one site (`URL.displayHost`). Returns how many went.
@@ -509,9 +551,10 @@ final class HistoryStore {
         best.reserveCapacity(limit + 1)
         for e in entries.values where e.profileID == profileID {
             var score = 0.0
-            if needle.isPrefix(of: e.searchHost) { score += 60 } else if needle.isIn(e.searchHost) { score += 30 }
-            if needle.isPrefix(of: e.searchTitle) { score += 25 } else if needle.isIn(e.searchTitle) { score += 14 }
-            if score == 0, needle.isIn(e.searchURL) { score += 8 }
+            let hostMatch = needle.matchDisplayHost(of: e.url)
+            if hostMatch.isPrefix { score += 60 } else if hostMatch.isIn { score += 30 }
+            if needle.isPrefixCaseInsensitive(of: e.title) { score += 25 } else if needle.isInCaseInsensitive(e.title) { score += 14 }
+            if score == 0, needle.isInCaseInsensitive(e.url.absoluteString) { score += 8 }
             guard score > 0 else { continue }
             score += min(20, Double(e.visits) * 2)
             let days = now.timeIntervalSince(e.lastVisit) / 86400
@@ -638,7 +681,7 @@ final class HistoryStore {
         return entries.values
             .filter { e in
                 guard e.profileID == profileID, e.lastVisit >= start, e.lastVisit <= end else { return false }
-                return q.isIn(e.searchURL) || q.isIn(e.searchTitle)
+                return q.isInCaseInsensitive(e.url.absoluteString) || q.isInCaseInsensitive(e.title)
             }
             .sorted { $0.lastVisit > $1.lastVisit }
             .prefix(max(0, maxResults))

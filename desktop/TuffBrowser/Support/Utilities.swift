@@ -605,12 +605,20 @@ private final class MiddleClickRouter {
 /// been lowercased is).
 struct ByteNeedle {
     private let bytes: ContiguousArray<UInt8>
+    private let isASCII: Bool
 
     init(_ text: String) {
-        bytes = ContiguousArray(text.utf8)
+        let arr = ContiguousArray(text.utf8)
+        bytes = arr
+        isASCII = arr.allSatisfy { $0 < 0x80 }
     }
 
     var isEmpty: Bool { bytes.isEmpty }
+
+    @inline(__always)
+    private static func asciiLower(_ b: UInt8) -> UInt8 {
+        (b >= 65 && b <= 90) ? (b &+ 32) : b
+    }
 
     func isIn(_ text: String) -> Bool {
         if bytes.isEmpty { return true }
@@ -633,6 +641,131 @@ struct ByteNeedle {
             }
         }
         return found ?? text.hasPrefix(String(decoding: bytes, as: UTF8.self))
+    }
+
+    /// Case-insensitive substring check assuming the needle itself is already lowercased.
+    /// Scans UTF-8 bytes directly without allocating a lowercased copy of `text`.
+    func isInCaseInsensitive(_ text: String) -> Bool {
+        if bytes.isEmpty { return true }
+        guard isASCII else { return isIn(text.lowercased()) }
+        let found = text.utf8.withContiguousStorageIfAvailable { hay -> Bool in
+            isInASCIIFolded(hay)
+        }
+        return found ?? isIn(text.lowercased())
+    }
+
+    /// Case-insensitive prefix check assuming the needle itself is already lowercased.
+    func isPrefixCaseInsensitive(of text: String) -> Bool {
+        if bytes.isEmpty { return true }
+        guard isASCII else { return isPrefix(of: text.lowercased()) }
+        let found = text.utf8.withContiguousStorageIfAvailable { hay -> Bool in
+            isPrefixASCIIFolded(hay)
+        }
+        return found ?? isPrefix(of: text.lowercased())
+    }
+
+    func isInASCIIFolded(_ hay: UnsafeBufferPointer<UInt8>) -> Bool {
+        let nCount = bytes.count
+        if nCount == 0 { return true }
+        guard hay.count >= nCount, let hBase = hay.baseAddress else { return false }
+        return bytes.withUnsafeBufferPointer { needle -> Bool in
+            guard let nBase = needle.baseAddress else { return false }
+            let first = nBase[0]
+            let limit = hay.count - nCount
+            var i = 0
+            while i <= limit {
+                if Self.asciiLower(hBase[i]) == first {
+                    var j = 1
+                    while j < nCount && Self.asciiLower(hBase[i &+ j]) == nBase[j] { j &+= 1 }
+                    if j == nCount { return true }
+                }
+                i &+= 1
+            }
+            return false
+        }
+    }
+
+    func isPrefixASCIIFolded(_ hay: UnsafeBufferPointer<UInt8>) -> Bool {
+        let nCount = bytes.count
+        if nCount == 0 { return true }
+        guard hay.count >= nCount, let hBase = hay.baseAddress else { return false }
+        return bytes.withUnsafeBufferPointer { needle -> Bool in
+            guard let nBase = needle.baseAddress else { return false }
+            for i in 0..<nCount {
+                if Self.asciiLower(hBase[i]) != nBase[i] { return false }
+            }
+            return true
+        }
+    }
+
+    /// Matches `isPrefix` / `isIn` against the display host portion of an HTTP(S) URL string
+    /// (after `://` and optional `www.`, before `/`, `:`, `?`, `#`) without allocating.
+    func matchDisplayHost(of url: URL) -> (isPrefix: Bool, isIn: Bool) {
+        if bytes.isEmpty { return (true, true) }
+        guard isASCII, !url.isFileURL else {
+            let host = url.displayHost.lowercased()
+            let prefix = isPrefix(of: host)
+            return (prefix, prefix || isIn(host))
+        }
+        let raw = url.absoluteString
+        let matched = raw.utf8.withContiguousStorageIfAvailable { buf -> (Bool, Bool)? in
+            guard let slice = Self.displayHostSlice(in: buf) else { return nil }
+            let prefix = isPrefixASCIIFolded(slice)
+            return (prefix, prefix || isInASCIIFolded(slice))
+        } ?? nil
+        if let matched { return matched }
+        let host = url.displayHost.lowercased()
+        let prefix = isPrefix(of: host)
+        return (prefix, prefix || isIn(host))
+    }
+
+    /// Exact case-insensitive equality against a lowercased `displayHost`.
+    static func matchesDisplayHost(_ lowercasedHost: String, of url: URL) -> Bool {
+        guard !url.isFileURL, lowercasedHost.utf8.allSatisfy({ $0 < 0x80 }) else {
+            return url.displayHost.lowercased() == lowercasedHost
+        }
+        let raw = url.absoluteString
+        let fast = raw.utf8.withContiguousStorageIfAvailable { buf -> Bool? in
+            guard let slice = displayHostSlice(in: buf) else { return nil }
+            return lowercasedHost.utf8.withContiguousStorageIfAvailable { target -> Bool in
+                guard slice.count == target.count,
+                      let sBase = slice.baseAddress, let tBase = target.baseAddress else { return false }
+                for i in 0..<slice.count {
+                    if asciiLower(sBase[i]) != tBase[i] { return false }
+                }
+                return true
+            }
+        } ?? nil
+        return fast ?? (url.displayHost.lowercased() == lowercasedHost)
+    }
+
+    private static func displayHostSlice(in buf: UnsafeBufferPointer<UInt8>) -> UnsafeBufferPointer<UInt8>? {
+        guard let base = buf.baseAddress else { return nil }
+        let count = buf.count
+        var i = 0
+        while i + 2 < count {
+            if base[i] == 0x3A && base[i + 1] == 0x2F && base[i + 2] == 0x2F { // "://"
+                var start = i + 3
+                var end = start
+                while end < count {
+                    let c = base[end]
+                    if c == 0x2F || c == 0x3A || c == 0x3F || c == 0x23 { break } // / : ? #
+                    if c == 0x25 || c == 0x40 || c >= 0x80 { return nil } // percent-encoded, userinfo, or non-ASCII: fall back
+                    end += 1
+                }
+                if end - start > 4,
+                   asciiLower(base[start]) == 0x77,
+                   asciiLower(base[start + 1]) == 0x77,
+                   asciiLower(base[start + 2]) == 0x77,
+                   base[start + 3] == 0x2E { // "www."
+                    start += 4
+                }
+                guard end > start else { return nil }
+                return UnsafeBufferPointer(start: base + start, count: end - start)
+            }
+            i += 1
+        }
+        return nil
     }
 }
 
