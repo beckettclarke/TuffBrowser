@@ -39,13 +39,16 @@ and open it in Xcode if you prefer.
 | Sidebar | Favourites grid (per profile), per-space pinned tabs, tab list, drag to reorder / pin / favourite, hover-reveal when collapsed (`⌘S`) |
 | Spaces | Two-finger horizontal swipe over the sidebar (tracks your fingers, tint blends between spaces), `⌥⌘←/→`, `⌃1…9`; each space has a name, icon and colour |
 | Profiles | Every space belongs to a profile (e.g. Home, School). Spaces on the same profile share cookies, sign-ins and site data, and the favourites grid; each profile has its own website data store, so Home and School can be signed in to different accounts. The first profile keeps the browser's original data. Moving a space or tab to another profile reloads its pages with that profile's cookies; deleting a profile deletes its data. Pick a space's profile in its editor (click the space name) or Settings → Spaces |
-| Command bar | `⌘T` (new tab) / `⌘L` (current tab): search suggestions, history, switch-to-tab |
+| Command bar | `⌘T` (new tab) / `⌘L` (current tab): search suggestions, history, switch-to-tab, archived tabs. It also runs commands: type a menu command ("reader", "clear history", "new space"), a space's name, or a Settings page ("settings: passwords") |
+| Peek | Shift-click a link (or right-click → **Open Link in Peek**) to open it in a card over the page. `Esc` closes it, `⌘↩` keeps it as a tab, `⇧⌘↩` opens it in split view |
+| Tab archive | Tabs closed by "Close tabs I haven’t viewed in" (Settings → Tabs) are kept for 30 days in History → Archived Tabs, and the command bar finds them |
+| AppleScript | A Chrome-style dictionary (`Resources/Tuff.sdef`): windows, `tabs` with `URL` / `title` / `id` / `loading`, `active tab`, `active tab index`, `make new tab`, `close`, `reload`, `go back` / `go forward`, `select`. Raycast, Alfred and time trackers that read the current tab work |
 | Split view | `⌘\` opens a page beside the current one (type an address, or pick an open tab), right-click a tab → **Open in Split View**, drag a tab onto the middle of another tab's row, or drag it onto the left or right half of the page (VS Code style; over a split, it takes that side's place). The pair shares one sidebar row, two halves as in Arc; dragging a half elsewhere in the list takes it out. Each space keeps its pair: picking either tab shows both again, any other tab shows on its own. Click a side (or `⌥⌘\`) to give it the keyboard; it gets an outline, and the toolbar, find and menus act on it. Drag the divider to resize (double-click evens it up); View → Swap Split Sides; `⌘\` again, or closing either tab, goes back to one page. Saved with the session |
 | Appearance | Settings → Appearance: glass / vibrancy / solid, transparency, blur radius, grain, sheen, tint or per-space colours, page corner radius and gap, presets |
 | Extensions | Install from the Chrome Web Store or Firefox Add-ons (the store's own "Add to Chrome" / "Add to Firefox" button reads "Add to Tuff", or "Remove from Tuff" once installed), by link / ID, or load unpacked. Toolbar popups, badges, context-menu items, shortcuts, options pages, native messaging, side panels |
 | Extension linking | Extensions run in every space by default. **Use In** (Settings → Extensions, or right-click an extension's button) limits one to some profiles and/or spaces: it is loaded while one of those spaces is showing and unloaded otherwise, keeping its storage |
 | Side panels | Chrome `side_panel` / `chrome.sidePanel` and Firefox `sidebar_action` / `browser.sidebarAction` extensions open in a resizable panel to the right of the page: from the extension's button (or its right-click menu), or `⌥⌘S` for the last one used |
-| Media / DRM | Presents as Safari and uses WebKit's FairPlay, which is what Netflix, Spotify, Disney+ etc. use for Safari. (Widevine does not exist on WebKit.) |
+| Media / DRM | Presents as Safari and uses WebKit's FairPlay, which is what Netflix, Spotify, Disney+ etc. use for Safari. Widevine does not exist on WebKit (see Known limitations) |
 | Picture in picture | Sites' own PiP buttons and the video context menu work; `⌃⌘P` (or the tab's right-click menu) pops the page's video out or back in. A video playing with sound goes into PiP when you switch away from its tab and comes back when you return (Settings → Tabs → Video). Tabs in PiP are never unloaded |
 | Browser basics | Downloads, find in page, zoom, print, full-screen video, camera / mic / location prompts, website notifications (no push), HTTP auth, Web Inspector (`⌥⌘I`), session restore, default-browser registration |
 | Updates | None built in yet — download a new build to update |
@@ -183,7 +186,22 @@ branding/        shared logo SVG, app icons, and favicon
 
 ## Known limitations
 
-- One browser window.
+- **One normal browser window**, plus any number of Incognito windows. Spaces take the place of
+  extra windows. For extensions this means:
+  - `windows.getAll` / `getCurrent` / `getLastFocused` return that window (and Incognito windows,
+    for extensions allowed in Incognito). Every normal tab, in every space, is in window 1.
+  - `windows.create` with URLs opens them as tabs in the main window, side by side, and brings the
+    first forward; `type: "popup"` does the same (no popup windows). `incognito: true` opens an
+    Incognito window. The new window's size, position and state (`left`, `top`, `width`,
+    `height`, `state`) are ignored: they belong to the user's window.
+  - `windows.update` acts on the one window (focus, move, resize, minimise, full screen), and
+    `windows.remove` closes it without losing any tabs: it comes back from the Dock.
+- **No Widevine.** WebKit only has Apple's FairPlay DRM. Streaming sites that support Safari
+  (Netflix, Disney+, Spotify, Apple TV, Prime Video, YouTube) play protected video through it, since
+  Tuff presents as Safari. Sites or extensions that require Widevine (some smaller streaming
+  services, and extensions that check for `com.widevine.alpha` through
+  `navigator.requestMediaKeySystemAccess`) can't play protected content, and there is no way to
+  add it: Google licenses Widevine only to Chromium- and Firefox-based browsers.
 - The adjustable blur uses the window server's per-window blur radius (the same call
   terminals use); if it is ever unavailable, pick the Vibrancy style.
 - No bookmarks manager. The built-in blocker covers standard filters and uBO Lite's advanced
