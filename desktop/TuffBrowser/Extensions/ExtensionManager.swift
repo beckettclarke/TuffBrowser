@@ -1268,8 +1268,25 @@ final class ExtensionManager: NSObject {
         guard let pick = sorted.first(where: { $0.0 >= 64 }) ?? sorted.last else { return nil }
         let base = folder.standardizedFileURL
         let file = base.appendingPathComponent(pick.1.hasPrefix("/") ? String(pick.1.dropFirst()) : pick.1).standardizedFileURL
-        guard file.path.hasPrefix(base.path + "/") else { return nil }
-        return NSImage(contentsOf: file)
+        guard file.path.hasPrefix(base.path + "/"),
+              let raw = NSImage(contentsOf: file) else { return nil }
+        return rasterizeIcon(raw, pixels: 64) ?? raw
+    }
+
+    /// Rasterizes vector (SVG) or oversized extension icons into a compact bitmap so CoreSVG DOM
+    /// trees and large PNGs aren't retained in memory.
+    private static func rasterizeIcon(_ image: NSImage, pixels: Int) -> NSImage? {
+        var rect = CGRect(x: 0, y: 0, width: pixels, height: pixels)
+        guard let cg = image.cgImage(forProposedRect: &rect, context: nil, hints: nil),
+              let ctx = CGContext(
+                data: nil, width: pixels, height: pixels, bitsPerComponent: 8, bytesPerRow: 0,
+                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+              ) else { return nil }
+        ctx.interpolationQuality = .high
+        ctx.draw(cg, in: CGRect(x: 0, y: 0, width: pixels, height: pixels))
+        guard let scaled = ctx.makeImage() else { return nil }
+        let points = CGFloat(pixels) / 2
+        return NSImage(cgImage: scaled, size: NSSize(width: points, height: points))
     }
 
     // MARK: Package helpers

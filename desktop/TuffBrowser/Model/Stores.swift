@@ -1081,7 +1081,7 @@ final class FaviconStore {
     private func image(forKey key: String) -> NSImage? {
         if let image = memory.object(forKey: key as NSString) { return image }
         if let image = NSImage(contentsOf: file(for: key)) {
-            memory.setObject(image, forKey: key as NSString)
+            memory.setObject(image, forKey: key as NSString, cost: 64 * 64 * 4)
             return image
         }
         return nil
