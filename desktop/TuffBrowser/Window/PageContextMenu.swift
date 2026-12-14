@@ -589,6 +589,7 @@ final class PageContextMenu {
         return switch title(of: item) {
         case "Save Image As…", "Save Linked File As…": "square.and.arrow.down"
         case "Open Link in Split View": "rectangle.split.2x1"
+        case "Open Link in Peek": "eye"
         case "Open Link in Incognito Window": "eyeglasses"
         case "Open Link in Space": "square.stack"
         case "Copy Clean Link": "sparkles"
