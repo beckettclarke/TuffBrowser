@@ -449,6 +449,15 @@ enum WebEngine {
         if extensionSettings.hasFontChoices { extensionSettings.applyFonts(to: config.preferences) }
         if extensionSettings.hasProxy { extensionSettings.applyProxy(to: [dataStore]) }
         config.webExtensionController = ExtensionManager.shared.controller
+        // Extension URLs read back as themselves, as in Chrome. WebKit otherwise turns an
+        // extension URL put into a page (an <img src>, a link) into "webkit-masked-url://hidden/"
+        // when read, even for the extension's own content script, and extensions that copy it
+        // (Material Icons for GitHub moves an <img>'s src into a CSS background) end up pointing
+        // at nothing. Hiding them bought little: extension IDs are Chrome's, so pages can already
+        // probe for an extension's web-accessible files, as they can in Chrome.
+        if config.responds(to: NSSelectorFromString("_setMaskedURLSchemes:")) {
+            config.setValue(NSSet(), forKey: "maskedURLSchemes")
+        }
         ExtensionStoreBridge.install(into: config.userContentController)
         PictureInPicture.install(into: config.userContentController)
         LiveFavicon.install(into: config.userContentController)
