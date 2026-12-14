@@ -36,9 +36,139 @@ struct BangMatch: Equatable {
     var url: URL? { bang.url(for: query) }
 }
 
-/// DuckDuckGo's list of bangs, kept on disk and refreshed weekly, plus a handful built in so
-/// the common ones work on first launch and offline. Bangs resolve locally: the search goes
-/// straight to the site, without a stop at DuckDuckGo.
+/// Memory-mapped sorted TSV index (`trigger\tname\ttemplate\tdomain\n`) for DuckDuckGo bangs.
+/// Binary-searches the read-only file mapping directly so ~13k bangs consume ~0 bytes of Swift
+/// heap / `phys_footprint` instead of a multi-megabyte `[String: Bang]` dictionary.
+struct BangIndex: Sendable {
+    let data: Data
+    let count: Int
+
+    init?(file: URL) {
+        guard let mapped = try? Data(contentsOf: file, options: .mappedIfSafe), !mapped.isEmpty else { return nil }
+        let lines = mapped.withUnsafeBytes { raw -> Int in
+            guard let ptr = raw.bindMemory(to: UInt8.self).baseAddress else { return 0 }
+            var total = 0
+            for i in 0..<raw.count where ptr[i] == 0x0A { total += 1 }
+            return total
+        }
+        guard lines > 0 else { return nil }
+        self.data = mapped
+        self.count = lines
+    }
+
+    init(data: Data, count: Int) {
+        self.data = data
+        self.count = count
+    }
+
+    static func build(from list: [Bang]) -> (data: Data, count: Int) {
+        var dedup: [String: Bang] = [:]
+        dedup.reserveCapacity(list.count)
+        for bang in list {
+            let key = sanitize(bang.trigger.lowercased())
+            guard !key.isEmpty, dedup[key] == nil else { continue }
+            dedup[key] = Bang(
+                trigger: key,
+                name: sanitize(bang.name),
+                template: sanitize(bang.template),
+                domain: sanitize(bang.domain)
+            )
+        }
+        let sorted = dedup.values.sorted { $0.trigger.utf8.lexicographicallyPrecedes($1.trigger.utf8) }
+        var out = Data()
+        out.reserveCapacity(sorted.count * 96)
+        for bang in sorted {
+            out.append(contentsOf: bang.trigger.utf8)
+            out.append(0x09)
+            out.append(contentsOf: bang.name.utf8)
+            out.append(0x09)
+            out.append(contentsOf: bang.template.utf8)
+            out.append(0x09)
+            out.append(contentsOf: bang.domain.utf8)
+            out.append(0x0A)
+        }
+        return (out, sorted.count)
+    }
+
+    func lookup(_ trigger: String) -> Bang? {
+        let target = Array(trigger.utf8)
+        guard !target.isEmpty, !data.isEmpty else { return nil }
+        return data.withUnsafeBytes { raw -> Bang? in
+            let bytes = raw.bindMemory(to: UInt8.self)
+            guard let base = bytes.baseAddress else { return nil }
+            let total = bytes.count
+            var lo = 0
+            var hi = total
+            while lo < hi {
+                let mid = lo + (hi - lo) / 2
+                var lineStart = mid
+                while lineStart > lo && base[lineStart - 1] != 0x0A {
+                    lineStart -= 1
+                }
+                var tab = lineStart
+                while tab < hi && base[tab] != 0x09 && base[tab] != 0x0A {
+                    tab += 1
+                }
+                var lineEnd = tab
+                while lineEnd < hi && base[lineEnd] != 0x0A {
+                    lineEnd += 1
+                }
+                let cmp = compare(base + lineStart, count: tab - lineStart, to: target)
+                if cmp == 0 {
+                    return decodeLine(base + lineStart, count: lineEnd - lineStart)
+                } else if cmp < 0 {
+                    lo = lineEnd < hi ? lineEnd + 1 : hi
+                } else {
+                    if lineStart == lo { break }
+                    hi = lineStart
+                }
+            }
+            return nil
+        }
+    }
+
+    private func compare(_ ptr: UnsafePointer<UInt8>, count: Int, to target: [UInt8]) -> Int {
+        let common = min(count, target.count)
+        for i in 0..<common {
+            let a = ptr[i]
+            let b = target[i]
+            if a != b { return a < b ? -1 : 1 }
+        }
+        if count == target.count { return 0 }
+        return count < target.count ? -1 : 1
+    }
+
+    private func decodeLine(_ ptr: UnsafePointer<UInt8>, count: Int) -> Bang? {
+        let slice = UnsafeBufferPointer(start: ptr, count: count)
+        var splits: [Int] = []
+        splits.reserveCapacity(3)
+        for i in 0..<count where slice[i] == 0x09 {
+            splits.append(i)
+            if splits.count == 3 { break }
+        }
+        guard splits.count == 3 else { return nil }
+        func str(_ start: Int, _ end: Int) -> String {
+            String(decoding: slice[start..<end], as: UTF8.self)
+        }
+        return Bang(
+            trigger: str(0, splits[0]),
+            name: str(splits[0] + 1, splits[1]),
+            template: str(splits[1] + 1, splits[2]),
+            domain: str(splits[2] + 1, count)
+        )
+    }
+
+    private static func sanitize(_ s: String) -> String {
+        guard s.utf8.contains(where: { $0 == 0x09 || $0 == 0x0A || $0 == 0x0D }) else { return s }
+        return s.replacingOccurrences(of: "\t", with: " ")
+            .replacingOccurrences(of: "\r", with: " ")
+            .replacingOccurrences(of: "\n", with: " ")
+    }
+}
+
+/// DuckDuckGo's list of bangs, kept on disk as a memory-mapped sorted index and refreshed weekly,
+/// plus a handful built in so the common ones work on first launch and offline. Bangs resolve
+/// locally: the search goes straight to the site, without a stop at DuckDuckGo.
 @Observable
 final class BangStore {
     static let shared = BangStore()
@@ -50,23 +180,25 @@ final class BangStore {
     /// User-defined bangs layered on top of DuckDuckGo's list (take precedence over built-in/DDG).
     private(set) var customBangs: [Bang] = []
 
-    @ObservationIgnored private var bangs: [String: Bang] = [:]
+    @ObservationIgnored private let builtInLookup: [String: Bang]
+    @ObservationIgnored private var index: BangIndex?
     @ObservationIgnored private var customLookup: [String: Bang] = [:]
     @ObservationIgnored private var loaded = false
 
     private static let sourceURL = URL(string: "https://duckduckgo.com/bang.js")!
     private static let maxAge: TimeInterval = 7 * 24 * 3600
-    private var cacheFile: URL { Paths.caches.appendingPathComponent("bangs.json") }
+    private var indexFile: URL { Paths.caches.appendingPathComponent("bangs.tsv") }
+    private var legacyCacheFile: URL { Paths.caches.appendingPathComponent("bangs.json") }
     private var customFile: URL { Paths.appSupport.appendingPathComponent("custom-bangs.json") }
 
     private init() {
-        bangs = Dictionary(Self.builtIn.map { ($0.trigger, $0) }, uniquingKeysWith: { a, _ in a })
+        builtInLookup = Dictionary(Self.builtIn.map { ($0.trigger, $0) }, uniquingKeysWith: { a, _ in a })
         if let data = try? Data(contentsOf: customFile),
            let saved = try? JSONDecoder().decode([Bang].self, from: data) {
             customBangs = saved
             rebuildCustomLookup()
         }
-        count = bangs.count
+        count = builtInLookup.count
     }
 
     private func rebuildCustomLookup() {
@@ -112,19 +244,25 @@ final class BangStore {
         saveCustom()
     }
 
-    /// Reads the cached list (off the main thread) and refreshes it when it is a week old.
+    /// Maps the cached index (off the main thread) and refreshes it when it is a week old.
     /// Cheap to call again: only the first call does anything.
     func prepare() {
         guard !loaded else { return }
         loaded = true
-        let file = cacheFile
+        let indexFile = self.indexFile
+        let legacyFile = self.legacyCacheFile
         DispatchQueue.global(qos: .utility).async { [weak self] in
-            let date = (try? file.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
-            let parsed = (try? Data(contentsOf: file)).flatMap(Self.parse)
+            var mapped = BangIndex(file: indexFile)
+            var date = (try? indexFile.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
+            if mapped == nil, let legacyData = try? Data(contentsOf: legacyFile), let parsed = Self.parse(legacyData) {
+                date = (try? legacyFile.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
+                mapped = Self.writeAndMapIndex(from: parsed, to: indexFile)
+                if mapped != nil { try? FileManager.default.removeItem(at: legacyFile) }
+            }
             DispatchQueue.main.async {
                 guard let self else { return }
-                if let parsed { self.install(parsed, date: date) }
-                if parsed == nil || date.map({ Date().timeIntervalSince($0) > Self.maxAge }) ?? true {
+                if let mapped { self.install(mapped, date: date) }
+                if mapped == nil || date.map({ Date().timeIntervalSince($0) > Self.maxAge }) ?? true {
                     self.update()
                 }
             }
@@ -138,16 +276,18 @@ final class BangStore {
         lastError = nil
         var request = URLRequest(url: Self.sourceURL)
         request.timeoutInterval = 30
-        let file = cacheFile
+        let indexFile = self.indexFile
+        let legacyFile = self.legacyCacheFile
         URLSession.shared.dataTask(with: request) { [weak self] data, response, error in
             let ok = (response as? HTTPURLResponse).map { (200..<300).contains($0.statusCode) } ?? false
             let parsed = ok ? data.flatMap(Self.parse) : nil
-            if let data, parsed != nil { try? data.write(to: file, options: .atomic) }
+            let mapped = parsed.flatMap { Self.writeAndMapIndex(from: $0, to: indexFile) }
+            if mapped != nil { try? FileManager.default.removeItem(at: legacyFile) }
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.isUpdating = false
-                if let parsed {
-                    self.install(parsed, date: Date())
+                if let mapped {
+                    self.install(mapped, date: Date())
                 } else {
                     self.lastError = error?.localizedDescription ?? "DuckDuckGo’s list couldn’t be read."
                 }
@@ -155,11 +295,18 @@ final class BangStore {
         }.resume()
     }
 
-    private func install(_ list: [Bang], date: Date?) {
-        var all = Dictionary(list.map { ($0.trigger, $0) }, uniquingKeysWith: { a, _ in a })
-        for bang in Self.builtIn where all[bang.trigger] == nil { all[bang.trigger] = bang }
-        bangs = all
-        count = all.count
+    private static func writeAndMapIndex(from list: [Bang], to file: URL) -> BangIndex? {
+        let built = BangIndex.build(from: list + builtIn)
+        guard built.count > 0 else { return nil }
+        if (try? built.data.write(to: file, options: .atomic)) != nil, let mapped = BangIndex(file: file) {
+            return mapped
+        }
+        return BangIndex(data: built.data, count: built.count)
+    }
+
+    private func install(_ index: BangIndex, date: Date?) {
+        self.index = index
+        count = index.count
         updated = date
     }
 
@@ -174,7 +321,7 @@ final class BangStore {
         let key = trigger.lowercased()
         if let custom = customLookup[key] { return custom }
         prepare()
-        return bangs[key]
+        return index?.lookup(key) ?? builtInLookup[key]
     }
 
     /// The bang token at the start (`!yt cats`) or end (`cats !yt`) of what was typed.

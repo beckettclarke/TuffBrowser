@@ -228,6 +228,34 @@ final class P2Tests: XCTestCase {
         XCTAssertEqual(resolved?.url(for: "hello world")?.absoluteString, "https://search.example/q?term=hello%20world")
     }
 
+    func testBangIndexBinarySearchHandlesAllBoundariesAndMappedFile() throws {
+        let sample = [
+            Bang(trigger: "yt", name: "YouTube", template: "https://youtube.com/?q={{{s}}}", domain: "youtube.com"),
+            Bang(trigger: "a", name: "Amazon", template: "https://amazon.com/?k={{{s}}}", domain: "amazon.com"),
+            Bang(trigger: "gh", name: "GitHub", template: "https://github.com/search?q={{{s}}}", domain: "github.com"),
+            Bang(trigger: "gh", name: "Duplicate", template: "https://dup.example/{{{s}}}", domain: "dup.example"),
+            Bang(trigger: "z", name: "Last\tSite\n", template: "https://z.example/?q={{{s}}}", domain: "z.example"),
+            Bang(trigger: "mdn", name: "MDN", template: "https://mdn.example/?q={{{s}}}", domain: "mdn.example"),
+        ]
+        let built = BangIndex.build(from: sample)
+        XCTAssertEqual(built.count, 5)
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("bangs-\(UUID().uuidString).tsv")
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        try built.data.write(to: tmp)
+
+        let index = try XCTUnwrap(BangIndex(file: tmp))
+        XCTAssertEqual(index.count, 5)
+        XCTAssertEqual(index.lookup("a")?.name, "Amazon")
+        XCTAssertEqual(index.lookup("gh")?.name, "GitHub")
+        XCTAssertEqual(index.lookup("mdn")?.name, "MDN")
+        XCTAssertEqual(index.lookup("yt")?.domain, "youtube.com")
+        XCTAssertEqual(index.lookup("z")?.name, "Last Site ")
+        XCTAssertNil(index.lookup(""))
+        XCTAssertNil(index.lookup("0"))
+        XCTAssertNil(index.lookup("b"))
+        XCTAssertNil(index.lookup("zz"))
+    }
+
     // MARK: - Reader speech
 
     func testReaderSpeechExtractsParagraphChunks() {
