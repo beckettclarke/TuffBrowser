@@ -932,7 +932,8 @@ enum SourcePage {
         func escape(_ s: String) -> String {
             s.replacingOccurrences(of: "&", with: "&amp;").replacingOccurrences(of: "<", with: "&lt;").replacingOccurrences(of: ">", with: "&gt;")
         }
-        let lines = text.components(separatedBy: "\n").map { "<span>\(escape($0))</span>" }.joined(separator: "\n")
+        // Each line is its own block, so no newline between them (in a <pre> it was a blank line).
+        let lines = text.components(separatedBy: "\n").map { "<span>\(escape($0))</span>" }.joined()
         let title = url.map { "Source of " + escape($0.displayHost + $0.path) } ?? "Page Source"
         return """
         <!doctype html><html><head><meta charset="utf-8"><title>\(title)</title>
@@ -944,7 +945,7 @@ enum SourcePage {
                    white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
           pre { margin: 0; padding: 12px 0; font: 12px/1.55 ui-monospace, SFMono-Regular, Menlo, monospace;
                 counter-reset: line; white-space: pre-wrap; word-break: break-all; }
-          pre span { display: block; padding: 0 16px 0 64px; position: relative; }
+          pre span { display: block; padding: 0 16px 0 64px; position: relative; min-height: 1.55em; }
           pre span::before { counter-increment: line; content: counter(line); position: absolute; left: 0; width: 48px;
                              text-align: right; opacity: .38; user-select: none; }
         </style></head>
