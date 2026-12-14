@@ -226,6 +226,13 @@ enum DebugHooks {
             state.toggleSidebar()
         case "peek":
             state.setPeeking(argument != "off")
+        case "osa":
+            // osa <file> — runs an AppleScript file inside the app (events to itself need no
+            // Automation permission) and logs its result.
+            var error: NSDictionary?
+            let source = (try? String(contentsOfFile: argument, encoding: .utf8)) ?? ""
+            let result = NSAppleScript(source: source)?.executeAndReturnError(&error)
+            log("osa \(result?.stringValue ?? result.map { "\($0)" } ?? "nil") \(error.map { "ERR \($0)" } ?? "")")
         case "peeklink":
             // peeklink <url>|close|tab|split — Peek: a link in a card over the page.
             switch argument {

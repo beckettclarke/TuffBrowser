@@ -117,6 +117,8 @@
 		<key>NSAllowsArbitraryLoads</key>
 		<true/>
 	</dict>
+	<key>NSAppleScriptEnabled</key>
+	<true/>
 	<key>NSCameraUsageDescription</key>
 	<string>A website you opened in Tuff wants to use your camera.</string>
 	<key>NSContactsUsageDescription</key>
@@ -133,6 +135,8 @@
 	<string>NSApplication</string>
 	<key>NSSupportsAutomaticTermination</key>
 	<false/>
+	<key>OSAScriptingDefinition</key>
+	<string>Tuff.sdef</string>
 	<key>UTImportedTypeDeclarations</key>
 	<array>
 		<dict>

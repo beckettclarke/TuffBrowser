@@ -1,0 +1,74 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE dictionary SYSTEM "file://localhost/System/Library/DTDs/sdef.dtd">
+<!-- AppleScript dictionary (Scripting.swift). Shaped like Chrome's and Arc's, so tools written
+     for them (Raycast, Alfred, Hookmark, time trackers) work with Tuff:
+     tell application "Tuff" to get URL of active tab of front window -->
+<dictionary title="Tuff Terminology" xmlns:xi="http://www.w3.org/2003/XInclude">
+    <xi:include href="file:///System/Library/ScriptingDefinitions/CocoaStandard.sdef" xpointer="xpointer(/dictionary/suite)"/>
+
+    <suite name="Tuff Suite" code="Tuff" description="Tuff's windows and tabs.">
+
+        <class-extension extends="window" description="A Tuff window. Its tabs are those of every space in it.">
+            <cocoa class="NSWindow"/>
+            <element type="tab" description="The tabs in the window, in sidebar order: favourites, then each space's pinned and open tabs.">
+                <cocoa key="scriptTabs"/>
+            </element>
+            <property name="active tab" code="acTa" type="tab" description="The tab showing in the window.">
+                <cocoa key="scriptActiveTab"/>
+            </property>
+            <property name="active tab index" code="acTi" type="integer" description="The index of the tab showing in the window (from 1). Set it to show another tab.">
+                <cocoa key="scriptActiveTabIndex"/>
+            </property>
+            <property name="mode" code="Mode" type="text" access="r" description="&quot;normal&quot; or &quot;incognito&quot;.">
+                <cocoa key="scriptMode"/>
+            </property>
+        </class-extension>
+
+        <class name="tab" code="TfTb" description="A tab in a Tuff window.">
+            <cocoa class="ScriptTab"/>
+            <property name="id" code="ID  " type="text" access="r" description="The tab's unique identifier.">
+                <cocoa key="uniqueID"/>
+            </property>
+            <property name="title" code="Titl" type="text" access="r" description="The page's title.">
+                <cocoa key="title"/>
+            </property>
+            <property name="name" code="pnam" type="text" access="r" description="The page's title (the same as title).">
+                <cocoa key="title"/>
+            </property>
+            <property name="URL" code="URL " type="text" description="The page's address. Set it to go to another page.">
+                <cocoa key="scriptURL"/>
+            </property>
+            <property name="loading" code="Load" type="boolean" access="r" description="Whether the page is loading.">
+                <cocoa key="loading"/>
+            </property>
+            <responds-to command="close">
+                <cocoa method="handleCloseScriptCommand:"/>
+            </responds-to>
+            <responds-to command="reload">
+                <cocoa method="handleReloadCommand:"/>
+            </responds-to>
+            <responds-to command="go back">
+                <cocoa method="handleGoBackCommand:"/>
+            </responds-to>
+            <responds-to command="go forward">
+                <cocoa method="handleGoForwardCommand:"/>
+            </responds-to>
+            <responds-to command="select">
+                <cocoa method="handleSelectCommand:"/>
+            </responds-to>
+        </class>
+
+        <command name="reload" code="TuffRlod" description="Reload a tab.">
+            <direct-parameter type="specifier" description="The tab to reload."/>
+        </command>
+        <command name="go back" code="TuffGoBk" description="Go back in a tab's history.">
+            <direct-parameter type="specifier" description="The tab."/>
+        </command>
+        <command name="go forward" code="TuffGoFw" description="Go forward in a tab's history.">
+            <direct-parameter type="specifier" description="The tab."/>
+        </command>
+        <command name="select" code="TuffSlct" description="Show a tab (switching to its space if need be) and bring its window to the front.">
+            <direct-parameter type="specifier" description="The tab to show."/>
+        </command>
+    </suite>
+</dictionary>

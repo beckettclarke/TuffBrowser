@@ -44,6 +44,9 @@ targets:
         LSApplicationCategoryType: public.app-category.productivity
         NSPrincipalClass: NSApplication
         NSHighResolutionCapable: true
+        # AppleScript (Resources/Tuff.sdef, App/Scripting.swift).
+        NSAppleScriptEnabled: true
+        OSAScriptingDefinition: Tuff.sdef
         NSSupportsAutomaticTermination: false
         NSHumanReadableCopyright: ""
         NSAppTransportSecurity:
