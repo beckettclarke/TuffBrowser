@@ -361,20 +361,19 @@ final class ContentBlocker {
     private func compile(_ sources: [String], generic: String?, fingerprint: String, in store: WKContentRuleListStore) {
         let started = Date()
         let prefix = "tuff.blocker.\(fingerprint.prefix(12))."
+        guard !sources.isEmpty else { building = false; return }
+        var remaining = sources
         var compiled: [WKContentRuleList?] = Array(repeating: nil, count: sources.count)
         var failures: [String] = []
-        var remaining = sources.count
-        guard remaining > 0 else { building = false; return }
-        for (index, source) in sources.enumerated() {
-            store.compileContentRuleList(forIdentifier: prefix + String(index), encodedContentRuleList: source) { [weak self] list, error in
-                compiled[index] = list
-                if let error { failures.append("list \(index + 1): \(error.localizedDescription)") }
-                remaining -= 1
-                guard remaining == 0, let self else { return }
+
+        // Compile one rule list at a time so WebKit's DFA compiler doesn't stack four
+        // multi-hundred-MB compilation heaps simultaneously in the main process.
+        func compileNext(_ index: Int) {
+            if index >= remaining.count {
                 self.building = false
                 let lists = compiled.compactMap { $0 }
                 let seconds = String(format: "%.1f", Date().timeIntervalSince(started))
-                ExtensionManager.shared.trace("blocker: compiled \(lists.count) of \(sources.count) lists in \(seconds)s \(failures)")
+                ExtensionManager.shared.trace("blocker: compiled \(lists.count) of \(remaining.count) lists in \(seconds)s \(failures)")
                 if !failures.isEmpty { NSLog("Tuff: some filter rules did not compile: \(failures)") }
                 guard !lists.isEmpty else { return }
                 let old = self.saved
@@ -390,8 +389,20 @@ final class ContentBlocker {
                 for identifier in old?.identifiers ?? [] where !identifiers.contains(identifier) {
                     store.removeContentRuleList(forIdentifier: identifier) { _ in }
                 }
+                return
+            }
+
+            let source = remaining[index]
+            remaining[index] = ""
+            store.compileContentRuleList(forIdentifier: prefix + String(index), encodedContentRuleList: source) { [weak self] list, error in
+                compiled[index] = list
+                if let error { failures.append("list \(index + 1): \(error.localizedDescription)") }
+                guard self != nil else { return }
+                compileNext(index + 1)
             }
         }
+
+        compileNext(0)
     }
 
     private func save(_ record: Saved) {
