@@ -1474,6 +1474,11 @@ final class ExtensionManager: NSObject {
         anchors.setObject(view, forKey: id as NSString)
     }
 
+    /// The view an action's button last handed over (for debug scripts).
+    func anchor(for id: String) -> NSView? {
+        anchors.object(forKey: id as NSString)
+    }
+
     func performAction(id: String) {
         guard let context = contexts[id] else { return }
         let activeState = BrowserState.active

@@ -1105,6 +1105,35 @@ enum DebugHooks {
                 ExtensionManager.shared.setPinned(words.last != "off", id: actions[i].id)
             }
             log("extpin " + ExtensionManager.shared.actions(for: state.selectedTab).map { "\($0.name)=\($0.pinned)" }.joined(separator: ","))
+        case "extframes":
+            // extframes — each pinned extension button's centre in window points (origin bottom-left).
+            let actions = ExtensionManager.shared.actions(for: state.selectedTab).filter(\.pinned)
+            log("extframes " + actions.map { action in
+                guard let view = ExtensionManager.shared.anchor(for: action.id), view.window != nil else { return "\(action.name)=-" }
+                let frame = view.convert(view.bounds, to: nil)
+                return "\(action.name)=\(Int(frame.midX)),\(Int(frame.midY))"
+            }.joined(separator: " "))
+        case "mousedrag":
+            // mousedrag x1 y1 x2 y2 — presses the left button at one window point, drags to the
+            // other in small steps and lets go there.
+            let xy = argument.split(separator: " ").compactMap { Double($0) }
+            guard xy.count == 4, let window = state.window else { break }
+            func send(_ type: NSEvent.EventType, _ x: Double, _ y: Double) {
+                if let event = NSEvent.mouseEvent(
+                    with: type, location: NSPoint(x: x, y: y), modifierFlags: [],
+                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                    context: nil, eventNumber: 0, clickCount: 1, pressure: 1
+                ) {
+                    window.sendEvent(event)
+                }
+            }
+            send(.leftMouseDown, xy[0], xy[1])
+            let steps = 12
+            for step in 1...steps {
+                let t = Double(step) / Double(steps)
+                send(.leftMouseDragged, xy[0] + (xy[2] - xy[0]) * t, xy[1] + (xy[3] - xy[1]) * t)
+            }
+            send(.leftMouseUp, xy[2], xy[3])
         case "screenshot":
             // screenshot visible|full|select | area x y w h — captures into the editor.
             let words = argument.split(separator: " ").map(String.init)
