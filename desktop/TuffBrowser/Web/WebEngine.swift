@@ -109,6 +109,7 @@ final class TuffWebView: WKWebView {
         let linkURL = Self.linkURL(element) ?? lastContextLinkURL ?? tab?.hoveredLink
         // "Open Link" does what clicking the link does, so it is left out.
         menu.items.removeAll { $0.identifier?.rawValue == "WKMenuItemIdentifierOpenLink" }
+        addPageItems(to: menu)
         // "New Window" requests land in `createWebViewWith`, which opens a tab — so say so.
         for item in menu.items {
             switch item.identifier?.rawValue {
@@ -185,7 +186,69 @@ final class TuffWebView: WKWebView {
             extra.forEach { menu.addItem($0) }
         }
         Self.giveExtensionIcons(menu, extensionItems)
+        Self.moveDeveloperItemsLast(menu)
         return extensionItems
+    }
+
+    /// What a right click on the page itself (not a link, picture or selection) offers besides
+    /// Back / Forward / Reload, as in Chrome: saving, printing, Reader, sending, translating and
+    /// the source. WebKit only puts Reload in that menu, so it marks the page's own menu.
+    private func addPageItems(to menu: NSMenu) {
+        let navigation = ["WKMenuItemIdentifierGoBack", "WKMenuItemIdentifierGoForward",
+                          "WKMenuItemIdentifierReload", "WKMenuItemIdentifierStop"]
+        guard let tab, tab.pdf == nil, let url = tab.url,
+              ["http", "https", "file"].contains(url.scheme?.lowercased() ?? ""),
+              let last = menu.items.lastIndex(where: { navigation.contains($0.identifier?.rawValue ?? "") }) else { return }
+        let app = AppDelegate.shared
+        var items: [NSMenuItem] = [.separator()]
+        items.append(TuffMenuItem("Save Page As…", symbol: "square.and.arrow.down") {
+            app?.savePageAs(nil)
+        })
+        items.append(TuffMenuItem("Print…", symbol: "printer") { app?.printPage(nil) })
+        let reading = tab.reader != nil
+        items.append(TuffMenuItem(
+            reading ? "Exit Reader Mode" : "Open in Reader Mode",
+            symbol: reading ? "doc.plaintext.fill" : "doc.plaintext",
+            enabled: reading || tab.canUseReader
+        ) { [weak tab] in tab?.toggleReader() })
+        items.append(.separator())
+        if ["http", "https"].contains(url.scheme?.lowercased() ?? ""), !SyncManager.shared.sendTargets.isEmpty {
+            let targets = SyncManager.shared.sendTargets.map { target in
+                TuffMenuItem(target.name, symbol: target.symbol) { [weak tab] in
+                    guard let tab, let url = tab.url else { return }
+                    SyncManager.shared.send(url, title: tab.displayTitle, to: target)
+                }
+            }
+            items.append(TuffMenuItem(submenu: "Send to Device", symbol: "paperplane", items: targets))
+        }
+        items.append(TuffMenuItem(
+            tab.translation != nil ? "Show Original" : "Translate to \(PageTranslation.name(of: PageTranslation.preferredTarget))",
+            symbol: "translate"
+        ) { [weak tab] in tab?.toggleTranslation() })
+        if items.last?.isSeparatorItem == false { items.append(.separator()) }
+        for (offset, item) in items.enumerated() { menu.insertItem(item, at: last + 1 + offset) }
+        let source = TuffMenuItem("View Page Source", symbol: "chevron.left.forwardslash.chevron.right") {
+            app?.viewSource(nil)
+        }
+        source.identifier = Self.viewSourceID
+        let inspect = menu.items.firstIndex { $0.identifier?.rawValue == "WKMenuItemIdentifierInspectElement" }
+        menu.insertItem(source, at: inspect ?? menu.items.count)
+    }
+
+    private static let viewSourceID = NSUserInterfaceItemIdentifier("TuffViewPageSource")
+
+    /// View Page Source and Inspect Element go last, below extensions' items, as in Chrome.
+    private static func moveDeveloperItemsLast(_ menu: NSMenu) {
+        let tail = menu.items.filter { $0.identifier == viewSourceID || $0.identifier?.rawValue == "WKMenuItemIdentifierInspectElement" }
+        guard let lastTail = tail.last, menu.items.last !== lastTail else { return }
+        tail.forEach(menu.removeItem)
+        // No separators left doubled up, or at the end, where those items were.
+        var previousWasSeparator = true
+        for item in menu.items {
+            if item.isSeparatorItem, previousWasSeparator { menu.removeItem(item) } else { previousWasSeparator = item.isSeparatorItem }
+        }
+        if menu.items.last?.isSeparatorItem == false { menu.addItem(.separator()) }
+        tail.forEach(menu.addItem)
     }
 
     /// Puts each extension's icon beside its items in the page's menu (its one item, or the
