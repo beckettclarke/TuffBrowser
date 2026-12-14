@@ -26,12 +26,17 @@ import Foundation
 enum ExtensionCompat {
     static let shimName = "__tuff_compat.js"
     static let contentScriptShimName = "__tuff_compat_cs.js"
+    static let contentScriptLoaderPrefix = "__tuff_cs_loader_"
+    /// Isolated-world `content_scripts` entries at or above this combined JS+CSS byte size are
+    /// loaded on demand from a tiny stub so WebKit doesn't duplicate megabytes of UTF-16
+    /// `SharedMemory` (`owned physical footprint (unmapped)`) across every extension and tab.
+    static let lazyContentScriptThreshold = 32 * 1024
     private static let workerName = "__tuff_worker.js"
     /// Records which revision of `patch` an installed extension has had applied. Bump `level`
     /// whenever `patch` learns to hook the shim in somewhere new, so extensions installed by
     /// an older build are brought up to date the next time they load.
     private static let markerName = "__tuff_compat.level"
-    private static let level = "5"
+    private static let level = "6"
 
     /// The hidden page that opens WebSockets for an extension's service worker (see the shim).
     static let socketRelayPage = "__tuff_socket.html"
@@ -210,12 +215,55 @@ enum ExtensionCompat {
             manifest["background"] = background
         }
 
-        // Content scripts: the small shim goes first in each isolated-world script list. Scripts
-        // that run in the page's own world are left alone — neither shim may leak into websites.
+        // Content scripts: the small shim goes first in each isolated-world script list. Large
+        // isolated-world entries are replaced with a tiny on-demand loader so WebKit's
+        // `WKWebExtensionController` does not duplicate megabytes of UTF-16 content scripts into
+        // unmapped UIProcess SharedMemory for every loaded extension and tab. Scripts that run in
+        // the page's own world (`MAIN`) are left alone — neither shim may leak into websites.
+        let manifestVersion = (manifest["manifest_version"] as? Int) ?? 3
+        var lazyWebAccessible: [(resources: [String], matches: [String])] = []
         if var entries = manifest["content_scripts"] as? [[String: Any]] {
             for index in entries.indices {
-                guard (entries[index]["world"] as? String)?.uppercased() != "MAIN",
-                      var scripts = entries[index]["js"] as? [String], !scripts.isEmpty else { continue }
+                guard (entries[index]["world"] as? String)?.uppercased() != "MAIN" else { continue }
+                let rawScripts = entries[index]["js"] as? [String] ?? []
+                let rawStyles = entries[index]["css"] as? [String] ?? []
+                if rawScripts.count == 1 && rawScripts[0].hasPrefix(contentScriptLoaderPrefix) {
+                    continue
+                }
+                let matches = entries[index]["matches"] as? [String] ?? []
+                let userScripts = rawScripts.filter { !$0.hasSuffix(shimName) && !$0.hasSuffix(contentScriptShimName) }
+                let normalizedJS = userScripts.map { $0.hasPrefix("/") ? String($0.dropFirst()) : $0 }
+                let normalizedCSS = rawStyles.map { $0.hasPrefix("/") ? String($0.dropFirst()) : $0 }
+                let allUserFiles = normalizedJS + normalizedCSS
+                var payloadBytes = 0
+                var allFilesExist = !allUserFiles.isEmpty && !matches.isEmpty
+                if allFilesExist {
+                    for rel in allUserFiles {
+                        guard let fileURL = confinedPackageFile(rel, in: root),
+                              let size = (try? fileURL.resourceValues(forKeys: [.fileSizeKey]))?.fileSize else {
+                            allFilesExist = false
+                            break
+                        }
+                        payloadBytes += size
+                    }
+                }
+
+                if allFilesExist && payloadBytes >= lazyContentScriptThreshold {
+                    let orderedJS = normalizedJS.isEmpty ? [] : ([contentScriptShimName] + normalizedJS)
+                    let loaderName = "\(contentScriptLoaderPrefix)\(index).js"
+                    let loaderSource = makeContentScriptLoader(js: orderedJS, css: normalizedCSS)
+                    let loaderURL = root.appendingPathComponent(loaderName)
+                    if (try? loaderSource.write(to: loaderURL, atomically: true, encoding: .utf8)) != nil {
+                        entries[index]["js"] = [loaderName]
+                        entries[index].removeValue(forKey: "css")
+                        lazyWebAccessible.append((resources: orderedJS + normalizedCSS, matches: matches))
+                        changed = true
+                        continue
+                    }
+                }
+
+                guard !rawScripts.isEmpty else { continue }
+                var scripts = rawScripts
                 let original = scripts
                 // Older patch levels put the full privileged shim here. Replace it even when it
                 // is already first, and collapse repeated runs to one small shim.
@@ -227,6 +275,30 @@ enum ExtensionCompat {
                 }
             }
             manifest["content_scripts"] = entries
+        }
+
+        if !lazyWebAccessible.isEmpty {
+            if manifestVersion >= 3 {
+                var war = manifest["web_accessible_resources"] as? [[String: Any]] ?? []
+                for item in lazyWebAccessible where !item.resources.isEmpty {
+                    let entry: [String: Any] = ["resources": item.resources, "matches": item.matches]
+                    let alreadyPresent = war.contains { existing in
+                        (existing["resources"] as? [String]) == item.resources
+                            && (existing["matches"] as? [String]) == item.matches
+                    }
+                    if !alreadyPresent { war.append(entry) }
+                }
+                manifest["web_accessible_resources"] = war
+            } else {
+                var war = manifest["web_accessible_resources"] as? [String] ?? []
+                for item in lazyWebAccessible {
+                    for resource in item.resources where !war.contains(resource) {
+                        war.append(resource)
+                    }
+                }
+                manifest["web_accessible_resources"] = war
+            }
+            changed = true
         }
 
         // HTML pages (background page, popup, options, onboarding…): a script tag ahead of the
@@ -256,6 +328,52 @@ enum ExtensionCompat {
                   (try? output.write(to: manifestURL, options: .atomic)) != nil else { return }
         }
         try? level.write(to: root.appendingPathComponent(markerName), atomically: true, encoding: .utf8)
+    }
+
+    /// Generates a tiny (~500-byte) isolated-world loader that fetches and runs an extension's
+    /// large content scripts synchronously when a matching page actually loads.
+    private static func makeContentScriptLoader(js: [String], css: [String]) -> String {
+        func jsonArray(_ items: [String]) -> String {
+            guard let data = try? JSONSerialization.data(withJSONObject: items, options: [.withoutEscapingSlashes]),
+                  let text = String(data: data, encoding: .utf8) else { return "[]" }
+            return text
+        }
+        return """
+        // Added by Tuff: loads large content scripts on demand when a page matches.
+        (() => {
+          if (typeof chrome === 'undefined' || !chrome.runtime || !chrome.runtime.getURL) return;
+          const css = \(jsonArray(css));
+          if (css.length) {
+            const attach = () => {
+              const parent = document.head || document.documentElement;
+              if (!parent) return false;
+              for (const file of css) {
+                const link = document.createElement('link');
+                link.rel = 'stylesheet';
+                link.href = chrome.runtime.getURL(file);
+                parent.appendChild(link);
+              }
+              return true;
+            };
+            if (!attach()) {
+              const mo = new MutationObserver(() => { if (attach()) mo.disconnect(); });
+              mo.observe(document, { childList: true });
+            }
+          }
+          for (const file of \(jsonArray(js))) {
+            try {
+              const url = chrome.runtime.getURL(file);
+              const xhr = new XMLHttpRequest();
+              xhr.open('GET', url, false);
+              xhr.send();
+              if ((xhr.status === 200 || xhr.status === 0) && xhr.responseText) {
+                (0, eval)(xhr.responseText + '\\n//# sourceURL=' + url);
+              }
+            } catch (e) {}
+          }
+        })();
+
+        """
     }
 
     /// Where the shim's script tag goes in an extension page: ahead of its first script, or —

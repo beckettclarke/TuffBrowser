@@ -1927,6 +1927,102 @@ final class ExtensionStartupShimTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: manifestURL), manifestData)
     }
 
+    func testPatchReplacesLargeIsolatedContentScriptsWithLazyLoader() throws {
+        let largeJS = String(repeating: "var x = 1;\n", count: 4000)
+        let largeCSS = String(repeating: "body { color: red; }\n", count: 2000)
+        let directory = try makeDirectory([
+            "manifest.json": #"""
+            {
+              "manifest_version": 3,
+              "content_scripts": [
+                {
+                  "matches": ["https://*.example.com/*"],
+                  "js": ["__tuff_compat.js", "lib.js", "content.js"],
+                  "css": ["styles/app.css"]
+                },
+                {
+                  "matches": ["https://*.example.com/*"],
+                  "js": ["small.js"]
+                },
+                {
+                  "matches": ["https://*.example.com/*"],
+                  "world": "MAIN",
+                  "js": ["main-large.js"]
+                }
+              ]
+            }
+            """#,
+            "lib.js": "window.libLoaded = true;\n",
+            "content.js": largeJS,
+            "styles/app.css": largeCSS,
+            "small.js": "console.log('small');\n",
+            "main-large.js": largeJS,
+        ])
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        ExtensionCompat.patch(extensionAt: directory)
+        let manifestURL = directory.appendingPathComponent("manifest.json")
+        let manifestData = try Data(contentsOf: manifestURL)
+        let manifest = try XCTUnwrap(JSONSerialization.jsonObject(with: manifestData) as? [String: Any])
+        let entries = try XCTUnwrap(manifest["content_scripts"] as? [[String: Any]])
+
+        // Large isolated entry becomes a tiny loader and drops inline CSS.
+        XCTAssertEqual(entries[0]["js"] as? [String], ["__tuff_cs_loader_0.js"])
+        XCTAssertNil(entries[0]["css"])
+        let loader = try String(contentsOf: directory.appendingPathComponent("__tuff_cs_loader_0.js"), encoding: .utf8)
+        XCTAssertLessThan(loader.utf8.count, 2048)
+        XCTAssertTrue(loader.contains(ExtensionCompat.contentScriptShimName))
+        XCTAssertTrue(loader.contains("lib.js"))
+        XCTAssertTrue(loader.contains("content.js"))
+        XCTAssertTrue(loader.contains("styles/app.css"))
+
+        // Small isolated entry and MAIN-world entry stay inline.
+        XCTAssertEqual(entries[1]["js"] as? [String], [ExtensionCompat.contentScriptShimName, "small.js"])
+        XCTAssertEqual(entries[2]["js"] as? [String], ["main-large.js"])
+
+        // MV3 web_accessible_resources gets scoped to the entry's matches.
+        let war = try XCTUnwrap(manifest["web_accessible_resources"] as? [[String: Any]])
+        XCTAssertEqual(war.count, 1)
+        XCTAssertEqual(
+            war[0]["resources"] as? [String],
+            [ExtensionCompat.contentScriptShimName, "lib.js", "content.js", "styles/app.css"]
+        )
+        XCTAssertEqual(war[0]["matches"] as? [String], ["https://*.example.com/*"])
+
+        // Repeated patch / refresh is idempotent.
+        ExtensionCompat.patch(extensionAt: directory)
+        ExtensionCompat.refresh(extensionAt: directory)
+        XCTAssertEqual(try Data(contentsOf: manifestURL), manifestData)
+    }
+
+    func testPatchLazyLoaderSupportsMV2WebAccessibleResources() throws {
+        let largeJS = String(repeating: "var y = 2;\n", count: 4000)
+        let directory = try makeDirectory([
+            "manifest.json": #"""
+            {
+              "manifest_version": 2,
+              "content_scripts": [
+                {
+                  "matches": ["<all_urls>"],
+                  "js": ["/js/big.js"]
+                }
+              ],
+              "web_accessible_resources": ["existing.png"]
+            }
+            """#,
+            "js/big.js": largeJS,
+        ])
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        ExtensionCompat.patch(extensionAt: directory)
+        let manifestData = try Data(contentsOf: directory.appendingPathComponent("manifest.json"))
+        let manifest = try XCTUnwrap(JSONSerialization.jsonObject(with: manifestData) as? [String: Any])
+        let entries = try XCTUnwrap(manifest["content_scripts"] as? [[String: Any]])
+        XCTAssertEqual(entries[0]["js"] as? [String], ["__tuff_cs_loader_0.js"])
+        let war = try XCTUnwrap(manifest["web_accessible_resources"] as? [String])
+        XCTAssertEqual(war, ["existing.png", ExtensionCompat.contentScriptShimName, "js/big.js"])
+    }
+
     func testContentScriptShimMatchesFullShimsNonPrivilegedFixes() throws {
         func observed(_ shim: String) throws -> [String: Any] {
             let context = try XCTUnwrap(JSContext())
