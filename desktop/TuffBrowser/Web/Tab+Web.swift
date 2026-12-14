@@ -940,8 +940,11 @@ extension Tab: WKUIDelegate {
     /// `decide` gets nil when the request goes unanswered (tab closed, page navigated).
     /// Answers are kept per origin (scheme, host and port), and Incognito's stay in memory.
     func askPermission(origin: WKSecurityOrigin, kind: SitePermissionKind, then decide: @escaping (Bool?) -> Void) {
-        let host = origin.host
         let key = SitePermissions.origin(of: origin)
+        // An extension's page names the extension, not its ID.
+        let host = origin.protocol.hasSuffix("-extension")
+            ? ExtensionManager.shared.displayName(forPage: URL(string: key)) ?? origin.host
+            : origin.host
         let incognito = browser?.isPrivate ?? false
         if kind.isRemembered, let remembered = SitePermissions.shared.decision(origin: key, kind: kind, incognito: incognito) {
             decide(remembered)
