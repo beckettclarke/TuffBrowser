@@ -183,7 +183,31 @@ final class TuffWebView: WKWebView {
             if menu.items.last?.isSeparatorItem == false { menu.addItem(.separator()) }
             extra.forEach { menu.addItem($0) }
         }
+        Self.giveExtensionIcons(menu, extensionItems)
         return extensionItems
+    }
+
+    /// Puts each extension's icon beside its items in the page's menu (its one item, or the
+    /// submenu named after it), as Chrome does. WebKit leaves them without one, unless the
+    /// extension gave an item an icon of its own.
+    private static func giveExtensionIcons(_ menu: NSMenu, _ extensionItems: [(extensionID: String, items: [NSMenuItem])]) {
+        let performAction = NSSelectorFromString("_performAction:")
+        for (extensionID, items) in extensionItems {
+            guard let webExtension = ExtensionManager.shared.contexts[extensionID]?.webExtension else { continue }
+            var titles = Set(items.map(\.title))
+            if let name = webExtension.displayShortName { titles.insert(name) }
+            if let name = webExtension.displayName { titles.insert(name) }
+            let own = menu.items.filter { item in
+                item.image == nil && (items.contains { $0 === item }
+                    || titles.contains(item.title) && (item.action == performAction || item.hasSubmenu))
+            }
+            guard !own.isEmpty, let icon = webExtension.icon(for: CGSize(width: 16, height: 16)) else { continue }
+            for item in own {
+                let image = icon.copy() as? NSImage ?? icon
+                image.size = NSSize(width: 16, height: 16)
+                item.image = image
+            }
+        }
     }
 
     /// Whether WebKit already put this extension's items in the page's menu. It does for an
