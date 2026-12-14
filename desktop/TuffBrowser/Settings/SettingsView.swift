@@ -862,8 +862,13 @@ struct TabsPage: View {
                 SettingsRow(title: "After closing a tab, show") {
                     TuffMenu(selection: $settings.tabs.afterClose, options: AfterCloseSelection.allCases) { $0.label }
                 }
-                SettingsRow(title: "Close tabs I haven’t viewed in", detail: "Keeps the sidebar tidy, like an automatic archive.") {
+                SettingsRow(title: "Close tabs I haven’t viewed in", detail: "Keeps the sidebar tidy. Closed tabs stay in History › Archived Tabs for 30 days.") {
                     TuffMenu(selection: $settings.tabs.closeIdleAfterHours, options: Self.idleOptions, label: Self.idleLabel)
+                    Button("Show Archive") {
+                        BrowserState.shared.open(url: URL(string: InternalPage.history.url.absoluteString + "#archived")!, mode: .newTab)
+                        AppDelegate.shared?.showMainWindow()
+                    }
+                    .buttonStyle(TuffButtonStyle())
                 }
             }
 

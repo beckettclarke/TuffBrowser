@@ -265,12 +265,45 @@ final class InternalPageHandler: NSObject, WKURLSchemeHandler, WKScriptMessageHa
             }
             let limit = min(200, (body["sites"] as? NSNumber)?.intValue ?? 12)
             let overview = HistoryStore.shared.overview(ranges: ranges, siteLimit: limit, profileID: profileID)
+            let archive = (browser?.isPrivate == false ? browser : nil) ?? BrowserState.shared
             replyHandler([
                 "total": overview.total,
                 "counts": overview.counts,
+                "archived": archive.archived(profileID: profileID).count,
                 "sites": overview.sites.map { ["host": $0.host, "pages": $0.pages, "visits": $0.visits] },
                 "saving": AppSettings.shared.privacy.saveHistory,
             ], nil)
+
+        case "history.archived":
+            let archive = (browser?.isPrivate == false ? browser : nil) ?? BrowserState.shared
+            let items = archive.archived(profileID: profileID, query: body["query"] as? String ?? "")
+            replyHandler([
+                "items": items.map { entry -> [String: Any] in
+                    [
+                        "id": entry.id.uuidString,
+                        "url": entry.url.absoluteString,
+                        "title": entry.title,
+                        "host": entry.url.displayHost,
+                        "iconHost": entry.url.host(percentEncoded: false)?.lowercased() ?? "",
+                        "time": entry.archivedAt.timeIntervalSince1970 * 1000,
+                    ]
+                },
+                "total": items.count,
+                "saving": true,
+            ], nil)
+
+        case "history.restoreArchived", "history.forgetArchived":
+            let archive = (browser?.isPrivate == false ? browser : nil) ?? BrowserState.shared
+            guard let id = (body["id"] as? String).flatMap(UUID.init(uuidString:)) else {
+                replyHandler(false, nil)
+                return
+            }
+            if command == "history.restoreArchived" {
+                replyHandler(archive.restoreArchived(id: id) != nil, nil)
+            } else {
+                archive.forgetArchived(id: id)
+                replyHandler(true, nil)
+            }
 
         case "history.delete":
             let urls = (body["urls"] as? [String] ?? []).compactMap(URL.init(string:))
@@ -323,7 +356,7 @@ final class InternalPageHandler: NSObject, WKURLSchemeHandler, WKScriptMessageHa
             confirm(Prompt(
                 symbol: "clock.badge.xmark",
                 title: "Clear all history?",
-                message: "Every page in this profile’s history is removed, along with recently closed tabs. Your open tabs stay. This can’t be undone.",
+                message: "Every page in this profile’s history is removed, along with recently closed and archived tabs. Your open tabs stay. This can’t be undone.",
                 confirmTitle: "Clear History",
                 destructive: true
             )) {
@@ -337,6 +370,10 @@ final class InternalPageHandler: NSObject, WKURLSchemeHandler, WKScriptMessageHa
 
         case "settings":
             AppDelegate.shared?.showSettings(tab: .privacy)
+            replyHandler(true, nil)
+
+        case "tabSettings":
+            AppDelegate.shared?.showSettings(tab: .tabs, anchor: "Close tabs I haven’t viewed in")
             replyHandler(true, nil)
 
         default:
@@ -479,6 +516,7 @@ private enum HistoryPage {
           History
         </div>
         <nav id="ranges"></nav>
+        <nav id="archive"></nav>
         <h3 id="sitesHeading">Most Visited</h3>
         <nav id="sites"></nav>
         <button class="item small" id="moreSites" hidden><span class="ic"></span><span class="label">Show More</span></button>
@@ -551,6 +589,7 @@ private enum HistoryPage {
         week: '<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/>',
         month: '<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4M7.5 14h.01M12 14h.01M16.5 14h.01M7.5 17.5h.01M12 17.5h.01"/>',
         older: '<rect x="3" y="4" width="18" height="5" rx="1.5"/><path d="M5 9v9a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V9M10 13h4"/>',
+        archive: '<path d="M21 8v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8"/><rect x="1.5" y="3" width="21" height="5" rx="1.5"/><path d="m9.5 14 2.5 2.5 2.5-2.5M12 11v5.5"/>',
       };
       const svg = (path) => `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${path}</svg>`;
 
@@ -633,6 +672,12 @@ private enum HistoryPage {
           if (id !== 'all' && n === 0 && !(scope.kind === 'range' && scope.id === id)) continue;
           nav.append(sidebarItem(svg(icons[id]), v.label, n, scope.kind === 'range' && scope.id === id, () => setScope({ kind: 'range', id })));
         }
+        // Tabs "Close tabs I haven’t viewed in" closed, kept 30 days.
+        const archive = $('archive');
+        archive.textContent = '';
+        if (o.archived > 0 || scope.kind === 'archive') {
+          archive.append(sidebarItem(svg(icons.archive), 'Archived Tabs', o.archived, scope.kind === 'archive', () => setScope({ kind: 'archive' })));
+        }
         const sites = $('sites');
         sites.textContent = '';
         const shown = o.sites.slice(0, siteLimit);
@@ -660,6 +705,7 @@ private enum HistoryPage {
 
       function scopeFilter() {
         if (scope.kind === 'site') return { host: scope.host };
+        if (scope.kind === 'archive') return {};
         const r = ranges()[scope.id];
         return r.start == null ? {} : { start: r.start, end: r.end };
       }
@@ -673,6 +719,9 @@ private enum HistoryPage {
           titles.prepend(favicon(scope.host, 'site-icon'));
           remove.textContent = 'Remove Site…';
           remove.hidden = total === 0;
+        } else if (scope.kind === 'archive') {
+          heading.textContent = 'Archived Tabs';
+          remove.hidden = true;
         } else {
           heading.textContent = ranges()[scope.id].label;
           remove.textContent = 'Clear History…';
@@ -680,6 +729,10 @@ private enum HistoryPage {
         }
         if (!total) { count.textContent = ''; return; }
         const n = total.toLocaleString();
+        if (scope.kind === 'archive') {
+          count.textContent = query ? `${n} ${total === 1 ? 'match' : 'matches'}` : `${n} ${total === 1 ? 'tab' : 'tabs'} · kept 30 days`;
+          return;
+        }
         count.textContent = query ? `${n} ${total === 1 ? 'match' : 'matches'}` : `${n} ${total === 1 ? 'visit' : 'visits'}`;
       }
 
@@ -728,8 +781,12 @@ private enum HistoryPage {
         host.title = 'Show everything from ' + item.host;
         host.onclick = (e) => { e.preventDefault(); e.stopPropagation(); setScope({ kind: 'site', host: item.host.toLowerCase() }); };
         a.append(host);
+        if (item.id) {
+          a.title = 'Open again as a tab — ' + item.url;
+          a.onclick = async (e) => { e.preventDefault(); if (await send('history.restoreArchived', { id: item.id }, 0)) drop(a); };
+        }
         const del = el('button', 'del');
-        del.title = 'Remove from History';
+        del.title = item.id ? 'Remove from Archive' : 'Remove from History';
         del.innerHTML = '<svg width="10" height="10" viewBox="0 0 10 10" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M1.5 1.5l7 7M8.5 1.5l-7 7"/></svg>';
         del.onclick = (e) => { e.preventDefault(); e.stopPropagation(); remove(a, item); };
         a.append(del);
@@ -738,8 +795,15 @@ private enum HistoryPage {
       }
 
       async function remove(a, item) {
-        await send('history.delete', { urls: [item.url], times: [item.time] }, 0);
+        if (item.id) await send('history.forgetArchived', { id: item.id }, 0);
+        else await send('history.delete', { urls: [item.url], times: [item.time] }, 0);
+        drop(a);
+      }
+
+      // Takes a row off the list once it has been removed (or reopened, from the archive).
+      function drop(a) {
         const list = a.parentElement;
+        if (!list) return;
         a.remove();
         if (!list.children.length) list.parentElement.remove();
         total = Math.max(0, total - 1); offset = Math.max(0, offset - 1);
@@ -758,6 +822,9 @@ private enum HistoryPage {
         const button = (label, action) => { const b = el('button', 'pill', label); b.onclick = action; box.append(b); };
         if (query) {
           box.append(el('h3', null, 'No matches'), el('p', null, `Nothing here matches “${query}”.`));
+        } else if (scope.kind === 'archive') {
+          box.append(el('h3', null, 'No archived tabs'), el('p', null, 'With “Close tabs I haven’t viewed in” on, the tabs it closes are kept here for 30 days.'));
+          button('Open Tab Settings', () => send('tabSettings'));
         } else if (!saving) {
           box.append(el('h3', null, 'History is off'), el('p', null, 'Tuff isn’t saving the pages you visit. You can turn it on in Settings › Privacy & Security.'));
           button('Open Privacy Settings', () => send('settings'));
@@ -784,7 +851,9 @@ private enum HistoryPage {
         loading = true;
         const mine = generation;
         try {
-          const res = await send('history.list', { query, offset, limit: PAGE, ...scopeFilter() });
+          const res = scope.kind === 'archive'
+            ? await send('history.archived', { query })
+            : await send('history.list', { query, offset, limit: PAGE, ...scopeFilter() });
           if (mine !== generation) return;
           total = res.total; saving = res.saving;
           res.items.forEach(row);
@@ -848,6 +917,7 @@ private enum HistoryPage {
         if (!q.value && scrollY < 200) reload();
       });
 
+      if (location.hash === '#archived') scope = { kind: 'archive' };
       refreshSidebar();
       load();
     })();

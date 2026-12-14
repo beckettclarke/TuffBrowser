@@ -117,6 +117,8 @@ final class BrowserState {
     @ObservationIgnored private var responderObservation: NSKeyValueObservation?
     @ObservationIgnored private var closedTabs: [ClosedTab] = []
     private static let closedTabLimit = 30
+    /// Tabs closed for being left unviewed, oldest first (`TabArchive.swift`).
+    @ObservationIgnored var archivedTabs: [ArchivedTab] = []
     @ObservationIgnored private let saver = Debouncer(delay: 3, maximumWait: 10)
     /// Title-only changes on pinned tabs (unread counts, music players) save much less often.
     @ObservationIgnored private let titleSaver = Debouncer(delay: 15, maximumWait: 60)
@@ -214,6 +216,7 @@ final class BrowserState {
         allTabs.forEach { $0.tearDown() }
         spaces.forEach { $0.tabs.removeAll(); $0.selectedTabID = nil }
         closedTabs.removeAll()
+        archivedTabs.removeAll()
     }
 
     // MARK: Lookups
@@ -331,7 +334,7 @@ final class BrowserState {
     /// that arrives with a different animation (or none) makes it lay out what is pending there
     /// and then, in the middle of whatever is going on: opening a tab laid the sidebar out three
     /// times over. So an action's changes go in one block, including the ones that animate nothing.
-    private func animate(_ animation: Animation = Motion.snappy, _ body: () -> Void) {
+    func animate(_ animation: Animation = Motion.snappy, _ body: () -> Void) {
         guard settings.animationsEnabled, animateDepth == 0 else {
             body()
             return
@@ -667,9 +670,10 @@ final class BrowserState {
     /// Whether Reopen Closed Tab has anything to bring back.
     var hasClosedTabs: Bool { restored && !closedTabs.isEmpty }
 
-    /// Forgets recently closed tabs (with their history), e.g. when history is cleared.
+    /// Forgets recently closed tabs (with their history) and the archive, when history is cleared.
     func forgetClosedTabs() {
         closedTabs.removeAll()
+        archivedTabs.removeAll()
         scheduleSave()
     }
 
@@ -2130,6 +2134,7 @@ final class BrowserState {
         for tab in stale {
             tab.checkUnsavedInput { [weak self, weak tab] unsaved in
                 guard let self, let tab, !unsaved, !self.isOnScreen(tab), !tab.isBusy, tab.lastActive < cutoff else { return }
+                self.archive(tab)
                 self.close(tab, force: true, recordClosed: false)
             }
         }
@@ -2202,6 +2207,8 @@ final class BrowserState {
         var sidebarVisible: Bool
         /// Recently closed tabs, oldest first; missing in older sessions.
         var closedTabs: [ClosedTab]?
+        /// Tabs closed automatically, oldest first (`archivedTabs`).
+        var archivedTabs: [ArchivedTab]?
     }
 
     func scheduleSave(sidebar: Bool = true) {
@@ -2301,7 +2308,8 @@ final class BrowserState {
             favorites: nil,
             currentSpace: currentSpaceIndex,
             sidebarVisible: sidebarVisible,
-            closedTabs: closedSnapshots
+            closedTabs: closedSnapshots,
+            archivedTabs: keepHistory ? archivedTabs : nil
         )
         let file = sessionFile
         let persist = {
@@ -2416,6 +2424,7 @@ final class BrowserState {
         // Closed tabs come back even when the session doesn't, so ⇧⌘T can reopen last time's tabs.
         if !settings.privacy.clearHistoryOnQuit {
             closedTabs = Array((saved?.closedTabs ?? []).suffix(Self.closedTabLimit))
+            archivedTabs = ArchivedTab.pruned(saved?.archivedTabs ?? [])
         }
 
         if let snapshot = saved, !snapshot.spaces.isEmpty {

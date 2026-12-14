@@ -376,6 +376,16 @@ enum DebugHooks {
             log("history url=\(tab?.url?.absoluteString ?? "-") back=\(list?.backList.map(\.url.absoluteString) ?? []) forward=\(list?.forwardList.map(\.url.absoluteString) ?? []) index=\(state.currentSpace.tabs.firstIndex { $0 === tab } ?? -1) notSecure=\(tab?.isNotSecure ?? false)")
         case "sleep":
             state.allTabs.filter { !state.isOnScreen($0) }.forEach { $0.sleep() }
+        case "idleclose":
+            // idleclose — ages every background tab by a week and runs "Close tabs I haven't viewed
+            // in" (as if set to 1 hour), which moves them to the archive.
+            for tab in state.allTabs where !state.isOnScreen(tab) { tab.lastActive = Date().addingTimeInterval(-7 * 24 * 3600) }
+            let hours = AppSettings.shared.tabs.closeIdleAfterHours
+            AppSettings.shared.tabs.closeIdleAfterHours = 1
+            state.sleepIdleTabs()
+            AppSettings.shared.tabs.closeIdleAfterHours = hours
+        case "archive":
+            log("archive \(state.archived(profileID: state.currentProfile.id).map { $0.url.absoluteString })")
         case "find":
             // find [query|next|prev|off] — opens the find bar (searching for query), steps
             // through matches, or closes it.

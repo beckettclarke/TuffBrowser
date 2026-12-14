@@ -13,6 +13,8 @@ struct Suggestion: Identifiable, Equatable {
         case copy(value: String, display: String)
         /// A menu command, a space or a Settings page (`CommandActions`).
         case action(CommandAction)
+        /// A tab closed for being left unviewed (`ArchivedTab`); choosing opens it again.
+        case archived(UUID)
     }
 
     let id: String
@@ -379,6 +381,12 @@ struct CommandBarView: View {
             NSPasteboard.general.clearContents()
             NSPasteboard.general.setString(value, forType: .string)
             state.show(Toast(symbol: "doc.on.doc", text: "Copied \(display)"))
+        case .archived(let id):
+            if mode == .splitTab, let tab = state.restoreArchived(id: id) {
+                state.split(with: tab)
+            } else {
+                state.restoreArchived(id: id)
+            }
         case .action(let action):
             // After the bar has gone, so a command that opens it again (New Split View) can.
             DispatchQueue.main.async { action.run() }
@@ -527,6 +535,21 @@ struct CommandBarView: View {
             ))
         }
 
+        // Tabs closed for being left unviewed, still in the archive.
+        var archivedURLs: Set<String> = []
+        if settings.search.historySuggestions, !state.isPrivate, needle.count >= 2 {
+            let openNow = Set(state.allTabs.compactMap(\.url))
+            for entry in state.archived(profileID: state.currentProfile.id, query: query, limit: 4)
+                .filter({ !openNow.contains($0.url) }).prefix(2) {
+                archivedURLs.insert(entry.url.absoluteString)
+                items.append(Suggestion(
+                    id: "archived:" + entry.id.uuidString, kind: .archived(entry.id), title: entry.title.isEmpty ? entry.url.displayHost : entry.title,
+                    subtitle: "Archived Tab · " + entry.url.displayHost, symbol: "archivebox",
+                    icon: FaviconStore.shared.cachedIcon(for: entry.url)
+                ))
+            }
+        }
+
         // Tuff's own pages, by name ("hist" → History).
         if needle.count >= 3 {
             for page in InternalPage.allCases where page != .source && page.title.lowercased().hasPrefix(needle) {
@@ -537,7 +560,7 @@ struct CommandBarView: View {
             }
         }
 
-        var openURLs = Set(openTabs.prefix(2).compactMap { $0.url?.absoluteString })
+        var openURLs = Set(openTabs.prefix(2).compactMap { $0.url?.absoluteString }).union(archivedURLs)
         let bookmarks = settings.search.bookmarkSuggestions
             ? state.bookmarksProfileID.map { BookmarkStore.shared.search(query, limit: 3, profile: $0) } ?? [] : []
         for bookmark in bookmarks {
