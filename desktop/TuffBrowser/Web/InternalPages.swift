@@ -939,8 +939,8 @@ enum SourcePage {
         <style>
           :root { color-scheme: light dark; }
           body { margin: 0; background: Canvas; color: CanvasText; }
-          header { position: sticky; top: 0; padding: 10px 16px; font: 600 13px -apple-system, system-ui;
-                   background: color-mix(in srgb, Canvas 92%, CanvasText); border-bottom: 1px solid color-mix(in srgb, CanvasText 12%, transparent);
+          header { position: sticky; top: 0; z-index: 1; padding: 10px 16px; font: 600 13px -apple-system, system-ui;
+                   background: Canvas; background: color-mix(in srgb, Canvas 92%, CanvasText); border-bottom: 1px solid color-mix(in srgb, CanvasText 12%, transparent);
                    white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
           pre { margin: 0; padding: 12px 0; font: 12px/1.55 ui-monospace, SFMono-Regular, Menlo, monospace;
                 counter-reset: line; white-space: pre-wrap; word-break: break-all; }
