@@ -257,6 +257,13 @@ enum ExtensionStoreBridge {
         include: ["https://chromewebstore.google.com/*", "https://addons.mozilla.org/*"], exclude: [], world: world
     )
 
+    /// The stores move between pages without loading a new one, which the script can't see from
+    /// its own world; the tab calls this whenever its address changes.
+    static func addressChanged(in webView: WKWebView) {
+        guard let host = webView.url?.host, host == "chromewebstore.google.com" || host == "addons.mozilla.org" else { return }
+        webView.evaluateJavaScript("window.__tuffStoreNavigated && window.__tuffStoreNavigated(), 0", in: nil, in: world) { _ in }
+    }
+
     static func install(into controller: WKUserContentController) {
         // Only on the two stores: anywhere else the script would just make a world of its own
         // in the page to find out it has nothing to do.
@@ -436,22 +443,30 @@ enum ExtensionStoreBridge {
       }
       var originalRender = render;
       render = function () { originalRender(); watch(original); };
-      function navigated() { recheck(); scheduleRender(); }
+      // After the store moves to another page in place, its install button shows up a moment
+      // later, and nothing tells us when: look again a few times a second for a while.
+      var waitTimer = 0;
+      function navigated() {
+        recheck();
+        scheduleRender();
+        clearInterval(waitTimer);
+        var tries = 0;
+        waitTimer = setInterval(function () {
+          if (++tries > 40 || !current()) { clearInterval(waitTimer); waitTimer = 0; return; }
+          scheduleRender();
+        }, 250);
+      }
+      // The page's own history.pushState can't be wrapped from this world (it has its own
+      // `history`), so the app calls this when the address changes (`addressChanged`).
+      window.__tuffStoreNavigated = navigated;
       window.addEventListener('popstate', navigated);
       window.addEventListener('hashchange', navigated);
       window.addEventListener('pageshow', navigated);
-      for (const name of ['pushState', 'replaceState']) {
-        const original = history[name];
-        history[name] = function () {
-          const result = original.apply(this, arguments);
-          navigated();
-          return result;
-        };
-      }
       window.addEventListener('pagehide', function () {
         observer.disconnect();
         watchedButton = null;
         if (frame) { cancelAnimationFrame(frame); frame = 0; }
+        clearInterval(waitTimer); waitTimer = 0;
       });
 
       render();

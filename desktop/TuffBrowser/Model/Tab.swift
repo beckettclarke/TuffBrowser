@@ -839,6 +839,7 @@ final class Tab: NSObject, Identifiable {
                     self.browser?.tabDidChange(self, properties: .URL)
                     // A single-page app changes its address without finishing a load.
                     if !view.isLoading { self.refreshHeaderColor(after: 0.4) }
+                    ExtensionStoreBridge.addressChanged(in: view)
                 }
             },
             view.observe(\.themeColor, options: [.new]) { [weak self] _, _ in
