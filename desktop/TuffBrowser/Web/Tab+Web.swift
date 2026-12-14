@@ -893,6 +893,17 @@ extension Tab: WKUIDelegate {
         askPermission(origin: origin, kind: SitePermissionKind(type)) { decisionHandler($0 == true ? .grant : .deny) }
     }
 
+    /// `SpeechRecognition` (`webkitSpeechRecognition`): WebKit's private question, asked before
+    /// it also asks for the microphone above. Unanswered, WebKit shows its own alert. Kept as the
+    /// microphone answer, so a page asks once.
+    @objc(_webView:requestSpeechRecognitionPermissionForOrigin:decisionHandler:)
+    func webView(
+        _ webView: WKWebView, requestSpeechRecognitionPermissionFor origin: WKSecurityOrigin,
+        decisionHandler: @escaping (Bool) -> Void
+    ) {
+        askPermission(origin: origin, kind: .microphone) { decisionHandler($0 == true) }
+    }
+
     /// `getDisplayMedia`: "Present" in Meet, Zoom and Teams. WebKit's private question for it;
     /// unanswered, every request is refused. After Allow, macOS's own picker chooses the
     /// screen or window. The answer is a `WKDisplayCapturePermissionDecision`: 0 deny,

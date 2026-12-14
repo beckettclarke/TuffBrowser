@@ -488,6 +488,50 @@ final class SidePanelHost: NSObject, WKNavigationDelegate, WKUIDelegate {
         Task { @MainActor in completionHandler(await PromptPresenter.present(prompt)) }
     }
 
+    // Microphone and speech recognition (`webkitSpeechRecognition`). Without these WebKit
+    // falls back to a native alert, or refuses. A side panel has no tab to show the site card
+    // over, so it asks with a `Prompt` and keeps the answer under the extension's origin, where
+    // the same extension's pages opened in a tab (e.g. a "allow the microphone" page) keep theirs.
+    func webView(
+        _ webView: WKWebView, requestMediaCapturePermissionFor origin: WKSecurityOrigin,
+        initiatedByFrame frame: WKFrameInfo, type: WKMediaCaptureType,
+        decisionHandler: @escaping (WKPermissionDecision) -> Void
+    ) {
+        askPermission(origin: origin, kind: SitePermissionKind(type)) { decisionHandler($0 ? .grant : .deny) }
+    }
+
+    @objc(_webView:requestSpeechRecognitionPermissionForOrigin:decisionHandler:)
+    func webView(
+        _ webView: WKWebView, requestSpeechRecognitionPermissionFor origin: WKSecurityOrigin,
+        decisionHandler: @escaping (Bool) -> Void
+    ) {
+        askPermission(origin: origin, kind: .microphone, then: decisionHandler)
+    }
+
+    private func askPermission(origin: WKSecurityOrigin, kind: SitePermissionKind, then decide: @escaping (Bool) -> Void) {
+        let key = SitePermissions.origin(of: origin)
+        if let remembered = SitePermissions.shared.decision(origin: key, kind: kind, incognito: false) {
+            decide(remembered)
+            return
+        }
+        guard webView.window != nil else { decide(false); return }
+        let manager = SidePanelManager.shared
+        let name = manager.title(for: extensionID)
+        let prompt = Prompt(
+            icon: manager.icon(for: extensionID),
+            title: "\(name) \(kind.request)",
+            message: "Its side panel is asking. You can change this later in Settings → Websites → Site permissions.",
+            items: kind.chips.map { Prompt.Item(symbol: $0.symbol, text: $0.label) },
+            confirmTitle: "Allow",
+            cancelTitle: "Don’t Allow"
+        )
+        Task { @MainActor in
+            let granted = await PromptPresenter.present(prompt)
+            SitePermissions.shared.record(origin: key, kind: kind, granted: granted, remember: true, incognito: false)
+            decide(granted)
+        }
+    }
+
     /// The card for the panel page's alert() / confirm().
     private func panelPrompt(_ message: String, cancel: String?) -> Prompt {
         let manager = SidePanelManager.shared

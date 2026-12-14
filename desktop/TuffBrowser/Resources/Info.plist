@@ -133,6 +133,8 @@
 	<string>A website you opened in Tuff wants to use your microphone.</string>
 	<key>NSPrincipalClass</key>
 	<string>NSApplication</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>A website you opened in Tuff wants to turn what you say into text.</string>
 	<key>NSSupportsAutomaticTermination</key>
 	<false/>
 	<key>OSAScriptingDefinition</key>
