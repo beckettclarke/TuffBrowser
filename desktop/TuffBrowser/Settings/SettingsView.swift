@@ -218,7 +218,7 @@ struct SettingsView: View {
             )
             .clipShape(shape)
             .overlay(shape.strokeBorder(.primary.opacity(0.08), lineWidth: 0.5).allowsHitTesting(false))
-            .shadow(color: .black.opacity(0.18), radius: 7, y: 2)
+            .modifier(CardShadow(cornerRadius: CGFloat(theme.cardRadius), opacity: 0.18, radius: 7, y: 2, hollow: true))
             .padding([.top, .bottom, .trailing], inset)
             .animation(settings.animationsEnabled ? Motion.quick : nil, value: router.tab)
             .animation(settings.animationsEnabled ? Motion.quick : nil, value: router.site)
