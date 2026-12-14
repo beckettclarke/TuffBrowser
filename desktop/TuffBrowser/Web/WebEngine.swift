@@ -315,21 +315,8 @@ final class TuffWebView: WKWebView {
         menu.update()
         addImageFormats(to: menu, element: element)
         addMissingHistoryItems(to: menu)
-        let holder = NSMenu(title: menu.title)
-        holder.autoenablesItems = false
-        let items = menu.items
-        menu.removeAllItems()
-        items.forEach(holder.addItem)
-
-        let location = lastMenuClick.flatMap { ProcessInfo.processInfo.systemUptime - $0.time < 5 ? $0.location : nil }
-            ?? window.mouseLocationOutsideOfEventStream
-        let bounds = window.contentView?.bounds ?? window.frame
-        state.pageContextMenu?.close()
-        let card = PageContextMenu(
-            items: holder, point: CGPoint(x: location.x, y: bounds.height - location.y), areaWidth: bounds.width, state: state
-        )
-        card.onClose = { ExtensionMenus.shared.menuDidClose() }
-        state.pageContextMenu = card
+        let click = lastMenuClick.flatMap { ProcessInfo.processInfo.systemUptime - $0.time < 5 ? $0.location : nil }
+        showContextCard(menu, click: click, state: state)
         return nil
     }
 
@@ -794,5 +781,27 @@ enum WebEngine {
         </script>
         </body></html>
         """
+    }
+}
+
+extension WKWebView {
+    /// Shows the items of a menu WebKit made in Tuff's card (`PageContextMenu`), at `click` (a
+    /// point in the window) or else the mouse. The items move to the card and keep their actions.
+    func showContextCard(_ menu: NSMenu, click: NSPoint?, state: BrowserState) {
+        guard let window else { return }
+        let holder = NSMenu(title: menu.title)
+        holder.autoenablesItems = false
+        let items = menu.items
+        menu.removeAllItems()
+        items.forEach(holder.addItem)
+
+        let location = click ?? window.mouseLocationOutsideOfEventStream
+        let bounds = window.contentView?.bounds ?? window.frame
+        state.pageContextMenu?.close()
+        let card = PageContextMenu(
+            items: holder, point: CGPoint(x: location.x, y: bounds.height - location.y), areaWidth: bounds.width, state: state
+        )
+        card.onClose = { ExtensionMenus.shared.menuDidClose() }
+        state.pageContextMenu = card
     }
 }

@@ -44,6 +44,7 @@ final class Reader: NSObject {
         super.init()
         view.reader = self
         view.navigationDelegate = self
+        view.uiDelegate = self
         view.allowsMagnification = false
         view.allowsBackForwardNavigationGestures = false
         view.loadHTMLString(ReaderPage.html(for: article, prefs: ReaderSettings.shared.prefs), baseURL: url)
@@ -62,6 +63,7 @@ final class Reader: NSObject {
     func close() {
         speech.stop()
         view.navigationDelegate = nil
+        view.uiDelegate = nil
         view.reader = nil
         view.stopLoading()
         view.removeFromSuperview()
@@ -104,6 +106,22 @@ extension Reader: WKNavigationDelegate {
 /// The reader's web view. Esc leaves reader mode.
 final class ReaderWebView: WKWebView {
     weak var reader: Reader?
+    /// Where the last right click (or Control-click) was, for Tuff's menu card.
+    private var lastMenuClick: (location: NSPoint, time: TimeInterval)?
+
+    var recentMenuClick: NSPoint? {
+        lastMenuClick.flatMap { ProcessInfo.processInfo.systemUptime - $0.time < 5 ? $0.location : nil }
+    }
+
+    override func rightMouseDown(with event: NSEvent) {
+        lastMenuClick = (event.locationInWindow, event.timestamp)
+        super.rightMouseDown(with: event)
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        if event.modifierFlags.contains(.control) { lastMenuClick = (event.locationInWindow, event.timestamp) }
+        super.mouseDown(with: event)
+    }
 
     override func keyDown(with event: NSEvent) {
         if event.keyCode == 53, event.modifierFlags.intersection(.deviceIndependentFlagsMask).isEmpty,
@@ -112,6 +130,76 @@ final class ReaderWebView: WKWebView {
             return
         }
         super.keyDown(with: event)
+    }
+}
+
+extension Reader: WKUIDelegate {
+    /// "Open Link in New Tab" / "Open Image in New Tab" from the right-click menu.
+    func webView(
+        _ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
+        for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures
+    ) -> WKWebView? {
+        if let url = navigationAction.request.url, let tab, let browser = tab.browser {
+            browser.newTab(url: url, select: AppSettings.shared.tabs.foregroundLinks, after: tab)
+        }
+        return nil
+    }
+
+    /// The right-click menu: WebKit's, tidied for the article, in Tuff's card like a page's
+    /// (or as is with Settings › General › "Native right-click menu" on).
+    @objc(_webView:getContextMenuFromProposedMenu:forElement:userInfo:completionHandler:)
+    func webView(
+        _ webView: WKWebView, getContextMenuFromProposedMenu menu: NSMenu, forElement element: AnyObject?,
+        userInfo: AnyObject?, completionHandler: @escaping (NSMenu?) -> Void
+    ) {
+        tidy(menu)
+        guard !AppSettings.shared.behavior.nativeContextMenu, let state = tab?.browser, state.window === view.window,
+              menu.items.contains(where: { !$0.isSeparatorItem && !$0.isHidden }) else {
+            completionHandler(menu)
+            return
+        }
+        menu.update()
+        view.showContextCard(menu, click: view.recentMenuClick, state: state)
+        completionHandler(nil)
+    }
+
+    /// Leaves out what doesn't apply to the article (reloading it, opening a link in place,
+    /// downloads, which its web view has nowhere to put) and, on the article itself, offers
+    /// leaving reader mode, printing and reading aloud.
+    private func tidy(_ menu: NSMenu) {
+        let id = { (item: NSMenuItem) in (item.identifier?.rawValue ?? "").replacingOccurrences(of: "WKMenuItemIdentifier", with: "") }
+        let onArticle = menu.items.contains { id($0) == "Reload" }
+        let dropped: Set<String> = [
+            "Reload", "Stop", "GoBack", "GoForward", "OpenLink", "OpenFrameInNewWindow",
+            "DownloadLinkedFile", "DownloadImage", "DownloadMedia",
+        ]
+        menu.items.removeAll { dropped.contains(id($0)) }
+        for item in menu.items {
+            switch id(item) {
+            case "OpenLinkInNewWindow": item.title = "Open Link in New Tab"
+            case "OpenImageInNewWindow": item.title = "Open Image in New Tab"
+            case "OpenMediaInNewWindow": item.title = "Open Video in New Tab"
+            default: break
+            }
+        }
+        if onArticle {
+            let items: [NSMenuItem] = [
+                TuffMenuItem("Exit Reader Mode", symbol: "doc.plaintext.fill") { [weak self] in self?.tab?.closeReader() },
+                TuffMenuItem("Print…", symbol: "printer") { AppDelegate.shared?.printPage(nil) },
+                TuffMenuItem(
+                    speech.isPaused ? "Resume Reading Aloud" : speech.isSpeaking ? "Pause Reading Aloud" : "Read Aloud",
+                    symbol: speech.isSpeaking && !speech.isPaused ? "pause" : "speaker.wave.2"
+                ) { [weak self] in self?.speech.togglePlayPause() },
+                .separator(),
+            ]
+            for (offset, item) in items.enumerated() { menu.insertItem(item, at: offset) }
+        }
+        // No separator first, last or doubled where items went.
+        var previousWasSeparator = true
+        for item in menu.items {
+            if item.isSeparatorItem, previousWasSeparator { menu.removeItem(item) } else { previousWasSeparator = item.isSeparatorItem }
+        }
+        if menu.items.last?.isSeparatorItem == true { menu.removeItem(at: menu.numberOfItems - 1) }
     }
 }
 
