@@ -60,6 +60,26 @@ final class TaskManagerWindowController: NSObject, NSWindowDelegate, @unchecked 
         model.stop()
     }
 
+    func windowDidMiniaturize(_ notification: Notification) {
+        model.stop()
+    }
+
+    func windowDidDeminiaturize(_ notification: Notification) {
+        updatePollingForVisibility()
+    }
+
+    func windowDidChangeOcclusionState(_ notification: Notification) {
+        updatePollingForVisibility()
+    }
+
+    private func updatePollingForVisibility() {
+        if window.isVisible && !window.isMiniaturized && window.occlusionState.contains(.visible) {
+            model.start()
+        } else {
+            model.stop()
+        }
+    }
+
     private func observe() {
         withObservationTracking {
             _ = settings.theme
@@ -631,7 +651,7 @@ private struct TaskManagerView: View {
             )
             .clipShape(shape)
             .overlay(shape.strokeBorder(.primary.opacity(0.08), lineWidth: 0.5).allowsHitTesting(false))
-            .shadow(color: .black.opacity(0.18), radius: 7, y: 2)
+            .modifier(CardShadow(cornerRadius: CGFloat(theme.cardRadius), opacity: 0.18, radius: 7, y: 2, hollow: true))
             .padding([.horizontal, .bottom], inset)
         }
         .frame(minWidth: 640, minHeight: 400)
@@ -873,7 +893,6 @@ private struct TaskManagerHeader: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(.primary.opacity(0.1))
             .clipShape(Capsule())
-            .animation(Motion.smooth, value: shares.map(\.bytes))
         }
     }
 }
@@ -1147,7 +1166,6 @@ private struct TaskRowView: View {
                         .fill(memoryColor.opacity(heavy ? 1 : 0.75))
                         .frame(width: max(entry.isSleeping ? 0 : 3, 56 * share))
                 }
-                .animation(Motion.smooth, value: share)
         }
     }
 
