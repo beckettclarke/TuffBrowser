@@ -1037,7 +1037,7 @@ private struct InlineExtensionActions: View {
         let _ = SidePanelManager.shared.revision
         let actions = extensions.actions(for: state.selectedTab).filter(\.pinned)
         if !actions.isEmpty {
-            ExtensionActionRow(actions: Array(actions.prefix(8)), spacing: 3)
+            ExtensionActionRow(actions: actions, spacing: 3, maxSlots: 8)
                 .padding(.trailing, 4)
         }
     }

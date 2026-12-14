@@ -250,6 +250,8 @@ struct NotSecureBadge: View {
 struct ExtensionBar: View {
     @Environment(BrowserState.self) private var state
     @Environment(ExtensionManager.self) private var extensions
+    /// The sidebar's width less the row's padding; nil until it has been measured.
+    @State private var width: CGFloat?
 
     var body: some View {
         // Reading `revision` re-evaluates this view when icons / badges change.
@@ -259,11 +261,14 @@ struct ExtensionBar: View {
         // Unpinned ones live in the page menu instead.
         let actions = state.isPrivate ? [] : extensions.actions(for: state.selectedTab).filter(\.pinned)
         if !actions.isEmpty {
-            ScrollView(.horizontal, showsIndicators: false) {
-                ExtensionActionRow(actions: actions, spacing: 4)
-                    .padding(.horizontal, 10)
-            }
-            .frame(height: 30)
+            // Measured on an empty view, so the width doesn't grow with the buttons.
+            Color.clear
+                .frame(height: 30)
+                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 - 20 }
+                .overlay(alignment: .leading) {
+                    ExtensionActionRow(actions: actions, spacing: 4, width: width)
+                        .padding(.horizontal, 10)
+                }
             .padding(.top, 6)
             .transition(.opacity.combined(with: .move(edge: .top)))
         }
@@ -271,12 +276,16 @@ struct ExtensionBar: View {
 }
 
 /// Pinned extension buttons in a row: click one to use it, click and drag sideways to reorder
-/// them (the order is saved, and the sidebar and toolbar share it).
+/// them (the order is saved, and the sidebar and toolbar share it). Those that don't fit in
+/// `width` (or past `maxSlots`) go behind an overflow button at the end.
 struct ExtensionActionRow: View {
     @Environment(ExtensionManager.self) private var extensions
     @Environment(AppSettings.self) private var settings
     let actions: [ExtensionActionInfo]
     var spacing: CGFloat
+    /// Room for the row, if limited; nil shows every button.
+    var width: CGFloat? = nil
+    var maxSlots: Int = .max
 
     static let slotWidth: CGFloat = 28
     static let coordinateSpace = "tuff.extensionActionRow"
@@ -289,9 +298,21 @@ struct ExtensionActionRow: View {
 
     private var step: CGFloat { Self.slotWidth + spacing }
 
+    /// How many buttons fit, counting the overflow button.
+    private var slots: Int {
+        let fit = width.map { max(1, Int(($0 + spacing) / step)) } ?? .max
+        return min(fit, maxSlots)
+    }
+
+    /// The buttons shown in the row; the rest are in the overflow menu.
+    private var shown: [ExtensionActionInfo] {
+        actions.count <= slots ? actions : Array(actions.prefix(slots - 1))
+    }
+
     var body: some View {
+        let shown = shown
         HStack(spacing: spacing) {
-            ForEach(Array(actions.enumerated()), id: \.element.id) { index, action in
+            ForEach(Array(shown.enumerated()), id: \.element.id) { index, action in
                 let isDragged = draggingID == action.id
                 ExtensionActionButton(
                     action: action,
@@ -301,6 +322,9 @@ struct ExtensionActionRow: View {
                     onDragEnded: { handleDragEnded(id: action.id, translation: $0) }
                 )
                 .zIndex(isDragged ? 1 : 0)
+            }
+            if shown.count < actions.count {
+                ExtensionOverflowButton(actions: Array(actions.dropFirst(shown.count)))
             }
         }
         .coordinateSpace(name: Self.coordinateSpace)
@@ -312,7 +336,7 @@ struct ExtensionActionRow: View {
 
     private func clampedTranslation(_ raw: CGFloat) -> CGFloat {
         let low = -CGFloat(originIndex) * step - 6
-        let high = CGFloat(max(0, actions.count - 1 - originIndex)) * step + 6
+        let high = CGFloat(max(0, shown.count - 1 - originIndex)) * step + 6
         return max(low, min(high, raw))
     }
 
@@ -325,13 +349,13 @@ struct ExtensionActionRow: View {
     }
 
     private func handleDragChanged(id: String, index: Int, translation: CGSize) {
-        let count = actions.count
+        let count = shown.count
         guard count > 1 else { return }
         if draggingID == nil {
             guard abs(translation.width) >= 4 else { return }
             dragToken += 1
             draggingID = id
-            originIndex = actions.firstIndex(where: { $0.id == id }) ?? index
+            originIndex = shown.firstIndex(where: { $0.id == id }) ?? index
             targetIndex = originIndex
         }
         guard draggingID == id else { return }
@@ -349,14 +373,14 @@ struct ExtensionActionRow: View {
     private func handleDragEnded(id: String, translation: CGSize) -> Bool {
         guard draggingID == id else { return false }
         let clamped = clampedTranslation(translation.width)
-        let source = actions.firstIndex(where: { $0.id == id }) ?? originIndex
-        let destination = max(0, min(actions.count - 1, targetIndex))
+        let source = shown.firstIndex(where: { $0.id == id }) ?? originIndex
+        let destination = max(0, min(shown.count - 1, targetIndex))
         let settleOffset = clamped - CGFloat(destination - source) * step
 
         if source != destination {
             // Save the new order without animation, keeping the dragged icon where it is on
             // screen, then spring what's left of the offset to zero.
-            var ids = actions.map(\.id)
+            var ids = shown.map(\.id)
             ids.insert(ids.remove(at: source), at: destination)
             extensions.reorderActions(ids)
             originIndex = destination
@@ -377,6 +401,57 @@ struct ExtensionActionRow: View {
             }
         }
         return true
+    }
+}
+
+/// The last button in a row of pinned extensions with more than fit: a menu of the others.
+struct ExtensionOverflowButton: View {
+    @Environment(BrowserState.self) private var state
+    @Environment(ExtensionManager.self) private var extensions
+    @Environment(\.accent) private var accent
+    let actions: [ExtensionActionInfo]
+    @State private var anchor = MenuAnchorBox()
+    @State private var hovering = false
+
+    var body: some View {
+        let panelOpen = actions.contains(where: \.panelOpen)
+        let badged = actions.contains { !$0.badge.isEmpty }
+        Button {
+            guard let view = anchor.view else { return }
+            PageContextMenu.present(TuffMenuItem.menu(items(anchoredTo: view)), from: view, placement: .below, in: state)
+        } label: {
+            Image(systemName: "chevron.right.2")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(.primary.opacity(hovering ? 0.9 : 0.65))
+                .frame(width: ExtensionActionRow.slotWidth, height: 28)
+                .overlay(alignment: .bottomTrailing) {
+                    if badged {
+                        Circle().fill(.red).frame(width: 6, height: 6).offset(x: -3, y: -3)
+                    }
+                }
+                .background(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(panelOpen ? AnyShapeStyle(accent.opacity(hovering ? 0.34 : 0.26)) : AnyShapeStyle(.primary.opacity(hovering ? 0.12 : 0.06)))
+                )
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(SquishButtonStyle())
+        .menuAnchor(anchor)
+        .onHover { hovering = $0 }
+        .animation(Motion.quick, value: hovering)
+        .help(actions.count == 1 ? "1 more extension" : "\(actions.count) more extensions")
+        .accessibilityLabel(Text("More extensions"))
+    }
+
+    private func items(anchoredTo view: NSView) -> [NSMenuItem] {
+        actions.map { action in
+            let title = action.badge.isEmpty ? action.name : "\(action.name)  (\(action.badge))"
+            let item = TuffMenuItem(title, checked: action.panelOpen, enabled: action.enabled) {
+                extensions.performAction(id: action.id, anchoredTo: view)
+            }
+            item.image = action.icon ?? NSImage(systemSymbolName: "puzzlepiece.extension.fill", accessibilityDescription: nil)
+            return item
+        }
     }
 }
 
