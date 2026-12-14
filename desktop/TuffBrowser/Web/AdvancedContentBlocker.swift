@@ -97,9 +97,14 @@ final class AdvancedContentBlocker {
         var cosmetic = HostIndex()
     }
 
-    private var sources: Sources?
-    /// Generic element hiding (`GenericHiding`), made from the filter lists rather than uBO Lite's.
-    private var generic: String?
+    /// Retained only when there is no disk cache folder (tests); in production the ~2.6 MB of raw
+    /// JS strings are dropped right after building `WKUserScript`s and reloaded from `folder` if
+    /// ad-block settings change.
+    private var retainedSources: Sources?
+    private var retainedGeneric: String?
+    /// Per-host scriptlet index kept in memory for `wanted(for:top:)`.
+    private var needs: Needs?
+    private var genericAvailable = false
     /// "generic", "main", "everywhere", "isolated", "cosmetic".
     private var scripts: [String: WKUserScript] = [:]
     private static let order = ["generic", "everywhere", "main", "isolated", "cosmetic"]
@@ -115,13 +120,14 @@ final class AdvancedContentBlocker {
     private var settingsKey = ""
     private var cacheRevision = 0
     private var genericRevision = 0
+    private var reloadRevision = 0
     private static let cacheQueue = DispatchQueue(label: "Tuff.AdvancedContentBlocker.cache", qos: .utility)
     private static let webPatterns = ["http://*/*", "https://*/*"]
 
     private var enabled: Bool { AppSettings.shared.privacy.blockAds }
 
     /// Whether the generic hiding script is in place: without it, lists made for it hide much less.
-    var hasGeneric: Bool { generic != nil }
+    var hasGeneric: Bool { genericAvailable }
 
     func start(in folder: URL, then ready: @escaping () -> Void = {}) {
         guard !started else { return }
@@ -133,16 +139,17 @@ final class AdvancedContentBlocker {
             let generic = try? String(contentsOf: folder.appendingPathComponent("generic.js"), encoding: .utf8)
             DispatchQueue.main.async {
                 guard let self else { return }
-                var changed = false
-                if let sources, self.cacheRevision == revision, self.sources == nil {
-                    self.sources = sources
-                    changed = true
+                let useSources: Sources? = (self.cacheRevision == revision && self.needs == nil && self.scripts["main"] == nil) ? sources : nil
+                let useGeneric: String? = (self.genericRevision == genericRevision && !self.genericAvailable) ? generic : nil
+                if let useSources {
+                    self.needs = useSources.needs
                 }
-                if let generic, !generic.isEmpty, self.genericRevision == genericRevision, self.generic == nil {
-                    self.generic = generic
-                    changed = true
+                if let useGeneric, !useGeneric.isEmpty {
+                    self.genericAvailable = true
                 }
-                if changed { self.rebuildScripts() }
+                if useSources != nil || (useGeneric != nil && !useGeneric!.isEmpty) {
+                    self.applyBuiltScripts(sources: useSources, generic: useGeneric, replaceAll: false)
+                }
                 ready()
             }
         }
@@ -175,7 +182,7 @@ final class AdvancedContentBlocker {
     /// Before a frame inside a tab's page navigates: adds the scripts that have something for
     /// the frame's own site.
     func prepareFrame(_ controller: WKUserContentController, for url: URL, in page: URL?) {
-        guard enabled, !skipped.contains(controller), sources?.needs != nil else { return }
+        guard enabled, !skipped.contains(controller), needs != nil else { return }
         apply(wanted(for: url, top: page?.host), to: controller, trimming: false)
     }
 
@@ -187,7 +194,7 @@ final class AdvancedContentBlocker {
     #if DEBUG
     func debugNames(of controller: WKUserContentController) -> [String] {
         let names = (attached.object(forKey: controller) as? Set<String>) ?? []
-        return Self.order.filter(names.contains) + (sources?.needs == nil ? ["(no index)"] : [])
+        return Self.order.filter(names.contains) + (needs == nil ? ["(no index)"] : [])
     }
     #endif
 
@@ -197,7 +204,7 @@ final class AdvancedContentBlocker {
 
     /// The scripts with something for a frame at `url` in a page at `top` (nil: the page itself).
     private func wanted(for url: URL, top: String?) -> Set<String> {
-        guard Self.canRemove, let needs = sources?.needs, let host = url.host?.lowercased(), !host.isEmpty else { return everything }
+        guard Self.canRemove, let needs, let host = url.host?.lowercased(), !host.isEmpty else { return everything }
         let top = top?.lowercased()
         // As `location.pathname` has it.
         let path = url.path(percentEncoded: true)
@@ -228,15 +235,36 @@ final class AdvancedContentBlocker {
     func settingsChanged() {
         let key = "\(enabled)|\(AppSettings.shared.privacy.adBlockAllowlist.joined(separator: ","))"
         guard key != settingsKey else { return }
-        if !enabled { skipped.removeAllObjects() }
-        rebuildScripts()
+        if !enabled {
+            skipped.removeAllObjects()
+            detachAllScripts()
+            settingsKey = key
+            return
+        }
+        if let folder {
+            reloadRevision += 1
+            let revision = reloadRevision
+            Self.cacheQueue.async { [weak self] in
+                let sources = Self.read(from: folder)
+                let generic = try? String(contentsOf: folder.appendingPathComponent("generic.js"), encoding: .utf8)
+                DispatchQueue.main.async {
+                    guard let self, self.reloadRevision == revision else { return }
+                    self.needs = sources?.needs ?? self.needs
+                    self.genericAvailable = generic.map { !$0.isEmpty } ?? false
+                    self.applyBuiltScripts(sources: sources, generic: generic, replaceAll: true)
+                }
+            }
+        } else {
+            applyBuiltScripts(sources: retainedSources, generic: retainedGeneric, replaceAll: true)
+        }
     }
 
     func activate(_ sources: Sources) {
         cacheRevision += 1
-        self.sources = sources
+        needs = sources.needs
         settingsKey = ""
-        rebuildScripts()
+        if folder == nil { retainedSources = sources }
+        applyBuiltScripts(sources: sources, generic: nil, replaceAll: false)
         if let folder {
             Self.cacheQueue.async { Self.save(sources, to: folder) }
         }
@@ -246,9 +274,10 @@ final class AdvancedContentBlocker {
     /// The generic hiding script that goes with the content rule lists now in use (nil: none).
     func activate(generic script: String?) {
         genericRevision += 1
-        generic = script
+        genericAvailable = script.map { !$0.isEmpty } ?? false
         settingsKey = ""
-        rebuildScripts()
+        if folder == nil { retainedGeneric = script }
+        applyBuiltScripts(sources: nil, generic: script ?? "", replaceAll: false)
         if let folder {
             Self.cacheQueue.async {
                 try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -262,7 +291,7 @@ final class AdvancedContentBlocker {
         }
     }
 
-    private func rebuildScripts() {
+    private func detachAllScripts() {
         for controller in controllers.allObjects {
             for name in (attached.object(forKey: controller) as? Set<String>) ?? [] {
                 if let script = scripts[name] { remove(script, from: controller) }
@@ -270,19 +299,53 @@ final class AdvancedContentBlocker {
         }
         attached.removeAllObjects()
         scripts = [:]
+    }
+
+    private func applyBuiltScripts(sources: Sources?, generic: String?, replaceAll: Bool) {
+        let updatedNames: Set<String>
+        if replaceAll {
+            updatedNames = Set(Self.order)
+        } else {
+            var set = Set<String>()
+            if sources != nil { set.formUnion(["everywhere", "main", "isolated", "cosmetic"]) }
+            if generic != nil { set.insert("generic") }
+            updatedNames = set
+        }
+        for controller in controllers.allObjects {
+            let have = (attached.object(forKey: controller) as? Set<String>) ?? []
+            let dropping = have.intersection(updatedNames)
+            guard !dropping.isEmpty else { continue }
+            for name in dropping {
+                if let script = scripts[name] { remove(script, from: controller) }
+            }
+            let remaining = have.subtracting(dropping)
+            if remaining.isEmpty {
+                attached.removeObject(forKey: controller)
+            } else {
+                attached.setObject(remaining as NSSet, forKey: controller)
+            }
+        }
+        for name in updatedNames { scripts.removeValue(forKey: name) }
+
         settingsKey = "\(enabled)|\(AppSettings.shared.privacy.adBlockAllowlist.joined(separator: ","))"
-        guard enabled else { return }
+        guard enabled else {
+            detachAllScripts()
+            return
+        }
         let guardPrefix = Self.allowlistGuard(AppSettings.shared.privacy.adBlockAllowlist)
         #if DEBUG
         let disabled = Set((ProcessInfo.processInfo.environment["TUFF_BLOCKER_DISABLE"] ?? "").split(separator: ",").map(String.init))
         #endif
-        let entries: [(name: String, source: String, world: WKContentWorld)] = [
-            (name: "generic", source: generic ?? "", world: WebEngine.scriptWorld),
-            (name: "everywhere", source: sources?.everywhere ?? "", world: WKContentWorld.page),
-            (name: "main", source: sources?.main ?? "", world: WKContentWorld.page),
-            (name: "isolated", source: sources?.isolated ?? "", world: WebEngine.scriptWorld),
-            (name: "cosmetic", source: sources?.cosmetic ?? "", world: WebEngine.scriptWorld),
-        ]
+        var entries: [(name: String, source: String, world: WKContentWorld)] = []
+        if let generic {
+            entries.append((name: "generic", source: generic, world: WebEngine.scriptWorld))
+        }
+        if let sources {
+            entries.append((name: "everywhere", source: sources.everywhere, world: WKContentWorld.page))
+            entries.append((name: "main", source: sources.main, world: WKContentWorld.page))
+            entries.append((name: "isolated", source: sources.isolated, world: WebEngine.scriptWorld))
+            entries.append((name: "cosmetic", source: sources.cosmetic, world: WebEngine.scriptWorld))
+        }
         for entry in entries where !entry.source.isEmpty {
             #if DEBUG
             // `main` off takes what it gives every site with it.
