@@ -107,6 +107,8 @@ final class TuffWebView: WKWebView {
     /// extra link actions, and extensions' items. Returns the extensions' items (for `menus.onShown`).
     private func addTuffItems(to menu: NSMenu, element: AnyObject? = nil) -> [(extensionID: String, items: [NSMenuItem])] {
         let linkURL = Self.linkURL(element) ?? lastContextLinkURL ?? tab?.hoveredLink
+        // "Open Link" does what clicking the link does, so it is left out.
+        menu.items.removeAll { $0.identifier?.rawValue == "WKMenuItemIdentifierOpenLink" }
         // "New Window" requests land in `createWebViewWith`, which opens a tab — so say so.
         for item in menu.items {
             switch item.identifier?.rawValue {
