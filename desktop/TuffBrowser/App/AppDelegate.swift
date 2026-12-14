@@ -105,10 +105,10 @@ final class AppDelegate: NSObject {
     }
 
     /// Opens Settings at `tab`, or with nil, at the page you last had open. `site` opens
-    /// Websites on one site's settings.
-    func showSettings(tab: SettingsTab? = nil, site: String? = nil) {
+    /// Websites on one site's settings; `anchor` scrolls to one setting (see `SettingsTarget`).
+    func showSettings(tab: SettingsTab? = nil, anchor: String? = nil, site: String? = nil) {
         if settingsWindow == nil { settingsWindow = SettingsWindowController(state: mainState) }
-        settingsWindow?.show(tab, site: site)
+        settingsWindow?.show(tab, anchor: anchor, site: site)
         NSApp.activate(ignoringOtherApps: true)
     }
 

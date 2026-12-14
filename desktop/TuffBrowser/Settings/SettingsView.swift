@@ -152,8 +152,8 @@ final class SettingsWindowController: NSObject, @unchecked Sendable {
 
     /// Shows `tab`, or with nil, the page that was showing last (⌘, works like Safari's).
     /// With `site`, Websites opens on that site's settings.
-    func show(_ tab: SettingsTab?, site: String? = nil) {
-        if let tab { router.go(tab, site: site) }
+    func show(_ tab: SettingsTab?, anchor: String? = nil, site: String? = nil) {
+        if let tab { router.go(tab, anchor: anchor, site: site) }
         let wasVisible = window.isVisible
         window.makeKeyAndOrderFront(nil)
         applyTheme()
@@ -1424,7 +1424,7 @@ struct ShortcutsPage: View {
             guard let submenu = top.submenu else { return nil }
             var list: [Shortcut] = []
             for item in submenu.items where !item.isSeparatorItem && !item.keyEquivalent.isEmpty {
-                let caps = Self.caps(for: item)
+                let caps = item.shortcutCaps
                 if let i = list.firstIndex(where: { $0.title == item.title }) {
                     list[i].keys.append(caps)
                 } else {
@@ -1488,32 +1488,6 @@ struct ShortcutsPage: View {
                     }
                 }
             }
-        }
-    }
-
-    private static func caps(for item: NSMenuItem) -> [String] {
-        var caps: [String] = []
-        let m = item.keyEquivalentModifierMask
-        if m.contains(.control) { caps.append("⌃") }
-        if m.contains(.option) { caps.append("⌥") }
-        if m.contains(.shift) { caps.append("⇧") }
-        if m.contains(.command) { caps.append("⌘") }
-        caps.append(keyName(item.keyEquivalent))
-        return caps
-    }
-
-    private static func keyName(_ key: String) -> String {
-        guard let scalar = key.unicodeScalars.first else { return key }
-        switch Int(scalar.value) {
-        case NSUpArrowFunctionKey: return "↑"
-        case NSDownArrowFunctionKey: return "↓"
-        case NSLeftArrowFunctionKey: return "←"
-        case NSRightArrowFunctionKey: return "→"
-        case 0x09: return "⇥"
-        case 0x0D: return "↩"
-        case 0x1B: return "⎋"
-        case 0x20: return "Space"
-        default: return key.uppercased()
         }
     }
 

@@ -11,6 +11,8 @@ struct Suggestion: Identifiable, Equatable {
         case keyword(String)
         /// Instant calculator / unit conversion result; choosing copies `value`.
         case copy(value: String, display: String)
+        /// A menu command, a space or a Settings page (`CommandActions`).
+        case action(CommandAction)
     }
 
     let id: String
@@ -19,6 +21,8 @@ struct Suggestion: Identifiable, Equatable {
     let subtitle: String
     let symbol: String
     var icon: NSImage?
+    /// The keyboard shortcut that does the same, shown as a `KeyHint`.
+    var shortcut: String?
 
     static func == (a: Suggestion, b: Suggestion) -> Bool { a.id == b.id }
 
@@ -125,6 +129,8 @@ struct CommandBarView: View {
     @State private var keywordEntered = false
     /// Which onInputChanged the suggestions showing answer, so a late answer can't replace a newer one.
     @State private var keywordRequest = 0
+    /// What the command bar can do (`CommandActions`), gathered when it opens.
+    @State private var actions: [CommandAction] = []
 
     /// The completion shown, selected, after the typed text.
     private var completionSuffix: String? {
@@ -249,6 +255,7 @@ struct CommandBarView: View {
         .animation(Motion.quick, value: items.count)
         .onAppear {
             if settings.mods.bangs { BangStore.shared.prepare() }
+            if mode != .splitTab { actions = CommandActions.all(state: state) }
             if mode == .editCurrent, let url = state.selectedTab?.url {
                 text = url.absoluteString
                 initialText = text
@@ -372,6 +379,9 @@ struct CommandBarView: View {
             NSPasteboard.general.clearContents()
             NSPasteboard.general.setString(value, forType: .string)
             state.show(Toast(symbol: "doc.on.doc", text: "Copied \(display)"))
+        case .action(let action):
+            // After the bar has gone, so a command that opens it again (New Split View) can.
+            DispatchQueue.main.async { action.run() }
         }
     }
 
@@ -483,6 +493,21 @@ struct CommandBarView: View {
                 items.append(Suggestion(id: "search:" + query, kind: .search(query), title: query, subtitle: "Search \(engine.label)", symbol: "magnifyingglass"))
             } else {
                 items.append(Suggestion(id: "go:" + resolved.absoluteString, kind: .go(resolved), title: query, subtitle: "Open", symbol: "arrow.up.right"))
+            }
+        }
+
+        // Commands, spaces and Settings pages the query names ("reader", "settings: passwords").
+        if bang == nil, !actions.isEmpty {
+            let found = CommandActions.matches(query, in: actions, limit: 3).map { action in
+                Suggestion(
+                    id: "action:" + action.id, kind: .action(action), title: action.title,
+                    subtitle: action.subtitle, symbol: action.symbol, shortcut: action.shortcut
+                )
+            }
+            if let first = found.first, case .action(let action) = first.kind, CommandActions.isExact(action, for: query) {
+                items.insert(contentsOf: found, at: 0)
+            } else {
+                items.append(contentsOf: found)
             }
         }
 
@@ -727,6 +752,9 @@ struct SuggestionRow: View {
                     .lineLimit(1)
             }
             Spacer(minLength: 0)
+            if let shortcut = item.shortcut {
+                KeyHint(shortcut)
+            }
             if selected, let onRemove {
                 IconButton(symbol: "xmark", size: 9, weight: .bold, side: 20, help: "Remove from History  ⇧⌫", action: onRemove)
                     .transition(.opacity)
