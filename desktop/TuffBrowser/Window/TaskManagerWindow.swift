@@ -226,6 +226,12 @@ final class TaskManagerModel: @unchecked Sendable {
         let knownPID: pid_t?
     }
 
+    private struct SidePanelSnapshot: Sendable {
+        let extensionID: String
+        let title: String
+        let pid: pid_t?
+    }
+
     func refresh() {
         guard !refreshing else { return }
         refreshing = true
@@ -238,7 +244,11 @@ final class TaskManagerModel: @unchecked Sendable {
         var gpuPID: pid_t?
 
         for browser in states {
-            for tab in browser.allTabs where tab.isAwake {
+            var candidates = browser.allTabs
+            if let peek = browser.peekTab, !candidates.contains(where: { $0.id == peek.id }) {
+                candidates.append(peek)
+            }
+            for tab in candidates where tab.isAwake {
                 guard let webView = tab.webView else { continue }
                 let pid = ProcessMemory.webContentPID(of: webView)
                 if networkPID == nil { networkPID = ProcessMemory.networkProcessPID(of: webView) }
@@ -246,7 +256,12 @@ final class TaskManagerModel: @unchecked Sendable {
 
                 let host = (webView.url ?? tab.url)?.host(percentEncoded: false)
                     ?? (webView.url ?? tab.url)?.absoluteString ?? ""
-                let spaceName = browser.isPrivate ? "Incognito" : browser.space(containing: tab)?.name
+                let spaceName: String?
+                if browser.peekTab?.id == tab.id {
+                    spaceName = "Peek"
+                } else {
+                    spaceName = browser.isPrivate ? "Incognito" : browser.space(containing: tab)?.name
+                }
                 let subtitle: String
                 if let spaceName, !spaceName.isEmpty, !host.isEmpty {
                     subtitle = "\(host) · \(spaceName)"
@@ -265,6 +280,20 @@ final class TaskManagerModel: @unchecked Sendable {
             }
         }
         liveTabs = nextLiveTabs
+
+        var sidePanelSnapshot: SidePanelSnapshot?
+        var sidePanelIcon: NSImage?
+        if let panelHost = SidePanelManager.shared.host {
+            let panelPID = ProcessMemory.webContentPID(of: panelHost.webView)
+            if networkPID == nil { networkPID = ProcessMemory.networkProcessPID(of: panelHost.webView) }
+            if gpuPID == nil { gpuPID = ProcessMemory.gpuProcessPID(of: panelHost.webView) }
+            sidePanelSnapshot = SidePanelSnapshot(
+                extensionID: panelHost.extensionID,
+                title: SidePanelManager.shared.title(for: panelHost.extensionID),
+                pid: panelPID
+            )
+            sidePanelIcon = SidePanelManager.shared.icon(for: panelHost.extensionID)
+        }
 
         let extManager = ExtensionManager.shared
         var extSnapshots: [ExtensionSnapshot] = []
@@ -354,6 +383,13 @@ final class TaskManagerModel: @unchecked Sendable {
                 for name in ext.displayNames {
                     nameToExtIDs[name, default: []].append(ext.id)
                 }
+            }
+
+            var sidePanelDistinctPID: pid_t?
+            if let panel = sidePanelSnapshot, let pid = panel.pid, !claimedPIDs.contains(pid) {
+                sidePanelDistinctPID = pid
+                claimedPIDs.insert(pid)
+                _ = sampleFor(pid)
             }
 
             var extraWebContent: [(pid: pid_t, name: String)] = []
@@ -449,6 +485,22 @@ final class TaskManagerModel: @unchecked Sendable {
                         cpuPercent: cpuFor(pid),
                         isSharedProcess: false,
                         isSleeping: pid == nil
+                    ))
+                }
+
+                if let panel = sidePanelSnapshot, let pid = sidePanelDistinctPID, let s = samples[pid] {
+                    rows.append(TaskEntry(
+                        id: "sidepanel:\(panel.extensionID)",
+                        kind: .extensionProcess(extensionID: panel.extensionID),
+                        title: panel.title,
+                        subtitle: "Extension · Side Panel",
+                        icon: sidePanelIcon ?? extIcons[panel.extensionID],
+                        symbol: "sidebar.right",
+                        pid: pid,
+                        memoryBytes: s.footprintBytes,
+                        cpuPercent: cpuFor(pid),
+                        isSharedProcess: false,
+                        isSleeping: false
                     ))
                 }
 
