@@ -2243,6 +2243,20 @@ final class ExtensionCookieAccessTests: XCTestCase {
     func testSameSiteRecordIsBackedUp() {
         XCTAssertTrue(BackupItem.extensions.paths.contains(ExtensionCookieAccess.fileName))
     }
+
+    func testSameSitePolicyClassificationIgnoresNone() {
+        XCTAssertTrue(ExtensionCookieAccess.isRestrictiveSameSite(.sameSiteLax))
+        XCTAssertTrue(ExtensionCookieAccess.isRestrictiveSameSite(.sameSiteStrict))
+        XCTAssertFalse(ExtensionCookieAccess.isRestrictiveSameSite(nil))
+        XCTAssertFalse(ExtensionCookieAccess.isRestrictiveSameSite(HTTPCookieStringPolicy(rawValue: "none")))
+        XCTAssertFalse(ExtensionCookieAccess.isRestrictiveSameSite(HTTPCookieStringPolicy(rawValue: "None")))
+
+        XCTAssertTrue(ExtensionCookieAccess.isUnrestrictedSameSite(nil))
+        XCTAssertTrue(ExtensionCookieAccess.isUnrestrictedSameSite(HTTPCookieStringPolicy(rawValue: "none")))
+        XCTAssertTrue(ExtensionCookieAccess.isUnrestrictedSameSite(HTTPCookieStringPolicy(rawValue: "None")))
+        XCTAssertFalse(ExtensionCookieAccess.isUnrestrictedSameSite(.sameSiteLax))
+        XCTAssertFalse(ExtensionCookieAccess.isUnrestrictedSameSite(.sameSiteStrict))
+    }
 }
 
 /// The 0.5.3 crash: an extension page's configuration related to a page in another profile's store (WebKit's

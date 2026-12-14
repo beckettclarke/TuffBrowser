@@ -41,8 +41,37 @@ final class ExtensionCookieAccess: NSObject, WKHTTPCookieStoreObserver {
 
     static let fileName = "extension-cookie-samesite.json"
     private let file = Paths.appSupport.appendingPathComponent(ExtensionCookieAccess.fileName)
-    private lazy var relaxed: [Relaxed] = (try? Data(contentsOf: file))
-        .flatMap { try? JSONDecoder().decode([Relaxed].self, from: $0) } ?? []
+    private lazy var relaxed: [Relaxed] = {
+        let loaded = (try? Data(contentsOf: file))
+            .flatMap { try? JSONDecoder().decode([Relaxed].self, from: $0) } ?? []
+        let cleaned = loaded.filter { Self.isRestrictiveSameSite(HTTPCookieStringPolicy(rawValue: $0.policy)) }
+        if cleaned.count != loaded.count {
+            let file = self.file
+            Self.saveQueue.async {
+                if cleaned.isEmpty {
+                    try? FileManager.default.removeItem(at: file)
+                } else if let data = try? JSONEncoder().encode(cleaned) {
+                    try? data.write(to: file, options: .atomic)
+                }
+            }
+        }
+        return cleaned
+    }()
+
+    /// Only `Lax` and `Strict` block extension pages from sending a site's cookies.
+    /// Newer macOS/CFNetwork reports `SameSite=None` as a non-nil `"none"` policy rather than `nil`,
+    /// so testing `!= nil` re-relaxed `None` cookies in an infinite `cookiesDidChange` loop.
+    static func isRestrictiveSameSite(_ policy: HTTPCookieStringPolicy?) -> Bool {
+        guard let raw = policy?.rawValue else { return false }
+        return raw.caseInsensitiveCompare("lax") == .orderedSame
+            || raw.caseInsensitiveCompare("strict") == .orderedSame
+    }
+
+    /// Whether a cookie currently has no SameSite restriction (`nil` or `"none"`).
+    static func isUnrestrictedSameSite(_ policy: HTTPCookieStringPolicy?) -> Bool {
+        guard let raw = policy?.rawValue else { return true }
+        return raw.caseInsensitiveCompare("none") == .orderedSame
+    }
 
     private func saveRelaxed() {
         let snapshot = relaxed
@@ -109,19 +138,26 @@ final class ExtensionCookieAccess: NSObject, WKHTTPCookieStoreObserver {
     /// Puts back the SameSite of cookies whose site no loaded extension pairs any more. A cookie the
     /// site has set again since (with a SameSite of its own, or a new value) is left as it is.
     private func restoreUnpaired() {
-        let orphans = relaxed.filter { !isPaired(domain: $0.domain) }
-        guard !orphans.isEmpty else { return }
+        let orphans = relaxed.filter {
+            !isPaired(domain: $0.domain) && Self.isRestrictiveSameSite(HTTPCookieStringPolicy(rawValue: $0.policy))
+        }
+        guard !orphans.isEmpty else {
+            let before = relaxed.count
+            relaxed.removeAll { !isPaired(domain: $0.domain) }
+            if relaxed.count != before { saveRelaxed() }
+            return
+        }
         relaxed.removeAll { !isPaired(domain: $0.domain) }
         saveRelaxed()
         for store in DataStores.all where store.isPersistent {
             let cookieStore = store.httpCookieStore
             cookieStore.getAllCookies { cookies in
-                for cookie in cookies where cookie.sameSitePolicy == nil {
+                for cookie in cookies where Self.isUnrestrictedSameSite(cookie.sameSitePolicy) {
                     guard let original = orphans.first(where: {
                         $0.name == cookie.name && $0.domain == cookie.domain && $0.path == cookie.path
                     }) else { continue }
                     var properties = cookie.properties ?? [:]
-                    properties[.sameSitePolicy] = original.policy
+                    properties[.sameSitePolicy] = HTTPCookieStringPolicy(rawValue: original.policy)
                     if let restored = HTTPCookie(properties: properties) { cookieStore.setCookie(restored) }
                 }
             }
@@ -181,11 +217,12 @@ final class ExtensionCookieAccess: NSObject, WKHTTPCookieStoreObserver {
             cookieStore.getAllCookies { [weak self] cookies in
                 guard let self else { return }
                 var recorded = false
-                for cookie in cookies where cookie.sameSitePolicy != nil && cookie.isSecure && self.isPaired(domain: cookie.domain) {
+                for cookie in cookies where Self.isRestrictiveSameSite(cookie.sameSitePolicy) && cookie.isSecure && self.isPaired(domain: cookie.domain) {
                     var properties = cookie.properties ?? [:]
                     properties.removeValue(forKey: .sameSitePolicy)
-                    guard let loosened = HTTPCookie(properties: properties) else { continue }
-                    let record = Relaxed(name: cookie.name, domain: cookie.domain, path: cookie.path, policy: cookie.sameSitePolicy!.rawValue)
+                    guard let loosened = HTTPCookie(properties: properties),
+                          let originalPolicy = cookie.sameSitePolicy?.rawValue else { continue }
+                    let record = Relaxed(name: cookie.name, domain: cookie.domain, path: cookie.path, policy: originalPolicy)
                     self.relaxed.removeAll { $0.name == record.name && $0.domain == record.domain && $0.path == record.path }
                     self.relaxed.append(record)
                     recorded = true
