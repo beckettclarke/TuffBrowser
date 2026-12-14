@@ -119,6 +119,8 @@ final class BrowserState {
     private static let closedTabLimit = 30
     /// Tabs closed for being left unviewed, oldest first (`TabArchive.swift`).
     @ObservationIgnored var archivedTabs: [ArchivedTab] = []
+    /// A link open in a card over the page (`Peek.swift`); in no space until it becomes a tab.
+    var peekTab: Tab?
     @ObservationIgnored private let saver = Debouncer(delay: 3, maximumWait: 10)
     /// Title-only changes on pinned tabs (unread counts, music players) save much less often.
     @ObservationIgnored private let titleSaver = Debouncer(delay: 15, maximumWait: 60)
@@ -214,6 +216,8 @@ final class BrowserState {
         memoryPressureSource?.cancel()
         memoryPressureSource = nil
         allTabs.forEach { $0.tearDown() }
+        peekTab?.tearDown()
+        peekTab = nil
         spaces.forEach { $0.tabs.removeAll(); $0.selectedTabID = nil }
         closedTabs.removeAll()
         archivedTabs.removeAll()
@@ -1852,6 +1856,10 @@ final class BrowserState {
             guard let self, self.commandBar == nil, let window = self.window else { return }
             if let prompt = self.prompt, prompt.host == .browser { return }
             if !self.isPrivate, Onboarding.shared.isShowing { return }
+            if let peek = self.peekTab {
+                if let view = peek.webView, view.window === window { window.makeFirstResponder(view) }
+                return
+            }
             if self.findVisible, let editor = window.firstResponder as? NSTextView, editor.isFieldEditor,
                (editor.delegate as? NSTextField)?.identifier?.rawValue == Self.findFieldIdentifier { return }
             // Reader mode's article, or a PDF in Tuff's viewer, takes the keys (arrows, ⌘C,

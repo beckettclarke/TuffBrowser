@@ -92,6 +92,16 @@ extension Tab: WKNavigationDelegate {
             return
         }
 
+        // Shift-click: the link in a card over the page (Peek). Not for a jump within this page.
+        if isLink, let browser, browser.peekTab !== self,
+           navigationAction.modifierFlags.intersection([.shift, .command, .option, .control]) == .shift,
+           navigationAction.buttonNumber <= 1, ["http", "https"].contains(url.scheme?.lowercased() ?? ""),
+           !Self.isSamePage(url, as: webView.url) {
+            decisionHandler(.cancel, preferences)
+            browser.peek(url, from: self)
+            return
+        }
+
         // ⌘-click or middle-click opens a background tab.
         let wantsNewTab = navigationAction.modifierFlags.contains(.command) || navigationAction.buttonNumber == 4
         if isLink, wantsNewTab, let browser {

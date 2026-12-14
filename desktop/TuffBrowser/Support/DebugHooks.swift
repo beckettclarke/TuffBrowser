@@ -226,6 +226,14 @@ enum DebugHooks {
             state.toggleSidebar()
         case "peek":
             state.setPeeking(argument != "off")
+        case "peeklink":
+            // peeklink <url>|close|tab|split — Peek: a link in a card over the page.
+            switch argument {
+            case "close": state.closePeek()
+            case "tab": state.openPeekAsTab()
+            case "split": state.openPeekAsTab(split: true)
+            default: if let url = URL(string: argument) { state.peek(url, from: state.selectedTab) }
+            }
         case "space":
             state.switchSpace(to: Int(argument) ?? 0)
         case "newspace":
@@ -1279,12 +1287,13 @@ enum DebugHooks {
                 log("download \(item.filename) state=\(item.state) dest=\(item.destination?.path ?? "-") bytes=\(item.bytesReceived)")
             }
         case "click":
-            // click x y — a real mouse click delivered through the window's event path.
+            // click x y [shift] — a real mouse click delivered through the window's event path.
             let xy = argument.split(separator: " ").compactMap { Double($0) }
+            let clickFlags: NSEvent.ModifierFlags = argument.hasSuffix(" shift") ? .shift : []
             if xy.count == 2, let window = state.window {
                 for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
                     if let event = NSEvent.mouseEvent(
-                        with: type, location: NSPoint(x: xy[0], y: xy[1]), modifierFlags: [],
+                        with: type, location: NSPoint(x: xy[0], y: xy[1]), modifierFlags: clickFlags,
                         timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
                         context: nil, eventNumber: 0, clickCount: 1, pressure: 1
                     ) {

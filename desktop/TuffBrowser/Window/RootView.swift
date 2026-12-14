@@ -66,6 +66,13 @@ struct RootView: View {
                 }
             }
 
+            if let peek = state.peekTab {
+                PeekOverlay(tab: peek)
+                    .id(ObjectIdentifier(peek))
+                    .transition(.opacity)
+                    .zIndex(9.5)
+            }
+
             if let mode = state.commandBar {
                 if horizontal, pillFrame != .zero {
                     // Horizontal tabs: type in the address bar itself.

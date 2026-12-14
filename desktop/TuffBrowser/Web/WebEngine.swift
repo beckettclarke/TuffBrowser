@@ -127,6 +127,14 @@ final class TuffWebView: WKWebView {
             menu.insertItem(splitItem, at: insertAt)
             insertAt += 1
 
+            if ["http", "https"].contains(linkURL.scheme?.lowercased() ?? ""), tab?.browser?.peekTab !== tab {
+                let peekItem = NSMenuItem(title: "Open Link in Peek", action: #selector(openContextLinkInPeek(_:)), keyEquivalent: "")
+                peekItem.target = self
+                peekItem.representedObject = linkURL
+                menu.insertItem(peekItem, at: insertAt)
+                insertAt += 1
+            }
+
             let incognitoItem = NSMenuItem(title: "Open Link in Incognito Window", action: #selector(openContextLinkInIncognito(_:)), keyEquivalent: "")
             incognitoItem.target = self
             incognitoItem.representedObject = linkURL
@@ -335,6 +343,11 @@ final class TuffWebView: WKWebView {
         let url = AppSettings.shared.mods.stripTrackingParams ? TrackingParameters.cleaned(rawURL) : rawURL
         let created = browser.newTab(url: url, select: false, after: tab)
         browser.split(with: created)
+    }
+
+    @objc private func openContextLinkInPeek(_ sender: NSMenuItem) {
+        guard let url = sender.representedObject as? URL, let tab, let browser = tab.browser else { return }
+        browser.peek(url, from: tab)
     }
 
     @objc private func openContextLinkInIncognito(_ sender: NSMenuItem) {

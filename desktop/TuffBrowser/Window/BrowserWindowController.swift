@@ -393,6 +393,18 @@ final class BrowserWindowController: NSObject, @unchecked Sendable {
         if !ExtensionDebugger.isSynthetic(event), let webView = window.firstResponder as? TuffWebView {
             webView.lastUserInteractionAt = ProcessInfo.processInfo.systemUptime
         }
+        // Peek: Esc closes the card, ⌘↩ keeps it as a tab, ⇧⌘↩ puts it in split view.
+        if state.peekTab != nil, state.commandBar == nil, state.prompt == nil, state.pageContextMenu == nil {
+            let keys = event.modifierFlags.intersection([.command, .shift, .option, .control])
+            if event.keyCode == 53, keys.isEmpty {
+                state.closePeek()
+                return nil
+            }
+            if event.keyCode == 36 || event.keyCode == 76, keys == .command || keys == [.command, .shift] {
+                state.openPeekAsTab(split: keys.contains(.shift))
+                return nil
+            }
+        }
         if event.keyCode == 53, state.commandBar == nil, state.prompt == nil, state.pageContextMenu == nil { // Esc
             if state.findVisible {
                 state.closeFind()
