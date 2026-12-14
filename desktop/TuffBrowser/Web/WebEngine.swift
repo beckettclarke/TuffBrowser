@@ -151,6 +151,7 @@ final class TuffWebView: WKWebView {
                     let entry = NSMenuItem(title: space.name, action: #selector(openContextLinkInSpace(_:)), keyEquivalent: "")
                     entry.target = self
                     entry.representedObject = ContextSpaceLink(url: linkURL, spaceID: space.id)
+                    entry.image = NSImage(systemSymbolName: space.icon, accessibilityDescription: space.name)
                     sub.addItem(entry)
                 }
                 spaceParent.submenu = sub
