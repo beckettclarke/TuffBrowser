@@ -388,10 +388,8 @@ final class SidePanelHost: NSObject, WKNavigationDelegate, WKUIDelegate {
     }
 
     func tearDown() {
-        webView.stopLoading()
-        webView.navigationDelegate = nil
-        webView.uiDelegate = nil
         webView.removeFromSuperview()
+        WebEngine.closeWebView(webView)
     }
 
     // Like Chrome, the panel only ever shows the extension's own pages; a link to a website

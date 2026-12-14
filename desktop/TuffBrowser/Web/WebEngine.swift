@@ -476,14 +476,14 @@ enum WebEngine {
 
     // MARK: Caches
 
-    /// Tells WebKit this app is the user's main browser, once, before the first web view.
+    /// Tells WebKit this app is a multi-page browser without the unbounded back/forward process
+    /// retention of `PrimaryWebBrowser` (`2`).
     ///
-    /// WebKit sizes its caches by "cache model", and a third-party app gets the one meant for
-    /// an app that shows the odd web page: a small disk cache, a small in-memory cache of
-    /// decoded resources, and a short back / forward cache. Safari asks for the primary
-    /// browser model instead (`WKContextSetCacheModel`, private but long-standing API), which
-    /// keeps far more of the sites you revisit on hand. The setting is process-wide and the
-    /// context argument is unused. Skipped if this version of WebKit doesn't have it.
+    /// WebKit sizes its caches by "cache model": `0` (`DocumentViewer`) is for single-page embeds,
+    /// `1` (`DocumentBrowser`) keeps a moderate disk/decoded-resource cache and small back/forward
+    /// cache, and `2` (`PrimaryWebBrowser`) keeps large suspended cross-origin processes and view
+    /// snapshots alive for hours. `DocumentBrowser` keeps revisits fast without pinning hundreds of
+    /// megabytes of idle `SuspendedPageProxy` processes and unmapped snapshots.
     ///
     /// Two related switches were tried and deliberately left off: a spare web content process
     /// kept warm for the next tab, and a cache of the processes of sites just left. WebKit
@@ -493,9 +493,36 @@ enum WebEngine {
     private static let cacheModel: Void = {
         typealias SetCacheModel = @convention(c) (UnsafeRawPointer?, UInt32) -> Void
         guard let symbol = dlsym(dlopen(nil, RTLD_NOW), "WKContextSetCacheModel") else { return }
-        let primaryWebBrowser: UInt32 = 2
-        unsafeBitCast(symbol, to: SetCacheModel.self)(nil, primaryWebBrowser)
+        let documentBrowser: UInt32 = 1
+        unsafeBitCast(symbol, to: SetCacheModel.self)(nil, documentBrowser)
     }()
+
+    /// Shared `WKProcessPool` across standard web views so each `WKWebViewConfiguration()` does not
+    /// allocate its own C++ `WebProcessPool` and timer set (prewarming and process cache stay off).
+    private static let sharedProcessPool: AnyObject? = WKWebViewConfiguration().value(forKey: "processPool") as AnyObject?
+    private static let closeWebViewSelector = NSSelectorFromString("_close")
+    private static let clearBackForwardCacheSelector = NSSelectorFromString("_clearBackForwardCache")
+
+    /// Explicitly tears down a web view's `WebPageProxy`, back/forward list, and view snapshots
+    /// immediately rather than waiting for WebKit/autorelease cleanup.
+    static func closeWebView(_ view: WKWebView) {
+        view.stopLoading()
+        view.navigationDelegate = nil
+        view.uiDelegate = nil
+        (view as? TuffWebView)?.tab = nil
+        if view.responds(to: closeWebViewSelector) {
+            view.perform(closeWebViewSelector)
+        } else {
+            view.loadHTMLString("", baseURL: nil)
+        }
+    }
+
+    /// Drops suspended back/forward pages (and their parked `WebContent` processes) from `view`
+    /// without affecting the page currently on screen.
+    static func clearBackForwardCache(of view: WKWebView) {
+        guard view.responds(to: clearBackForwardCacheSelector) else { return }
+        view.perform(clearBackForwardCacheSelector)
+    }
 
     // MARK: Web views
 
@@ -509,6 +536,9 @@ enum WebEngine {
         let settings = AppSettings.shared
         _ = cacheModel
         let config = WKWebViewConfiguration()
+        if let pool = sharedProcessPool {
+            config.setValue(pool, forKey: "processPool")
+        }
         config.websiteDataStore = dataStore
         WebCryptoKey.attach(to: dataStore)
         config.applicationNameForUserAgent = userAgentApplicationName

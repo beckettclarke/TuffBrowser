@@ -773,15 +773,13 @@ final class Tab: NSObject, Identifiable {
             view.removeObserver(self, forKeyPath: Self.audioKeyPath)
             observingAudio = false
         }
-        view.stopLoading()
-        view.navigationDelegate = nil
-        view.uiDelegate = nil
         ExtensionDebugger.shared.webViewWillTearDown(view)
         ExtensionExternalMessaging.shared.pageGone(view)
         ExtensionContentScripts.shared.pageGone(view)
         ExtensionMenus.shared.pageGone(view)
         WebNotifications.pageGone(view)
         view.removeFromSuperview()
+        WebEngine.closeWebView(view)
         webView = nil
         pageAssistant = nil
         previewImage = nil

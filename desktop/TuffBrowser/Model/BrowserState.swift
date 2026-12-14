@@ -2037,6 +2037,10 @@ final class BrowserState {
     private func sleepForMemoryPressure(critical: Bool) {
         FaviconStore.shared.trimMemory()
         FaviconColors.trimMemory()
+        for tab in allTabs {
+            if !isOnScreen(tab) { tab.previewImage = nil }
+            if let view = tab.webView { WebEngine.clearBackForwardCache(of: view) }
+        }
         if !isPrivate {
             ExtensionManager.shared.checkMemoryPressure(critical: critical)
         }
@@ -2065,14 +2069,20 @@ final class BrowserState {
         }
     }
 
-    /// Unloads idle background tabs whose WebContent process has grown past the RAM-scaled ceiling.
+    /// Unloads idle background tabs whose WebContent process has grown past the RAM-scaled ceiling,
+    /// and evicts stale Back/Forward cache entries from awake tabs so suspended cross-origin
+    /// processes don't linger for hours.
     private func sleepHeavyBackgroundTabs() {
         let limit = Self.heavyBackgroundTabBytes(physicalMemory: ProcessInfo.processInfo.physicalMemory)
         let idleCutoff = Date().addingTimeInterval(-5 * 60)
+        let bfCacheCutoff = Date().addingTimeInterval(-10 * 60)
         let forceCutoff = Date().addingTimeInterval(-2 * 3600)
         for tab in allTabs where tab.isAwake && !isOnScreen(tab) && !tab.isBusy && tab.lastActive < idleCutoff {
-            guard let webView = tab.webView,
-                  let pid = ProcessMemory.webContentPID(of: webView),
+            guard let webView = tab.webView else { continue }
+            if tab.lastActive < bfCacheCutoff {
+                WebEngine.clearBackForwardCache(of: webView)
+            }
+            guard let pid = ProcessMemory.webContentPID(of: webView),
                   let bytes = ProcessMemory.physicalFootprint(pid: pid),
                   bytes >= limit else { continue }
             if tab.lastActive < forceCutoff {
