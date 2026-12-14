@@ -27,15 +27,25 @@ struct FilterListParser {
 
     typealias Rule = [String: Any]
 
+    private struct NetworkRuleKey: Hashable {
+        var urlFilter: String
+        var caseSensitive: Bool
+        var party: String?
+        var ifDomain: [String]
+        var unlessDomain: [String]
+        var resourceType: [String]
+        var loadContext: String?
+    }
+
     private var blocks: [Rule] = []
     private var exceptions: [Rule] = []
     private var important: [Rule] = []
     /// `@@…$document`: pages where nothing is blocked.
     private var pageExceptions: [Rule] = []
-    private var seenBlocks = Set<Data>()
-    private var seenExceptions = Set<Data>()
-    private var seenImportant = Set<Data>()
-    private var seenPageExceptions = Set<Data>()
+    private var seenBlocks = Set<NetworkRuleKey>()
+    private var seenExceptions = Set<NetworkRuleKey>()
+    private var seenImportant = Set<NetworkRuleKey>()
+    private var seenPageExceptions = Set<String>()
     /// Hosts excluded from generic element hiding (`@@||host^$generichide` / `$elemhide`).
     private var genericHideOff = Set<String>()
     private var genericSelectors: [String] = []
@@ -177,13 +187,17 @@ struct FilterListParser {
     private static let defaultTypes = ["script", "image", "style-sheet", "font", "media", "ping", "fetch", "websocket", "other", "subdocument"]
     private static let ignoredOptions: Set<String> = ["_", "stealth", "~stealth"]
 
-    /// Sorted keys canonicalize nested dictionaries; JSON keeps nested array order significant.
-    private static func appendUnique(_ rule: Rule, to rules: inout [Rule], seen: inout Set<Data>) {
-        guard let key = try? JSONSerialization.data(withJSONObject: rule, options: [.sortedKeys]) else {
-            rules.append(rule)
-            return
-        }
-        if seen.insert(key).inserted { rules.append(rule) }
+    private static func makeNetworkRule(_ key: NetworkRuleKey, action: [String: String]) -> Rule {
+        var trigger: [String: Any] = [
+            "url-filter": key.urlFilter,
+            "resource-type": key.resourceType,
+        ]
+        if key.caseSensitive { trigger["url-filter-is-case-sensitive"] = true }
+        if let party = key.party { trigger["load-type"] = [party] }
+        if !key.ifDomain.isEmpty { trigger["if-domain"] = key.ifDomain }
+        else if !key.unlessDomain.isEmpty { trigger["unless-domain"] = key.unlessDomain }
+        if let loadContext = key.loadContext { trigger["load-context"] = [loadContext] }
+        return ["trigger": trigger, "action": action]
     }
 
     private mutating func addNetwork(_ line: Substring) {
@@ -252,10 +266,9 @@ struct FilterListParser {
 
         // `@@…$document`: nothing is blocked on matching pages.
         if isException, types.contains("document") {
-            for regex in regexes {
-                Self.appendUnique(
-                    ["trigger": ["url-filter": ".*", "if-top-url": [regex]], "action": ["type": "ignore-previous-rules"]],
-                    to: &pageExceptions, seen: &seenPageExceptions
+            for regex in regexes where seenPageExceptions.insert(regex).inserted {
+                pageExceptions.append(
+                    ["trigger": ["url-filter": ".*", "if-top-url": [regex]], "action": ["type": "ignore-previous-rules"]]
                 )
             }
             types.remove("document")
@@ -267,43 +280,54 @@ struct FilterListParser {
         if types.isEmpty, !negatedTypes.isEmpty { resolved = Set(Self.defaultTypes).subtracting(negatedTypes) }
         guard !resolved.isEmpty else { stats.skipped += 1; return }
 
-        var base: [String: Any] = [:]
-        if caseSensitive { base["url-filter-is-case-sensitive"] = true }
-        if let party { base["load-type"] = [party] }
-        if !included.isEmpty { base["if-domain"] = included.map { "*" + $0 } }
-        else if !excluded.isEmpty { base["unless-domain"] = excluded.map { "*" + $0 } }
+        let ifDomain = included.isEmpty ? [] : included.map { "*" + $0 }
+        let unlessDomain = included.isEmpty && !excluded.isEmpty ? excluded.map { "*" + $0 } : []
 
-        var groups: [[String: Any]] = []
+        var groups: [(resourceType: [String], loadContext: String?)] = []
         let plain = resolved.subtracting(["document", "subdocument"]).sorted()
-        if !plain.isEmpty { groups.append(["resource-type": plain]) }
+        if !plain.isEmpty { groups.append((plain, nil)) }
         let top = resolved.contains("document")
         let child = resolved.contains("subdocument")
-        if top && child { groups.append(["resource-type": ["document"]]) }
-        else if top { groups.append(["resource-type": ["document"], "load-context": ["top-frame"]]) }
-        else if child { groups.append(["resource-type": ["document"], "load-context": ["child-frame"]]) }
+        if top && child { groups.append((["document"], nil)) }
+        else if top { groups.append((["document"], "top-frame")) }
+        else if child { groups.append((["document"], "child-frame")) }
 
         let action = ["type": isException ? "ignore-previous-rules" : "block"]
+        let exceptionAction = ["type": "ignore-previous-rules"]
         stats.networkFilters += 1
         for regex in regexes {
             for group in groups {
-                var trigger = base.merging(group) { _, new in new }
-                trigger["url-filter"] = regex
-                let rule: Rule = ["trigger": trigger, "action": action]
-                if isException { Self.appendUnique(rule, to: &exceptions, seen: &seenExceptions) }
-                else if isImportant { Self.appendUnique(rule, to: &important, seen: &seenImportant) }
-                else {
-                    Self.appendUnique(rule, to: &blocks, seen: &seenBlocks)
+                let key = NetworkRuleKey(
+                    urlFilter: regex,
+                    caseSensitive: caseSensitive,
+                    party: party,
+                    ifDomain: ifDomain,
+                    unlessDomain: unlessDomain,
+                    resourceType: group.resourceType,
+                    loadContext: group.loadContext
+                )
+                if isException {
+                    if seenExceptions.insert(key).inserted {
+                        exceptions.append(Self.makeNetworkRule(key, action: action))
+                    }
+                } else if isImportant {
+                    if seenImportant.insert(key).inserted {
+                        important.append(Self.makeNetworkRule(key, action: action))
+                    }
+                } else {
+                    if seenBlocks.insert(key).inserted {
+                        blocks.append(Self.makeNetworkRule(key, action: action))
+                    }
                     // WebKit forbids if-domain and unless-domain together. A later exception
                     // keeps a normal block from reaching the excluded domains.
                     if !included.isEmpty {
                         for domain in excluded {
-                            var exceptionTrigger = trigger
-                            exceptionTrigger.removeValue(forKey: "unless-domain")
-                            exceptionTrigger["if-domain"] = ["*" + domain]
-                            Self.appendUnique(
-                                ["trigger": exceptionTrigger, "action": ["type": "ignore-previous-rules"]],
-                                to: &exceptions, seen: &seenExceptions
-                            )
+                            var exceptionKey = key
+                            exceptionKey.unlessDomain = []
+                            exceptionKey.ifDomain = ["*" + domain]
+                            if seenExceptions.insert(exceptionKey).inserted {
+                                exceptions.append(Self.makeNetworkRule(exceptionKey, action: exceptionAction))
+                            }
                         }
                     }
                 }
@@ -651,7 +675,11 @@ struct FilterListParser {
         if !genericList.isEmpty {
             // Pages with a `$document` exception get no hiding either.
             let list = genericList + pageExceptions
-            if let data = try? JSONSerialization.data(withJSONObject: list), let json = String(data: data, encoding: .utf8) {
+            let json: String? = autoreleasepool {
+                guard let data = try? JSONSerialization.data(withJSONObject: list) else { return nil }
+                return String(data: data, encoding: .utf8)
+            }
+            if let json {
                 lists.append(json)
                 total += list.count
             }
@@ -661,7 +689,11 @@ struct FilterListParser {
             let chunk = shared[start..<min(start + room, shared.count)]
             let list = Array(chunk) + exceptions + important + pageExceptions
             // WebKit refuses an empty list (only generic hiding, which has its own, was given).
-            if !list.isEmpty, let data = try? JSONSerialization.data(withJSONObject: list), let json = String(data: data, encoding: .utf8) {
+            let json: String? = list.isEmpty ? nil : autoreleasepool {
+                guard let data = try? JSONSerialization.data(withJSONObject: list) else { return nil }
+                return String(data: data, encoding: .utf8)
+            }
+            if let json {
                 lists.append(json)
                 total += list.count
             }
