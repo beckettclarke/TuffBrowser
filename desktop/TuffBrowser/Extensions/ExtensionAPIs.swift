@@ -1058,6 +1058,9 @@ final class ExtensionAPIBridge {
         case ("menus", "registerItem"):
             ExtensionMenus.shared.registerItem(args, extensionID: context.uniqueIdentifier)
             finish(nil)
+        case ("menus", "noteTitle"):
+            ExtensionMenus.shared.noteTitle(args, extensionID: context.uniqueIdentifier)
+            finish(nil)
         case ("menus", "removeItem"):
             ExtensionMenus.shared.removeItem(id: args["id"] as? String, extensionID: context.uniqueIdentifier)
             finish(nil)

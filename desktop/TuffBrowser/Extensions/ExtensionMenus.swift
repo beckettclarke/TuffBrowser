@@ -168,8 +168,29 @@ final class ExtensionMenus: NSObject {
     func removeItem(id: String?, extensionID: String) {
         if let id {
             customItems[extensionID]?.removeAll { $0.id == id }
+            itemTitles[extensionID]?.removeValue(forKey: id)
         } else {
             customItems.removeValue(forKey: extensionID)
+            itemTitles.removeValue(forKey: extensionID)
+        }
+    }
+
+    /// The titles of each extension's menu items, by item id. WebKit's own items in a page's
+    /// menu don't say which extension made them; their titles do (for the extension's icon).
+    private var itemTitles: [String: [String: String]] = [:]
+
+    func noteTitle(_ props: [String: Any], extensionID: String) {
+        guard let id = props["id"] as? String, let title = props["title"] as? String else { return }
+        itemTitles[extensionID, default: [:]][id] = title
+    }
+
+    /// Whether `title` is one of the extension's items. A title with "%s" in it shows the
+    /// selected text there.
+    func hasItem(titled title: String, from extensionID: String) -> Bool {
+        (itemTitles[extensionID] ?? [:]).values.contains { pattern in
+            let parts = pattern.components(separatedBy: "%s")
+            guard parts.count > 1 else { return pattern == title }
+            return title.hasPrefix(parts[0]) && title.hasSuffix(parts[parts.count - 1])
         }
     }
 

@@ -4207,6 +4207,10 @@ enum ExtensionCompat {
               const prevCreate = m.create;
               const tracked = (props, ...rest) => {
                 const ctxs = props && Array.isArray(props.contexts) ? props.contexts : [];
+                // Which extension a page menu item is from (for its icon): WebKit's items don't say.
+                if (props && typeof props.title === 'string' && props.id != null) {
+                  call('menus', 'noteTitle', { id: String(props.id), title: props.title }).catch(() => {});
+                }
                 if (ctxs.includes('tab') || ctxs.includes('bookmark') || ctxs.includes('all')) {
                   call('menus', 'registerItem', {
                     id: props.id, title: props.title || '', contexts: ctxs,
@@ -4240,6 +4244,17 @@ enum ExtensionCompat {
               };
               trackedRemoveAll.__tuffOverrideTrack = true;
               add(m, 'removeAll', trackedRemoveAll);
+            }
+            if (typeof m.update === 'function' && !m.update.__tuffOverrideTrack) {
+              const prevUpdate = m.update;
+              const trackedUpdate = (id, props, ...rest) => {
+                if (props && typeof props.title === 'string') {
+                  call('menus', 'noteTitle', { id: String(id), title: props.title }).catch(() => {});
+                }
+                return prevUpdate(id, props, ...rest);
+              };
+              trackedUpdate.__tuffOverrideTrack = true;
+              add(m, 'update', trackedUpdate);
             }
             if (m.onClicked && typeof m.onClicked.addListener === 'function' && !m.onClicked.__tuffCustomWired) {
               const origAdd = m.onClicked.addListener;
