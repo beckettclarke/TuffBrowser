@@ -80,17 +80,25 @@ final class ExtensionSyncStorage {
         _ = registerMapping(extensionID: extensionID, manifest: manifest)
     }
 
-    func extensionUninstalled(_ extensionID: String) {
+    /// With a Mozilla account, the extension's `storage.sync` data stays: it belongs to the
+    /// account (other devices may still use the extension), so removing it here would sync as
+    /// deleting it everywhere, and reinstalling gets it back. Tuff already keeps the account's
+    /// data for extensions installed only elsewhere. Without an account it goes, as before.
+    /// An extension's own `remove` / `clear` still syncs as a deletion.
+    func extensionUninstalled(_ extensionID: String, keepingSyncedData: Bool) {
         let key = syncKeyByExtension.removeValue(forKey: extensionID) ?? extensionID
         extensionsBySyncKey[key]?.remove(extensionID)
         if extensionsBySyncKey[key]?.isEmpty == true {
             extensionsBySyncKey.removeValue(forKey: key)
         }
         persisted.migrated.remove(extensionID)
-        if persisted.stores.removeValue(forKey: key) != nil {
+        guard !keepingSyncedData, extensionsBySyncKey[key] == nil else {
             save()
-            notifyLocalChange()
+            return
         }
+        // Not signed in: nothing to tell sync (signing in later merges what is here then).
+        persisted.stores.removeValue(forKey: key)
+        save()
     }
 
     // MARK: - JSON Serialization Helpers

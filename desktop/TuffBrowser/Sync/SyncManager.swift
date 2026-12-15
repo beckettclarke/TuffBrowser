@@ -1511,6 +1511,9 @@ final class SyncManager {
             remoteRecordByExt[extID] = obj
             if let dataStr = obj["data"] as? String, let decoded = ExtensionSyncStorage.deserializeStore(dataStr) {
                 remoteByExt[extID] = decoded
+            } else {
+                // Data Tuff can't read says nothing about what changed: not "everything deleted".
+                remoteByExt[extID] = baseByExt[extID]
             }
         }
 

@@ -1957,6 +1957,36 @@ final class ExtensionAPIExpansionTests: XCTestCase {
 
     // MARK: - chrome.storage.sync (ExtensionSyncStorage + Firefox Sync merge)
 
+    /// Uninstalling leaves an account's `storage.sync` data alone (removing it would sync as a
+    /// deletion on every device), so reinstalling gets it back; without an account it goes.
+    func testUninstallingKeepsSyncedStorageOnlyWithAnAccount() throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("ext-sync-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: file) }
+        let store = ExtensionSyncStorage(file: file, emitEvents: false)
+        let manifest: [String: Any] = ["browser_specific_settings": ["gecko": ["id": "addon@example.org"]]]
+        store.extensionLoaded("local-id", manifest: manifest)
+        _ = try store.set(items: ["theme": "dark"], extensionID: "local-id", manifest: manifest)
+
+        store.extensionUninstalled("local-id", keepingSyncedData: true)
+        XCTAssertEqual(store.allStores()["addon@example.org"]?.isEmpty, false)
+        let base = store.allStores()["addon@example.org"]!
+        // The next sync sees no change here, so nothing is deleted on the server.
+        XCTAssertEqual(ExtensionSyncStorage.merge(base: base, local: base, remote: base).1, false)
+        // Reinstalled: the settings are back.
+        store.extensionLoaded("local-id", manifest: manifest)
+        XCTAssertEqual(store.get(keys: "theme", extensionID: "local-id", manifest: manifest)["theme"] as? String, "dark")
+
+        // The extension clearing its own storage is still a deletion.
+        _ = store.clear(extensionID: "local-id", manifest: manifest)
+        let (merged, upload) = ExtensionSyncStorage.merge(base: base, local: store.allStores()["addon@example.org"] ?? [:], remote: base)
+        XCTAssertTrue(merged.isEmpty)
+        XCTAssertTrue(upload)
+
+        _ = try store.set(items: ["theme": "dark"], extensionID: "local-id", manifest: manifest)
+        store.extensionUninstalled("local-id", keepingSyncedData: false)
+        XCTAssertNil(store.allStores()["addon@example.org"])
+    }
+
     func testExtensionSyncStorageCRUDQuotasAndThreeWayMerge() throws {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent("ext-sync-\(UUID().uuidString).json")
         defer { try? FileManager.default.removeItem(at: file) }

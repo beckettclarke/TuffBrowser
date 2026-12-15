@@ -612,7 +612,7 @@ final class ExtensionManager: NSObject {
         ExtensionCommands.shared.extensionUninstalled(id)
         ExtensionSessionValues.shared.extensionUninstalled(id)
         ExtensionDNR.shared.extensionUninstalled(id)
-        ExtensionSyncStorage.shared.extensionUninstalled(id)
+        ExtensionSyncStorage.shared.extensionUninstalled(id, keepingSyncedData: MainActor.assumeIsolated { SyncManager.shared.isSignedIn })
         ExtensionGCM.shared.extensionUninstalled(id)
         if record.path == nil {
             try? FileManager.default.removeItem(at: directory(for: record))
