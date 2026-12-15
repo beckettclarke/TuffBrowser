@@ -1247,7 +1247,7 @@ struct FolderDropDelegate: DropDelegate {
     var springOpen = true
 
     func validateDrop(info: DropInfo) -> Bool {
-        state.draggingTab != nil || state.draggingFolder != nil || state.joinFileDrag(info)
+        state.draggingTab != nil || state.draggingFolder != nil || state.joinFileDrag(info) || state.isFileDrag(info)
     }
 
     func dropEntered(info: DropInfo) {
@@ -1268,8 +1268,10 @@ struct FolderDropDelegate: DropDelegate {
     func dropUpdated(info: DropInfo) -> DropProposal? {
         state.noteDropActivity()
         // Files dragged off the lists and back while still over this folder.
-        if state.draggingTab == nil, state.joinFileDrag(info) { dropEntered(info: info) }
-        return DropProposal(operation: state.draggingTab?.isDropPreview == true ? .copy : .move)
+        if state.draggingTab == nil, state.joinFileDrag(info, whenReady: { dropEntered(info: info) }) {
+            dropEntered(info: info)
+        }
+        return DropProposal(operation: state.draggingTab?.isDropPreview == true || state.isFileDrag(info) ? .copy : .move)
     }
 
     func dropExited(info: DropInfo) {
@@ -1277,7 +1279,11 @@ struct FolderDropDelegate: DropDelegate {
     }
 
     func performDrop(info: DropInfo) -> Bool {
-        if state.draggingTab == nil { state.joinFileDrag(info) }
+        if state.draggingTab == nil, state.isFileDrag(info),
+           !state.joinFileDrag(info, dropping: true, whenReady: { _ = performDrop(info: info) }) {
+            // The files are still being read; the drop runs again once they're in.
+            return true
+        }
         if let dragged = state.draggingTab, !folder.tabs.contains(where: { $0 === dragged }) {
             let moving = state.draggedTabs(including: dragged)
             for item in moving {
@@ -1762,6 +1768,7 @@ struct TabDropDelegate: DropDelegate {
 
     func validateDrop(info: DropInfo) -> Bool {
         state.draggingTab != nil || (state.draggingFolder != nil && takesFolders) || state.joinFileDrag(info)
+            || state.isFileDrag(info)
     }
 
     func dropEntered(info: DropInfo) {
@@ -1787,8 +1794,8 @@ struct TabDropDelegate: DropDelegate {
     func dropUpdated(info: DropInfo) -> DropProposal? {
         state.noteDropActivity()
         // Files dragged off the lists and back while still over this row.
-        if state.draggingTab == nil, state.joinFileDrag(info) {
-            dropEntered(info: info)
+        if state.draggingTab == nil, state.isFileDrag(info) {
+            if state.joinFileDrag(info, whenReady: { dropEntered(info: info) }) { dropEntered(info: info) }
             return DropProposal(operation: .copy)
         }
         if state.draggingFolder == nil, let dragged = state.draggingTab, dragged !== target, dragged !== pairedWith,
@@ -1803,7 +1810,14 @@ struct TabDropDelegate: DropDelegate {
     }
 
     func performDrop(info: DropInfo) -> Bool {
-        if state.draggingTab == nil, state.joinFileDrag(info) { dropEntered(info: info) }
+        if state.draggingTab == nil, state.isFileDrag(info) {
+            let ready = { dropEntered(info: info); _ = performDrop(info: info) }
+            guard state.joinFileDrag(info, dropping: true, whenReady: ready) else {
+                // The files are still being read; the drop runs again once they're in.
+                return true
+            }
+            dropEntered(info: info)
+        }
         let dragged = state.draggingTab
         // Dropped files open first, so a split can show them.
         state.commitFileDrop()

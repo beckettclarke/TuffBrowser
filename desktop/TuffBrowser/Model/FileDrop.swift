@@ -13,19 +13,27 @@ let tabDropTypes: [UTType] = [.text, .fileURL]
 /// the files open; moved off the lists they leave again, and a cancelled drag takes them away.
 extension BrowserState {
     /// Called by a drop target that a drag reached with no tab or folder being dragged. If the
-    /// drag carries files, starts a tab drag with preview tabs for them (the same ones again
-    /// when it comes back after leaving) and returns true.
+    /// drag's files are known, starts a tab drag with preview tabs for them (the same ones again
+    /// when it comes back after leaving) and returns true. Otherwise it starts reading them from
+    /// the drag (that takes a moment) and returns false; once they're in, the previews start and
+    /// `whenReady` runs (the target's own entering or dropping, so the rows make room at once).
+    /// `dropping` says the drag was let go here, so the files open even though it's over.
     @discardableResult
-    func joinFileDrag(_ info: DropInfo) -> Bool {
-        guard draggingTab == nil, draggingFolder == nil, info.hasItemsConforming(to: [.fileURL]) else { return false }
-        let urls = Self.draggedFileURLs()
-        guard !urls.isEmpty else { return false }
-        if fileDropTabs.map(\.url) != urls {
-            discardFileDrop()
-            fileDropTabs = urls.map(makeDropPreview)
+    func joinFileDrag(_ info: DropInfo, dropping: Bool = false, whenReady: (() -> Void)? = nil) -> Bool {
+        guard isFileDrag(info) else { return false }
+        if let first = fileDropTabs.first {
+            beginSidebarDrag(tab: first)
+            return true
         }
-        beginSidebarDrag(tab: fileDropTabs[0])
-        return true
+        if let whenReady { fileDropWhenReady = whenReady }
+        if dropping { fileDropDropped = true }
+        loadDraggedFiles(info)
+        return false
+    }
+
+    /// Whether `info` is files dragged in from outside, not a tab or folder of Tuff's own.
+    func isFileDrag(_ info: DropInfo) -> Bool {
+        draggingTab == nil && draggingFolder == nil && info.hasItemsConforming(to: [.fileURL])
     }
 
     /// The tabs a drag of `tab` moves: every dragged-in file, or the multi-selection it's part of.
@@ -97,6 +105,8 @@ extension BrowserState {
 
     /// The drag ended anywhere but a drop target: the previews go for good.
     func discardFileDrop() {
+        fileDropWhenReady = nil
+        fileDropDropped = false
         guard !fileDropTabs.isEmpty else { return }
         if removeFileDropPreviews(animated: true) { scheduleSave() }
         fileDropTabs = []
@@ -128,13 +138,50 @@ extension BrowserState {
         return tab
     }
 
-    /// The files (not folders) on the pasteboard of the drag going on now.
-    private static func draggedFileURLs() -> [URL] {
-        let objects = NSPasteboard(name: .drag).readObjects(
-            forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]
-        ) ?? []
-        return objects.compactMap { ($0 as? URL)?.standardizedFileURL }.filter { url in
-            (try? url.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory != true
+    /// Reads the dragged files (not folders) from the drag's own items. Not from
+    /// `NSPasteboard(name: .drag)`: a drag from Finder doesn't use that one, so it still holds
+    /// whatever was dragged there last (a screenshot from long ago, every time).
+    private func loadDraggedFiles(_ info: DropInfo) {
+        guard !fileDropLoading else { return }
+        let providers = info.itemProviders(for: [.fileURL])
+        guard !providers.isEmpty else { return }
+        fileDropLoading = true
+        var urls = [URL?](repeating: nil, count: providers.count)
+        let group = DispatchGroup()
+        for (index, provider) in providers.enumerated() {
+            group.enter()
+            _ = provider.loadObject(ofClass: URL.self) { url, _ in
+                DispatchQueue.main.async {
+                    urls[index] = url
+                    group.leave()
+                }
+            }
         }
+        group.notify(queue: .main) { [weak self] in
+            // A file reference URL (file:///.file/id=…) becomes the file's path.
+            let files = urls.compactMap { $0.flatMap { ($0 as NSURL).filePathURL?.standardizedFileURL } }.filter { url in
+                url.isFileURL && (try? url.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory != true
+            }
+            self?.draggedFilesLoaded(files)
+        }
+    }
+
+    private func draggedFilesLoaded(_ urls: [URL]) {
+        fileDropLoading = false
+        let whenReady = fileDropWhenReady
+        let dropped = fileDropDropped
+        fileDropWhenReady = nil
+        fileDropDropped = false
+        // Let go before the files were in and not dropped here, or something else is being
+        // dragged by now: the files have nowhere to go.
+        guard !urls.isEmpty, draggingTab == nil, draggingFolder == nil, fileDropTabs.isEmpty,
+              dropped || NSEvent.pressedMouseButtons & 1 != 0 else { return }
+        fileDropTabs = urls.map(makeDropPreview)
+        beginSidebarDrag(tab: fileDropTabs[0])
+        noteDropActivity()
+        whenReady?()
+        // Dropped while they were still loading: the target's drop has run by now, so anything
+        // it left over goes the way a cancelled drag's would.
+        if dropped, draggingTab != nil { endSidebarDrag(self) }
     }
 }

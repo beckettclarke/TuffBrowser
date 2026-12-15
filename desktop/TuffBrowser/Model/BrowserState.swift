@@ -77,6 +77,11 @@ final class BrowserState {
     /// Files dragged in from Finder (or another app), as preview tabs riding the tab drag
     /// (see `FileDrop.swift`). Empty when no files are being dragged over the window.
     @ObservationIgnored var fileDropTabs: [Tab] = []
+    /// The dragged files are being read from the drag (see `FileDrop.swift`).
+    @ObservationIgnored var fileDropLoading = false
+    /// What to do once they're in: the drop target's entering, or its drop if it was let go.
+    @ObservationIgnored var fileDropWhenReady: (() -> Void)?
+    @ObservationIgnored var fileDropDropped = false
     /// The tab a dragged tab would pair with in a split if dropped now (its row is outlined).
     var splitDropTargetID: UUID?
     /// A folder being dragged within its space's pinned section.
