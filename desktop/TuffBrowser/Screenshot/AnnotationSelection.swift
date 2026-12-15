@@ -141,7 +141,7 @@ enum AnnotationGeometry {
 
     // MARK: Maths
 
-    private static func rect(_ a: CGPoint, _ b: CGPoint) -> CGRect {
+    static func rect(_ a: CGPoint, _ b: CGPoint) -> CGRect {
         CGRect(x: min(a.x, b.x), y: min(a.y, b.y), width: abs(b.x - a.x), height: abs(b.y - a.y))
     }
 

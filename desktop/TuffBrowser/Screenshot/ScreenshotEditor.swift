@@ -98,6 +98,24 @@ final class ScreenshotSession: Identifiable {
     var color: NSColor
     var thickness: AnnotationThickness = .medium
 
+    /// The part of the image kept, in image points (top-left origin); nil keeps all of it.
+    var crop: CGRect?
+    /// Drags set the crop instead of drawing.
+    var cropping = false
+
+    var bounds: CGRect { CGRect(origin: .zero, size: pointSize) }
+
+    /// The crop in the image's pixels, whole and inside the image.
+    var cropPixels: CGRect? {
+        guard let crop else { return nil }
+        let rect = CGRect(x: crop.minX * pixelScale, y: crop.minY * pixelScale, width: crop.width * pixelScale, height: crop.height * pixelScale)
+            .integral.intersection(CGRect(x: 0, y: 0, width: image.width, height: image.height))
+        return rect.width >= 1 && rect.height >= 1 ? rect : nil
+    }
+
+    /// The size of what Copy and Save give, in pixels.
+    var outputSize: CGSize { cropPixels?.size ?? CGSize(width: image.width, height: image.height) }
+
     static let palette: [NSColor] = [
         NSColor(srgbRed: 1.00, green: 0.27, blue: 0.23, alpha: 1),
         NSColor(srgbRed: 1.00, green: 0.80, blue: 0.00, alpha: 1),
@@ -242,6 +260,10 @@ final class ScreenshotSession: Identifiable {
             NSGraphicsContext.restoreGraphicsState()
         }
         context.flushGraphics()
+        // Cropped last, so annotations running off the edge are cut, not squashed.
+        if let cut = cropPixels, let whole = rep.cgImage, let part = whole.cropping(to: cut) {
+            return NSBitmapImageRep(cgImage: part)
+        }
         return rep
     }
 
@@ -430,20 +452,32 @@ struct ScreenshotEditor: View {
                 Image(systemName: "camera.fill")
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(.primary.opacity(0.6))
-                Text(session.mode == .area ? "Area Screenshot" : session.mode == .visible ? "Visible Screenshot" : "Full Page Screenshot")
+                Text(heading)
                     .font(.system(size: 13, weight: .semibold))
                     .lineLimit(1)
+                    .truncationMode(.middle)
             }
             .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
 
             // Tools
             HStack(spacing: 2) {
+                EditorToolButton(symbol: "crop", help: "Crop  C", selected: session.cropping, accent: accent) { toggleCrop() }
+                if session.crop != nil {
+                    EditorToolButton(symbol: "arrow.counterclockwise", help: "Undo Crop") {
+                        withAnimation(Motion.quick) {
+                            session.crop = nil
+                            session.cropping = false
+                        }
+                    }
+                }
+                EditorDivider()
                 ForEach(AnnotationTool.allCases) { tool in
                     EditorToolButton(
                         symbol: tool.symbol, help: "\(tool.title)  \(tool.key.uppercased())",
-                        selected: session.tool == tool, accent: accent
+                        selected: !session.cropping && session.tool == tool, accent: accent
                     ) {
                         session.endTextEditing()
+                        session.cropping = false
                         session.tool = tool
                         if tool != .select { session.selectedID = nil }
                     }
@@ -491,6 +525,20 @@ struct ScreenshotEditor: View {
         }
     }
 
+    private var heading: String {
+        switch session.mode {
+        case .area: return "Area Screenshot"
+        case .visible: return "Visible Screenshot"
+        case .fullPage: return "Full Page Screenshot"
+        }
+    }
+
+    private func toggleCrop() {
+        session.endTextEditing()
+        session.selectedID = nil
+        withAnimation(Motion.quick) { session.cropping.toggle() }
+    }
+
     private func recolourEditingText(_ color: NSColor) {
         guard let id = session.editingTextID, let i = session.annotations.firstIndex(where: { $0.id == id }) else { return }
         session.annotations[i].color = color
@@ -500,7 +548,9 @@ struct ScreenshotEditor: View {
 
     private func footer(typing: Bool) -> some View {
         HStack(spacing: 10) {
-            Text("\(session.image.width) × \(session.image.height) px")
+            Text(session.crop == nil
+                 ? "\(session.image.width) × \(session.image.height) px"
+                 : "\(Int(session.outputSize.width)) × \(Int(session.outputSize.height)) px · cropped from \(session.image.width) × \(session.image.height)")
                 .font(.system(size: 11.5, weight: .medium).monospacedDigit())
                 .foregroundStyle(.primary.opacity(0.5))
             if session.mode == .fullPage, session.pointSize.height >= Screenshotter.maxFullPageHeight - 1 {
@@ -538,7 +588,13 @@ struct ScreenshotEditor: View {
         ZStack {
             // Esc lets go of the selection first, then closes.
             Button("") {
-                if session.selectedID != nil { session.selectedID = nil } else { close() }
+                if session.cropping {
+                    withAnimation(Motion.quick) { session.cropping = false }
+                } else if session.selectedID != nil {
+                    session.selectedID = nil
+                } else {
+                    close()
+                }
             }
             .keyboardShortcut(typing ? nil : .cancelAction)
             Button("") { if let selected { withAnimation(Motion.quick) { session.delete(selected) } } }
@@ -552,13 +608,19 @@ struct ScreenshotEditor: View {
                 Button("") { nudgeSelection(nudge.dx * 10, nudge.dy * 10) }
                     .keyboardShortcut(typing || selected == nil ? nil : KeyboardShortcut(nudge.key, modifiers: .shift))
             }
-            Button("") { copy() }.keyboardShortcut(typing ? nil : .defaultAction)
+            Button("") {
+                // Return while cropping settles the crop; otherwise it copies.
+                if session.cropping { withAnimation(Motion.quick) { session.cropping = false } } else { copy() }
+            }
+            .keyboardShortcut(typing ? nil : .defaultAction)
+            Button("") { toggleCrop() }.keyboardShortcut(typing ? nil : KeyboardShortcut("c", modifiers: []))
             Button("") { copy() }.keyboardShortcut(typing ? nil : KeyboardShortcut("c", modifiers: .command))
             Button("") { save() }.keyboardShortcut(KeyboardShortcut("s", modifiers: .command))
             Button("") { withAnimation(Motion.quick) { session.undo() } }.keyboardShortcut(typing ? nil : KeyboardShortcut("z", modifiers: .command))
             Button("") { withAnimation(Motion.quick) { session.redo() } }.keyboardShortcut(typing ? nil : KeyboardShortcut("z", modifiers: [.command, .shift]))
             ForEach(AnnotationTool.allCases) { tool in
                 Button("") {
+                    session.cropping = false
                     session.tool = tool
                     if tool != .select { session.selectedID = nil }
                 }
@@ -643,6 +705,14 @@ private struct AnnotationCanvas: View {
     @State private var hoveredID: UUID?
     @State private var hoveredHandle: AnnotationHandle?
 
+    /// What a drag with the crop tool is doing, and the crop it started from.
+    private enum CropDrag {
+        case new
+        case move(CGRect)
+        case corner(CGRect, AnnotationHandle)
+    }
+    @State private var cropDrag: CropDrag?
+
     var body: some View {
         GeometryReader { geo in
             let size = session.pointSize
@@ -705,9 +775,20 @@ private struct AnnotationCanvas: View {
                         hoveredHandle = nil
                     }
                 }
-                .gesture(session.tool == .select ? AnyGesture(selecting(scale: scale).map { _ in }) : AnyGesture(drawing(scale: scale).map { _ in }))
+                .gesture(
+                    session.cropping ? AnyGesture(cropping(scale: scale).map { _ in })
+                        : session.tool == .select ? AnyGesture(selecting(scale: scale).map { _ in })
+                        : AnyGesture(drawing(scale: scale).map { _ in })
+                )
 
-            if session.tool == .select || session.selectedID != nil {
+            if let crop = session.crop {
+                CropOverlay(
+                    rect: CGRect(x: crop.minX * scale, y: crop.minY * scale, width: crop.width * scale, height: crop.height * scale),
+                    size: display, active: session.cropping
+                )
+            }
+
+            if !session.cropping, session.tool == .select || session.selectedID != nil {
                 AnnotationSelectionOverlay(session: session, scale: scale, hoveredID: session.tool == .select ? hoveredID : nil)
                     .frame(width: display.width, height: display.height)
             }
@@ -722,6 +803,7 @@ private struct AnnotationCanvas: View {
     }
 
     private var pointer: PointerStyle {
+        if session.cropping { return .rectSelection }
         switch session.tool {
         case .text: return .horizontalText
         case .select:
@@ -784,6 +866,62 @@ private struct AnnotationCanvas: View {
             }
     }
 
+    /// The crop tool: drag out a new crop, drag inside it to move it, drag a corner to resize it.
+    private func cropping(scale: CGFloat) -> some Gesture {
+        DragGesture(minimumDistance: 0, coordinateSpace: .local)
+            .onChanged { value in
+                let bounds = session.bounds
+                let start = CGPoint(x: value.startLocation.x / scale, y: value.startLocation.y / scale)
+                let point = CGPoint(x: min(max(value.location.x / scale, 0), bounds.maxX), y: min(max(value.location.y / scale, 0), bounds.maxY))
+                if cropDrag == nil {
+                    if let crop = session.crop {
+                        let reach = 10 / scale
+                        let corners: [(AnnotationHandle, CGPoint)] = [
+                            (.topLeading, CGPoint(x: crop.minX, y: crop.minY)), (.topTrailing, CGPoint(x: crop.maxX, y: crop.minY)),
+                            (.bottomLeading, CGPoint(x: crop.minX, y: crop.maxY)), (.bottomTrailing, CGPoint(x: crop.maxX, y: crop.maxY)),
+                        ]
+                        if let corner = corners.first(where: { hypot($0.1.x - start.x, $0.1.y - start.y) <= reach }) {
+                            cropDrag = .corner(crop, corner.0)
+                        } else if crop.contains(start) {
+                            cropDrag = .move(crop)
+                        } else {
+                            cropDrag = .new
+                        }
+                    } else {
+                        cropDrag = .new
+                    }
+                }
+                switch cropDrag {
+                case .new:
+                    let clampedStart = CGPoint(x: min(max(start.x, 0), bounds.maxX), y: min(max(start.y, 0), bounds.maxY))
+                    session.crop = AnnotationGeometry.rect(clampedStart, point)
+                case .move(let original):
+                    var moved = original.offsetBy(dx: value.translation.width / scale, dy: value.translation.height / scale)
+                    moved.origin.x = min(max(moved.minX, 0), bounds.maxX - moved.width)
+                    moved.origin.y = min(max(moved.minY, 0), bounds.maxY - moved.height)
+                    session.crop = moved
+                case .corner(let original, let handle):
+                    let fixed: CGPoint
+                    switch handle {
+                    case .topLeading: fixed = CGPoint(x: original.maxX, y: original.maxY)
+                    case .topTrailing: fixed = CGPoint(x: original.minX, y: original.maxY)
+                    case .bottomLeading: fixed = CGPoint(x: original.maxX, y: original.minY)
+                    default: fixed = CGPoint(x: original.minX, y: original.minY)
+                    }
+                    session.crop = AnnotationGeometry.rect(fixed, point)
+                case nil:
+                    break
+                }
+            }
+            .onEnded { _ in
+                cropDrag = nil
+                // A click, not a drag: no crop.
+                if let crop = session.crop, crop.width * session.pixelScale < 4 || crop.height * session.pixelScale < 4 {
+                    session.crop = nil
+                }
+            }
+    }
+
     private func replace(_ annotation: Annotation) {
         guard let i = session.annotations.firstIndex(where: { $0.id == annotation.id }) else { return }
         session.annotations[i] = annotation
@@ -832,6 +970,48 @@ private struct AnnotationCanvas: View {
                 if draft.points.count == 1 { draft.points.append(draft.points[0]) }
                 session.commit(draft)
             }
+    }
+}
+
+/// Dims what the crop leaves out; while cropping, its frame, thirds and corners.
+private struct CropOverlay: View {
+    let rect: CGRect
+    let size: CGSize
+    let active: Bool
+
+    var body: some View {
+        ZStack(alignment: .topLeading) {
+            Path { path in
+                path.addRect(CGRect(origin: .zero, size: size))
+                path.addRect(rect)
+            }
+            .fill(Color.black.opacity(active ? 0.55 : 0.7), style: FillStyle(eoFill: true))
+            if active {
+                Path { path in
+                    for i in 1...2 {
+                        let x = rect.minX + rect.width * CGFloat(i) / 3
+                        let y = rect.minY + rect.height * CGFloat(i) / 3
+                        path.move(to: CGPoint(x: x, y: rect.minY)); path.addLine(to: CGPoint(x: x, y: rect.maxY))
+                        path.move(to: CGPoint(x: rect.minX, y: y)); path.addLine(to: CGPoint(x: rect.maxX, y: y))
+                    }
+                }
+                .stroke(Color.white.opacity(0.35), lineWidth: 0.5)
+                Rectangle()
+                    .strokeBorder(Color.white, lineWidth: 1.5)
+                    .frame(width: rect.width, height: rect.height)
+                    .offset(x: rect.minX, y: rect.minY)
+                ForEach(0..<4, id: \.self) { i in
+                    let corner = CGPoint(x: i % 2 == 0 ? rect.minX : rect.maxX, y: i < 2 ? rect.minY : rect.maxY)
+                    RoundedRectangle(cornerRadius: 2, style: .continuous)
+                        .fill(Color.white)
+                        .overlay(RoundedRectangle(cornerRadius: 2, style: .continuous).strokeBorder(.black.opacity(0.35), lineWidth: 0.5))
+                        .frame(width: 10, height: 10)
+                        .offset(x: corner.x - 5, y: corner.y - 5)
+                }
+            }
+        }
+        .frame(width: size.width, height: size.height, alignment: .topLeading)
+        .allowsHitTesting(false)
     }
 }
 
