@@ -102,7 +102,7 @@ private struct RegularStripTabs: View {
                 Color.clear
                     .frame(width: overflows ? 8 : max(0, room - (width + TabStrip.gap) * CGFloat(tabs.count)), height: TabStrip.height)
                     .contentShape(Rectangle())
-                    .onDrop(of: [.text], delegate: TabDropDelegate(target: nil, section: .tabs, space: space, state: state))
+                    .onDrop(of: tabDropTypes, delegate: TabDropDelegate(target: nil, section: .tabs, space: space, state: state))
                     .allowsHitTesting(state.draggingTab != nil)
             }
             .frame(height: geo.size.height)
@@ -452,7 +452,7 @@ struct StripFolder: View {
             .onHover { hovering = $0 }
             .help(folder.name)
             .tuffContextMenu { SidebarMenus.folder(folder, in: space, state: state) }
-            .onDrop(of: [.text], delegate: FolderDropDelegate(folder: folder, space: space, state: state, springOpen: false))
+            .onDrop(of: tabDropTypes, delegate: FolderDropDelegate(folder: folder, space: space, state: state, springOpen: false))
             .onDisappear { if dropdown.open == menuID { dropdown.open = nil } }
 
             if let showing {

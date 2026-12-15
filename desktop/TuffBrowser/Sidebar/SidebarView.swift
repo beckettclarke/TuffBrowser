@@ -596,7 +596,7 @@ struct FavoritesGrid: View {
                     )
                     .padding(.horizontal, 10)
                     .padding(.top, 8)
-                    .onDrop(of: [.text], delegate: TabDropDelegate(target: nil, section: .favorites, space: state.currentSpace, state: state))
+                    .onDrop(of: tabDropTypes, delegate: TabDropDelegate(target: nil, section: .favorites, space: state.currentSpace, state: state))
                     .transition(.opacity)
             }
         }
@@ -875,7 +875,7 @@ struct SpacePage: View {
                     Color.clear
                         .frame(height: 60)
                         .contentShape(Rectangle())
-                        .onDrop(of: [.text], delegate: TabDropDelegate(target: nil, section: .tabs, space: space, state: state))
+                        .onDrop(of: tabDropTypes, delegate: TabDropDelegate(target: nil, section: .tabs, space: space, state: state))
                 }
                 .padding(.horizontal, 8)
                 .padding(.bottom, 8)
@@ -906,6 +906,8 @@ struct SidebarTabRow: View {
             tab: tab, section: section, selected: selected,
             multiSelected: state.multiSelectedTabIDs.contains(tab.id), split: split
         )
+            // A file being dragged in: where it would open, not open yet.
+            .opacity(tab.isDropPreview ? 0.6 : 1)
             .onDrag {
                 state.beginSidebarDrag(tab: tab)
                 return NSItemProvider(object: tab.id.uuidString as NSString)
@@ -1111,7 +1113,7 @@ struct FolderSection: View {
                     .padding(.leading, 42)
                     .frame(height: 26)
                     .contentShape(Rectangle())
-                    .onDrop(of: [.text], delegate: FolderDropDelegate(folder: folder, space: space, state: state))
+                    .onDrop(of: tabDropTypes, delegate: FolderDropDelegate(folder: folder, space: space, state: state))
                     .transition(.opacity)
             }
         }
@@ -1226,7 +1228,7 @@ struct FolderRow: View {
             state.beginSidebarDrag(folder: folder)
             return NSItemProvider(object: folder.id.uuidString as NSString)
         }
-        .onDrop(of: [.text], delegate: FolderDropDelegate(folder: folder, space: space, state: state))
+        .onDrop(of: tabDropTypes, delegate: FolderDropDelegate(folder: folder, space: space, state: state))
         .tuffContextMenu { SidebarMenus.folder(folder, in: space, state: state) }
     }
 }
@@ -1244,7 +1246,9 @@ struct FolderDropDelegate: DropDelegate {
     /// False for the horizontal strip's folder tile, which doesn't expand inline.
     var springOpen = true
 
-    func validateDrop(info: DropInfo) -> Bool { state.draggingTab != nil || state.draggingFolder != nil }
+    func validateDrop(info: DropInfo) -> Bool {
+        state.draggingTab != nil || state.draggingFolder != nil || state.joinFileDrag(info)
+    }
 
     func dropEntered(info: DropInfo) {
         state.noteDropActivity()
@@ -1263,7 +1267,9 @@ struct FolderDropDelegate: DropDelegate {
 
     func dropUpdated(info: DropInfo) -> DropProposal? {
         state.noteDropActivity()
-        return DropProposal(operation: .move)
+        // Files dragged off the lists and back while still over this folder.
+        if state.draggingTab == nil, state.joinFileDrag(info) { dropEntered(info: info) }
+        return DropProposal(operation: state.draggingTab?.isDropPreview == true ? .copy : .move)
     }
 
     func dropExited(info: DropInfo) {
@@ -1271,14 +1277,16 @@ struct FolderDropDelegate: DropDelegate {
     }
 
     func performDrop(info: DropInfo) -> Bool {
+        if state.draggingTab == nil { state.joinFileDrag(info) }
         if let dragged = state.draggingTab, !folder.tabs.contains(where: { $0 === dragged }) {
-            let moving = state.multiSelectedTabs(including: dragged)
+            let moving = state.draggedTabs(including: dragged)
             for item in moving {
                 if state.spaces.contains(where: { $0.split?.contains(item.id) == true }) { state.leaveSplit(item) }
             }
             state.moveTabs(moving, to: .pinned, in: space, folder: folder)
             state.multiSelectedTabIDs.removeAll()
         }
+        state.commitFileDrop()
         return endSidebarDrag(state)
     }
 }
@@ -1290,6 +1298,8 @@ func endSidebarDrag(_ state: BrowserState) -> Bool {
     state.cancelSpringOpen()
     state.stopDragCleanupWatch()
     state.closeSpringOpenedFolders()
+    // Files still being previewed weren't dropped on a list (a drop there opens them first).
+    state.discardFileDrop()
     withAnimation(Motion.quick) {
         state.draggingTab = nil
         state.draggingFolder = nil
@@ -1322,7 +1332,7 @@ struct PinDropZone: View {
             }
         }
         .contentShape(Rectangle())
-        .onDrop(of: [.text], delegate: TabDropDelegate(target: nil, section: .pinned, space: space, state: state))
+        .onDrop(of: tabDropTypes, delegate: TabDropDelegate(target: nil, section: .pinned, space: space, state: state))
     }
 }
 
@@ -1751,7 +1761,7 @@ struct TabDropDelegate: DropDelegate {
     private var takesFolders: Bool { section == .pinned && folder == nil }
 
     func validateDrop(info: DropInfo) -> Bool {
-        state.draggingTab != nil || (state.draggingFolder != nil && takesFolders)
+        state.draggingTab != nil || (state.draggingFolder != nil && takesFolders) || state.joinFileDrag(info)
     }
 
     func dropEntered(info: DropInfo) {
@@ -1776,11 +1786,16 @@ struct TabDropDelegate: DropDelegate {
 
     func dropUpdated(info: DropInfo) -> DropProposal? {
         state.noteDropActivity()
+        // Files dragged off the lists and back while still over this row.
+        if state.draggingTab == nil, state.joinFileDrag(info) {
+            dropEntered(info: info)
+            return DropProposal(operation: .copy)
+        }
         if state.draggingFolder == nil, let dragged = state.draggingTab, dragged !== target, dragged !== pairedWith,
            zone(info) != nil {
             update(dragged, info)
         }
-        return DropProposal(operation: .move)
+        return DropProposal(operation: state.draggingTab?.isDropPreview == true ? .copy : .move)
     }
 
     func dropExited(info: DropInfo) {
@@ -1788,7 +1803,11 @@ struct TabDropDelegate: DropDelegate {
     }
 
     func performDrop(info: DropInfo) -> Bool {
-        if let target, let dragged = state.draggingTab, state.splitDropTargetID == target.id, zone(info) == .split {
+        if state.draggingTab == nil, state.joinFileDrag(info) { dropEntered(info: info) }
+        let dragged = state.draggingTab
+        // Dropped files open first, so a split can show them.
+        state.commitFileDrop()
+        if let target, let dragged, state.splitDropTargetID == target.id, zone(info) == .split {
             state.pair(dragged, with: target)
         }
         return endSidebarDrag(state)
@@ -1818,7 +1837,8 @@ struct TabDropDelegate: DropDelegate {
 
     /// Outlines the row for a split, or puts the dragged tab just before or after it.
     private func update(_ dragged: Tab, _ info: DropInfo) {
-        guard let target, let zone = zone(info) else { return }
+        // Another of the files being dragged in: they move as one.
+        guard let target, !target.isDropPreview, let zone = zone(info) else { return }
         if zone == .split {
             if state.splitDropTargetID != target.id { state.splitDropTargetID = target.id }
             return
@@ -1838,6 +1858,10 @@ struct TabDropDelegate: DropDelegate {
     }
 
     private func move(_ dragged: Tab, at index: Int) {
+        if dragged.isDropPreview {
+            state.placeFileDrop(dragged, at: index, among: listIDs, to: section, in: space, folder: folder)
+            return
+        }
         let moving = state.multiSelectedTabs(including: dragged)
         for item in moving {
             if state.spaces.contains(where: { $0.split?.contains(item.id) == true }) { state.leaveSplit(item) }
@@ -1886,7 +1910,7 @@ struct TabDropTarget: ViewModifier {
                 content
             }
         }
-        .onDrop(of: [.text], delegate: TabDropDelegate(
+        .onDrop(of: tabDropTypes, delegate: TabDropDelegate(
             target: tab, section: section, space: space, folder: folder, state: state,
             axis: axis, size: size, pairedWith: pairedWith
         ))

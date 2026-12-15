@@ -74,6 +74,9 @@ final class BrowserState {
     /// The page's right-click menu, as Tuff's card (`PageContextMenu`), while it's open.
     var pageContextMenu: PageContextMenu?
     var draggingTab: Tab?
+    /// Files dragged in from Finder (or another app), as preview tabs riding the tab drag
+    /// (see `FileDrop.swift`). Empty when no files are being dragged over the window.
+    @ObservationIgnored var fileDropTabs: [Tab] = []
     /// The tab a dragged tab would pair with in a split if dropped now (its row is outlined).
     var splitDropTargetID: UUID?
     /// A folder being dragged within its space's pinned section.
@@ -87,6 +90,9 @@ final class BrowserState {
     @ObservationIgnored private var springOpenWork: DispatchWorkItem?
     @ObservationIgnored private var dragCleanupTimer: Timer?
     @ObservationIgnored private var lastDropActivity: TimeInterval = 0
+    /// Where the pointer was at `lastDropActivity`: once it has moved on with no drop target
+    /// hearing of it, the drag has left them.
+    @ObservationIgnored private var lastDropMouse: CGPoint = .zero
     var editingSpaceID: UUID?
     /// The folder whose name is being edited in the sidebar.
     var renamingFolderID: UUID?
@@ -907,8 +913,9 @@ final class BrowserState {
         }
         let newIndex = allTabs.firstIndex { $0 === tab }
         let newPinned = section != .tabs
-        if oldPinned != newPinned { ext?.didChange(tab, properties: .pinned) }
-        if let oldIndex, let newIndex, oldIndex != newIndex { ext?.didMove(tab, fromIndex: oldIndex) }
+        // Extensions hear of a dragged-in file's tab only once it is dropped and opens.
+        if oldPinned != newPinned, !tab.isDropPreview { ext?.didChange(tab, properties: .pinned) }
+        if let oldIndex, let newIndex, oldIndex != newIndex, !tab.isDropPreview { ext?.didMove(tab, fromIndex: oldIndex) }
         scheduleSave()
     }
 
@@ -1557,6 +1564,7 @@ final class BrowserState {
 
     func noteDropActivity() {
         lastDropActivity = ProcessInfo.processInfo.systemUptime
+        lastDropMouse = NSEvent.mouseLocation
     }
 
     /// Highlights `folder` as the current drop target and, when collapsed and `springDelay` is set,
@@ -1620,7 +1628,8 @@ final class BrowserState {
         dragCleanupTimer?.invalidate()
         let timer = Timer(timeInterval: 0.2, repeats: true) { [weak self] _ in
             guard let self else { return }
-            guard self.draggingTab != nil || self.draggingFolder != nil || !self.springOpenedFolderIDs.isEmpty else {
+            guard self.draggingTab != nil || self.draggingFolder != nil || !self.springOpenedFolderIDs.isEmpty
+                    || !self.fileDropTabs.isEmpty else {
                 self.stopDragCleanupWatch()
                 return
             }
@@ -1628,10 +1637,14 @@ final class BrowserState {
             if NSEvent.pressedMouseButtons & 1 == 0, idle {
                 DispatchQueue.main.async { [weak self] in
                     guard let self else { return }
-                    if self.draggingTab != nil || self.draggingFolder != nil || !self.springOpenedFolderIDs.isEmpty {
+                    if self.draggingTab != nil || self.draggingFolder != nil || !self.springOpenedFolderIDs.isEmpty
+                        || !self.fileDropTabs.isEmpty {
                         endSidebarDrag(self)
                     }
                 }
+            } else if idle, self.draggingTab?.isDropPreview == true, NSEvent.mouseLocation != self.lastDropMouse {
+                // Dragged files moved off the tab lists: their rows go until they come back.
+                self.withdrawFileDrop()
             }
         }
         RunLoop.main.add(timer, forMode: .common)

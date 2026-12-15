@@ -277,7 +277,8 @@ private struct SplitPages: View {
                 }
             }
             .overlay {
-                if state.draggingTab != nil {
+                // Not for files dragged in from outside: the page takes those itself.
+                if let dragged = state.draggingTab, !dragged.isDropPreview {
                     PageDropCatcher(
                         paneIndex: { point in
                             for (i, frame) in paneFrames.enumerated() {

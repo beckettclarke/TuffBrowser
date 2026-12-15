@@ -9,6 +9,9 @@ final class Tab: NSObject, Identifiable {
     let id: UUID
     var url: URL? { didSet { if url != oldValue { updateAwayFromHome() } } }
     var title: String = ""
+    /// A file being dragged over the tab lists, shown where it would land (`FileDrop.swift`).
+    /// It has no web view and nothing outside the window knows of it until it is dropped.
+    var isDropPreview = false
     /// A name the user gave the tab in the sidebar; shown instead of the page's title.
     var customTitle: String?
     var favicon: NSImage?
