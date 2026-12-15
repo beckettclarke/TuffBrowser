@@ -399,7 +399,7 @@ enum BackupBuilder {
             summaries[BackupItem.tabs.rawValue] = plural(state.spaces.flatMap(\.tabs).filter { $0.url != nil }.count, "tab")
         }
         if items.contains(.bookmarks) {
-            let count = BookmarkStore.shared.lists.values.reduce(0) { $0 + $1.flatMap { $0.isFolder ? $0.pages : [$0] }.count }
+            let count = BookmarkStore.shared.lists.values.reduce(0) { $0 + $1.flatMap { $0.isFolder ? $0.pages : ($0.isSeparator ? [] : [$0]) }.count }
             summaries[BackupItem.bookmarks.rawValue] = plural(count, "bookmark")
         }
         if items.contains(.history) { summaries[BackupItem.history.rawValue] = plural(HistoryStore.shared.count, "page") }

@@ -201,11 +201,34 @@ final class SyncTests: XCTestCase {
 
     /// Tuff has no separators; one on the server stays where it is when Tuff's bookmarks are
     /// turned back into a tree.
-    func testSeparatorsSurviveARoundTripThroughTuff() {
+    func testSeparatorsSurviveARoundTripThroughTuff() throws {
         var base = roots(["toolbar": ["a", "sep", "b"]])
         base["a"] = bookmark("A", "https://a.example/", parent: "toolbar")
-        base["sep"] = SyncBookmarkNode(kind: .other, title: "", parent: "toolbar")
+        base["sep"] = try XCTUnwrap(BookmarkMerge.node(from: ["id": "sep", "type": "separator", "parentid": "toolbar", "pos": 1]))
         base["b"] = bookmark("B", "https://b.example/", parent: "toolbar")
+        XCTAssertEqual(base["sep"]?.kind, .separator)
+
+        // From the server, the separator shows in Tuff.
+        var ids: [UUID: String] = [:]
+        let shown = BookmarkMerge.tuffList(base, previous: [], ids: &ids)
+        XCTAssertEqual(shown.map(\.isSeparator), [false, true, false])
+
+        // And comes back as itself.
+        let local = BookmarkMerge.localTree(shown, base: base, ids: &ids)
+        XCTAssertEqual(local["toolbar"]?.children, ["a", "sep", "b"])
+        let merged = BookmarkMerge.merge(base: base, local: local, remote: base)
+        XCTAssertEqual(merged, base)
+        XCTAssertEqual(BookmarkMerge.tuffList(merged, previous: shown, ids: &ids).map(\.id), shown.map(\.id))
+    }
+
+    /// After updating, the server's separators (which older Tuffs kept hidden) aren't taken as
+    /// deleted here; one the user removes after it showed up is.
+    func testSeparatorsTuffNeverShowedArentDeleted() throws {
+        var base = roots(["toolbar": ["a", "sep", "b"]])
+        base["a"] = bookmark("A", "https://a.example/", parent: "toolbar")
+        base["sep"] = SyncBookmarkNode(kind: .separator, title: "", parent: "toolbar")
+        base["b"] = bookmark("B", "https://b.example/", parent: "toolbar")
+        // What an older Tuff had: the two pages, no separator and no ID for it.
         let a = Bookmark(title: "A", url: URL(string: "https://a.example/")!)
         let b = Bookmark(title: "B", url: URL(string: "https://b.example/")!)
         var ids: [UUID: String] = [a.id: "a", b.id: "b"]
@@ -213,8 +236,38 @@ final class SyncTests: XCTestCase {
         let local = BookmarkMerge.localTree([a, b], base: base, ids: &ids)
         XCTAssertEqual(local["toolbar"]?.children, ["a", "sep", "b"])
         let merged = BookmarkMerge.merge(base: base, local: local, remote: base)
-        XCTAssertEqual(merged, base)
-        XCTAssertEqual(BookmarkMerge.tuffList(merged, previous: [a, b], ids: &ids).map(\.id), [a.id, b.id])
+        XCTAssertEqual(merged, base, "nothing to upload, nothing deleted")
+        let shown = BookmarkMerge.tuffList(merged, previous: [a, b], ids: &ids)
+        XCTAssertEqual(shown.map(\.isSeparator), [false, true, false])
+        XCTAssertEqual(ids[shown[1].id], "sep")
+
+        // Now the user removes it.
+        let removed = BookmarkMerge.localTree([shown[0], shown[2]], base: merged, ids: &ids)
+        XCTAssertEqual(removed["toolbar"]?.children, ["a", "b"])
+        let after = BookmarkMerge.merge(base: merged, local: removed, remote: merged)
+        XCTAssertNil(after["sep"])
+    }
+
+    /// A separator made in Tuff (by an extension) stays and goes up as Firefox's separator record.
+    func testASeparatorMadeInTuffUploadsAsASeparator() throws {
+        let a = Bookmark(title: "A", url: URL(string: "https://a.example/")!)
+        let line = Bookmark(title: "", url: nil, separator: true)
+        let b = Bookmark(title: "B", url: URL(string: "https://b.example/")!)
+        let base = roots()
+        var ids: [UUID: String] = [:]
+        let local = BookmarkMerge.localTree([a, line, b], base: base, ids: &ids)
+        let guid = try XCTUnwrap(ids[line.id])
+        let merged = BookmarkMerge.merge(base: base, local: local, remote: base)
+        XCTAssertEqual(merged["toolbar"]?.children, [ids[a.id]!, guid, ids[b.id]!])
+
+        let record = BookmarkMerge.record(guid, merged[guid]!, in: merged, existing: nil)
+        XCTAssertEqual(record["type"] as? String, "separator")
+        XCTAssertEqual(record["pos"] as? Int, 1)
+        XCTAssertEqual(record["parentid"] as? String, "toolbar")
+
+        let list = BookmarkMerge.tuffList(merged, previous: [a, line, b], ids: &ids)
+        XCTAssertEqual(list.map(\.id), [a.id, line.id, b.id])
+        XCTAssertTrue(list[1].isSeparator)
     }
 
     func testRecordsCarryWhatFirefoxExpects() {

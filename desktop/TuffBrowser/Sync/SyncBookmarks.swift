@@ -3,9 +3,9 @@ import Foundation
 /// One item of a bookmark tree in Sync's terms, keyed by its GUID in `SyncBookmarkTree`.
 struct SyncBookmarkNode: Equatable {
     enum Kind: String {
-        case bookmark, folder
-        /// Separators, queries, livemarks and bookmarks Tuff can't open: kept where they are on
-        /// the server, never shown.
+        case bookmark, folder, separator
+        /// Queries, livemarks and bookmarks Tuff can't open: kept where they are on the server,
+        /// never shown.
         case other
     }
 
@@ -48,6 +48,8 @@ enum BookmarkMerge {
             let address = record["bmkUri"] as? String
             let usable = address.flatMap(URL.init(string:))?.scheme != nil
             return SyncBookmarkNode(kind: usable ? .bookmark : .other, title: title, url: address, parent: parent)
+        case "separator":
+            return SyncBookmarkNode(kind: .separator, title: "", parent: parent)
         default:
             return SyncBookmarkNode(kind: .other, title: title, url: record["bmkUri"] as? String, parent: parent)
         }
@@ -74,6 +76,10 @@ enum BookmarkMerge {
             record["type"] = "folder"
             record["title"] = node.title
             record["children"] = node.children
+        case .separator:
+            // Firefox's separator record: its place among its folder's children.
+            record["type"] = "separator"
+            record["pos"] = tree[node.parent]?.children.firstIndex(of: id) ?? 0
         case .other:
             break
         }
@@ -235,6 +241,9 @@ enum BookmarkMerge {
     /// folders they were in, so they don't look deleted.
     static func localTree(_ list: [Bookmark], base: SyncBookmarkTree, ids: inout [UUID: String]) -> SyncBookmarkTree {
         var tree = SyncBookmarkTree()
+        // Items Tuff has had. A separator in the base that isn't one of them was never shown
+        // here (older versions kept the server's separators hidden), so it isn't deleted.
+        let known = Set(ids.values)
         var rootFolders: [String: Bookmark] = [:]
         for item in list where item.isFolder {
             if let guid = ids[item.id], rootNames[guid] != nil { rootFolders[guid] = item }
@@ -253,7 +262,7 @@ enum BookmarkMerge {
             if roots.contains(guid) { guid = SyncGUID.make() }
             ids[item.id] = guid
             if item.isSeparator {
-                tree[guid] = SyncBookmarkNode(kind: .other, title: "", url: nil, parent: parent)
+                tree[guid] = SyncBookmarkNode(kind: .separator, title: "", url: nil, parent: parent)
             } else if item.isFolder {
                 let children = item.children.map { add($0, parent: guid) }
                 tree[guid] = SyncBookmarkNode(kind: .folder, title: item.title, parent: parent, children: children)
@@ -270,11 +279,13 @@ enum BookmarkMerge {
             tree[root] = SyncBookmarkNode(kind: .folder, title: base[root]?.title ?? root, parent: places, children: children)
         }
 
-        // Separators and the like, back where they were.
+        // Queries and the like, which Tuff doesn't show, and separators it never had, back
+        // where they were.
         for (folderID, folder) in base where folder.kind == .folder {
             guard tree[folderID]?.kind == .folder else { continue }
             for (index, child) in folder.children.enumerated() {
-                guard let node = base[child], node.kind == .other, tree[child] == nil else { continue }
+                guard let node = base[child], tree[child] == nil,
+                      node.kind == .other || (node.kind == .separator && !known.contains(child)) else { continue }
                 var placed = node
                 placed.parent = folderID
                 tree[child] = placed
@@ -318,6 +329,8 @@ enum BookmarkMerge {
                 return Bookmark(id: id, title: node.title, url: url, dateAdded: dates?.added)
             case .folder:
                 return Bookmark(id: id, title: node.title, url: nil, children: node.children.compactMap { build($0, depth: depth + 1) }, dateAdded: dates?.added, dateGroupModified: dates?.modified)
+            case .separator:
+                return Bookmark(id: id, title: "", url: nil, dateAdded: dates?.added, separator: true)
             case .other:
                 return nil
             }

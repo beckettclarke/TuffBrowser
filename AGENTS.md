@@ -198,7 +198,8 @@ Examples:
   AES-GCM sealed in `Sync/` (`SealedFolder`), not the keychain, for the same reason as passwords.
 - Bookmarks are a three-way merge (`BookmarkMerge`, tested in `SyncTests`): Firefox's toolbar is the
   bar, its Menu / Other / Mobile folders are folders at the end of the bar (as the Firefox import makes
-  them), and separators / queries are kept on the server untouched. Other kinds keep the server's last
+  them), separators show as separators (one in the base with no ID mapping was never shown, so isn't
+  taken as deleted), and queries are kept on the server untouched. Other kinds keep the server's last
   record and upload only changes. Unknown record fields are always preserved.
 - Spaces (`SyncSpaces.swift`, tested in `SidebarSyncTests`) is Zen's sidebar sync, the "spaces" collection
   (Zen's `src/zen/sync/ZenSpacesSync*.sys.mjs`): space / folder / tab / container / split / layout records.
