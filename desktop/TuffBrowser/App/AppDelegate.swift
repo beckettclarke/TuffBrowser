@@ -389,6 +389,7 @@ extension AppDelegate: NSApplicationDelegate {
             NSApp.mainMenu = MainMenu.build(target: self)
             ExtensionManager.shared.start()
             mainState.startWebApp(app)
+            SessionCookies.restore(into: mainState.profiles)
             return
         }
         // A restore from a backup waits for this moment, before anything has read the files it replaces.
@@ -604,11 +605,12 @@ extension AppDelegate: NSApplicationDelegate {
         return .terminateCancel
     }
 
-    /// Quits once the cookies of sites set to "until quit" are deleted, the same way as
-    /// `pauseDownloadsThenQuit`, or after a few seconds whatever happens. Logout and shutdown
-    /// don't wait; `applicationWillTerminate` starts the deletes for them.
+    /// Quits once the cookies of sites set to "until quit" are deleted and the session cookies
+    /// to keep are saved (`SessionCookies`), the same way as `pauseDownloadsThenQuit`, or after a
+    /// few seconds whatever happens. Logout and shutdown don't wait: `applicationWillTerminate`
+    /// starts the deletes, and the session cookies saved within the last minute are kept.
     private func clearSessionCookiesThenQuit() -> NSApplication.TerminateReply {
-        guard !sessionCookiesCleared, !Self.isSystemQuit, SiteSettings.shared.hasSessionOnlyCookies else { return .terminateNow }
+        guard runningCopy == nil, !sessionCookiesCleared, !Self.isSystemQuit else { return .terminateNow }
         sessionCookiesCleared = true
         var called = false
         let finish = { [weak self] in
@@ -617,7 +619,12 @@ extension AppDelegate: NSApplicationDelegate {
             self?.quitConfirmed = true
             NSApp.terminate(nil)
         }
-        SiteSettings.shared.clearSessionOnlyCookies(then: finish)
+        let group = DispatchGroup()
+        group.enter()
+        SiteSettings.shared.clearSessionOnlyCookies { group.leave() }
+        group.enter()
+        SessionCookies.save { group.leave() }
+        group.notify(queue: .main, execute: finish)
         DispatchQueue.main.asyncAfter(deadline: .now() + 3, execute: finish)
         return .terminateCancel
     }

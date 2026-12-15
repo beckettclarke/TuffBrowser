@@ -70,7 +70,10 @@ enum WebsiteData {
                 store.removeData(ofTypes: types, for: matching) { group.leave() }
             }
         }
-        group.notify(queue: .main, execute: completion)
+        group.notify(queue: .main) {
+            SessionCookies.save()
+            completion()
+        }
     }
 
     /// The site a page's data is filed under (WebKit names records by registrable domain).
@@ -90,7 +93,10 @@ enum WebsiteData {
             group.enter()
             store.removeData(ofTypes: types, modifiedSince: range.since) { group.leave() }
         }
-        group.notify(queue: .main, execute: completion)
+        group.notify(queue: .main) {
+            SessionCookies.save()
+            completion()
+        }
     }
 
     private static func label(_ type: String) -> String {

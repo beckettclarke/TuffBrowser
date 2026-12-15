@@ -1108,7 +1108,11 @@ struct PrivacyPage: View {
                             group.enter()
                             store.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast) { group.leave() }
                         }
-                        group.notify(queue: .main) { refreshSiteCount() }
+                        group.notify(queue: .main) {
+                            // The saved sign-ins go too, or a crash before the next save would bring them back.
+                            SessionCookies.save()
+                            refreshSiteCount()
+                        }
                     }
                 }
                 SettingsRow(title: "Remove recent data", detail: "Cookies and site data stored or changed in that time.") {

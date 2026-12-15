@@ -219,8 +219,9 @@ struct PKCE {
 /// signed app can't use the keychain without a password prompt after every update).
 struct SealedFolder {
     let folder: URL
+    var keyName = "sync.key"
 
-    private var keyFile: URL { folder.appendingPathComponent("sync.key") }
+    private var keyFile: URL { folder.appendingPathComponent(keyName) }
 
     func read(_ name: String) -> Data? {
         guard let sealed = try? Data(contentsOf: folder.appendingPathComponent(name)),

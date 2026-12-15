@@ -2559,6 +2559,8 @@ final class BrowserState {
         pagerPosition = Double(currentSpaceIndex)
         HistoryStore.shared.adoptLegacyEntries(profileID: profiles[0].id)
         restored = true
+        // Before the first tab wakes, so its page goes out still signed in.
+        SessionCookies.restore(into: profiles)
 
         allTabs.forEach { ext?.didOpen($0) }
         #if DEBUG
