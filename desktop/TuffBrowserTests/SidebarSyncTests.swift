@@ -202,4 +202,33 @@ final class SidebarSyncTests: XCTestCase {
         newSpace.spaces.append(.init(id: UUID(), name: "Work", icon: "briefcase", colorHex: "#000000", profile: personal, pinned: [], tabs: []))
         XCTAssertFalse(newSpace.sameLayout(as: before))
     }
+
+    /// A sync whose upload fails keeps the pairings it made (as `syncSpaces` stores them before
+    /// uploading), so the next one doesn't make the new space and its tab a second time.
+    func testAFailedUploadDoesNotDoubleWhatCameIn() {
+        var sidebar = tuffSidebar(), server = zenServer(), memory = SidebarSync.Memory()
+        sync(&sidebar, server: &server, memory: &memory, last: nil)
+
+        // Zen adds a space with a tab; Tuff gets it, but its own upload doesn't reach the server.
+        let last = server
+        server["{work}"] = record("{work}", "space", [
+            "uuid": "{work}", "name": "Work", "icon": "", "theme": ["type": "gradient", "gradientColors": [], "opacity": 0.5],
+            "containerGuid": NSNull(), "children": ["t-work"],
+        ])
+        server["t-work"] = zenTab("t-work", "https://work.example/", space: "{work}")
+        let before = memory
+        var lost = server
+        sync(&sidebar, server: &lost, memory: &memory, last: last)
+        XCTAssertEqual(sidebar.spaces.filter { $0.name == "Work" }.count, 1)
+        var kept = before
+        kept.ids = memory.ids
+        memory = kept
+
+        sync(&sidebar, server: &server, memory: &memory, last: last)
+        XCTAssertEqual(sidebar.spaces.filter { $0.name == "Work" }.count, 1)
+        let spaces = server.values.filter { SidebarSync.kind($0) == "space" && (SidebarSync.data($0)?["name"] as? String) == "Work" }
+        XCTAssertEqual(spaces.count, 1, "the server must not get a second Work space")
+        let tabs = server.values.filter { (SidebarSync.data($0)?["url"] as? String) == "https://work.example/" }
+        XCTAssertEqual(tabs.count, 1)
+    }
 }

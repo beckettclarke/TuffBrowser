@@ -1277,6 +1277,14 @@ final class SyncManager {
         // Tuff's records as of the sync: changes made while uploading are left for the next one
         // (taken later, they'd count as synced without having been sent).
         let after = browser.sidebarSnapshot()
+        // The pairings are kept now, before uploading: the sidebar already uses them, and if the
+        // upload fails the next sync would otherwise pair everything again under new IDs and
+        // make every space, folder and tab twice. Only the IDs: what was sent isn't recorded
+        // as on the server until it is.
+        var paired = savedMemory
+        paired.ids = memory.ids
+        state.sidebar = paired
+        saveState()
 
         var lastSync = max(modified, session.info[SidebarSync.collection] ?? 0, progress.lastSync)
         var failed = Set<String>()
