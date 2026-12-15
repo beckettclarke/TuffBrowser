@@ -356,7 +356,7 @@ final class P3Tests: XCTestCase {
     }
 
     @MainActor
-    func testCustomSidebarMenusRenderInPageContextMenu() {
+    func testCustomSidebarMenusRenderInPageContextMenu() throws {
         let browser = BrowserState.makeIncognito()
         let space = browser.currentSpace
         let folder = browser.addFolder(in: space, interactive: false)
@@ -372,9 +372,10 @@ final class P3Tests: XCTestCase {
             groupIcons: false,
             fixedWidth: false
         )
-        XCTAssertTrue(card.showsIcons(at: 0))
-        XCTAssertGreaterThanOrEqual(card.width(at: 0), 188)
-        XCTAssertLessThanOrEqual(card.width(at: 0), PageContextMenuCard.width)
+        let top = try XCTUnwrap(card.menu(at: 0))
+        XCTAssertTrue(card.showsIcons(of: top))
+        XCTAssertGreaterThanOrEqual(card.width(of: top, level: 0), 188)
+        XCTAssertLessThanOrEqual(card.width(of: top, level: 0), PageContextMenuCard.width)
 
         let colorItem = folderItems.first { $0.title == "Color" }
         XCTAssertNotNil(colorItem?.submenu)
