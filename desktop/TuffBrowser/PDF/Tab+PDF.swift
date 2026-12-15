@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
 import WebKit
 
 /// How a tab hands PDFs (and office documents, `DocumentFormat`) to `PDFViewer` instead of
@@ -139,7 +140,12 @@ extension Tab {
         let key = PDFViewer.key(responseURL)
         // The address as asked for keeps a `#page=` fragment the response doesn't have.
         let shown = pendingURL.flatMap { PDFViewer.key($0) == key ? $0 : nil } ?? responseURL
-        let name = response.suggestedFilename
+        var name = response.suggestedFilename
+        if format.isImage, let suggested = name, !format.names(suggested),
+           let ext = response.mimeType.flatMap({ UTType(mimeType: $0) })?.preferredFilenameExtension {
+            // "photo" served as image/webp is "photo.webp", not the format's stock ".png".
+            name = suggested + "." + ext
+        }
 
         if responseURL.isFileURL {
             // A file on this Mac: read it where it is.
@@ -170,7 +176,7 @@ extension Tab {
         if let pdf, committingPDF == key || (pdfAwaitingCommit && PDFViewer.key(pdf.url) == key) {
             committingPDF = nil
             pdfAwaitingCommit = false
-            favicon = pdf.favicon
+            showViewerFavicon(pdf)
             return
         }
         // The placeholder page back from WebKit's back / forward cache.
@@ -178,9 +184,16 @@ extension Tab {
             if pdf.map({ PDFViewer.key($0.url) != key }) ?? true {
                 showPDF(file: file, url: url, filename: nil, commit: false)
             }
-            favicon = pdf?.favicon ?? DocumentFormat.of(file: file).favicon
+            if let pdf { showViewerFavicon(pdf) } else { favicon = DocumentFormat.of(file: file).favicon }
             return
         }
         closePDF()
+    }
+
+    /// The viewer's icon for the tab. The site's own icon, still being looked up for the address
+    /// just committed, would otherwise land on top of it.
+    private func showViewerFavicon(_ viewer: PDFViewer) {
+        faviconRequest += 1
+        favicon = viewer.favicon
     }
 }

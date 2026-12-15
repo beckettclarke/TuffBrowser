@@ -37,7 +37,9 @@ struct PDFViewerView: View {
 
     var body: some View {
         let palette = PDFPalette(tint: state.currentTint, dark: scheme == .dark)
-        if viewer.format.isPDF {
+        if let image = viewer.image {
+            ImageViewerView(viewer: viewer, image: image)
+        } else if viewer.format.isPDF {
             pdfBody(palette)
         } else {
             documentBody(palette)
@@ -414,7 +416,7 @@ private struct PDFZoomMenu: View {
     }
 }
 
-private struct MenuRow: View {
+struct MenuRow: View {
     @Environment(\.accent) private var accent
     let symbol: String?
     let title: String
@@ -465,7 +467,7 @@ private struct MenuRow: View {
     }
 }
 
-private struct MenuDivider: View {
+struct MenuDivider: View {
     var body: some View {
         Rectangle()
             .fill(.primary.opacity(0.1))
@@ -477,7 +479,7 @@ private struct MenuDivider: View {
 
 /// A labelled row of small segments (tool, scrolling, spreads), the current one picked out in
 /// the accent colour. With no `selected`, the segments are plain buttons (rotate).
-private struct SegmentRow: View {
+struct SegmentRow: View {
     struct Option: Identifiable {
         let id: String
         var symbol: String?
@@ -814,7 +816,7 @@ private struct PDFOutlineRow: View {
 
 // MARK: - Loading, failure, locked
 
-private struct PDFStatusView: View {
+struct PDFStatusView: View {
     @Environment(\.accent) private var accent
     let viewer: PDFViewer
 
@@ -879,7 +881,7 @@ private struct PDFStatusView: View {
     private var title: String {
         switch viewer.phase {
         case .downloading, .ready: viewer.filename
-        case .failed: viewer.format.isPDF ? "Couldn’t open this PDF" : "Couldn’t open this document"
+        case .failed: viewer.format.isPDF ? "Couldn’t open this PDF" : viewer.format.isImage ? "Couldn’t open this image" : "Couldn’t open this document"
         case .locked: "This PDF is locked"
         }
     }

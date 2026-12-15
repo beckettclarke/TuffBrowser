@@ -22,6 +22,7 @@ struct DocumentFormat: Equatable {
     let favicon: NSImage
 
     var isPDF: Bool { ext == "pdf" }
+    var isImage: Bool { self == .image }
 
     init(ext: String, name: String, symbol: String, color: NSColor, mimeTypes: Set<String>, extensions: Set<String>) {
         self.ext = ext
@@ -104,7 +105,20 @@ struct DocumentFormat: Equatable {
         extensions: ["rtf"]
     )
 
-    static let all: [DocumentFormat] = [.pdf, .word, .excel, .powerPoint, .pages, .numbers, .keynote, .richText]
+    /// Pictures WebKit would otherwise show on its own bare page (`ImageViewer`). Not SVG: that is
+    /// a document with scripts and links, and stays WebKit's.
+    static let image = DocumentFormat(
+        ext: "png", name: "Image", symbol: "photo", color: .systemPurple,
+        mimeTypes: [
+            "image/png", "image/apng", "image/x-png", "image/jpeg", "image/jpg", "image/pjpeg", "image/gif",
+            "image/webp", "image/heic", "image/heif", "image/heic-sequence", "image/heif-sequence", "image/avif",
+            "image/bmp", "image/x-bmp", "image/x-ms-bmp", "image/tiff", "image/x-icon", "image/vnd.microsoft.icon",
+            "image/jxl",
+        ],
+        extensions: ["png", "apng", "jpg", "jpeg", "jpe", "jfif", "gif", "webp", "heic", "heif", "avif", "bmp", "tif", "tiff", "ico", "jxl"]
+    )
+
+    static let all: [DocumentFormat] = [.pdf, .word, .excel, .powerPoint, .pages, .numbers, .keynote, .richText, .image]
 
     /// Types that say nothing about what the file is, where the address's extension decides.
     /// Office files are zips, and some servers say so.
@@ -115,14 +129,24 @@ struct DocumentFormat: Equatable {
 
     /// The format a main-frame response should open in the viewer as, if any.
     static func of(_ response: URLResponse) -> DocumentFormat? {
+        guard let format = recognised(response) else { return nil }
+        // Pictures only from the web or this Mac: a `data:` or `blob:` image stays WebKit's.
+        if format.isImage {
+            let scheme = response.url?.scheme?.lowercased() ?? ""
+            guard scheme == "http" || scheme == "https" || scheme == "file" else { return nil }
+        }
+        return format
+    }
+
+    private static func recognised(_ response: URLResponse) -> DocumentFormat? {
         let type = response.mimeType?.lowercased() ?? ""
         if let format = all.first(where: { $0.mimeTypes.contains(type) }) { return format }
         guard genericTypes.contains(type) else { return nil }
-        // Zips are only office files when the address says so plainly; a PDF never is one.
+        // Zips are only office files when the address says so plainly; a PDF or a picture never is one.
         let zipped = type.contains("zip")
         let names = [response.url?.pathExtension, response.suggestedFilename.map { ($0 as NSString).pathExtension }]
         for ext in names.compactMap({ $0?.lowercased() }) where !ext.isEmpty {
-            if let format = all.first(where: { $0.extensions.contains(ext) }), !(zipped && format.isPDF) { return format }
+            if let format = all.first(where: { $0.extensions.contains(ext) }), !(zipped && (format.isPDF || format.isImage)) { return format }
         }
         return nil
     }

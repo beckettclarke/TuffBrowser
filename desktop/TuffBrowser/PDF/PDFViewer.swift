@@ -71,6 +71,8 @@ final class PDFViewer: NSObject {
     @ObservationIgnored let view = TuffPDFView()
     /// Shows an office document; nil for a PDF.
     @ObservationIgnored let quickLook: TuffQuickLookView?
+    /// Shows a picture (`DocumentFormat.image`); nil otherwise.
+    @ObservationIgnored private(set) var image: ImageViewer?
     @ObservationIgnored weak var tab: Tab?
     /// The file the document is read from (a temporary download, or a local file).
     @ObservationIgnored private(set) var fileURL: URL?
@@ -95,7 +97,7 @@ final class PDFViewer: NSObject {
         self.format = format
         self.filename = Self.cleanFilename(filename, url: url, format: format)
         self.tab = tab
-        if format.isPDF {
+        if format.isPDF || format.isImage {
             quickLook = nil
         } else {
             let preview = TuffQuickLookView(frame: .zero, style: .normal)
@@ -108,6 +110,7 @@ final class PDFViewer: NSObject {
         sidebarVisible = defaults.object(forKey: Self.sidebarKey) as? Bool ?? false
         initialPage = Self.pageFragment(url)
         super.init()
+        if format.isImage { image = ImageViewer(owner: self) }
         view.viewer = self
         view.delegate = self
         quickLook?.viewer = self
@@ -117,12 +120,12 @@ final class PDFViewer: NSObject {
     /// A PDF is showing: the PDF-only commands (zoom, find, print) apply.
     var isPDFReady: Bool { isReady && format.isPDF }
     /// The view that shows the document and takes the keyboard.
-    var contentView: NSView { quickLook ?? view }
-    /// The tab's icon while it shows this.
-    var favicon: NSImage { format.favicon }
+    var contentView: NSView { image?.canvas ?? quickLook ?? view }
+    /// The tab's icon while it shows this: a picture's own thumbnail, or the format's symbol.
+    var favicon: NSImage { image?.favicon ?? format.favicon }
 
     /// What the tab and window title show.
-    var displayTitle: String { documentTitle ?? filename }
+    var displayTitle: String { image?.title(for: filename) ?? documentTitle ?? filename }
 
     // MARK: Telling PDFs apart
 
@@ -203,6 +206,15 @@ final class PDFViewer: NSObject {
         endFind()
         fileURL = file
         appName = Self.appName(toOpen: file, format: format)
+        if let image {
+            guard image.load(file: file) else {
+                withAnimation(Motion.quick) { phase = .failed("This file isn’t a picture Tuff can read.") }
+                return
+            }
+            withAnimation(Motion.quick) { phase = .ready }
+            focus()
+            return
+        }
         if let quickLook {
             // Quick Look draws it out of process (as Finder's preview does), page by page as it scrolls.
             quickLook.previewItem = file as NSURL
@@ -287,6 +299,8 @@ final class PDFViewer: NSObject {
         view.removeFromSuperview()
         quickLook?.close()
         quickLook?.removeFromSuperview()
+        image?.close()
+        image?.canvas.removeFromSuperview()
         document = nil
         thumbnails.reset()
     }
@@ -570,20 +584,22 @@ final class PDFViewer: NSObject {
         return FileManager.default.displayName(atPath: app.path).replacingOccurrences(of: ".app", with: "")
     }
 
+    /// The file under its own name (a copy, for a download, which is kept under a random one), for
+    /// handing to another app: Preview's title bar, a share sheet.
+    func namedCopy() -> URL? {
+        guard let fileURL else { return nil }
+        guard !url.isFileURL else { return fileURL }
+        let named = PDFFiles.directory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+            .appendingPathComponent(filename)
+        try? FileManager.default.createDirectory(at: named.deletingLastPathComponent(), withIntermediateDirectories: true)
+        guard (try? FileManager.default.copyItem(at: fileURL, to: named)) != nil else { return fileURL }
+        PDFFiles.secure(named, source: url)
+        return named
+    }
+
     /// Opens the file in Preview (a PDF) or the app that opens its kind (Pages, Word, Keynote…).
     func openInApp() {
-        guard let fileURL else { return }
-        var target = fileURL
-        if !url.isFileURL {
-            // A readable name in Preview's title bar, rather than the download's.
-            let named = PDFFiles.directory.appendingPathComponent(UUID().uuidString, isDirectory: true)
-                .appendingPathComponent(filename)
-            try? FileManager.default.createDirectory(at: named.deletingLastPathComponent(), withIntermediateDirectories: true)
-            if (try? FileManager.default.copyItem(at: fileURL, to: named)) != nil {
-                PDFFiles.secure(named, source: url)
-                target = named
-            }
-        }
+        guard let target = namedCopy() else { return }
         let app = format.isPDF
             ? NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.Preview")
             : NSWorkspace.shared.urlForApplication(toOpen: target)

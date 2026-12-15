@@ -226,20 +226,29 @@ final class AppDelegate: NSObject {
     @objc func zoomIn(_ sender: Any?) {
         guard let tab = state.selectedTab else { return }
         if tab.reader != nil { ReaderSettings.shared.grow(); return }
-        if let pdf = tab.pdf { if pdf.isPDFReady { pdf.zoomIn() }; return }
+        if let pdf = tab.pdf {
+            if let image = pdf.image { if pdf.isReady { image.zoomIn() } } else if pdf.isPDFReady { pdf.zoomIn() }
+            return
+        }
         tab.setZoom(Tab.zoomStep(from: tab.pageZoom, up: true))
     }
 
     @objc func zoomOut(_ sender: Any?) {
         guard let tab = state.selectedTab else { return }
         if tab.reader != nil { ReaderSettings.shared.shrink(); return }
-        if let pdf = tab.pdf { if pdf.isPDFReady { pdf.zoomOut() }; return }
+        if let pdf = tab.pdf {
+            if let image = pdf.image { if pdf.isReady { image.zoomOut() } } else if pdf.isPDFReady { pdf.zoomOut() }
+            return
+        }
         tab.setZoom(Tab.zoomStep(from: tab.pageZoom, up: false))
     }
 
     @objc func zoomReset(_ sender: Any?) {
         if state.selectedTab?.reader != nil { ReaderSettings.shared.resetSize(); return }
-        if let pdf = state.selectedTab?.pdf { if pdf.isPDFReady { pdf.setZoom(.auto) }; return }
+        if let pdf = state.selectedTab?.pdf {
+            if let image = pdf.image { if pdf.isReady { image.setZoom(.fit) } } else if pdf.isPDFReady { pdf.setZoom(.auto) }
+            return
+        }
         state.selectedTab?.setZoom(CGFloat(AppSettings.shared.advanced.defaultZoom))
     }
 
@@ -288,6 +297,8 @@ extension AppDelegate: NSMenuItemValidation {
         let tab = windowVisible ? state.selectedTab : nil
         // An office document in the viewer: no page to print, zoom or search.
         let document = tab?.pdf.map { !$0.format.isPDF } ?? false
+        // A picture zooms; an office document doesn't.
+        let fixedSize = tab?.pdf.map { !$0.format.isPDF && !$0.format.isImage } ?? false
         switch menuItem.action {
         case #selector(closeTab(_:)):
             if let key = NSApp.keyWindow, key !== state.window { return true }
@@ -303,8 +314,10 @@ extension AppDelegate: NSMenuItemValidation {
         case #selector(printPage(_:)):
             if let pdf = tab?.pdf { return pdf.isPDFReady }
             return tab?.webView != nil
-        case #selector(findInPage(_:)), #selector(zoomIn(_:)), #selector(zoomOut(_:)), #selector(zoomReset(_:)):
+        case #selector(findInPage(_:)):
             return tab != nil && !document
+        case #selector(zoomIn(_:)), #selector(zoomOut(_:)), #selector(zoomReset(_:)):
+            return tab != nil && !fixedSize
         case #selector(toggleTextOnlyZoom(_:)):
             menuItem.state = AppSettings.shared.advanced.textOnlyZoom ? .on : .off
             return true

@@ -98,6 +98,9 @@ final class ScreenshotSession: Identifiable {
     var color: NSColor
     var thickness: AnnotationThickness = .medium
 
+    /// Set when this is a picture from the image viewer being marked up rather than a
+    /// screenshot: the picture's file name.
+    var markupName: String?
     /// The part of the image kept, in image points (top-left origin); nil keeps all of it.
     var crop: CGRect?
     /// Drags set the crop instead of drawing.
@@ -271,6 +274,10 @@ final class ScreenshotSession: Identifiable {
 
     /// "Screenshot – Page Title – 2026-11-12 at 10.42.13.png"
     var filename: String {
+        if let markupName {
+            let base = (markupName as NSString).deletingPathExtension
+            return "\(base.isEmpty ? "Image" : base) (edited).png"
+        }
         let formatter = DateFormatter()
         formatter.dateFormat = "yyyy-MM-dd 'at' HH.mm.ss"
         let cleaned = title
@@ -449,7 +456,7 @@ struct ScreenshotEditor: View {
     private var header: some View {
         HStack(spacing: 10) {
             HStack(spacing: 8) {
-                Image(systemName: "camera.fill")
+                Image(systemName: session.markupName == nil ? "camera.fill" : "pencil.tip.crop.circle")
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(.primary.opacity(0.6))
                 Text(heading)
@@ -526,6 +533,7 @@ struct ScreenshotEditor: View {
     }
 
     private var heading: String {
+        if let name = session.markupName { return "Markup – \(name)" }
         switch session.mode {
         case .area: return "Area Screenshot"
         case .visible: return "Visible Screenshot"
@@ -553,7 +561,7 @@ struct ScreenshotEditor: View {
                  : "\(Int(session.outputSize.width)) × \(Int(session.outputSize.height)) px · cropped from \(session.image.width) × \(session.image.height)")
                 .font(.system(size: 11.5, weight: .medium).monospacedDigit())
                 .foregroundStyle(.primary.opacity(0.5))
-            if session.mode == .fullPage, session.pointSize.height >= Screenshotter.maxFullPageHeight - 1 {
+            if session.markupName == nil, session.mode == .fullPage, session.pointSize.height >= Screenshotter.maxFullPageHeight - 1 {
                 Text("· Trimmed to the first \(Int(Screenshotter.maxFullPageHeight)) points")
                     .font(.system(size: 11.5, weight: .medium))
                     .foregroundStyle(.primary.opacity(0.4))
@@ -661,7 +669,7 @@ struct ScreenshotEditor: View {
             pasteboard.setData(tiff, forType: .tiff)
         }
         close()
-        state.show(Toast(symbol: "doc.on.doc", text: "Copied screenshot"))
+        state.show(Toast(symbol: "doc.on.doc", text: session.markupName == nil ? "Copied screenshot" : "Copied image"))
     }
 
     private func save() {
@@ -718,7 +726,10 @@ private struct AnnotationCanvas: View {
             let size = session.pointSize
             let avail = geo.size
             let fitWidth = min(avail.width, size.width)
-            let scrolls = size.height * (fitWidth / max(size.width, 1)) > avail.height * 1.35
+            // A picture from the image viewer fits unless it is a very long strip; a tall
+            // screenshot (a full page) fits the width sooner.
+            let tallness: CGFloat = session.markupName == nil ? 1.35 : 3
+            let scrolls = size.height * (fitWidth / max(size.width, 1)) > avail.height * tallness
             let scale = scrolls ? fitWidth / size.width : min(avail.width / size.width, avail.height / size.height, 1)
             let display = CGSize(width: size.width * scale, height: size.height * scale)
             Group {

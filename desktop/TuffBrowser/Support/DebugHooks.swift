@@ -521,6 +521,65 @@ enum DebugHooks {
                     + "back=\(list?.backList.map(\.url.absoluteString) ?? []) forward=\(list?.forwardList.map(\.url.absoluteString) ?? []) "
                     + "firstResponder=\(String(describing: state.window?.firstResponder.map { type(of: $0) }))")
             }
+        case "image":
+            // image [info], image zoom <fit|fill|n>, image tool <picker|text|none>, image pick <x> <y>,
+            // image inspector [on|off], image rotate [left], image flip [v], image grid, image play|pause,
+            // image frame <n>, image markup, image crop <x> <y> <w> <h>, image zoommenu|save|more|close,
+            // image key <chars>, image lens, image appearance light|dark
+            let words = argument.split(separator: " ").map(String.init)
+            let value = words.count > 1 ? words[1] : ""
+            guard let pdf = state.selectedTab?.pdf, let image = pdf.image else {
+                log("image: no image showing url=\(state.selectedTab?.url?.absoluteString ?? "-")")
+                break
+            }
+            switch words.first ?? "info" {
+            case "zoom":
+                switch value {
+                case "fit": image.setZoom(.fit)
+                case "fill": image.setZoom(.fill)
+                default: image.setZoom(.custom, scale: CGFloat(Double(value) ?? 1))
+                }
+            case "tool": image.setTool(value == "picker" ? .picker : value == "text" ? .liveText : .none)
+            case "pick":
+                if words.count > 2, let x = Double(words[1]), let y = Double(words[2]) { image.pick(at: CGPoint(x: x, y: y)) }
+            case "inspector": image.inspectorVisible = value != "off"
+            case "rotate": image.rotate(clockwise: value != "left")
+            case "flip": image.flip(horizontal: value != "v")
+            case "grid": image.transparencyGrid.toggle()
+            case "play": image.play()
+            case "pause": image.pause()
+            case "frame": image.seek(to: (Int(value) ?? 1) - 1)
+            case "markup": image.markup()
+            case "crop":
+                if words.count > 4, let x = Double(words[1]), let y = Double(words[2]), let w = Double(words[3]), let h = Double(words[4]) {
+                    state.screenshot?.crop = CGRect(x: x, y: y, width: w, height: h)
+                    state.screenshot?.cropping = true
+                }
+            case "zoommenu": image.dropdown = .zoom
+            case "save": image.dropdown = .save
+            case "more": image.dropdown = .more
+            case "close": image.dropdown = nil
+            case "lens": image.searchWithGoogleLens()
+            case "appearance": AppSettings.shared.theme.appearance = value == "light" ? .light : .dark
+            case "key":
+                for ch in value {
+                    if let event = NSEvent.keyEvent(
+                        with: .keyDown, location: .zero, modifierFlags: ch.isUppercase ? [.shift] : [], timestamp: 0,
+                        windowNumber: state.window?.windowNumber ?? 0, context: nil, characters: String(ch),
+                        charactersIgnoringModifiers: String(ch), isARepeat: false, keyCode: 0
+                    ) { _ = image.handleKey(event) }
+                }
+            default:
+                let info = image.info
+                log("image phase=\(pdf.phase) title=\(pdf.displayTitle) size=\(info?.dimensions ?? "-") format=\(info?.formatName ?? "-") "
+                    + "alpha=\(info?.hasAlpha ?? false) frames=\(image.frameCount) frame=\(image.frameIndex + 1) playing=\(image.playing) "
+                    + "zoom=\(image.zoomLabel) mode=\(image.zoomMode) fit=\(image.fitScale) viewport=\(String(describing: image.viewport)) "
+                    + "turns=\(image.orientation.quarterTurns) tool=\(image.tool) liveText=\(image.liveText) "
+                    + "sample=\(image.sample.map { "\($0.hex)@\($0.x),\($0.y)" } ?? "-") chrome=\(image.chromeVisible) "
+                    + "colors=\(image.appearance?.keyColors.map(\.hex) ?? []) edge=\(image.appearance?.edgeLuminance ?? -1) "
+                    + "backdrop=\(image.backdrop != nil) favicon=\(state.selectedTab?.favicon === pdf.favicon) "
+                    + "firstResponder=\(String(describing: state.window?.firstResponder.map { type(of: $0) }))")
+            }
         case "taskmanager":
             AppDelegate.shared?.showTaskManager()
         case "settings":
