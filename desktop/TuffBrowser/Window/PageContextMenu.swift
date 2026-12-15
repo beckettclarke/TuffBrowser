@@ -167,7 +167,7 @@ final class PageContextMenu {
     var scaleAnchor: UnitPoint {
         switch placement {
         case .point, .below: opensLeft ? .topTrailing : .topLeading
-        case .above: anchor.maxX - width(at: 0) < 8 ? .bottomLeading : .bottomTrailing
+        case .above: anchor.maxX - width(of: items, level: 0) < 8 ? .bottomLeading : .bottomTrailing
         }
     }
 
@@ -241,7 +241,12 @@ final class PageContextMenu {
     /// of icons at the top (when `groupIcons` is true), dividers only between rows.
     func entries(at level: Int) -> [Entry] {
         guard let menu = menu(at: level) else { return [] }
-        return Self.buildEntries(for: menu, groupIcons: groupIcons)
+        return entries(of: menu)
+    }
+
+    /// The rows of `menu`, which a card keeps while it fades out after its level has closed.
+    func entries(of menu: NSMenu) -> [Entry] {
+        Self.buildEntries(for: menu, groupIcons: groupIcons)
     }
 
     private static func buildEntries(for menu: NSMenu, groupIcons: Bool) -> [Entry] {
@@ -313,17 +318,16 @@ final class PageContextMenu {
     }
 
     /// Whether any row of a level has an icon; when none do, rows leave no room for one.
-    func showsIcons(at level: Int) -> Bool {
-        entries(at: level).contains { entry in
+    func showsIcons(of menu: NSMenu) -> Bool {
+        entries(of: menu).contains { entry in
             if case .item(let item) = entry { Self.symbol(for: item) != nil || item.image != nil } else { false }
         }
     }
 
     /// How wide a level's card is: fixed width for web page root menus, otherwise sized to fit
     /// its rows cleanly.
-    func width(at level: Int) -> CGFloat {
+    func width(of menu: NSMenu, level: Int) -> CGFloat {
         if level == 0, fixedWidth { return PageContextMenuCard.width }
-        guard let menu = menu(at: level) else { return PageContextMenuCard.width }
         return Self.measureWidth(of: menu, level: level, groupIcons: groupIcons)
     }
 
@@ -454,6 +458,8 @@ final class PageContextMenu {
     /// another row closes an open submenu after a moment, so a pointer crossing rows on its
     /// way into a submenu doesn't close it.
     func hover(_ item: NSMenuItem, index: Int, at level: Int) {
+        // A closed submenu's card, still fading out.
+        guard level <= path.count else { return }
         highlights[level] = index
         hoverToken += 1
         let token = hoverToken
@@ -476,6 +482,7 @@ final class PageContextMenu {
 
     /// The pointer is over one icon of a row of them.
     func hoverIcon(_ item: NSMenuItem, icon: Int, index: Int, at level: Int) {
+        guard level <= path.count else { return }
         iconHighlights[level] = icon
         hover(item, index: index, at: level)
     }
@@ -689,12 +696,12 @@ private struct PageContextMenuStack: View {
     var body: some View {
         ZStack(alignment: .topLeading) {
             MenuPlacement(anchor: menu.anchor, beside: false, placement: menu.placement) {
-                PageContextMenuCard(menu: menu, level: 0)
+                PageContextMenuCard(menu: menu, source: menu.items, level: 0)
             }
             ForEach(Array(menu.path.enumerated()), id: \.element) { index, item in
-                if let row = menu.parentRowFrames[index] {
+                if let row = menu.parentRowFrames[index], let submenu = item.submenu {
                     MenuPlacement(anchor: row, beside: true) {
-                        PageContextMenuCard(menu: menu, level: index + 1)
+                        PageContextMenuCard(menu: menu, source: submenu, level: index + 1)
                     }
                     .transition(.opacity.animation(animate ? .easeOut(duration: 0.1) : nil))
                 }
@@ -757,6 +764,9 @@ private struct MenuPlacement: Layout {
 
 struct PageContextMenuCard: View {
     let menu: PageContextMenu
+    /// The items this card shows. Held here, not looked up from `menu.path`, so a submenu's card
+    /// keeps its rows (and size) while it fades out after the pointer has left it.
+    let source: NSMenu
     let level: Int
 
     static let width: CGFloat = 268
@@ -769,12 +779,14 @@ struct PageContextMenuCard: View {
             ScrollView(.vertical) { rows }
                 .scrollIndicators(.never)
         }
-        .frame(width: menu.width(at: level))
+        .frame(width: menu.width(of: source, level: level))
         .background(shape.fill(.regularMaterial))
         .overlay(shape.strokeBorder(.primary.opacity(0.14), lineWidth: 0.5))
         .clipShape(shape)
         .modifier(CardShadow(cornerRadius: 12, opacity: 0.32, radius: 16, y: 6, hollow: true))
         .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(PageContextMenuLayer.space)) } action: { frame in
+            // A closed submenu's card, still fading out, no longer counts as part of the menu.
+            guard level <= menu.path.count else { return }
             menu.cardFrames[level] = frame
         }
         .onHover { inside in
@@ -784,7 +796,7 @@ struct PageContextMenuCard: View {
 
     private var rows: some View {
         VStack(spacing: 2) {
-            PageContextMenuRows(menu: menu, level: level)
+            PageContextMenuRows(menu: menu, source: source, level: level)
         }
         .padding(5)
     }
@@ -792,12 +804,13 @@ struct PageContextMenuCard: View {
 
 private struct PageContextMenuRows: View {
     let menu: PageContextMenu
+    let source: NSMenu
     let level: Int
 
     var body: some View {
-        let entries = menu.entries(at: level)
+        let entries = menu.entries(of: source)
         let highlighted = menu.highlights[level]
-        let showsIcons = menu.showsIcons(at: level)
+        let showsIcons = menu.showsIcons(of: source)
         ForEach(Array(entries.enumerated()), id: \.offset) { index, entry in
             switch entry {
             case .divider:
