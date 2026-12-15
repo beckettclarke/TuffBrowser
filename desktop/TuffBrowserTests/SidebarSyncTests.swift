@@ -178,4 +178,28 @@ final class SidebarSyncTests: XCTestCase {
         XCTAssertNil(ZenIcons.symbol(forZen: "🍕"))
         XCTAssertEqual(ZenTheme.hex(ZenTheme.theme(hex: "#3E5266")), "#3E5266")
     }
+
+    /// Spaces sync plans from a snapshot taken before it waits; it applies only if the sidebar
+    /// still looks the same right before (page titles don't count).
+    func testSidebarChangesAreSeenButTitlesAreNot() {
+        let before = tuffSidebar()
+        var retitled = before
+        if case .tab(var tab) = retitled.spaces[0].pinned[0] {
+            tab.title = "A page that finished loading"
+            retitled.spaces[0].pinned[0] = .tab(tab)
+        }
+        XCTAssertTrue(retitled.sameLayout(as: before))
+
+        var newTab = before
+        newTab.spaces[1].pinned.append(.tab(.init(id: UUID(), url: "https://new.example/", title: "", customTitle: nil)))
+        XCTAssertFalse(newTab.sameLayout(as: before))
+
+        var renamed = before
+        renamed.spaces[1].name = "Even Days"
+        XCTAssertFalse(renamed.sameLayout(as: before))
+
+        var newSpace = before
+        newSpace.spaces.append(.init(id: UUID(), name: "Work", icon: "briefcase", colorHex: "#000000", profile: personal, pinned: [], tabs: []))
+        XCTAssertFalse(newSpace.sameLayout(as: before))
+    }
 }

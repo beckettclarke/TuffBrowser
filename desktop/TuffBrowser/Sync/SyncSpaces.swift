@@ -44,6 +44,32 @@ struct SidebarSnapshot: Equatable {
     var spaces: [Space] = []
 }
 
+extension SidebarSnapshot {
+    /// The same sidebar, ignoring page titles (they change as pages load; sync only sets the
+    /// title of a tab that isn't open).
+    func sameLayout(as other: SidebarSnapshot) -> Bool {
+        func untitled(_ tab: Tab) -> Tab { Tab(id: tab.id, url: tab.url, title: "", customTitle: tab.customTitle) }
+        func untitled(_ snapshot: SidebarSnapshot) -> SidebarSnapshot {
+            var copy = snapshot
+            for p in copy.profiles.indices { copy.profiles[p].favorites = copy.profiles[p].favorites.map(untitled) }
+            for s in copy.spaces.indices {
+                copy.spaces[s].tabs = copy.spaces[s].tabs.map(untitled)
+                copy.spaces[s].pinned = copy.spaces[s].pinned.map { item in
+                    switch item {
+                    case .tab(let tab):
+                        return .tab(untitled(tab))
+                    case .folder(var folder):
+                        folder.tabs = folder.tabs.map(untitled)
+                        return .folder(folder)
+                    }
+                }
+            }
+            return copy
+        }
+        return untitled(self) == untitled(other)
+    }
+}
+
 /// Zen's sidebar sync (the "spaces" collection, Zen's `ZenSpacesSync`): one record per space,
 /// folder, pinned tab, Essential and container, and a "layout" record with the order of the
 /// spaces and of each container's Essentials. A tab record says where the tab lives

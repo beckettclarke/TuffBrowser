@@ -1242,14 +1242,30 @@ final class SyncManager {
         let savedMemory = state.sidebar ?? SidebarSync.Memory()
         let (records, modified) = try await session.storage.records(SidebarSync.collection, newer: progress.lastSync)
         let options = SidebarSync.Options(syncProfile: profile, includeTabs: includesOpenTabs)
-        let current = browser.sidebarSnapshot()
-        let iconImages = browser.allTabs.reduce(into: [UUID: NSImage]()) { result, tab in
-            if let image = tab.favicon { result[tab.id] = image }
+        // The plan is made from a snapshot while other work waits (decrypting, icons), and
+        // applying it closes every tab it doesn't list. So the sidebar is looked at again right
+        // before applying, with no wait in between: if the user changed it meanwhile, plan again.
+        var prepared: SpacesWork
+        var attempts = 0
+        while true {
+            let current = browser.sidebarSnapshot()
+            let iconImages = browser.allTabs.reduce(into: [UUID: NSImage]()) { result, tab in
+                if let image = tab.favicon { result[tab.id] = image }
+            }
+            prepared = try await Self.prepareSpaces(
+                session, records: records, current: current, memory: savedMemory, options: options,
+                lastSync: progress.lastSync, cached: sidebarCache, iconImages: iconImages
+            )
+            guard browser.restored, !browser.spaces.isEmpty else { return }
+            if browser.sidebarSnapshot().sameLayout(as: current) { break }
+            attempts += 1
+            if attempts >= 3 {
+                // Still changing: leave Spaces for a moment rather than apply an old picture.
+                NSLog("Tuff: the sidebar kept changing during sync; trying Spaces again shortly")
+                DispatchQueue.main.asyncAfter(deadline: .now() + 30) { SyncManager.shared.syncNow() }
+                return
+            }
         }
-        let prepared = try await Self.prepareSpaces(
-            session, records: records, current: current, memory: savedMemory, options: options,
-            lastSync: progress.lastSync, cached: sidebarCache, iconImages: iconImages
-        )
         var memory = prepared.memory
         let merge = prepared.merge
 
@@ -1258,6 +1274,9 @@ final class SyncManager {
             browser.applySidebar(plan, includeTabs: options.includeTabs, icons: prepared.icons)
             applying = false
         }
+        // Tuff's records as of the sync: changes made while uploading are left for the next one
+        // (taken later, they'd count as synced without having been sent).
+        let after = browser.sidebarSnapshot()
 
         var lastSync = max(modified, session.info[SidebarSync.collection] ?? 0, progress.lastSync)
         var failed = Set<String>()
@@ -1269,7 +1288,6 @@ final class SyncManager {
 
         // What the server has now, and Tuff's own records as they are after applying it.
         sidebarCache = merge.merged
-        let after = browser.sidebarSnapshot()
         memory = await Self.finalizeSpaces(after, memory: memory, merged: merge.merged, options: options)
         // Not on the server: it keeps its old record, and Tuff's side counts as changed again
         // (a digest nothing matches), so the next sync sends it once more.
