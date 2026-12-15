@@ -251,6 +251,15 @@ Examples:
 - Web app data is deliberately not in backups. Testing: `webapp install|list|open|uninstall|mode` in
   `TUFF_DEBUG_SCRIPT`; run an app's `Contents/MacOS/Tuff` directly to give it a script.
 
+## Session cookies
+
+- `Web/SessionCookies.swift`: cookies with no expiry date (Schoology's sign-in, say) live only in WebKit's
+  network process, so a quit signed you out. As in Chrome, with "Reopen tabs" on they are saved at quit
+  (in the quit flow beside the "until quit" deletes) and once a minute, sealed in `session-cookies.sealed`,
+  and put back in `BrowserState.restore` before the first tab wakes. The cookies reach the network process
+  ahead of the page's requests, so the first load is already signed in (checked: no reload needed). Sites set
+  to clear at quit are left out; Incognito keeps nothing.
+
 ## Backup & Restore
 
 - `Backup/Backup.swift` + Settings → Backup & Restore (`Settings/BackupSettings.swift`): one `.tuffbackup`
@@ -258,7 +267,7 @@ Examples:
   holding the items the user switched on (`BackupItem`). Each item lists the Application Support files it
   owns in `BackupItem.paths`: **a new data file in `Paths.appSupport` needs adding there** or it won't be
   backed up. Cookies are read through `WKHTTPCookieStore` (`cookies.json`); site storage, extension page
-  storage and the Sync sign-in are deliberately not included.
+  storage, the Sync sign-in and `session-cookies.sealed` are deliberately not included.
 - Restore is staged in `PendingRestore/` and applied at the next launch (`AppDelegate.applicationWillFinishLaunching`,
   before anything reads the files; settings and cookies apply once the app is up), then Tuff relaunches
   itself. Replaced files are kept in `Before Restore/`. Never swap files under the running app: it writes
