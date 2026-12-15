@@ -2004,25 +2004,29 @@ struct SpaceSwitcherBar: View {
     }
 
     var body: some View {
-        Group {
-            if overflows {
-                ScrollViewReader { proxy in
-                    ScrollView(.horizontal) {
-                        row
-                    }
-                    .scrollIndicators(.never)
-                    .mask(EdgeFade())
-                    .onAppear { reveal(state.currentSpaceIndex, proxy: proxy, animated: false) }
-                    .onChange(of: state.currentSpaceIndex) { _, index in
-                        reveal(index, proxy: proxy, animated: true)
-                    }
-                }
-            } else {
+        // Always a scroll view: it takes exactly the width it's offered, whatever the row's size,
+        // so `available` is the room between the buttons (measuring the row itself would report
+        // the row's own width and never see it overflow). The row is centred when it fits.
+        ScrollViewReader { proxy in
+            ScrollView(.horizontal) {
                 row
+                    .frame(minWidth: available)
+            }
+            .scrollIndicators(.never)
+            .scrollDisabled(!overflows)
+            .fixedSize(horizontal: false, vertical: true)
+            .mask {
+                if overflows { EdgeFade() } else { Rectangle() }
+            }
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { available = $0 }
+            .onAppear { reveal(state.currentSpaceIndex, proxy: proxy, animated: false) }
+            .onChange(of: state.currentSpaceIndex) { _, index in
+                reveal(index, proxy: proxy, animated: true)
+            }
+            .onChange(of: overflows) { _, _ in
+                reveal(state.currentSpaceIndex, proxy: proxy, animated: false)
             }
         }
-        .frame(maxWidth: .infinity)
-        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { available = $0 }
     }
 
     private var row: some View {
