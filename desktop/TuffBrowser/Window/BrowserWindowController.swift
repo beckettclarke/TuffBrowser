@@ -114,6 +114,11 @@ final class BrowserWindowController: NSObject, @unchecked Sendable {
                 window.center()
             }
             window.title = "Incognito"
+        } else if let app = WebAppMode.current {
+            window.setContentSize(NSSize(width: 1180, height: 820))
+            window.center()
+            window.setFrameAutosaveName("TuffWebAppWindow")
+            window.title = app.name
         } else {
             window.center()
             window.setFrameAutosaveName("TuffBrowserWindow")
@@ -242,8 +247,9 @@ final class BrowserWindowController: NSObject, @unchecked Sendable {
         }
         guard buttons.count == 3, let titlebar = buttons[0].superview, let container = titlebar.superview else { return }
 
-        let horizontal = state.tabLayout == .horizontal
-        let visible = horizontal || state.sidebarVisible || state.sidebarPeeking
+        let webApp = WebAppMode.isActive
+        let horizontal = state.tabLayout == .horizontal && !webApp
+        let visible = webApp || horizontal || state.sidebarVisible || state.sidebarPeeking
         let alpha: CGFloat = visible ? 1 : 0
         if container.alphaValue != alpha {
             NSAnimationContext.runAnimationGroup { context in
@@ -255,8 +261,8 @@ final class BrowserWindowController: NSObject, @unchecked Sendable {
 
         // A floating sidebar is inset from the window edges, so its top row (and the buttons
         // centred in it) sits `margin` lower and further right than the docked one.
-        let margin = state.sidebarVisible || horizontal ? 0 : Self.floatingSidebarMargin
-        let height = horizontal ? Self.tabStripHeight : Self.topBarHeight
+        let margin = state.sidebarVisible || horizontal || webApp ? 0 : Self.floatingSidebarMargin
+        let height = webApp ? WebAppTitleBar.height : (horizontal ? Self.tabStripHeight : Self.topBarHeight)
         var frame = container.frame
         frame.size.height = height + margin
         frame.origin.y = window.frame.height - frame.size.height
@@ -267,7 +273,7 @@ final class BrowserWindowController: NSObject, @unchecked Sendable {
 
         let spacing = buttons[1].frame.minX - buttons[0].frame.minX
         let buttonHeight = buttons[0].frame.height
-        let onRight = !horizontal && settings.tabs.sidebarSide == .right
+        let onRight = !horizontal && !webApp && settings.tabs.sidebarSide == .right
         let inset: CGFloat = if onRight {
             window.frame.width - sidebarWidth - margin + Self.trafficLightInset
         } else {
@@ -377,7 +383,8 @@ final class BrowserWindowController: NSObject, @unchecked Sendable {
 
     /// With the sidebar collapsed, touching the window's sidebar edge floats it over the page.
     private func handleMouseMoved(_ event: NSEvent) {
-        guard state.tabLayout == .vertical, !state.sidebarVisible, event.window === window, state.commandBar == nil else { return }
+        guard !WebAppMode.isActive, state.tabLayout == .vertical, !state.sidebarVisible, event.window === window,
+              state.commandBar == nil else { return }
         let x = event.locationInWindow.x
         let onRight = settings.tabs.sidebarSide == .right
         let edgeDistance = onRight ? (window.frame.width - x) : x

@@ -173,7 +173,11 @@ extension AppDelegate {
         case #selector(findNext(_:)), #selector(findPrevious(_:)):
             return tab != nil
         case #selector(pasteAndGo(_:)):
-            return windowVisible && state.pasteAndGoText != nil
+            return windowVisible && state.pasteAndGoText != nil && !WebAppMode.isActive
+        case #selector(installAsApp(_:)):
+            return isWebPage && !state.isPrivate && ["http", "https"].contains(tab?.url?.scheme?.lowercased() ?? "")
+        case #selector(openPageInTuff(_:)):
+            return tab?.url != nil
         case #selector(clearHistory(_:)):
             return HistoryStore.shared.count(profileID: state.currentProfile.id) > 0 || state.hasClosedTabs
         default:

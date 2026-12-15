@@ -14,14 +14,16 @@ struct RootView: View {
 
     var body: some View {
         let theme = state.theme
-        let horizontal = state.tabLayout == .horizontal
+        // A web app: its title bar over the page, and no sidebar or tabs.
+        let webApp = WebAppMode.isActive
+        let horizontal = state.tabLayout == .horizontal && !webApp
         let sidebarOnRight = settings.tabs.sidebarSide == .right
         let width = CGFloat(settings.general.sidebarWidth)
         // Seamless runs the page into the window's edges and its chrome.
         let inset = theme.style == .seamless ? 0 : CGFloat(theme.cardInset)
-        let docked = state.sidebarVisible && !horizontal
-        let shown = docked || (state.sidebarPeeking && !horizontal)
-        let chromeHeight = BrowserWindowController.tabStripHeight + BrowserWindowController.toolbarHeight
+        let docked = state.sidebarVisible && !horizontal && !webApp
+        let shown = docked || (state.sidebarPeeking && !horizontal && !webApp)
+        let chromeHeight = webApp ? WebAppTitleBar.height : BrowserWindowController.tabStripHeight + BrowserWindowController.toolbarHeight
             + (state.bookmarksBarShowing ? BrowserWindowController.bookmarksBarHeight : 0)
 
         ZStack(alignment: .topLeading) {
@@ -31,7 +33,9 @@ struct RootView: View {
             // hosts, one fading out, would fight over the web view and could leave it in the
             // one going away.)
             VStack(spacing: 0) {
-                if horizontal {
+                if webApp {
+                    WebAppTitleBar()
+                } else if horizontal {
                     HorizontalChrome()
                         .transition(.opacity)
                 }
@@ -42,7 +46,7 @@ struct RootView: View {
                     .padding(.top, horizontal ? max(0, inset - 4) : inset)
             }
 
-            if !horizontal {
+            if !horizontal, !webApp {
                 HStack(spacing: 0) {
                     if sidebarOnRight { Spacer(minLength: 0) }
                     SidebarView()
@@ -89,7 +93,7 @@ struct RootView: View {
             if let toast = state.toast {
                 ToastView(toast: toast)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-                    .padding(.top, (horizontal ? chromeHeight : inset) + 14)
+                    .padding(.top, (horizontal || webApp ? chromeHeight : inset) + 14)
                     .padding(sidebarOnRight ? .trailing : .leading, docked ? width : 0)
                     .transition(.move(edge: .top).combined(with: .opacity))
                     .zIndex(11)
@@ -103,7 +107,7 @@ struct RootView: View {
                     .zIndex(11.5)
             }
 
-            if !state.isPrivate, Onboarding.shared.isShowing {
+            if !state.isPrivate, !webApp, Onboarding.shared.isShowing {
                 OnboardingOverlay()
                     .transition(.opacity)
                     .zIndex(11.8)
@@ -587,8 +591,11 @@ struct WebCard: View {
                 shape.fill(.primary.opacity(0.05))
             }
             if tab == nil {
-                // The vertical layout shows the same faded mark as an empty New Tab page.
-                if state.tabLayout == .vertical {
+                // The vertical layout shows the same faded mark as an empty New Tab page. A web
+                // app's window is empty only for the moment before its page starts.
+                if WebAppMode.isActive {
+                    Color.clear
+                } else if state.tabLayout == .vertical {
                     NewTabPageView()
                         .transition(.opacity)
                 } else {

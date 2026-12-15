@@ -1233,6 +1233,8 @@ struct WebsitesPage: View {
 
             OpenInAppAnswersGroup()
 
+            WebAppsGroup()
+
             SettingsGroup(title: "Content", footer: "Pop-up and autoplay changes apply to tabs opened from now on.") {
                 SwitchRow(title: "Block pop-ups", detail: "Pages can open new tabs only when you click something.", isOn: $settings.privacy.blockPopups)
                 SwitchRow(title: "Block cross-site cookies", detail: "Stops sites tracking you through other sites. An embedded site can still ask to use its cookies.", isOn: $settings.privacy.blockCrossSiteCookies)

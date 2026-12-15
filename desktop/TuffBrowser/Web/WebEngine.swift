@@ -111,17 +111,35 @@ final class TuffWebView: WKWebView {
         menu.items.removeAll { $0.identifier?.rawValue == "WKMenuItemIdentifierOpenLink" }
         addPageItems(to: menu)
         // "New Window" requests land in `createWebViewWith`, which opens a tab — so say so.
+        // (A web app has no tabs: they open in a card over the page.)
+        let destination = WebAppMode.isActive ? "Peek" : "New Tab"
         for item in menu.items {
             switch item.identifier?.rawValue {
-            case "WKMenuItemIdentifierOpenLinkInNewWindow": item.title = "Open Link in New Tab"
-            case "WKMenuItemIdentifierOpenImageInNewWindow": item.title = "Open Image in New Tab"
-            case "WKMenuItemIdentifierOpenFrameInNewWindow": item.title = "Open Frame in New Tab"
-            case "WKMenuItemIdentifierOpenMediaInNewWindow": item.title = "Open Video in New Tab"
+            case "WKMenuItemIdentifierOpenLinkInNewWindow": item.title = "Open Link in \(destination)"
+            case "WKMenuItemIdentifierOpenImageInNewWindow": item.title = "Open Image in \(destination)"
+            case "WKMenuItemIdentifierOpenFrameInNewWindow": item.title = "Open Frame in \(destination)"
+            case "WKMenuItemIdentifierOpenMediaInNewWindow": item.title = "Open Video in \(destination)"
             default: break
             }
         }
+        // A web app has no tabs: a link opens in Tuff, or in a card over the page.
+        if WebAppMode.isActive {
+            if let linkURL, ["http", "https"].contains(linkURL.scheme?.lowercased() ?? ""),
+               let openIndex = menu.items.firstIndex(where: { $0.identifier?.rawValue == "WKMenuItemIdentifierOpenLinkInNewWindow" }) {
+                menu.removeItem(at: openIndex)
+                let tuffItem = NSMenuItem(title: "Open Link in Tuff", action: #selector(openContextLinkInTuff(_:)), keyEquivalent: "")
+                tuffItem.target = self
+                tuffItem.representedObject = linkURL
+                menu.insertItem(tuffItem, at: openIndex)
+                if tab?.browser?.peekTab !== tab {
+                    let peekItem = NSMenuItem(title: "Open Link in Peek", action: #selector(openContextLinkInPeek(_:)), keyEquivalent: "")
+                    peekItem.target = self
+                    peekItem.representedObject = linkURL
+                    menu.insertItem(peekItem, at: openIndex + 1)
+                }
+            }
         // Extra link actions: Split View, Incognito Window, Space submenu, and Copy Clean Link.
-        if let linkURL, ["http", "https", "file"].contains(linkURL.scheme?.lowercased() ?? ""),
+        } else if let linkURL, ["http", "https", "file"].contains(linkURL.scheme?.lowercased() ?? ""),
            let openIndex = menu.items.firstIndex(where: { $0.identifier?.rawValue == "WKMenuItemIdentifierOpenLinkInNewWindow" }) {
             var insertAt = openIndex + 1
             let splitItem = NSMenuItem(title: "Open Link in Split View", action: #selector(openContextLinkInSplit(_:)), keyEquivalent: "")
@@ -205,6 +223,15 @@ final class TuffWebView: WKWebView {
             app?.savePageAs(nil)
         })
         items.append(TuffMenuItem("Print…", symbol: "printer") { app?.printPage(nil) })
+        if ["http", "https"].contains(url.scheme?.lowercased() ?? "") {
+            if WebAppMode.isActive {
+                items.append(TuffMenuItem("Open Page in Tuff", symbol: "arrow.up.forward.square") { [weak tab] in
+                    if let url = tab?.url { WebAppMode.openInBrowser([url]) }
+                })
+            } else if tab.browser?.isPrivate == false {
+                items.append(TuffMenuItem("Install Page as App…", symbol: "app.badge") { app?.installAsApp(nil) })
+            }
+        }
         let reading = tab.reader != nil
         items.append(TuffMenuItem(
             reading ? "Exit Reader Mode" : "Open in Reader Mode",
@@ -425,6 +452,11 @@ final class TuffWebView: WKWebView {
         browser.split(with: created)
     }
 
+    @objc private func openContextLinkInTuff(_ sender: NSMenuItem) {
+        guard let url = sender.representedObject as? URL else { return }
+        WebAppMode.openInBrowser([url])
+    }
+
     @objc private func openContextLinkInPeek(_ sender: NSMenuItem) {
         guard let url = sender.representedObject as? URL, let tab, let browser = tab.browser else { return }
         browser.peek(url, from: tab)
@@ -584,6 +616,7 @@ enum WebEngine {
         ExtensionStoreBridge.install(into: config.userContentController)
         PictureInPicture.install(into: config.userContentController)
         LiveFavicon.install(into: config.userContentController)
+        WebAppBadge.install(into: config.userContentController)
         PopupBlocker.install(into: config.userContentController)
         Passkeys.install(into: config.userContentController)
         PasswordAutofill.install(into: config.userContentController)

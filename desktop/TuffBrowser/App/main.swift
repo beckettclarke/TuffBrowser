@@ -12,6 +12,8 @@ final class TuffApplication: NSApplication {
 #if DEBUG
 LaunchClock.mark("main")
 #endif
+// A web app (a copy of Tuff in Tuff Apps) takes Tuff's settings before anything reads them.
+WebAppMode.prepareProcess()
 Launch.warmUp()
 let app = TuffApplication.shared
 #if DEBUG

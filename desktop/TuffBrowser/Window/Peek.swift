@@ -22,6 +22,21 @@ extension BrowserState {
         focusWebView()
     }
 
+    /// A page that wants a window of its own (`window.open`, a sign-in pop-up) in a web app,
+    /// which has no tabs: it opens in the card, as WebKit's new web view, so it keeps its opener.
+    func peekPopup(configuration: WKWebViewConfiguration, from opener: Tab?) -> Tab {
+        if let current = peekTab {
+            peekTab = nil
+            current.tearDown()
+        }
+        let tab = Tab(url: nil)
+        tab.browser = self
+        tab.openerTab = opener
+        tab.wake(configuration: configuration, opener: opener)
+        animate(Motion.snappy) { peekTab = tab }
+        return tab
+    }
+
     /// Closes the card and throws its page away.
     func closePeek() {
         guard let tab = peekTab else { return }
@@ -35,6 +50,12 @@ extension BrowserState {
     /// view beside the current tab).
     func openPeekAsTab(split: Bool = false) {
         guard let tab = peekTab else { return }
+        // A web app has no tabs: the page goes on in Tuff.
+        if WebAppMode.isActive {
+            if let url = tab.url { WebAppMode.openInBrowser([url]) }
+            closePeek()
+            return
+        }
         let space = currentSpace
         let anchor = selectedTab
         // Out of the card's host first: moved straight from one host to the other, WebKit kept
@@ -120,8 +141,12 @@ struct PeekOverlay: View {
                     .lineLimit(1)
             }
             Spacer(minLength: 8)
-            PeekButton(title: "Split View", symbol: "rectangle.split.2x1", keys: "⇧⌘↩") { state.openPeekAsTab(split: true) }
-            PeekButton(title: "Open as Tab", symbol: "arrow.up.forward.square", keys: "⌘↩", prominent: true) { state.openPeekAsTab() }
+            if WebAppMode.isActive {
+                PeekButton(title: "Open in Tuff", symbol: "arrow.up.forward.square", keys: "⌘↩", prominent: true) { state.openPeekAsTab() }
+            } else {
+                PeekButton(title: "Split View", symbol: "rectangle.split.2x1", keys: "⇧⌘↩") { state.openPeekAsTab(split: true) }
+                PeekButton(title: "Open as Tab", symbol: "arrow.up.forward.square", keys: "⌘↩", prominent: true) { state.openPeekAsTab() }
+            }
             IconButton(symbol: "xmark", size: 10, weight: .bold, side: 26, help: "Close  Esc") { state.closePeek() }
         }
         .padding(.leading, 14)

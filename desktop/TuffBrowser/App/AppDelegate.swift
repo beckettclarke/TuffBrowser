@@ -36,6 +36,10 @@ final class AppDelegate: NSObject {
     private var sessionCookiesCleared = false
     /// Debug scripts run with a test profile, which normally skips the quit card.
     static var confirmQuitInTests = false
+    /// A web app (`WebAppMode`): the page it was asked to open before its first page was up.
+    private var webAppPendingURL: URL?
+    /// A web app's first page is up (its sign-in cookies are in).
+    private var webAppStarted = false
     /// Set when another copy was already running; this one hands over and quits.
     private var runningCopy: NSRunningApplication?
     /// Tells extensions (`runtime.onBrowserUpdateAvailable`) when an update of Tuff is ready to install.
@@ -381,6 +385,12 @@ extension AppDelegate: NSApplicationDelegate {
             other.activate()
             return
         }
+        if let app = WebAppMode.current {
+            NSApp.mainMenu = MainMenu.build(target: self)
+            ExtensionManager.shared.start()
+            mainState.startWebApp(app)
+            return
+        }
         // A restore from a backup waits for this moment, before anything has read the files it replaces.
         BackupRestore.applyPendingFiles()
         BackupRestore.applyPendingSettings()
@@ -405,6 +415,10 @@ extension AppDelegate: NSApplicationDelegate {
         if runningCopy != nil {
             // Quit without saving anything: this copy never loaded the profile.
             exit(0)
+        }
+        if WebAppMode.isActive {
+            finishLaunchingWebApp()
+            return
         }
         #if DEBUG
         LaunchClock.mark("didFinish")
@@ -432,6 +446,8 @@ extension AppDelegate: NSApplicationDelegate {
         #endif
         Onboarding.shared.showIfNeeded()
         SyncManager.shared.start()
+        // Web apps made by an older Tuff are made again from this one.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 5) { WebAppInstaller.refreshAll() }
         Task { @MainActor in
             // Tabs already loading went out without the restored cookies (signed out, or with
             // the old ones): load them again now that the cookies are in.
@@ -463,6 +479,16 @@ extension AppDelegate: NSApplicationDelegate {
             NSWorkspace.shared.open(urls, withApplicationAt: app, configuration: NSWorkspace.OpenConfiguration()) { _, _ in exit(0) }
             return
         }
+        if WebAppMode.isActive {
+            // The app's own pages open in its window (the last of them, as it has one page);
+            // the rest go to Tuff.
+            WebAppMode.openInBrowser(urls.filter { !WebAppMode.keeps($0) })
+            if let url = urls.last(where: WebAppMode.keeps) {
+                if webAppStarted { mainState.openWebAppPage(url) } else { webAppPendingURL = url }
+            }
+            if windowController != nil { showMainWindow() }
+            return
+        }
         // Magnet links and .torrent files go to the torrent client's add sheet.
         let sender = LinkRouter.currentEventSender()
         for url in urls where !TorrentBridge.open(url) {
@@ -477,12 +503,32 @@ extension AppDelegate: NSApplicationDelegate {
         if windowController != nil { showMainWindow() }
     }
 
+    /// A web app's launch: the window, the ad blocker, its sign-in cookies, then its page. No
+    /// sync, torrents, onboarding or updates: those are Tuff's.
+    private func finishLaunchingWebApp() {
+        guard let app = WebAppMode.current else { return }
+        _ = HistoryStore.shared
+        ContentBlocker.shared.start()
+        showMainWindow()
+        Task { @MainActor in
+            await WebAppMode.importSeedCookies()
+            webAppStarted = true
+            let url = webAppPendingURL ?? app.start
+            webAppPendingURL = nil
+            if let url { mainState.openWebAppPage(url) }
+        }
+        #if DEBUG
+        DebugHooks.runIfRequested()
+        #endif
+    }
+
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         if !flag { showMainWindow() }
         return true
     }
 
-    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
+    /// A web app is its window: closing it quits.
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { WebAppMode.isActive }
 
     /// Quits with no card: the user has already agreed (restoring a backup restarts Tuff).
     func quitWithoutAsking() {
@@ -495,7 +541,9 @@ extension AppDelegate: NSApplicationDelegate {
         let testing = Paths.testDataDirectory != nil && !Self.confirmQuitInTests
         let downloading = runningCopy == nil ? DownloadManager.shared.activeCount : 0
         // Downloads in progress are worth a card even with "confirm before quitting" off.
-        guard runningCopy == nil, !testing, AppSettings.shared.behavior.confirmQuit || downloading > 0, !Self.isSystemQuit,
+        // A web app asks only when downloads would stop.
+        let confirm = AppSettings.shared.behavior.confirmQuit && !WebAppMode.isActive
+        guard runningCopy == nil, !testing, confirm || downloading > 0, !Self.isSystemQuit,
               !Self.updateInstalled
         else { return pauseDownloadsThenQuit() }
 
@@ -511,12 +559,12 @@ extension AppDelegate: NSApplicationDelegate {
             : "Your open tabs won’t be restored next time. Spaces, pinned tabs and favourites stay."
         let prompt = Prompt(
             icon: NSApp.applicationIconImage,
-            title: "Quit Tuff?",
+            title: "Quit \(WebAppMode.current?.name ?? "Tuff")?",
             subtitle: downloading > 0
                 ? (downloading == 1 ? "1 download in progress" : "\(downloading) downloads in progress")
                 : (tabCount == 1 ? "1 tab open" : "\(tabCount) tabs open"),
             message: downloading > 0
-                ? "Downloads stop when Tuff quits. Next time, Resume in the downloads list carries on where each left off, if the site allows it."
+                ? "Downloads stop when \(WebAppMode.current?.name ?? "Tuff") quits. Next time, Resume in the downloads list carries on where each left off, if the site allows it."
                 : tabsMessage,
             confirmTitle: "Quit",
             // "Don't ask again" is about the everyday quit card; downloads always ask.

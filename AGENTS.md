@@ -232,6 +232,25 @@ Examples:
   `swiftc -O -swift-version 5 -target arm64-apple-macos15.4 TuffBrowser/Downloads/Engine/*.swift main.swift`.
   `TorrentTests` covers encoding, v2 merkle checks, the creator, MSE and the IP filter.
 
+## Web apps
+
+- `WebApps/`: File → Install Page as App… (also the right-click card and command bar) makes the page an app
+  with its own Dock icon, ⌘Tab entry and notifications. `WebAppInstaller.build` copies this Tuff's
+  `Contents/MacOS`, `Frameworks` and resources (APFS clones) into `~/Applications/Tuff Apps[ (Debug)]/<Name>.app`
+  with its own Info.plist (bundle ID `<Tuff's>.webapp.<id>`, `WebApp.icns`, no URL / document types, the
+  config under `TuffWebApp`), removes quarantine and signs it ad hoc. Tuff makes its apps again when its
+  build changes (`refreshAll`, 5 s after launch); running apps wait for the next launch.
+- Run from there, the copy is in `WebAppMode`: `Paths.appSupport` is `<Tuff's folder>/Web Apps/<id>`, and
+  WebKit's data is the app's own (macOS keeps it per bundle ID), as Safari's web apps' is. At launch it copies
+  Tuff's `tuff.*` defaults and compiled ad-block lists; at install Tuff leaves the profile's cookies for the
+  site in `seed-cookies.json`, so it starts signed in. No session, sync, torrents, onboarding or updater.
+- Its window is `WebAppTitleBar` over a Seamless page, no sidebar. A link the user follows out of `scope`
+  opens in Tuff; pop-ups and anything WebKit wants a new web view for open in Peek (`peekPopup`, keeping
+  the opener for OAuth); `BrowserState.newTab` in an app never makes a tab. `navigator.setAppBadge` →
+  Dock badge (`WebAppBadge`, only injected in apps).
+- Web app data is deliberately not in backups. Testing: `webapp install|list|open|uninstall|mode` in
+  `TUFF_DEBUG_SCRIPT`; run an app's `Contents/MacOS/Tuff` directly to give it a script.
+
 ## Backup & Restore
 
 - `Backup/Backup.swift` + Settings → Backup & Restore (`Settings/BackupSettings.swift`): one `.tuffbackup`

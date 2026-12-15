@@ -49,11 +49,120 @@ enum MainMenu {
         zoomInOnCommandPlus.isHidden = true
         zoomInOnCommandPlus.allowsKeyEquivalentWhenHidden = true
 
+        /// The Edit menu, the same in Tuff and in a web app.
+        func editItems() -> [NSMenuItem] {
+            [
+                item("Undo", Selector(("undo:")), "z", own: false),
+                item("Redo", Selector(("redo:")), "z", [.command, .shift], own: false),
+                sep(),
+                item("Cut", #selector(NSText.cut(_:)), "x", own: false),
+                item("Copy", #selector(NSText.copy(_:)), "c", own: false),
+                item("Paste", #selector(NSText.paste(_:)), "v", own: false),
+                item("Paste and Match Style", #selector(NSTextView.pasteAsPlainText(_:)), "v", [.command, .option, .shift], own: false),
+                item("Paste and Go", #selector(AppDelegate.pasteAndGo(_:))),
+                item("Delete", #selector(NSText.delete(_:)), own: false),
+                item("Select All", #selector(NSText.selectAll(_:)), "a", own: false),
+                sep(),
+                item("Find…", #selector(AppDelegate.findInPage(_:)), "f"),
+                item("Find Next", #selector(AppDelegate.findNext(_:)), "g"),
+                item("Find Previous", #selector(AppDelegate.findPrevious(_:)), "g", [.command, .shift]),
+                item("Copy Link", #selector(AppDelegate.copyLink(_:)), "c", [.command, .shift]),
+                item("Copy Clean Link", #selector(AppDelegate.copyCleanLink(_:))),
+                item("Copy as Markdown Link", #selector(AppDelegate.copyMarkdownLink(_:)), "c", [.command, .option, .shift]),
+                sep(),
+                nested("Spelling and Grammar", [
+                    item("Show Spelling and Grammar", #selector(NSText.showGuessPanel(_:)), ":", own: false),
+                    item("Check Document Now", #selector(NSText.checkSpelling(_:)), ";", own: false),
+                    sep(),
+                    item("Check Spelling While Typing", #selector(NSTextView.toggleContinuousSpellChecking(_:)), own: false),
+                    item("Check Grammar With Spelling", #selector(NSTextView.toggleGrammarChecking(_:)), own: false),
+                    item("Correct Spelling Automatically", #selector(NSTextView.toggleAutomaticSpellingCorrection(_:)), own: false),
+                ]),
+                nested("Substitutions", [
+                    item("Show Substitutions", #selector(NSTextView.orderFrontSubstitutionsPanel(_:)), own: false),
+                    sep(),
+                    item("Smart Copy/Paste", #selector(NSTextView.toggleSmartInsertDelete(_:)), own: false),
+                    item("Smart Quotes", #selector(NSTextView.toggleAutomaticQuoteSubstitution(_:)), own: false),
+                    item("Smart Dashes", #selector(NSTextView.toggleAutomaticDashSubstitution(_:)), own: false),
+                    item("Smart Links", #selector(NSTextView.toggleAutomaticLinkDetection(_:)), own: false),
+                    item("Text Replacement", #selector(NSTextView.toggleAutomaticTextReplacement(_:)), own: false),
+                ]),
+                nested("Speech", [
+                    item("Start Speaking", #selector(NSTextView.startSpeaking(_:)), own: false),
+                    item("Stop Speaking", #selector(NSTextView.stopSpeaking(_:)), own: false),
+                ]),
+            ]
+        }
+
         // App
         let services = NSMenu(title: "Services")
         let servicesItem = NSMenuItem(title: "Services", action: nil, keyEquivalent: "")
         servicesItem.submenu = services
         NSApp.servicesMenu = services
+
+        /// A web app's menus: one page in one window, so no tabs, spaces or bookmarks, and
+        /// what Tuff would do with a page goes to Tuff.
+        func buildWebApp(_ app: WebAppConfig) {
+            let name = app.name
+            _ = submenu(name, [
+                item("Open Tuff", #selector(AppDelegate.openTuff(_:))),
+                sep(),
+                servicesItem,
+                sep(),
+                item("Hide \(name)", #selector(NSApplication.hide(_:)), "h", own: false),
+                item("Hide Others", #selector(NSApplication.hideOtherApplications(_:)), "h", [.command, .option], own: false),
+                item("Show All", #selector(NSApplication.unhideAllApplications(_:)), own: false),
+                sep(),
+                item("Uninstall \(name)…", #selector(AppDelegate.uninstallWebApp(_:))),
+                sep(),
+                item("Quit \(name)", #selector(NSApplication.terminate(_:)), "q", own: false),
+            ])
+            _ = submenu("File", [
+                item("Open Page in Tuff", #selector(AppDelegate.openPageInTuff(_:)), "o", [.command, .shift]),
+                item("Share…", #selector(AppDelegate.sharePage(_:))),
+                sep(),
+                item("Close Window", #selector(AppDelegate.closeWindow(_:)), "w"),
+                sep(),
+                item("Save Page As…", #selector(AppDelegate.savePageAs(_:)), "s", [.command, .shift]),
+                item("Print…", #selector(AppDelegate.printPage(_:)), "p"),
+            ])
+            _ = submenu("Edit", editItems())
+            _ = submenu("View", [
+                item("Reload Page", #selector(AppDelegate.reload(_:)), "r"),
+                item("Reload From Origin", #selector(AppDelegate.reloadFromOrigin(_:)), "r", [.command, .shift]),
+                item("Stop", #selector(AppDelegate.stopLoading(_:)), "."),
+                sep(),
+                item("Actual Size", #selector(AppDelegate.zoomReset(_:)), "0"),
+                item("Zoom In", #selector(AppDelegate.zoomIn(_:)), "="),
+                item("Zoom Out", #selector(AppDelegate.zoomOut(_:)), "-"),
+                zoomInOnCommandPlus,
+                sep(),
+                item("Translate Page", #selector(AppDelegate.toggleTranslation(_:)), "t", [.command, .option]),
+                item("Take Screenshot…", #selector(AppDelegate.takeScreenshot(_:)), "2", [.command, .shift]),
+                item("Enter Full Screen", #selector(NSWindow.toggleFullScreen(_:)), "f", [.command, .control], own: false),
+                item("Picture in Picture", #selector(AppDelegate.togglePictureInPicture(_:)), "p", [.command, .control]),
+                sep(),
+                item("Web Inspector", #selector(AppDelegate.showInspector(_:)), "i", [.command, .option]),
+            ])
+            _ = submenu("Go", [
+                item("Back", #selector(AppDelegate.goBack(_:)), "["),
+                item("Forward", #selector(AppDelegate.goForward(_:)), "]"),
+                item("Home", #selector(AppDelegate.goWebAppHome(_:)), "h", [.command, .shift]),
+            ])
+            let window = submenu("Window", [
+                item("Minimize", #selector(NSWindow.performMiniaturize(_:)), "m", own: false),
+                item("Zoom", #selector(NSWindow.performZoom(_:)), own: false),
+                sep(),
+                item("Bring All to Front", #selector(NSApplication.arrangeInFront(_:)), own: false),
+            ])
+            NSApp.windowsMenu = window
+        }
+
+        if let app = WebAppMode.current {
+            buildWebApp(app)
+            return main
+        }
+
         _ = submenu("Tuff", [
             item("About Tuff", #selector(AppDelegate.showAbout(_:))),
             Updater.app.makeMenuItem(),
@@ -86,6 +195,7 @@ enum MainMenu {
             sep(),
             item("Save Page As…", #selector(AppDelegate.savePageAs(_:)), "s", [.command, .shift]),
             item("Share…", #selector(AppDelegate.sharePage(_:))),
+            item("Install Page as App…", #selector(AppDelegate.installAsApp(_:))),
             sep(),
             item("Import from Another Browser…", #selector(AppDelegate.showImport(_:))),
             sep(),
@@ -93,47 +203,7 @@ enum MainMenu {
         ])
 
         // Edit
-        _ = submenu("Edit", [
-            item("Undo", Selector(("undo:")), "z", own: false),
-            item("Redo", Selector(("redo:")), "z", [.command, .shift], own: false),
-            sep(),
-            item("Cut", #selector(NSText.cut(_:)), "x", own: false),
-            item("Copy", #selector(NSText.copy(_:)), "c", own: false),
-            item("Paste", #selector(NSText.paste(_:)), "v", own: false),
-            item("Paste and Match Style", #selector(NSTextView.pasteAsPlainText(_:)), "v", [.command, .option, .shift], own: false),
-            item("Paste and Go", #selector(AppDelegate.pasteAndGo(_:))),
-            item("Delete", #selector(NSText.delete(_:)), own: false),
-            item("Select All", #selector(NSText.selectAll(_:)), "a", own: false),
-            sep(),
-            item("Find…", #selector(AppDelegate.findInPage(_:)), "f"),
-            item("Find Next", #selector(AppDelegate.findNext(_:)), "g"),
-            item("Find Previous", #selector(AppDelegate.findPrevious(_:)), "g", [.command, .shift]),
-            item("Copy Link", #selector(AppDelegate.copyLink(_:)), "c", [.command, .shift]),
-            item("Copy Clean Link", #selector(AppDelegate.copyCleanLink(_:))),
-            item("Copy as Markdown Link", #selector(AppDelegate.copyMarkdownLink(_:)), "c", [.command, .option, .shift]),
-            sep(),
-            nested("Spelling and Grammar", [
-                item("Show Spelling and Grammar", #selector(NSText.showGuessPanel(_:)), ":", own: false),
-                item("Check Document Now", #selector(NSText.checkSpelling(_:)), ";", own: false),
-                sep(),
-                item("Check Spelling While Typing", #selector(NSTextView.toggleContinuousSpellChecking(_:)), own: false),
-                item("Check Grammar With Spelling", #selector(NSTextView.toggleGrammarChecking(_:)), own: false),
-                item("Correct Spelling Automatically", #selector(NSTextView.toggleAutomaticSpellingCorrection(_:)), own: false),
-            ]),
-            nested("Substitutions", [
-                item("Show Substitutions", #selector(NSTextView.orderFrontSubstitutionsPanel(_:)), own: false),
-                sep(),
-                item("Smart Copy/Paste", #selector(NSTextView.toggleSmartInsertDelete(_:)), own: false),
-                item("Smart Quotes", #selector(NSTextView.toggleAutomaticQuoteSubstitution(_:)), own: false),
-                item("Smart Dashes", #selector(NSTextView.toggleAutomaticDashSubstitution(_:)), own: false),
-                item("Smart Links", #selector(NSTextView.toggleAutomaticLinkDetection(_:)), own: false),
-                item("Text Replacement", #selector(NSTextView.toggleAutomaticTextReplacement(_:)), own: false),
-            ]),
-            nested("Speech", [
-                item("Start Speaking", #selector(NSTextView.startSpeaking(_:)), own: false),
-                item("Stop Speaking", #selector(NSTextView.stopSpeaking(_:)), own: false),
-            ]),
-        ])
+        _ = submenu("Edit", editItems())
 
         // View
         _ = submenu("View", [

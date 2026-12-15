@@ -113,6 +113,13 @@ extension Tab: WKNavigationDelegate {
         }
 
         let isMainFrame = navigationAction.targetFrame?.isMainFrame ?? false
+        // A web app: a link the user follows off the app's pages opens in Tuff. Redirects and
+        // pages sent elsewhere by script (signing in with another site) stay in the window.
+        if WebAppMode.isActive, isLink, isMainFrame, browser?.peekTab !== self, !WebAppMode.keeps(url) {
+            decisionHandler(.cancel, preferences)
+            WebAppMode.openInBrowser([url])
+            return
+        }
         // Strip known tracking parameters once per main-frame link navigation.
         if isMainFrame, isLink, AppSettings.shared.mods.stripTrackingParams,
            lastCleanedNavigationURL != url, let cleaned = TrackingParameters.strip(from: url) {
@@ -693,6 +700,12 @@ extension Tab: WKUIDelegate {
         for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures
     ) -> WKWebView? {
         guard let browser else { return nil }
+        // A web app: a link to another site that would open a tab opens in Tuff instead.
+        if WebAppMode.isActive, navigationAction.navigationType == .linkActivated,
+           let url = navigationAction.request.url, !WebAppMode.keeps(url) {
+            WebAppMode.openInBrowser([url])
+            return nil
+        }
         let commandClick = navigationAction.modifierFlags.contains(.command)
         let shift = navigationAction.modifierFlags.contains(.shift)
         let background = commandClick && (shift == AppSettings.shared.tabs.foregroundLinks)
@@ -713,6 +726,9 @@ extension Tab: WKUIDelegate {
         // `window.close()` itself.
         if pendingClose != nil {
             finishClose()
+        } else if let browser, browser.peekTab === self {
+            // A pop-up in a card (a web app's sign-in window) that is done.
+            browser.closePeek()
         } else {
             browser?.close(self, force: true)
         }

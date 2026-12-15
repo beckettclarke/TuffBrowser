@@ -99,6 +99,30 @@ enum DebugHooks {
             log("webstate window=\(view?.window != nil) superview=\(view?.superview.map { "\(ObjectIdentifier($0))" } ?? "nil") superwindow=\(view?.superview?.window != nil) alpha=\(view?.alphaValue ?? -1)")
         case "headercolor":
             log("headercolor \(state.selectedTab?.headerColor.map { "\($0)" } ?? "nil") tint=\(state.currentTint)")
+        case "webapp":
+            // webapp install — File → Install Page as App… on the tab on screen (answer its cards
+            // with `prompt yes`); webapp list; webapp open <name>; webapp uninstall <name> (no card);
+            // webapp mode — whether this process is a web app, and which.
+            let words = argument.split(separator: " ", maxSplits: 1).map(String.init)
+            let named = words.count > 1 ? WebAppInstaller.installed().first { $0.config.name == words[1] } : nil
+            switch words.first ?? "" {
+            case "install":
+                if let tab = state.selectedTab { Task { @MainActor in await WebAppInstaller.install(from: tab, in: state) } }
+            case "list":
+                let apps = WebAppInstaller.installed()
+                if apps.isEmpty { log("webapp none") }
+                for app in apps {
+                    log("webapp \(app.config.name) bundle=\(app.bundle.path) id=\(app.config.bundleIdentifier) start=\(app.config.startURL) scope=\(app.config.scope) theme=\(app.config.themeColor ?? "-") build=\(app.config.hostBuild)")
+                }
+            case "open":
+                if let named { MainActor.assumeIsolated { WebAppInstaller.open(named, url: nil) } } else { log("webapp: no app \(words.dropFirst().first ?? "")") }
+            case "uninstall":
+                if let named { WebAppFiles.remove(named.config, bundle: named.bundle); log("webapp removed \(named.config.name)") }
+            case "mode":
+                log("webapp mode \(WebAppMode.current.map { "\($0.name) \($0.bundleIdentifier) data=\(Paths.appSupport.path)" } ?? "off") badge=\(NSApp.dockTile.badgeLabel ?? "-") page=\(state.selectedTab?.url?.absoluteString ?? "-") peek=\(state.peekTab?.url?.absoluteString ?? "-")")
+            default:
+                log("webapp: install | list | open <name> | uninstall <name> | mode")
+            }
         case "wait":
             delay = Double(argument) ?? 1
         case "open":

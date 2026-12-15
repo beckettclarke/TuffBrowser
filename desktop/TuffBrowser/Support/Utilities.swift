@@ -158,6 +158,7 @@ enum Paths {
     /// Set for automated test runs (debug builds only): everything goes in this folder.
     static let testDataDirectory: URL? = {
         #if DEBUG
+        if WebAppMode.isActive { return nil }
         if let override = ProcessInfo.processInfo.environment["TUFF_DATA_DIR"] {
             return URL(fileURLWithPath: override, isDirectory: true)
         }
@@ -166,6 +167,11 @@ enum Paths {
     }()
 
     static let appSupport: URL = {
+        // A web app keeps everything in a folder of its own inside Tuff's (`WebAppMode`).
+        if let app = WebAppMode.current {
+            try? FileManager.default.createDirectory(at: app.dataDir, withIntermediateDirectories: true)
+            return app.dataDir
+        }
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         let dir = testDataDirectory ?? base.appendingPathComponent(folderName, isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -173,6 +179,11 @@ enum Paths {
     }()
 
     static let caches: URL = {
+        if let app = WebAppMode.current {
+            let dir = app.dataDir.appendingPathComponent("Caches", isDirectory: true)
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            return dir
+        }
         let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
         let dir = base.appendingPathComponent(folderName, isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)

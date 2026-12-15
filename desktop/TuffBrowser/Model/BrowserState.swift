@@ -200,7 +200,15 @@ final class BrowserState {
     }
 
     /// The theme as this window shows it (Incognito can be Seamless on its own).
-    var theme: Theme { settings.theme.forWindow(incognito: isPrivate) }
+    var theme: Theme {
+        // A web app's window runs the page into its edges and takes the page's colour.
+        if WebAppMode.isActive {
+            var theme = settings.theme
+            theme.style = .seamless
+            return theme
+        }
+        return settings.theme.forWindow(incognito: isPrivate)
+    }
 
     /// How tabs are laid out in this window: down the sidebar, or across the top.
     var tabLayout: TabLayout { isPrivate ? settings.tabs.incognitoLayout : settings.tabs.layout }
@@ -385,6 +393,15 @@ final class BrowserState {
         configuration: WKWebViewConfiguration? = nil, after opener: Tab? = nil, beside: Tab? = nil,
         sessionState: Data? = nil, extensionIndex: Int? = nil, pinned: Bool = false
     ) -> Tab {
+        // A web app has one page and no tabs: a page WebKit wants a new web view for (a pop-up,
+        // a sign-in window) opens in a card over it; anything else opens in Tuff.
+        if WebAppMode.isActive, restored {
+            if let configuration { return peekPopup(configuration: configuration, from: opener) }
+            if let url {
+                if InternalPage.isInternal(url) { peek(url, from: opener) } else { WebAppMode.openInBrowser([url]) }
+            }
+            return Tab(url: nil)
+        }
         guard restored else {
             let tab = Tab(url: url, sessionState: sessionState)
             tab.browser = self
@@ -2230,21 +2247,21 @@ final class BrowserState {
     }
 
     func scheduleSave(sidebar: Bool = true) {
-        guard restored, !isPrivate else { return }
+        guard restored, !isPrivate, !WebAppMode.isActive else { return }
         if sidebar { sidebarDirty = true }
         titleSaver.cancel()
         saver.schedule { [weak self] in self?.saveNow() }
     }
 
     private func scheduleTitleSave() {
-        guard restored, !isPrivate else { return }
+        guard restored, !isPrivate, !WebAppMode.isActive else { return }
         titleSaver.schedule { [weak self] in self?.saveNow() }
     }
 
     /// Writes the session. Only tabs with dirty navigation state read `interactionState`;
     /// encoding and the potentially large write happen off the main thread.
     func saveNow(synchronously: Bool = false) {
-        guard restored, !isPrivate else { return }
+        guard restored, !isPrivate, !WebAppMode.isActive else { return }
         saver.cancel()
         titleSaver.cancel()
         if synchronously { allTabs.forEach { $0.refreshSessionState() } }
@@ -2413,8 +2430,36 @@ final class BrowserState {
         return backup
     }
 
+    /// A web app's window (`WebAppMode`): one space on one profile, whose website data is the
+    /// app's own (macOS keeps WebKit's default store per bundle ID). No session: it opens on its
+    /// start page each time, once `openWebAppPage` is called.
+    func startWebApp(_ app: WebAppConfig) {
+        guard !restored else { return }
+        let profile = Profile(name: app.name, icon: "app.fill", usesSharedStore: true)
+        profiles = [profile]
+        spaces = [Space(name: app.name, icon: "app.fill", colorHex: app.themeColor ?? Space.palette[0], profileID: profile.id)]
+        currentSpaceIndex = 0
+        pagerPosition = 0
+        sidebarVisible = false
+        restored = true
+    }
+
+    /// Shows `url` in a web app's window: in its page, or as that page when there is none yet.
+    func openWebAppPage(_ url: URL) {
+        if let tab = selectedTab {
+            tab.load(url)
+            return
+        }
+        let tab = Tab(url: url)
+        tab.browser = self
+        currentSpace.tabs = [tab]
+        tab.wake()
+        ext?.didOpen(tab)
+        select(tab)
+    }
+
     func restore() {
-        guard !restored, !isPrivate else { return }
+        guard !restored, !isPrivate, !WebAppMode.isActive else { return }
         // With "Restore session" off, only the open tabs go: spaces, folders, pinned tabs,
         // favourites and profiles (and their cookies) are part of the browser's setup, not the
         // session. Pinned tabs and favourites start again on the page they were pinned on.
