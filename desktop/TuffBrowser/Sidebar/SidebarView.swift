@@ -1933,15 +1933,16 @@ struct BottomBar: View {
                     DownloadsPopover()
                 }
 
-            Spacer(minLength: 4)
-
             if state.isPrivate {
+                Spacer(minLength: 4)
                 IncognitoBadge()
+                Spacer(minLength: 4)
             } else {
+                // Takes whatever room the two buttons leave, so many spaces shrink or scroll
+                // instead of pushing the buttons out of the bar.
                 SpaceSwitcherBar()
+                    .padding(.horizontal, 4)
             }
-
-            Spacer(minLength: 4)
 
             IconButton(symbol: "plus", size: 14, weight: .semibold, help: "New Space, Settings…") {
                 if let view = addAnchor.view {
@@ -1977,7 +1978,8 @@ struct HoverPlate: ViewModifier {
 }
 
 /// The row of space icons in the bottom bar: click to switch, click and drag horizontally to
-/// reorder spaces.
+/// reorder spaces. It fills the room between the Downloads and + buttons; when the spaces
+/// don't fit there, the row scrolls sideways, keeping the current space in view.
 struct SpaceSwitcherBar: View {
     @Environment(BrowserState.self) private var state
     @Environment(AppSettings.self) private var settings
@@ -1987,15 +1989,45 @@ struct SpaceSwitcherBar: View {
     static let step: CGFloat = slotWidth + spacing
     static let coordinateSpace = "tuff.spaceSwitcher"
 
+    @State private var available: CGFloat = 0
     @State private var draggingID: UUID?
     @State private var originIndex = 0
     @State private var targetIndex = 0
     @State private var dragTranslation: CGFloat = 0
     @State private var dragToken = 0
 
+    private var step: CGFloat { Self.step }
+
+    private var overflows: Bool {
+        let count = CGFloat(state.spaces.count)
+        return available > 0 && count * step - Self.spacing > available + 0.5
+    }
+
     var body: some View {
+        Group {
+            if overflows {
+                ScrollViewReader { proxy in
+                    ScrollView(.horizontal) {
+                        row
+                    }
+                    .scrollIndicators(.never)
+                    .mask(EdgeFade())
+                    .onAppear { reveal(state.currentSpaceIndex, proxy: proxy, animated: false) }
+                    .onChange(of: state.currentSpaceIndex) { _, index in
+                        reveal(index, proxy: proxy, animated: true)
+                    }
+                }
+            } else {
+                row
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { available = $0 }
+    }
+
+    private var row: some View {
         let count = state.spaces.count
-        HStack(spacing: Self.spacing) {
+        return HStack(spacing: Self.spacing) {
             ForEach(Array(state.spaces.enumerated()), id: \.element.id) { index, space in
                 let isDragged = draggingID == space.id
                 SpaceSwitcherButton(
@@ -2011,6 +2043,7 @@ struct SpaceSwitcherBar: View {
                     }
                 )
                 .zIndex(isDragged ? 1 : 0)
+                .id(space.id)
             }
         }
         .coordinateSpace(name: Self.coordinateSpace)
@@ -2020,17 +2053,27 @@ struct SpaceSwitcherBar: View {
         }
     }
 
+    private func reveal(_ index: Int, proxy: ScrollViewProxy, animated: Bool) {
+        guard state.spaces.indices.contains(index) else { return }
+        let id = state.spaces[index].id
+        if animated, settings.animationsEnabled {
+            withAnimation(Motion.snappy) { proxy.scrollTo(id, anchor: .center) }
+        } else {
+            proxy.scrollTo(id, anchor: .center)
+        }
+    }
+
     private func clampedTranslation(_ raw: CGFloat, count: Int) -> CGFloat {
-        let low = -CGFloat(originIndex) * Self.step - 6
-        let high = CGFloat(max(0, count - 1 - originIndex)) * Self.step + 6
+        let low = -CGFloat(originIndex) * step - 6
+        let high = CGFloat(max(0, count - 1 - originIndex)) * step + 6
         return max(low, min(high, raw))
     }
 
     private func offset(for index: Int, isDragged: Bool, count: Int) -> CGFloat {
         guard draggingID != nil else { return 0 }
         if isDragged { return clampedTranslation(dragTranslation, count: count) }
-        if originIndex < targetIndex, index > originIndex, index <= targetIndex { return -Self.step }
-        if originIndex > targetIndex, index >= targetIndex, index < originIndex { return Self.step }
+        if originIndex < targetIndex, index > originIndex, index <= targetIndex { return -step }
+        if originIndex > targetIndex, index >= targetIndex, index < originIndex { return step }
         return 0
     }
 
@@ -2089,6 +2132,22 @@ struct SpaceSwitcherBar: View {
                 draggingID = nil
                 dragTranslation = 0
             }
+        }
+    }
+}
+
+/// A mask that fades the left and right ends of a sideways-scrolling row, so icons cut off at
+/// the edge read as "more this way".
+private struct EdgeFade: View {
+    var width: CGFloat = 10
+
+    var body: some View {
+        HStack(spacing: 0) {
+            LinearGradient(colors: [.clear, .black], startPoint: .leading, endPoint: .trailing)
+                .frame(width: width)
+            Rectangle().fill(.black)
+            LinearGradient(colors: [.black, .clear], startPoint: .leading, endPoint: .trailing)
+                .frame(width: width)
         }
     }
 }
