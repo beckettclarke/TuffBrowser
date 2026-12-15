@@ -195,6 +195,21 @@ enum DebugHooks {
             let tab = state.selectedTab
             log("taburl tabs=\(state.allTabs.count) tab=\(tab?.url?.absoluteString ?? "-") view=\(tab?.webView?.url?.absoluteString ?? "-") "
                 + "item=\(tab?.webView?.backForwardList.currentItem?.url.absoluteString ?? "-") pending=\(tab?.pendingURL?.absoluteString ?? "-")")
+        case "tablist":
+            // tablist — the current space's favourites, pinned and tabs in order; `~` marks a
+            // file still being dragged in, `*` the selected tab.
+            let space = state.currentSpace
+            let name = { (tab: Tab) in
+                (tab.isDropPreview ? "~" : "") + (tab === state.selectedTab ? "*" : "") + tab.displayTitle
+            }
+            let pinned = space.pinnedItems.map { item -> String in
+                switch item {
+                case .tab(let tab): name(tab)
+                case .folder(let folder): "[\(folder.name): \(folder.tabs.map(name).joined(separator: ", "))]"
+                }
+            }
+            log("tablist fav=\(state.favorites.map(name)) pinned=\(pinned) tabs=\(space.tabs.map(name)) "
+                + "dragging=\(state.draggingTab.map(name) ?? "-") files=\(state.fileDropTabs.count) split=\(state.visibleSplit != nil)")
         case "snap":
             snapshot(window: state.window, to: argument)
         case "favicon":
