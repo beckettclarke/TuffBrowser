@@ -1280,6 +1280,21 @@ enum DebugHooks {
                     }
                 }
             }
+        case "apprightclick":
+            // apprightclick x y — a right click sent through the app rather than straight to the
+            // window, so event monitors see it (rows of an open Tuff card with menus of their own).
+            let xy = argument.split(separator: " ").compactMap { Double($0) }
+            if xy.count == 2, let window = state.window {
+                for type in [NSEvent.EventType.rightMouseDown, .rightMouseUp] {
+                    if let event = NSEvent.mouseEvent(
+                        with: type, location: NSPoint(x: xy[0], y: xy[1]), modifierFlags: [],
+                        timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                        context: nil, eventNumber: 0, clickCount: 1, pressure: 1
+                    ) {
+                        NSApp.sendEvent(event)
+                    }
+                }
+            }
         case "rightmenu":
             // rightmenu native|tuff — which right-click menu pages get; rightmenu list — the
             // open Tuff card's rows; rightmenu pick <title> — chooses one; rightmenu key <code>.
