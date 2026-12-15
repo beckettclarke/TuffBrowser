@@ -1920,6 +1920,8 @@ struct TabDropTarget: ViewModifier {
 // MARK: - Bottom bar
 
 struct BottomBar: View {
+    static let height: CGFloat = 40
+
     @Environment(BrowserState.self) private var state
     @Environment(DownloadManager.self) private var downloads
     @Environment(\.accent) private var accent
@@ -1955,7 +1957,7 @@ struct BottomBar: View {
             .menuAnchor(addAnchor)
         }
         .padding(.horizontal, 10)
-        .frame(height: 40)
+        .frame(height: Self.height)
     }
 }
 

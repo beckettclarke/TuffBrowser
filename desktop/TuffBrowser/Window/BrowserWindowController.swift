@@ -329,6 +329,13 @@ final class BrowserWindowController: NSObject, @unchecked Sendable {
         return event.locationInWindow.x <= sidebarWidth
     }
 
+    /// The sidebar's bottom bar (Downloads, the space icons, +), which sits on the window's bottom
+    /// edge, or `floatingSidebarMargin` above it when the sidebar floats over the page.
+    private func isOverBottomBar(_ event: NSEvent) -> Bool {
+        let margin = state.sidebarVisible ? 0 : Self.floatingSidebarMargin
+        return event.locationInWindow.y <= BottomBar.height + margin
+    }
+
     /// Two-finger horizontal swipes over the sidebar page between spaces, tracking the fingers.
     private func handleScroll(_ event: NSEvent) -> NSEvent? {
         if swallowMomentum {
@@ -344,7 +351,8 @@ final class BrowserWindowController: NSObject, @unchecked Sendable {
             axis = .undecided
             accumulated = .zero
             lastDeltaX = 0
-            tracking = isOverSidebar(event) && state.commandBar == nil && state.spaces.count > 0
+            // Not over the bottom bar: its row of space icons scrolls sideways itself.
+            tracking = isOverSidebar(event) && !isOverBottomBar(event) && state.commandBar == nil && state.spaces.count > 0
         }
         guard tracking else { return event }
 
