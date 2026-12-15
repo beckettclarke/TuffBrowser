@@ -127,6 +127,8 @@ final class PageContextMenu {
     @ObservationIgnored weak var state: BrowserState?
     /// Bumped by each hover, so a submenu opened or closed after a pause skips stale ones.
     @ObservationIgnored private var hoverToken = 0
+    /// The pointer's last few positions over the cards, in the layer, newest last.
+    @ObservationIgnored private var trail: [CGPoint] = []
 
     /// Which icon of an icon row (`Entry.icons`) is lit, by level.
     private(set) var iconHighlights: [Int: Int] = [:]
@@ -454,9 +456,9 @@ final class PageContextMenu {
         if isOpen(item, at: level), parentRowFrames[level] != frame { parentRowFrames[level] = frame }
     }
 
-    /// The pointer is over a row. A row with a submenu opens it after a moment, and moving to
-    /// another row closes an open submenu after a moment, so a pointer crossing rows on its
-    /// way into a submenu doesn't close it.
+    /// The pointer is over a row. As in a native menu, an open submenu closes at once, unless
+    /// the pointer is on its way into it (crossing rows to get there), and a row's own submenu
+    /// opens after a moment.
     func hover(_ item: NSMenuItem, index: Int, at level: Int) {
         // A closed submenu's card, still fading out.
         guard level <= path.count else { return }
@@ -464,16 +466,54 @@ final class PageContextMenu {
         hoverToken += 1
         let token = hoverToken
         if isOpen(item, at: level) { return }
+        let opens = item.hasSubmenu && Self.isEnabled(item)
         let apply = { [weak self] in
             guard let self, self.hoverToken == token else { return }
-            if item.hasSubmenu, Self.isEnabled(item) {
-                self.open(item, at: level)
-            } else {
-                self.closeSubmenus(deeperThan: level)
-            }
+            if opens { self.open(item, at: level) } else { self.closeSubmenus(deeperThan: level) }
         }
-        let delay: TimeInterval = path.count > level ? 0.2 : (item.hasSubmenu ? 0.08 : 0)
-        if delay == 0 { apply() } else { DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: apply) }
+        if path.count > level, headingIntoSubmenu(from: level) {
+            // Wait while it keeps heading there; if it stops short, this row wins.
+            var last = trail.last
+            func settle() {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { [weak self] in
+                    guard let self, self.hoverToken == token else { return }
+                    if self.trail.last != last, self.path.count > level, self.headingIntoSubmenu(from: level) {
+                        last = self.trail.last
+                        settle()
+                    } else {
+                        apply()
+                    }
+                }
+            }
+            settle()
+            return
+        }
+        closeSubmenus(deeperThan: level)
+        if opens { DispatchQueue.main.asyncAfter(deadline: .now() + 0.08, execute: apply) }
+    }
+
+    /// The pointer moved over a card (in the layer).
+    func pointerMoved(to point: CGPoint) {
+        guard trail.last != point else { return }
+        trail.append(point)
+        if trail.count > 6 { trail.removeFirst(trail.count - 6) }
+    }
+
+    /// Whether the pointer is on its way into the submenu open from `level`: inside the triangle
+    /// from where it was a few moves ago to the near corners of that submenu's card.
+    private func headingIntoSubmenu(from level: Int) -> Bool {
+        guard let card = cardFrames[level + 1], let current = trail.last, trail.count >= 2 else { return false }
+        let origin = trail[max(0, trail.count - 4)]
+        let edgeX = card.midX < current.x ? card.maxX : card.minX
+        let top = CGPoint(x: edgeX, y: card.minY - 4)
+        let bottom = CGPoint(x: edgeX, y: card.maxY + 4)
+        func side(_ p: CGPoint, _ a: CGPoint, _ b: CGPoint) -> CGFloat {
+            (p.x - b.x) * (a.y - b.y) - (a.x - b.x) * (p.y - b.y)
+        }
+        let d1 = side(current, origin, top), d2 = side(current, top, bottom), d3 = side(current, bottom, origin)
+        let negative = d1 < 0 || d2 < 0 || d3 < 0
+        let positive = d1 > 0 || d2 > 0 || d3 > 0
+        return !(negative && positive)
     }
 
     func unhover(index: Int, at level: Int) {
@@ -791,6 +831,9 @@ struct PageContextMenuCard: View {
         }
         .onHover { inside in
             if inside { menu.enteredCard(at: level) }
+        }
+        .onContinuousHover(coordinateSpace: .named(PageContextMenuLayer.space)) { phase in
+            if case .active(let point) = phase { menu.pointerMoved(to: point) }
         }
     }
 
