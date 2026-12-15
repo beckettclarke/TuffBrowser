@@ -1322,7 +1322,9 @@ final class ExtensionAPIBridge {
                 "buildID": info["CFBundleVersion"] as? String ?? "",
             ])
         case ("runtime", "requestUpdateCheck"):
-            guard let record = extensions.records.first(where: { $0.id == context.uniqueIdentifier }), record.source != .unpacked else {
+            // With automatic updates off, an extension can't update itself either.
+            guard AppSettings.shared.general.autoUpdateExtensions,
+                  let record = extensions.records.first(where: { $0.id == context.uniqueIdentifier }), record.source != .unpacked else {
                 finish(["status": "no_update"])
                 break
             }

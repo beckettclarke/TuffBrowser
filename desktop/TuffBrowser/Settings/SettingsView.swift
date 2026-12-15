@@ -1510,6 +1510,7 @@ struct ShortcutsPage: View {
 
 struct ExtensionsPage: View {
     @Environment(ExtensionManager.self) private var extensions
+    @Environment(AppSettings.self) private var settings
     @Environment(BrowserState.self) private var state
     @State private var manualInput = ""
     @State private var detailID: String?
@@ -1551,6 +1552,14 @@ struct ExtensionsPage: View {
                     .padding(.horizontal, 14)
                     .padding(.vertical, 10)
                 }
+            }
+
+            SettingsGroup(title: "Updates") {
+                SwitchRow(
+                    title: "Update extensions automatically",
+                    detail: "Every few hours, install new versions of extensions from the Chrome Web Store and Firefox Add-ons. When this is off, use “Check for Update” in an extension’s menu.",
+                    isOn: Bindable(settings).general.autoUpdateExtensions
+                )
             }
 
             SettingsGroup(title: "Installed") {

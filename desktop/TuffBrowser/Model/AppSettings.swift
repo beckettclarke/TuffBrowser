@@ -447,6 +447,9 @@ struct GeneralSettings: Codable, Equatable {
     var sidePanelWidth: Double = 360
     var restoreSession: Bool = true
     var reduceMotion: Bool = false
+    /// Install newer versions of store extensions on the periodic check (`ExtensionUpdates`).
+    /// "Check for Update" in an extension's menu works either way.
+    var autoUpdateExtensions: Bool = true
 
     init() {}
 
@@ -460,6 +463,7 @@ struct GeneralSettings: Codable, Equatable {
         sidePanelWidth = try c.decodeIfPresent(Double.self, forKey: .sidePanelWidth) ?? d.sidePanelWidth
         restoreSession = try c.decodeIfPresent(Bool.self, forKey: .restoreSession) ?? d.restoreSession
         reduceMotion = try c.decodeIfPresent(Bool.self, forKey: .reduceMotion) ?? d.reduceMotion
+        autoUpdateExtensions = try c.decodeIfPresent(Bool.self, forKey: .autoUpdateExtensions) ?? d.autoUpdateExtensions
     }
 }
 

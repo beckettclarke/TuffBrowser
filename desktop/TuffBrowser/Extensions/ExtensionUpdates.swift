@@ -31,9 +31,11 @@ extension ExtensionManager {
         updateTimer = firstTimer
     }
 
-    /// Checks every store extension and installs the newer ones. Returns the names updated.
+    /// Checks every store extension and installs the newer ones, unless automatic updates are
+    /// off in Settings. Returns the names updated.
     @MainActor @discardableResult
     func checkForUpdates() async -> [String] {
+        guard AppSettings.shared.general.autoUpdateExtensions else { return [] }
         UserDefaults.standard.set(Date(), forKey: Self.lastCheckKey)
         var updated: [String] = []
         for record in records where record.storeID != nil && record.source != .unpacked {
