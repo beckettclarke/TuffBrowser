@@ -450,6 +450,9 @@ struct ExtensionOverflowButton: View {
                 extensions.performAction(id: action.id, anchoredTo: view)
             }
             item.image = action.icon ?? NSImage(systemSymbolName: "puzzlepiece.extension.fill", accessibilityDescription: nil)
+            item.contextMenu = { [state, extensions] in
+                SidebarMenus.extensionAction(action, state: state, extensions: extensions)
+            }
             return item
         }
     }

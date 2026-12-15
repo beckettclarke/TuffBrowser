@@ -10,6 +10,9 @@ final class TuffMenuItem: NSMenuItem {
     var symbolName: String?
     var symbolTint: Color?
     var isDestructive = false
+    /// What right-clicking (or Control-clicking) this row in Tuff's card shows, in place of the
+    /// card (e.g. an extension's own menu in the overflow menu of pinned extensions).
+    var contextMenu: (@MainActor () -> [NSMenuItem])?
 
     convenience init(
         _ title: String,
@@ -423,6 +426,23 @@ final class PageContextMenu {
         parentRowFrames = parentRowFrames.filter { $0.key < level }
         rowFrames = rowFrames.filter { $0.key <= level }
         cardFrames = cardFrames.filter { $0.key <= level }
+    }
+
+    /// A right click at `point` (in the layer) inside a card. Returns whether a row there had a
+    /// menu of its own, which then opens at `windowPoint` (window top-left coordinates).
+    @MainActor
+    func secondaryClick(at point: CGPoint, windowPoint: CGPoint) -> Bool {
+        for (level, frames) in rowFrames {
+            guard let index = frames.first(where: { $0.value.contains(point) })?.key else { continue }
+            let entries = entries(at: level)
+            guard entries.indices.contains(index), case .item(let item) = entries[index],
+                  let custom = item as? TuffMenuItem, let build = custom.contextMenu, let state else { return false }
+            let items = build()
+            guard !items.isEmpty else { return false }
+            PageContextMenu.present(TuffMenuItem.menu(items), at: windowPoint, in: state, nativeAllowed: false)
+            return true
+        }
+        return false
     }
 
     func rowMoved(_ item: NSMenuItem, index: Int, at level: Int, to frame: CGRect) {
@@ -984,7 +1004,16 @@ private struct PageContextMenuDismissal: NSViewRepresentable {
                 }
                 let location = self.convert(event.locationInWindow, from: nil)
                 let point = CGPoint(x: location.x, y: self.bounds.height - location.y)
-                if menu.cardFrames.values.contains(where: { $0.contains(point) }) { return event }
+                if menu.cardFrames.values.contains(where: { $0.contains(point) }) {
+                    let secondary = event.type == .rightMouseDown || (event.type == .leftMouseDown
+                        && event.modifierFlags.intersection([.control, .command, .option, .shift]) == .control)
+                    if secondary, let contentView = self.window?.contentView {
+                        let windowPoint = CGPoint(x: event.locationInWindow.x, y: contentView.bounds.height - event.locationInWindow.y)
+                        let handled = MainActor.assumeIsolated { menu.secondaryClick(at: point, windowPoint: windowPoint) }
+                        if handled { return nil }
+                    }
+                    return event
+                }
                 menu.close()
                 // A click outside only closes the menu, as with a native one; a right click or
                 // a scroll goes on to the page.
