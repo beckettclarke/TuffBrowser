@@ -248,6 +248,35 @@ final class SyncTests: XCTestCase {
         XCTAssertNil(after["sep"])
     }
 
+    /// A record that doesn't decrypt keeps `lastSync` just before it, so the next sync fetches it
+    /// again, until it has failed `maxDecryptTries` times.
+    func testUndecryptableRecordsAreFetchedAgainButNotForever() {
+        let records = [
+            SyncRecord(id: "good", modified: 1000.50, payload: ""),
+            SyncRecord(id: "bad", modified: 1000.30, payload: ""),
+            SyncRecord(id: "late", modified: 1001.00, payload: ""),
+        ]
+        var tries: [String: Int] = [:]
+        var held = 0.0
+        for attempt in 1..<SyncManager.maxDecryptTries {
+            let result = SyncManager.holdBack(1002, records: records, decrypted: ["good", "late"], previous: 900, tries: tries)
+            XCTAssertEqual(result.lastSync, 1000.29, accuracy: 0.0001)
+            XCTAssertEqual(result.tries, ["bad": attempt])
+            XCTAssertLessThan(result.lastSync, 1000.30, "the server is asked for records newer than this, so it comes again")
+            tries = result.tries
+            held = result.lastSync
+        }
+        XCTAssertGreaterThan(held, 900)
+        let last = SyncManager.holdBack(1002, records: records, decrypted: ["good", "late"], previous: 900, tries: tries)
+        XCTAssertEqual(last.lastSync, 1002)
+        XCTAssertTrue(last.tries.isEmpty)
+        XCTAssertEqual(last.gaveUp, 1)
+
+        let fine = SyncManager.holdBack(1002, records: records, decrypted: ["good", "bad", "late"], previous: 900, tries: [:])
+        XCTAssertEqual(fine.lastSync, 1002)
+        XCTAssertTrue(fine.tries.isEmpty)
+    }
+
     /// A separator made in Tuff (by an extension) stays and goes up as Firefox's separator record.
     func testASeparatorMadeInTuffUploadsAsASeparator() throws {
         let a = Bookmark(title: "A", url: URL(string: "https://a.example/")!)

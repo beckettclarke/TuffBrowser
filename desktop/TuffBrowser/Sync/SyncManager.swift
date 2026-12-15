@@ -139,6 +139,11 @@ struct SyncState: Codable {
     /// syncGUID -> cleartext JSON record last agreed with the server.
     var extensionStorageMirror: [String: String]?
 
+    /// Records that didn't decrypt: collection → record ID → syncs that tried. `lastSync` stays
+    /// before them so they're fetched again (with crypto/keys read afresh), until one has failed
+    /// `SyncManager.maxDecryptTries` times and is taken to be broken.
+    var undecryptable: [String: [String: Int]]?
+
     /// Resets the Sync engines whose local data files were replaced by a backup restore, keeping
     /// the GUID maps so the next sync performs a first-sync merge rather than uploading tombstones
     /// for items created after the backup was taken.
@@ -195,6 +200,9 @@ final class SyncManager {
     private(set) var needsSignIn = false
     /// The other devices on the account, with their open tabs, newest first.
     private(set) var devices: [SyncDevice] = []
+    /// Sync's saved state couldn't be read, so which profile syncs isn't known: nothing syncs
+    /// until the user chooses one (Settings → Sync) rather than Tuff guessing.
+    private(set) var needsProfile = false
     /// Bumped when the switches or profile change, so views re-read them.
     private(set) var revision = 0
     /// Devices a tab can be sent to (Send to Device).
@@ -290,10 +298,15 @@ final class SyncManager {
             let state = account.flatMap { _ in
                 vault.read(Self.stateFile).flatMap { try? JSONDecoder().decode(SyncState.self, from: $0) }
             }
+            // There but unreadable: kept aside, and the user picks the profile again.
+            let stateFile = vault.folder.appendingPathComponent(Self.stateFile)
+            let stateLost = account != nil && state == nil && FileManager.default.fileExists(atPath: stateFile.path)
+            if stateLost { DataFile.setAside(stateFile, keepingOriginal: true) }
             await MainActor.run {
                 guard self.account == nil, let account else { return }
                 self.account = account
                 if let state { self.state = state }
+                self.needsProfile = stateLost
                 if !self.freshMerges.isEmpty {
                     self.state.resetForRestore(self.freshMerges)
                     self.saveState()
@@ -432,6 +445,7 @@ final class SyncManager {
         set {
             guard newValue != state.profileID else { return }
             state.profileID = newValue
+            needsProfile = false
             // Another profile's items are new to the account: merge them in from scratch.
             for kind in SyncKind.allCases { reset(kind) }
             state.bookmarkIDs = [:]
@@ -506,8 +520,10 @@ final class SyncManager {
             state.enabled = enabled
             sidebarCache = nil
             lastSynced = nil
+            needsProfile = false
         }
-        if state.profileID == nil { state.profileID = BrowserState.shared.profiles.first?.id }
+        // Signing in again after the saved state was lost still waits for the user's choice.
+        if state.profileID == nil, !needsProfile { state.profileID = BrowserState.shared.profiles.first?.id }
         saveAccount()
         saveState()
         revision += 1
@@ -536,6 +552,7 @@ final class SyncManager {
         sendTargets = []
         status = .idle
         needsSignIn = false
+        needsProfile = false
         Self.stateWriter.sync {
             vault.remove(Self.accountFile)
             vault.remove(Self.stateFile)
@@ -602,8 +619,15 @@ final class SyncManager {
 
         await refreshSendTab()
         let clients = try await syncClients(session)
-        guard let profile = state.profileID ?? BrowserState.shared.profiles.first?.id else { return }
+        // Never a guess when the saved choice was lost, unless there is only one profile.
+        let profiles = BrowserState.shared.profiles.filter { !$0.isPrivate }
+        let fallback = needsProfile && profiles.count > 1 ? nil : profiles.first?.id
+        guard let profile = state.profileID ?? fallback else {
+            if needsProfile { throw SyncError.chooseProfile }
+            return
+        }
         if state.profileID == nil { state.profileID = profile }
+        needsProfile = false
         uploadFailures = 0
         for kind in SyncKind.allCases where isEnabled(kind) && !skipped.contains(kind) {
             switch kind {
@@ -818,6 +842,44 @@ final class SyncManager {
     }
 
     private func engine(_ kind: SyncKind) -> SyncState.Engine { state.engines[kind.rawValue] ?? SyncState.Engine() }
+
+    /// How many syncs a record that won't decrypt is fetched again before it's skipped.
+    nonisolated static let maxDecryptTries = 5
+
+    /// Where `lastSync` may move to after fetching `records`: no further than just before the
+    /// oldest one that didn't decrypt, so the next sync fetches it again. One that has failed
+    /// `maxDecryptTries` times no longer holds it back.
+    private func lastSync(_ proposed: Double, _ collection: String, records: [SyncRecord], decrypted: Set<String>, previous: Double) -> Double {
+        var tries = state.undecryptable ?? [:]
+        let result = Self.holdBack(proposed, records: records, decrypted: decrypted, previous: previous, tries: tries[collection] ?? [:])
+        if result.gaveUp > 0 {
+            NSLog("Tuff: \(result.gaveUp) \(collection) records still don’t decrypt after \(Self.maxDecryptTries) tries; skipping them")
+        }
+        tries[collection] = result.tries.isEmpty ? nil : result.tries
+        state.undecryptable = tries.isEmpty ? nil : tries
+        return result.lastSync
+    }
+
+    nonisolated static func holdBack(
+        _ proposed: Double, records: [SyncRecord], decrypted: Set<String>, previous: Double, tries: [String: Int]
+    ) -> (lastSync: Double, tries: [String: Int], gaveUp: Int) {
+        var next: [String: Int] = [:]
+        var oldest: Double?
+        var gaveUp = 0
+        for record in records where !decrypted.contains(record.id) {
+            let count = (tries[record.id] ?? 0) + 1
+            guard count < maxDecryptTries else {
+                gaveUp += 1
+                continue
+            }
+            next[record.id] = count
+            oldest = min(oldest ?? record.modified, record.modified)
+        }
+        guard let oldest else { return (proposed, next, gaveUp) }
+        // The server is asked for records newer than a time with two decimals.
+        let before = ((oldest * 100).rounded(.down) - 1) / 100
+        return (max(previous, min(proposed, before)), next, gaveUp)
+    }
 
     /// The time to make uploads conditional on: the collection's, as last seen.
     private static func since(_ values: Double...) -> Double? {
@@ -1088,6 +1150,7 @@ final class SyncManager {
         state.bookmarkMirror = mirror.compactMapValues { object in
             (try? JSONSerialization.data(withJSONObject: object)).map { String(decoding: $0, as: UTF8.self) }
         }
+        lastSync = self.lastSync(lastSync, "bookmarks", records: records, decrypted: Set(objects.keys), previous: progress.lastSync)
         state.engines[SyncKind.bookmarks.rawValue] = SyncState.Engine(syncID: progress.syncID, lastSync: lastSync)
     }
 
@@ -1164,6 +1227,7 @@ final class SyncManager {
             }
             state.historyRemoved.removeAll { removed.contains($0) && !result.failed.contains($0) }
         }
+        lastSync = self.lastSync(lastSync, "history", records: records, decrypted: Set(objects.keys), previous: progress.lastSync)
         state.engines[SyncKind.history.rawValue] = SyncState.Engine(syncID: progress.syncID, lastSync: lastSync)
     }
 
@@ -1176,6 +1240,8 @@ final class SyncManager {
         var plan: SidebarSnapshot?
         var icons: [UUID: String]
         var uploads: [SyncUpload]
+        /// IDs of the fetched records that decrypted.
+        var decrypted: Set<String>
     }
 
     nonisolated private static func prepareSpaces(
@@ -1192,8 +1258,10 @@ final class SyncManager {
                 }
             }
             var incoming: [String: SidebarSync.Record?] = [:]
+            var decrypted = Set<String>()
             for record in records {
                 guard let object = session.decrypt(record, SidebarSync.collection) else { continue }
+                decrypted.insert(record.id)
                 incoming[record.id] = object["deleted"] as? Bool == true ? .some(nil) : .some(object)
             }
             var remote = base
@@ -1215,7 +1283,7 @@ final class SyncManager {
                 let cleartext: [String: Any] = record ?? ["id": id, "deleted": true]
                 uploads.append(SyncUpload(id: id, payload: try session.encrypt(cleartext, SidebarSync.collection)))
             }
-            return SpacesWork(memory: memory, merge: merge, remote: remote, plan: plan, icons: icons, uploads: uploads)
+            return SpacesWork(memory: memory, merge: merge, remote: remote, plan: plan, icons: icons, uploads: uploads, decrypted: decrypted)
         }.value
     }
 
@@ -1307,6 +1375,7 @@ final class SyncManager {
         }
         if !failed.isEmpty { sidebarCache = nil }
         state.sidebar = memory
+        lastSync = self.lastSync(lastSync, SidebarSync.collection, records: records, decrypted: prepared.decrypted, previous: progress.lastSync)
         state.engines[SyncKind.spaces.rawValue] = SyncState.Engine(syncID: progress.syncID, lastSync: lastSync)
     }
 
@@ -1440,6 +1509,7 @@ final class SyncManager {
         state.loginMirror = mirror.compactMapValues { object in
             (try? JSONSerialization.data(withJSONObject: object)).map { String(decoding: $0, as: UTF8.self) }
         }
+        lastSync = self.lastSync(lastSync, "passwords", records: records, decrypted: Set(objects.keys), previous: progress.lastSync)
         state.engines[SyncKind.passwords.rawValue] = SyncState.Engine(syncID: progress.syncID, lastSync: lastSync)
     }
 
@@ -1566,6 +1636,7 @@ final class SyncManager {
         state.extensionStorageMirror = nextMirror.compactMapValues { obj in
             (try? JSONSerialization.data(withJSONObject: obj)).map { String(decoding: $0, as: UTF8.self) }
         }
+        lastSync = self.lastSync(lastSync, collection, records: records, decrypted: Set(objects.keys), previous: progress.lastSync)
         state.engines[collection] = SyncState.Engine(syncID: progress.syncID, lastSync: lastSync)
     }
 }
