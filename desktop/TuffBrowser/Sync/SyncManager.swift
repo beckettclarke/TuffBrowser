@@ -294,10 +294,38 @@ final class SyncManager {
                 guard self.account == nil, let account else { return }
                 self.account = account
                 if let state { self.state = state }
+                if !self.freshMerges.isEmpty {
+                    self.state.resetForRestore(self.freshMerges)
+                    self.saveState()
+                }
                 self.lastSynced = self.state.lastSynced
                 self.revision += 1
                 DispatchQueue.main.asyncAfter(deadline: .now() + 4) { self.syncNow() }
             }
+        }
+    }
+
+    /// Kinds whose local file couldn't be read this launch (`DataFile.reportDamage`).
+    @ObservationIgnored private var freshMerges: Set<BackupItem> = []
+
+    /// A local file of `item` couldn't be read in full, so Tuff has less of it than the account
+    /// does. Its next sync merges as if for the first time (as after a restore), so the gap is
+    /// never uploaded as deletions and the account's copy comes back.
+    func localDataUnreadable(_ item: BackupItem) {
+        freshMerges.insert(item)
+        // Written before going on (a rare path), so it holds even if Tuff quits straight away:
+        // the store saves its smaller copy soon, and a sync from the old state would then
+        // upload the difference as deletions.
+        if account != nil {
+            state.resetForRestore([item])
+            let snapshot = state
+            let vault = vault
+            Self.stateWriter.sync {
+                if let data = try? JSONEncoder().encode(snapshot) { vault.write(data, to: Self.stateFile) }
+            }
+        } else {
+            // Not read yet (or signed out): on disk, and again once it is read (`start`).
+            Self.stateWriter.sync { Self.resetForRestore([item]) }
         }
     }
 
@@ -998,6 +1026,8 @@ final class SyncManager {
     // MARK: Bookmarks
 
     private func syncBookmarks(_ session: Session, profile: UUID) async throws {
+        // Read first: a damaged file found now resets this engine before it starts.
+        let store = BookmarkStore.shared
         let progress = engine(.bookmarks)
         let (records, modified) = try await session.storage.records("bookmarks", newer: progress.lastSync)
         let objects = await session.decrypted(records, "bookmarks")
@@ -1015,7 +1045,6 @@ final class SyncManager {
         let base = BookmarkMerge.tree(from: baseRecords)
         let remote = BookmarkMerge.tree(from: remoteRecords)
 
-        let store = BookmarkStore.shared
         let current = store.items(for: profile)
         var ids = state.bookmarkIDs
         var local = BookmarkMerge.localTree(current, base: base, ids: &ids)
@@ -1065,6 +1094,8 @@ final class SyncManager {
     // MARK: History
 
     private func syncHistory(_ session: Session, profile: UUID) async throws {
+        // Read first: a damaged file found now resets this engine before it starts.
+        HistoryStore.shared.ensureLoaded()
         let progress = engine(.history)
         let first = progress.lastSync == 0
         let (records, modified) = try await session.storage.records("history", newer: progress.lastSync, limit: first ? 5000 : 20000)
@@ -1256,6 +1287,10 @@ final class SyncManager {
     // MARK: Passwords
 
     private func syncPasswords(_ session: Session, profile: UUID) async throws {
+        // Read first: a damaged file found now resets this engine before it starts.
+        let store = PasswordStore.shared
+        // Saved passwords that can't be opened right now look like none: never sync that.
+        guard !store.unavailable else { return }
         let progress = engine(.passwords)
         let (records, modified) = try await session.storage.records("passwords", newer: progress.lastSync)
         let objects = await session.decrypted(records, "passwords")
@@ -1270,7 +1305,6 @@ final class SyncManager {
             remote[record.id] = object["deleted"] as? Bool == true ? nil : object
         }
 
-        let store = PasswordStore.shared
         let mine = store.logins.filter { $0.profile == profile }
         var ids = state.loginIDs.filter { id, _ in mine.contains { $0.id == id } }
         var local: [String: SavedLogin] = [:]
@@ -1411,6 +1445,8 @@ final class SyncManager {
     /// collection (one BSO per extension: `{ id, extId, data: "<json>" }`).
     private func syncExtensionStorage(_ session: Session) async throws {
         let collection = SyncKind.extensionStorage.rawValue
+        // Read first: a damaged file found now resets this engine before it starts.
+        let storage = ExtensionSyncStorage.shared
         let progress = engine(.extensionStorage)
         let (records, modified) = try await session.storage.records(collection, newer: progress.lastSync)
         let objects = await session.decrypted(records, collection)
@@ -1452,7 +1488,7 @@ final class SyncManager {
             }
         }
 
-        let localByExt = ExtensionSyncStorage.shared.allStores()
+        let localByExt = storage.allStores()
         let allExtIDs = Set(baseByExt.keys).union(localByExt.keys).union(remoteByExt.keys)
 
         var mergedAll: [String: [String: String]] = [:]
@@ -1487,7 +1523,7 @@ final class SyncManager {
         }
 
         applying = true
-        ExtensionSyncStorage.shared.applySync(mergedAll)
+        storage.applySync(mergedAll)
         applying = false
 
         let uploads = try await session.encrypted(outgoing, collection)

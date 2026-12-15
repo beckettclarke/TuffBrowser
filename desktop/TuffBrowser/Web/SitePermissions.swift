@@ -127,7 +127,7 @@ final class SitePermissions {
     @ObservationIgnored private let file = Paths.appSupport.appendingPathComponent("site-permissions.json")
 
     private init() {
-        guard let data = try? Data(contentsOf: file), let list = try? JSONDecoder().decode([Entry].self, from: data) else { return }
+        guard let list = DataFile.loadList(Entry.self, from: file).value else { return }
         var migrated = false
         for var entry in list {
             if !entry.origin.contains("://") { entry.origin = "https://" + entry.origin.lowercased() }

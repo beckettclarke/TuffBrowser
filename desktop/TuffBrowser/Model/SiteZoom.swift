@@ -15,7 +15,7 @@ final class SiteZoom {
     @ObservationIgnored private let file = Paths.appSupport.appendingPathComponent("site-zoom.json")
 
     private init() {
-        if let data = try? Data(contentsOf: file), let levels = try? JSONDecoder().decode([String: Double].self, from: data) {
+        if let levels = DataFile.load([String: Double].self, from: file).value {
             saved = levels
         }
     }

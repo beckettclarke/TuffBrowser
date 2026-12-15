@@ -193,8 +193,7 @@ final class BangStore {
 
     private init() {
         builtInLookup = Dictionary(Self.builtIn.map { ($0.trigger, $0) }, uniquingKeysWith: { a, _ in a })
-        if let data = try? Data(contentsOf: customFile),
-           let saved = try? JSONDecoder().decode([Bang].self, from: data) {
+        if let saved = DataFile.loadList(Bang.self, from: customFile).value {
             customBangs = saved
             rebuildCustomLookup()
         }

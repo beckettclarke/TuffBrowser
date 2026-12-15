@@ -53,6 +53,20 @@ struct Bookmark: Codable, Identifiable, Equatable {
     }
 }
 
+extension Bookmark {
+    /// A folder loses only the entries in it that can't be read, not itself (`LossyList`).
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        title = try container.decode(String.self, forKey: .title)
+        url = try container.decodeIfPresent(URL.self, forKey: .url)
+        children = try container.decodeLossyList(Bookmark.self, forKey: .children) ?? []
+        dateAdded = try container.decodeIfPresent(Date.self, forKey: .dateAdded)
+        dateGroupModified = try container.decodeIfPresent(Date.self, forKey: .dateGroupModified)
+        separator = try container.decodeIfPresent(Bool.self, forKey: .separator)
+    }
+}
+
 /// Each profile's bookmarks, in the order of the bookmarks bar, persisted as JSON. Incognito
 /// windows use the main window's (as in Chrome).
 @Observable
@@ -82,15 +96,22 @@ final class BookmarkStore {
     init(file: URL = Paths.appSupport.appendingPathComponent("bookmarks.json")) {
         self.file = file
         // A small file, read when first needed (the bookmarks bar, the menu or the command bar).
-        guard let data = try? Data(contentsOf: file),
-              let saved = try? JSONDecoder().decode([String: [Bookmark]].self, from: data) else { return }
-        for (key, list) in saved {
+        // A bookmark that can't be read costs only itself; a damaged file is set aside.
+        let loaded = DataFile.load([String: LossyList<Bookmark>].self, from: file)
+        if loaded.damaged {
+            loadDamaged = true
+            DataFile.reportDamage(.bookmarks, dropped: loaded.dropped)
+        }
+        for (key, list) in loaded.value ?? [:] {
             if let id = UUID(uuidString: key) {
-                lists[id] = list
+                lists[id] = list.items
                 rebuildIndex(for: id)
             }
         }
     }
+
+    /// The file was there but all or part of it couldn't be read (it was set aside).
+    @ObservationIgnored private(set) var loadDamaged = false
 
     private func rebuildIndex(for profile: UUID) {
         guard let list = lists[profile] else {

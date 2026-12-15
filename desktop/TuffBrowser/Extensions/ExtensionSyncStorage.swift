@@ -43,10 +43,10 @@ final class ExtensionSyncStorage {
     ) {
         self.file = file
         self.emitEvents = emitEvents
-        if let data = try? Data(contentsOf: file),
-           let decoded = try? JSONDecoder().decode(Persisted.self, from: data) {
-            persisted = decoded
-        }
+        let loaded = DataFile.load(Persisted.self, from: file)
+        if let decoded = loaded.value { persisted = decoded }
+        // Sync merges afresh, so what couldn't be read isn't deleted from the account.
+        if loaded.damaged { DataFile.reportDamage(.extensions, dropped: loaded.dropped) }
     }
 
     private func save() {

@@ -44,8 +44,7 @@ extension DownloadManager {
     func loadSaved() {
         guard Self.keepsList else { return }
         Self.persistenceQueue.async { [weak self] in
-            guard let data = try? Data(contentsOf: Self.file),
-                  let decoded = try? JSONDecoder().decode([Saved].self, from: data) else { return }
+            guard let decoded = DataFile.loadList(Saved.self, from: Self.file).value else { return }
             var droppedInlineURL = false
             let saved = decoded.map { entry in
                 var entry = entry

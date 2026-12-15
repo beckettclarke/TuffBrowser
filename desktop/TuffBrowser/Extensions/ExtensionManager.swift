@@ -143,8 +143,8 @@ final class ExtensionManager: NSObject {
     func start() {
         guard !started else { return }
         started = true
-        if let data = try? Data(contentsOf: recordsFile),
-           let list = try? JSONDecoder().decode([ExtensionRecord].self, from: data) {
+        // One record that can't be read costs only that extension; a damaged file is set aside.
+        if let list = DataFile.loadList(ExtensionRecord.self, from: recordsFile).value {
             records = list
         }
         controller.didOpenWindow(windowAdapter)

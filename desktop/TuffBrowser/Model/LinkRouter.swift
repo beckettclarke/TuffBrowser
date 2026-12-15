@@ -31,8 +31,7 @@ final class LinkRouter {
 
     init(file: URL = Paths.appSupport.appendingPathComponent("link-routes.json")) {
         self.file = file
-        if let data = try? Data(contentsOf: file),
-           let decoded = try? JSONDecoder().decode([LinkRouteRule].self, from: data) {
+        if let decoded = DataFile.loadList(LinkRouteRule.self, from: file).value {
             rules = decoded
         }
     }

@@ -175,13 +175,16 @@ final class HistoryStore {
         saver.cancel()
     }
 
+    /// Entry by entry: one that can't be read is left out, and a damaged file is set aside
+    /// before the next save, so it never costs the rest of the history.
     private static func read(_ file: URL) -> [HistoryEntry] {
-        guard let data = try? Data(contentsOf: file) else { return [] }
-        return (try? JSONDecoder().decode([HistoryEntry].self, from: data)) ?? []
+        let loaded = DataFile.loadList(HistoryEntry.self, from: file)
+        if loaded.damaged { DataFile.reportDamage(.history, dropped: loaded.dropped) }
+        return loaded.value ?? []
     }
 
     /// Reads the file now if the background read hasn't finished yet.
-    private func ensureLoaded() {
+    func ensureLoaded() {
         guard !loaded else { return }
         absorb(Self.read(file))
     }

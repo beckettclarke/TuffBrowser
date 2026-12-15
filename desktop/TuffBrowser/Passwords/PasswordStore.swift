@@ -62,7 +62,7 @@ final class PasswordStore {
 
         init(from decoder: Decoder) throws {
             let container = try decoder.container(keyedBy: CodingKeys.self)
-            logins = try container.decodeIfPresent([SavedLogin].self, forKey: .logins) ?? []
+            logins = try container.decodeLossyList(SavedLogin.self, forKey: .logins) ?? []
             // Older vaults kept plain origins, for every profile.
             if let entries = try? container.decodeIfPresent([NeverSave].self, forKey: .never) {
                 never = entries
@@ -72,15 +72,111 @@ final class PasswordStore {
         }
     }
 
+    /// The sealed file is there but couldn't be read just now (a read error, not damage): it is
+    /// left exactly as it is, nothing is written over it, and sync leaves passwords alone. Each
+    /// change tries to open it again, and keeps what was done meanwhile once it opens.
+    private(set) var unavailable = false
+    /// The file couldn't be opened, or some logins in it couldn't be read; it was set aside
+    /// (`passwords-unreadable-<date>.sealed`, with its key) and Tuff went on without them.
+    @ObservationIgnored private(set) var loadDamaged = false
+
+    private enum Opened {
+        case missing
+        case opened(Vault, SymmetricKey, dropped: Int)
+        /// A read error that may pass: keep everything as it is.
+        case unavailable
+        /// No key, the wrong key, or damaged: it will never open as it is.
+        case unreadable
+    }
+
     init(folder: URL = Paths.appSupport) {
         file = folder.appendingPathComponent("passwords.sealed")
         keyFile = folder.appendingPathComponent("passwords.key")
-        guard let sealed = try? Data(contentsOf: file), let key,
-              let box = try? AES.GCM.SealedBox(combined: sealed),
-              let data = try? AES.GCM.open(box, using: key),
-              let vault = try? JSONDecoder().decode(Vault.self, from: data) else { return }
-        logins = vault.logins
-        never = vault.never
+        switch Self.open(file: file, keyFile: keyFile) {
+        case .missing:
+            break
+        case let .opened(vault, key, dropped):
+            self.key = key
+            logins = vault.logins
+            never = vault.never
+            if dropped > 0 {
+                // The next save writes the logins that could be read; keep the whole vault.
+                setAside(keepingOriginal: true)
+                loadDamaged = true
+                DataFile.reportDamage(.passwords, dropped: dropped)
+            }
+        case .unavailable:
+            unavailable = true
+            DataFile.reportDamage(.passwords, dropped: 0, resync: false)
+        case .unreadable:
+            // Move the vault and its key out of the way together, so the pair is never lost
+            // and a new key never replaces the one that opens it.
+            setAside(keepingOriginal: false)
+            loadDamaged = true
+            DataFile.reportDamage(.passwords, dropped: 0)
+        }
+    }
+
+    private static func open(file: URL, keyFile: URL) -> Opened {
+        let files = FileManager.default
+        guard files.fileExists(atPath: file.path) else { return .missing }
+        let sealed: Data
+        do { sealed = try Data(contentsOf: file) } catch {
+            NSLog("Tuff: couldn’t read passwords.sealed: \(error.localizedDescription)")
+            return .unavailable
+        }
+        guard files.fileExists(atPath: keyFile.path) else {
+            NSLog("Tuff: passwords.sealed has no passwords.key beside it")
+            return .unreadable
+        }
+        let keyData: Data
+        do { keyData = try Data(contentsOf: keyFile) } catch {
+            NSLog("Tuff: couldn’t read passwords.key: \(error.localizedDescription)")
+            return .unavailable
+        }
+        guard keyData.count == 32 else { return .unreadable }
+        let key = SymmetricKey(data: keyData)
+        guard let box = try? AES.GCM.SealedBox(combined: sealed), let data = try? AES.GCM.open(box, using: key) else {
+            NSLog("Tuff: passwords.sealed doesn’t open with its key")
+            return .unreadable
+        }
+        let counter = DropCounter()
+        let decoder = JSONDecoder()
+        decoder.userInfo[DropCounter.key] = counter
+        guard let vault = try? decoder.decode(Vault.self, from: data) else {
+            NSLog("Tuff: passwords.sealed opened but couldn’t be read")
+            return .unreadable
+        }
+        return .opened(vault, key, dropped: counter.count)
+    }
+
+    private func setAside(keepingOriginal: Bool) {
+        let stamp = DataFile.stamp()
+        DataFile.setAside(file, keepingOriginal: keepingOriginal, stamp: stamp)
+        if FileManager.default.fileExists(atPath: keyFile.path) {
+            DataFile.setAside(keyFile, keepingOriginal: keepingOriginal, stamp: stamp)
+        }
+    }
+
+    /// While `unavailable`: opens the file if it can be read now, keeping the changes made since.
+    private func reopenIfPossible() -> Bool {
+        guard unavailable else { return true }
+        switch Self.open(file: file, keyFile: keyFile) {
+        case .unavailable:
+            return false
+        case let .opened(vault, key, _):
+            self.key = key
+            let changed = Set(logins.map(\.id))
+            logins = vault.logins.filter { !changed.contains($0.id) } + logins
+            never = vault.never + never.filter { !vault.never.contains($0) }
+        case .missing:
+            break
+        case .unreadable:
+            setAside(keepingOriginal: false)
+            loadDamaged = true
+        }
+        unavailable = false
+        return true
     }
 
     // MARK: Lookup
@@ -255,6 +351,10 @@ final class PasswordStore {
 
     private func persist() {
         NotificationCenter.default.post(name: Self.didChange, object: self)
+        guard reopenIfPossible() else {
+            NSLog("Tuff: passwords.sealed still can’t be read; not saving over it")
+            return
+        }
         guard let key, let data = try? JSONEncoder().encode(Vault(logins: logins, never: never)),
               let sealed = try? AES.GCM.seal(data, using: key).combined else { return }
         let file = file

@@ -215,6 +215,13 @@ Examples:
   (`sync sidebar` prints the spaces). `POST /debug/init` then `/debug/put/spaces` seeds it like a Zen account.
   Send Tab needs a real account.
 
+## Data files
+
+- Read Tuff's own JSON files with `DataFile.load` / `loadList` (`Support/DataFile.swift`), never
+  `try? decode … ?? []`: a missing file is empty, a damaged one is set aside as `<name>-unreadable-<date>`
+  before the next save can overwrite it, and lists lose only their bad entries. For data that syncs, call
+  `DataFile.reportDamage` so that kind's next sync merges afresh instead of uploading the gap as deletions.
+
 ## Downloads and torrents
 
 - `tuff://downloads` (⌥⌘L) is an HTML page like History: `Downloads/DownloadsPageTemplate.swift`

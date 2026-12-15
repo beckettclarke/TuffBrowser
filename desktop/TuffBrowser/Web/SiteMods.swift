@@ -32,8 +32,7 @@ final class SiteMods {
 
     init(file: URL = Paths.appSupport.appendingPathComponent("site-mods.json")) {
         self.file = file
-        if let data = try? Data(contentsOf: file),
-           let saved = try? JSONDecoder().decode([SiteMod].self, from: data) {
+        if let saved = DataFile.loadList(SiteMod.self, from: file).value {
             mods = saved
         }
         rebuildScripts()

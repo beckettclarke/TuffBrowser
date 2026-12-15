@@ -179,7 +179,7 @@ final class SiteSettings {
     }
 
     private init() {
-        if let data = try? Data(contentsOf: file), let saved = try? JSONDecoder().decode(Saved.self, from: data) {
+        if let saved = DataFile.load(Saved.self, from: file).value {
             sites = saved.sites
             storageAccess = saved.storageAccess ?? [:]
             defaultSound = saved.defaultSound

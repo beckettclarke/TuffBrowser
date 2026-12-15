@@ -2434,10 +2434,7 @@ final class BrowserState {
             }
             return snapshot
         }
-        let stamp = ISO8601DateFormatter.string(from: Date(), timeZone: .current, formatOptions: [.withFullDate, .withTime])
-        let aside = Paths.appSupport.appendingPathComponent("session-unreadable-\(stamp).json")
-        try? files.copyItem(at: sessionFile, to: aside)
-        NSLog("Tuff: session.json couldn’t be read; kept it as \(aside.lastPathComponent)")
+        DataFile.setAside(sessionFile, keepingOriginal: true)
         let backup = decode(sessionBackupFile)
         DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
             self?.show(Toast(
