@@ -745,11 +745,11 @@ final class ExtensionAPIExpansionTests: XCTestCase {
         XCTAssertTrue(loadedSep.isSeparator)
         XCTAssertFalse(loadedSep.isFolder)
 
-        // Sync maps separator to `.other` rather than a broken bookmark.
+        // Sync maps it to a separator rather than a broken bookmark.
         var ids: [UUID: String] = [:]
         let tree = BookmarkMerge.localTree(reloaded.items(for: profile), base: [:], ids: &ids)
         let sepGUID = try XCTUnwrap(ids[sep.id])
-        XCTAssertEqual(tree[sepGUID]?.kind, .other)
+        XCTAssertEqual(tree[sepGUID]?.kind, .separator)
     }
 
     // MARK: - tabs.setZoomSettings
