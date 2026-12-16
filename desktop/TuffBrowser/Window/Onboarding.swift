@@ -69,6 +69,9 @@ final class Onboarding {
         }
     }
 
+    /// Leaves setup where it is: everything not chosen yet keeps its default.
+    func skip() { finish() }
+
     func finish() {
         if Paths.testDataDirectory == nil { UserDefaults.standard.set(true, forKey: Self.doneKey) }
         animate(.easeOut(duration: 0.25)) { isShowing = false }
@@ -198,11 +201,16 @@ private struct OnboardingFooter: View {
         let accent = state.baseTint.derivedAccent
         let text: Color = accent.luminance > 0.45 ? Color.black.opacity(0.85) : .white
         let last = step == Onboarding.Step.allCases.last
-        HStack {
+        // A card on top (an extension's permissions, say) takes Return and Esc.
+        let free = state.prompt == nil
+        HStack(spacing: 8) {
             if step.rawValue > 1 {
                 Button("Back") { Onboarding.shared.back() }
                     .buttonStyle(PromptButtonStyle(fill: .primary.opacity(0.1), text: .primary))
                     .transition(.opacity)
+            }
+            if !last {
+                SkipButton().keyboardShortcut(free ? .cancelAction : nil)
             }
             Spacer()
             Button { Onboarding.shared.next() } label: {
@@ -213,11 +221,29 @@ private struct OnboardingFooter: View {
                 }
             }
             .buttonStyle(PromptButtonStyle(fill: Color(nsColor: accent), text: text, trailingPadding: 6))
-            .keyboardShortcut(.defaultAction)
+            .keyboardShortcut(free ? .defaultAction : nil)
         }
         .overlay { StepDots(current: step) }
         .padding(.horizontal, 24)
         .frame(height: 66)
+    }
+}
+
+/// Ends setup early (Esc), keeping the defaults for whatever is left.
+private struct SkipButton: View {
+    @State private var hovering = false
+
+    var body: some View {
+        Button { Onboarding.shared.skip() } label: {
+            HStack(spacing: 7) {
+                Text("Skip")
+                KeyHint("esc")
+            }
+        }
+        .buttonStyle(PromptButtonStyle(fill: .primary.opacity(hovering ? 0.08 : 0), text: .primary.opacity(0.6), trailingPadding: 6))
+        .onHover { hovering = $0 }
+        .animation(Motion.quick, value: hovering)
+        .help("Skip the rest of setup. Everything can be changed later in Settings.")
     }
 }
 
@@ -268,7 +294,11 @@ private struct WelcomePage: View {
             .keyboardShortcut(.defaultAction)
             .opacity(buttonShown ? 1 : 0)
             .offset(y: buttonShown ? 0 : 8)
-            .padding(.bottom, 40)
+            SkipButton()
+                .keyboardShortcut(.cancelAction)
+                .opacity(buttonShown ? 1 : 0)
+                .padding(.top, 10)
+                .padding(.bottom, 24)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .task {
