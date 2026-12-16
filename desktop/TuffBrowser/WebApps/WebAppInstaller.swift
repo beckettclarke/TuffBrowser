@@ -127,7 +127,8 @@ enum WebAppInstaller {
         guard answer.confirmed else { return }
         let name = answer.fields.first?.trimmed.nilIfEmpty ?? plan.name
 
-        let config = WebAppConfig(
+        let profile = state.profile(containing: tab) ?? state.profiles.first
+        var config = WebAppConfig(
             id: existing?.config.id ?? UUID().uuidString,
             name: String(name.prefix(60)),
             startURL: plan.startURL.absoluteString,
@@ -139,10 +140,10 @@ enum WebAppInstaller {
             hostDataDir: Paths.appSupport.path,
             hostBuild: hostBuild
         )
+        config.profileID = profile?.id.uuidString
         state.show(Toast(symbol: "app.badge", text: "Installing \(config.name)…"))
 
         if let existing { await quit(existing) }
-        let profile = state.profile(containing: tab) ?? state.profiles.first
         if let profile { await seedCookies(from: profile, for: config, site: host) }
 
         let destination = bundleURL(for: config.name, replacing: existing)

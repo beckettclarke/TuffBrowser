@@ -372,6 +372,8 @@ extension Tab {
     /// Whose passwords this tab uses: its profile's, or in Incognito the main window's.
     var passwordProfileID: UUID? {
         guard let browser else { return nil }
+        // A web app uses the passwords of the Tuff profile it was installed from.
+        if WebAppMode.isActive { return WebAppPasswords.profileID ?? browser.profile(containing: self)?.id }
         if browser.isPrivate { return BrowserState.shared.bookmarksProfileID }
         return browser.profile(containing: self)?.id ?? browser.bookmarksProfileID
     }

@@ -38,9 +38,12 @@ struct NeverSave: Codable, Hashable {
 /// keychain treats every update as a new app and would ask for the login password after each
 /// one. Showing or exporting passwords in Settings asks for Touch ID or the Mac's password
 /// (`PasswordsPage`).
+///
+/// In a web app the store is Tuff's vault, read-only and cut down to the app's site, and changes
+/// go to Tuff through an inbox (`WebAppPasswords` explains how).
 @Observable
 final class PasswordStore {
-    static let shared = PasswordStore()
+    static let shared: PasswordStore = WebAppMode.current.map { PasswordStore(webApp: $0) } ?? PasswordStore()
 
     private(set) var logins: [SavedLogin] = []
     /// Sites never to offer saving for.
@@ -50,8 +53,12 @@ final class PasswordStore {
     @ObservationIgnored private let keyFile: URL
     @ObservationIgnored private lazy var key: SymmetricKey? = loadKey()
     @ObservationIgnored private let queue = DispatchQueue(label: "tuff.passwords-save")
+    /// Set in a web app: the store reads Tuff's vault and never writes it.
+    @ObservationIgnored private var webApp: WebAppConfig?
+    /// The date of Tuff's vault when the web app last read it.
+    @ObservationIgnored private var hostStamp: Date?
 
-    private struct Vault: Codable {
+    struct Vault: Codable {
         var logins: [SavedLogin] = []
         var never: [NeverSave] = []
 
@@ -80,7 +87,7 @@ final class PasswordStore {
     /// (`passwords-unreadable-<date>.sealed`, with its key) and Tuff went on without them.
     @ObservationIgnored private(set) var loadDamaged = false
 
-    private enum Opened {
+    enum Opened {
         case missing
         case opened(Vault, SymmetricKey, dropped: Int)
         /// A read error that may pass: keep everything as it is.
@@ -117,7 +124,7 @@ final class PasswordStore {
         }
     }
 
-    private static func open(file: URL, keyFile: URL) -> Opened {
+    static func open(file: URL, keyFile: URL) -> Opened {
         let files = FileManager.default
         guard files.fileExists(atPath: file.path) else { return .missing }
         let sealed: Data
@@ -149,6 +156,60 @@ final class PasswordStore {
         }
         return .opened(vault, key, dropped: counter.count)
     }
+
+    /// A web app's view of Tuff's vault (`WebAppPasswords`): read-only, only the app's site.
+    init(webApp app: WebAppConfig) {
+        let host = URL(fileURLWithPath: app.hostDataDir, isDirectory: true)
+        file = host.appendingPathComponent("passwords.sealed")
+        keyFile = host.appendingPathComponent("passwords.key")
+        webApp = app
+        readHostVault()
+    }
+
+    /// Reads Tuff's vault (never moving or writing it, whatever state it is in), keeps the app's
+    /// site, and lays the app's own changes Tuff hasn't taken in yet over it.
+    private func readHostVault() {
+        guard let app = webApp else { return }
+        hostStamp = (try? file.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
+        if case let .opened(vault, _, _) = Self.open(file: file, keyFile: keyFile) {
+            logins = vault.logins.filter { WebAppPasswords.belongs($0.origin, to: app) }
+            never = vault.never.filter { WebAppPasswords.belongs($0.origin, to: app) }
+        } else {
+            logins = []
+            never = []
+        }
+        for entry in WebAppPasswords.pendingEntries(of: app) {
+            guard let profile = entry.profile else { continue }
+            let index = logins.firstIndex { $0.origin == entry.origin && $0.username == entry.username && $0.profile == profile }
+            switch entry.kind {
+            case .save:
+                if let index {
+                    logins[index].password = entry.password
+                    if let totp = entry.totpSecret { logins[index].totpSecret = totp }
+                } else {
+                    logins.append(SavedLogin(origin: entry.origin, username: entry.username, password: entry.password,
+                                             profile: profile, created: entry.date, totpSecret: entry.totpSecret))
+                }
+            case .used:
+                if let index { logins[index].lastUsed = entry.date }
+            case .never:
+                if !never.contains(where: { $0.origin == entry.origin && $0.applies(to: profile) }) {
+                    never.append(NeverSave(origin: entry.origin, profile: profile))
+                }
+            }
+        }
+    }
+
+    /// In a web app, reads Tuff's vault again if Tuff has written it since. Before each lookup
+    /// (a sign-in field getting focus): one look at the file's date.
+    private func refreshFromHost() {
+        guard webApp != nil else { return }
+        let stamp = (try? file.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
+        if stamp != hostStamp { readHostVault() }
+    }
+
+    /// Whether changes can be written now (Tuff's vault isn't in a read error).
+    var canWrite: Bool { webApp == nil && reopenIfPossible() }
 
     private func setAside(keepingOriginal: Bool) {
         let stamp = DataFile.stamp()
@@ -186,6 +247,7 @@ final class PasswordStore {
     /// scheme, most recently used first. "Same site" follows the Public Suffix List, so
     /// alice.github.io never gets bob.github.io's passwords.
     func logins(for origin: String, profile: UUID) -> [SavedLogin] {
+        refreshFromHost()
         guard let url = URL(string: origin), let scheme = url.scheme,
               let host = url.host(percentEncoded: false) else { return [] }
         let mine = logins.filter { $0.profile == profile }
@@ -202,7 +264,8 @@ final class PasswordStore {
     func login(withID id: UUID) -> SavedLogin? { logins.first { $0.id == id } }
 
     func isNever(_ origin: String, profile: UUID?) -> Bool {
-        never.contains { $0.origin == origin && $0.applies(to: profile) }
+        if webApp != nil, profile != nil { refreshFromHost() }
+        return never.contains { $0.origin == origin && $0.applies(to: profile) }
     }
 
     /// The never list as one profile sees it.
@@ -219,12 +282,14 @@ final class PasswordStore {
             if let cleanTOTP { logins[index].totpSecret = cleanTOTP }
             logins[index].lastUsed = Date()
             persist()
+            forward(.save, origin: origin, username: username, password: password, profile: profile, totp: cleanTOTP)
             return logins[index]
         }
         let login = SavedLogin(origin: origin, username: username, password: password, profile: profile, totpSecret: cleanTOTP)
         logins.append(login)
         never.removeAll { $0.origin == origin && $0.applies(to: profile) }
         persist()
+        forward(.save, origin: origin, username: username, password: password, profile: profile, totp: cleanTOTP)
         return login
     }
 
@@ -243,6 +308,17 @@ final class PasswordStore {
         guard let index = logins.firstIndex(where: { $0.id == id }) else { return }
         logins[index].lastUsed = Date()
         persist()
+        let login = logins[index]
+        forward(.used, origin: login.origin, username: login.username, profile: login.profile)
+    }
+
+    /// In a web app: hands the change to Tuff (`WebAppPasswords`). Only saving, using and "never"
+    /// can happen in an app; the rest (Settings, import, sync) are Tuff's alone.
+    private func forward(_ kind: WebAppPasswords.Entry.Kind, origin: String, username: String = "", password: String = "",
+                         profile: UUID?, totp: String? = nil) {
+        guard let webApp else { return }
+        WebAppPasswords.send(WebAppPasswords.Entry(kind: kind, origin: origin, username: username, password: password,
+                                                   totpSecret: totp, profile: profile), from: webApp)
     }
 
     func remove(_ id: UUID) {
@@ -270,6 +346,7 @@ final class PasswordStore {
         never.append(NeverSave(origin: origin, profile: profile))
         never.sort { $0.origin < $1.origin }
         persist()
+        forward(.never, origin: origin, profile: profile)
     }
 
     func removeNever(_ entry: NeverSave) {
@@ -351,6 +428,8 @@ final class PasswordStore {
 
     private func persist() {
         NotificationCenter.default.post(name: Self.didChange, object: self)
+        // A web app never writes Tuff's vault; its changes went to the inbox (`forward`).
+        guard webApp == nil else { return }
         guard reopenIfPossible() else {
             NSLog("Tuff: passwords.sealed still can’t be read; not saving over it")
             return

@@ -348,6 +348,8 @@ enum BackupBuilder {
         TorrentSession.shared.flushSync()
         AppSettings.shared.saveNow()
         ExtensionSessionValues.saveIfNeeded()
+        // Passwords saved in web apps that Tuff hasn't taken in yet.
+        WebAppPasswords.takeIn()
         PasswordStore.shared.flush()
 
         var summaries: [String: String] = [:]

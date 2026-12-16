@@ -271,6 +271,9 @@ Examples:
   opens in Tuff; pop-ups and anything WebKit wants a new web view for open in Peek (`peekPopup`, keeping
   the opener for OAuth); `BrowserState.newTab` in an app never makes a tab. `navigator.setAppBadge` →
   Dock badge (`WebAppBadge`, only injected in apps).
+- Passwords in an app are Tuff's, read-only (`Passwords/WebAppPasswords.swift`): the app reads Tuff's vault for
+  its site and the profile it came from, and hands saves to Tuff through `Password Inbox/<app id>/`, one sealed
+  file per change. An app must never write Tuff's `passwords.sealed` / `.key`.
 - Web app data is deliberately not in backups. Testing: `webapp install|list|open|uninstall|mode` in
   `TUFF_DEBUG_SCRIPT`; run an app's `Contents/MacOS/Tuff` directly to give it a script.
 

@@ -470,7 +470,11 @@ extension AppDelegate: NSApplicationDelegate {
         Onboarding.shared.showIfNeeded()
         SyncManager.shared.start()
         // Web apps made by an older Tuff are made again from this one.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 5) { WebAppInstaller.refreshAll() }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 5) {
+            WebAppInstaller.refreshAll()
+            // Passwords saved in web apps since Tuff last ran, and from now on as they come.
+            WebAppPasswords.start()
+        }
         Task { @MainActor in
             // Tabs already loading went out without the restored cookies (signed out, or with
             // the old ones): load them again now that the cookies are in.

@@ -960,7 +960,7 @@ enum DebugHooks {
         case "password":
             // password add <origin> <username> <password>; password list
             let words = argument.split(separator: " ").map(String.init)
-            if words.first == "add", words.count == 4, let profile = state.profiles.first?.id {
+            if words.first == "add", words.count == 4, let profile = state.selectedTab?.passwordProfileID ?? state.profiles.first?.id {
                 PasswordStore.shared.save(origin: words[1], username: words[2], password: words[3], profile: profile)
             } else {
                 log("passwords \(PasswordStore.shared.logins.map { "\($0.origin) \($0.username) \($0.password)" })")
