@@ -389,6 +389,7 @@ extension Tab: WKNavigationDelegate {
         if hoveredLink != nil { hoveredLink = nil }
         if passwordSuggestions != nil { passwordSuggestions = nil }
         if contactSuggestions != nil { contactSuggestions = nil }
+        if cardSuggestions != nil { cardSuggestions = nil }
         if pageAssistant != nil { pageAssistant = nil }
         translationPageDidCommit()
         // A new page: reader mode was for the one before.

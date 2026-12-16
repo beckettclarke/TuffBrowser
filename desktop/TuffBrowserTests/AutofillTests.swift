@@ -124,6 +124,11 @@ final class AutofillTests: XCTestCase {
     /// Loads `body` as https://shop.example in a web view with the contact script, focuses
     /// `#focus`, fills from `sample`, and returns every field's value by id.
     private func fillPage(_ body: String, allFields: Bool = true) throws -> (filled: Int, values: [String: String]) {
+        try runPage(body, call: "return window.__tuffContacts.fill(origin, values, allFields)",
+                    arguments: ["origin": "https://shop.example", "values": AutofillValues.contact(sample), "allFields": allFields])
+    }
+
+    private func runPage(_ body: String, call: String, arguments: [String: Any]) throws -> (filled: Int, values: [String: String]) {
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .nonPersistent()
         configuration.userContentController.addUserScript(WKUserScript(
@@ -148,8 +153,8 @@ final class AutofillTests: XCTestCase {
         var filled = -1
         let done = expectation(description: "filled")
         view.callAsyncJavaScript(
-            "document.getElementById('focus').focus(); return window.__tuffContacts.fill(origin, values, allFields)",
-            arguments: ["origin": "https://shop.example", "values": AutofillValues.contact(sample), "allFields": allFields],
+            "const f = document.getElementById('focus'); if (f) f.focus(); " + call,
+            arguments: arguments,
             in: nil, in: WebEngine.scriptWorld
         ) { result in
             if case .success(let value) = result { filled = (value as? NSNumber)?.intValue ?? -1 }
@@ -249,5 +254,141 @@ final class AutofillTests: XCTestCase {
         XCTAssertEqual(page.values["focus"], "Ada")
         XCTAssertEqual(page.values["family"], "", "only the focused field")
         XCTAssertEqual(page.filled, 1)
+    }
+
+    // MARK: Cards
+
+    private var card: SavedCard { SavedCard(profile: profile, number: "4242 4242 4242 4242", name: "Ada Lovelace", expMonth: 7, expYear: 2030) }
+
+    func testCardNumbersChecksAndNeverPrinted() {
+        XCTAssertTrue(CardNumber.isValid("4242 4242 4242 4242"))
+        XCTAssertTrue(CardNumber.isValid("5555-5555-5555-4444"))
+        XCTAssertTrue(CardNumber.isValid("378282246310005"))
+        XCTAssertFalse(CardNumber.isValid("4242 4242 4242 4241"), "fails Luhn")
+        XCTAssertFalse(CardNumber.isValid("4242a4242424242"), "letters")
+        XCTAssertFalse(CardNumber.isValid("42424242"), "too short")
+        XCTAssertEqual(CardBrand(number: "4242424242424242"), .visa)
+        XCTAssertEqual(CardBrand(number: "5555555555554444"), .mastercard)
+        XCTAssertEqual(CardBrand(number: "2223003122003222"), .mastercard)
+        XCTAssertEqual(CardBrand(number: "378282246310005"), .amex)
+        XCTAssertEqual(CardBrand(number: "6011111111111117"), .discover)
+        XCTAssertTrue(CardNumber.parseExpiry("07/30")! == (7, 2030))
+        XCTAssertTrue(CardNumber.parseExpiry("7 / 2031")! == (7, 2031))
+        XCTAssertTrue(CardNumber.parseExpiry("0730")! == (7, 2030))
+        XCTAssertNil(CardNumber.parseExpiry("13/30"))
+        XCTAssertNil(CardNumber.parseExpiry("07/3"))
+
+        XCTAssertEqual(card.label, "Visa •••• 4242")
+        for text in ["\(card)", String(reflecting: card), { var out = ""; dump(card, to: &out); return out }()] {
+            XCTAssertFalse(text.contains("4242424242424242"), "a card printed its number: \(text)")
+        }
+    }
+
+    func testCardsSealedAndOnlyValidOnesSaved() throws {
+        let store = AutofillStore(folder: folder)
+        XCTAssertTrue(store.save(card))
+        XCTAssertFalse(store.save(SavedCard(profile: profile, number: "4242424242424241", name: "", expMonth: 1, expYear: 2030)))
+        settle()
+        let sealed = try Data(contentsOf: folder.appendingPathComponent(AutofillStore.fileName))
+        XCTAssertNil(sealed.range(of: Data("4242424242424242".utf8)), "card numbers must not be on disk in the clear")
+        let reopened = AutofillStore(folder: folder)
+        XCTAssertEqual(reopened.cards(for: profile).map(\.number), ["4242424242424242"])
+        XCTAssertTrue(reopened.cards(for: UUID()).isEmpty, "another profile's cards")
+    }
+
+    func testCardsOnlyGoToSecureFrames() {
+        XCTAssertTrue(CardAutofill.isSecure(scheme: "https", host: "js.stripe.com"))
+        XCTAssertFalse(CardAutofill.isSecure(scheme: "http", host: "shop.example"))
+        XCTAssertFalse(CardAutofill.isSecure(scheme: "file", host: ""))
+        XCTAssertFalse(CardAutofill.isSecure(scheme: "data", host: ""))
+    }
+
+    private func fillCard(_ body: String, focusedFrame: Bool = true) throws -> (filled: Int, values: [String: String]) {
+        try runPage(body, call: "return window.__tuffContacts.fillCard(origin, card, inFocused)",
+                    arguments: ["origin": "https://shop.example", "card": AutofillValues.card(card), "inFocused": focusedFrame])
+    }
+
+    func testCardFieldsByAutocompleteInEveryShapeButNeverTheSecurityCode() throws {
+        let page = try fillCard("""
+        <form>
+          <input id="focus" autocomplete="cc-number">
+          <input id="name" autocomplete="cc-name">
+          <input id="exp" autocomplete="cc-exp" placeholder="MM / YY">
+          <input id="csc" autocomplete="cc-csc">
+          <input id="hidden" autocomplete="cc-family-name" style="opacity:0">
+        </form>
+        <form>
+          <input id="elsewhere" autocomplete="cc-name">
+        </form>
+        """)
+        XCTAssertEqual(page.values["focus"], "4242424242424242")
+        XCTAssertEqual(page.values["name"], "Ada Lovelace")
+        XCTAssertEqual(page.values["exp"], "07 / 30")
+        XCTAssertEqual(page.values["csc"], "", "the security code is never filled")
+        XCTAssertEqual(page.values["hidden"], "", "a field the user can't see")
+        XCTAssertEqual(page.values["elsewhere"], "", "only the form the user is in")
+        XCTAssertEqual(page.filled, 3)
+
+        let shapes = try fillCard("""
+        <form>
+          <input id="focus" autocomplete="cc-number" maxlength="19">
+          <select id="month" autocomplete="cc-exp-month"><option value="">Month</option><option value="1">01 - January</option><option value="7">07 - July</option></select>
+          <select id="year" autocomplete="cc-exp-year"><option value="">Year</option><option value="2029">2029</option><option value="2030">2030</option></select>
+          <input id="exp" autocomplete="cc-exp" maxlength="5">
+        </form>
+        """)
+        XCTAssertEqual(shapes.values["month"], "7")
+        XCTAssertEqual(shapes.values["year"], "2030")
+        XCTAssertEqual(shapes.values["exp"], "07/30")
+
+        let short = try fillCard("""
+        <form>
+          <input id="focus" autocomplete="cc-number">
+          <input id="exp" autocomplete="cc-exp" maxlength="4">
+          <input id="yy" autocomplete="cc-exp-year" maxlength="2">
+          <input id="mm" autocomplete="cc-exp-month" placeholder="MM">
+        </form>
+        """)
+        XCTAssertEqual(short.values["exp"], "0730")
+        XCTAssertEqual(short.values["yy"], "30")
+        XCTAssertEqual(short.values["mm"], "07")
+    }
+
+    /// Guesses by name only next to a card number; never a box too short for a number; and in
+    /// a payment provider's other frames, only what autocomplete names.
+    func testCardGuessesAreCautious() throws {
+        let guessed = try fillCard("""
+        <form>
+          <input id="focus" name="cardNumber" maxlength="19">
+          <input id="holder" name="cardholder">
+          <select id="mon" name="exp-month"><option value="">MM</option><option>06</option><option>07</option></select>
+          <input id="yr" name="exp-year" placeholder="YY">
+          <input id="cvv" name="cvv">
+          <input id="promo" name="promo-code">
+        </form>
+        """)
+        XCTAssertEqual(guessed.values["focus"], "4242424242424242")
+        XCTAssertEqual(guessed.values["holder"], "Ada Lovelace")
+        XCTAssertEqual(guessed.values["mon"], "07")
+        XCTAssertEqual(guessed.values["yr"], "30")
+        XCTAssertEqual(guessed.values["cvv"], "")
+        XCTAssertEqual(guessed.values["promo"], "")
+
+        let alone = try fillCard("""
+        <form><input id="focus" name="card-holder"><input id="other" name="exp-month"></form>
+        """)
+        XCTAssertEqual(alone.filled, 0, "no card number in the form: a guess isn't enough")
+
+        let split = try fillCard("""
+        <form><input id="focus" name="cardnumber" maxlength="4"><input maxlength="4"></form>
+        """)
+        XCTAssertEqual(split.filled, 0, "a number split over four boxes isn't filled")
+
+        let otherFrame = try fillCard("""
+        <input id="sure" autocomplete="cc-exp"><input id="guess" name="cardholder"><input id="num" name="cardnumber">
+        """, focusedFrame: false)
+        XCTAssertEqual(otherFrame.values["sure"], "07/30")
+        XCTAssertEqual(otherFrame.values["guess"], "", "frames the user isn't in get autocomplete-named fields only")
+        XCTAssertEqual(otherFrame.values["num"], "")
     }
 }

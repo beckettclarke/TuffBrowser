@@ -1016,6 +1016,22 @@ enum DebugHooks {
                 Task { @MainActor in await AddressEditor.edit(SavedAddress(profile: profile, name: "Ada Lovelace", line1: "12 Example Street"), host: .browser) }
             }
             log("addresses \(AutofillStore.shared.addresses.map { "\($0.title) / \($0.summary)" })")
+        case "card":
+            // card add <number> <MM/YY> <name>; card noauth — fills skip Touch ID from now on; card
+            // list. Logs only brands and last four digits, never a number.
+            let words = argument.split(separator: " ", maxSplits: 3).map(String.init)
+            if words.first == "add", words.count >= 3, let profile = state.selectedTab?.passwordProfileID ?? state.profiles.first?.id,
+               let date = CardNumber.parseExpiry(words[2]) {
+                let saved = AutofillStore.shared.save(SavedCard(profile: profile, number: words[1], name: words.count > 3 ? words[3] : "",
+                                                                expMonth: date.month, expYear: date.year))
+                log("card saved=\(saved)")
+            } else if words.first == "noauth" {
+                CardAutofill.skipAuthenticationForTesting = true
+            } else if words.first == "editor", let profile = state.selectedTab?.passwordProfileID ?? state.profiles.first?.id {
+                // card editor — the add-a-card card, over the browser window.
+                Task { @MainActor in await CardEditor.edit(nil, profile: profile, host: .browser) }
+            }
+            log("cards \(AutofillStore.shared.cards.map(\.label))")
         case "autofill":
             // autofill focus <css selector> — focuses that field in every frame, as a click would;
             // autofill pick <row> — picks a row of the address suggestions; autofill on|off; autofill — what they show.
@@ -1044,9 +1060,11 @@ enum DebugHooks {
                 }
                 return
             } else if words.first == "pick", words.count == 2, let row = Int(words[1]) {
-                tab.pickContactSuggestion(row)
+                if tab.cardSuggestions != nil { tab.pickCardSuggestion(row) } else { tab.pickContactSuggestion(row) }
             }
             let contact = tab.contactSuggestions
+            let card = tab.cardSuggestions
+            log("autofill card=\(card.map { "\($0.field) to=\($0.siteName) page=\($0.pageName) crossSite=\($0.crossSite) cards=\($0.cards.map(\.label)) interactive=\($0.isInteractive)" } ?? "none")")
             log("autofill contact=\(contact.map { "\($0.field) sources=\($0.sources.map(\.title)) only=\($0.fieldValue ?? "-") interactive=\($0.isInteractive)" } ?? "none")")
         case "sync":
             // sync signin|fake|now|status|dump|sidebar|opentabs — Settings → Sync's sign-in tab,

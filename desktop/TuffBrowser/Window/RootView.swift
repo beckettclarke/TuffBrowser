@@ -680,6 +680,12 @@ struct WebCard: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: suggestions.rect == nil ? .top : .topLeading)
                     .transition(.opacity)
                     .zIndex(2)
+            } else if focused, let tab, let suggestions = tab.cardSuggestions {
+                CardSuggestionList(tab: tab, suggestions: suggestions)
+                    .offset(x: suggestions.rect.map { max(8, $0.minX) } ?? 0, y: suggestions.rect.map { $0.maxY + 4 } ?? 14)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: suggestions.rect == nil ? .top : .topLeading)
+                    .transition(.opacity)
+                    .zIndex(2)
             } else if focused, let tab, let suggestions = tab.contactSuggestions {
                 ContactSuggestionList(tab: tab, suggestions: suggestions)
                     .offset(x: suggestions.rect.map { max(8, $0.minX) } ?? 0, y: suggestions.rect.map { $0.maxY + 4 } ?? 14)

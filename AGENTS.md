@@ -203,6 +203,10 @@ Examples:
   content world (`WebEngine.scriptWorld`, out of the page's reach); trust the frame's `securityOrigin`, never what the page posts.
   Which logins count as the same site comes from the Public Suffix List (`Support/PublicSuffix.swift`,
   `scripts/update-public-suffixes.sh`), never `URL.hostParts`, which is for display only.
+- Addresses and cards (`Passwords/AutofillStore.swift`, `ContactAutofill`, `CardAutofill`) are sealed in `autofill.sealed`
+  / `autofill.key` like passwords; both kinds of field share one page script. Cards: https frames only (from
+  `securityOrigin`), Touch ID before every fill, never the security code, and never a number in a log (`SavedCard`
+  prints itself masked). A field the user can't see is never filled (`looksVisible` in the script).
 - Translate (`Web/PageTranslation.swift`): Apple's Translation framework through `.translationTask`
   (`TranslationHost` in `WebCard`), or Google's keyless endpoint when the user picks it. Never send a
   page to Google without the user's choice (Settings or the card); Incognito always asks.

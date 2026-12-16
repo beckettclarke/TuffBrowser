@@ -30,7 +30,7 @@ enum BackupItem: String, CaseIterable, Identifiable, Codable {
         case .tabs: "Each space’s open tabs, their back / forward history and recently closed tabs."
         case .bookmarks: "Every profile’s bookmarks and folders."
         case .history: "Every profile’s browsing history."
-        case .passwords: "Saved logins and addresses, with the keys that unlock them."
+        case .passwords: "Saved logins, addresses and cards, with the keys that unlock them."
         case .cookies: "Cookies of every profile, so you stay signed in to sites."
         case .extensions: "Installed extensions and their settings, not what they store inside pages."
         case .sites: "Camera, location and other permissions, zoom levels and per-site settings."

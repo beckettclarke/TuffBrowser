@@ -431,10 +431,10 @@ final class BrowserWindowController: NSObject, @unchecked Sendable {
             }
         }
         let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
-        // The saved-password / contact autofill lists under a form field take ↓ ↑ Return Esc from the page.
+        // The saved-password / card / contact autofill lists under a form field take ↓ ↑ Return Esc from the page.
         if window.firstResponder is WKWebView, flags.intersection([.command, .control, .option]).isEmpty,
            let tab = state.selectedTab,
-           tab.handlePasswordSuggestionKey(event) || tab.handleContactSuggestionKey(event) {
+           tab.handlePasswordSuggestionKey(event) || tab.handleCardSuggestionKey(event) || tab.handleContactSuggestionKey(event) {
             return nil
         }
         // Browser shortcuts a page must not take (Chrome reserves the same ones). Left to the

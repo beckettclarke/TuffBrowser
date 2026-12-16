@@ -196,9 +196,14 @@ final class ContactAutofill {
 
     private final class MessageHandler: NSObject, WKScriptMessageHandler {
         func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
-            guard ContactAutofill.enabled,
-                  let webView = message.webView as? TuffWebView, let tab = webView.tab,
+            guard let webView = message.webView as? TuffWebView, let tab = webView.tab,
                   let body = message.body as? [String: Any], let type = body["type"] as? String else { return }
+            // Card fields share this script and handler (`CardAutofill`).
+            if type == "card" || (type == "blur" && tab.cardSuggestions != nil) {
+                CardAutofill.handle(type: type, body: body, frame: message.frameInfo, webView: webView, tab: tab)
+                return
+            }
+            guard ContactAutofill.enabled else { return }
             let securityOrigin = message.frameInfo.securityOrigin
             let scheme = securityOrigin.protocol.lowercased()
             guard scheme == "https" || scheme == "http" else { return }
@@ -363,6 +368,85 @@ final class ContactAutofill {
         return !(r.bottom <= 0 || r.right <= 0 || r.top >= window.innerHeight || r.left >= window.innerWidth);
       }
 
+      // Payment card fields. A wrong guess would put a card number in the wrong box, so a
+      // field counts only when autocomplete says cc-…, or its name / id / label clearly says so
+      // and its form (or frame) has a card number field too. The security code never counts.
+      var cardFields = { 'cc-name': 1, 'cc-given-name': 1, 'cc-family-name': 1, 'cc-number': 1, 'cc-exp': 1, 'cc-exp-month': 1, 'cc-exp-year': 1 };
+      var cardTypes = ['text', 'tel', 'number', ''];
+      function cardKind(el) {
+        var input = el instanceof HTMLInputElement;
+        if (!(input && cardTypes.indexOf((el.type || '').toLowerCase()) >= 0) && !(el instanceof HTMLSelectElement)) return null;
+        var ac = tokens(el), k = null, sure = false;
+        if (ac && ac.field.indexOf('cc-') === 0) {
+          if (!cardFields[ac.field]) return null;
+          k = ac.field; sure = true;
+        } else {
+          if (ac && (contactFields[ac.field] || otherFields.test(ac.field))) return null;
+          var hint = hintOf(el);
+          if (/cvv|cvc|csc|\bcid\b|security|verif|\bpin\b|zip|postal|coupon|gift|promo|search/.test(hint)) return null;
+          if (/(card|cc|credit)[-_ ]?(number|num\b|no\b)|cardnumber|ccnumber|ccnum/.test(hint)) k = 'cc-number';
+          else if (/card[-_ ]?holder|name[-_ ]?on[-_ ]?(the[-_ ]?)?card|\b(cc|card)[-_ ]?name/.test(hint)) k = 'cc-name';
+          else if (/(exp|expiry|expiration)[a-z]*[-_ ]?(date[-_ ]?)?(month|mm)\b|\b(cc|card)[-_ ]?(exp[a-z]*[-_ ]?)?month/.test(hint)) k = 'cc-exp-month';
+          else if (/(exp|expiry|expiration)[a-z]*[-_ ]?(date[-_ ]?)?(year|yy|yyyy)\b|\b(cc|card)[-_ ]?(exp[a-z]*[-_ ]?)?year/.test(hint)) k = 'cc-exp-year';
+          else if (/\b(cc[-_ ]?)?(exp|expiry|expiration)([-_ ]?date)?\b|mm\s*\/\s*yy/.test(hint)) k = 'cc-exp';
+          if (!k) return null;
+        }
+        // A number split over several short boxes isn't one Tuff fills.
+        if (k === 'cc-number' && input && el.maxLength > 0 && el.maxLength < 12) return null;
+        return { kind: k, sure: sure };
+      }
+      function cardScopeHasNumber(el) {
+        var list = scopeOf(el).querySelectorAll('input, select');
+        for (var i = 0; i < list.length; i++) {
+          var k = cardKind(list[i]);
+          if (k && k.kind === 'cc-number' && (list[i] === el || fillable(list[i]))) return true;
+        }
+        return false;
+      }
+      // A card field Tuff may offer cards in: named so by autocomplete, or a clear guess
+      // beside a card number.
+      function offeredCardKind(el) {
+        var k = cardKind(el);
+        return k && (k.sure || cardScopeHasNumber(el)) ? k : null;
+      }
+
+      function two(n) { return (n < 10 ? '0' : '') + n; }
+      var monthNames = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
+      // The value a card field gets, in the shape it asks for; null when nothing fits.
+      function cardValue(el, kind, card) {
+        var max = el.maxLength > 0 ? el.maxLength : Infinity;
+        var select = el instanceof HTMLSelectElement;
+        var m = card.month, y = card.year, yy = two(y % 100);
+        function fit(list) { for (var i = 0; i < list.length; i++) if (String(list[i]).length <= max) return String(list[i]); return null; }
+        if (kind === 'cc-number') return select || card['cc-number'].length > max ? null : card['cc-number'];
+        if (kind === 'cc-name' || kind === 'cc-given-name' || kind === 'cc-family-name') return select ? null : fit([card[kind]]);
+        if (kind === 'cc-exp-month') {
+          if (!select) return fit([two(m), String(m)]);
+          for (var i = 0; i < el.options.length; i++) {
+            var o = el.options[i], v = o.value.trim(), t = o.text.trim().toLowerCase();
+            if ((/^\d{1,2}$/.test(v) && Number(v) === m) || (/^\d{1,2}\b/.test(t) && parseInt(t, 10) === m) ||
+                t.indexOf(monthNames[m - 1]) === 0) return o.value;
+          }
+          return null;
+        }
+        if (kind === 'cc-exp-year') {
+          if (!select) {
+            var hint = ((el.placeholder || '') + ' ' + (el.getAttribute('aria-label') || '')).toLowerCase();
+            return max === 2 || (/\byy\b/.test(hint) && !/yyyy/.test(hint)) ? yy : fit([String(y), yy]);
+          }
+          return pickOption(el, [String(y), yy]);
+        }
+        if (kind === 'cc-exp') {
+          var ph = ((el.placeholder || '') + ' ' + (el.getAttribute('aria-label') || '')).toLowerCase();
+          var sep = / \/ /.test(ph) ? ' / ' : /-/.test(ph) && !/\//.test(ph) ? '-' : '/';
+          var long = /yyyy|aaaa|jjjj/.test(ph);
+          var first = two(m) + sep + (long ? String(y) : yy);
+          var list = [first, two(m) + '/' + yy, two(m) + '/' + y, two(m) + yy];
+          return select ? pickOption(el, list) : fit(list);
+        }
+        return null;
+      }
+
       var focused = null;
       var armed = false;
       function arm() {
@@ -375,6 +459,15 @@ final class ContactAutofill {
       }
 
       function reportFocus(el) {
+        var card = offeredCardKind(el);
+        if (card) {
+          if (!onScreen(el)) return;
+          arm();
+          focused = el;
+          var cr = el.getBoundingClientRect();
+          post({ type: 'card', field: card.kind, rect: [cr.left, cr.top, cr.width, cr.height] });
+          return;
+        }
         if (!isField(el)) return;
         var kind = contactKind(el);
         if (!kind || !onScreen(el)) return;
@@ -454,6 +547,31 @@ final class ContactAutofill {
             var key = k.kind + '|' + k.section;
             if (done[key]) continue;
             if (put(el, values[k.kind])) { done[key] = 1; count++; }
+          }
+          return count;
+        },
+        // card: { 'cc-number', 'cc-name', 'cc-given-name', 'cc-family-name', month, year } (never
+        // a security code). In the frame the user is in, the card fields of their form; in the
+        // payment provider's other frames (one per field), only fields autocomplete names.
+        fillCard: function (origin, card, inFocusedFrame) {
+          if (location.origin !== origin || !card) return 0;
+          var scope = document, target = null;
+          if (inFocusedFrame) {
+            target = focused && document.contains(focused) ? focused : document.activeElement;
+            if (!target || !offeredCardKind(target) || !onScreen(target)) return 0;
+            scope = scopeOf(target);
+          }
+          var list = scope.querySelectorAll('input, select'), done = {}, count = 0;
+          for (var i = 0; i < list.length; i++) {
+            var el = list[i];
+            var k = inFocusedFrame ? offeredCardKind(el) : cardKind(el);
+            if (!k || (!inFocusedFrame && !k.sure) || done[k.kind]) continue;
+            if (el !== target && (!fillable(el) || (!(el instanceof HTMLSelectElement) && el.value))) continue;
+            var v = cardValue(el, k.kind, card);
+            if (v === null) continue;
+            setVal(el, v);
+            done[k.kind] = 1;
+            count++;
           }
           return count;
         }

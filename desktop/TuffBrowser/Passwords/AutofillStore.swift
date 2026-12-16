@@ -98,6 +98,124 @@ struct SavedAddress: Codable, Identifiable, Equatable {
     }
 }
 
+/// A payment card saved in Settings → Passwords. There is deliberately no security code: Tuff
+/// never asks for one, keeps one or fills one.
+struct SavedCard: Codable, Identifiable, Equatable, CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
+    var id = UUID()
+    var profile: UUID
+    /// Digits only.
+    var number: String
+    var name = ""
+    var expMonth: Int
+    /// Four digits.
+    var expYear: Int
+    var nickname = ""
+    var created = Date()
+    var lastUsed: Date?
+
+    init(profile: UUID, number: String, name: String, expMonth: Int, expYear: Int, nickname: String = "") {
+        self.profile = profile
+        self.number = CardNumber.digits(number)
+        self.name = name
+        self.expMonth = expMonth
+        self.expYear = expYear
+        self.nickname = nickname
+    }
+
+    var brand: CardBrand { CardBrand(number: number) }
+    var last4: String { String(number.suffix(4)) }
+    /// "Visa •••• 4242" (or the nickname): all of the number anything outside the editor shows.
+    var label: String { nickname.isEmpty ? "\(brand.title) •••• \(last4)" : "\(nickname) •••• \(last4)" }
+    var expiry: String { String(format: "%02d/%02d", expMonth, expYear % 100) }
+    var isExpired: Bool {
+        let now = Calendar.current.dateComponents([.year, .month], from: Date())
+        return (expYear, expMonth) < (now.year ?? 0, now.month ?? 0)
+    }
+
+    // Printing a card (a log line, the debugger, a test failure) never shows its number.
+    var description: String { "SavedCard(\(brand.title) •••• \(last4), \(expiry))" }
+    var debugDescription: String { description }
+    var customMirror: Mirror { Mirror(self, children: ["label": label, "expiry": expiry], displayStyle: .struct) }
+}
+
+enum CardBrand: String {
+    case visa, mastercard, amex, discover, diners, jcb, unionpay, maestro, other
+
+    init(number: String) {
+        let d = CardNumber.digits(number)
+        func prefix(_ n: Int) -> Int { Int(d.prefix(n)) ?? -1 }
+        if d.hasPrefix("4") { self = .visa }
+        else if (51...55).contains(prefix(2)) || (2221...2720).contains(prefix(4)) { self = .mastercard }
+        else if [34, 37].contains(prefix(2)) { self = .amex }
+        else if prefix(4) == 6011 || prefix(2) == 65 || (644...649).contains(prefix(3)) { self = .discover }
+        else if (3528...3589).contains(prefix(4)) { self = .jcb }
+        else if prefix(2) == 36 || (300...305).contains(prefix(3)) || [38, 39].contains(prefix(2)) { self = .diners }
+        else if prefix(2) == 62 { self = .unionpay }
+        else if [50, 56, 57, 58].contains(prefix(2)) || d.hasPrefix("6") { self = .maestro }
+        else { self = .other }
+    }
+
+    var title: String {
+        switch self {
+        case .visa: "Visa"
+        case .mastercard: "Mastercard"
+        case .amex: "American Express"
+        case .discover: "Discover"
+        case .diners: "Diners Club"
+        case .jcb: "JCB"
+        case .unionpay: "UnionPay"
+        case .maestro: "Maestro"
+        case .other: "Card"
+        }
+    }
+}
+
+enum CardNumber {
+    static func digits(_ text: String) -> String { String(text.filter(\.isASCII).filter(\.isNumber)) }
+
+    /// The Luhn check every card number passes.
+    static func passesLuhn(_ number: String) -> Bool {
+        let d = digits(number)
+        guard !d.isEmpty else { return false }
+        var sum = 0
+        for (i, ch) in d.reversed().enumerated() {
+            var n = Int(String(ch)) ?? 0
+            if i % 2 == 1 { n *= 2; if n > 9 { n -= 9 } }
+            sum += n
+        }
+        return sum % 10 == 0
+    }
+
+    /// 12 to 19 digits that pass Luhn, with nothing but spaces and dashes between them.
+    static func isValid(_ text: String) -> Bool {
+        let allowed = text.allSatisfy { $0.isASCII && ($0.isNumber || $0 == " " || $0 == "-") }
+        let d = digits(text)
+        return allowed && (12...19).contains(d.count) && passesLuhn(d)
+    }
+
+    /// "12/34", "12 / 2034", "1234", "12-34" → (12, 2034).
+    static func parseExpiry(_ text: String) -> (month: Int, year: Int)? {
+        let parts = text.split(whereSeparator: { !$0.isNumber }).map(String.init)
+        let month: Int?, yearText: String?
+        if parts.count == 2 {
+            month = Int(parts[0]); yearText = parts[1]
+        } else if parts.count == 1, [4, 6].contains(parts[0].count) {
+            month = Int(parts[0].prefix(2)); yearText = String(parts[0].dropFirst(2))
+        } else {
+            return nil
+        }
+        guard let month, (1...12).contains(month), let yearText, let raw = Int(yearText) else { return nil }
+        let year: Int
+        switch yearText.count {
+        case 2: year = 2000 + raw
+        case 4: year = raw
+        default: return nil
+        }
+        guard (2000...2099).contains(year) else { return nil }
+        return (month, year)
+    }
+}
+
 // MARK: - What goes in each kind of field
 
 /// The values a form field of each kind gets, best first: a text box takes the first that fits
@@ -136,6 +254,20 @@ enum AutofillValues {
         put("country", countries)
         put("country-name", countries)
         return out
+    }
+
+    /// The card's values by field kind. The expiry is sent as numbers; the page script writes it
+    /// in whatever shape the field asks for (MM/YY, MM / YYYY, a month select…).
+    static func card(_ c: SavedCard) -> [String: Any] {
+        let parts = SavedAddress(profile: c.profile, name: c.name).nameParts
+        return [
+            "cc-number": c.number,
+            "cc-name": c.name,
+            "cc-given-name": parts.given,
+            "cc-family-name": parts.family,
+            "month": c.expMonth,
+            "year": c.expYear,
+        ]
     }
 
     // MARK: Countries
@@ -229,7 +361,7 @@ struct PhoneNumber {
 
     init(_ text: String, region: String?) {
         let trimmed = text.trimmed
-        var digits = String(trimmed.filter { $0.isASCII && $0.isNumber })
+        var digits = CardNumber.digits(trimmed)
         var explicit = trimmed.hasPrefix("+")
         if !explicit, trimmed.hasPrefix("00") { explicit = true; digits.removeFirst(2) }
         if explicit, let code = Self.callingCode(prefixOf: digits) {
@@ -269,12 +401,12 @@ struct PhoneNumber {
 
 // MARK: - Store
 
-/// Addresses, per profile (Incognito windows use the main window's, as for
+/// Addresses and payment cards, per profile (Incognito windows use the main window's, as for
 /// passwords). Sealed as passwords are (`PasswordStore`): AES-GCM in `autofill.sealed`, the key
 /// in `autofill.key` beside it, both readable by this user only. Nothing here syncs.
 ///
 /// In a web app the store reads Tuff's file read-only (refreshed when Tuff writes it) and never
-/// writes it: an app fills from the addresses saved in Tuff and saves nothing.
+/// writes it: an app fills from the addresses and cards saved in Tuff and saves nothing.
 @Observable
 final class AutofillStore {
     static let shared: AutofillStore = WebAppMode.current.map { AutofillStore(webApp: $0) } ?? AutofillStore()
@@ -283,6 +415,7 @@ final class AutofillStore {
     static let keyName = "autofill.key"
 
     private(set) var addresses: [SavedAddress] = []
+    private(set) var cards: [SavedCard] = []
 
     @ObservationIgnored private let file: URL
     @ObservationIgnored private let keyFile: URL
@@ -295,14 +428,17 @@ final class AutofillStore {
 
     struct Vault: Codable {
         var addresses: [SavedAddress] = []
+        var cards: [SavedCard] = []
 
-        init(addresses: [SavedAddress]) {
+        init(addresses: [SavedAddress], cards: [SavedCard]) {
             self.addresses = addresses
+            self.cards = cards
         }
 
         init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
             addresses = try c.decodeLossyList(SavedAddress.self, forKey: .addresses) ?? []
+            cards = try c.decodeLossyList(SavedCard.self, forKey: .cards) ?? []
         }
     }
 
@@ -326,15 +462,16 @@ final class AutofillStore {
         stamp = (try? file.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
         switch PasswordStore.openSealed(file: file, keyFile: keyFile, as: Vault.self) {
         case .missing:
-            if readOnly { addresses = [] }
+            if readOnly { addresses = []; cards = [] }
         case let .opened(vault, key, dropped):
             self.key = key
             addresses = vault.addresses
+            cards = vault.cards
             if dropped > 0, !readOnly { setAside(keepingOriginal: true) }
         case .unavailable:
             unavailable = true
         case .unreadable:
-            if readOnly { addresses = [] } else { setAside(keepingOriginal: false) }
+            if readOnly { addresses = []; cards = [] } else { setAside(keepingOriginal: false) }
         }
     }
 
@@ -365,6 +502,11 @@ final class AutofillStore {
         return addresses.filter { $0.profile == profile }.sorted { Self.recent($0.lastUsed, $0.created, $1.lastUsed, $1.created) }
     }
 
+    func cards(for profile: UUID) -> [SavedCard] {
+        refreshIfReadOnly()
+        return cards.filter { $0.profile == profile }.sorted { Self.recent($0.lastUsed, $0.created, $1.lastUsed, $1.created) }
+    }
+
     // MARK: Changes
 
     /// Adds the address, or replaces the one with its ID.
@@ -373,6 +515,27 @@ final class AutofillStore {
         var address = address
         address.contactsLabel = nil
         if let index = addresses.firstIndex(where: { $0.id == address.id }) { addresses[index] = address } else { addresses.append(address) }
+        persist()
+    }
+
+    /// Adds the card, or replaces the one with its ID. The number must pass `CardNumber.isValid`.
+    @discardableResult
+    func save(_ card: SavedCard) -> Bool {
+        guard canWrite, CardNumber.isValid(card.number), (1...12).contains(card.expMonth) else { return false }
+        if let index = cards.firstIndex(where: { $0.id == card.id }) { cards[index] = card } else { cards.append(card) }
+        persist()
+        return true
+    }
+
+    func removeCard(_ id: UUID) {
+        guard canWrite else { return }
+        cards.removeAll { $0.id == id }
+        persist()
+    }
+
+    func markCardUsed(_ id: UUID) {
+        guard canWrite, let index = cards.firstIndex(where: { $0.id == id }) else { return }
+        cards[index].lastUsed = Date()
         persist()
     }
 
@@ -388,10 +551,11 @@ final class AutofillStore {
         persist()
     }
 
-    /// A deleted profile's addresses go to the profile that takes its place.
+    /// A deleted profile's addresses and cards go to the profile that takes its place.
     func moveAll(from old: UUID, to new: UUID) {
-        guard canWrite, addresses.contains(where: { $0.profile == old }) else { return }
+        guard canWrite, addresses.contains(where: { $0.profile == old }) || cards.contains(where: { $0.profile == old }) else { return }
         for i in addresses.indices where addresses[i].profile == old { addresses[i].profile = new }
+        for i in cards.indices where cards[i].profile == old { cards[i].profile = new }
         persist()
     }
 
@@ -400,7 +564,7 @@ final class AutofillStore {
     private func persist() {
         guard !readOnly, !unavailable else { return }
         if key == nil { key = makeKey() }
-        guard let key, let data = try? JSONEncoder().encode(Vault(addresses: addresses)),
+        guard let key, let data = try? JSONEncoder().encode(Vault(addresses: addresses, cards: cards)),
               let sealed = try? AES.GCM.seal(data, using: key).combined else { return }
         let file = file
         queue.async {

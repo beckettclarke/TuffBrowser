@@ -4,7 +4,7 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 /// Settings → Passwords: the switch, every saved sign-in (searchable, editable), the sites
-/// never to save for, CSV import / export, and the addresses forms are filled with. Showing,
+/// never to save for, CSV import / export, and the addresses and cards forms are filled with. Showing,
 /// copying, editing or exporting a password asks for Touch ID or the Mac's password first, then
 /// stays unlocked for five minutes.
 struct PasswordsPage: View {
@@ -44,6 +44,7 @@ struct PasswordsPage: View {
             }
 
             contactAutofillGroup(profile: profile)
+            if let profile { cardsGroup(profile: profile) }
 
             if let profile {
                 healthGroup(profile: profile)
@@ -152,6 +153,53 @@ struct PasswordsPage: View {
             ))
             guard confirmed else { return }
             withAnimation(Motion.snappy) { autofill.removeAddress(address.id) }
+        }
+    }
+
+    // MARK: Cards
+
+    private func cardsGroup(profile: UUID) -> some View {
+        let cards = autofill.cards(for: profile)
+        return SettingsGroup(
+            title: "Payment cards",
+            footer: "Card numbers are encrypted on this Mac. Tuff never keeps the security code. Filling a card or showing its number asks for Touch ID or your Mac’s password, and only secure (https) pages are offered a card."
+        ) {
+            ForEach(cards) { card in
+                SettingsRow(
+                    title: card.label,
+                    detail: ([card.name, "Expires \(card.expiry)"].filter { !$0.isEmpty } + (card.isExpired ? ["Expired"] : [])).joined(separator: " · "),
+                    symbol: card.isExpired ? "exclamationmark.circle" : "creditcard"
+                ) {
+                    IconButton(symbol: "pencil", size: 11, side: 24, help: "Edit") { unlock { editCard(card, profile: profile) } }
+                    IconButton(symbol: "trash", size: 11, side: 24, help: "Delete") { deleteCard(card) }
+                }
+            }
+            SettingsRow(
+                title: cards.isEmpty ? "No saved cards" : "Add another card",
+                detail: cards.isEmpty ? "Save one to fill it in at checkout." : nil,
+                symbol: "plus.circle"
+            ) {
+                Button("Add…") { editCard(nil, profile: profile) }
+                    .buttonStyle(TuffButtonStyle())
+                    .disabled(!autofill.canWrite)
+            }
+        }
+    }
+
+    private func editCard(_ card: SavedCard?, profile: UUID) {
+        Task { @MainActor in await CardEditor.edit(card, profile: profile, host: .settings) }
+    }
+
+    private func deleteCard(_ card: SavedCard) {
+        Task { @MainActor in
+            let confirmed = await PromptPresenter.present(Prompt(
+                host: .settings, symbol: "trash.fill", symbolColor: .red,
+                title: "Delete \(card.label)?",
+                message: "Tuff won’t offer it at checkout any more. It can’t be brought back.",
+                confirmTitle: "Delete", destructive: true
+            ))
+            guard confirmed else { return }
+            withAnimation(Motion.snappy) { autofill.removeCard(card.id) }
         }
     }
 
@@ -535,5 +583,43 @@ enum AddressEditor {
         (updated.state, updated.postalCode, updated.country, updated.phone, updated.email) = (f[5], f[6], f[7], f[8], f[9])
         guard !updated.isEmpty else { return }
         withAnimation(Motion.snappy) { store.save(updated) }
+    }
+}
+
+/// The card that adds a payment card, or edits one (after Settings' unlock: it shows the number).
+/// There is no box for the security code: Tuff never keeps it.
+@MainActor
+enum CardEditor {
+    static func edit(_ card: SavedCard?, profile: UUID, host: Prompt.Host) async {
+        var number = card?.number ?? "", name = card?.name ?? "", expiry = card?.expiry ?? "", nickname = card?.nickname ?? ""
+        var problem: String?
+        while true {
+            let result = await PromptPresenter.ask(Prompt(
+                host: host, symbol: "creditcard.fill",
+                title: card == nil ? "Add a card" : "Edit card",
+                message: problem ?? "Tuff offers it in card fields at checkout. It never keeps the security code.",
+                confirmTitle: card == nil ? "Add" : "Save",
+                fields: [
+                    Prompt.Field(placeholder: "Card number", text: number, labelled: true),
+                    Prompt.Field(placeholder: "Name on card", text: name, labelled: true),
+                    Prompt.Field(placeholder: "Expires (MM/YY)", text: expiry, labelled: true),
+                    Prompt.Field(placeholder: "Nickname (optional)", text: nickname, labelled: true),
+                ]
+            ))
+            guard result.confirmed, result.fields.count == 4 else { return }
+            (number, name, expiry, nickname) = (result.fields[0], result.fields[1].trimmed, result.fields[2], result.fields[3].trimmed)
+            guard CardNumber.isValid(number) else {
+                problem = "That card number doesn’t look right. Check it and try again."
+                continue
+            }
+            guard let date = CardNumber.parseExpiry(expiry) else {
+                problem = "Enter the expiry date as on the card, such as 07/29."
+                continue
+            }
+            var saved = SavedCard(profile: profile, number: number, name: name, expMonth: date.month, expYear: date.year, nickname: nickname)
+            if let card { saved.id = card.id; saved.created = card.created; saved.lastUsed = card.lastUsed; saved.profile = card.profile }
+            withAnimation(Motion.snappy) { _ = AutofillStore.shared.save(saved) }
+            return
+        }
     }
 }

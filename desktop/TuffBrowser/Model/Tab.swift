@@ -64,6 +64,8 @@ final class Tab: NSObject, Identifiable {
     /// Saved logins offered under the sign-in field that has the keyboard (`PasswordAutofill`).
     var passwordSuggestions: PasswordSuggestions?
     var contactSuggestions: ContactSuggestions?
+    /// Saved payment cards offered under the card field that has the keyboard (`CardAutofill`).
+    var cardSuggestions: CardSuggestions?
     /// The page is being shown in another language (`PageTranslation`).
     var translation: PageTranslation?
     /// The link under the mouse, shown at the bottom of the page (see `LinkPreview`).
