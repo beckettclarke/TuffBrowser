@@ -156,12 +156,12 @@
               So we know how many people use Tuff and which versions and settings they use, Tuff sends a few anonymous counts to PostHog, an analytics service. It’s on by default in downloaded copies of Tuff. Turn it off in <strong>Settings → Privacy &amp; Security → Analytics</strong>, or on the welcome screen when you first open Tuff.
             </p>
             <ul class="feature-points">
-              <li><strong>When:</strong> <span>each time Tuff opens, the first time it’s opened or brought to the front on a new day, and the first time it opens after an update.</span></li>
-              <li><strong>What:</strong> <span>Tuff’s version, whether it’s a stable or nightly build, the update channel you follow and whether Tuff checks for updates by itself, and your macOS version (like 15.4). When Tuff opens and once a day, also how its main settings are set: switches and choices like tab layout, theme, search engine, ad blocking, HTTPS-Only, history, passwords and translation. Nothing you type in is sent: a custom search engine or user agent is just “custom”.</span></li>
-              <li><strong>A random ID:</strong> <span>made on your Mac the first time a count is sent, so that one person opening Tuff five times in a day counts once. It isn’t made from your Mac, your name or any account.</span></li>
-              <li><strong>Never sent:</strong> <span>the pages you visit, their addresses or titles, your searches, history, bookmarks, passwords, tabs, Sync account, or your Mac’s hardware or serial number.</span></li>
-              <li><strong>Where to:</strong> <span>straight to PostHog’s US server (<code style="font-family:var(--font-mono);font-size:13.5px;">us.i.posthog.com</code>) over HTTPS, without PostHog’s own code and without cookies. Tuff asks PostHog not to build a profile of you and not to work out a location from your connection.</span></li>
-              <li><strong>Turning it off:</strong> <span>Tuff stops sending counts at once and deletes the random ID from your Mac. Turn it back on and a new ID is made. Counts already sent stay with PostHog.</span></li>
+              <li><span><strong>When:</strong> each time Tuff opens, the first time it’s opened or brought to the front on a new day, and the first time it opens after an update.</span></li>
+              <li><span><strong>What:</strong> Tuff’s version, whether it’s a stable or nightly build, the update channel you follow and whether Tuff checks for updates by itself, and your macOS version (like 15.4). When Tuff opens and once a day, also how its main settings are set: switches and choices like tab layout, theme, search engine, ad blocking, HTTPS-Only, history, passwords and translation. Nothing you type in is sent: a custom search engine or user agent is just “custom”.</span></li>
+              <li><span><strong>A random ID:</strong> made on your Mac the first time a count is sent, so that one person opening Tuff five times in a day counts once. It isn’t made from your Mac, your name or any account.</span></li>
+              <li><span><strong>Never sent:</strong> the pages you visit, their addresses or titles, your searches, history, bookmarks, passwords, tabs, Sync account, or your Mac’s hardware or serial number.</span></li>
+              <li><span><strong>Where to:</strong> straight to PostHog’s US server (<code style="font-family:var(--font-mono);font-size:13.5px;">us.i.posthog.com</code>) over HTTPS, without PostHog’s own code and without cookies. Tuff asks PostHog not to build a profile of you and not to work out a location from your connection.</span></li>
+              <li><span><strong>Turning it off:</strong> Tuff stops sending counts at once and deletes the random ID from your Mac. Turn it back on and a new ID is made. Counts already sent stay with PostHog.</span></li>
             </ul>
           </div>
           <div class="feature-media">
@@ -204,6 +204,14 @@
           <div class="quiet-note">
             <strong>Search suggestions</strong><br>
             As you type in the command bar, Tuff asks your search engine for suggestions, without cookies. Never for anything that looks like an address or a file path, and never in Incognito windows. Turn them off in Settings → Search.
+          </div>
+          <div class="quiet-note">
+            <strong>Bangs</strong><br>
+            The list behind shortcuts like <code style="font-family:var(--font-mono);font-size:13.5px;">!yt</code> is downloaded from DuckDuckGo once a week, and looked up on your Mac. Turn bangs off in Settings → Mods.
+          </div>
+          <div class="quiet-note">
+            <strong>Fraudulent website warnings</strong><br>
+            These use the check built into macOS, the same one Safari uses. It may send a code worked out from a site’s address, not the address itself, to a safe browsing service such as Google’s. Turn it off in Settings → Privacy &amp; Security.
           </div>
           <div class="quiet-note">
             <strong>Updates</strong><br>
