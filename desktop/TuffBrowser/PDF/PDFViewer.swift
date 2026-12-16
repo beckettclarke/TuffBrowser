@@ -310,6 +310,7 @@ final class PDFViewer: NSObject {
         view.handTool = tool == .hand
         applyLayout()
         observe(document)
+        view.sharpenAnnotationsSoon()
         if let page = keepPage.flatMap({ document.page(at: min($0, max(0, document.pageCount - 1))) }) {
             view.go(to: page)
         }
@@ -380,8 +381,12 @@ final class PDFViewer: NSObject {
             center.addObserver(forName: .PDFViewScaleChanged, object: view, queue: .main) { [weak self] _ in
                 guard let self else { return }
                 self.scale = self.view.scaleFactor
+                self.view.sharpenAnnotationsSoon()
                 // A pinch takes the zoom out of whichever fitting mode it was in.
                 if !self.applyingZoom, !self.view.autoScales, self.zoomMode != .custom { self.zoomMode = .custom }
+            },
+            center.addObserver(forName: .PDFViewVisiblePagesChanged, object: view, queue: .main) { [weak self] _ in
+                self?.view.sharpenAnnotationsSoon()
             },
             center.addObserver(forName: .PDFDocumentDidFindMatch, object: document, queue: .main) { [weak self] note in
                 guard let self, let selection = note.userInfo?["PDFDocumentFoundSelection"] as? PDFSelection else { return }
@@ -1181,6 +1186,51 @@ final class TuffPDFView: PDFView {
         super.viewDidMoveToWindow()
         // Shown (a tab switch, a PDF opening): the keyboard comes here, if its tab is on screen.
         if window != nil, viewer?.isReady == true { viewer?.focus() }
+    }
+
+    // MARK: Sharp annotations
+
+    /// PDFKit draws each annotation (a note, a mark, a signature) into a layer of its own at one
+    /// pixel per point, whatever the zoom and the screen, and blows it up without smoothing: on a
+    /// Retina screen a note's words came out with a blurred copy of each stroke beside it, and
+    /// worse the further in. The page itself is drawn sharp, in tiles; annotations aren't in them.
+    /// So those layers are given the pixels the zoom needs (up to `maxAnnotationPixels` each) and
+    /// drawn again, when the zoom, the pages on show or the annotations change: never per frame.
+    private static let maxAnnotationPixels: CGFloat = 4_000_000
+    private var sharpenWork: DispatchWorkItem?
+
+    /// Once things settle (not on every step of a pinch), and again a moment later: PDFKit makes
+    /// the layers as it gets round to drawing the pages (after a document opens, a page shows).
+    func sharpenAnnotationsSoon() {
+        sharpenWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            self?.sharpenAnnotations()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in self?.sharpenAnnotations() }
+        }
+        sharpenWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15, execute: work)
+    }
+
+    func sharpenAnnotations() {
+        guard let window, let root = documentView?.layer else { return }
+        let wanted = window.backingScaleFactor * max(scaleFactor, 0.01)
+        func visit(_ layer: CALayer) {
+            if NSStringFromClass(type(of: layer)).hasSuffix("AnnotationEffect") {
+                let area = max(layer.bounds.width * layer.bounds.height, 1)
+                let scale = max(1, min(wanted, (Self.maxAnnotationPixels / area).squareRoot()))
+                if abs(layer.contentsScale - scale) > 0.01 {
+                    layer.contentsScale = scale
+                    layer.setNeedsDisplay()
+                }
+            }
+            layer.sublayers?.forEach(visit)
+        }
+        visit(root)
+    }
+
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        sharpenAnnotationsSoon()
     }
 
     override func layout() {

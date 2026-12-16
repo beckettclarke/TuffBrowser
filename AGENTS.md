@@ -63,6 +63,10 @@
   `xcodebuild … -configuration Release -derivedDataPath <dir> SWIFT_ACTIVE_COMPILATION_CONDITIONS=DEBUG
   PRODUCT_BUNDLE_IDENTIFIER=ca.beckettclarke.TuffBrowser.debug CODE_SIGN_IDENTITY=-`, and always give it
   a `TUFF_DATA_DIR`. A real Release build ignores `TUFF_DATA_DIR` and opens the real profile.
+- **PDF annotations:** PDFKit draws each one (notes, marks, signatures) in a layer of its own at 1 pixel
+  per point, magnified without smoothing, so notes looked doubled on a Retina screen. `TuffPDFView.sharpenAnnotations`
+  raises those layers' `contentsScale` to the zoom's, after a zoom, a page showing or an edit (never per frame).
+  `snap` doesn't show the difference (it redraws the page): `pdf layerscale` in a debug script lists the layers' scale.
 
 ## Page cost: what Tuff adds to every page
 

@@ -664,6 +664,17 @@ enum DebugHooks {
                     pdf.view.mouseDown(with: down)
                 }
                 log("pdf \(words[0]) notes=\(pdf.allNotes().count) edits=\(pdf.edits)")
+            case "layerscale":
+                // pdf layerscale — the pixels per point of PDFKit's annotation layers (see `sharpenAnnotations`).
+                var found: [String] = []
+                func visit(_ layer: CALayer) {
+                    if NSStringFromClass(type(of: layer)).hasSuffix("AnnotationEffect") {
+                        found.append("\(Int(layer.frame.minX)),\(Int(layer.frame.minY)) \(Int(layer.bounds.width))x\(Int(layer.bounds.height)) @\(String(format: "%.2f", layer.contentsScale))")
+                    }
+                    layer.sublayers?.forEach(visit)
+                }
+                if let root = pdf.view.documentView?.layer { visit(root) }
+                log("pdf layerscale zoom=\(String(format: "%.2f", pdf.view.scaleFactor)) \(found)")
             case "notes":
                 log("pdf notes \(pdf.allNotes().map { "\($0.type ?? "-")@p\(($0.page.flatMap { pdf.document?.index(for: $0) } ?? -1) + 1) \"\($0.contents ?? "")\" \(Int($0.bounds.minX)),\(Int($0.bounds.minY)) \(Int($0.bounds.width))x\(Int($0.bounds.height))" })")
             case "editnote", "deletenote", "clicknote":

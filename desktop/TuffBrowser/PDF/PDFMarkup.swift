@@ -194,6 +194,7 @@ extension PDFViewer {
         if grouping, edits < savedEdits { savedEdits = .min }
         edits += marks.isUndoing ? -1 : 1
         for page in Set(pages) { view.annotationsChanged(on: page) }
+        view.sharpenAnnotationsSoon()
         // The sidebar's pictures of the pages show the marks too.
         thumbnails.reset()
         rotationGeneration += 1
