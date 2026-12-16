@@ -43,8 +43,9 @@ struct CardSuggestions: Identifiable {
 ///   passwords, which ask only to show or export one).
 /// - Checkout fields often sit in a payment provider's cross-site frames, one per field. The fill
 ///   goes to the frame the user is in (the fields of their form) and to the page's other frames of
-///   that same origin or of the page's own origin, where only fields that `autocomplete` names as
-///   card fields are filled. Never to any other origin.
+///   that same origin, where only fields that `autocomplete` names as card fields are filled. The
+///   page around a provider's frame, which the suggestion didn't name as getting the card, gets the
+///   name on it for its own name box and nothing more. No other origin gets anything.
 /// - The security code is never saved, asked for or filled. Card numbers are never logged.
 /// - Tuff never offers to save a card after a checkout: doing it would mean reading what was typed
 ///   into card fields, often split over frames of another site, and guessing whether the payment
@@ -151,7 +152,10 @@ enum CardAutofill {
                     guard isSecure(scheme: security.protocol, host: security.host) else { continue }
                     let origin = SitePermissions.origin(of: security)
                     guard origin == suggestions.origin || origin == suggestions.pageOrigin else { continue }
-                    let args: [String: Any] = ["origin": origin, "card": AutofillValues.card(card), "focused": false]
+                    // The suggestion named one site. The page around a provider's frame is another: it
+                    // gets the name on the card for its own name box, never the number or expiry.
+                    let values = AutofillValues.card(card, nameOnly: origin != suggestions.origin)
+                    let args: [String: Any] = ["origin": origin, "card": values, "focused": false]
                     webView.callAsyncJavaScript(call, arguments: args, in: frame, in: ContactAutofill.world) { _ in }
                 }
             }

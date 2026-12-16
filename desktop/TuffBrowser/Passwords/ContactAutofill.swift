@@ -418,6 +418,8 @@ final class ContactAutofill {
         var select = el instanceof HTMLSelectElement;
         var m = card.month, y = card.year, yy = two(y % 100);
         function fit(list) { for (var i = 0; i < list.length; i++) if (String(list[i]).length <= max) return String(list[i]); return null; }
+        // A page around the frame the user agreed to is sent the name alone.
+        if (!card['cc-number'] && !/name$/.test(kind)) return null;
         if (kind === 'cc-number') return select || card['cc-number'].length > max ? null : card['cc-number'];
         if (kind === 'cc-name' || kind === 'cc-given-name' || kind === 'cc-family-name') return select ? null : fit([card[kind]]);
         if (kind === 'cc-exp-month') {
@@ -550,8 +552,8 @@ final class ContactAutofill {
           }
           return count;
         },
-        // card: { 'cc-number', 'cc-name', 'cc-given-name', 'cc-family-name', month, year } (never
-        // a security code). In the frame the user is in, the card fields of their form; in the
+        // card: { 'cc-number', 'cc-name', 'cc-given-name', 'cc-family-name', month, year }, or the
+        // names alone (never a security code). In the frame the user is in, the card fields of their form; in the
         // payment provider's other frames (one per field), only fields autocomplete names.
         fillCard: function (origin, card, inFocusedFrame) {
           if (location.origin !== origin || !card) return 0;

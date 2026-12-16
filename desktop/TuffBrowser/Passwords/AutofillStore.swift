@@ -257,17 +257,17 @@ enum AutofillValues {
     }
 
     /// The card's values by field kind. The expiry is sent as numbers; the page script writes it
-    /// in whatever shape the field asks for (MM/YY, MM / YYYY, a month select…).
-    static func card(_ c: SavedCard) -> [String: Any] {
+    /// in whatever shape the field asks for (MM/YY, MM / YYYY, a month select…). `nameOnly` leaves
+    /// out the number and expiry, for a site the user wasn't told gets the card.
+    static func card(_ c: SavedCard, nameOnly: Bool = false) -> [String: Any] {
         let parts = SavedAddress(profile: c.profile, name: c.name).nameParts
-        return [
-            "cc-number": c.number,
-            "cc-name": c.name,
-            "cc-given-name": parts.given,
-            "cc-family-name": parts.family,
-            "month": c.expMonth,
-            "year": c.expYear,
-        ]
+        var values: [String: Any] = ["cc-name": c.name, "cc-given-name": parts.given, "cc-family-name": parts.family]
+        if !nameOnly {
+            values["cc-number"] = c.number
+            values["month"] = c.expMonth
+            values["year"] = c.expYear
+        }
+        return values
     }
 
     // MARK: Countries

@@ -391,4 +391,19 @@ final class AutofillTests: XCTestCase {
         XCTAssertEqual(otherFrame.values["guess"], "", "frames the user isn't in get autocomplete-named fields only")
         XCTAssertEqual(otherFrame.values["num"], "")
     }
+
+    /// The page around a payment provider's frame wasn't the site the suggestion named.
+    func testThePageAroundAProvidersFrameGetsTheNameAlone() throws {
+        let nameOnly = AutofillValues.card(card, nameOnly: true)
+        XCTAssertEqual(Set(nameOnly.keys), ["cc-name", "cc-given-name", "cc-family-name"])
+        let page = try runPage("""
+        <input id="num" autocomplete="cc-number"><input id="exp" autocomplete="cc-exp">
+        <select id="mon" autocomplete="cc-exp-month"><option value="">MM</option><option>07</option></select>
+        <input id="year" autocomplete="cc-exp-year"><input id="name" autocomplete="cc-name">
+        """, call: "return window.__tuffContacts.fillCard(origin, card, false)",
+             arguments: ["origin": "https://shop.example", "card": nameOnly])
+        XCTAssertEqual(page.values["name"], "Ada Lovelace")
+        for id in ["num", "exp", "mon", "year"] { XCTAssertEqual(page.values[id], "", id) }
+        XCTAssertEqual(page.filled, 1)
+    }
 }
