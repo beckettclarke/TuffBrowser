@@ -81,14 +81,20 @@ enum RenderedFileKind: Equatable {
     /// copies many times the file's size (16 MB of JSON: 3.7 s and 370 MB; 50 MB of text: 6 s,
     /// a 111 MB page and 555 MB), and the viewers' own raw mode for a big file is no lighter in
     /// the page (11 MB of Markdown kept its web process busy for over a minute). The same as
-    /// `MarkdownRenderer.maxRenderBytes` / `JSONRenderer.maxRenderBytes`: where they stop
-    /// formatting, WebKit's plain text does the same job.
+    /// `MarkdownRenderer.maxRenderBytes`: where it stops formatting, WebKit's plain text does the
+    /// same job. JSON has a lower one of its own (`maxSourceBytes` on the kind).
     static let maxSourceBytes = 10 * 1024 * 1024
+
+    /// This kind's limit: JSON's viewer costs more a megabyte, so it stops sooner
+    /// (`JSONRenderer.maxRenderBytes`).
+    var maxSourceBytes: Int {
+        self == .json ? JSONRenderer.maxRenderBytes : Self.maxSourceBytes
+    }
 
     /// What the file in `data` becomes: the page, an in-place update for ⌘R (`inPlace`), or, past
     /// `maxSourceBytes`, the bytes for WebKit's plain-text display. Slow: off the main thread.
     func render(_ data: Data, url: URL, textEncodingName: String?, accentHex: String, inPlace: Bool) -> RenderedFileResult {
-        if data.count > Self.maxSourceBytes {
+        if data.count > maxSourceBytes {
             return .plain(data, charset: Self.charset(of: data, textEncodingName: textEncodingName))
         }
         let text = MarkdownRenderer.decodeText(data, textEncodingName: textEncodingName)
@@ -194,7 +200,7 @@ extension Tab {
 
         // Too big to render, and WebKit can show it as it comes: leave it to WebKit. A big
         // response without a length (or a compressed one) is caught once it has downloaded.
-        if !responseURL.isFileURL, response.expectedContentLength > RenderedFileKind.maxSourceBytes,
+        if !responseURL.isFileURL, response.expectedContentLength > kind.maxSourceBytes,
            navigationResponse.canShowMIMEType {
             return nil
         }

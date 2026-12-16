@@ -23,10 +23,24 @@ enum JSONRenderer {
         "application/unknown",
     ]
 
-    /// Files larger than this open directly in fast Raw mode so huge payloads stay responsive.
-    static let maxRenderBytes = 10 * 1024 * 1024
-    /// Tree DOM node cap; larger valid JSON files fall back to Pretty/Raw rather than building huge DOMs.
-    static let maxTreeNodes = 60_000
+    // What a JSON page costs is mostly its element count: WebKit's footprint grows by about 2 KB
+    // per element, and a tree row is ten of them. Measured on an M1 (web process footprint once
+    // laid out; an empty page is 32 MB): 6,900 nodes in the tree, 230 MB and 0.5 s; 33,000 nodes,
+    // 830 MB and 1.7 s; 66,000 nodes in Pretty, 1 GB and 2.8 s. Each limit below keeps a page
+    // under about 200 MB and a second, and past the last one WebKit shows the file as plain text.
+
+    /// Past this, the file isn't parsed: the page shows its text in one block (Raw, no line
+    /// numbers or colours), about 40 MB a megabyte. Past it, plain text (`RenderedFileKind`).
+    static let maxRenderBytes = 3 * 1024 * 1024
+    /// Past this, the file is shown in that one block whatever its shape: the viewer holds it
+    /// in five copies (tree, Pretty, Raw and two scripts).
+    static let maxViewerBytes = 1024 * 1024
+    /// Tree DOM node cap; past it a valid file opens in Pretty, which costs about half as much.
+    static let maxTreeNodes = 5_000
+    /// Pretty line cap (one line per node, about); past it, Raw in one block.
+    static let maxPrettyNodes = 8_000
+    /// Raw view line cap: each line is an element with its number.
+    static let maxRawLines = 15_000
     /// Above this node count, nodes at depth >= 2 start collapsed for instant initial layout.
     static let autoCollapseThreshold = 4_000
 
@@ -505,16 +519,16 @@ enum JSONRenderer {
 
         let sizeStr = formatBytes(byteCount)
 
-        if byteCount > maxRenderBytes {
-            return RenderedDocument(
+        func light(_ meta: String) -> RenderedDocument {
+            RenderedDocument(
                 title: filename,
                 filename: filename,
-                metaText: "Large file · \(sizeStr)",
+                metaText: meta,
                 valid: false,
                 defaultMode: "raw",
                 hasTree: false,
                 hasPretty: false,
-                errorBannerText: "This JSON file is larger than 10 MB. Showing fast raw text instead.",
+                errorBannerText: "This JSON file is too big for the tree view. Showing its text instead.",
                 errorLine: nil,
                 treeHTML: "",
                 prettyLinesHTML: "",
@@ -525,10 +539,18 @@ enum JSONRenderer {
             )
         }
 
+        if byteCount > maxViewerBytes {
+            return light("Large file · \(sizeStr)")
+        }
+        let lineCount = normalized.utf8.reduce(1) { $0 + ($1 == 0x0A ? 1 : 0) }
+
         switch parseValue(normalized) {
         case .success(let value):
             let nodes = value.nodeCount
             let meta = "\(value.summaryDescription) · \(sizeStr)"
+            guard nodes <= maxPrettyNodes, lineCount <= maxRawLines else {
+                return light("\(meta) · \(nodes.formatted()) nodes")
+            }
             let prettyText = value.formatted()
             let prettyHTML = renderPrettyLinesHTML(value)
             let rawHTML = renderRawLinesHTML(normalized, highlightLine: nil)
@@ -573,6 +595,7 @@ enum JSONRenderer {
             }
 
         case .failure(let err):
+            guard lineCount <= maxRawLines else { return light("Invalid JSON · \(sizeStr)") }
             return RenderedDocument(
                 title: filename,
                 filename: filename,
@@ -759,10 +782,12 @@ enum JSONRenderer {
         }
     }
 
+    /// Each line carries its number (`data-n`): a CSS counter made WebKit's layout quadratic
+    /// (20,000 lines took 5 s to show, 40,000 over a minute).
     private static func renderPrettyLinesHTML(_ value: Value) -> String {
         var lines: [String] = []
         appendPrettyLines(to: &lines, value: value, prefix: "", indent: 0, trailingComma: false)
-        return lines.map { "<span>\($0)</span>" }.joined()
+        return lines.enumerated().map { "<span data-n=\"\($0 + 1)\">\($1)</span>" }.joined()
     }
 
     private static func appendPrettyLines(
@@ -812,7 +837,7 @@ enum JSONRenderer {
         let lines = text.isEmpty ? [""] : text.components(separatedBy: "\n")
         return lines.enumerated().map { idx, line in
             let cls = (highlightLine == idx + 1) ? " class=\"err-line\"" : ""
-            return "<span\(cls)>\(escapeHTML(line))</span>"
+            return "<span\(cls) data-n=\"\(idx + 1)\">\(escapeHTML(line))</span>"
         }.joined()
     }
 
@@ -844,7 +869,8 @@ enum JSONRenderer {
     private static func buildPage(_ doc: RenderedDocument, url: URL, accentHex: String) -> String {
         let nonce = randomNonce()
         let rawJSON = doc.rawText.scriptStringLiteral
-        let prettyJSON = doc.prettyText.scriptStringLiteral
+        // Without a Pretty view its text is the raw text: one copy, not two.
+        let prettyJSON = doc.hasPretty ? doc.prettyText.scriptStringLiteral : "rawSource"
         let csp = "default-src 'none'; style-src 'unsafe-inline'; script-src 'nonce-\(nonce)'"
         let hasBanner = doc.errorBannerText != nil
         let bannerIsError = !doc.valid && !doc.simplifiedLarge
@@ -1396,7 +1422,7 @@ enum JSONRenderer {
         /* Pretty & Raw views */
         .j-code-wrap { max-width: 1180px; margin: 0 auto; padding: 14px 0 64px; }
         .j-lines {
-          margin: 0; font: 12.5px/1.5 var(--mono); counter-reset: line;
+          margin: 0; font: 12.5px/1.5 var(--mono);
           white-space: normal; tab-size: 2;
         }
         .j-lines > span {
@@ -1404,7 +1430,7 @@ enum JSONRenderer {
           white-space: pre-wrap; word-break: break-word;
         }
         .j-lines > span::before {
-          counter-increment: line; content: counter(line); position: absolute; left: 0; width: 50px;
+          content: attr(data-n); position: absolute; left: 0; width: 50px;
           text-align: right; color: var(--faint); user-select: none; font-variant-numeric: tabular-nums;
         }
         .j-lines > span.err-line {

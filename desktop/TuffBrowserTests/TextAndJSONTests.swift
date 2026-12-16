@@ -37,6 +37,36 @@ final class TextAndJSONTests: XCTestCase {
         }
     }
 
+    /// JSON steps down by its cost in the page: tree, then Pretty, then its text in one block,
+    /// then (past `maxRenderBytes`) WebKit's plain text. Lines carry their numbers, no CSS counter.
+    func testJSONViewerStepsDownWithSize() {
+        func array(_ count: Int) -> String { "[" + (0..<count).map(String.init).joined(separator: ",") + "]" }
+        let tree = JSONRenderer.render(array(JSONRenderer.maxTreeNodes - 1))
+        XCTAssertEqual(tree.defaultMode, "tree")
+        XCTAssertFalse(tree.simplifiedLarge)
+        let pretty = JSONRenderer.render(array(JSONRenderer.maxTreeNodes + 1))
+        XCTAssertEqual(pretty.defaultMode, "pretty")
+        XCTAssertTrue(pretty.prettyLinesHTML.hasPrefix("<span data-n=\"1\">"))
+        let light = JSONRenderer.render(array(JSONRenderer.maxPrettyNodes + 1))
+        XCTAssertEqual(light.defaultMode, "raw")
+        XCTAssertTrue(light.simplifiedLarge)
+        XCTAssertFalse(light.hasPretty)
+        let manyLines = JSONRenderer.render("[\n" + String(repeating: "\n", count: JSONRenderer.maxRawLines) + "1]")
+        XCTAssertTrue(manyLines.simplifiedLarge)
+        let invalid = JSONRenderer.render("{\n\"a\": }")
+        XCTAssertTrue(invalid.rawLinesHTML.contains("<span class=\"err-line\" data-n=\"2\">"))
+        XCTAssertFalse(JSONRenderer.pageHTML(for: "[1]", url: URL(string: "https://example.com/a.json")!).contains("counter("))
+
+        let url = URL(string: "https://example.com/a.json")!
+        let big = Data(repeating: UInt8(ascii: " "), count: JSONRenderer.maxRenderBytes + 1)
+        guard case .plain = RenderedFileKind.json.render(big, url: url, textEncodingName: nil, accentHex: "#000000", inPlace: false) else {
+            return XCTFail("JSON past its own limit was rendered")
+        }
+        guard case .page = RenderedFileKind.text.render(big, url: url, textEncodingName: nil, accentHex: "#000000", inPlace: false) else {
+            return XCTFail("text under the general limit wasn't rendered")
+        }
+    }
+
     // MARK: - Detection & Priority
 
     func testRenderedFileKindDetectionAndPriority() {
