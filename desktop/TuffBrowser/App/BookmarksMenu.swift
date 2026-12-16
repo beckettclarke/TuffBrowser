@@ -123,6 +123,23 @@ extension AppDelegate {
         Task { @MainActor in await state.addBookmarkFolder() }
     }
 
+    @objc func importBookmarksFile(_ sender: Any?) {
+        ensureBrowserWindow()
+        let state = self.state
+        Task { @MainActor in
+            guard let done = await state.importBookmarksFile() else { return }
+            state.show(Toast(symbol: "bookmark.fill", text: done))
+        }
+    }
+
+    @objc func exportBookmarksFile(_ sender: Any?) {
+        let state = self.state
+        Task { @MainActor in
+            guard let done = await state.exportBookmarksFile() else { return }
+            state.show(Toast(symbol: "square.and.arrow.up", text: done))
+        }
+    }
+
     /// The Bookmarks menu's commands, for `validateMenuItem`.
     func validateBookmarkMenuItem(_ menuItem: NSMenuItem) -> Bool {
         let windowVisible = state.window?.isVisible == true
@@ -133,8 +150,11 @@ extension AppDelegate {
         case #selector(toggleBookmarksBar(_:)):
             menuItem.title = state.bookmarksBarShowing ? "Hide Bookmarks Bar" : "Show Bookmarks Bar"
             return windowVisible && state.tabLayout == .horizontal
-        case #selector(newBookmarkFolder(_:)):
+        case #selector(newBookmarkFolder(_:)), #selector(importBookmarksFile(_:)):
             return state.bookmarksProfileID != nil
+        case #selector(exportBookmarksFile(_:)):
+            guard let profile = state.bookmarksProfileID else { return false }
+            return !BookmarkStore.shared.items(for: profile).isEmpty
         default:
             return true
         }

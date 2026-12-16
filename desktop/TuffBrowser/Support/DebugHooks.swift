@@ -133,7 +133,7 @@ enum DebugHooks {
         case "bookmark":
             // bookmark — bookmarks the page on screen; bookmark folder <name>; bookmark bar on|off;
             // bookmark add <url> <title>; bookmark remove <title>; bookmark rename <title>=<new>;
-            // bookmark list
+            // bookmark list; bookmark importfile <path> (asks on the card); bookmark exportfile <path>
             let words = argument.split(separator: " ", maxSplits: 1).map(String.init)
             let profile = state.bookmarksProfileID
             switch words.first {
@@ -160,6 +160,14 @@ enum DebugHooks {
                 if let profile, let item = find(BookmarkStore.shared.items(for: profile)) {
                     if words[0] == "remove" { BookmarkStore.shared.remove(item.id, profile: profile) }
                     else if pair.count > 1 { BookmarkStore.shared.update(item.id, title: pair[1], url: item.url, profile: profile) }
+                }
+            case "importfile", "exportfile":
+                let path = URL(fileURLWithPath: words.count > 1 ? words[1] : "")
+                Task { @MainActor in
+                    let done = words[0] == "importfile"
+                        ? await state.importBookmarksFile(file: path)
+                        : await state.exportBookmarksFile(to: path)
+                    log("\(words[0]): \(done ?? "cancelled")")
                 }
             case "list":
                 let items = profile.map { BookmarkStore.shared.items(for: $0) } ?? []

@@ -253,6 +253,9 @@ enum MainMenu {
             item("Bookmark This Page", #selector(AppDelegate.bookmarkPage(_:)), "d", [.command, .shift]),
             item("Show Bookmarks Bar", #selector(AppDelegate.toggleBookmarksBar(_:)), "b", [.command, .shift]),
             item("New Bookmark Folder…", #selector(AppDelegate.newBookmarkFolder(_:))),
+            sep(),
+            item("Import Bookmarks…", #selector(AppDelegate.importBookmarksFile(_:))),
+            item("Export Bookmarks…", #selector(AppDelegate.exportBookmarksFile(_:))),
         ])
         bookmarksMenu.delegate = BookmarksMenuFiller.shared
 

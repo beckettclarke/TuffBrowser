@@ -163,6 +163,8 @@ enum SettingsSearch {
         // Import
         .group("Browser", .importData, named: "Import from another browser",
                "migrate switch move bookmarks history favourites pinned spaces safari chrome arc zen firefox edge brave dia vivaldi opera"),
+        .row("Import bookmarks from HTML", .importData, in: "Bookmarks from File", "html netscape file favorites favourites chrome firefox safari edge"),
+        .row("Export bookmarks as HTML", .importData, in: "Bookmarks from File", "html netscape file save backup favorites favourites"),
 
         // Backup & Restore
         .group("Back up", .backup, named: "Back up Tuff",

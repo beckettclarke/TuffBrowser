@@ -14,6 +14,7 @@ struct ImportPage: View {
     @State private var kinds: Set<ImportKind> = Set(ImportKind.allCases)
     @State private var phase: Phase = .idle
     @State private var fileImportStatus: String?
+    @State private var bookmarksStatus: String?
 
     private enum Phase: Equatable {
         case idle
@@ -67,6 +68,39 @@ struct ImportPage: View {
                         )
                     }
                     importRow(source)
+                }
+            }
+
+            SettingsGroup(
+                title: "Bookmarks from File",
+                footer: "Every browser can export its bookmarks as an HTML file, and import one."
+            ) {
+                SettingsRow(
+                    title: "Import bookmarks from HTML",
+                    detail: "From Chrome, Firefox, Safari, Edge and others, folders and all. Pages you’ve already bookmarked aren’t added twice.",
+                    symbol: "bookmark"
+                ) {
+                    Button("Choose File…") {
+                        Task { @MainActor in
+                            if let done = await state.importBookmarksFile(host: .settings) { bookmarksStatus = done }
+                        }
+                    }
+                    .buttonStyle(TuffButtonStyle())
+                }
+                SettingsRow(
+                    title: "Export bookmarks as HTML",
+                    detail: "Saves the “\(state.currentProfile.name)” profile’s bookmarks for another browser.",
+                    symbol: "square.and.arrow.up"
+                ) {
+                    Button("Export…") {
+                        Task { @MainActor in
+                            if let done = await state.exportBookmarksFile() { bookmarksStatus = done }
+                        }
+                    }
+                    .buttonStyle(TuffButtonStyle())
+                }
+                if let bookmarksStatus {
+                    SettingsRow(title: bookmarksStatus, symbol: "checkmark.circle.fill")
                 }
             }
 
