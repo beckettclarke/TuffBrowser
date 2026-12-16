@@ -129,3 +129,91 @@ extension ImageConversionTests {
         }
     }
 }
+
+extension ImageConversionTests {
+    /// A tiny image whose every pixel is different, stored with an EXIF orientation.
+    private func orientedFile(_ orientation: Int, type: String = "public.tiff", image: CGImage) throws -> Data {
+        let data = NSMutableData()
+        let destination = try XCTUnwrap(CGImageDestinationCreateWithData(data, type as CFString, 1, nil))
+        CGImageDestinationAddImage(destination, image, [kCGImagePropertyOrientation: orientation] as CFDictionary)
+        XCTAssertTrue(CGImageDestinationFinalize(destination))
+        return data as Data
+    }
+
+    /// Where each upright pixel comes from in the stored one, by EXIF's definitions.
+    private func storedPixel(forUpright x: Int, _ y: Int, orientation: Int, width w: Int, height h: Int) -> (Int, Int) {
+        switch orientation {
+        case 2: (w - 1 - x, y)
+        case 3: (w - 1 - x, h - 1 - y)
+        case 4: (x, h - 1 - y)
+        case 5: (y, x)
+        case 6: (y, h - 1 - x)
+        case 7: (w - 1 - y, h - 1 - x)
+        case 8: (w - 1 - y, x)
+        default: (x, y)
+        }
+    }
+
+    /// Photos stored sideways or mirrored (all eight EXIF orientations) come out upright, at
+    /// full size, in every format, with no orientation left in the file to turn them again.
+    func testEveryOrientationComesOutUpright() throws {
+        let w = 5, h = 3
+        var bytes = [UInt8]()
+        for i in 0..<(w * h) { bytes += [UInt8(i * 16), UInt8(255 - i * 16), UInt8((i * 97) % 256), 255] }
+        let stored = CGImage(
+            width: w, height: h, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: w * 4,
+            space: CGColorSpace(name: CGColorSpace.sRGB)!,
+            bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue),
+            provider: CGDataProvider(data: Data(bytes) as CFData)!, decode: nil, shouldInterpolate: false, intent: .defaultIntent
+        )!
+        let storedPixels = try XCTUnwrap(WebPLosslessEncoder.pixels(of: stored))
+        for orientation in 1...8 {
+            let file = try orientedFile(orientation, image: stored)
+            let source = CGImageSourceCreateWithData(file as CFData, nil)
+            let (uw, uh) = orientation >= 5 ? (h, w) : (w, h)
+            var expected = [UInt32]()
+            for y in 0..<uh {
+                for x in 0..<uw {
+                    let (sx, sy) = storedPixel(forUpright: x, y, orientation: orientation, width: w, height: h)
+                    expected.append(storedPixels[sy * w + sx])
+                }
+            }
+            // ImageIO's own idea of upright agrees with the table above.
+            let upright = try XCTUnwrap(CGImageSourceCreateThumbnailAtIndex(try XCTUnwrap(source), 0, [
+                kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceThumbnailMaxPixelSize: max(w, h),
+            ] as CFDictionary))
+            XCTAssertEqual(WebPLosslessEncoder.pixels(of: upright), expected, "ImageIO, orientation \(orientation)")
+
+            for format in ImageFormat.allCases {
+                let data = try XCTUnwrap(ImageConversion.encode(source, data: file, as: format), "\(format.title) \(orientation)")
+                let out = try XCTUnwrap(CGImageSourceCreateWithData(data as CFData, nil))
+                let properties = CGImageSourceCopyPropertiesAtIndex(out, 0, nil) as? [CFString: Any]
+                XCTAssertEqual((properties?[kCGImagePropertyOrientation] as? NSNumber)?.intValue ?? 1, 1, "\(format.title) \(orientation)")
+                let decoded = try decode(data)
+                XCTAssertEqual([decoded.width, decoded.height], [uw, uh], "\(format.title) \(orientation)")
+                guard format == .png || format == .webp else { continue }
+                XCTAssertEqual(WebPLosslessEncoder.pixels(of: decoded), expected, "\(format.title) \(orientation)")
+            }
+        }
+    }
+
+    /// Turning a wide-colour, 16-bit picture keeps its colour space and depth.
+    func testOrientingKeepsWideColour() throws {
+        let w = 4, h = 2
+        let words: [UInt16] = (0..<(w * h * 4)).map { UInt16(truncatingIfNeeded: $0 * 4000) | ($0 % 4 == 3 ? 0xffff : 0) }
+        let stored = CGImage(
+            width: w, height: h, bitsPerComponent: 16, bitsPerPixel: 64, bytesPerRow: w * 8,
+            space: CGColorSpace(name: CGColorSpace.displayP3)!,
+            bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue | CGBitmapInfo.byteOrder16Little.rawValue),
+            provider: CGDataProvider(data: words.withUnsafeBytes { Data($0) } as CFData)!, decode: nil, shouldInterpolate: false, intent: .defaultIntent
+        )!
+        let file = try orientedFile(6, type: "public.png", image: stored)
+        let source = CGImageSourceCreateWithData(file as CFData, nil)
+        let data = try XCTUnwrap(ImageConversion.encode(source, data: file, as: .png))
+        let decoded = try decode(data)
+        XCTAssertEqual([decoded.width, decoded.height], [h, w])
+        XCTAssertEqual(decoded.bitsPerComponent, 16)
+        XCTAssertEqual(decoded.colorSpace?.name, CGColorSpace.displayP3)
+    }
+}

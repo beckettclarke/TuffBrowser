@@ -91,8 +91,12 @@ enum ImageConversion {
 
     private static func frames(of source: CGImageSource) -> [(image: CGImage, delay: Double?)] {
         (0..<CGImageSourceGetCount(source)).compactMap { index in
-            guard let image = CGImageSourceCreateImageAtIndex(source, index, nil) else { return nil }
+            guard let stored = CGImageSourceCreateImageAtIndex(source, index, nil) else { return nil }
             let properties = CGImageSourceCopyPropertiesAtIndex(source, index, nil) as? [CFString: Any]
+            // The pixels as stored, turned the way the photo's EXIF orientation says (most
+            // portrait phone photos are stored sideways); the file written carries no orientation.
+            let orientation = (properties?[kCGImagePropertyOrientation] as? NSNumber)?.intValue ?? 1
+            guard let image = oriented(stored, orientation) else { return nil }
             let delay = [kCGImagePropertyGIFDictionary, kCGImagePropertyWebPDictionary, kCGImagePropertyPNGDictionary,
                          kCGImagePropertyHEICSDictionary]
                 .lazy.compactMap { properties?[$0] as? [CFString: Any] }
@@ -103,6 +107,51 @@ enum ImageConversion {
                 .first
             return (image, delay)
         }
+    }
+
+    /// `image` drawn upright for an EXIF orientation (1–8, mirrored ones too), at full size, in
+    /// its own colour space and depth where a bitmap can be drawn in them (wide colour stays wide).
+    static func oriented(_ image: CGImage, _ orientation: Int) -> CGImage? {
+        guard (2...8).contains(orientation) else { return image }
+        let w = CGFloat(image.width), h = CGFloat(image.height)
+        let swaps = orientation >= 5
+        let width = swaps ? image.height : image.width, height = swaps ? image.width : image.height
+        // In Core Graphics' bottom-up space: where the stored image's corners go.
+        var transform = CGAffineTransform.identity
+        switch orientation {
+        case 2: transform = CGAffineTransform(a: -1, b: 0, c: 0, d: 1, tx: w, ty: 0)
+        case 3: transform = CGAffineTransform(a: -1, b: 0, c: 0, d: -1, tx: w, ty: h)
+        case 4: transform = CGAffineTransform(a: 1, b: 0, c: 0, d: -1, tx: 0, ty: h)
+        case 5: transform = CGAffineTransform(a: 0, b: -1, c: -1, d: 0, tx: h, ty: w)
+        case 6: transform = CGAffineTransform(a: 0, b: -1, c: 1, d: 0, tx: 0, ty: w)
+        case 7: transform = CGAffineTransform(a: 0, b: 1, c: 1, d: 0, tx: 0, ty: 0)
+        default: transform = CGAffineTransform(a: 0, b: 1, c: -1, d: 0, tx: h, ty: 0)
+        }
+        guard let context = drawingContext(like: image, width: width, height: height) else { return nil }
+        context.interpolationQuality = .none
+        context.concatenate(transform)
+        context.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
+        return context.makeImage()
+    }
+
+    /// A bitmap to draw `image` into without losing colour: its own colour space and depth when
+    /// Core Graphics can draw in them, else extended sRGB (16-bit) or sRGB.
+    private static func drawingContext(like image: CGImage, width: Int, height: Int) -> CGContext? {
+        let deep = image.bitsPerComponent > 8
+        let float = image.bitmapInfo.contains(.floatComponents)
+        let hasAlpha = ![.none, .noneSkipFirst, .noneSkipLast].contains(image.alphaInfo)
+        func make(_ space: CGColorSpace) -> CGContext? {
+            let gray = space.model == .monochrome
+            // Gray bitmaps can't hold alpha.
+            if gray && hasAlpha { return nil }
+            let alpha: CGImageAlphaInfo = gray ? .none : hasAlpha ? .premultipliedLast : .noneSkipLast
+            let bits = float ? 32 : deep ? 16 : 8
+            let info = alpha.rawValue | (float ? CGBitmapInfo.floatComponents.rawValue : 0)
+            return CGContext(data: nil, width: width, height: height, bitsPerComponent: bits, bytesPerRow: 0, space: space, bitmapInfo: info)
+        }
+        if let space = image.colorSpace, space.model == .rgb || space.model == .monochrome, let context = make(space) { return context }
+        if deep || float, let context = make(CGColorSpace(name: CGColorSpace.extendedSRGB)!) { return context }
+        return make(CGColorSpace(name: CGColorSpace.sRGB)!)
     }
 
     private static func write(_ frames: [(CGImage, Double?)], as format: ImageFormat, properties: [CFString: Any] = [:]) -> Data? {
