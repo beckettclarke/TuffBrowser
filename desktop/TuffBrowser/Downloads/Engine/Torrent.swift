@@ -1491,7 +1491,9 @@ final class Torrent {
         return d
     }
 
-    func detail() -> [String: Any] {
+    /// The torrent's details for the downloads page. `files` is the file-list signature the
+    /// page already has ("" for none) when it shows the Files tab, nil when it doesn't need them.
+    func detail(files: String? = nil) -> [String: Any] {
         var d = summary()
         d["hash"] = infoHash.tHex
         if let infoHashV2 { d["hashV2"] = infoHashV2.tHex }
@@ -1517,19 +1519,7 @@ final class Torrent {
                 let lowest = availability.min() ?? 0
                 d["availability"] = Double(lowest) + Double(availability.filter { $0 > lowest }.count) / Double(availability.count)
             }
-            d["files"] = info.files.enumerated().compactMap { i, f -> [String: Any]? in
-                guard !f.isPad else { return nil }
-                var done: Int64 = 0
-                if let range = info.pieces(ofFile: i) {
-                    for p in range where have[p] {
-                        let start = max(Int64(p) * Int64(info.pieceLength), f.offset)
-                        let end = min(Int64(p) * Int64(info.pieceLength) + Int64(info.pieceSize(p)), f.offset + f.length)
-                        done += max(0, end - start)
-                    }
-                }
-                let path = storage?.renamed[i]?.joined(separator: "/") ?? f.path.joined(separator: "/")
-                return ["i": i, "path": path, "size": f.length, "done": done, "priority": filePriority[i], "full": storage?.url(ofFile: i, final: true).path ?? ""]
-            }
+            if let known = files { addFiles(to: &d, info: info, known: known) }
             // The piece map, squeezed into at most 600 cells: 0–9 how much of each cell is here, "d" under way.
             let cells = min(info.pieceCount, 600)
             var map = ""
@@ -1540,6 +1530,8 @@ final class Torrent {
                 map += got == hi - lo ? "9" : busy ? "d" : String(got * 9 / (hi - lo))
             }
             d["pieces"] = map
+        } else if files != nil {
+            d["filesSig"] = ""  // No list until the metadata arrives.
         }
         d["peerList"] = peers.filter { $0.phase == .active }.map { p -> [String: Any] in
             [
@@ -1563,6 +1555,68 @@ final class Torrent {
         d["trackers"] = trackerList
         d["webSeeds"] = webSeeds.map { ["url": $0.url, "status": $0.status, "downloaded": $0.downloaded, "kind": $0.hoffman ? "BEP 17" : "BEP 19"] }
         return d
+    }
+
+    /// What the downloads page was last sent of the file list (engine queue only), so the
+    /// next tick can send just the files whose progress or priority changed.
+    private var sentFiles: (sig: String, done: [Int64], priority: [Int])?
+
+    /// Adds the file list to `d`, sending only what the page doesn't have. `filesSig` is
+    /// "<list>.<state>": the list part covers names and paths (sent as `files` when it
+    /// changes), the state part what's here and the priorities (sent as whole `fileDone` /
+    /// `filePriority` arrays, or as `fileChanges` [[row, done, priority]] against what this
+    /// page was sent last). A torrent at rest costs a hash of its bitfield and priorities.
+    private func addFiles(to d: inout [String: Any], info: TorrentInfo, known: String) {
+        var list = Hasher()
+        list.combine(info.files.count)
+        if let storage {
+            list.combine(ObjectIdentifier(storage))
+            storage.locked { s in
+                list.combine(s.base.path)
+                list.combine(s.rootName)
+                for k in s.renamed.keys.sorted() { list.combine(k); list.combine(s.renamed[k]) }
+            }
+        }
+        var state = Hasher()
+        state.combine(have.bytes)
+        state.combine(filePriority)
+        let listSig = String(UInt64(bitPattern: Int64(list.finalize())), radix: 36)
+        let sig = listSig + "." + String(UInt64(bitPattern: Int64(state.finalize())), radix: 36)
+        d["filesSig"] = sig
+        if known == sig { return }
+        let sameList = known.split(separator: ".").first.map(String.init) == listSig
+        if !sameList {
+            d["files"] = info.files.enumerated().compactMap { i, f -> [String: Any]? in
+                guard !f.isPad else { return nil }
+                let path = storage?.renamed[i]?.joined(separator: "/") ?? f.path.joined(separator: "/")
+                return ["i": i, "path": path, "size": f.length, "full": storage?.url(ofFile: i, final: true).path ?? ""]
+            }
+        }
+        var done: [Int64] = [], priority: [Int] = []
+        let pieceLength = Int64(info.pieceLength)
+        for (i, f) in info.files.enumerated() where !f.isPad {
+            var got: Int64 = 0
+            if let range = info.pieces(ofFile: i) {
+                for p in range where have[p] {
+                    let start = max(Int64(p) * pieceLength, f.offset)
+                    let end = min(Int64(p) * pieceLength + Int64(info.pieceSize(p)), f.offset + f.length)
+                    got += max(0, end - start)
+                }
+            }
+            done.append(got)
+            priority.append(filePriority[i])
+        }
+        if sameList, let sent = sentFiles, sent.sig == known, sent.done.count == done.count {
+            var changes: [[Any]] = []
+            for k in done.indices where done[k] != sent.done[k] || priority[k] != sent.priority[k] {
+                changes.append([k, done[k], priority[k]])
+            }
+            d["fileChanges"] = changes
+        } else {
+            d["fileDone"] = done
+            d["filePriority"] = priority
+        }
+        sentFiles = (sig, done, priority)
     }
 
     // MARK: Saving

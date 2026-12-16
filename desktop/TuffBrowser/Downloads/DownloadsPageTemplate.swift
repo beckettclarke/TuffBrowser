@@ -590,6 +590,24 @@ enum DownloadsPageTemplate {
     $('tabs').innerHTML = tabs.map(([id, label]) => `<button class="tab${tab === id ? ' sel' : ''}" data-tab="${id}">${label}</button>`).join('') +
       `<button class="icon-btn close" data-act="closeDetail" title="Close">${icon('x', 13)}</button>`;
     if (busy) return;
+    if (d.kind === 'torrent' && tab === 'files') {
+      // The file list is drawn whole only when it (or the torrent) changes; after that just
+      // the rows whose progress or priority moved, and nothing at all when none did.
+      const key = `files|${d.id}|${fc.id === d.id}|${adv()}`;
+      if (paneKey === key && !fc.fresh) {
+        if (fc.rows.size) {
+          const box = $('pane').querySelector('.flist');
+          for (const k of fc.rows) { const el = box && box.children[k]; if (el) el.outerHTML = fileRow(k); }
+          const note = $('fnote'); if (note) note.textContent = filesNote();
+        }
+        fc.rows.clear();
+        return;
+      }
+      $('pane').innerHTML = torrentPane(d);
+      paneKey = key; fc.fresh = false; fc.rows.clear();
+      return;
+    }
+    paneKey = '';
     const x = data.detail && data.detail.id === d.id ? { ...d, ...data.detail } : d;
     $('pane').innerHTML = (d.kind === 'torrent' ? torrentPane : httpPane)(x);
     if (tab === 'general' && d.kind === 'torrent') drawPieces(x);
@@ -657,34 +675,57 @@ enum DownloadsPageTemplate {
       ])) : '') + `</div>`;
   }
 
+  // The selected torrent's file list, kept between polls: the engine sends the list once, then
+  // only the rows whose progress or priority changed (Torrent.addFiles). `rows` are the rows
+  // still to redraw; `fresh` asks for the whole list to be drawn again.
+  const newFiles = (id) => ({ id, sig: '', list: [], done: [], pri: [], root: '', fresh: true, rows: new Set() });
+  let fc = newFiles(null), paneKey = '';
+  function takeFiles(det) {
+    if (!det || det.filesSig === undefined) return;
+    if (fc.id !== det.id) fc = newFiles(det.id);
+    if (det.files) {
+      fc.list = det.files;
+      // The torrent's own folder is the same for every file: show it once, above the list.
+      const parts = det.files.map((f) => f.path.split('/'));
+      fc.root = parts.length && parts.every((p) => p.length > 1 && p[0] === parts[0][0]) ? parts[0][0] : '';
+      fc.fresh = true;
+    }
+    if (det.fileDone) { fc.done = det.fileDone; fc.pri = det.filePriority; fc.fresh = true; }
+    for (const [k, done, pri] of det.fileChanges || []) { fc.done[k] = done; fc.pri[k] = pri; fc.rows.add(k); }
+    fc.sig = det.filesSig;
+  }
+  function filesNote() {
+    let n = 0, total = 0;
+    fc.list.forEach((f, k) => { if (fc.pri[k] > 0) { n++; total += f.size; } });
+    return `${n} of ${fc.list.length} file${fc.list.length === 1 ? '' : 's'} · ${size(total)} to download. Skipped files never land on disk.`;
+  }
+  const mediaFile = /\.(mp4|mkv|mov|avi|webm|m4v|mp3|m4a|flac|wav|aac|ogg|opus)$/i;
+  function fileRow(k) {
+    const f = fc.list[k], priority = fc.pri[k] || 0, got = fc.done[k] || 0;
+    const p = f.path.split('/'); if (fc.root) p.shift();
+    const name = p.pop(), folder = p.join(' / ');
+    const frac = f.size ? got / f.size : 1, done = frac >= 1, on = priority > 0;
+    const btn = (act, ic, title, extra = '') => `<button class="icon-btn" data-act="${act}" data-file="${f.i}" data-path="${esc(f.full)}" data-name="${esc(name)}" title="${title}"${extra}>${icon(ic, 14)}</button>`;
+    return `<div class="frow${on ? '' : ' skipped'}">
+      <label class="fcheck" title="${on ? 'Skip this file' : 'Download this file'}"><input type="checkbox" data-want="${f.i}" data-priority="${priority}"${on ? ' checked' : ''}></label>
+      <span class="fglyph">${icon(fileKind(name), 16)}</span>
+      <span class="fname"><b title="${esc(f.path)}">${esc(name)}</b>${folder ? `<small>${esc(folder)}</small>` : ''}</span>
+      <span class="fsize">${size(f.size)}</span>
+      <span class="fprog">${!on ? '<em>Skipped</em>' : done ? '<em class="ok">Done</em>' : `<span class="bar"><i style="width:${frac * 100}%"></i></span><span>${pct(frac)}</span>`}</span>
+      <span class="fpri">${adv() && on ? `<select class="mini" data-file="${f.i}">${[[1, 'Normal'], [2, 'High'], [3, 'Maximum']].map(([v, l]) => `<option value="${v}"${priority === v ? ' selected' : ''}>${l}</option>`).join('')}</select>` : ''}</span>
+      <span class="facts">${done ? btn('openFile', 'open', 'Open') : on && mediaFile.test(name) ? btn('stream', 'play', 'Play while downloading: fetch the start first') : ''}${btn('revealFile', 'folder', 'Show in Finder')}${adv() ? btn('renameFile', 'pencil', 'Rename') : ''}</span>
+    </div>`;
+  }
+
   function torrentPane(d) {
     if (tab === 'files') {
-      const files = d.files || [];
+      if (fc.id !== d.id) return '';
+      const files = fc.list;
       if (!files.length) return '<p class="note">The file list arrives once Tuff has the torrent’s details from other people.</p>';
-      // The torrent's own folder is the same for every file: show it once, above the list.
-      const parts = files.map((f) => f.path.split('/'));
-      const root = parts.every((p) => p.length > 1 && p[0] === parts[0][0]) ? parts[0][0] : '';
-      const wanted = files.filter((f) => f.priority > 0);
-      const media = /\.(mp4|mkv|mov|avi|webm|m4v|mp3|m4a|flac|wav|aac|ogg|opus)$/i;
-      const row = (f) => {
-        const p = f.path.split('/'); if (root) p.shift();
-        const name = p.pop(), folder = p.join(' / ');
-        const frac = f.size ? f.done / f.size : 1, done = frac >= 1, on = f.priority > 0;
-        const btn = (act, ic, title, extra = '') => `<button class="icon-btn" data-act="${act}" data-file="${f.i}" data-path="${esc(f.full)}" data-name="${esc(name)}" title="${title}"${extra}>${icon(ic, 14)}</button>`;
-        return `<div class="frow${on ? '' : ' skipped'}">
-          <label class="fcheck" title="${on ? 'Skip this file' : 'Download this file'}"><input type="checkbox" data-want="${f.i}" data-priority="${f.priority}"${on ? ' checked' : ''}></label>
-          <span class="fglyph">${icon(fileKind(name), 16)}</span>
-          <span class="fname"><b title="${esc(f.path)}">${esc(name)}</b>${folder ? `<small>${esc(folder)}</small>` : ''}</span>
-          <span class="fsize">${size(f.size)}</span>
-          <span class="fprog">${!on ? '<em>Skipped</em>' : done ? '<em class="ok">Done</em>' : `<span class="bar"><i style="width:${frac * 100}%"></i></span><span>${pct(frac)}</span>`}</span>
-          <span class="fpri">${adv() && on ? `<select class="mini" data-file="${f.i}">${[[1, 'Normal'], [2, 'High'], [3, 'Maximum']].map(([v, l]) => `<option value="${v}"${f.priority === v ? ' selected' : ''}>${l}</option>`).join('')}</select>` : ''}</span>
-          <span class="facts">${done ? btn('openFile', 'open', 'Open') : on && media.test(name) ? btn('stream', 'play', 'Play while downloading: fetch the start first') : ''}${btn('revealFile', 'folder', 'Show in Finder')}${adv() ? btn('renameFile', 'pencil', 'Rename') : ''}</span>
-        </div>`;
-      };
       return `<div class="controls"><button class="pill" data-act="filesAll">Download All</button><button class="pill" data-act="filesNone">Skip All</button>
-        <span class="note" style="margin:0">${wanted.length} of ${files.length} file${files.length === 1 ? '' : 's'} · ${size(wanted.reduce((a, f) => a + f.size, 0))} to download. Skipped files never land on disk.</span></div>
-        ${root ? `<div class="froot">${icon('folder', 14)}${esc(root)}</div>` : ''}
-        <div class="flist">${files.map(row).join('')}</div>`;
+        <span class="note" id="fnote" style="margin:0">${filesNote()}</span></div>
+        ${fc.root ? `<div class="froot">${icon('folder', 14)}${esc(fc.root)}</div>` : ''}
+        <div class="flist">${files.map((f, k) => fileRow(k)).join('')}</div>`;
     }
     if (tab === 'peers') {
       const peers = (d.peerList || []).sort((a, b) => (b.down + b.up) - (a.down + a.up));
@@ -843,7 +884,7 @@ enum DownloadsPageTemplate {
       case 'revealFile': await send('dl.torrent', { ...base, action: 'reveal', file: Number(el.dataset.file) }); break;
       case 'renameFile': await send('dl.torrent', { ...base, action: 'rename', file: Number(el.dataset.file), current: el.dataset.name }); break;
       case 'filesAll': case 'filesNone': {
-        const changes = {}; (data.detail?.files || []).forEach((f) => { changes[f.i] = a === 'filesAll' ? Math.max(1, f.priority) : 0; });
+        const changes = {}; if (fc.id === d.id) fc.list.forEach((f, k) => { changes[f.i] = a === 'filesAll' ? Math.max(1, fc.pri[k] || 0) : 0; });
         await send('dl.torrent', { ...base, action: 'files', changes }); break;
       }
       case 'addPeer': await send('dl.torrent', { ...base, action: 'addPeer', addr: $('peerAddr').value.trim() }); toast('Connecting…'); break;
@@ -1124,7 +1165,11 @@ enum DownloadsPageTemplate {
     if (inflight) return;
     inflight = true;
     try {
-      data = await send('dl.state', { detail: sel || '' }, 2);
+      // The file list comes only for the Files tab, and only what this page doesn't have yet.
+      const args = { detail: sel || '' };
+      if (sel && tab === 'files') args.files = fc.id === sel ? fc.sig : '';
+      data = await send('dl.state', args, 2);
+      takeFiles(data.detail);
       draw();
       if (!sheetKind && data.pending?.length && shownPending !== data.pending[0].token) openPending(data.pending[0]);
     } catch {} finally { inflight = false; }

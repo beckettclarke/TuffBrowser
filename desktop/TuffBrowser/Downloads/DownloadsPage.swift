@@ -68,7 +68,7 @@ enum DownloadsWebPage {
                 out["detail"] = detail(item)
                 reply(out, nil)
             } else if !detailID.isEmpty, !isPrivate {
-                TorrentSession.shared.detail(detailID) { d in
+                TorrentSession.shared.detail(detailID, files: body["files"] as? String) { d in
                     if let d { out["detail"] = d }
                     reply(out, nil)
                 }

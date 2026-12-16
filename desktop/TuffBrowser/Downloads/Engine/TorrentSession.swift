@@ -643,9 +643,10 @@ final class TorrentSession {
         engineQueue.async { let d = self.settings.dict; DispatchQueue.main.async { done(d) } }
     }
 
-    func detail(_ id: String, done: @escaping ([String: Any]?) -> Void) {
+    /// `files`: the file-list signature the page has, when it wants the list (see `Torrent.detail`).
+    func detail(_ id: String, files: String? = nil, done: @escaping ([String: Any]?) -> Void) {
         engineQueue.async { [self] in
-            let d = find(id)?.detail()
+            let d = find(id)?.detail(files: files)
             DispatchQueue.main.async { done(d) }
         }
     }

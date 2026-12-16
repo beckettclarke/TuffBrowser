@@ -441,6 +441,65 @@ final class TorrentTests: XCTestCase {
         }
     }
 
+    func testDownloadsPageGetsOnlyTheFilesThatChanged() throws {
+        let pieceLength = 16_384
+        let raw = BValue.d([
+            "name": .s("list"), "piece length": .int(Int64(pieceLength)),
+            "pieces": .bytes(Data(repeating: 0, count: 60)),
+            "files": .list(["a", "b", "c"].map { .d(["length": .int(Int64(pieceLength)), "path": .list([.s($0)])]) }),
+        ]).encoded
+        let info = try TorrentInfo(raw: raw)
+        let source = TorrentSource(infoHash: info.infoHash, infoHashV2: nil, info: info, name: info.name)
+        let magnet = TorrentSource(infoHash: info.infoHash, infoHashV2: nil, info: nil, name: info.infoHash.tHex)
+        let base = FileManager.default.temporaryDirectory.appendingPathComponent("tuff-files-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: base) }
+        engineQueue.sync {
+            let torrent = Torrent(session: .shared, source: source, savePath: base, paused: true)
+            _ = torrent.restore(info: info, have: Data([0x80]), priorities: [], partials: [:], stamps: [], renamed: [:], rootName: nil)
+            // Other tabs get no file list at all.
+            XCTAssertNil(torrent.detail()["filesSig"])
+            XCTAssertNil(torrent.detail()["files"])
+
+            // First look: the whole list and its state.
+            let first = torrent.detail(files: "")
+            XCTAssertEqual((first["files"] as? [[String: Any]])?.compactMap { $0["path"] as? String }, ["a", "b", "c"])
+            XCTAssertEqual(first["fileDone"] as? [Int64], [Int64(pieceLength), 0, 0])
+            XCTAssertEqual(first["filePriority"] as? [Int], [1, 1, 1])
+            let sig = try! XCTUnwrap(first["filesSig"] as? String)
+
+            // At rest: only the signature.
+            let rest = torrent.detail(files: sig)
+            XCTAssertEqual(rest["filesSig"] as? String, sig)
+            XCTAssertNil(rest["files"]); XCTAssertNil(rest["fileDone"]); XCTAssertNil(rest["fileChanges"])
+
+            // One file skipped: just that row.
+            torrent.filePriority[1] = 0
+            let changed = torrent.detail(files: sig)
+            XCTAssertNil(changed["files"]); XCTAssertNil(changed["fileDone"])
+            let rows = try! XCTUnwrap(changed["fileChanges"] as? [[Any]])
+            XCTAssertEqual(rows.count, 1)
+            XCTAssertEqual(rows.first?.first as? Int, 1)
+            XCTAssertEqual(rows.first?.last as? Int, 0)
+            let sig2 = try! XCTUnwrap(changed["filesSig"] as? String)
+            XCTAssertNotEqual(sig2, sig)
+
+            // A page still on the old state (another downloads tab) gets the whole state again.
+            let stale = torrent.detail(files: sig)
+            XCTAssertNil(stale["files"]); XCTAssertNil(stale["fileChanges"])
+            XCTAssertEqual(stale["filePriority"] as? [Int], [1, 0, 1])
+
+            // A rename changes the list itself.
+            torrent.storage?.locked { $0.renamed[2] = ["renamed"] }
+            let renamed = torrent.detail(files: sig2)
+            XCTAssertEqual((renamed["files"] as? [[String: Any]])?.last?["path"] as? String, "renamed")
+            XCTAssertEqual(renamed["filePriority"] as? [Int], [1, 0, 1])
+
+            // Before the metadata arrives there is no list yet.
+            let waiting = Torrent(session: .shared, source: magnet, savePath: base, paused: true)
+            XCTAssertEqual(waiting.detail(files: "")["filesSig"] as? String, "")
+        }
+    }
+
     func testResumeTracksOnlyBlocksWrittenToDisk() throws {
         let raw = BValue.d([
             "name": .s("disk"), "piece length": .int(16_384), "length": .int(16_384), "pieces": .bytes(Data(count: 20)),
