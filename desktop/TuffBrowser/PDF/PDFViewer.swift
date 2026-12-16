@@ -89,6 +89,14 @@ final class PDFViewer: NSObject {
     @ObservationIgnored private var initialPage: Int?
     /// Called with the downloaded file, or nil when the download failed.
     @ObservationIgnored var onDownloaded: ((URL?) -> Void)?
+    /// The PDF is a form (it has an AcroForm), so what's typed into it may need keeping.
+    @ObservationIgnored private var isForm = false
+    /// The form's values from just before the user first reached for a field, to tell whether
+    /// anything was filled in (`formChanged`). Nil until then.
+    @ObservationIgnored private var formSnapshot: [String]?
+    /// The password that unlocked the document, to protect a filled-in copy with it again.
+    @ObservationIgnored private var password: String?
+    @ObservationIgnored private var writing = false
 
     private static let sidebarKey = "pdf.sidebarVisible"
 
@@ -244,6 +252,11 @@ final class PDFViewer: NSObject {
             documentTitle = title
         }
         hasOutline = (document.outlineRoot?.numberOfChildren ?? 0) > 0
+        isForm = document.documentRef?.catalog.map { catalog in
+            var form: CGPDFDictionaryRef?
+            return CGPDFDictionaryGetDictionary(catalog, "AcroForm", &form)
+        } ?? false
+        formSnapshot = nil
         if !hasOutline, sidebarPane == .outline { sidebarPane = .pages }
         selectedPages = []
 
@@ -277,13 +290,18 @@ final class PDFViewer: NSObject {
                 )
                 let result = await self.ask(prompt)
                 guard result.confirmed else { return }
-                if document.unlock(withPassword: result.fields.first ?? "") {
-                    self.present(document)
-                    return
-                }
+                if self.unlock(withPassword: result.fields.first ?? "") { return }
                 failed = true
             }
         }
+    }
+
+    /// Opens a locked PDF with `password`; false if it's the wrong one.
+    func unlock(withPassword password: String) -> Bool {
+        guard let document, document.isLocked, document.unlock(withPassword: password) else { return false }
+        self.password = password
+        present(document)
+        return true
     }
 
     /// Lets go of everything: called when the tab moves on, sleeps or closes.
@@ -558,10 +576,94 @@ final class PDFViewer: NSObject {
         operation.runModal(for: window, delegate: nil, didRun: nil, contextInfo: nil)
     }
 
-    /// Saves the PDF to the downloads folder, copied from the file already on disk.
+    /// Saves the PDF to the downloads folder: copied from the file already on disk, or, with a
+    /// form filled in, the document as it is now.
     func saveCopy() {
+        guard fileURL != nil else { return }
+        withCurrentFile { [weak self] file, written in
+            guard let self else { return }
+            DownloadManager.shared.addLocalCopy(of: file, filename: self.filename, sourceURL: self.url, isPrivate: self.tab?.browser?.isPrivate ?? false)
+            if written { PDFFiles.remove([file.deletingLastPathComponent()]) }
+        }
+    }
+
+    // MARK: Filled-in forms
+
+    /// Called before the PDF view handles a click or a key: the first time the user might touch
+    /// a form field, the form's values are noted, to compare with later.
+    func willInteract() {
+        guard isForm, formSnapshot == nil, let document, !document.isLocked else { return }
+        formSnapshot = Self.formValues(of: document)
+    }
+
+    /// Something has been typed into or picked in the form since it opened (also while a field
+    /// is still being typed in). Saving, sharing and opening elsewhere then write the document
+    /// as it is; otherwise they copy the file exactly as it came (a signed PDF stays signed).
+    var formChanged: Bool {
+        guard let formSnapshot, let document else { return false }
+        if view.isEditingField { return true }
+        return Self.formValues(of: document) != formSnapshot
+    }
+
+    /// What PDFKit reports a permission as once it has written it (the PDF file format can't
+    /// say every one on its own: filling in forms comes with changing the document, say).
+    /// Measured on macOS 26; `PDFFormTests` checks it still holds.
+    static let writtenPermission: [UInt: UInt] = [1: 3, 2: 3, 4: 204, 8: 12, 16: 48, 32: 32, 64: 196, 128: 132]
+
+    /// The permissions to write so a copy grants no more than `original` (PDFKit's
+    /// `accessPermissions`): each one whose written form stays within it.
+    static func permissionsToWrite(keeping original: UInt) -> UInt {
+        writtenPermission.reduce(0) { result, entry in
+            original & entry.key != 0 && entry.value & ~original == 0 ? result | entry.key : result
+        }
+    }
+
+    /// Every form field's value, page by page.
+    static func formValues(of document: PDFDocument) -> [String] {
+        (0..<document.pageCount).flatMap { index -> [String] in
+            (document.page(at: index)?.annotations ?? []).filter { $0.type == "Widget" }.map {
+                "\($0.fieldName ?? "")=\($0.widgetStringValue ?? "")|\($0.buttonWidgetState.rawValue)"
+            }
+        }
+    }
+
+    /// The file to hand on (`body` runs on the main thread): the one on disk, or, with the form
+    /// filled in, the document written to a new file under the PDF's name (`written`), off the
+    /// main thread. A protected PDF stays protected: its password (the one that opened it) and
+    /// its restrictions go with it.
+    func withCurrentFile(_ body: @escaping (_ file: URL, _ written: Bool) -> Void) {
         guard let fileURL else { return }
-        DownloadManager.shared.addLocalCopy(of: fileURL, filename: filename, sourceURL: url, isPrivate: tab?.browser?.isPrivate ?? false)
+        guard format.isPDF, formChanged, let document else { body(fileURL, false); return }
+        guard !writing else { return }
+        // Typing still in a field goes into the document first.
+        if view.isEditingField { view.window?.makeFirstResponder(view) }
+        var options: [PDFDocumentWriteOption: Any] = [:]
+        if document.isEncrypted {
+            // The password the user typed opens the copy; nobody gets the owner's rights unless
+            // they unlocked it with the owner's password.
+            if let password, !password.isEmpty { options[.userPasswordOption] = password }
+            options[.ownerPasswordOption] = document.permissionsStatus == .owner ? (password ?? "") : UUID().uuidString
+            options[.accessPermissionsOption] = NSNumber(value: Self.permissionsToWrite(keeping: document.accessPermissions.rawValue))
+        }
+        let destination = PDFFiles.directory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+            .appendingPathComponent(filename.lowercased().hasSuffix(".pdf") ? filename : filename + ".pdf")
+        let source = url
+        writing = true
+        // Pages are drawn off the main thread already (thumbnails); writing reads them the same way.
+        DispatchQueue.global(qos: .userInitiated).async {
+            try? FileManager.default.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            let ok = document.write(to: destination, withOptions: options)
+            if ok { PDFFiles.secure(destination, source: source) }
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.writing = false
+                if ok {
+                    body(destination, true)
+                } else {
+                    self.tab?.browser?.show(Toast(symbol: "exclamationmark.triangle.fill", text: "Couldn’t save what was filled in"))
+                }
+            }
+        }
     }
 
     func copyLinkToPage() {
@@ -598,8 +700,17 @@ final class PDFViewer: NSObject {
     }
 
     /// Opens the file in Preview (a PDF) or the app that opens its kind (Pages, Word, Keynote…).
+    /// A filled-in form goes as it is now.
     func openInApp() {
+        if format.isPDF, formChanged {
+            withCurrentFile { [weak self] file, _ in self?.open(inApp: file) }
+            return
+        }
         guard let target = namedCopy() else { return }
+        open(inApp: target)
+    }
+
+    private func open(inApp target: URL) {
         let app = format.isPDF
             ? NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.Preview")
             : NSWorkspace.shared.urlForApplication(toOpen: target)
@@ -989,7 +1100,19 @@ final class TuffPDFView: PDFView {
         }
     }
 
+    /// A form field is being typed in (its editor is inside the view).
+    var isEditingField: Bool {
+        guard let responder = window?.firstResponder as? NSView else { return false }
+        return responder !== self && responder.isDescendant(of: self)
+    }
+
+    override func keyDown(with event: NSEvent) {
+        viewer?.willInteract()
+        super.keyDown(with: event)
+    }
+
     override func mouseDown(with event: NSEvent) {
+        viewer?.willInteract()
         if let tab = viewer?.tab { tab.browser?.pageWasClicked(tab) }
         guard handTool, let clip = scrollView?.contentView else { return super.mouseDown(with: event) }
         dragStart = (event.locationInWindow, clip.bounds.origin)

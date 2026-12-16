@@ -1,5 +1,6 @@
 #if DEBUG
 import AppKit
+import PDFKit
 import SwiftUI
 import WebKit
 
@@ -494,7 +495,8 @@ enum DebugHooks {
         case "pdf":
             // pdf sidebar|more|zoommenu|close|rotate|log, pdf zoom <level|fit|width|auto>,
             // pdf find <text>, pdf page <n>, pdf scroll <page|vertical|horizontal>,
-            // pdf spreads <none|odd|even>, pdf tool <hand|select>, pdf select <a-b>
+            // pdf spreads <none|odd|even>, pdf tool <hand|select>, pdf select <a-b>,
+            // pdf form [file], pdf fill <field>=<text>, pdf save
             let words = argument.split(separator: " ", maxSplits: 1).map(String.init)
             let value = words.count > 1 ? words[1] : ""
             guard let pdf = state.selectedTab?.pdf else {
@@ -510,19 +512,38 @@ enum DebugHooks {
             case "close": pdf.dropdown = nil
             case "rotate": pdf.rotate(clockwise: true)
             case "props": pdf.showProperties()
-            case "export": pdf.exportPages()
-            case "present": pdf.startPresentation()
-            case "contents": pdf.sidebarPane = .outline
-            case "focus":
-                state.focusWebView()
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
-                    log("pdf focus inWindow=\(pdf.view.window === state.window) superview=\(pdf.view.superview != nil) responder=\(String(describing: state.window?.firstResponder))")
+            case "form":
+                // pdf form — the form's fields (value, and where they are in the window), and
+                // whether it counts as filled in; pdf form file — the file Save / Open in would use.
+                if value == "file" {
+                    pdf.withCurrentFile { file, written in
+                        let values = PDFDocument(url: file).map { PDFViewer.formValues(of: $0) } ?? []
+                        log("pdf form file=\(file.path) written=\(written) values=\(values)")
+                    }
+                    break
                 }
-            case "page": pdf.go(to: (Int(value) ?? 1) - 1)
-            case "scroll": pdf.setScrollMode(PDFViewer.ScrollMode(rawValue: value) ?? .vertical)
-            case "spreads": pdf.setSpreads(PDFViewer.Spreads(rawValue: value) ?? .none)
-            case "tool": pdf.setTool(value == "hand" ? .hand : .select)
-            case "select": pdf.selectedPages = Set(PageRanges.parse(value, count: pdf.pageCount) ?? [])
+                var fields: [String] = []
+                if let document = pdf.document {
+                    for index in 0..<document.pageCount {
+                        guard let page = document.page(at: index) else { continue }
+                        for a in page.annotations where a.type == "Widget" {
+                            let inView = pdf.view.convert(a.bounds, from: page)
+                            let inWindow = pdf.view.convert(inView, to: nil)
+                            fields.append("\(a.fieldName ?? "-")=\(a.widgetStringValue ?? "")|\(a.buttonWidgetState.rawValue) at \(Int(inWindow.midX)),\(Int(inWindow.midY))")
+                        }
+                    }
+                }
+                log("pdf form changed=\(pdf.formChanged) editing=\(pdf.view.isEditingField) \(fields)")
+            case "save": pdf.saveCopy()
+            case "fill":
+                // pdf fill <field>=<text> — as if typed into that form field.
+                let parts = value.split(separator: "=", maxSplits: 1).map(String.init)
+                pdf.willInteract()
+                let field = (0..<(pdf.document?.pageCount ?? 0)).lazy
+                    .flatMap { pdf.document?.page(at: $0)?.annotations ?? [] }
+                    .first { $0.fieldName == parts.first }
+                field?.widgetStringValue = parts.count > 1 ? parts[1] : ""
+                log("pdf fill \(field == nil ? "no such field" : "done") changed=\(pdf.formChanged)")
             case "find":
                 state.findVisible = true
                 pdf.find(value)

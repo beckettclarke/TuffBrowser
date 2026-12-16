@@ -644,6 +644,8 @@ final class Tab: NSObject, Identifiable {
     /// ones too). Read in a world of Tuff's own, so the page can't change the answer. A page that
     /// never answers (hung) never calls back, so it isn't unloaded behind the user's back either.
     func checkUnsavedInput(_ completion: @escaping (UnsavedInput) -> Void) {
+        // A PDF form filled in here is kept like text typed into a page's fields.
+        if pdf?.formChanged == true { completion(.fields); return }
         guard let webView, !awaitingExtension else { completion(.none); return }
         Self.checkUnsavedInput(in: webView, completion)
     }
