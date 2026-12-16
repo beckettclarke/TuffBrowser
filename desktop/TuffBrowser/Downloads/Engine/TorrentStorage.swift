@@ -10,6 +10,12 @@ final class TorrentStorage {
     private let lock = NSRecursiveLock()
     private var fds: [Int: (fd: Int32, writable: Bool)] = [:]
     private var partsFD: Int32 = -1
+    /// Files this torrent has written to, so given the quarantine flag (once per file).
+    private var marked = Set<Int>()
+    /// Files that are whole on disk. Not flagged when a piece they share with another file is
+    /// written again: if they came from the torrent they were flagged as they arrived, and if they
+    /// were already there when it was added (the user's own files) they aren't from the internet.
+    var whole = Set<Int>()
 
     /// Renamed files (relative path under the content folder) and a renamed top level.
     var renamed: [Int: [String]] = [:]
@@ -68,6 +74,10 @@ final class TorrentStorage {
             let existed = FileManager.default.fileExists(atPath: url.path)
             fd = open(url.path, O_RDWR | O_CREAT, 0o644)
             if fd >= 0, !existed, preallocate { Self.allocate(fd, info.files[i].length) }
+            // Data from the torrent is about to go in: flag the file before any of it can be
+            // opened, under its final name or its ".part" one (the flag stays through the rename).
+            // Files that were already whole on disk (seeding the user's own files) are never written.
+            if fd >= 0, !whole.contains(i), marked.insert(i).inserted { Self.markDownloaded(url) }
         } else {
             fd = open(url.path, O_RDONLY)
             if fd < 0, errno == ENOENT { return nil }
@@ -91,6 +101,23 @@ final class TorrentStorage {
         var store = fstore_t(fst_flags: UInt32(F_ALLOCATEALL), fst_posmode: F_PEOFPOSMODE, fst_offset: 0, fst_length: off_t(length), fst_bytesalloc: 0)
         _ = fcntl(fd, F_PREALLOCATE, &store)
         ftruncate(fd, off_t(length))
+    }
+
+    /// Gives a file Gatekeeper's "downloaded from the internet" flag, as web downloads get
+    /// (`DownloadManager.markQuarantined`), so macOS checks an app, installer or script from a
+    /// torrent before it first opens. Tuff isn't sandboxed, so nothing adds the flag for it.
+    /// A flag the file already has (from an earlier run) is kept. Foundation only: the string
+    /// values are LaunchServices' `kLSQuarantine…` constants.
+    static func markDownloaded(_ file: URL) {
+        var url = file
+        if let existing = try? url.resourceValues(forKeys: [.quarantinePropertiesKey]).quarantineProperties,
+           !existing.isEmpty { return }
+        var values = URLResourceValues()
+        values.quarantineProperties = [
+            "LSQuarantineType": "LSQuarantineTypeOtherDownload",
+            "LSQuarantineAgentName": "Tuff",
+        ]
+        try? url.setResourceValues(values)
     }
 
     static func error(_ what: String) -> TorrentError {
@@ -248,6 +275,7 @@ final class TorrentStorage {
         defer { lock.unlock() }
         guard info.files.indices.contains(i) else { return }
         let f = info.files[i]
+        whole.insert(i)
         if incomplete.remove(i) != nil, !suffix.isEmpty {
             if let entry = fds.removeValue(forKey: i) { fsync(entry.fd); close(entry.fd) }
             let from = url(ofFile: i).appendingPathExtension(String(suffix.dropFirst()))
@@ -262,7 +290,10 @@ final class TorrentStorage {
         }
         if let link = f.symlink, !link.isEmpty, !FileManager.default.fileExists(atPath: target.path) {
             try? FileManager.default.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
-            let destination = link.reduce(contentURL) { $0.appendingPathComponent($1) }
+            let destination = link.reduce(contentURL) { $0.appendingPathComponent($1) }.standardizedFileURL
+            // Never out of the torrent's folder (`clean` already drops "/" and ".." from each part).
+            let root = contentURL.standardizedFileURL.path
+            guard !info.isSingleFile, destination.path.hasPrefix(root + "/") else { return }
             try? FileManager.default.createSymbolicLink(at: target, withDestinationURL: destination)
         }
     }

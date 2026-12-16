@@ -144,7 +144,9 @@ final class Torrent {
         let settings = session.settings
         let skipped = Set(filePriority.indices.filter { filePriority[$0] == 0 })
         let incomplete = Set(info.files.indices.filter { !info.files[$0].isPad && !fileComplete($0) })
+        let whole = Set(info.files.indices).subtracting(incomplete)
         storage.locked {
+            $0.whole = whole
             $0.preallocate = settings.preallocate
             $0.usePartsFile = settings.partFile
             $0.skipped = skipped

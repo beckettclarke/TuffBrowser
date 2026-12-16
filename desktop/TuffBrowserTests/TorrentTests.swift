@@ -74,6 +74,49 @@ final class TorrentTests: XCTestCase {
         }
     }
 
+    /// Files that arrive from a torrent carry Gatekeeper's quarantine flag from their first byte
+    /// (through the ".part" rename); the user's own files it seeds, and files already whole, don't.
+    func testDownloadedFilesAreQuarantinedButOwnFilesAreNot() throws {
+        let dir = try makeContent()
+        let root = dir.deletingLastPathComponent()
+        defer { try? FileManager.default.removeItem(at: root) }
+        var creator = TorrentCreator(path: dir)
+        creator.format = .v1
+        creator.pieceLength = 16 * 1024
+        let info = try XCTUnwrap(try TorrentSource.load(torrent: try creator.create(progress: { _ in }, cancelled: { false })).info)
+        func quarantined(_ url: URL) -> Bool {
+            !(((try? url.resourceValues(forKeys: [.quarantinePropertiesKey]))?.quarantineProperties ?? [:]).isEmpty)
+        }
+        // Seeding what the user made: every piece is read, nothing is written or flagged.
+        let own = TorrentStorage(info: info, base: root)
+        for piece in 0..<info.pieceCount { XCTAssertTrue(own.verify(piece)) }
+        own.closeAll()
+        for i in info.files.indices where !info.files[i].isPad { XCTAssertFalse(quarantined(own.url(ofFile: i))) }
+
+        // Downloading the same torrent elsewhere, with the ".part" suffix.
+        let other = root.appendingPathComponent("download")
+        let storage = TorrentStorage(info: info, base: other)
+        let files = info.files.indices.filter { !info.files[$0].isPad }
+        storage.locked { $0.suffix = ".part"; $0.incomplete = Set(files) }
+        let wholeFile = try XCTUnwrap(files.first { info.files[$0].path.last == "c.txt" })
+        let c = info.files[wholeFile]
+        // c.txt is already there in full: rewriting the piece it shares mustn't flag it.
+        try FileManager.default.createDirectory(at: storage.url(ofFile: wholeFile, final: true).deletingLastPathComponent(), withIntermediateDirectories: true)
+        try own.read(at: c.offset, length: Int(c.length)).write(to: storage.url(ofFile: wholeFile, final: true))
+        storage.locked { $0.incomplete.remove(wholeFile); $0.whole = [wholeFile] }
+        for piece in 0..<info.pieceCount {
+            try storage.write(own.readPiece(piece)!, at: Int64(piece) * Int64(info.pieceLength))
+        }
+        for i in files where i != wholeFile {
+            XCTAssertTrue(quarantined(storage.url(ofFile: i)), "\(info.files[i].path) while downloading")
+            storage.finish(file: i)
+            XCTAssertTrue(quarantined(storage.url(ofFile: i)), "\(info.files[i].path) when done")
+        }
+        storage.closeAll()
+        XCTAssertFalse(quarantined(storage.url(ofFile: wholeFile)))
+        XCTAssertFalse(quarantined(own.url(ofFile: wholeFile)))
+    }
+
     func testPieceLayersAreCheckedAgainstTheRoot() throws {
         let dir = try makeContent()
         defer { try? FileManager.default.removeItem(at: dir.deletingLastPathComponent()) }
