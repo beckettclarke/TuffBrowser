@@ -63,13 +63,30 @@ struct FilterListParser {
     private var specificExceptions: [String: [DomainException]] = [:]
     private var badFilters = Set<String>()
     private var stats = Result(lists: [])
+    /// Generic hiding by class and id goes to the script (`GenericHiding`); false keeps all of
+    /// it in the lists (a handful of the user's own rules, `UserFilters`).
+    private var scriptedGenericHiding = true
+    /// Why the last line left out was left out (for `problems(in:)`).
+    private var skipReason: String?
+
+    private mutating func skip(_ reason: @autoclosure () -> String) {
+        stats.skipped += 1
+        // Only one line at a time is ever asked about; the big lists needn't build the text.
+        if reportsReasons { skipReason = reason() }
+    }
+    private var reportsReasons = false
+
+    static let styleAboveSubjectReason = "Hiding that tests [style] above the element is left out: it slows every page"
 
     // MARK: Entry point
 
     /// `validSelectors` filters the element-hiding selectors (WebKit drops a whole batch of
     /// selectors when one of them is invalid CSS); it gets them all at once.
-    static func parse(_ texts: [String], validSelectors: ([String]) -> Set<String>) -> Result {
+    static func parse(
+        _ texts: [String], scriptedGenericHiding: Bool = true, validSelectors: ([String]) -> Set<String>
+    ) -> Result {
         var parser = FilterListParser()
+        parser.scriptedGenericHiding = scriptedGenericHiding
         var lines: [Substring] = []
         for text in texts { lines += preprocess(text) }
         // $badfilter cancels another filter; collect them first.
@@ -78,6 +95,60 @@ struct FilterListParser {
         }
         for line in lines { parser.add(line) }
         return parser.finish(validSelectors: validSelectors)
+    }
+
+    // MARK: Checking the user's own rules
+
+    /// A line of the user's rules that Tuff can't use, and why.
+    struct Problem: Equatable, Codable, Hashable {
+        /// From 1.
+        var line: Int
+        var text: String
+        var reason: String
+    }
+
+    /// The lines of `text` that would be left out, each on its own (blank lines, `!` comments
+    /// and `[Adblock]` headers aren't rules). What a whole list says about a line (a selector
+    /// WebKit's CSS parser refuses, a rule WebKit won't compile) is found when it's built.
+    static func problems(in text: String) -> [Problem] {
+        var problems: [Problem] = []
+        let badFilters = Set(preprocess(text).filter { $0.contains("badfilter") }.compactMap(normalizedBadFilter))
+        for (index, raw) in text.split(separator: "\n", omittingEmptySubsequences: false).enumerated() {
+            let line = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            if line.isEmpty || line.hasPrefix("!") || line.hasPrefix("[") { continue }
+            if let reason = problem(with: line[...], badFilters: badFilters) {
+                problems.append(Problem(line: index + 1, text: line, reason: reason))
+            }
+        }
+        return problems
+    }
+
+    /// The selector of a `##` / `#@#` line; nil for any other.
+    static func hidingSelector(of line: Substring) -> String? {
+        guard let marker = cosmeticMarker(in: line), line[marker] == "##" || line[marker] == "#@#" else { return nil }
+        return String(line[marker.upperBound...])
+    }
+
+    private static func problem(with line: Substring, badFilters: Set<String>) -> String? {
+        if line.hasPrefix("#"), cosmeticMarker(in: line) == nil { return "A comment starts with !, not #" }
+        if line.contains("badfilter") { return nil }
+        var parser = FilterListParser()
+        parser.reportsReasons = true
+        parser.badFilters = badFilters
+        if let marker = cosmeticMarker(in: line) {
+            let selector = String(line[marker.upperBound...])
+            if line[..<marker.lowerBound].isEmpty, line[marker] == "##", readsStyleAttributeAboveSubject(selector) {
+                return styleAboveSubjectReason
+            }
+            parser.addCosmetic(line, marker: marker)
+        } else {
+            var pattern = line.hasPrefix("@@") ? line.dropFirst(2) : line
+            if !pattern.hasPrefix("/"), let dollar = pattern.lastIndex(of: "$") { pattern = pattern[..<dollar] }
+            if pattern.contains(where: \.isWhitespace) { return "Not a rule: an address pattern has no spaces" }
+            parser.addNetwork(line)
+        }
+        guard parser.stats.skipped > 0 else { return nil }
+        return parser.skipReason ?? "Tuff can’t use this rule"
     }
 
     // MARK: Preprocessing (`!#if` blocks)
@@ -155,13 +226,27 @@ struct FilterListParser {
         let selector = String(line[marker.upperBound...])
         guard kind == "##" || kind == "#@#", !selector.isEmpty, !selector.hasPrefix("+js("), !selector.hasPrefix("^"),
               !Self.proceduralMarkers.contains(where: selector.contains), Self.isASCII(selector) else {
-            stats.skipped += 1
+            if selector.hasPrefix("+js(") || kind.contains("%") {
+                skip("Scriptlets (+js) aren’t supported")
+            } else if kind.contains("?") {
+                skip("Procedural filters (#?#) aren’t supported")
+            } else if kind.contains("$") {
+                skip("Style filters (#$#) aren’t supported")
+            } else if selector.isEmpty {
+                skip("Nothing to hide after \(kind)")
+            } else if selector.hasPrefix("^") {
+                skip("HTML filters (##^) aren’t supported")
+            } else if !Self.isASCII(selector) {
+                skip("The selector has characters other than plain ASCII")
+            } else {
+                skip("Procedural selectors such as :has-text() aren’t supported")
+            }
             return
         }
         let parsedDomains = Self.domains(line[..<marker.lowerBound], separator: ",")
         let (included, excluded) = (parsedDomains.included, parsedDomains.excluded)
         if parsedDomains.unsupportedIncluded && included.isEmpty || parsedDomains.unsupportedExcluded {
-            stats.skipped += 1
+            skip("Sites can’t be written as name.* or with a path here")
             return
         }
         stats.cosmeticFilters += 1
@@ -211,7 +296,7 @@ struct FilterListParser {
         var text = line
         var isException = false
         if text.hasPrefix("@@") { isException = true; text = text.dropFirst(2) }
-        if badFilters.contains(String(line)) { stats.skipped += 1; return }
+        if badFilters.contains(String(line)) { skip("Turned off by a $badfilter rule"); return }
 
         // Options follow the last `$` — except inside a /regex/.
         var pattern = text
@@ -246,7 +331,7 @@ struct FilterListParser {
             case "match-case": caseSensitive = true
             case "important": isImportant = true
             case "generichide", "ghide", "elemhide", "ehide":
-                guard isException else { stats.skipped += 1; return }
+                guard isException else { skip("$\(option) only works in an @@ exception"); return }
                 hidingException = true
             default:
                 if option.hasPrefix("domain=") || option.hasPrefix("from=") {
@@ -255,12 +340,13 @@ struct FilterListParser {
                     (included, excluded, entities) = (parsed.included, parsed.excluded, parsed.entities)
                     unsupportedIncluded = parsed.unsupportedIncluded
                     if parsed.unsupportedExcluded || included.isEmpty && excluded.isEmpty && entities.isEmpty {
-                        stats.skipped += 1
+                        skip("Sites in domain= can’t be left out as name.* or with a path")
                         return
                     }
                 } else {
                     // redirect=, removeparam, csp=, header=, denyallow=, to=, method=, …
-                    stats.skipped += 1
+                    let name = option.split(separator: "=").first.map(String.init) ?? option
+                    skip("The $\(name) option isn’t supported")
                     return
                 }
             }
@@ -268,19 +354,27 @@ struct FilterListParser {
 
         // Exceptions that switch element hiding off for a site.
         if hidingException {
-            if !addHidingException(pattern, included: included + entities, excluded: excluded) { stats.skipped += 1 }
+            if !addHidingException(pattern, included: included + entities, excluded: excluded) {
+                skip("This exception names neither a site nor an address")
+            }
             if types.isEmpty { return }
         }
-        if unsupportedIncluded && included.isEmpty { stats.skipped += 1; return }
+        if unsupportedIncluded && included.isEmpty { skip("Sites in domain= can’t be name.* or have a path"); return }
         // An excluded site that isn't under an included one changes nothing.
         if !included.isEmpty {
             excluded = excluded.filter { site in included.contains { Self.domain($0, contains: site) } }
         }
         // WebKit can't make an exception for a site but not for its subdomain: one condition a
         // rule, and no way to undo an exception. Skipped whole, rather than widened.
-        if isException, !included.isEmpty, !excluded.isEmpty { stats.skipped += 1; return }
+        if isException, !included.isEmpty, !excluded.isEmpty {
+            skip("An exception can’t both name sites and leave some of their subdomains out")
+            return
+        }
 
-        guard let regexes = Self.urlRegexes(pattern) else { stats.skipped += 1; return }
+        guard let regexes = Self.urlRegexes(pattern) else {
+            skip("WebKit can’t match this address pattern (no |, {}, \\d or lookarounds in a /regex/, and only plain ASCII)")
+            return
+        }
 
         // `@@…$document`: nothing is blocked on matching pages.
         if isException, types.contains("document") {
@@ -296,7 +390,7 @@ struct FilterListParser {
         var resolved = types.isEmpty ? Set(Self.defaultTypes) : types
         resolved.subtract(negatedTypes)
         if types.isEmpty, !negatedTypes.isEmpty { resolved = Set(Self.defaultTypes).subtracting(negatedTypes) }
-        guard !resolved.isEmpty else { stats.skipped += 1; return }
+        guard !resolved.isEmpty else { skip("No kind of request is left for it to apply to"); return }
 
         let ifDomain = included.isEmpty ? [] : included.map { "*" + $0 }
         let unlessDomain = included.isEmpty && !excluded.isEmpty ? excluded.map { "*" + $0 } : []
@@ -633,14 +727,14 @@ struct FilterListParser {
         var keyedGeneric: [String: [GenericHiding.Entry]] = [:]
         var seen = Set<String>()
         for selector in genericSelectors where valid.contains(selector) && seen.insert(selector).inserted {
-            if Self.readsStyleAttributeAboveSubject(selector) { stats.skipped += 1; continue }
+            if Self.readsStyleAttributeAboveSubject(selector) { skip(Self.styleAboveSubjectReason); continue }
             let exceptions = genericSelectorExceptions[selector] ?? []
             let exclusions = genericExclusions[selector] ?? []
             if exceptions.isEmpty && exclusions.isEmpty {
                 plainGeneric.append(selector)
                 continue
             }
-            if let key = GenericHiding.key(of: selector) {
+            if scriptedGenericHiding, let key = GenericHiding.key(of: selector) {
                 // The script leaves the `$generichide` sites alone on its own. As rules these
                 // each carried all ~900 of those sites, and WebKit parsed every one of them
                 // again for every document.
@@ -663,7 +757,7 @@ struct FilterListParser {
         // applies those where a document uses them (`GenericHiding`): as a style sheet, WebKit
         // indexes every selector again for each frame of each page (13–17 ms a frame for ~13,000
         // of them).
-        let partition = GenericHiding.partition(plainGeneric)
+        let partition = scriptedGenericHiding ? GenericHiding.partition(plainGeneric) : GenericHiding.Partition(other: plainGeneric)
         stats.generic = partition.rules
         stats.generic.keyed.merge(keyedGeneric) { $0 + $1 }
         stats.generic.hideOffHosts = genericHideOff.sorted()

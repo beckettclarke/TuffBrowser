@@ -236,6 +236,7 @@ enum SettingsSearch {
              "clear remove delete sign out logins storage"),
         .row("Cache", .privacy, in: "Website data", named: "Empty cache", "clear cache storage"),
         .row("Block ads and trackers", .privacy, in: "Content blocking", "ad blocker adblock ublock tracking easylist filter lists"),
+        .row("My filter rules", .privacy, in: "My filter rules", "custom user own filters rules adblock ublock block hide exception allow whitelist @@ ## #@#"),
         .row("Upgrade to HTTPS", .privacy, in: "Security", "secure ssl tls https-first"),
         .row("Always use secure connections", .privacy, in: "Security", "https-only https-first secure ssl tls insecure http warning"),
         .row("Warn about fraudulent websites", .privacy, in: "Security", "phishing malware safe browsing fraud"),

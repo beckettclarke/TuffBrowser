@@ -63,15 +63,35 @@ final class ContentBlocker {
         var parserVersion: Int?
         /// The lists leave generic hiding by class and id to a script (`GenericHiding`).
         var generic: Bool?
+        /// `UserFilters.exceptionsKey` of the user's exceptions built into the lists.
+        var exceptions: String?
     }
 
+    /// The built-in lists.
     private var active: [WKContentRuleList] = []
+    /// The user's own rules and the regional lists, by slot (`user`, `region.<id>`): each is
+    /// compiled on its own, so changing one doesn't rebuild the others.
+    private var extra: [String: [WKContentRuleList]] = [:]
+    /// Every list a tab gets.
+    private var installed: [WKContentRuleList] { active + extra.keys.sorted().flatMap { extra[$0] ?? [] } }
     private let advanced = AdvancedContentBlocker()
     private let controllers = NSHashTable<WKUserContentController>.weakObjects()
     /// Controllers whose tab is showing a site the user allowed ads on (lists taken out).
     private let skipped = NSHashTable<WKUserContentController>.weakObjects()
     private var started = false
-    private var building = false
+    private var building = false {
+        didSet {
+            guard !building else { return }
+            if rebuildQueued {
+                rebuildQueued = false
+                DispatchQueue.main.async { [weak self] in self?.refreshIfNeeded(offline: true) }
+            } else {
+                UserFilters.shared.rebuildingForExceptions = false
+            }
+        }
+    }
+    /// A rebuild asked for while one was under way (the user's exceptions changed).
+    private var rebuildQueued = false
     private var timer: Timer?
 
     private var enabled: Bool { AppSettings.shared.privacy.blockAds }
@@ -89,6 +109,7 @@ final class ContentBlocker {
     private var advancedFolder: URL { folder.appendingPathComponent("Advanced", isDirectory: true) }
     private var savedURL: URL { folder.appendingPathComponent("compiled.json") }
     private lazy var store: WKContentRuleListStore? = WKContentRuleListStore(url: folder.appendingPathComponent("Compiled", isDirectory: true))
+    private var userRecordURL: URL { folder.appendingPathComponent("my-filters.json") }
 
     private var saved: Saved? {
         (try? Data(contentsOf: savedURL)).flatMap { try? JSONDecoder().decode(Saved.self, from: $0) }
@@ -101,7 +122,7 @@ final class ContentBlocker {
         start()
         controllers.add(controller)
         advanced.attach(controller)
-        if enabled { active.forEach(controller.add) }
+        if enabled { installed.forEach(controller.add) }
     }
 
     /// Before a frame inside a tab's page navigates (`AdvancedContentBlocker.prepareFrame`).
@@ -120,10 +141,10 @@ final class ContentBlocker {
         advanced.prepare(controller, for: url)
         let allowed = isAllowed(host: url.host)
         if allowed, !skipped.contains(controller) {
-            active.forEach(controller.remove)
+            installed.forEach(controller.remove)
             skipped.add(controller)
         } else if !allowed, skipped.contains(controller) {
-            active.forEach(controller.add)
+            installed.forEach(controller.add)
             skipped.remove(controller)
         }
     }
@@ -133,7 +154,7 @@ final class ContentBlocker {
     #if DEBUG
     /// What a tab carries of the blocker, for `blockerscripts` in a debug script.
     func debugSummary(of controller: WKUserContentController) -> String {
-        "lists=\(skipped.contains(controller) ? 0 : active.count) scripts=[\(advanced.debugNames(of: controller).joined(separator: ","))] generic=\(advanced.hasGeneric)"
+        "lists=\(skipped.contains(controller) ? 0 : installed.count) scripts=[\(advanced.debugNames(of: controller).joined(separator: ","))] generic=\(advanced.hasGeneric)"
     }
     #endif
 
@@ -187,12 +208,12 @@ final class ContentBlocker {
             lastEnabled = enabled
             if enabled {
                 for controller in controllers.allObjects where !skipped.contains(controller) {
-                    active.forEach(controller.remove)
-                    active.forEach(controller.add)
+                    installed.forEach(controller.remove)
+                    installed.forEach(controller.add)
                 }
                 refreshIfNeeded(force: cookieBannersChanged)
             } else {
-                for controller in controllers.allObjects { active.forEach(controller.remove) }
+                for controller in controllers.allObjects { installed.forEach(controller.remove) }
                 skipped.removeAllObjects()
             }
         } else if cookieBannersChanged, enabled {
@@ -201,12 +222,21 @@ final class ContentBlocker {
     }
 
     private func activate(_ lists: [WKContentRuleList]) {
-        let old = active
-        active = lists
+        replaceLists { active = lists }
+    }
+
+    /// Makes a change to the lists in use and passes it on to every tab: the lists that went
+    /// out come off, the new ones go on, and the rest stay as they are.
+    private func replaceLists(_ change: () -> Void) {
+        let old = installed
+        change()
+        let new = installed
         guard enabled else { return }
-        for controller in controllers.allObjects {
-            old.forEach(controller.remove)
-            if !skipped.contains(controller) { lists.forEach(controller.add) }
+        let removed = old.filter { list in !new.contains { $0 === list } }
+        let added = new.filter { list in !old.contains { $0 === list } }
+        for controller in controllers.allObjects where !skipped.contains(controller) {
+            removed.forEach(controller.remove)
+            added.forEach(controller.add)
         }
     }
 
@@ -216,7 +246,7 @@ final class ContentBlocker {
         let files = FileManager.default
         let legacy = Paths.appSupport.appendingPathComponent("ContentRuleLists", isDirectory: true)
         let compiled = folder.appendingPathComponent("Compiled", isDirectory: true)
-        let live = Set(saved?.identifiers ?? [])
+        let live = Set((saved?.identifiers ?? []) + (userRecord?.identifiers ?? []))
         Self.cleanupQueue.async {
             try? files.removeItem(at: legacy)
             guard !live.isEmpty, let enumerator = files.enumerator(
@@ -225,8 +255,7 @@ final class ContentBlocker {
             for case let url as URL in enumerator {
                 guard (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true else { continue }
                 let name = url.lastPathComponent
-                let owned = name.hasPrefix("tuff.blocker.") || name.hasPrefix("tuff.ubo.")
-                    || name.hasPrefix("ContentRuleList-tuff.blocker.") || name.hasPrefix("ContentRuleList-tuff.ubo.")
+                let owned = ["tuff.blocker.", "tuff.ubo.", "tuff.user."].contains { name.hasPrefix($0) || name.hasPrefix("ContentRuleList-" + $0) }
                 guard owned else { continue }
                 let current = live.contains { name == $0 || name == "ContentRuleList-" + $0 || name.contains($0 + ".") }
                 if !current { try? files.removeItem(at: url) }
@@ -256,6 +285,7 @@ final class ContentBlocker {
             scriptsRead = true
             finish()
         }
+        startUserFilters()
         if let saved, let store {
             lookUp(saved.identifiers, in: store) { [weak self] lists in
                 guard let self else { return }
@@ -274,33 +304,60 @@ final class ContentBlocker {
 
     /// Downloads the lists when they're missing or older than `refreshInterval`, and rebuilds
     /// when the compiled lists don't match them.
-    func refreshIfNeeded(force: Bool = false) {
-        guard enabled, !building else { return }
+    /// `offline`: from the cached copies of the lists, without fetching them (the user's
+    /// exceptions changed).
+    func refreshIfNeeded(force: Bool = false, offline: Bool = false) {
+        guard enabled else {
+            UserFilters.shared.rebuildingForExceptions = false
+            return
+        }
+        guard !building else {
+            if offline { rebuildQueued = true }
+            return
+        }
         let stale = force || active.isEmpty || saved.map {
             $0.fingerprint.isEmpty || $0.parserVersion != FilterListParser.version
                 || Date().timeIntervalSince($0.updated) > Self.refreshInterval
         } ?? true
-        guard stale else { return }
+        // The user's exceptions go into every list; when they changed, the lists are built again
+        // from the copies on disk.
+        let exceptions = UserFilters.shared.appliedExceptions
+        let exceptionsChanged = saved.map { ($0.exceptions ?? "") != UserFilters.exceptionsKey(exceptions) } ?? false
+        guard stale || exceptionsChanged else {
+            UserFilters.shared.rebuildingForExceptions = false
+            return
+        }
+        let offline = offline || !stale
+        // A rebuild from the cached copies doesn't count as checking for new ones.
+        let checked = offline ? (saved?.updated ?? .distantPast) : Date()
         building = true
         Task.detached(priority: .utility) { [weak self] in
             guard let self else { return }
-            async let advancedSources = AdvancedContentBlocker.download()
-            let texts = await self.download()
-            let fingerprint = Self.fingerprint(texts)
+            async let advancedSources = Self.advancedSources(offline: offline)
+            var texts = await self.download(offline: offline)
+            if !texts.isEmpty, !exceptions.isEmpty { texts.append(exceptions) }
+            let all = texts
+            let fingerprint = Self.fingerprint(all)
             if let sources = await advancedSources {
                 await MainActor.run { self.advanced.activate(sources) }
             }
-            await MainActor.run { self.build(from: texts, fingerprint: fingerprint) }
+            await MainActor.run {
+                self.build(from: all, fingerprint: fingerprint, exceptions: UserFilters.exceptionsKey(exceptions), checked: checked)
+            }
         }
     }
 
+    private static func advancedSources(offline: Bool) async -> AdvancedContentBlocker.Sources? {
+        offline ? nil : await AdvancedContentBlocker.download()
+    }
+
     /// The lists' text, from the network when it can be had and the cached copy otherwise.
-    private func download() async -> [String] {
+    private func download(offline: Bool = false) async -> [String] {
         var texts: [String] = []
         let chosen = await MainActor.run { self.activeLists }
         for list in chosen {
             let file = listsFolder.appendingPathComponent(list.id + ".txt")
-            if let text = await fetch(list.url, depth: 0) {
+            if !offline, let text = await fetch(list.url, depth: 0) {
                 try? text.write(to: file, atomically: true, encoding: .utf8)
                 texts.append(text)
             } else if let cached = try? String(contentsOf: file, encoding: .utf8) {
@@ -331,12 +388,15 @@ final class ContentBlocker {
     }
 
     @MainActor
-    private func build(from texts: [String], fingerprint: String) {
+    private func build(from texts: [String], fingerprint: String, exceptions: String, checked: Date) {
         guard !texts.isEmpty, let store else { building = false; return }
         if let saved, saved.fingerprint == fingerprint, saved.parserVersion == FilterListParser.version, !active.isEmpty,
            saved.generic != true || advanced.hasGeneric {
             // Unchanged: just note that it was checked.
-            save(Saved(fingerprint: fingerprint, identifiers: saved.identifiers, updated: Date(), parserVersion: FilterListParser.version, generic: saved.generic))
+            save(Saved(
+                fingerprint: fingerprint, identifiers: saved.identifiers, updated: checked,
+                parserVersion: FilterListParser.version, generic: saved.generic, exceptions: exceptions
+            ))
             building = false
             return
         }
@@ -352,13 +412,15 @@ final class ContentBlocker {
                     let seconds = String(format: "%.1f", Date().timeIntervalSince(started))
                     NSLog("Tuff: content blocker translated \(result.networkFilters) network and \(result.cosmeticFilters) cosmetic filters (\(result.skipped) skipped) into \(result.webkitRules) rules in \(result.lists.count) lists (\(seconds)s)")
                     ExtensionManager.shared.trace("blocker: \(result.networkFilters) network + \(result.cosmeticFilters) cosmetic filters, \(result.skipped) skipped, \(result.webkitRules) rules in \(result.lists.count) lists (\(seconds)s)")
-                    self.compile(result.lists, generic: generic, fingerprint: fingerprint, in: store)
+                    self.compile(result.lists, generic: generic, fingerprint: fingerprint, exceptions: exceptions, checked: checked, in: store)
                 }
             }
         }
     }
 
-    private func compile(_ sources: [String], generic: String?, fingerprint: String, in store: WKContentRuleListStore) {
+    private func compile(
+        _ sources: [String], generic: String?, fingerprint: String, exceptions: String, checked: Date, in store: WKContentRuleListStore
+    ) {
         let started = Date()
         let prefix = "tuff.blocker.\(fingerprint.prefix(12))."
         guard !sources.isEmpty else { building = false; return }
@@ -383,8 +445,8 @@ final class ContentBlocker {
                 let identifiers = compiled.enumerated().compactMap { $0.element == nil ? nil : prefix + String($0.offset) }
                 // With a failure the fingerprint isn't kept, so the next check tries again.
                 self.save(Saved(
-                    fingerprint: failures.isEmpty ? fingerprint : "", identifiers: identifiers, updated: Date(),
-                    parserVersion: FilterListParser.version, generic: generic != nil
+                    fingerprint: failures.isEmpty ? fingerprint : "", identifiers: identifiers, updated: checked,
+                    parserVersion: FilterListParser.version, generic: generic != nil, exceptions: exceptions
                 ))
                 for identifier in old?.identifiers ?? [] where !identifiers.contains(identifier) {
                     store.removeContentRuleList(forIdentifier: identifier) { _ in }
@@ -430,15 +492,210 @@ final class ContentBlocker {
     }
 }
 
+// MARK: - The user's own rules
+
+extension ContentBlocker {
+    /// What the user's rules were last compiled into (`my-filters.json` beside the lists).
+    struct UserRecord: Codable {
+        /// `UserFilters.key` of the text compiled.
+        var source: String
+        var identifiers: [String]
+        var problems: [FilterListParser.Problem]
+        /// The exception lines that compiled, which the other lists carry too.
+        var exceptions: String
+    }
+
+    var userRecord: UserRecord? {
+        (try? Data(contentsOf: userRecordURL)).flatMap { try? JSONDecoder().decode(UserRecord.self, from: $0) }
+    }
+
+    /// At launch: the user's list as it was compiled, or compiled again if the file changed
+    /// meanwhile (a restored backup).
+    func startUserFilters() {
+        let filters = UserFilters.shared
+        let text = filters.text
+        let record = userRecord
+        if let record, record.source == UserFilters.key(text) {
+            filters.appliedExceptions = record.exceptions
+            filters.problems = record.problems
+            guard let store, !record.identifiers.isEmpty else { return }
+            lookUpUserLists(record.identifiers, in: store) { [weak self] lists in
+                guard let self else { return }
+                if let lists {
+                    self.replaceLists { self.extra["user"] = lists }
+                } else {
+                    self.compileUserFilters(text)
+                }
+            }
+        } else if !text.trimmed.isEmpty || record != nil {
+            filters.appliedExceptions = record?.exceptions ?? ""
+            compileUserFilters(text)
+        }
+    }
+
+    private func lookUpUserLists(_ identifiers: [String], in store: WKContentRuleListStore, completion: @escaping ([WKContentRuleList]?) -> Void) {
+        var found: [WKContentRuleList?] = Array(repeating: nil, count: identifiers.count)
+        var remaining = identifiers.count
+        for (index, identifier) in identifiers.enumerated() {
+            store.lookUpContentRuleList(forIdentifier: identifier) { list, _ in
+                found[index] = list
+                remaining -= 1
+                if remaining == 0 { completion(found.contains { $0 == nil } ? nil : found.compactMap { $0 }) }
+            }
+        }
+    }
+
+    /// Saves the user's rules and compiles them into their own list. Lines Tuff can't use are
+    /// left out and listed (`UserFilters.problems`). When the exceptions among them change, the
+    /// other lists are built again with them, from their copies on disk.
+    func applyUserFilters(_ text: String) {
+        let filters = UserFilters.shared
+        guard filters.write(text) else {
+            filters.state = .failed("Couldn’t save the rules.")
+            return
+        }
+        compileUserFilters(text)
+    }
+
+    private func compileUserFilters(_ text: String) {
+        let filters = UserFilters.shared
+        filters.generation += 1
+        let generation = filters.generation
+        filters.state = .applying
+        let source = UserFilters.key(text)
+        let old = userRecord
+        guard !text.trimmed.isEmpty else {
+            finishUserFilters(lists: [], record: nil, problems: [], generation: generation, replacing: old)
+            return
+        }
+        let lineProblems = FilterListParser.problems(in: text)
+        var usable = text.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+        for problem in lineProblems { usable[problem.line - 1] = "" }
+        let usableLines = usable
+        guard let store else {
+            filters.state = .failed("The ad blocker’s storage couldn’t be opened.")
+            return
+        }
+        SelectorValidator.shared.prepare {
+            Task.detached(priority: .userInitiated) {
+                var problems = lineProblems
+                var lines = usableLines
+                // Selectors WebKit's CSS parser refuses would take the rest of their batch down.
+                var invalid = Set<String>()
+                var result = FilterListParser.parse([lines.joined(separator: "\n")], scriptedGenericHiding: false) { selectors in
+                    let valid = SelectorValidator.shared.validSync(selectors)
+                    invalid = Set(selectors).subtracting(valid)
+                    return valid
+                }
+                if !invalid.isEmpty {
+                    for (index, line) in lines.enumerated() {
+                        guard let selector = FilterListParser.hidingSelector(of: line.trimmingCharacters(in: .whitespaces)[...]),
+                              invalid.contains(selector) else { continue }
+                        problems.append(.init(line: index + 1, text: line.trimmed, reason: "Not a selector WebKit understands"))
+                        lines[index] = ""
+                    }
+                }
+                let prefix = "tuff.user.\(source.prefix(12))."
+                var compiled = await Self.compileAll(result.lists, prefix: prefix, in: store)
+                if compiled == nil {
+                    // WebKit refused the list: find the lines it refuses, each on its own, and leave them out.
+                    for (index, line) in lines.enumerated() where !line.trimmed.isEmpty && !line.trimmed.hasPrefix("!") {
+                        let alone = FilterListParser.parse([line], scriptedGenericHiding: false) { Set($0) }
+                        guard !alone.lists.isEmpty else { continue }
+                        if await Self.compileAll(alone.lists, prefix: "tuff.user.check.", in: store, keep: false) == nil {
+                            problems.append(.init(line: index + 1, text: line.trimmed, reason: "WebKit couldn’t compile this rule"))
+                            lines[index] = ""
+                        }
+                    }
+                    result = FilterListParser.parse([lines.joined(separator: "\n")], scriptedGenericHiding: false) { Set($0) }
+                    compiled = await Self.compileAll(result.lists, prefix: prefix, in: store)
+                }
+                let exceptions = UserFilters.exceptionLines(of: lines.joined(separator: "\n"))
+                let lists = compiled ?? []
+                let record = UserRecord(
+                    source: source, identifiers: lists.indices.map { prefix + String($0) },
+                    problems: problems.sorted { $0.line < $1.line }, exceptions: exceptions
+                )
+                let failed = compiled == nil
+                await MainActor.run {
+                    if failed {
+                        filters.problems = record.problems
+                        filters.state = .failed("WebKit couldn’t compile these rules.")
+                        return
+                    }
+                    self.finishUserFilters(lists: lists, record: record, problems: record.problems, generation: generation, replacing: old)
+                }
+            }
+        }
+    }
+
+    private func finishUserFilters(
+        lists: [WKContentRuleList], record: UserRecord?, problems: [FilterListParser.Problem], generation: Int, replacing old: UserRecord?
+    ) {
+        let filters = UserFilters.shared
+        guard filters.generation == generation else { return }
+        replaceLists { extra["user"] = lists.isEmpty ? nil : lists }
+        if let record, let data = try? JSONEncoder().encode(record) {
+            try? data.write(to: userRecordURL, options: .atomic)
+        } else {
+            try? FileManager.default.removeItem(at: userRecordURL)
+        }
+        let current = Set(record?.identifiers ?? [])
+        for identifier in old?.identifiers ?? [] where !current.contains(identifier) {
+            store?.removeContentRuleList(forIdentifier: identifier) { _ in }
+        }
+        filters.problems = problems
+        filters.state = .applied
+        let exceptions = record?.exceptions ?? ""
+        if exceptions != filters.appliedExceptions {
+            filters.appliedExceptions = exceptions
+            // Built again with them; tabs keep the lists they have until then.
+            filters.rebuildingForExceptions = enabled
+            refreshIfNeeded(offline: true)
+        }
+    }
+
+    /// Compiles `sources` as `prefix` + index; nil if WebKit refused any of them. With `keep`
+    /// false they're removed again (a trial).
+    private static func compileAll(_ sources: [String], prefix: String, in store: WKContentRuleListStore, keep: Bool = true) async -> [WKContentRuleList]? {
+        var lists: [WKContentRuleList] = []
+        for (index, source) in sources.enumerated() {
+            let identifier = prefix + String(index)
+            let list: WKContentRuleList? = await withCheckedContinuation { continuation in
+                DispatchQueue.main.async {
+                    store.compileContentRuleList(forIdentifier: identifier, encodedContentRuleList: source) { list, _ in
+                        continuation.resume(returning: list)
+                    }
+                }
+            }
+            guard let list else { return nil }
+            if !keep {
+                await withCheckedContinuation { continuation in
+                    DispatchQueue.main.async {
+                        store.removeContentRuleList(forIdentifier: identifier) { _ in continuation.resume() }
+                    }
+                }
+            }
+            lists.append(list)
+        }
+        return lists
+    }
+}
+
 /// Checks element-hiding selectors with WebKit's own CSS parser: one invalid selector would
 /// make WebKit drop the whole batch it was grouped with.
 final class SelectorValidator {
     static let shared = SelectorValidator()
     private var webView: WKWebView?
+    /// Builds that have asked for the web view and not used it yet (the built-in lists and the
+    /// user's own rules can be built at the same time).
+    private var holds = 0
 
-    /// Creates the (main-thread) web view used for checking.
+    /// Creates the (main-thread) web view used for checking. Each call is followed by one
+    /// `validSync`, which lets it go.
     func prepare(_ then: @escaping () -> Void) {
         DispatchQueue.main.async {
+            self.holds += 1
             if self.webView == nil {
                 let configuration = WKWebViewConfiguration()
                 configuration.websiteDataStore = .nonPersistent()
@@ -451,7 +708,10 @@ final class SelectorValidator {
 
     /// Called off the main thread; waits for the main thread to check them.
     func validSync(_ selectors: [String]) -> Set<String> {
-        guard !selectors.isEmpty else { return [] }
+        guard !selectors.isEmpty else {
+            DispatchQueue.main.async { self.release() }
+            return []
+        }
         let semaphore = DispatchSemaphore(value: 0)
         var valid = Set(selectors)
         DispatchQueue.main.async {
@@ -467,8 +727,13 @@ final class SelectorValidator {
             }
         }
         _ = semaphore.wait(timeout: .now() + 60)
-        // Done with it until the next build.
-        DispatchQueue.main.async { self.webView = nil }
+        DispatchQueue.main.async { self.release() }
         return valid
+    }
+
+    /// Done with it until the next build.
+    private func release() {
+        holds = max(0, holds - 1)
+        if holds == 0 { webView = nil }
     }
 }

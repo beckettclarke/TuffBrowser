@@ -975,6 +975,14 @@ enum DebugHooks {
                 ContentBlocker.shared.toggleAllowed(host: host, reloading: state.selectedTab)
             }
             log("blocker enabled=\(AppSettings.shared.privacy.blockAds) allowed=\(AppSettings.shared.privacy.adBlockAllowlist)")
+        case "myfilters":
+            // myfilters set <rules, lines split by \n> | status — the user's own rules (Settings → Privacy).
+            let filters = UserFilters.shared
+            if argument.hasPrefix("set ") {
+                ContentBlocker.shared.applyUserFilters(String(argument.dropFirst(4)).replacingOccurrences(of: "\\n", with: "\n"))
+            }
+            let problems = filters.problems.map { "\($0.line): \($0.text) — \($0.reason)" }
+            log("myfilters state=\(filters.state) rebuilding=\(filters.rebuildingForExceptions) exceptions=\(filters.appliedExceptions.debugDescription) problems=\(problems)")
         case "https":
             // https only|upgrade|off — "Always use secure connections", "Upgrade to HTTPS", or neither.
             // https status — what the selected tab shows. https proceed — its warning page's "Continue to Site".

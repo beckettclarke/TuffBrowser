@@ -91,6 +91,9 @@ Every frame of every page pays for what Tuff injects, on top of what WebKit cost
   all three bundles (+14 ms before the first paint; now +3). Checking a change to the guard: run the
   bundle with the guard and with it forced true over a few thousand hosts and compare the calls made.
   The scripts keep their big data arrays as `JSON.parse` strings (`compactingDataLiterals`).
+- **The user's own rules** (`Web/UserFilters.swift`, Settings → Privacy → My filter rules) are a rule list
+  of their own, but their `@@` / `#@#` lines also go into every other list: an `ignore-previous-rules`
+  only reaches rules in its own list, so an exception left only in the user's list undoes nothing built in.
 - **Site-bound hiding rules fire on document loads only** (`"resource-type": ["document"]`,
   `FilterListParser.domainTrigger`). As `url-filter: .*` rules on every load, each image / script /
   fetch ran through all ~11,000 of them: Speedometer NewsSite 3.5× slower, on a site none were for.

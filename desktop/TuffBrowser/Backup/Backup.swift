@@ -60,7 +60,7 @@ enum BackupItem: String, CaseIterable, Identifiable, Codable {
     /// Settings, open tabs and cookies live elsewhere or inside another item's file.
     var paths: [String] {
         switch self {
-        case .settings: ["custom-bangs.json"]
+        case .settings: ["custom-bangs.json", "my-filters.txt"]
         case .tabs, .cookies: []
         case .spaces: ["session.json", "SessionHistory", "link-routes.json"]
         case .bookmarks: ["bookmarks.json", "reading-list.json"]

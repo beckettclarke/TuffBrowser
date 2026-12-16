@@ -1160,6 +1160,8 @@ struct PrivacyPage: View {
                 }
             }
 
+            MyFiltersGroup()
+
             SettingsGroup(title: "Security") {
                 SwitchRow(title: "Upgrade to HTTPS", detail: "Try a secure connection for every site, and use an insecure one only when the site has nothing else.", isOn: $settings.privacy.upgradeToHTTPS)
                 SwitchRow(title: "Always use secure connections", detail: "Warn before opening a site that doesn’t support HTTPS.", isOn: $settings.privacy.httpsOnly)

@@ -138,6 +138,13 @@ enum WebAppMode {
     /// the copy is a clone, so it takes no space until one of them changes.
     private static func seedContentBlocker(_ app: WebAppConfig) {
         let fm = FileManager.default
+        // The user's own rules go with them: the lists carry their exceptions.
+        let rules = URL(fileURLWithPath: app.hostDataDir).appendingPathComponent("my-filters.txt")
+        let ownRules = app.dataDir.appendingPathComponent("my-filters.txt")
+        if (try? Data(contentsOf: rules)) != (try? Data(contentsOf: ownRules)) {
+            try? fm.removeItem(at: ownRules)
+            try? fm.copyItem(at: rules, to: ownRules)
+        }
         let source = URL(fileURLWithPath: app.hostDataDir).appendingPathComponent("ContentBlocker", isDirectory: true)
         let target = app.dataDir.appendingPathComponent("ContentBlocker", isDirectory: true)
         func stamp(_ folder: URL) -> Date? {
