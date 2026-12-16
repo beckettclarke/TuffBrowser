@@ -512,6 +512,19 @@ enum DebugHooks {
             case "close": pdf.dropdown = nil
             case "rotate": pdf.rotate(clockwise: true)
             case "props": pdf.showProperties()
+            case "export": pdf.exportPages()
+            case "present": pdf.startPresentation()
+            case "contents": pdf.sidebarPane = .outline
+            case "focus":
+                state.focusWebView()
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                    log("pdf focus inWindow=\(pdf.view.window === state.window) superview=\(pdf.view.superview != nil) responder=\(String(describing: state.window?.firstResponder))")
+                }
+            case "page": pdf.go(to: (Int(value) ?? 1) - 1)
+            case "scroll": pdf.setScrollMode(PDFViewer.ScrollMode(rawValue: value) ?? .vertical)
+            case "spreads": pdf.setSpreads(PDFViewer.Spreads(rawValue: value) ?? .none)
+            case "tool": pdf.setTool(value == "hand" ? .hand : .select)
+            case "select": pdf.selectedPages = Set(PageRanges.parse(value, count: pdf.pageCount) ?? [])
             case "form":
                 // pdf form — the form's fields (value, and where they are in the window), and
                 // whether it counts as filled in; pdf form file — the file Save / Open in would use.
