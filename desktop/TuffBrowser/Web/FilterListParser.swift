@@ -11,7 +11,7 @@ import Foundation
 /// filters and scriptlets are handled separately by `AdvancedContentBlocker`.
 struct FilterListParser {
     /// Bump when the output changes, so cached compiled lists are rebuilt.
-    static let version = 11
+    static let version = 12
 
     struct Result {
         /// Content rule lists as JSON, each under WebKit's 150,000-rule limit.
@@ -556,7 +556,8 @@ struct FilterListParser {
             var domain = part.trimmingCharacters(in: .whitespaces).lowercased()
             let negated = domain.hasPrefix("~")
             if negated { domain.removeFirst() }
-            guard !domain.isEmpty else { continue }
+            // `*##.ad` (AdGuard's way of saying every site) is a generic rule.
+            guard !domain.isEmpty, domain != "*" else { continue }
             if domain.hasSuffix(".*") || domain.contains("/") || !isASCII(domain[...]) {
                 if negated { unsupportedExcluded = true } else { unsupportedIncluded = true }
                 if !negated, domain.hasSuffix(".*"), let name = plainHost(Substring("||" + domain)) { entities.append(name) }
