@@ -1517,7 +1517,6 @@ final class ExtensionAPIBridge {
             )
         }
 
-        let date = since > 0 ? Date(timeIntervalSince1970: since / 1000) : .distantPast
         let stores = DataStores.all
         guard !dataTypes.isEmpty else { finish(nil); return }
         // Exclude installed extensions' own origins so removing Fetch caches / service workers
@@ -1526,30 +1525,124 @@ final class ExtensionAPIBridge {
         let originHosts = origins.map { Set($0.compactMap { URL(string: $0)?.host?.lowercased() }) }
         let excludedHosts = excludeOrigins.map { Set($0.compactMap { URL(string: $0)?.host?.lowercased() }) }
         let group = DispatchGroup()
+        if since > 0 {
+            removeBrowsingData(
+                types: dataTypes, since: Date(timeIntervalSince1970: since / 1000), stores: stores,
+                protectedHosts: protectedHosts, originHosts: originHosts, excludedHosts: excludedHosts, group: group
+            )
+            group.notify(queue: .main) { finish(nil) }
+            return
+        }
         for store in stores {
             group.enter()
             store.fetchDataRecords(ofTypes: dataTypes) { records in
-                let targets = records.filter { record in
-                    let name = record.displayName.lowercased()
-                    if protectedHosts.contains(name) || name.hasSuffix("-extension") { return false }
-                    if let originHosts, !originHosts.contains(where: { $0 == name || $0.hasSuffix("." + name) || name.hasSuffix("." + $0) }) {
-                        return false
-                    }
-                    if let excludedHosts, excludedHosts.contains(where: { $0 == name || $0.hasSuffix("." + name) || name.hasSuffix("." + $0) }) {
-                        return false
-                    }
-                    return true
+                let targets = records.filter {
+                    Self.browsingDataHostMatches(
+                        $0.displayName, protected: protectedHosts, origins: originHosts, excluded: excludedHosts
+                    )
                 }
                 if targets.isEmpty {
                     group.leave()
-                } else if originHosts == nil && excludedHosts == nil && protectedHosts.isEmpty {
-                    store.removeData(ofTypes: dataTypes, modifiedSince: date) { group.leave() }
                 } else {
                     store.removeData(ofTypes: dataTypes, for: targets) { group.leave() }
                 }
             }
         }
         group.notify(queue: .main) { finish(nil) }
+    }
+
+    /// Whether `browsingData` may remove a host's data: never an installed extension's own, and
+    /// only the hosts `origins` names (or those `excludeOrigins` doesn't), subdomains included.
+    static func browsingDataHostMatches(
+        _ host: String, protected: Set<String>, origins: Set<String>?, excluded: Set<String>?
+    ) -> Bool {
+        var name = host.lowercased()
+        if name.hasPrefix(".") { name.removeFirst() }
+        if protected.contains(name) || name.hasSuffix("-extension") { return false }
+        func covers(_ hosts: Set<String>) -> Bool {
+            hosts.contains { $0 == name || $0.hasSuffix("." + name) || name.hasSuffix("." + $0) }
+        }
+        if let origins, !covers(origins) { return false }
+        if let excluded, covers(excluded) { return false }
+        return true
+    }
+
+    /// Website data types WebKit limits by date (`removeData(ofTypes:modifiedSince:)`): an origin's
+    /// storage of that type goes if any of it changed since then. Checked on a persistent store:
+    /// local storage, IndexedDB and Cache Storage written before the date stay. Service worker
+    /// registrations don't: WebKit removes every one whatever the date, so a dated call leaves them.
+    static let datedStorageTypes: Set<String> = [
+        WKWebsiteDataTypeLocalStorage, WKWebsiteDataTypeSessionStorage, WKWebsiteDataTypeIndexedDBDatabases,
+        WKWebsiteDataTypeWebSQLDatabases, WKWebsiteDataTypeFileSystem, WKWebsiteDataTypeFetchCache,
+    ]
+    /// The HTTP caches. A dated removal can't hurt an extension, so it needs no host check.
+    static let datedCacheTypes: Set<String> = [WKWebsiteDataTypeDiskCache, WKWebsiteDataTypeMemoryCache]
+
+    /// The cookies a dated removal takes: those created at or after `since` (WebKit keeps the
+    /// creation time in the cookie's `Created` property), on the hosts that match. A cookie with no
+    /// creation time is kept.
+    static func cookiesToRemove(
+        _ cookies: [HTTPCookie], since: Date, protected: Set<String>, origins: Set<String>?, excluded: Set<String>?
+    ) -> [HTTPCookie] {
+        let created = HTTPCookiePropertyKey("Created")
+        return cookies.filter { cookie in
+            guard let value = cookie.properties?[created] as? NSNumber,
+                  value.doubleValue >= since.timeIntervalSinceReferenceDate
+            else { return false }
+            return browsingDataHostMatches(cookie.domain, protected: protected, origins: origins, excluded: excluded)
+        }
+    }
+
+    /// `browsingData` with `since`. WebKit's one dated call can't be told which sites to leave, and
+    /// a sweeping removal signs the user out everywhere, so each kind takes what can be limited to
+    /// the time asked for and nothing more:
+    /// - cookies: only those created since then, read one by one (origins honoured);
+    /// - HTTP cache: the dated call;
+    /// - site storage: the dated call, on a store where no extension holds that kind of data (the
+    ///   extensions' own pages share the main store); where one does, or with `origins` /
+    ///   `excludeOrigins`, it's left alone;
+    /// - service workers: left alone (WebKit can't remove them by date).
+    private func removeBrowsingData(
+        types dataTypes: Set<String>, since date: Date, stores: [WKWebsiteDataStore], protectedHosts: Set<String>,
+        originHosts: Set<String>?, excludedHosts: Set<String>?, group: DispatchGroup
+    ) {
+        let filtered = originHosts != nil || excludedHosts != nil
+        for store in stores {
+            if dataTypes.contains(WKWebsiteDataTypeCookies) {
+                group.enter()
+                let cookieStore = store.httpCookieStore
+                cookieStore.getAllCookies { cookies in
+                    let doomed = Self.cookiesToRemove(
+                        cookies, since: date, protected: protectedHosts, origins: originHosts, excluded: excludedHosts
+                    )
+                    for cookie in doomed {
+                        group.enter()
+                        cookieStore.delete(cookie) { group.leave() }
+                    }
+                    group.leave()
+                }
+            }
+            guard !filtered else { continue }
+            let cache = dataTypes.intersection(Self.datedCacheTypes)
+            if !cache.isEmpty {
+                group.enter()
+                store.removeData(ofTypes: cache, modifiedSince: date) { group.leave() }
+            }
+            let storage = dataTypes.intersection(Self.datedStorageTypes)
+            guard !storage.isEmpty else { continue }
+            group.enter()
+            store.fetchDataRecords(ofTypes: storage) { records in
+                let held = records.filter {
+                    !Self.browsingDataHostMatches($0.displayName, protected: protectedHosts, origins: nil, excluded: nil)
+                }.reduce(into: Set<String>()) { $0.formUnion($1.dataTypes) }
+                let safe = storage.subtracting(held)
+                if safe.isEmpty {
+                    group.leave()
+                } else {
+                    store.removeData(ofTypes: safe, modifiedSince: date) { group.leave() }
+                }
+            }
+        }
     }
 
     // MARK: runtime.getContexts

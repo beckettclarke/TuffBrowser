@@ -2279,6 +2279,40 @@ final class ExtensionAPIExpansionTests: XCTestCase {
         XCTAssertFalse(withoutForm.contains(WKWebsiteDataTypeSearchFieldRecentSearches))
     }
 
+    func testBrowsingDataSinceTakesOnlyNewerCookiesAndSparesExtensions() {
+        let now = Date()
+        func cookie(_ domain: String, _ name: String, createdAgo: TimeInterval) -> HTTPCookie {
+            var properties: [HTTPCookiePropertyKey: Any] = [.domain: domain, .path: "/", .name: name, .value: "1"]
+            properties[HTTPCookiePropertyKey("Created")] = now.addingTimeInterval(-createdAgo).timeIntervalSinceReferenceDate
+            return HTTPCookie(properties: properties)!
+        }
+        let cookies = [
+            cookie(".example.com", "old", createdAgo: 7200),
+            cookie(".example.com", "new", createdAgo: 60),
+            cookie("other.org", "new", createdAgo: 60),
+            cookie("abcdefghijklmnop", "ext", createdAgo: 60),
+        ]
+        let since = now.addingTimeInterval(-3600)
+        let protected: Set<String> = ["abcdefghijklmnop"]
+        let all = ExtensionAPIBridge.cookiesToRemove(cookies, since: since, protected: protected, origins: nil, excluded: nil)
+        XCTAssertEqual(all.map { "\($0.domain) \($0.name)" }, [".example.com new", "other.org new"])
+
+        let onlyExample = ExtensionAPIBridge.cookiesToRemove(
+            cookies, since: since, protected: protected, origins: ["www.example.com"], excluded: nil
+        )
+        XCTAssertEqual(onlyExample.map(\.name), ["new"])
+        XCTAssertEqual(onlyExample.first?.domain, ".example.com")
+
+        let notExample = ExtensionAPIBridge.cookiesToRemove(
+            cookies, since: since, protected: protected, origins: nil, excluded: ["example.com"]
+        )
+        XCTAssertEqual(notExample.map(\.domain), ["other.org"])
+
+        // Service workers can't be removed by date in WebKit, so a dated call never includes them.
+        XCTAssertFalse(ExtensionAPIBridge.datedStorageTypes.contains(WKWebsiteDataTypeServiceWorkerRegistrations))
+        XCTAssertFalse(ExtensionAPIBridge.browsingDataHostMatches("x-extension", protected: [], origins: nil, excluded: nil))
+    }
+
     func testContentSettingsGetResourceIdentifiers() throws {
         let plugins = try ExtensionContentSettings.shared.getResourceIdentifiers(type: "plugins")
         XCTAssertEqual(plugins, [])
