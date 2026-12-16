@@ -160,6 +160,7 @@ enum MainMenu {
 
         if let app = WebAppMode.current {
             buildWebApp(app)
+            MenuShortcuts.adopt(main, owner: target)
             return main
         }
 
@@ -307,6 +308,7 @@ enum MainMenu {
         ])
         NSApp.helpMenu = help
 
+        MenuShortcuts.adopt(main, owner: target)
         return main
     }
 }

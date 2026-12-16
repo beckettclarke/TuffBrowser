@@ -188,7 +188,7 @@ struct ImportPage: View {
         switch kind {
         case .history:
             let limit = BrowserImporter.historyLimit.formatted()
-            return "Up to the \(limit) most recent pages, for the History page (⌘Y) and command bar suggestions."
+            return "Up to the \(limit) most recent pages, for the History page\(MenuShortcuts.keys(#selector(AppDelegate.showHistory(_:))).map { " (\($0))" } ?? "") and command bar suggestions."
         case .bookmarks:
             return "Added to your bookmarks, folders and all: the bookmarks bar on Tuff’s bar, other bookmarks in folders at its end. Pages you’ve already bookmarked aren’t added twice."
         case .cookies:

@@ -404,7 +404,7 @@ extension BrowserState {
         Task { @MainActor in
             guard await self.edit(added, justAdded: true) else { return }
             if self.tabLayout == .horizontal, !self.bookmarksBarShowing {
-                self.show(Toast(symbol: "star.fill", text: "Bookmarked · ⇧⌘B shows the bar"))
+                self.show(Toast(symbol: "star.fill", text: "Bookmarked" + (MenuShortcuts.keys(#selector(AppDelegate.toggleBookmarksBar(_:))).map { " · \($0) shows the bar" } ?? "")))
             }
         }
     }

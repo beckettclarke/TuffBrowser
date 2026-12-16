@@ -144,13 +144,13 @@ private struct PDFToolbar: View {
             }
             Spacer(minLength: 12)
 
-            IconButton(symbol: "minus.magnifyingglass", size: 13, help: "Zoom Out (⌘−)", disabled: !ready) { viewer.zoomOut() }
+            IconButton(symbol: "minus.magnifyingglass", size: 13, help: MenuShortcuts.help("Zoom Out", #selector(AppDelegate.zoomOut(_:))), disabled: !ready) { viewer.zoomOut() }
             ZoomPill(viewer: viewer)
                 .opacity(ready ? 1 : 0.4)
                 .allowsHitTesting(ready)
-            IconButton(symbol: "plus.magnifyingglass", size: 13, help: "Zoom In (⌘+)", disabled: !ready) { viewer.zoomIn() }
+            IconButton(symbol: "plus.magnifyingglass", size: 13, help: MenuShortcuts.help("Zoom In", #selector(AppDelegate.zoomIn(_:))), disabled: !ready) { viewer.zoomIn() }
             ToolbarDivider()
-            IconButton(symbol: "magnifyingglass", size: 13, help: "Find in PDF (⌘F)", disabled: !ready) {
+            IconButton(symbol: "magnifyingglass", size: 13, help: MenuShortcuts.help("Find in PDF", #selector(AppDelegate.findInPage(_:))), disabled: !ready) {
                 if state.findVisible { state.focusFindField() } else { state.findVisible = true }
             }
             IconButton(symbol: "rotate.right", size: 13, help: "Rotate Clockwise", disabled: !ready) { viewer.rotate(clockwise: true) }
@@ -170,7 +170,7 @@ private struct PDFToolbar: View {
             .opacity(ready ? 1 : 0.4)
             .allowsHitTesting(ready)
             IconButton(symbol: "square.and.arrow.down", size: 13, help: "Download", disabled: !ready) { viewer.saveCopy() }
-            IconButton(symbol: "printer", size: 13, help: "Print (⌘P)", disabled: !ready) { viewer.print() }
+            IconButton(symbol: "printer", size: 13, help: MenuShortcuts.help("Print", #selector(AppDelegate.printPage(_:))), disabled: !ready) { viewer.print() }
             DropdownButton(viewer: viewer, kind: .more) {
                 Image(systemName: "ellipsis.circle")
                     .font(.system(size: 14, weight: .medium))
@@ -497,7 +497,7 @@ private struct PDFMoreMenu: View {
                 run { viewer.exportPages() }
             }
             MenuRow(symbol: "square.and.arrow.down", title: "Download") { run { viewer.saveCopy() } }
-            MenuRow(symbol: "printer", title: "Print…", shortcut: "⌘P") { run { viewer.print() } }
+            MenuRow(symbol: "printer", title: "Print…", shortcut: MenuShortcuts.keys(#selector(AppDelegate.printPage(_:)))) { run { viewer.print() } }
             MenuRow(symbol: "info.circle", title: "Document Properties…") { run { viewer.showProperties() } }
         }
     }

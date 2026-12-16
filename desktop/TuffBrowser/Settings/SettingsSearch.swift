@@ -293,7 +293,7 @@ enum SettingsSearch {
         .page(.shortcuts, named: "Keyboard shortcuts", "keys hotkeys keyboard"),
         .row("Swipe between pages", .shortcuts, in: "Gestures", "back forward trackpad two finger swipe navigation"),
         .row("Force-click link previews", .shortcuts, in: "Gestures", "link previews force click peek quick look trackpad"),
-        .row("Change menu shortcuts in macOS", .shortcuts, in: "Customizing shortcuts", "customize keyboard shortcuts app shortcuts system settings remap"),
+        .row("Change a keyboard shortcut", .shortcuts, in: "Keyboard shortcuts", "customize keyboard shortcuts hotkeys remap record restore defaults key bindings menu commands"),
         .row("Switch spaces", .shortcuts, in: "Gestures", "swipe trackpad sidebar"),
 
         // Advanced

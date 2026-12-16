@@ -131,22 +131,30 @@ extension AppDelegate {
 
     // MARK: Help
 
-    /// Help → Keyboard Shortcuts: the main ones on a card.
+    /// Help → Keyboard Shortcuts: the main ones on a card, as they are now (Settings →
+    /// Shortcuts changes them).
     @objc func showKeyboardShortcuts(_ sender: Any?) {
+        func keys(_ action: Selector) -> String { MenuShortcuts.text(action) }
+        /// "⌘T  New tab · ⌘L  Edit address", leaving out commands with no shortcut.
+        func line(_ pairs: [(String, String)]) -> String {
+            pairs.filter { !$0.0.isEmpty }.map { "\($0.0)  \($0.1)" }.joined(separator: " · ")
+        }
+        let tabs = MenuShortcuts.numberedText(#selector(selectTabByNumber(_:)))
+        let spaces = MenuShortcuts.numberedText(#selector(selectSpaceByNumber(_:)))
         let shortcuts: [(String, String)] = [
-            ("magnifyingglass", "⌘T  New tab · ⌘L  Edit address"),
-            ("xmark.square", "⌘W  Close tab · ⇧⌘T  Reopen closed tab"),
-            ("sidebar.left", "⌘S  Toggle sidebar · ⌥⌘S  Extension panel"),
-            ("rectangle.split.2x1", "⌘\\  Split view · ⌥⌘\\  Switch side"),
-            ("rectangle.stack", "⌘1–9  Tabs · ⌃1–9  Spaces · ⌥⌘←/→  Switch space"),
-            ("pin", "⌘D  Pin tab · ⇧⌘M  Mute tab"),
-            ("star", "⇧⌘D  Bookmark page · ⇧⌘B  Bookmarks bar"),
-            ("text.magnifyingglass", "⌘F  Find · ⌘G / ⇧⌘G  Next / previous match"),
-            ("arrow.down.circle", "⌥⌘L  Downloads · ⌘Y  History"),
-            ("chevron.left.forwardslash.chevron.right", "⌥⌘U  View source · ⌥⌘I  Web Inspector"),
-            ("camera.viewfinder", "⇧⌘2  Take screenshot"),
-            ("eyeglasses", "⇧⌘N  New Incognito window"),
-        ]
+            ("magnifyingglass", line([(keys(#selector(newTab(_:))), "New tab"), (keys(#selector(openLocation(_:))), "Edit address")])),
+            ("xmark.square", line([(keys(#selector(closeTab(_:))), "Close tab"), (keys(#selector(reopenClosedTab(_:))), "Reopen closed tab")])),
+            ("sidebar.left", line([(keys(#selector(toggleSidebar(_:))), "Toggle sidebar"), (keys(#selector(toggleSidePanel(_:))), "Extension panel")])),
+            ("rectangle.split.2x1", line([(keys(#selector(toggleSplit(_:))), "Split view"), (keys(#selector(focusOtherSplitSide(_:))), "Switch side")])),
+            ("rectangle.stack", line([(tabs, "Tabs"), (spaces, "Spaces"), (keys(#selector(nextSpace(_:))), "Next space")])),
+            ("pin", line([(keys(#selector(togglePin(_:))), "Pin tab"), (keys(#selector(toggleMute(_:))), "Mute tab")])),
+            ("star", line([(keys(#selector(bookmarkPage(_:))), "Bookmark page"), (keys(#selector(toggleBookmarksBar(_:))), "Bookmarks bar")])),
+            ("text.magnifyingglass", line([(keys(#selector(findInPage(_:))), "Find"), (keys(#selector(findNext(_:))), "Next match"), (keys(#selector(findPrevious(_:))), "Previous match")])),
+            ("arrow.down.circle", line([(keys(#selector(showDownloads(_:))), "Downloads"), (keys(#selector(showHistory(_:))), "History")])),
+            ("chevron.left.forwardslash.chevron.right", line([(keys(#selector(viewSource(_:))), "View source"), (keys(#selector(showInspector(_:))), "Web Inspector")])),
+            ("camera.viewfinder", line([(keys(#selector(takeScreenshot(_:))), "Take screenshot")])),
+            ("eyeglasses", line([(keys(#selector(newIncognitoWindow(_:))), "New Incognito window")])),
+        ].filter { !$0.1.isEmpty }
         Task { @MainActor in
             await PromptPresenter.present(Prompt(
                 symbol: "keyboard",

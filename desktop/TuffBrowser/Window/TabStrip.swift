@@ -222,7 +222,7 @@ struct StripTab: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(SquishButtonStyle())
-                .help("Close Tab  ⌘W")
+                .help(MenuShortcuts.help("Close Tab", #selector(AppDelegate.closeTab(_:))))
                 .transition(.scale(scale: 0.6).combined(with: .opacity))
             }
         }
@@ -665,7 +665,7 @@ private struct NewStripTabButton: View {
         .buttonStyle(SquishButtonStyle())
         .onHover { hovering = $0 }
         .animation(Motion.quick, value: hovering)
-        .help("New Tab  ⌘T")
+        .help(MenuShortcuts.help("New Tab", #selector(AppDelegate.newTab(_:))))
     }
 }
 
@@ -758,7 +758,7 @@ private struct SpaceMenuButton: View {
         })
         .anchorPreference(key: StripDropdownAnchorKey.self, value: .bounds) { [menuID: $0] }
         .onHover { hovering = $0 }
-        .help("Switch Space  ⌃1–9 · Scroll left/right")
+        .help(MenuShortcuts.help("Switch Space", numbered: #selector(AppDelegate.selectSpaceByNumber(_:))) + " · Scroll left/right")
         .accessibilityHint("Scroll left or right to switch spaces")
         .onDisappear { if dropdown.open == menuID { dropdown.open = nil } }
     }
@@ -773,7 +773,7 @@ private struct SpaceStripMenu: View {
             StripMenuRow(
                 title: space.name,
                 symbol: space.icon,
-                shortcut: index < 9 ? "⌃\(index + 1)" : nil,
+                shortcut: index < 9 ? MenuShortcuts.keys(#selector(AppDelegate.selectSpaceByNumber(_:)), tag: index + 1) : nil,
                 checked: index == state.currentSpaceIndex
             ) {
                 closeThen { state.switchSpace(to: index) }

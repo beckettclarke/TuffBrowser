@@ -73,14 +73,14 @@ struct PageMenu: View {
         let columns = Array(repeating: GridItem(.fixed(tileWidth), spacing: 6), count: 4)
         let tileHeight: CGFloat = 36
         return LazyVGrid(columns: columns, spacing: 6) {
-            PageMenuTile(width: tileWidth, height: tileHeight, symbol: "camera", help: "Screenshot  ⇧⌘2", disabled: !canCapture) {
+            PageMenuTile(width: tileWidth, height: tileHeight, symbol: "camera", help: MenuShortcuts.help("Screenshot", #selector(AppDelegate.takeScreenshot(_:))), disabled: !canCapture) {
                 withAnimation(Motion.snappy) { page = .screenshot }
             }
             let reading = tab?.reader != nil
             PageMenuTile(
                 width: tileWidth, height: tileHeight,
                 symbol: reading ? "doc.plaintext.fill" : "doc.plaintext",
-                help: reading ? "Exit Reader Mode  ⌥⌘R" : "Reader Mode  ⌥⌘R",
+                help: MenuShortcuts.help(reading ? "Exit Reader Mode" : "Reader Mode", #selector(AppDelegate.toggleReader(_:))),
                 disabled: !reading && tab?.canUseReader != true,
                 active: reading
             ) {
@@ -398,17 +398,17 @@ private struct ToolbarMenuRows: View {
         VStack(spacing: 2) {
             StripMenuDivider()
                 .padding(.top, -6)
-            StripMenuRow(title: "New Tab", symbol: "plus", shortcut: "⌘T") {
+            StripMenuRow(title: "New Tab", symbol: "plus", shortcut: MenuShortcuts.keys(#selector(AppDelegate.newTab(_:)))) {
                 close { state.openNewTab() }
             }
-            StripMenuRow(title: "New Incognito Window", symbol: "eyeglasses", shortcut: "⇧⌘N") {
+            StripMenuRow(title: "New Incognito Window", symbol: "eyeglasses", shortcut: MenuShortcuts.keys(#selector(AppDelegate.newIncognitoWindow(_:)))) {
                 close { AppDelegate.shared?.openIncognitoWindow() }
             }
             if !state.isPrivate {
-                StripMenuRow(title: "New Space", symbol: "square.stack", shortcut: "⌃⌘N") {
+                StripMenuRow(title: "New Space", symbol: "square.stack", shortcut: MenuShortcuts.keys(#selector(AppDelegate.newSpace(_:)))) {
                     close { state.addSpace() }
                 }
-                StripMenuRow(title: "New Folder", symbol: "folder.badge.plus", shortcut: "⌥⌘N") {
+                StripMenuRow(title: "New Folder", symbol: "folder.badge.plus", shortcut: MenuShortcuts.keys(#selector(AppDelegate.newFolder(_:)))) {
                     close { state.addFolder() }
                 }
             }
@@ -418,7 +418,7 @@ private struct ToolbarMenuRows: View {
                     close { AppDelegate.shared?.showSettings(tab: .extensions) }
                 }
             }
-            StripMenuRow(title: "Settings…", symbol: "gearshape", shortcut: "⌘,") {
+            StripMenuRow(title: "Settings…", symbol: "gearshape", shortcut: MenuShortcuts.keys(#selector(AppDelegate.showSettingsWindow(_:)))) {
                 close { AppDelegate.shared?.showSettings() }
             }
         }
@@ -473,7 +473,7 @@ private struct PageMenuFooter: View {
 
             if tab?.pdf == nil, tab?.webView != nil {
                 HStack(spacing: 0) {
-                    ZoomStep(symbol: "minus", help: "Zoom Out  ⌘−") { change { AppDelegate.shared?.zoomOut(nil) } }
+                    ZoomStep(symbol: "minus", help: MenuShortcuts.help("Zoom Out", #selector(AppDelegate.zoomOut(_:)))) { change { AppDelegate.shared?.zoomOut(nil) } }
                     Button {
                         change { AppDelegate.shared?.zoomReset(nil) }
                     } label: {
@@ -485,8 +485,8 @@ private struct PageMenuFooter: View {
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .help("Actual Size  ⌘0")
-                    ZoomStep(symbol: "plus", help: "Zoom In  ⌘+") { change { AppDelegate.shared?.zoomIn(nil) } }
+                    .help(MenuShortcuts.help("Actual Size", #selector(AppDelegate.zoomReset(_:))))
+                    ZoomStep(symbol: "plus", help: MenuShortcuts.help("Zoom In", #selector(AppDelegate.zoomIn(_:)))) { change { AppDelegate.shared?.zoomIn(nil) } }
                 }
                 .padding(.horizontal, 3)
                 .frame(height: 34)

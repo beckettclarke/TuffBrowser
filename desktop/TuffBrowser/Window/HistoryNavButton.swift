@@ -34,7 +34,7 @@ struct HistoryNavButton: View {
             .overlay(
                 HoldForMenuArea(
                     name: name,
-                    help: "\(name)  \(forward ? "⌘]" : "⌘[")\nHold down to see history",
+                    help: MenuShortcuts.help(name, forward ? #selector(AppDelegate.goForward(_:)) : #selector(AppDelegate.goBack(_:))) + "\nHold down to see history",
                     enabled: enabled,
                     onClick: {
                         if dropdown.open != nil { dropdown.open = nil }
@@ -82,7 +82,7 @@ struct HistoryStripMenu: View {
         if !state.isPrivate {
             StripMenuDivider()
             DragHighlight { lit in
-                StripMenuRow(title: "Show All History", symbol: "clock.arrow.circlepath", shortcut: "⌘Y", highlighted: lit) {
+                StripMenuRow(title: "Show All History", symbol: "clock.arrow.circlepath", shortcut: MenuShortcuts.keys(#selector(AppDelegate.showHistory(_:))), highlighted: lit) {
                     closeThen { state.showHistory() }
                 }
             }

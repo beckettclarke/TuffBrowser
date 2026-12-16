@@ -826,6 +826,79 @@ enum DebugHooks {
             }
         case "taskmanager":
             AppDelegate.shared?.showTaskManager()
+        case "shortcuts":
+            // shortcuts list | set <id> <[cmd+][shift+][opt+][ctrl+]key> | clear <id> | reset — Settings →
+            // Shortcuts without the recorder (`id` is MenuShortcuts' "newTab:", "selectTabByNumber:#3"…).
+            let words = argument.split(separator: " ").map(String.init)
+            var table = MenuShortcuts.table
+            switch words.first ?? "" {
+            case "set" where words.count == 3:
+                var flags: NSEvent.ModifierFlags = []
+                let parts = words[2].split(separator: "+").map(String.init)
+                for part in parts.dropLast() {
+                    switch part {
+                    case "cmd": flags.insert(.command)
+                    case "shift": flags.insert(.shift)
+                    case "opt", "alt": flags.insert(.option)
+                    case "ctrl": flags.insert(.control)
+                    default: break
+                    }
+                }
+                let combo = KeyCombo(key: parts.last ?? "", flags: flags)
+                log("shortcuts set \(words[1]) \(combo.text) system=\(combo.systemUse ?? "-") owner=\(MenuShortcuts.command(using: combo, except: words[1])?.id ?? "-")")
+                table.assign(combo, to: words[1])
+                AppSettings.shared.shortcuts.overrides = table.overrides
+            case "press" where words.count == 2:
+                // shortcuts press <combo> — hands the key to the menu bar as AppKit would (works while
+                // the app isn't frontmost, unlike `press`), and says whether a page could have taken it.
+                var flags: NSEvent.ModifierFlags = []
+                let parts = words[1].split(separator: "+").map(String.init)
+                for part in parts.dropLast() {
+                    switch part {
+                    case "cmd": flags.insert(.command)
+                    case "shift": flags.insert(.shift)
+                    case "opt", "alt": flags.insert(.option)
+                    case "ctrl": flags.insert(.control)
+                    default: break
+                    }
+                }
+                let key = parts.last ?? ""
+                let letters = "asdfhgzxcv bqweryt123465=97-80]ou[ip lj'k;\\,/nm.\t"
+                let code = letters.firstIndex(of: Character(key)).map { UInt16(letters.distance(from: letters.startIndex, to: $0)) } ?? 0
+                // Made as the keyboard makes it, so the characters are the layout's.
+                let cgEvent = CGEvent(keyboardEventSource: CGEventSource(stateID: .privateState), virtualKey: code, keyDown: true)
+                var cgFlags: CGEventFlags = []
+                if flags.contains(.command) { cgFlags.insert(.maskCommand) }
+                if flags.contains(.shift) { cgFlags.insert(.maskShift) }
+                if flags.contains(.option) { cgFlags.insert(.maskAlternate) }
+                if flags.contains(.control) { cgFlags.insert(.maskControl) }
+                cgEvent?.flags = cgFlags
+                if let event = cgEvent.flatMap(NSEvent.init(cgEvent:)) {
+                    let reserved = MenuShortcuts.isReserved(event, modifiers: flags)
+                    var sent = "-"
+                    let observer = NotificationCenter.default.addObserver(forName: NSMenu.didSendActionNotification, object: nil, queue: nil) { note in
+                        sent = (note.userInfo?["MenuItem"] as? NSMenuItem)?.title ?? "?"
+                    }
+                    let used = NSApp.mainMenu?.performKeyEquivalent(with: event) ?? false
+                    NotificationCenter.default.removeObserver(observer)
+                    log("shortcuts press \(words[1]) reserved=\(reserved) menu=\(used) item=\(sent)")
+                }
+            case "record" where words.count == 2:
+                // shortcuts record <id> — Settings → Shortcuts, recording that command's shortcut
+                // (then `press` types one).
+                ShortcutsPage.debugRecord = words[1]
+                AppDelegate.shared?.showSettings(tab: .shortcuts)
+            case "clear" where words.count == 2:
+                table.assign(.none, to: words[1])
+                AppSettings.shared.shortcuts.overrides = table.overrides
+            case "reset":
+                AppSettings.shared.shortcuts.overrides = [:]
+            default:
+                for command in MenuShortcuts.commands {
+                    log("shortcut \(command.id) \(command.title) [\(MenuShortcuts.table.effective(command.id).map(\.text).joined(separator: " "))]\(MenuShortcuts.table.isChanged(command.id) ? " changed" : "")\(command.customizable ? "" : " fixed")")
+                }
+                log("shortcuts reserved \(MenuShortcuts.reserved.map(\.text).sorted().joined(separator: " "))")
+            }
         case "settings":
             // settings <page> [origin] — with an origin, Websites opens on that site.
             let words = argument.split(separator: " ", maxSplits: 1).map(String.init)

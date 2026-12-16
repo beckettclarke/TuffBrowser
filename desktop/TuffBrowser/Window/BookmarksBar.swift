@@ -21,7 +21,7 @@ struct BookmarksBar: View {
             let shown = Self.fitting(widths, in: geo.size.width)
             HStack(spacing: Self.gap) {
                 if items.isEmpty {
-                    Text("Bookmark pages with ⇧⌘D, or drag a tab or link here.")
+                    Text(MenuShortcuts.keys(#selector(AppDelegate.bookmarkPage(_:))).map { "Bookmark pages with \($0), or drag a tab or link here." } ?? "Drag a tab or link here to bookmark it.")
                         .font(.system(size: 11.5, weight: .medium))
                         .foregroundStyle(.primary.opacity(0.42))
                         .lineLimit(1)

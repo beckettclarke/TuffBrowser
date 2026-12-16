@@ -680,7 +680,7 @@ final class BrowserState {
             if closing.isEmpty {
                 text = kept == 1 ? "The duplicate tab has typed text, so it stays open" : "The duplicate tabs have typed text, so they stay open"
             } else {
-                text = "Closed \(closing.count) duplicate \(closing.count == 1 ? "tab" : "tabs") · ⇧⌘T reopens"
+                text = "Closed \(closing.count) duplicate \(closing.count == 1 ? "tab" : "tabs")" + (MenuShortcuts.keys(#selector(AppDelegate.reopenClosedTab(_:))).map { " · \($0) reopens" } ?? "")
                     + (kept > 0 ? " · \(kept) with typed text kept" : "")
             }
             self.show(Toast(symbol: "square.on.square", text: text))

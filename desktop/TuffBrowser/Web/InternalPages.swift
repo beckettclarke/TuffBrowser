@@ -148,7 +148,7 @@ final class InternalPageHandler: NSObject, WKURLSchemeHandler, WKScriptMessageHa
         let target = URLComponents(url: url, resolvingAgainstBaseURL: false)?
             .queryItems?.first { $0.name == "url" }?.value.flatMap(URL.init(string:))
         guard let target, let scheme = target.scheme?.lowercased(), scheme == "http" || scheme == "https" else {
-            let page = SourcePage.html(for: nil, text: "Open a web page, then choose View → View Source (⌥⌘U).")
+            let page = SourcePage.html(for: nil, text: "Open a web page, then choose View → View Source" + (MenuShortcuts.keys(#selector(AppDelegate.viewSource(_:))).map { " (\($0))." } ?? "."))
             respond(task, url: url, mime: "text/html", data: Data(page.utf8))
             return
         }

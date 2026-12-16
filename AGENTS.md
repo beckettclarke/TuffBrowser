@@ -173,6 +173,14 @@ Examples:
   its own lossless WebP encoder because ImageIO can't write WebP).
 - Debug script: `rightmenu native|tuff|list|pick <title>|open <title>|key <code>|downloads <folder>`.
 
+## Keyboard shortcuts
+
+- The menu bar is the source of truth (`App/MainMenu.swift`); the user's changes (Settings → Shortcuts,
+  `AppSettings.shortcuts`, keyed by selector + tag) are put on the items by `App/MenuShortcuts.swift`.
+  Never write a shortcut into a tooltip, hint or sentence as text: use `MenuShortcuts.help(title, #selector…)`
+  / `keys(…)` / `numberedText(…)`, so it shows the user's shortcut (or none). Shortcuts a focused page may
+  not take are commands in `MenuShortcuts.reservedIDs`, not keys.
+
 ## Bookmarks
 
 - `Model/Bookmarks.swift`: `BookmarkStore` keeps each profile's bookmarks (folders nest) in

@@ -525,6 +525,14 @@ final class AppSettings {
     }
     var downloads: DownloadSettings { didSet { if downloads != oldValue { persist(Self.downloadsKey) } } }
     var advanced: AdvancedSettings { didSet { if advanced != oldValue { persist(Self.advancedKey); webSettingsChanged() } } }
+    /// Keyboard shortcuts the user changed (Settings → Shortcuts); the menu bar carries them.
+    var shortcuts: ShortcutSettings {
+        didSet {
+            guard shortcuts != oldValue else { return }
+            persist(Self.shortcutsKey)
+            MenuShortcuts.apply(shortcuts.overrides)
+        }
+    }
     var mods: ModSettings {
         didSet {
             guard mods != oldValue else { return }
@@ -549,6 +557,7 @@ final class AppSettings {
     private static let downloadsKey = "tuff.downloads"
     private static let advancedKey = "tuff.advanced"
     private static let modsKey = "tuff.mods"
+    private static let shortcutsKey = "tuff.shortcuts"
 
     private init() {
         let defaults = UserDefaults.standard
@@ -569,6 +578,7 @@ final class AppSettings {
         downloads = Self.load(Self.downloadsKey, DownloadSettings())
         advanced = Self.load(Self.advancedKey, AdvancedSettings())
         mods = Self.load(Self.modsKey, ModSettings())
+        shortcuts = Self.load(Self.shortcutsKey, ShortcutSettings())
     }
 
     /// Decodes a settings group, filling fields added since it was saved from `fallback`.
@@ -622,6 +632,7 @@ final class AppSettings {
         put(downloads, Self.downloadsKey)
         put(advanced, Self.advancedKey)
         put(mods, Self.modsKey)
+        put(shortcuts, Self.shortcutsKey)
         unsaved.removeAll()
     }
 
@@ -645,6 +656,7 @@ final class AppSettings {
         downloads = DownloadSettings()
         advanced = AdvancedSettings()
         mods = ModSettings()
+        shortcuts = ShortcutSettings()
     }
 
     // MARK: Export / import
@@ -659,6 +671,7 @@ final class AppSettings {
         var downloads: DownloadSettings?
         var advanced: AdvancedSettings?
         var mods: ModSettings?
+        var shortcuts: ShortcutSettings?
     }
 
     func exportData() -> Data? {
@@ -666,7 +679,8 @@ final class AppSettings {
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         return try? encoder.encode(Bundle(
             theme: theme, general: general, behavior: behavior, tabs: tabs, search: search,
-            privacy: privacy, downloads: downloads, advanced: advanced, mods: mods
+            privacy: privacy, downloads: downloads, advanced: advanced, mods: mods,
+            shortcuts: shortcuts
         ))
     }
 
@@ -686,6 +700,7 @@ final class AppSettings {
         downloads = part("downloads", downloads)
         advanced = part("advanced", advanced)
         mods = part("mods", mods)
+        shortcuts = part("shortcuts", shortcuts)
         return true
     }
 

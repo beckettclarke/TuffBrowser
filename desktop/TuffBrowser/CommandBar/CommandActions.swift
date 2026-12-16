@@ -33,7 +33,8 @@ enum CommandActions {
             let profile = state.profiles.count > 1 ? " · " + state.profile(for: space).name : ""
             actions.append(CommandAction(
                 id: "space:" + space.id.uuidString, title: space.name, subtitle: "Switch to Space" + profile,
-                symbol: space.icon, shortcut: index < 9 ? "⌃\(index + 1)" : nil, terms: "space",
+                symbol: space.icon, shortcut: index < 9 ? MenuShortcuts.keys(#selector(AppDelegate.selectSpaceByNumber(_:)), tag: index + 1) : nil,
+                terms: "space",
                 run: { [weak state] in state?.switchSpace(to: index) }
             ))
         }
@@ -87,7 +88,8 @@ enum CommandActions {
         let pages = actions.filter { $0.id.hasPrefix("settings:") }
         guard !query.isEmpty else {
             return [CommandAction(
-                id: "settings:", title: "Settings", subtitle: "Tuff", symbol: "gearshape.fill", shortcut: "⌘,",
+                id: "settings:", title: "Settings", subtitle: "Tuff", symbol: "gearshape.fill",
+                shortcut: MenuShortcuts.keys(#selector(AppDelegate.showSettingsWindow(_:))),
                 run: { AppDelegate.shared?.showSettings() }
             )] + Array(pages.prefix(max(0, limit - 1)))
         }
@@ -167,34 +169,5 @@ enum CommandActions {
         text.lowercased()
             .split { !$0.isLetter && !$0.isNumber }
             .map(String.init)
-    }
-}
-
-extension NSMenuItem {
-    /// The item's shortcut as key caps: ["⌥", "⌘", "R"].
-    var shortcutCaps: [String] {
-        var caps: [String] = []
-        let m = keyEquivalentModifierMask
-        if m.contains(.control) { caps.append("⌃") }
-        if m.contains(.option) { caps.append("⌥") }
-        if m.contains(.shift) { caps.append("⇧") }
-        if m.contains(.command) { caps.append("⌘") }
-        caps.append(Self.keyName(keyEquivalent))
-        return caps
-    }
-
-    private static func keyName(_ key: String) -> String {
-        guard let scalar = key.unicodeScalars.first else { return key }
-        switch Int(scalar.value) {
-        case NSUpArrowFunctionKey: return "↑"
-        case NSDownArrowFunctionKey: return "↓"
-        case NSLeftArrowFunctionKey: return "←"
-        case NSRightArrowFunctionKey: return "→"
-        case 0x09: return "⇥"
-        case 0x0D: return "↩"
-        case 0x1B: return "⎋"
-        case 0x20: return "Space"
-        default: return key.uppercased()
-        }
     }
 }

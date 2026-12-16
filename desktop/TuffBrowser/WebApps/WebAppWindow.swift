@@ -36,14 +36,14 @@ struct WebAppTitleBar: View {
             HStack(spacing: 2) {
                 // Room for the traffic lights, which the window controller centres in this bar.
                 Color.clear.frame(width: state.isFullscreen ? 4 : 72, height: 1)
-                IconButton(symbol: "chevron.left", size: 12, weight: .semibold, side: 26, help: "Back  ⌘[",
+                IconButton(symbol: "chevron.left", size: 12, weight: .semibold, side: 26, help: MenuShortcuts.help("Back", #selector(AppDelegate.goBack(_:))),
                            disabled: !(tab?.canGoBack ?? false)) { tab?.goBack() }
-                IconButton(symbol: "chevron.right", size: 12, weight: .semibold, side: 26, help: "Forward  ⌘]",
+                IconButton(symbol: "chevron.right", size: 12, weight: .semibold, side: 26, help: MenuShortcuts.help("Forward", #selector(AppDelegate.goForward(_:))),
                            disabled: !(tab?.canGoForward ?? false)) { tab?.goForward() }
                 if tab?.isLoading == true {
-                    IconButton(symbol: "xmark", size: 11, weight: .semibold, side: 26, help: "Stop  ⌘.") { tab?.stop() }
+                    IconButton(symbol: "xmark", size: 11, weight: .semibold, side: 26, help: MenuShortcuts.help("Stop", #selector(AppDelegate.stopLoading(_:)))) { tab?.stop() }
                 } else {
-                    IconButton(symbol: "arrow.clockwise", size: 11.5, weight: .semibold, side: 26, help: "Reload  ⌘R",
+                    IconButton(symbol: "arrow.clockwise", size: 11.5, weight: .semibold, side: 26, help: MenuShortcuts.help("Reload", #selector(AppDelegate.reload(_:))),
                                disabled: url == nil) { tab?.reload() }
                 }
                 Spacer(minLength: 0)

@@ -56,10 +56,10 @@ private struct ReaderToolbar: View {
     var body: some View {
         let prefs = settings.prefs
         HStack(spacing: 2) {
-            IconButton(symbol: "textformat.size.smaller", size: 12, side: 26, help: "Smaller Text  ⌘−", disabled: !prefs.canShrink) {
+            IconButton(symbol: "textformat.size.smaller", size: 12, side: 26, help: MenuShortcuts.help("Smaller Text", #selector(AppDelegate.zoomOut(_:))), disabled: !prefs.canShrink) {
                 withAnimation(Motion.quick) { settings.shrink() }
             }
-            IconButton(symbol: "textformat.size.larger", size: 13, side: 26, help: "Bigger Text  ⌘+", disabled: !prefs.canGrow) {
+            IconButton(symbol: "textformat.size.larger", size: 13, side: 26, help: MenuShortcuts.help("Bigger Text", #selector(AppDelegate.zoomIn(_:))), disabled: !prefs.canGrow) {
                 withAnimation(Motion.quick) { settings.grow() }
             }
             divider
@@ -111,7 +111,7 @@ private struct ReaderToolbar: View {
                 }
             }
             divider
-            IconButton(symbol: "xmark", size: 10, weight: .bold, side: 26, help: "Exit Reader Mode  ⌥⌘R") {
+            IconButton(symbol: "xmark", size: 10, weight: .bold, side: 26, help: MenuShortcuts.help("Exit Reader Mode", #selector(AppDelegate.toggleReader(_:)))) {
                 reader.tab?.closeReader()
             }
         }

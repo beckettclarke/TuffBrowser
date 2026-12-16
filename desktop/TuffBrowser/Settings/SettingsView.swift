@@ -765,18 +765,18 @@ struct LayoutPage: View {
                 SettingsRow(title: "Main browsing") {
                     TuffSegmented(selection: $settings.tabs.layout, options: TabLayout.allCases) { $0.label }
                 }
-                SettingsRow(title: "Incognito", detail: "New Incognito window: ⇧⌘N") {
+                SettingsRow(title: "Incognito", detail: MenuShortcuts.keys(#selector(AppDelegate.newIncognitoWindow(_:))).map { "New Incognito window: \($0)" }) {
                     TuffSegmented(selection: $settings.tabs.incognitoLayout, options: TabLayout.allCases) { $0.label }
                 }
             }
 
             SettingsGroup(
                 title: "Bookmarks",
-                footer: "Bookmark a page with ⇧⌘D. The vertical layout keeps bookmarks out of sight: find them in the Bookmarks menu, or type part of a name in the command bar."
+                footer: (MenuShortcuts.keys(#selector(AppDelegate.bookmarkPage(_:))).map { "Bookmark a page with \($0)." } ?? "Bookmark a page from the Bookmarks menu.") + " The vertical layout keeps bookmarks out of sight: find them in the Bookmarks menu, or type part of a name in the command bar."
             ) {
                 SwitchRow(
                     title: "Show the bookmarks bar",
-                    detail: "Under the address bar in the horizontal layout. ⇧⌘B shows or hides it.",
+                    detail: "Under the address bar in the horizontal layout." + (MenuShortcuts.keys(#selector(AppDelegate.toggleBookmarksBar(_:))).map { " \($0) shows or hides it." } ?? ""),
                     isOn: $settings.tabs.showBookmarksBar
                 )
                 .disabled(settings.tabs.layout == .vertical && settings.tabs.incognitoLayout == .vertical)
@@ -789,7 +789,7 @@ struct LayoutPage: View {
                 SliderRow(title: "Width", value: $settings.general.sidebarWidth, range: 200...420, step: 1, format: { "\(Int($0)) pt" })
                 SwitchRow(
                     title: "Show when the pointer reaches the edge",
-                    detail: "With the sidebar hidden (⌘S), touch the window’s \(settings.tabs.sidebarSide == .right ? "right" : "left") edge to float it over the page.",
+                    detail: "With the sidebar hidden" + (MenuShortcuts.keys(#selector(AppDelegate.toggleSidebar(_:))).map { " (\($0))" } ?? "") + ", touch the window’s \(settings.tabs.sidebarSide == .right ? "right" : "left") edge to float it over the page.",
                     isOn: $settings.behavior.peekSidebarOnEdge
                 )
             }
@@ -853,12 +853,12 @@ struct TabsPage: View {
                 )
                 SwitchRow(
                     title: "Open a New Tab page",
-                    detail: "⌘T opens an empty tab, then you type where to go. Set separately for each layout; this is the \(settings.tabs.layout.label.lowercased()) one.",
+                    detail: (MenuShortcuts.keys(#selector(AppDelegate.newTab(_:))).map { "\($0) opens" } ?? "New Tab opens") + " an empty tab, then you type where to go. Set separately for each layout; this is the \(settings.tabs.layout.label.lowercased()) one.",
                     isOn: settings.tabs.layout == .horizontal ? $settings.tabs.newTabPageHorizontal : $settings.tabs.newTabPageVertical
                 )
             }
 
-            SettingsGroup(title: "Closing", footer: "Pinned tabs and favourites are never closed automatically. ⇧⌘T brings a closed tab back.") {
+            SettingsGroup(title: "Closing", footer: "Pinned tabs and favourites are never closed automatically." + (MenuShortcuts.keys(#selector(AppDelegate.reopenClosedTab(_:))).map { " \($0) brings a closed tab back." } ?? "")) {
                 SettingsRow(title: "After closing a tab, show") {
                     TuffMenu(selection: $settings.tabs.afterClose, options: AfterCloseSelection.allCases) { $0.label }
                 }
@@ -872,7 +872,7 @@ struct TabsPage: View {
                 }
             }
 
-            SettingsGroup(title: "Video", footer: "⌃⌘P puts the current tab’s video in Picture in Picture, or brings it back.") {
+            SettingsGroup(title: "Video", footer: (MenuShortcuts.keys(#selector(AppDelegate.togglePictureInPicture(_:))) ?? "View › Picture in Picture") + " puts the current tab’s video in Picture in Picture, or brings it back.") {
                 SwitchRow(
                     title: "Picture in Picture when switching tabs",
                     detail: "A video playing with sound keeps playing in a floating window when you leave its tab, and goes back when you return.",
@@ -912,7 +912,7 @@ struct SpacesPage: View {
 
     var body: some View {
         SettingsPage(title: "Spaces & Profiles", subtitle: "Separate sets of tabs, each with its own colour, and who they’re signed in as.") {
-            SettingsGroup(title: "Spaces", footer: "Switch spaces with ⌃1–9, or swipe sideways with two fingers on the sidebar.") {
+            SettingsGroup(title: "Spaces", footer: MenuShortcuts.numberedText(#selector(AppDelegate.selectSpaceByNumber(_:))).isEmpty ? "Switch spaces by swiping sideways with two fingers on the sidebar." : "Switch spaces with \(MenuShortcuts.numberedText(#selector(AppDelegate.selectSpaceByNumber(_:)))), or swipe sideways with two fingers on the sidebar.") {
                 ForEach(Array(state.spaces.enumerated()), id: \.element.id) { index, space in
                     SpaceSettingsRow(space: space, index: index)
                 }
@@ -1291,7 +1291,7 @@ struct WebsitesPage: View {
                 }
             }
 
-            SettingsGroup(title: "Zoom & text", footer: "Zoom is remembered for each site. Default zoom applies to the rest; ⌘0 puts a site back to it.") {
+            SettingsGroup(title: "Zoom & text", footer: "Zoom is remembered for each site. Default zoom applies to the rest; " + (MenuShortcuts.keys(#selector(AppDelegate.zoomReset(_:))) ?? "View › Actual Size") + " puts a site back to it.") {
                 SettingsRow(title: "Default zoom") {
                     TuffMenu(selection: $settings.advanced.defaultZoom, options: Self.zoomOptions) { "\(Int(($0 * 100).rounded()))%" }
                         .onChange(of: settings.advanced.defaultZoom) { siteZoom.refreshOpenTabs() }
@@ -1392,7 +1392,7 @@ struct AdvancedPage: View {
         @Bindable var settings = settings
         SettingsPage(title: "Advanced", subtitle: "For tinkerers.") {
             SettingsGroup(title: "Developer") {
-                SwitchRow(title: "Web Inspector", detail: "⌥⌘I, or right-click › Inspect Element.", isOn: $settings.advanced.webInspector)
+                SwitchRow(title: "Web Inspector", detail: MenuShortcuts.keys(#selector(AppDelegate.showInspector(_:))).map { "\($0), or right-click › Inspect Element." } ?? "Right-click › Inspect Element.", isOn: $settings.advanced.webInspector)
             }
 
             SettingsGroup(title: "User agent", footer: "Some sites change what they show depending on the browser they think you use. Safari is the best match for Tuff’s engine.") {
@@ -1444,44 +1444,48 @@ struct AdvancedPage: View {
 // MARK: - Shortcuts
 
 struct ShortcutsPage: View {
-    private struct Shortcut: Identifiable {
-        var title: String
-        var keys: [[String]]
-        var id: String { title }
-    }
-
-    private struct Section: Identifiable {
-        var title: String
-        var shortcuts: [Shortcut]
-        var id: String { title }
-    }
-
-    /// Read from the menu bar, so the list is always what the app actually does.
-    private var sections: [Section] {
-        guard let menu = NSApp.mainMenu else { return [] }
-        return menu.items.compactMap { top -> Section? in
-            guard let submenu = top.submenu else { return nil }
-            var list: [Shortcut] = []
-            for item in submenu.items where !item.isSeparatorItem && !item.keyEquivalent.isEmpty {
-                let caps = item.shortcutCaps
-                if let i = list.firstIndex(where: { $0.title == item.title }) {
-                    list[i].keys.append(caps)
-                } else {
-                    list.append(Shortcut(title: item.title, keys: [caps]))
-                }
-            }
-            // "Tab 1…8" and "Space 1…9" read better as one line each.
-            list = Self.collapseNumbered(list, prefix: "Tab ", modifiers: "⌘", label: "Go to tab 1–8")
-            list = Self.collapseNumbered(list, prefix: "Space ", modifiers: "⌃", label: "Go to space 1–9")
-            return list.isEmpty ? nil : Section(title: top.title, shortcuts: list)
-        }
+    private struct MenuGroup: Identifiable {
+        var menu: String
+        var commands: [MenuShortcuts.Command]
+        var id: String { menu }
     }
 
     @Environment(AppSettings.self) private var settings
+    @Environment(\.accent) private var accent
+    @State private var query = ""
+    /// The command whose new shortcut is being typed.
+    @State private var recording: String?
+    /// Why the last key typed for `recording` can't be used.
+    @State private var problem: String?
+    @State private var monitor: Any?
+    #if DEBUG
+    /// Set by the `shortcuts record` debug command: the page opens recording this command.
+    static var debugRecord: String?
+    #endif
+
+    /// The menu bar's commands, grouped as it groups them, that the search matches.
+    private var groups: [MenuGroup] {
+        _ = settings.shortcuts
+        let words = query.lowercased().split(separator: " ").map(String.init)
+        var groups: [MenuGroup] = []
+        for command in MenuShortcuts.commands {
+            if !words.isEmpty {
+                let keys = MenuShortcuts.table.effective(command.id).map(\.text).joined(separator: " ").lowercased()
+                let haystack = command.title.lowercased() + " " + command.menu.lowercased() + " " + keys
+                guard words.allSatisfy({ haystack.contains($0) }) else { continue }
+            }
+            if let i = groups.firstIndex(where: { $0.menu == command.menu }) {
+                groups[i].commands.append(command)
+            } else {
+                groups.append(MenuGroup(menu: command.menu, commands: [command]))
+            }
+        }
+        return groups
+    }
 
     var body: some View {
         @Bindable var settings = settings
-        SettingsPage(title: "Shortcuts & Gestures", subtitle: "Trackpad gestures, and every keyboard shortcut straight from the menus.") {
+        SettingsPage(title: "Shortcuts & Gestures", subtitle: "Trackpad gestures, and the keyboard shortcut of every menu command.") {
             SettingsGroup(title: "Gestures") {
                 SwitchRow(title: "Swipe between pages", detail: "Two-finger swipe on the page to go back and forward.", symbol: "hand.point.left", isOn: $settings.advanced.swipeNavigation)
                 SwitchRow(title: "Force-click link previews", detail: "Force click a link on a Force Touch trackpad to preview it.", symbol: "hand.tap", isOn: $settings.advanced.linkPreviews)
@@ -1495,48 +1499,170 @@ struct ShortcutsPage: View {
                 }
             }
             SettingsGroup(
-                title: "Customizing shortcuts",
-                footer: "Keys Tuff handles before the menu bar — Esc, ⌃Tab, ⌃⇧Tab, and page-reserved shortcuts (⌘T, ⌘L, ⌘W, ⇧⌘T, ⌘Q, ⇧⌘N, ⌃⌘N, ⌥⌘N) — stay fixed while a page has focus."
+                title: "Keyboard shortcuts",
+                footer: "Click a shortcut to type a new one. New tab, the address bar, closing, reopening and switching tabs, and new windows, spaces and folders work even while a page has the keyboard; other shortcuts go to the page first, so web apps can use them."
             ) {
-                SettingsRow(
-                    title: "Change menu shortcuts in macOS",
-                    detail: "Open System Settings → Keyboard → Keyboard Shortcuts → App Shortcuts, add Tuff, and enter the exact menu item title.",
-                    symbol: "keyboard"
-                ) {
-                    Button("Open Keyboard Settings") {
-                        if let url = URL(string: "x-apple.systempreferences:com.apple.Keyboard-Settings.extension") {
-                            NSWorkspace.shared.open(url)
-                        }
+                HStack(spacing: 8) {
+                    TuffTextField(placeholder: "Search commands or keys", text: $query, width: nil)
+                    Button("Restore All") {
+                        stopRecording()
+                        withAnimation(Motion.quick) { settings.shortcuts.overrides = [:] }
                     }
                     .buttonStyle(TuffButtonStyle())
+                    .disabled(settings.shortcuts.overrides.isEmpty)
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+                .settingsAnchor("Change a keyboard shortcut")
+            }
+            ForEach(groups) { group in
+                SettingsGroup(title: group.menu) {
+                    ForEach(group.commands) { command in row(command) }
                 }
             }
-            ForEach(sections) { section in
-                SettingsGroup(title: section.title) {
-                    ForEach(section.shortcuts) { shortcut in
-                        SettingsRow(title: shortcut.title) {
-                            HStack(spacing: 10) {
-                                ForEach(Array(shortcut.keys.enumerated()), id: \.offset) { index, caps in
-                                    if index > 0 {
-                                        Text("or").font(.system(size: 11)).foregroundStyle(.primary.opacity(0.4))
-                                    }
-                                    HStack(spacing: 3) { ForEach(Array(caps.enumerated()), id: \.offset) { KeyCap(text: $0.element) } }
+            if groups.isEmpty {
+                Text("No commands match “\(query)”.")
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(.primary.opacity(0.5))
+                    .padding(.horizontal, 6)
+            }
+        }
+        .onDisappear(perform: stopRecording)
+        #if DEBUG
+        .onAppear {
+            if let id = Self.debugRecord, let command = MenuShortcuts.commands.first(where: { $0.id == id }) {
+                Self.debugRecord = nil
+                query = command.title
+                startRecording(id)
+            }
+        }
+        #endif
+    }
+
+    private func row(_ command: MenuShortcuts.Command) -> some View {
+        let combos = MenuShortcuts.table.effective(command.id)
+        let changed = MenuShortcuts.table.isChanged(command.id)
+        let isRecording = recording == command.id
+        return SettingsRow(
+            title: command.title,
+            detail: isRecording ? (problem ?? "Type the new shortcut. Esc cancels, ⌫ removes it.") : (command.customizable ? nil : "Set by macOS")
+        ) {
+            HStack(spacing: 6) {
+                if isRecording {
+                    Text("Type shortcut…")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(.primary.opacity(0.7))
+                        .padding(.horizontal, 10)
+                        .frame(height: 24)
+                        .background(Capsule().fill(.primary.opacity(0.1)))
+                        .overlay(Capsule().strokeBorder(accent.opacity(0.8), lineWidth: 1.5))
+                    IconButton(symbol: "xmark", size: 10, weight: .bold, side: 24, help: "Cancel", action: stopRecording)
+                } else {
+                    Button {
+                        if command.customizable { startRecording(command.id) }
+                    } label: {
+                        HStack(spacing: 8) {
+                            if combos.isEmpty {
+                                Text(command.customizable ? "Add Shortcut" : "None")
+                                    .font(.system(size: 11.5, weight: .medium))
+                                    .foregroundStyle(.primary.opacity(0.45))
+                            }
+                            ForEach(Array(combos.enumerated()), id: \.offset) { index, combo in
+                                if index > 0 {
+                                    Text("or").font(.system(size: 11)).foregroundStyle(.primary.opacity(0.4))
                                 }
+                                HStack(spacing: 3) { ForEach(Array(combo.caps.enumerated()), id: \.offset) { KeyCap(text: $0.element) } }
                             }
                         }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(SquishButtonStyle(scale: 0.97))
+                    .disabled(!command.customizable)
+                    .help(command.customizable ? "Change Shortcut" : "")
+                    if command.customizable {
+                        IconButton(symbol: "arrow.uturn.backward", size: 11, weight: .semibold, side: 24, help: "Restore Default", disabled: !changed) {
+                            withAnimation(Motion.quick) { settings.shortcuts.overrides[command.id] = nil }
+                        }
+                        .opacity(changed ? 1 : 0)
+                        IconButton(symbol: "xmark", size: 10, weight: .bold, side: 24, help: "Remove Shortcut", disabled: combos.isEmpty) {
+                            assign(.none, to: command)
+                        }
+                        .opacity(combos.isEmpty ? 0 : 1)
                     }
                 }
             }
         }
     }
 
-    private static func collapseNumbered(_ list: [Shortcut], prefix: String, modifiers: String, label: String) -> [Shortcut] {
-        let numbered = list.filter { $0.title.hasPrefix(prefix) && Int($0.title.dropFirst(prefix.count)) != nil }
-        guard numbered.count > 2, let firstIndex = list.firstIndex(where: { $0.id == numbered[0].id }) else { return list }
-        let last = numbered.map { Int($0.title.dropFirst(prefix.count)) ?? 0 }.max() ?? 9
-        var result = list.filter { item in !numbered.contains { $0.id == item.id } }
-        result.insert(Shortcut(title: label, keys: [Array(modifiers.map(String.init)) + ["1–\(last)"]]), at: min(firstIndex, result.count))
-        return result
+    // MARK: Recording
+
+    private func startRecording(_ id: String) {
+        stopRecording()
+        recording = id
+        problem = nil
+        monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            typed(event)
+            return nil
+        }
+    }
+
+    private func stopRecording() {
+        if let monitor { NSEvent.removeMonitor(monitor) }
+        monitor = nil
+        recording = nil
+        problem = nil
+    }
+
+    private func typed(_ event: NSEvent) {
+        guard let id = recording, let command = MenuShortcuts.commands.first(where: { $0.id == id }) else { return stopRecording() }
+        let flags = event.modifierFlags.intersection(KeyCombo.mask)
+        if flags.isEmpty, event.keyCode == 53 { return stopRecording() } // Esc
+        if flags.isEmpty, event.keyCode == 51 || event.keyCode == 117 { // ⌫ ⌦
+            stopRecording()
+            return assign(.none, to: command)
+        }
+        guard let combo = KeyCombo(event: event) else {
+            problem = "That key can’t be part of a shortcut."
+            return
+        }
+        if let use = combo.systemUse {
+            problem = use
+            return
+        }
+        if let other = MenuShortcuts.command(using: combo, except: id) {
+            guard other.customizable else {
+                problem = "\(combo.text) is \(other.title), which can’t be changed."
+                return
+            }
+            stopRecording()
+            var after = MenuShortcuts.table
+            after.assign(combo, to: id)
+            let left = after.effective(other.id).first?.text
+            Task { @MainActor in
+                let move = await PromptPresenter.present(Prompt(
+                    host: .settings,
+                    symbol: "keyboard",
+                    title: "\(combo.text) is already “\(other.title)”",
+                    message: "Use it for “\(command.title)” instead? “\(other.title)” "
+                        + (left.map { "keeps \($0)." } ?? "will have no shortcut."),
+                    confirmTitle: "Move Shortcut"
+                ))
+                if move { assign(combo, to: command) }
+            }
+            return
+        }
+        if let owner = MenuShortcuts.extensionCommand(using: combo) {
+            problem = "\(combo.text) is used by the extension \(owner)."
+            return
+        }
+        stopRecording()
+        assign(combo, to: command)
+    }
+
+    private func assign(_ combo: KeyCombo, to command: MenuShortcuts.Command) {
+        var table = MenuShortcuts.table
+        table.assign(combo, to: command.id)
+        withAnimation(Motion.quick) { settings.shortcuts.overrides = table.overrides }
     }
 }
 

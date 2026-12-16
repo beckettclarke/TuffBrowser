@@ -44,7 +44,7 @@ struct TopControls: View {
             IconButton(
                 symbol: AppSettings.shared.tabs.sidebarSide == .right ? "sidebar.right" : "sidebar.left",
                 size: 14,
-                help: "Hide Sidebar  ⌘S"
+                help: MenuShortcuts.help("Hide Sidebar", #selector(AppDelegate.toggleSidebar(_:)))
             ) { state.toggleSidebar() }
             Spacer(minLength: 0)
             HistoryNavButton(forward: false, tab: tab)
@@ -126,14 +126,14 @@ struct URLPill: View {
                 if let tab, tab.reader != nil {
                     PillButton(
                         symbol: "doc.plaintext.fill", size: 11, side: height > 32 ? 24 : 22,
-                        help: "Exit Reader Mode  ⌥⌘R", active: true
+                        help: MenuShortcuts.help("Exit Reader Mode", #selector(AppDelegate.toggleReader(_:))), active: true
                     ) {
                         tab.closeReader()
                     }
                     .transition(.opacity.combined(with: .scale(scale: 0.8)))
                 }
                 if showButtons, url != nil {
-                    PillButton(symbol: "link", size: 11, side: height > 32 ? 24 : 22, help: "Copy Link  ⇧⌘C") {
+                    PillButton(symbol: "link", size: 11, side: height > 32 ? 24 : 22, help: MenuShortcuts.help("Copy Link", #selector(AppDelegate.copyLink(_:)))) {
                         state.copyCurrentURL()
                     }
                     .transition(.opacity.combined(with: .scale(scale: 0.8)))
@@ -159,7 +159,7 @@ struct URLPill: View {
                     let bookmarked = state.currentBookmark != nil
                     PillButton(
                         symbol: bookmarked ? "star.fill" : "star", size: 11.5, side: height > 32 ? 24 : 22,
-                        help: bookmarked ? "Edit Bookmark  ⇧⌘D" : "Bookmark This Page  ⇧⌘D",
+                        help: MenuShortcuts.help(bookmarked ? "Edit Bookmark" : "Bookmark This Page", #selector(AppDelegate.bookmarkPage(_:))),
                         tint: bookmarked ? accent : nil
                     ) {
                         state.bookmarkCurrentPage()
@@ -190,7 +190,7 @@ struct URLPill: View {
         .animation(Motion.quick, value: state.pageMenuVisible)
         .animation(Motion.quick, value: tab?.reader != nil)
         .animation(Motion.quick, value: tab?.blockedPopups.isEmpty)
-        .help("Search or enter address  ⌘L")
+        .help(MenuShortcuts.help("Search or enter address", #selector(AppDelegate.openLocation(_:))))
     }
 }
 
@@ -2213,7 +2213,7 @@ struct SpaceSwitcherButton: View {
                     }
             )
             .onHover { hovering = $0 }
-            .help("\(space.name)  ⌃\(index + 1)")
+            .help(MenuShortcuts.help(space.name, #selector(AppDelegate.selectSpaceByNumber(_:)), tag: index + 1))
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(Text(space.name))
             .accessibilityAddTraits(active ? [.isButton, .isSelected] : .isButton)

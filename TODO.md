@@ -62,7 +62,7 @@ From the multi-model performance audit (17/19 items completed in [DONE.md](DONE.
   (button, `⌘[`, `tabs.goBack`) returns to the previous page, but uBO's button closes the tab.
 - **Some shortcuts go to the page first, on purpose.** Pages can handle `⌘1–9`, `⌥⌘←/→`, `⌘S`, `⌘F`,
   `⌘[` / `⌘]` and `⌘P` before Tuff gets them. Web editors rely on these, and Chrome doesn't reserve
-  them either. If one ever needs reserving, add it to `BrowserWindowController.isReserved`.
+  them either. If one ever needs reserving, add its command to `MenuShortcuts.reservedIDs` (the reserving follows the command to whatever keys the user gives it).
 
 ### Extension APIs — Won't do
 Inert where extensions might touch them at startup:

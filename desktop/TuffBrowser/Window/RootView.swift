@@ -913,11 +913,13 @@ struct EmptyStateView: View {
                         .font(.system(size: 12, weight: .semibold))
                     Text("Search or enter address")
                         .font(.system(size: 13, weight: .medium))
-                    Text("⌘T")
-                        .font(.system(size: 11, weight: .semibold, design: .rounded))
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(RoundedRectangle(cornerRadius: 5, style: .continuous).fill(.primary.opacity(0.1)))
+                    if let keys = MenuShortcuts.keys(#selector(AppDelegate.newTab(_:))) {
+                        Text(keys)
+                            .font(.system(size: 11, weight: .semibold, design: .rounded))
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(RoundedRectangle(cornerRadius: 5, style: .continuous).fill(.primary.opacity(0.1)))
+                    }
                 }
                 .foregroundStyle(.primary.opacity(0.6))
                 .padding(.horizontal, 16)
@@ -976,8 +978,8 @@ struct FindBar: View {
                     .fixedSize()
                     .transition(.opacity)
             }
-            IconButton(symbol: "chevron.up", size: 11, side: 24, help: "Previous  ⇧⌘G") { state.find(forward: false) }
-            IconButton(symbol: "chevron.down", size: 11, side: 24, help: "Next  ⌘G") { state.find(forward: true) }
+            IconButton(symbol: "chevron.up", size: 11, side: 24, help: MenuShortcuts.help("Previous", #selector(AppDelegate.findPrevious(_:)))) { state.find(forward: false) }
+            IconButton(symbol: "chevron.down", size: 11, side: 24, help: MenuShortcuts.help("Next", #selector(AppDelegate.findNext(_:)))) { state.find(forward: true) }
             IconButton(symbol: "xmark", size: 10, side: 24, help: "Done") { state.closeFind() }
         }
         .padding(.leading, 12)

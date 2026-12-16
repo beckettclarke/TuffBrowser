@@ -44,7 +44,7 @@ struct SidePanelCard: View {
                 }
                 .menuAnchor(moreAnchor)
 
-                IconButton(symbol: "xmark", size: 10, weight: .bold, side: 24, help: "Close Panel  ⌥⌘S") { panels.close() }
+                IconButton(symbol: "xmark", size: 10, weight: .bold, side: 24, help: MenuShortcuts.help("Close Panel", #selector(AppDelegate.toggleSidePanel(_:)))) { panels.close() }
             }
             .padding(.leading, 11)
             .padding(.trailing, 5)

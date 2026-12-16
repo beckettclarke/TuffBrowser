@@ -452,21 +452,14 @@ final class BrowserWindowController: NSObject, @unchecked Sendable {
         return event
     }
 
-    /// ⌘T, ⌘L, ⌘W, ⇧⌘T, ⌘Q, ⌃⌘N / ⌥⌘N (new space / folder), ⌃Tab and ⌃⇧Tab. Shortcuts web apps
-    /// commonly use for themselves (⌘S, ⌘F, ⌘[ / ⌘], ⌘1–9, ⌥⌘ arrows) still go to the page first.
+    /// New Tab, Open Location, Close Tab, Reopen Closed Tab, Quit, New Incognito Window / Space /
+    /// Folder and Next / Previous Tab, on whatever keys they have (⌘T, ⌘L, ⌘W… unless the user
+    /// changed them: `MenuShortcuts.reservedIDs`). Shortcuts web apps commonly use for
+    /// themselves (⌘S, ⌘F, ⌘[ / ⌘], ⌘1–9, ⌥⌘ arrows) still go to the page first.
     private static func isReserved(_ event: NSEvent, flags: NSEvent.ModifierFlags) -> Bool {
         let modifiers = flags.intersection([.command, .control, .option, .shift])
-        if event.keyCode == 48 { // Tab
-            return modifiers == [.control] || modifiers == [.control, .shift]
-        }
-        switch (event.charactersIgnoringModifiers?.lowercased() ?? "", modifiers) {
-        case ("t", [.command]), ("l", [.command]), ("w", [.command]), ("q", [.command]),
-             ("t", [.command, .shift]), ("n", [.command, .control]), ("n", [.command, .option]),
-             ("n", [.command, .shift]):
-            return true
-        default:
-            return false
-        }
+        guard !modifiers.intersection([.command, .control, .option]).isEmpty else { return false }
+        return MenuShortcuts.isReserved(event, modifiers: modifiers)
     }
 }
 
