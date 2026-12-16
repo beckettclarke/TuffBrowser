@@ -86,7 +86,8 @@ extension Reader: WKNavigationDelegate {
             return
         }
         decisionHandler(.cancel)
-        guard let tab, let browser = tab.browser else { return }
+        // Articles are websites' pages: their links to Tuff's pages, files and other schemes go nowhere.
+        guard ViewerLinks.opensInTab(target), let tab, let browser = tab.browser else { return }
         if action.modifierFlags.contains(.command) || action.buttonNumber == 4 {
             let foreground = AppSettings.shared.tabs.foregroundLinks != action.modifierFlags.contains(.shift)
             browser.newTab(url: target, select: foreground, after: tab)
@@ -139,7 +140,7 @@ extension Reader: WKUIDelegate {
         _ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
         for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures
     ) -> WKWebView? {
-        if let url = navigationAction.request.url, let tab, let browser = tab.browser {
+        if let url = navigationAction.request.url, ViewerLinks.opensInTab(url), let tab, let browser = tab.browser {
             browser.newTab(url: url, select: AppSettings.shared.tabs.foregroundLinks, after: tab)
         }
         return nil

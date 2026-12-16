@@ -857,13 +857,7 @@ final class PDFViewer: NSObject {
     fileprivate func open(link: URL) {
         // Only web and mail addresses: a PDF must not reach `javascript:` in the page behind it,
         // local files, or other apps' URL schemes.
-        let scheme = link.scheme?.lowercased() ?? ""
-        if scheme == "mailto" || scheme == "tel" {
-            NSWorkspace.shared.open(link)
-            return
-        }
-        guard scheme == "http" || scheme == "https" else { return }
-        guard let tab, let browser = tab.browser else { return }
+        guard ViewerLinks.opensInTab(link), let tab, let browser = tab.browser else { return }
         let flags = NSApp.currentEvent?.modifierFlags ?? []
         if flags.contains(.command) {
             let foreground = flags.contains(.shift) != AppSettings.shared.tabs.foregroundLinks

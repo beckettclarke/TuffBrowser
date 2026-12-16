@@ -2909,3 +2909,16 @@ final class PopupBlockerTests: XCTestCase {
         XCTAssertFalse(PopupBlocker.windowWasRequested(at: now.addingTimeInterval(-5), now: now))
     }
 }
+
+/// Links clicked in Tuff's viewers (PDF, Reader) open only web addresses in a tab.
+final class ViewerLinkTests: XCTestCase {
+    func testOnlyWebAddressesOpenInATab() throws {
+        for link in ["https://example.com/a", "http://example.com", "HTTPS://EXAMPLE.COM/"] {
+            XCTAssertTrue(ViewerLinks.opensInTab(try XCTUnwrap(URL(string: link))), link)
+        }
+        for link in ["tuff://history", "tuff://source?url=https://example.com", "file:///etc/hosts", "javascript:alert(1)",
+                     "data:text/html,hi", "x-apple.systempreferences:", "ftp://example.com/"] {
+            XCTAssertFalse(ViewerLinks.opensInTab(try XCTUnwrap(URL(string: link))), link)
+        }
+    }
+}
