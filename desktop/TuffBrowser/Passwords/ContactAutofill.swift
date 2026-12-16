@@ -570,7 +570,7 @@ final class ContactAutofill {
             if (!k || (!inFocusedFrame && !k.sure) || done[k.kind]) continue;
             if (el !== target && (!fillable(el) || (!(el instanceof HTMLSelectElement) && el.value))) continue;
             var v = cardValue(el, k.kind, card);
-            if (v === null) continue;
+            if (!v) continue; // nothing fits, or a card saved without a name: what's typed stays
             setVal(el, v);
             done[k.kind] = 1;
             count++;

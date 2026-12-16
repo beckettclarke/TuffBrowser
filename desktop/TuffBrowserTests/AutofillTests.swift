@@ -406,4 +406,14 @@ final class AutofillTests: XCTestCase {
         for id in ["num", "exp", "mon", "year"] { XCTAssertEqual(page.values[id], "", id) }
         XCTAssertEqual(page.filled, 1)
     }
+
+    func testACardWithoutANameLeavesTheTypedName() throws {
+        let nameless = SavedCard(profile: profile, number: "4242424242424242", name: "", expMonth: 7, expYear: 2030)
+        let page = try runPage("""
+        <form><input id="focus" autocomplete="cc-name" value="Typed by me"><input id="num" autocomplete="cc-number"></form>
+        """, call: "return window.__tuffContacts.fillCard(origin, card, true)",
+             arguments: ["origin": "https://shop.example", "card": AutofillValues.card(nameless)])
+        XCTAssertEqual(page.values["focus"], "Typed by me")
+        XCTAssertEqual(page.values["num"], "4242424242424242")
+    }
 }
