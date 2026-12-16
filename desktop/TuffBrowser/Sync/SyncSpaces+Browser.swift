@@ -38,8 +38,24 @@ extension BrowserState {
     /// A tab's icon for another device: a small PNG as a data: URL.
     func syncIcon(for id: UUID) -> String? {
         guard let image = allTabs.first(where: { $0.id == id })?.favicon else { return nil }
-        return Self.encodedSyncIcon(image)
+        return Self.cachedSyncIcon(image)
     }
+
+    /// `encodedSyncIcon`, done once per image: every Spaces sync asks again for the icons of
+    /// tabs it uploads, and a tab's favicon is replaced, never changed in place. The cache holds
+    /// on to the images it knows, so one can't be mistaken for another made at the same address.
+    static func cachedSyncIcon(_ image: NSImage) -> String? {
+        if let known = syncIconCache.object(forKey: image) { return known as String }
+        guard let encoded = encodedSyncIcon(image) else { return nil }
+        syncIconCache.setObject(encoded as NSString, forKey: image)
+        return encoded
+    }
+
+    private static let syncIconCache: NSCache<NSImage, NSString> = {
+        let cache = NSCache<NSImage, NSString>()
+        cache.countLimit = 512
+        return cache
+    }()
 
     static func encodedSyncIcon(_ image: NSImage) -> String? {
         let size = NSSize(width: 32, height: 32)

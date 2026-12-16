@@ -1267,9 +1267,11 @@ final class SyncManager {
             var remote = base
             for (id, record) in incoming { remote[id] = record }
 
-            let encodedIcons = iconImages.compactMapValues(BrowserState.encodedSyncIcon)
             if base.isEmpty { SidebarSync.match(current, remote: remote, memory: &memory, options: options) }
-            let local = SidebarSync.project(current, remote: remote, memory: &memory, options: options, icon: { encodedIcons[$0] })
+            // Only the tabs whose record changes page need an icon, and each image is encoded once.
+            let local = SidebarSync.project(current, remote: remote, memory: &memory, options: options, icon: { id in
+                iconImages[id].flatMap(BrowserState.cachedSyncIcon)
+            })
             let merge = SidebarSync.merge(base: base, incoming: incoming, local: local, lastLocal: base.isEmpty ? [:] : memory.local, includeTabs: options.includeTabs)
             let plan = merge.remoteChanged.isEmpty ? nil : SidebarSync.plan(merge.merged, current: current, memory: &memory, changed: merge.remoteChanged, options: options)
             var icons: [UUID: String] = [:]

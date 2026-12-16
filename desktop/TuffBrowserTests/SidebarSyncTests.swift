@@ -172,6 +172,23 @@ final class SidebarSyncTests: XCTestCase {
         XCTAssertEqual(ZenTheme.hex(theme), "#01081D")
     }
 
+    /// Tab icons are encoded once per image, exactly as before; another image is encoded afresh.
+    func testTabIconsAreEncodedOnce() throws {
+        func icon(_ color: NSColor) -> NSImage {
+            NSImage(size: NSSize(width: 16, height: 16), flipped: false) { rect in
+                color.setFill()
+                rect.fill()
+                return true
+            }
+        }
+        let red = icon(.red)
+        let first = try XCTUnwrap(BrowserState.cachedSyncIcon(red))
+        XCTAssertEqual(first, BrowserState.encodedSyncIcon(red))
+        XCTAssertTrue(first.hasPrefix("data:image/png;base64,"))
+        XCTAssertEqual(BrowserState.cachedSyncIcon(red), first)
+        XCTAssertNotEqual(BrowserState.cachedSyncIcon(icon(.blue)), first)
+    }
+
     func testIconsAndThemesTranslate() {
         XCTAssertEqual(ZenIcons.symbol(forZen: "chrome://browser/skin/zen-icons/selectable/flask.svg"), "flask.fill")
         XCTAssertEqual(ZenIcons.zen(forSymbol: "graduationcap.fill"), "chrome://browser/skin/zen-icons/selectable/school.svg")
