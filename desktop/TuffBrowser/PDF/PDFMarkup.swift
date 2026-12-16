@@ -189,6 +189,9 @@ extension PDFViewer {
         marks.registerUndo(withTarget: self, handler: undo)
         marks.setActionName(name)
         if grouping { marks.endUndoGrouping() }
+        // A new change after undoing past the saved one: no amount of undoing brings the saved state
+        // back, so counting up to the same number must not read as saved.
+        if grouping, edits < savedEdits { savedEdits = .min }
         edits += marks.isUndoing ? -1 : 1
         for page in Set(pages) { view.annotationsChanged(on: page) }
         // The sidebar's pictures of the pages show the marks too.

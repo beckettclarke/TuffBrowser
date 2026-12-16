@@ -150,6 +150,23 @@ final class PDFMarkupTests: XCTestCase {
         XCTAssertFalse(viewer.hasUnsavedChanges, "Don't Save lets them go")
     }
 
+    /// A copy saved with a mark, the mark undone and another made: as many changes as were saved,
+    /// but not the ones that were.
+    func testADifferentMarkAfterUndoingASavedOneIsUnsaved() throws {
+        let viewer = viewer(for: try file())
+        defer { viewer.close() }
+        viewer.mark(try select("lazy dog", in: viewer))
+        viewer.markSaved(edits: viewer.edits, form: nil)
+        XCTAssertFalse(viewer.hasUnsavedChanges)
+        viewer.undoMark()
+        XCTAssertTrue(viewer.hasUnsavedChanges)
+        viewer.redoMark()
+        XCTAssertFalse(viewer.hasUnsavedChanges, "back to what was saved")
+        viewer.undoMark()
+        viewer.mark(try select("second line", in: viewer))
+        XCTAssertTrue(viewer.hasUnsavedChanges)
+    }
+
     func testLocalFileChangesOnlyWhenSaved() throws {
         let original = try file()
         let viewer = viewer(for: original, url: original)
