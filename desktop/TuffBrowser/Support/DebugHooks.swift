@@ -1003,6 +1003,51 @@ enum DebugHooks {
             } else {
                 log("passwords \(PasswordStore.shared.logins.map { "\($0.origin) \($0.username) \($0.password)" })")
             }
+        case "address":
+            // address add <name|line1|line2|city|state|postal code|country|phone|email>; address list
+            let profile = state.selectedTab?.passwordProfileID ?? state.profiles.first?.id
+            if argument.hasPrefix("add "), let profile {
+                let f = argument.dropFirst(4).components(separatedBy: "|") + Array(repeating: "", count: 9)
+                AutofillStore.shared.save(SavedAddress(profile: profile, name: f[0], line1: f[1], line2: f[2], city: f[3], state: f[4],
+                                                       postalCode: f[5], country: f[6], phone: f[7], email: f[8]))
+            }
+            if argument == "editor", let profile {
+                // address editor — the add-an-address card, over the browser window.
+                Task { @MainActor in await AddressEditor.edit(SavedAddress(profile: profile, name: "Ada Lovelace", line1: "12 Example Street"), host: .browser) }
+            }
+            log("addresses \(AutofillStore.shared.addresses.map { "\($0.title) / \($0.summary)" })")
+        case "autofill":
+            // autofill focus <css selector> — focuses that field in every frame, as a click would;
+            // autofill pick <row> — picks a row of the address suggestions; autofill on|off; autofill — what they show.
+            let words = argument.split(separator: " ", maxSplits: 1).map(String.init)
+            if words.first == "on" || words.first == "off" {
+                // autofill on|off — address autofill (the Me card stays off: no Contacts prompt).
+                AppSettings.shared.privacy.contactsMeCard = false
+                AppSettings.shared.privacy.contactAutofill = words.first == "on"
+                break
+            }
+            guard let tab = state.selectedTab, let webView = tab.webView else { log("autofill: no page"); break }
+            if words.first == "focus", words.count == 2 {
+                let rest2 = rest
+                webView.lastUserInteractionAt = ProcessInfo.processInfo.systemUptime
+                webView.allFrames { frames in
+                    let frames = frames ?? []
+                    var left = frames.count
+                    if left == 0 { run(rest2); return }
+                    for frame in frames {
+                        webView.callAsyncJavaScript("const el = document.querySelector(sel); if (el) el.focus(); return !!el",
+                                                    arguments: ["sel": words[1]], in: frame, in: .page) { _ in
+                            left -= 1
+                            if left == 0 { DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { run(rest2) } }
+                        }
+                    }
+                }
+                return
+            } else if words.first == "pick", words.count == 2, let row = Int(words[1]) {
+                tab.pickContactSuggestion(row)
+            }
+            let contact = tab.contactSuggestions
+            log("autofill contact=\(contact.map { "\($0.field) sources=\($0.sources.map(\.title)) only=\($0.fieldValue ?? "-") interactive=\($0.isInteractive)" } ?? "none")")
         case "sync":
             // sync signin|fake|now|status|dump|sidebar|opentabs — Settings → Sync's sign-in tab,
             // signing in to scripts/fake-sync-server.py (TUFF_SYNC_SERVER), a sync, where sync is

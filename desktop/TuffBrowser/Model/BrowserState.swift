@@ -1946,6 +1946,7 @@ final class BrowserState {
         if !isPrivate {
             BookmarkStore.shared.moveAll(from: profile.id, to: fallback.id)
             PasswordStore.shared.moveAll(from: profile.id, to: fallback.id)
+            AutofillStore.shared.moveAll(from: profile.id, to: fallback.id)
             HistoryStore.shared.moveAll(from: profile.id, to: fallback.id)
         }
         if !profile.usesSharedStore, !profile.isPrivate { DataStores.removeStore(forProfile: profile.id) }

@@ -1,0 +1,434 @@
+import CryptoKit
+import Foundation
+import Observation
+
+/// An address the user saved in Settings → Passwords, or (not saved) one read from their
+/// Contacts Me card. Everything `ContactAutofill` fills comes from one of these.
+struct SavedAddress: Codable, Identifiable, Equatable {
+    var id = UUID()
+    var profile: UUID
+    var name = ""
+    var organization = ""
+    var line1 = ""
+    var line2 = ""
+    var city = ""
+    var state = ""
+    var postalCode = ""
+    var country = ""
+    var phone = ""
+    var email = ""
+    var created = Date()
+    var lastUsed: Date?
+    /// Read from the Contacts Me card (never stored): "Home", "Work", or "" for the only one.
+    var contactsLabel: String?
+
+    init(profile: UUID, name: String = "", organization: String = "", line1: String = "", line2: String = "",
+         city: String = "", state: String = "", postalCode: String = "", country: String = "",
+         phone: String = "", email: String = "") {
+        self.profile = profile
+        self.name = name
+        self.organization = organization
+        self.line1 = line1
+        self.line2 = line2
+        self.city = city
+        self.state = state
+        self.postalCode = postalCode
+        self.country = country
+        self.phone = phone
+        self.email = email
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, profile, name, organization, line1, line2, city, state, postalCode, country, phone, email, created, lastUsed
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(UUID.self, forKey: .id)
+        profile = try c.decode(UUID.self, forKey: .profile)
+        func text(_ key: CodingKeys) -> String { (try? c.decodeIfPresent(String.self, forKey: key)) ?? "" }
+        name = text(.name)
+        organization = text(.organization)
+        line1 = text(.line1)
+        line2 = text(.line2)
+        city = text(.city)
+        state = text(.state)
+        postalCode = text(.postalCode)
+        country = text(.country)
+        phone = text(.phone)
+        email = text(.email)
+        created = (try? c.decodeIfPresent(Date.self, forKey: .created)) ?? Date()
+        lastUsed = try? c.decodeIfPresent(Date.self, forKey: .lastUsed)
+    }
+
+    var isEmpty: Bool {
+        [name, organization, line1, line2, city, state, postalCode, country, phone, email].allSatisfy { $0.trimmed.isEmpty }
+    }
+
+    /// The name, else the first line, for lists.
+    var title: String {
+        if !name.isEmpty { return name }
+        if !line1.isEmpty { return line1 }
+        if !email.isEmpty { return email }
+        return "Address"
+    }
+
+    /// One line of what else it holds.
+    var summary: String {
+        let place = [line1, [city, state].filter { !$0.isEmpty }.joined(separator: ", ")].filter { !$0.isEmpty && $0 != title }
+        return (place + [email, phone].filter { !$0.isEmpty && $0 != title }).joined(separator: " · ")
+    }
+
+    /// Shorter, for the suggestion list: the street and town, else the email.
+    var shortSummary: String {
+        let place = [line1, city].filter { !$0.isEmpty && $0 != title }.joined(separator: ", ")
+        return place.isEmpty ? [email, phone].first { !$0.isEmpty && $0 != title } ?? "" : place
+    }
+
+    var nameParts: (given: String, family: String) {
+        let trimmed = name.trimmed
+        guard !trimmed.isEmpty else { return ("", "") }
+        if let parts = PersonNameComponentsFormatter().personNameComponents(from: trimmed),
+           let given = parts.givenName, !given.isEmpty {
+            let family = [parts.middleName, parts.familyName].compactMap { $0 }.joined(separator: " ")
+            return (given, family)
+        }
+        let words = trimmed.split(separator: " ").map(String.init)
+        return (words.first ?? "", words.dropFirst().joined(separator: " "))
+    }
+}
+
+// MARK: - What goes in each kind of field
+
+/// The values a form field of each kind gets, best first: a text box takes the first that fits
+/// its `maxlength`, a `<select>` the first that matches one of its options (by value or text).
+enum AutofillValues {
+    static func contact(_ a: SavedAddress) -> [String: [String]] {
+        var out: [String: [String]] = [:]
+        func put(_ kind: String, _ values: [String]) {
+            let clean = values.map(\.trimmed).filter { !$0.isEmpty }
+            var seen = Set<String>()
+            let unique = clean.filter { seen.insert($0).inserted }
+            if !unique.isEmpty { out[kind] = unique }
+        }
+        let name = a.nameParts
+        put("name", [a.name])
+        put("given-name", [name.given])
+        put("family-name", [name.family])
+        put("organization", [a.organization])
+        put("email", [a.email])
+        let region = regionCode(for: a.country)
+        let phone = PhoneNumber(a.phone, region: region)
+        put("tel", [a.phone, phone.international, phone.national])
+        put("tel-country-code", [phone.countryCode.map { "+" + $0 } ?? ""])
+        put("tel-national", [phone.national])
+        put("tel-area-code", [phone.areaCode ?? ""])
+        put("tel-local", [phone.local ?? ""])
+        put("tel-local-prefix", [phone.localPrefix ?? ""])
+        put("tel-local-suffix", [phone.localSuffix ?? ""])
+        put("street-address", [[a.line1, a.line2].filter { !$0.trimmed.isEmpty }.joined(separator: "\n")])
+        put("address-line1", [a.line1])
+        put("address-line2", [a.line2])
+        put("address-level2", [a.city])
+        put("address-level1", stateNames(a.state, region: region))
+        put("postal-code", [a.postalCode])
+        let countries = countryNames(a.country)
+        put("country", countries)
+        put("country-name", countries)
+        return out
+    }
+
+    // MARK: Countries
+
+    /// The ISO code of a country written as a code or a name (in English or this Mac's language).
+    static func regionCode(for country: String) -> String? {
+        let text = country.trimmed
+        guard !text.isEmpty else { return nil }
+        let regions = Locale.Region.isoRegions.map(\.identifier).filter { $0.count == 2 }
+        if text.count == 2, regions.contains(text.uppercased()) { return text.uppercased() }
+        let key = normalized(text)
+        if let alias = countryAliases[key] { return alias }
+        let english = Locale(identifier: "en_US"), here = Locale.current
+        return regions.first { code in
+            [english, here].contains { normalized($0.localizedString(forRegionCode: code) ?? "") == key }
+        }
+    }
+
+    /// What a country field might want: the name as saved, the ISO code, the English name, the
+    /// name in this Mac's language, and the common short forms.
+    static func countryNames(_ country: String) -> [String] {
+        let text = country.trimmed
+        guard !text.isEmpty else { return [] }
+        guard let code = regionCode(for: text) else { return [text] }
+        var names = [text.count == 2 ? (Locale(identifier: "en_US").localizedString(forRegionCode: code) ?? text) : text, code]
+        names += [Locale(identifier: "en_US"), Locale.current].compactMap { $0.localizedString(forRegionCode: code) }
+        names += extraCountryNames[code] ?? []
+        return names
+    }
+
+    private static let countryAliases: [String: String] = [
+        "usa": "US", "unitedstatesofamerica": "US", "us": "US", "america": "US",
+        "uk": "GB", "greatbritain": "GB", "england": "GB", "unitedkingdom": "GB",
+    ]
+    private static let extraCountryNames: [String: [String]] = [
+        "US": ["USA", "United States of America"],
+        "GB": ["UK", "Great Britain"],
+    ]
+
+    // MARK: States and provinces
+
+    /// The state as saved, and its other form (code ↔ name) where Tuff knows it: US states,
+    /// Canadian provinces and Australian states.
+    static func stateNames(_ state: String, region: String?) -> [String] {
+        let text = state.trimmed
+        guard !text.isEmpty else { return [] }
+        let key = normalized(text)
+        let tables = region.flatMap { regionStates[$0].map { [$0] } } ?? Array(regionStates.values)
+        for table in tables {
+            if let match = table.first(where: { normalized($0.code) == key || normalized($0.name) == key }) {
+                return [text, match.code, match.name]
+            }
+        }
+        return [text]
+    }
+
+    private static let regionStates: [String: [(code: String, name: String)]] = {
+        func parse(_ list: String) -> [(code: String, name: String)] {
+            list.split(separator: "|").map { entry in
+                let code = entry.prefix(2)
+                return (String(code), String(entry.dropFirst(3)))
+            }
+        }
+        return [
+            "US": parse("AL Alabama|AK Alaska|AZ Arizona|AR Arkansas|CA California|CO Colorado|CT Connecticut|DE Delaware|FL Florida|GA Georgia|HI Hawaii|ID Idaho|IL Illinois|IN Indiana|IA Iowa|KS Kansas|KY Kentucky|LA Louisiana|ME Maine|MD Maryland|MA Massachusetts|MI Michigan|MN Minnesota|MS Mississippi|MO Missouri|MT Montana|NE Nebraska|NV Nevada|NH New Hampshire|NJ New Jersey|NM New Mexico|NY New York|NC North Carolina|ND North Dakota|OH Ohio|OK Oklahoma|OR Oregon|PA Pennsylvania|RI Rhode Island|SC South Carolina|SD South Dakota|TN Tennessee|TX Texas|UT Utah|VT Vermont|VA Virginia|WA Washington|WV West Virginia|WI Wisconsin|WY Wyoming|DC District of Columbia|PR Puerto Rico"),
+            "CA": parse("AB Alberta|BC British Columbia|MB Manitoba|NB New Brunswick|NL Newfoundland and Labrador|NS Nova Scotia|NT Northwest Territories|NU Nunavut|ON Ontario|PE Prince Edward Island|QC Quebec|SK Saskatchewan|YT Yukon"),
+            "AU": [("NSW", "New South Wales"), ("VIC", "Victoria"), ("QLD", "Queensland"), ("WA", "Western Australia"),
+                   ("SA", "South Australia"), ("TAS", "Tasmania"), ("ACT", "Australian Capital Territory"), ("NT", "Northern Territory")],
+        ]
+    }()
+
+    /// Lowercased, without accents, spaces or punctuation: how names are compared.
+    static func normalized(_ text: String) -> String {
+        text.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "en_US"))
+            .lowercased().filter { $0.isLetter || $0.isNumber }
+    }
+}
+
+/// A phone number taken apart as far as can be done without a phone-number library: the
+/// country calling code (written with + or 00, or implied by a North American 10 / 11 digits),
+/// the national number, and for North American numbers the area code and local parts.
+struct PhoneNumber {
+    var countryCode: String?
+    var national: String
+    var areaCode: String?
+    var localPrefix: String?
+    var localSuffix: String?
+
+    var local: String? { localPrefix.flatMap { p in localSuffix.map { p + $0 } } }
+    var international: String { countryCode.map { "+" + $0 + national } ?? national }
+
+    init(_ text: String, region: String?) {
+        let trimmed = text.trimmed
+        var digits = String(trimmed.filter { $0.isASCII && $0.isNumber })
+        var explicit = trimmed.hasPrefix("+")
+        if !explicit, trimmed.hasPrefix("00") { explicit = true; digits.removeFirst(2) }
+        if explicit, let code = Self.callingCode(prefixOf: digits) {
+            countryCode = code
+            national = String(digits.dropFirst(code.count))
+        } else if !explicit, digits.count == 11, digits.hasPrefix("1"), region == nil || ["US", "CA"].contains(region!) {
+            countryCode = "1"
+            national = String(digits.dropFirst())
+        } else if !explicit, digits.count == 10, region == nil || ["US", "CA"].contains(region!) {
+            countryCode = region == nil ? nil : "1"
+            national = digits
+        } else {
+            national = digits
+        }
+        let northAmerican = countryCode == "1" || (countryCode == nil && region == nil && national.count == 10)
+        if northAmerican, national.count == 10 {
+            areaCode = String(national.prefix(3))
+            localPrefix = String(national.dropFirst(3).prefix(3))
+            localSuffix = String(national.suffix(4))
+        }
+    }
+
+    /// Country calling codes are a prefix code: at most one of them starts any number.
+    private static let callingCodes: Set<String> = Set("""
+    1 7 20 27 30 31 32 33 34 36 39 40 41 43 44 45 46 47 48 49 51 52 53 54 55 56 57 58 60 61 62 63 64 65 66 81 82 84 86 90 91 92 93 94 95 98 \
+    211 212 213 216 218 220 221 222 223 224 225 226 227 228 229 230 231 232 233 234 235 236 237 238 239 240 241 242 243 244 245 246 248 249 \
+    250 251 252 253 254 255 256 257 258 260 261 262 263 264 265 266 267 268 269 290 291 297 298 299 350 351 352 353 354 355 356 357 358 359 \
+    370 371 372 373 374 375 376 377 378 380 381 382 383 385 386 387 389 420 421 423 500 501 502 503 504 505 506 507 508 509 590 591 592 593 \
+    594 595 596 597 598 599 670 672 673 674 675 676 677 678 679 680 681 682 683 685 686 687 688 689 690 691 692 850 852 853 855 856 880 886 \
+    960 961 962 963 964 965 966 967 968 970 971 972 973 974 975 976 977 992 993 994 995 996 998
+    """.split(separator: " ").map(String.init))
+
+    private static func callingCode(prefixOf digits: String) -> String? {
+        (1...3).lazy.map { String(digits.prefix($0)) }.first { $0.count < digits.count && callingCodes.contains($0) }
+    }
+}
+
+// MARK: - Store
+
+/// Addresses, per profile (Incognito windows use the main window's, as for
+/// passwords). Sealed as passwords are (`PasswordStore`): AES-GCM in `autofill.sealed`, the key
+/// in `autofill.key` beside it, both readable by this user only. Nothing here syncs.
+///
+/// In a web app the store reads Tuff's file read-only (refreshed when Tuff writes it) and never
+/// writes it: an app fills from the addresses saved in Tuff and saves nothing.
+@Observable
+final class AutofillStore {
+    static let shared: AutofillStore = WebAppMode.current.map { AutofillStore(webApp: $0) } ?? AutofillStore()
+
+    static let fileName = "autofill.sealed"
+    static let keyName = "autofill.key"
+
+    private(set) var addresses: [SavedAddress] = []
+
+    @ObservationIgnored private let file: URL
+    @ObservationIgnored private let keyFile: URL
+    @ObservationIgnored private var key: SymmetricKey?
+    @ObservationIgnored private let queue = DispatchQueue(label: "tuff.autofill-save")
+    @ObservationIgnored private let readOnly: Bool
+    @ObservationIgnored private var stamp: Date?
+    /// The file is there but couldn't be read just now: nothing is written over it.
+    @ObservationIgnored private(set) var unavailable = false
+
+    struct Vault: Codable {
+        var addresses: [SavedAddress] = []
+
+        init(addresses: [SavedAddress]) {
+            self.addresses = addresses
+        }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            addresses = try c.decodeLossyList(SavedAddress.self, forKey: .addresses) ?? []
+        }
+    }
+
+    init(folder: URL = Paths.appSupport) {
+        file = folder.appendingPathComponent(Self.fileName)
+        keyFile = folder.appendingPathComponent(Self.keyName)
+        readOnly = false
+        load()
+    }
+
+    /// A web app's view of Tuff's file: read-only.
+    init(webApp app: WebAppConfig) {
+        let host = URL(fileURLWithPath: app.hostDataDir, isDirectory: true)
+        file = host.appendingPathComponent(Self.fileName)
+        keyFile = host.appendingPathComponent(Self.keyName)
+        readOnly = true
+        load()
+    }
+
+    private func load() {
+        stamp = (try? file.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
+        switch PasswordStore.openSealed(file: file, keyFile: keyFile, as: Vault.self) {
+        case .missing:
+            if readOnly { addresses = [] }
+        case let .opened(vault, key, dropped):
+            self.key = key
+            addresses = vault.addresses
+            if dropped > 0, !readOnly { setAside(keepingOriginal: true) }
+        case .unavailable:
+            unavailable = true
+        case .unreadable:
+            if readOnly { addresses = [] } else { setAside(keepingOriginal: false) }
+        }
+    }
+
+    /// In a web app, reads Tuff's file again if Tuff has written it since (one look at its date).
+    private func refreshIfReadOnly() {
+        guard readOnly else { return }
+        let now = (try? file.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
+        if now != stamp { load() }
+    }
+
+    private func setAside(keepingOriginal: Bool) {
+        let stamp = DataFile.stamp()
+        DataFile.setAside(file, keepingOriginal: keepingOriginal, stamp: stamp)
+        if FileManager.default.fileExists(atPath: keyFile.path) {
+            DataFile.setAside(keyFile, keepingOriginal: keepingOriginal, stamp: stamp)
+        }
+        NSLog("Tuff: autofill.sealed couldn’t be read in full; set aside")
+    }
+
+    var canWrite: Bool { !readOnly && !unavailable }
+
+    // MARK: Lookup
+
+    private static func recent(_ a: Date?, _ ac: Date, _ b: Date?, _ bc: Date) -> Bool { (a ?? ac) > (b ?? bc) }
+
+    func addresses(for profile: UUID) -> [SavedAddress] {
+        refreshIfReadOnly()
+        return addresses.filter { $0.profile == profile }.sorted { Self.recent($0.lastUsed, $0.created, $1.lastUsed, $1.created) }
+    }
+
+    // MARK: Changes
+
+    /// Adds the address, or replaces the one with its ID.
+    func save(_ address: SavedAddress) {
+        guard canWrite else { return }
+        var address = address
+        address.contactsLabel = nil
+        if let index = addresses.firstIndex(where: { $0.id == address.id }) { addresses[index] = address } else { addresses.append(address) }
+        persist()
+    }
+
+    func removeAddress(_ id: UUID) {
+        guard canWrite else { return }
+        addresses.removeAll { $0.id == id }
+        persist()
+    }
+
+    func markAddressUsed(_ id: UUID) {
+        guard canWrite, let index = addresses.firstIndex(where: { $0.id == id }) else { return }
+        addresses[index].lastUsed = Date()
+        persist()
+    }
+
+    /// A deleted profile's addresses go to the profile that takes its place.
+    func moveAll(from old: UUID, to new: UUID) {
+        guard canWrite, addresses.contains(where: { $0.profile == old }) else { return }
+        for i in addresses.indices where addresses[i].profile == old { addresses[i].profile = new }
+        persist()
+    }
+
+    // MARK: Disk
+
+    private func persist() {
+        guard !readOnly, !unavailable else { return }
+        if key == nil { key = makeKey() }
+        guard let key, let data = try? JSONEncoder().encode(Vault(addresses: addresses)),
+              let sealed = try? AES.GCM.seal(data, using: key).combined else { return }
+        let file = file
+        queue.async {
+            do {
+                try sealed.write(to: file, options: .atomic)
+                try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+            } catch {
+                NSLog("Tuff: couldn't save autofill.sealed: \(error.localizedDescription)")
+            }
+        }
+    }
+
+    /// Waits for writes already queued (quitting, making a backup).
+    func flush() { queue.sync {} }
+
+    private func makeKey() -> SymmetricKey? {
+        if let data = try? Data(contentsOf: keyFile), data.count == 32 { return SymmetricKey(data: data) }
+        // A sealed file without its key can't be read again; never replace that key.
+        if FileManager.default.fileExists(atPath: file.path) { return nil }
+        let key = SymmetricKey(size: .bits256)
+        do {
+            try FileManager.default.createDirectory(at: keyFile.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try key.withUnsafeBytes { Data($0) }.write(to: keyFile, options: .atomic)
+            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: keyFile.path)
+        } catch {
+            NSLog("Tuff: couldn't save the autofill key: \(error.localizedDescription)")
+            return nil
+        }
+        return key
+    }
+}

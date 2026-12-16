@@ -277,8 +277,11 @@ struct PrivacySettings: Codable, Equatable {
     var httpsOnly = false
     /// Offer to save passwords, and suggest saved ones in sign-in forms (`PasswordAutofill`).
     var passwords = true
-    /// Offer contact details (name, email, phone, address) from your macOS Me card (`ContactAutofill`).
+    /// Offer contact details (name, email, phone, address) from the addresses saved in Tuff and
+    /// the macOS Me card (`ContactAutofill`).
     var contactAutofill = false
+    /// Include the Me card from Contacts (asks for Contacts access when turned on).
+    var contactsMeCard = true
     /// When a page's language isn't on this Mac: ask, download it, or use Google Translate.
     var translationFallback: TranslationFallback = .ask
     var fraudWarnings = true
@@ -312,6 +315,7 @@ extension PrivacySettings {
         httpsOnly = try c.decodeIfPresent(Bool.self, forKey: .httpsOnly) ?? d.httpsOnly
         passwords = try c.decodeIfPresent(Bool.self, forKey: .passwords) ?? d.passwords
         contactAutofill = try c.decodeIfPresent(Bool.self, forKey: .contactAutofill) ?? d.contactAutofill
+        contactsMeCard = try c.decodeIfPresent(Bool.self, forKey: .contactsMeCard) ?? d.contactsMeCard
         translationFallback = try c.decodeIfPresent(TranslationFallback.self, forKey: .translationFallback) ?? d.translationFallback
         fraudWarnings = try c.decodeIfPresent(Bool.self, forKey: .fraudWarnings) ?? d.fraudWarnings
         autoplay = try c.decodeIfPresent(AutoplayPolicy.self, forKey: .autoplay) ?? d.autoplay

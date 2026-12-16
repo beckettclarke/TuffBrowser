@@ -30,7 +30,7 @@ enum BackupItem: String, CaseIterable, Identifiable, Codable {
         case .tabs: "Each space’s open tabs, their back / forward history and recently closed tabs."
         case .bookmarks: "Every profile’s bookmarks and folders."
         case .history: "Every profile’s browsing history."
-        case .passwords: "Saved logins, with the key that unlocks them."
+        case .passwords: "Saved logins and addresses, with the keys that unlock them."
         case .cookies: "Cookies of every profile, so you stay signed in to sites."
         case .extensions: "Installed extensions and their settings, not what they store inside pages."
         case .sites: "Camera, location and other permissions, zoom levels and per-site settings."
@@ -65,7 +65,7 @@ enum BackupItem: String, CaseIterable, Identifiable, Codable {
         case .spaces: ["session.json", "SessionHistory", "link-routes.json"]
         case .bookmarks: ["bookmarks.json", "reading-list.json"]
         case .history: ["history.json"]
-        case .passwords: ["passwords.sealed", "passwords.key"]
+        case .passwords: ["passwords.sealed", "passwords.key", AutofillStore.fileName, AutofillStore.keyName]
         case .extensions: [
             "extensions.json", "Extensions", "Unpacked", "extension-settings.json", "extension-commands.json",
             "extension-content-settings.json", "extension-declarative-content.json",
@@ -351,6 +351,7 @@ enum BackupBuilder {
         // Passwords saved in web apps that Tuff hasn't taken in yet.
         WebAppPasswords.takeIn()
         PasswordStore.shared.flush()
+        AutofillStore.shared.flush()
 
         var summaries: [String: String] = [:]
         let files = staging.appendingPathComponent("files", isDirectory: true)

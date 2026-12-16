@@ -4,12 +4,14 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 /// Settings → Passwords: the switch, every saved sign-in (searchable, editable), the sites
-/// never to save for, and CSV import / export. Showing, copying, editing or exporting a
-/// password asks for Touch ID or the Mac's password first, then stays unlocked for five minutes.
+/// never to save for, CSV import / export, and the addresses forms are filled with. Showing,
+/// copying, editing or exporting a password asks for Touch ID or the Mac's password first, then
+/// stays unlocked for five minutes.
 struct PasswordsPage: View {
     @Environment(BrowserState.self) private var state
     @Environment(AppSettings.self) private var settings
     @State private var store = PasswordStore.shared
+    @State private var autofill = AutofillStore.shared
     @State private var query = ""
     @State private var onlyIssues = false
     @State private var profileID: UUID?
@@ -41,7 +43,7 @@ struct PasswordsPage: View {
                 }
             }
 
-            contactAutofillGroup()
+            contactAutofillGroup(profile: profile)
 
             if let profile {
                 healthGroup(profile: profile)
@@ -55,12 +57,14 @@ struct PasswordsPage: View {
     // MARK: Contact autofill
 
     @ViewBuilder
-    private func contactAutofillGroup() -> some View {
+    private func contactAutofillGroup(profile: UUID?) -> some View {
         let auth = ContactAutofill.shared.authorizationStatus
-        let me = settings.privacy.contactAutofill ? ContactAutofill.shared.meCard() : nil
+        let useMe = settings.privacy.contactsMeCard && auth == .authorized
+        let me = settings.privacy.contactAutofill && useMe ? ContactAutofill.shared.meCards() : []
+        let saved = profile.map { autofill.addresses(for: $0) } ?? []
         SettingsGroup(
-            title: "Contact autofill",
-            footer: "Reads only your Me card from Contacts on this Mac. Nothing is sent anywhere unless you pick a suggestion."
+            title: "Addresses",
+            footer: "Addresses are encrypted on this Mac and never sent anywhere until you pick one in a form. Tuff fills only the fields you can see in the form you’re in."
         ) {
             SwitchRow(
                 title: "Autofill contact details",
@@ -69,18 +73,31 @@ struct PasswordsPage: View {
                 isOn: Binding(
                     get: { settings.privacy.contactAutofill },
                     set: { enabled in
-                        if enabled {
-                            ContactAutofill.shared.requestAccess { granted in
-                                settings.privacy.contactAutofill = granted
-                            }
-                        } else {
-                            settings.privacy.contactAutofill = false
+                        settings.privacy.contactAutofill = enabled
+                        if enabled, settings.privacy.contactsMeCard, auth == .notDetermined {
+                            ContactAutofill.shared.requestAccess { granted in settings.privacy.contactsMeCard = granted }
                         }
                     }
                 )
             )
             if settings.privacy.contactAutofill {
-                if auth == .denied || auth == .restricted {
+                SwitchRow(
+                    title: "Use my Me card",
+                    detail: me.isEmpty ? "Also suggest the details on your card in Contacts." : me.map(\.title).first.map { "\($0) · from Contacts" },
+                    symbol: "person.text.rectangle",
+                    isOn: Binding(
+                        get: { useMe },
+                        set: { enabled in
+                            if enabled {
+                                settings.privacy.contactsMeCard = true
+                                ContactAutofill.shared.requestAccess { granted in settings.privacy.contactsMeCard = granted }
+                            } else {
+                                settings.privacy.contactsMeCard = false
+                            }
+                        }
+                    )
+                )
+                if settings.privacy.contactsMeCard, auth == .denied || auth == .restricted {
                     SettingsRow(
                         title: "Contacts access is off",
                         detail: "Allow Tuff in System Settings → Privacy & Security → Contacts to fill your Me card.",
@@ -93,20 +110,48 @@ struct PasswordsPage: View {
                         }
                         .buttonStyle(TuffButtonStyle())
                     }
-                } else if let me {
-                    SettingsRow(
-                        title: me.fullName.isEmpty ? "Me Card" : me.fullName,
-                        detail: me.summary.isEmpty ? "Ready to fill from Contacts." : me.summary,
-                        symbol: "checkmark.circle.fill"
-                    )
-                } else {
+                } else if useMe, me.isEmpty {
                     SettingsRow(
                         title: "No Me card found",
                         detail: "Open Contacts, select your card, and choose Card → Make This My Card.",
                         symbol: "person.crop.circle.badge.questionmark"
                     )
                 }
+                ForEach(saved) { address in
+                    SettingsRow(title: address.title, detail: address.summary.isEmpty ? nil : address.summary, symbol: "house") {
+                        IconButton(symbol: "pencil", size: 11, side: 24, help: "Edit") { editAddress(address) }
+                        IconButton(symbol: "trash", size: 11, side: 24, help: "Delete") { deleteAddress(address) }
+                    }
+                }
+                if let profile {
+                    SettingsRow(
+                        title: saved.isEmpty ? "No saved addresses" : "Add another address",
+                        detail: saved.isEmpty ? "Save one to fill forms without a Me card." : nil,
+                        symbol: "plus.circle"
+                    ) {
+                        Button("Add…") { editAddress(SavedAddress(profile: profile)) }
+                            .buttonStyle(TuffButtonStyle())
+                            .disabled(!autofill.canWrite)
+                    }
+                }
             }
+        }
+    }
+
+    private func editAddress(_ address: SavedAddress) {
+        Task { @MainActor in await AddressEditor.edit(address, host: .settings) }
+    }
+
+    private func deleteAddress(_ address: SavedAddress) {
+        Task { @MainActor in
+            let confirmed = await PromptPresenter.present(Prompt(
+                host: .settings, symbol: "trash.fill", symbolColor: .red,
+                title: "Delete this address?",
+                message: "\(address.title) won’t be suggested in forms any more. It can’t be brought back.",
+                confirmTitle: "Delete", destructive: true
+            ))
+            guard confirmed else { return }
+            withAnimation(Motion.snappy) { autofill.removeAddress(address.id) }
         }
     }
 
@@ -454,5 +499,41 @@ private final class LoginCatalog {
         return sorted.indices.compactMap { i in
             searchKeys[i].host.contains(query) || searchKeys[i].username.contains(query) ? sorted[i] : nil
         }
+    }
+}
+
+/// The card that adds or edits an address (Settings → Passwords). Each box keeps its name in
+/// view once it has text.
+@MainActor
+enum AddressEditor {
+    static func edit(_ address: SavedAddress, host: Prompt.Host) async {
+        let store = AutofillStore.shared
+        let isNew = !store.addresses.contains { $0.id == address.id }
+        func field(_ name: String, _ text: String) -> Prompt.Field { Prompt.Field(placeholder: name, text: text, labelled: true) }
+        let result = await PromptPresenter.ask(Prompt(
+            host: host, symbol: "house.fill",
+            title: isNew ? "Add an address" : "Edit address",
+            message: "Tuff suggests it when you fill in a form.",
+            confirmTitle: isNew ? "Add" : "Save",
+            fields: [
+                field("Full name", address.name),
+                field("Company", address.organization),
+                field("Address", address.line1),
+                field("Address line 2", address.line2),
+                field("City", address.city),
+                field("State or province", address.state),
+                field("Postal code", address.postalCode),
+                field("Country", address.country),
+                field("Phone", address.phone),
+                field("Email", address.email),
+            ]
+        ))
+        guard result.confirmed, result.fields.count == 10 else { return }
+        var updated = address
+        let f = result.fields.map(\.trimmed)
+        (updated.name, updated.organization, updated.line1, updated.line2, updated.city) = (f[0], f[1], f[2], f[3], f[4])
+        (updated.state, updated.postalCode, updated.country, updated.phone, updated.email) = (f[5], f[6], f[7], f[8], f[9])
+        guard !updated.isEmpty else { return }
+        withAnimation(Motion.snappy) { store.save(updated) }
     }
 }

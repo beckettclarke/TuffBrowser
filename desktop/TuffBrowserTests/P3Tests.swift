@@ -259,32 +259,6 @@ final class P3Tests: XCTestCase {
         XCTAssertFalse(store.neverSleepSites.contains("incognito-awake.example"))
     }
 
-    // MARK: - Contact autofill profile
-
-    func testContactProfileFieldMapping() {
-        let profile = ContactProfile(
-            fullName: "Ada Lovelace",
-            givenName: "Ada",
-            familyName: "Lovelace",
-            email: "ada@example.com",
-            phone: "+1 555-0100",
-            street: "10 Analytical Way",
-            city: "London",
-            state: "LDN",
-            postalCode: "SW1A 1AA",
-            country: "United Kingdom"
-        )
-        XCTAssertFalse(profile.isEmpty)
-        XCTAssertEqual(profile.value(for: .name), "Ada Lovelace")
-        XCTAssertEqual(profile.value(for: .email), "ada@example.com")
-        XCTAssertEqual(profile.value(for: .postalCode), "SW1A 1AA")
-        XCTAssertEqual(profile.fieldMap.count, ContactFieldKind.allCases.count)
-
-        ContactAutofill.shared.testProfile = profile
-        defer { ContactAutofill.shared.testProfile = nil }
-        XCTAssertEqual(ContactAutofill.shared.meCard(), profile)
-    }
-
     // MARK: - Multi-pane Split View (2, 3, and 4 panes)
 
     func testSplitPairBackwardsCompatibilityAndMultiPaneOperations() throws {

@@ -254,7 +254,9 @@ enum SettingsSearch {
 
         // Passwords
         .row("Save and fill passwords", .passwords, in: nil, "passwords logins autofill sign in save offer"),
-        .row("Autofill contact details", .passwords, in: "Contact autofill", "me card contacts name email phone address autofill"),
+        .row("Autofill contact details", .passwords, in: "Addresses", "me card contacts name email phone address autofill"),
+        .row("Use my Me card", .passwords, in: "Addresses", named: "Fill from my Me card", "me card contacts autofill"),
+        .group("Addresses", .passwords, named: "Saved addresses", "addresses shipping billing home work add edit delete autofill forms"),
         .group("Saved passwords", .passwords, named: "Saved passwords", "passwords logins show copy edit delete add"),
         .row("Import passwords", .passwords, in: "Import and export", "csv import passwords chrome safari 1password bitwarden"),
         .row("Export passwords", .passwords, in: "Import and export", "csv export passwords backup"),

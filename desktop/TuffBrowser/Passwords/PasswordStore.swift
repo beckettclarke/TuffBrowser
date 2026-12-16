@@ -125,36 +125,56 @@ final class PasswordStore {
     }
 
     static func open(file: URL, keyFile: URL) -> Opened {
+        switch openSealed(file: file, keyFile: keyFile, as: Vault.self) {
+        case .missing: .missing
+        case let .opened(vault, key, dropped): .opened(vault, key, dropped: dropped)
+        case .unavailable: .unavailable
+        case .unreadable: .unreadable
+        }
+    }
+
+    enum OpenedFile<Contents> {
+        case missing
+        case opened(Contents, SymmetricKey, dropped: Int)
+        case unavailable
+        case unreadable
+    }
+
+    /// Opens a file sealed with the key file beside it, telling a read error that may pass
+    /// (`unavailable`: leave it alone) from one that won't (`unreadable`: no key, the wrong key,
+    /// or damaged). Also used for `AutofillStore`'s file.
+    static func openSealed<Contents: Decodable>(file: URL, keyFile: URL, as type: Contents.Type) -> OpenedFile<Contents> {
         let files = FileManager.default
+        let name = file.lastPathComponent
         guard files.fileExists(atPath: file.path) else { return .missing }
         let sealed: Data
         do { sealed = try Data(contentsOf: file) } catch {
-            NSLog("Tuff: couldn’t read passwords.sealed: \(error.localizedDescription)")
+            NSLog("Tuff: couldn’t read \(name): \(error.localizedDescription)")
             return .unavailable
         }
         guard files.fileExists(atPath: keyFile.path) else {
-            NSLog("Tuff: passwords.sealed has no passwords.key beside it")
+            NSLog("Tuff: \(name) has no \(keyFile.lastPathComponent) beside it")
             return .unreadable
         }
         let keyData: Data
         do { keyData = try Data(contentsOf: keyFile) } catch {
-            NSLog("Tuff: couldn’t read passwords.key: \(error.localizedDescription)")
+            NSLog("Tuff: couldn’t read \(keyFile.lastPathComponent): \(error.localizedDescription)")
             return .unavailable
         }
         guard keyData.count == 32 else { return .unreadable }
         let key = SymmetricKey(data: keyData)
         guard let box = try? AES.GCM.SealedBox(combined: sealed), let data = try? AES.GCM.open(box, using: key) else {
-            NSLog("Tuff: passwords.sealed doesn’t open with its key")
+            NSLog("Tuff: \(name) doesn’t open with its key")
             return .unreadable
         }
         let counter = DropCounter()
         let decoder = JSONDecoder()
         decoder.userInfo[DropCounter.key] = counter
-        guard let vault = try? decoder.decode(Vault.self, from: data) else {
-            NSLog("Tuff: passwords.sealed opened but couldn’t be read")
+        guard let contents = try? decoder.decode(Contents.self, from: data) else {
+            NSLog("Tuff: \(name) opened but couldn’t be read")
             return .unreadable
         }
-        return .opened(vault, key, dropped: counter.count)
+        return .opened(contents, key, dropped: counter.count)
     }
 
     /// A web app's view of Tuff's vault (`WebAppPasswords`): read-only, only the app's site.

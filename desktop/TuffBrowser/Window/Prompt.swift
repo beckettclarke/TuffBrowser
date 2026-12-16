@@ -14,6 +14,9 @@ struct Prompt: Identifiable {
         var placeholder: String
         var text = ""
         var secure = false
+        /// Keeps the placeholder in view, small at the trailing end, once the box has text: for
+        /// forms whose boxes start filled in (editing an address), so each still says what it is.
+        var labelled = false
     }
 
     /// A selectable option row on the card (e.g. choosing a screen, window, or tab to share).
@@ -453,6 +456,17 @@ private struct PromptField: View {
             onTab: { Self.focus((index + 1) % prompt.fields.count) }
         )
         .frame(height: 20)
+        .padding(.trailing, field.labelled && !text.wrappedValue.isEmpty ? 92 : 0)
+        .background(alignment: .trailing) {
+            if field.labelled, !text.wrappedValue.isEmpty {
+                Text(field.placeholder)
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(.tertiary)
+                    .lineLimit(1)
+                    .frame(maxWidth: 88, alignment: .trailing)
+                    .allowsHitTesting(false)
+            }
+        }
         .background(alignment: .leading) {
             if text.wrappedValue.isEmpty {
                 Text(field.placeholder)

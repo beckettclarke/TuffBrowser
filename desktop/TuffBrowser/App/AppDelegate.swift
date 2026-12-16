@@ -704,6 +704,7 @@ extension AppDelegate: NSApplicationDelegate {
         BookmarkStore.shared.saveNow(synchronously: true)
         ExtensionSessionValues.saveIfNeeded()
         PasswordStore.shared.flush()
+        AutofillStore.shared.flush()
         DownloadManager.shared.saveNow(quitting: true)
         if !sessionCookiesCleared { SiteSettings.shared.clearSessionOnlyCookies() }
         TorrentSession.shared.shutdown()
