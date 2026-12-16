@@ -192,4 +192,36 @@ final class PDFMarkupTests: XCTestCase {
         defer { plain.close() }
         XCTAssertFalse(plain.isSigned)
     }
+
+    func testNotesAreAddedEditedDeletedWithUndoAndReadBack() throws {
+        let viewer = viewer(for: try file())
+        defer { viewer.close() }
+        let page = try XCTUnwrap(viewer.document?.page(at: 0))
+        let note = viewer.addNote("Check this before Friday", at: CGPoint(x: 100, y: 500), on: page)
+        XCTAssertEqual(note.type, "FreeText")
+        XCTAssertEqual(note.bounds.maxY, 500, accuracy: 0.5, "placed by its top left")
+        XCTAssertTrue(viewer.hasUnsavedChanges)
+
+        let small = note.bounds
+        viewer.setNote(note, text: "A much longer note that has to wrap onto a second line at the very least")
+        XCTAssertGreaterThan(note.bounds.height, small.height)
+        viewer.undoMark()
+        XCTAssertEqual(note.contents, "Check this before Friday")
+        XCTAssertEqual(note.bounds, small)
+
+        viewer.removeNote(note)
+        XCTAssertTrue(viewer.allNotes().isEmpty)
+        viewer.undoMark()
+        XCTAssertEqual(viewer.allNotes().count, 1)
+
+        // Near the page's edge it stays on the page.
+        let edge = viewer.addNote("Edge", at: CGPoint(x: 600, y: 5), on: page)
+        XCTAssertTrue(page.bounds(for: .cropBox).contains(edge.bounds))
+
+        let copy = try written(by: viewer)
+        defer { try? FileManager.default.removeItem(at: copy.deletingLastPathComponent()) }
+        let notes = try XCTUnwrap(PDFDocument(url: copy)?.page(at: 0)?.annotations).filter { $0.type == "FreeText" }
+        XCTAssertEqual(Set(notes.compactMap(\.contents)), ["Check this before Friday", "Edge"])
+        XCTAssertTrue(notes.allSatisfy(\.shouldPrint))
+    }
 }

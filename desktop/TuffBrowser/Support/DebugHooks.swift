@@ -643,6 +643,42 @@ enum DebugHooks {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
                     log("pdf \(words[0]) \(value): selection=\(pdf.view.currentSelection?.string ?? "-") marks=\(pdf.allMarks().count) edits=\(pdf.edits)")
                 }
+            // Notes: pdf notetool on|off, pdf note <x> <y> <text> (page 1, page points, top left),
+            // pdf notes, pdf editnote <n> <text>, pdf deletenote <n>, pdf clicknote <n> (a click on
+            // it: the edit card), pdf addnoteat <x> <y> (a click there with the note tool: the add card)
+            case "notetool": pdf.setTool(value == "off" ? .select : .note)
+            case "note", "addnoteat":
+                let parts = value.split(separator: " ", maxSplits: 2).map(String.init)
+                guard parts.count >= 2, let x = Double(parts[0]), let y = Double(parts[1]),
+                      let page = pdf.document?.page(at: pdf.pageIndex) else { log("pdf \(words[0]): bad arguments"); break }
+                if words[0] == "note" {
+                    pdf.addNote(parts.count > 2 ? parts[2] : "Note", at: CGPoint(x: x, y: y), on: page)
+                } else if let window = pdf.view.window, let down = NSEvent.mouseEvent(
+                    with: .leftMouseDown, location: pdf.view.convert(pdf.view.convert(CGPoint(x: x, y: y), from: page), to: nil),
+                    modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1
+                ) {
+                    pdf.view.mouseDown(with: down)
+                }
+                log("pdf \(words[0]) notes=\(pdf.allNotes().count) edits=\(pdf.edits)")
+            case "notes":
+                log("pdf notes \(pdf.allNotes().map { "\($0.type ?? "-")@p\(($0.page.flatMap { pdf.document?.index(for: $0) } ?? -1) + 1) \"\($0.contents ?? "")\" \(Int($0.bounds.minX)),\(Int($0.bounds.minY)) \(Int($0.bounds.width))x\(Int($0.bounds.height))" })")
+            case "editnote", "deletenote", "clicknote":
+                let parts = value.split(separator: " ", maxSplits: 1).map(String.init)
+                let notes = pdf.allNotes()
+                guard let n = parts.first.flatMap(Int.init), notes.indices.contains(n - 1) else { log("pdf \(words[0]): no such note"); break }
+                let note = notes[n - 1]
+                switch words[0] {
+                case "editnote": pdf.setNote(note, text: parts.count > 1 ? parts[1] : "")
+                case "deletenote": pdf.removeNote(note)
+                default:
+                    if let page = note.page, let window = pdf.view.window, let down = NSEvent.mouseEvent(
+                        with: .leftMouseDown, location: pdf.view.convert(pdf.view.convert(CGPoint(x: note.bounds.midX, y: note.bounds.midY), from: page), to: nil),
+                        modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1
+                    ) {
+                        pdf.view.mouseDown(with: down)
+                    }
+                }
+                log("pdf \(words[0]) notes=\(pdf.allNotes().count) edits=\(pdf.edits)")
             case "undo": pdf.undoMark(); log("pdf undo marks=\(pdf.allMarks().count) edits=\(pdf.edits)")
             case "redo": pdf.redoMark(); log("pdf redo marks=\(pdf.allMarks().count) edits=\(pdf.edits)")
             case "changes":

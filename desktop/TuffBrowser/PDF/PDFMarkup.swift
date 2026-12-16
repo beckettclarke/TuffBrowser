@@ -126,13 +126,16 @@ extension PDFViewer {
     /// Takes a mark (or a note, or a signature) off its page; Undo puts it back.
     func removeMark(_ annotation: PDFAnnotation) {
         guard let page = annotation.page else { return }
-        remove([(annotation, page)], named: "Remove \(Self.kindName(annotation))")
+        whenMarkingAllowed { [weak self] in
+            self?.remove([(annotation, page)], named: "Remove \(Self.kindName(annotation))")
+        }
     }
 
     static func kindName(_ annotation: PDFAnnotation) -> String {
         switch annotation.type {
         case "Underline": "Underline"
         case "StrikeOut": "Strikethrough"
+        case "FreeText", "Text": "Note"
         default: "Highlight"
         }
     }

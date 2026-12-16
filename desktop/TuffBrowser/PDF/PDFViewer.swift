@@ -31,8 +31,8 @@ final class PDFViewer: NSObject {
     enum ScrollMode: String, CaseIterable { case page, vertical, horizontal }
     enum Spreads: String, CaseIterable { case none, odd, even }
     /// `markup`: a text selection made becomes a highlight (or underline, or strikethrough), and
-    /// a click on one takes it off (`PDFMarkup.swift`).
-    enum Tool { case select, hand, markup }
+    /// a click on one takes it off (`PDFMarkup.swift`). `note`: a click puts a note there (`PDFNotes.swift`).
+    enum Tool { case select, hand, markup, note }
     enum SidebarPane { case pages, outline }
     enum Dropdown: Hashable { case zoom, more, markup }
 
@@ -1188,6 +1188,19 @@ final class TuffPDFView: PDFView {
     override func mouseDown(with event: NSEvent) {
         viewer?.willInteract()
         if let tab = viewer?.tab { tab.browser?.pageWasClicked(tab) }
+        // A click on a note opens it (except with the hand, which moves the page); with the note
+        // tool, a click anywhere else on a page puts one there.
+        if let viewer, viewer.isPDFReady, !handTool, event.clickCount == 1 {
+            let point = convert(event.locationInWindow, from: nil)
+            if let note = viewer.note(atViewPoint: point) {
+                viewer.editNote(note)
+                return
+            }
+            if viewer.tool == .note, page(for: point, nearest: false) != nil {
+                viewer.placeNote(atViewPoint: point)
+                return
+            }
+        }
         if let viewer, viewer.tool == .markup, event.clickCount == 1 {
             let point = convert(event.locationInWindow, from: nil)
             markPress = (point, viewer.mark(atViewPoint: point))
@@ -1236,6 +1249,8 @@ final class TuffPDFView: PDFView {
         viewer?.hover(link: link(at: event))
         if handTool {
             NSCursor.openHand.set()
+        } else if viewer?.tool == .note {
+            NSCursor.crosshair.set()
         } else {
             super.mouseMoved(with: event)
         }
@@ -1247,7 +1262,13 @@ final class TuffPDFView: PDFView {
     }
 
     override func cursorUpdate(with event: NSEvent) {
-        if handTool { NSCursor.openHand.set() } else { super.cursorUpdate(with: event) }
+        if handTool {
+            NSCursor.openHand.set()
+        } else if viewer?.tool == .note {
+            NSCursor.crosshair.set()
+        } else {
+            super.cursorUpdate(with: event)
+        }
     }
 
     /// The press with the markup tool is over (`windowPoint`, where it ended): a click on a mark
@@ -1302,6 +1323,21 @@ final class TuffPDFView: PDFView {
         }
         var items: [NSMenuItem] = []
         let point = convert(event.locationInWindow, from: nil)
+        if let note = viewer.note(atViewPoint: point) {
+            for (title, action, symbol) in [("Edit Note…", #selector(editNoteItem(_:)), "pencil"), ("Delete Note", #selector(deleteNoteItem(_:)), "trash")] {
+                let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
+                item.target = self
+                item.representedObject = note
+                item.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
+                items.append(item)
+            }
+        } else if page(for: point, nearest: false) != nil {
+            let item = NSMenuItem(title: "Add Note Here…", action: #selector(addNoteItem(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = NSValue(point: point)
+            item.image = NSImage(systemSymbolName: "note.text.badge.plus", accessibilityDescription: nil)
+            items.append(item)
+        }
         if let mark = viewer.mark(atViewPoint: point) {
             let item = NSMenuItem(title: "Remove \(PDFViewer.kindName(mark))", action: #selector(removeMarkItem(_:)), keyEquivalent: "")
             item.target = self
@@ -1328,6 +1364,21 @@ final class TuffPDFView: PDFView {
     @objc private func markItem(_ sender: NSMenuItem) {
         guard let style = (sender.representedObject as? String).flatMap(MarkupStyle.init) else { return }
         viewer?.markSelection(menuSelection, style: style)
+    }
+
+    @objc private func addNoteItem(_ sender: NSMenuItem) {
+        guard let point = (sender.representedObject as? NSValue)?.pointValue else { return }
+        viewer?.placeNote(atViewPoint: point)
+    }
+
+    @objc private func editNoteItem(_ sender: NSMenuItem) {
+        guard let note = sender.representedObject as? PDFAnnotation else { return }
+        viewer?.editNote(note)
+    }
+
+    @objc private func deleteNoteItem(_ sender: NSMenuItem) {
+        guard let note = sender.representedObject as? PDFAnnotation else { return }
+        viewer?.whenMarkingAllowed { [weak self] in self?.viewer?.removeNote(note) }
     }
 
     @objc private func removeMarkItem(_ sender: NSMenuItem) {

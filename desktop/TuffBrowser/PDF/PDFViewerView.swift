@@ -157,6 +157,9 @@ private struct PDFToolbar: View {
             MarkupToolButton(viewer: viewer)
                 .opacity(ready ? 1 : 0.4)
                 .allowsHitTesting(ready)
+            NoteToolButton(viewer: viewer)
+                .opacity(ready ? 1 : 0.4)
+                .allowsHitTesting(ready)
             IconButton(symbol: "square.and.arrow.down", size: 13, help: "Download", disabled: !ready) { viewer.saveCopy() }
             IconButton(symbol: "printer", size: 13, help: "Print (⌘P)", disabled: !ready) { viewer.print() }
             DropdownButton(viewer: viewer, kind: .more) {
@@ -211,6 +214,36 @@ private struct MarkupToolButton: View {
         )
         .onHover { hovering = $0 }
         .animation(.easeOut(duration: 0.15), value: hovering)
+    }
+}
+
+/// The note tool: on, a click on a page puts a note there.
+private struct NoteToolButton: View {
+    @Environment(\.accent) private var accent
+    let viewer: PDFViewer
+    @State private var hovering = false
+
+    var body: some View {
+        let on = viewer.tool == .note
+        Button {
+            viewer.setTool(on ? .select : .note)
+        } label: {
+            Image(systemName: "note.text.badge.plus")
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(on ? accent : .primary.opacity(hovering ? 0.95 : 0.62))
+                .frame(width: 28, height: 28)
+                .background(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(on ? accent.opacity(0.16) : .primary.opacity(hovering ? 0.1 : 0))
+                )
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(SquishButtonStyle())
+        .onHover { hovering = $0 }
+        .animation(.easeOut(duration: 0.15), value: hovering)
+        .help(on ? "Stop Adding Notes" : "Add Notes: click a page to put a note there; click a note to edit or delete it")
+        .accessibilityLabel(Text("Add Notes"))
+        .accessibilityAddTraits(on ? .isSelected : [])
     }
 }
 
@@ -419,9 +452,10 @@ private struct PDFMoreMenu: View {
                     .init(id: "select", symbol: "character.cursor.ibeam", help: "Text Selection Tool"),
                     .init(id: "hand", symbol: "hand.raised", help: "Hand Tool"),
                     .init(id: "markup", symbol: "highlighter", help: "Markup Tool: select text to mark it up"),
+                    .init(id: "note", symbol: "note.text.badge.plus", help: "Note Tool: click a page to add a note"),
                 ],
-                selected: viewer.tool == .hand ? "hand" : viewer.tool == .markup ? "markup" : "select"
-            ) { viewer.setTool($0 == "hand" ? .hand : $0 == "markup" ? .markup : .select) }
+                selected: viewer.tool == .hand ? "hand" : viewer.tool == .markup ? "markup" : viewer.tool == .note ? "note" : "select"
+            ) { viewer.setTool(["hand": .hand, "markup": .markup, "note": .note][$0] ?? .select) }
             SegmentRow(
                 title: "Scrolling",
                 options: [
