@@ -40,8 +40,11 @@ enum GenericHiding {
         /// with (lowercased, with its `.` or `#`), or `@` and the host of the link it is for.
         /// Such a selector can only match in a document that uses that class, id or link.
         var keyed: [String: [Entry]] = [:]
-        /// Sites the lists switch generic hiding off for (and their subdomains).
+        /// Sites the lists switch generic hiding off for (and their subdomains). `name.*` is an
+        /// entity: `name.` and any one- or two-part ending (`.com`, `.co.uk`).
         var hideOffHosts: [String] = []
+        /// Regexes on the address of the top document: pages where generic hiding is off.
+        var hideOffURLs: [String] = []
         /// Regexes on the address of the top document: pages where nothing is hidden or blocked.
         var pageExceptions: [String] = []
 
@@ -249,15 +252,22 @@ enum GenericHiding {
         // Sites and pages the lists leave alone. Only worked out when there is something to
         // hide: most frames have nothing, and needn't build a dozen regexes to learn that.
         const off = \(jsString(off));
-        const exceptions = \(json(rules.pageExceptions));
+        const exceptions = \(json(rules.pageExceptions + rules.hideOffURLs));
         let spared = null;
         const isSpared = () => {
           if (spared !== null) return spared;
           spared = false;
+          const entities = off.includes('.*\\n');
           for (let h = topHost; h; ) {
             if (off.includes('\\n' + h + '\\n')) { spared = true; break; }
             const dot = h.indexOf('.');
             if (dot === -1) break;
+            if (entities) {
+              // `name.*`: the name, then an ending of one or two parts (com, co.uk).
+              const last = h.lastIndexOf('.'), second = h.lastIndexOf('.', last - 1);
+              if (off.includes('\\n' + h.slice(0, last) + '.*\\n') ||
+                  (second > 0 && off.includes('\\n' + h.slice(0, second) + '.*\\n'))) { spared = true; break; }
+            }
             h = h.slice(dot + 1);
           }
           for (const pattern of exceptions) {

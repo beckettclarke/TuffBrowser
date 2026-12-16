@@ -1324,6 +1324,34 @@ final class ContentBlockerFilterTests: XCTestCase {
         XCTAssertEqual(trigger(exception)?["if-domain"] as? [String], ["*allowed.news.example"])
     }
 
+    /// The exception that keeps a site-bound block off a subdomain comes before every other block,
+    /// so it can't cancel an unrelated one for the same address there.
+    func testExcludedSubdomainOnlyLiftsItsOwnBlock() throws {
+        let list = try XCTUnwrap(lists("""
+        ||ads.example.test^
+        ||ads.example.test^$script,domain=news.example|~allowed.news.example
+        """).first)
+        let lift = try XCTUnwrap(list.firstIndex { (trigger($0)?["if-domain"] as? [String]) == ["*allowed.news.example"] })
+        let scoped = try XCTUnwrap(list.firstIndex { (trigger($0)?["if-domain"] as? [String]) == ["*news.example"] })
+        let everywhere = try XCTUnwrap(list.firstIndex { type($0) == "block" && trigger($0)?["if-domain"] == nil })
+        XCTAssertEqual(type(list[lift]), "ignore-previous-rules")
+        XCTAssertLessThan(scoped, lift)
+        XCTAssertLessThan(lift, everywhere)
+    }
+
+    /// WebKit can't make an exception for a site but not its subdomain: skipped, not widened. A
+    /// left-out site that isn't under an included one changes nothing.
+    func testExceptionWithExcludedSubdomainIsSkipped() throws {
+        XCTAssertTrue(try self.rules("@@||cdn.example^$domain=a.example|~b.a.example").isEmpty)
+        let kept = try self.rules("@@||cdn.example^$domain=a.example|~other.example")
+        XCTAssertFalse(kept.isEmpty)
+        for rule in kept {
+            XCTAssertEqual(trigger(rule)?["if-domain"] as? [String], ["*a.example"])
+            XCTAssertNil(trigger(rule)?["unless-domain"])
+        }
+        XCTAssertTrue(try self.rules("||ads.example^$domain=~google.*|~b.example").isEmpty)
+    }
+
     func testSpecificCosmeticExceptionOnlyCancelsTheNamedDomain() throws {
         let rules = try rules("""
         a.example,b.example##.advert
@@ -1466,6 +1494,8 @@ final class ContentBlockerFilterTests: XCTestCase {
         let result = FilterListParser.parse(["""
         ##[class="banner"]
         @@||quiet.example^$generichide
+        @@||pahe.*^$ghide
+        @@||search.example/results?$generichide
         """], validSelectors: { Set($0) })
         let store = try XCTUnwrap(WKContentRuleListStore.default())
         var compiled: [(id: String, list: WKContentRuleList)] = []
@@ -1504,6 +1534,9 @@ final class ContentBlockerFilterTests: XCTestCase {
         }
         XCTAssertEqual(display(on: "news.example"), "none")
         XCTAssertEqual(display(on: "www.quiet.example"), "block")
+        XCTAssertEqual(display(on: "pahe.li"), "block")
+        XCTAssertEqual(display(on: "search.example/results?q=ad"), "block")
+        XCTAssertEqual(display(on: "search.example/about"), "none")
     }
 
     func testProceduralRulesKeepTheirExceptionsWhenReindexed() throws {

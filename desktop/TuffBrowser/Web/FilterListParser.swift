@@ -11,7 +11,7 @@ import Foundation
 /// filters and scriptlets are handled separately by `AdvancedContentBlocker`.
 struct FilterListParser {
     /// Bump when the output changes, so cached compiled lists are rebuilt.
-    static let version = 10
+    static let version = 11
 
     struct Result {
         /// Content rule lists as JSON, each under WebKit's 150,000-rule limit.
@@ -46,8 +46,15 @@ struct FilterListParser {
     private var seenExceptions = Set<NetworkRuleKey>()
     private var seenImportant = Set<NetworkRuleKey>()
     private var seenPageExceptions = Set<String>()
-    /// Hosts excluded from generic element hiding (`@@||host^$generichide` / `$elemhide`).
+    /// Hosts excluded from generic element hiding (`@@||host^$generichide` / `$elemhide`), and
+    /// entity names (`name.*`, for `name.` and any ending).
     private var genericHideOff = Set<String>()
+    /// Addresses of documents excluded from generic element hiding (`@@||host/path$generichide`).
+    private var genericHideOffURLs: [String] = []
+    /// Blocks bound to sites with subdomains left out, each followed by the exceptions for those
+    /// (`domain=a.com|~b.a.com`). They go first in a list, so those exceptions can't reach any
+    /// other rule.
+    private var scopedBlocks: [Rule] = []
     private var genericSelectors: [String] = []
     private var genericExclusions: [String: Set<String>] = [:]
     private var genericSelectorExceptions: [String: [DomainException]] = [:]
@@ -153,7 +160,7 @@ struct FilterListParser {
         }
         let parsedDomains = Self.domains(line[..<marker.lowerBound], separator: ",")
         let (included, excluded) = (parsedDomains.included, parsedDomains.excluded)
-        if parsedDomains.unsupportedIncluded, included.isEmpty {
+        if parsedDomains.unsupportedIncluded && included.isEmpty || parsedDomains.unsupportedExcluded {
             stats.skipped += 1
             return
         }
@@ -224,6 +231,8 @@ struct FilterListParser {
         var isImportant = false
         var included: [String] = []
         var excluded: [String] = []
+        var entities: [String] = []
+        var unsupportedIncluded = false
         var hidingException = false
         for raw in options {
             let option = raw.lowercased()
@@ -243,8 +252,9 @@ struct FilterListParser {
                 if option.hasPrefix("domain=") || option.hasPrefix("from=") {
                     let value = option[option.index(after: option.firstIndex(of: "=")!)...]
                     let parsed = Self.domains(value, separator: "|")
-                    (included, excluded) = (parsed.included, parsed.excluded)
-                    if parsed.unsupportedIncluded && included.isEmpty || included.isEmpty && excluded.isEmpty {
+                    (included, excluded, entities) = (parsed.included, parsed.excluded, parsed.entities)
+                    unsupportedIncluded = parsed.unsupportedIncluded
+                    if parsed.unsupportedExcluded || included.isEmpty && excluded.isEmpty && entities.isEmpty {
                         stats.skipped += 1
                         return
                     }
@@ -258,9 +268,17 @@ struct FilterListParser {
 
         // Exceptions that switch element hiding off for a site.
         if hidingException {
-            if let host = Self.plainHost(pattern) { genericHideOff.insert(host) }
+            if !addHidingException(pattern, included: included + entities, excluded: excluded) { stats.skipped += 1 }
             if types.isEmpty { return }
         }
+        if unsupportedIncluded && included.isEmpty { stats.skipped += 1; return }
+        // An excluded site that isn't under an included one changes nothing.
+        if !included.isEmpty {
+            excluded = excluded.filter { site in included.contains { Self.domain($0, contains: site) } }
+        }
+        // WebKit can't make an exception for a site but not for its subdomain: one condition a
+        // rule, and no way to undo an exception. Skipped whole, rather than widened.
+        if isException, !included.isEmpty, !excluded.isEmpty { stats.skipped += 1; return }
 
         guard let regexes = Self.urlRegexes(pattern) else { stats.skipped += 1; return }
 
@@ -310,6 +328,19 @@ struct FilterListParser {
                     if seenExceptions.insert(key).inserted {
                         exceptions.append(Self.makeNetworkRule(key, action: action))
                     }
+                } else if !included.isEmpty, !excluded.isEmpty {
+                    // WebKit forbids if-domain and unless-domain together, so an exception for
+                    // the excluded sites follows the block. Among the other blocks it would cancel
+                    // them too (any rule for the same address there), so the pair goes in
+                    // `scopedBlocks`, ahead of everything. An `important` one loses that: the
+                    // lists' exceptions come after it.
+                    guard seenBlocks.insert(key).inserted else { continue }
+                    scopedBlocks.append(Self.makeNetworkRule(key, action: action))
+                    for domain in excluded {
+                        var exceptionKey = key
+                        exceptionKey.ifDomain = ["*" + domain]
+                        scopedBlocks.append(Self.makeNetworkRule(exceptionKey, action: exceptionAction))
+                    }
                 } else if isImportant {
                     if seenImportant.insert(key).inserted {
                         important.append(Self.makeNetworkRule(key, action: action))
@@ -317,18 +348,6 @@ struct FilterListParser {
                 } else {
                     if seenBlocks.insert(key).inserted {
                         blocks.append(Self.makeNetworkRule(key, action: action))
-                    }
-                    // WebKit forbids if-domain and unless-domain together. A later exception
-                    // keeps a normal block from reaching the excluded domains.
-                    if !included.isEmpty {
-                        for domain in excluded {
-                            var exceptionKey = key
-                            exceptionKey.unlessDomain = []
-                            exceptionKey.ifDomain = ["*" + domain]
-                            if seenExceptions.insert(exceptionKey).inserted {
-                                exceptions.append(Self.makeNetworkRule(exceptionKey, action: exceptionAction))
-                            }
-                        }
                     }
                 }
             }
@@ -392,36 +411,66 @@ struct FilterListParser {
         return true
     }
 
-    /// `||host^` → host (for `$generichide`-style exceptions).
+    /// A `$generichide` / `$elemhide` exception. It names sites (`||host^`, `||name.*^`, or an
+    /// empty pattern and `domain=`) or the addresses of documents. false: not one to follow.
+    private mutating func addHidingException(_ pattern: Substring, included: [String], excluded: [String]) -> Bool {
+        if pattern.isEmpty || pattern == "*" {
+            // `@@$generichide,domain=a.com|b.*`. Sites left out of that are too rare to bother with.
+            guard !included.isEmpty, excluded.isEmpty else { return false }
+            genericHideOff.formUnion(included)
+        } else if let host = Self.plainHost(pattern) {
+            genericHideOff.insert(host)
+        } else if let regexes = Self.urlRegexes(pattern) {
+            for regex in regexes where !genericHideOffURLs.contains(regex) { genericHideOffURLs.append(regex) }
+        } else {
+            return false
+        }
+        return true
+    }
+
+    /// `||host^` → host, `||name.*^` → `name.*` (for `$generichide`-style exceptions).
     private static func plainHost(_ pattern: Substring) -> String? {
         guard pattern.hasPrefix("||") else { return nil }
         var host = pattern.dropFirst(2)
         if host.hasSuffix("^") { host = host.dropLast() }
-        guard !host.isEmpty, host.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "." || $0 == "-" }) else { return nil }
-        return host.lowercased()
+        let entity = host.hasSuffix(".*")
+        if entity { host = host.dropLast(2) }
+        guard !host.isEmpty, host.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "." || $0 == "-" }), isASCII(host) else { return nil }
+        return host.lowercased() + (entity ? ".*" : "")
+    }
+
+    /// A regex for the address of a top document on an entity (`name.*`): `name.` and any ending.
+    static func entityTopURLRegex(_ entity: String) -> String {
+        let name = entity.hasSuffix(".*") ? String(entity.dropLast(2)) : entity
+        return "^[^:]+://([^/]*\\.)?" + name.replacingOccurrences(of: ".", with: "\\.") + "\\.[^/]+/"
     }
 
     /// `a.com,~b.com` / `a.com|~b.com` → included and excluded hosts. An unsupported positive
     /// entry is important: dropping `kat.*` while keeping `~other.example` would widen a rule to
-    /// every site instead of merely losing the entity's coverage.
+    /// every site instead of merely losing the entity's coverage. An unsupported negative one
+    /// would apply the rule where the list says not to. Included entities (`name.*`) come back
+    /// on their own, for the generic hiding exceptions, which can use them.
     private static func domains(
         _ text: Substring, separator: Character
-    ) -> (included: [String], excluded: [String], unsupportedIncluded: Bool) {
+    ) -> (included: [String], excluded: [String], entities: [String], unsupportedIncluded: Bool, unsupportedExcluded: Bool) {
         var included: [String] = []
         var excluded: [String] = []
+        var entities: [String] = []
         var unsupportedIncluded = false
+        var unsupportedExcluded = false
         for part in text.split(separator: separator) {
             var domain = part.trimmingCharacters(in: .whitespaces).lowercased()
             let negated = domain.hasPrefix("~")
             if negated { domain.removeFirst() }
             guard !domain.isEmpty else { continue }
             if domain.hasSuffix(".*") || domain.contains("/") || !isASCII(domain[...]) {
-                if !negated { unsupportedIncluded = true }
+                if negated { unsupportedExcluded = true } else { unsupportedIncluded = true }
+                if !negated, domain.hasSuffix(".*"), let name = plainHost(Substring("||" + domain)) { entities.append(name) }
                 continue
             }
             if negated { excluded.append(domain) } else { included.append(domain) }
         }
-        return (included, excluded, unsupportedIncluded)
+        return (included, excluded, entities, unsupportedIncluded, unsupportedExcluded)
     }
 
     private static func normalizedBadFilter(_ line: Substring) -> String? {
@@ -575,7 +624,9 @@ struct FilterListParser {
         for entry in specificSelectors.values { allSelectors.formUnion(entry.selectors) }
         let valid = validSelectors(Array(allSelectors))
         var cosmetic: [Rule] = []
-        let hideOff = Set(genericHideOff)
+        // Entities (`name.*`) can't be WebKit domain conditions: they go by the top address.
+        let hideOff = genericHideOff.filter { !$0.hasSuffix(".*") }
+        let hideOffTopURLs = genericHideOff.filter { $0.hasSuffix(".*") }.sorted().map(Self.entityTopURLRegex) + genericHideOffURLs
         var plainGeneric: [String] = []
         var complexGeneric: [String: (variant: DomainVariant, selectors: [String])] = [:]
         /// Generic selectors with exceptions that the script can look up (`GenericHiding`).
@@ -615,7 +666,8 @@ struct FilterListParser {
         let partition = GenericHiding.partition(plainGeneric)
         stats.generic = partition.rules
         stats.generic.keyed.merge(keyedGeneric) { $0 + $1 }
-        stats.generic.hideOffHosts = hideOff.sorted()
+        stats.generic.hideOffHosts = genericHideOff.sorted()
+        stats.generic.hideOffURLs = genericHideOffURLs
         stats.generic.pageExceptions = pageExceptions.compactMap { rule in
             ((rule["trigger"] as? [String: Any])?["if-top-url"] as? [String])?.first
         }
@@ -634,6 +686,10 @@ struct FilterListParser {
         }
         if !genericList.isEmpty, !hideOff.isEmpty {
             genericList.append(["trigger": ["url-filter": ".*", "if-domain": hideOff.sorted().map { "*" + $0 }],
+                                "action": ["type": "ignore-previous-rules"]])
+        }
+        if !genericList.isEmpty, !hideOffTopURLs.isEmpty {
+            genericList.append(["trigger": ["url-filter": ".*", "if-top-url": hideOffTopURLs],
                                 "action": ["type": "ignore-previous-rules"]])
         }
         for entry in complexGeneric.values {
@@ -666,10 +722,11 @@ struct FilterListParser {
         }
 
         // Every list carries all exceptions (they only cancel rules in their own list); blocks and
-        // element hiding are shared out. Order: hiding, blocks, exceptions, important, page exceptions.
+        // element hiding are shared out. Order: blocks with excluded subdomains (`scopedBlocks`),
+        // hiding, blocks, exceptions, important, page exceptions.
         let tail = exceptions.count + important.count + pageExceptions.count
         let room = max(10_000, Self.rulesPerList - tail)
-        let shared = cosmetic + blocks
+        let shared = scopedBlocks + cosmetic + blocks
         var lists: [String] = []
         var total = 0
         if !genericList.isEmpty {

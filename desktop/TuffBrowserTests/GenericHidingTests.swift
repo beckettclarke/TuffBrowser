@@ -87,6 +87,25 @@ final class GenericHidingTests: XCTestCase {
         XCTAssertEqual(selectors.sorted(), [".site-only", "[data-ad]"])
     }
 
+    /// `$generichide` for sites listed in `domain=`, for entities (`name.*`) and for addresses.
+    func testParserKeepsEveryKindOfGenerichideException() {
+        let result = FilterListParser.parse(["""
+        ##.banner
+        @@$generichide,domain=a.example|b.example
+        @@*$ghide,domain=c.example|gmx.*
+        @@||pahe.*^$ghide
+        @@||search.example/results?$generichide
+        @@*$ghide,domain=d.example|~sub.d.example
+        @@*$ghide,xhr,domain=e.example
+        """], validSelectors: { Set($0) })
+        XCTAssertEqual(result.generic.hideOffHosts, ["a.example", "b.example", "c.example", "e.example", "gmx.*", "pahe.*"])
+        XCTAssertEqual(result.generic.hideOffURLs, ["^[^:]+:(//)?([^/?#]*\\.)?search\\.example/results\\?"])
+        // The site left out can't be said: skipped rather than widened.
+        XCTAssertEqual(result.skipped, 1)
+        // The `xhr` part is still a network exception.
+        XCTAssertTrue(result.lists.contains { $0.contains("ignore-previous-rules") && $0.contains("*e.example") })
+    }
+
     // MARK: In WebKit
 
     private static let rules: GenericHiding.Rules = {
@@ -97,7 +116,8 @@ final class GenericHidingTests: XCTestCase {
             GenericHiding.Variant(included: "*", excluded: ["a.example"]),
             GenericHiding.Variant(included: "allowed.a.example", excluded: []),
         ]))
-        rules.hideOffHosts = ["quiet.example"]
+        rules.hideOffHosts = ["quiet.example", "pahe.*"]
+        rules.hideOffURLs = ["^[^:]+:(//)?([^/?#]*\\.)?search\\.example/results\\?"]
         rules.pageExceptions = ["^[^:]+:(//)?([^/?#]*\\.)?pass\\.example[^-a-zA-Z0-9_.%]"]
         return rules
     }()
@@ -182,6 +202,12 @@ final class GenericHidingTests: XCTestCase {
         let untouched = "show:shown hide:shown hide:shown hide:shown hide:shown case:shown hide:shown show:shown hide:shown show:shown advert:shown"
         XCTAssertEqual(try run(page, on: "www.quiet.example"), untouched)
         XCTAssertEqual(try run(page, on: "pass.example"), untouched)
+        // An entity, with any ending of one or two parts, and one page of a site.
+        XCTAssertEqual(try run(page, on: "pahe.li"), untouched)
+        XCTAssertEqual(try run(page, on: "www.pahe.co.uk"), untouched)
+        XCTAssertEqual(try run(page, on: "search.example/results?q=ad"), untouched)
+        XCTAssertEqual(try run(page, on: "search.example/about"), expected(case: "shown", advert: "hidden"))
+        XCTAssertEqual(try run(page, on: "notpahe.li"), expected(case: "shown", advert: "hidden"))
     }
 
     /// A document without a doctype matches classes and ids whatever their case.
