@@ -68,13 +68,54 @@ enum RenderedFileKind: Equatable {
         }
     }
 
-    func updatePayload(for text: String, url: URL) -> [String: Any] {
+    /// Nil when the page already showing can't be updated in place and has to be built again.
+    func updatePayload(for text: String, url: URL) -> [String: Any]? {
         switch self {
         case .markdown: MarkdownRenderer.updatePayload(for: text, url: url)
         case .json: JSONRenderer.updatePayload(for: text, url: url)
         case .text: TextRenderer.updatePayload(for: text, url: url)
         }
     }
+
+    /// Past this, a file isn't rendered at all: WebKit shows it as plain text. Rendering makes
+    /// copies many times the file's size (16 MB of JSON: 3.7 s and 370 MB; 50 MB of text: 6 s,
+    /// a 111 MB page and 555 MB), and the viewers' own raw mode for a big file is no lighter in
+    /// the page (11 MB of Markdown kept its web process busy for over a minute). The same as
+    /// `MarkdownRenderer.maxRenderBytes` / `JSONRenderer.maxRenderBytes`: where they stop
+    /// formatting, WebKit's plain text does the same job.
+    static let maxSourceBytes = 10 * 1024 * 1024
+
+    /// What the file in `data` becomes: the page, an in-place update for ⌘R (`inPlace`), or, past
+    /// `maxSourceBytes`, the bytes for WebKit's plain-text display. Slow: off the main thread.
+    func render(_ data: Data, url: URL, textEncodingName: String?, accentHex: String, inPlace: Bool) -> RenderedFileResult {
+        if data.count > Self.maxSourceBytes {
+            return .plain(data, charset: Self.charset(of: data, textEncodingName: textEncodingName))
+        }
+        let text = MarkdownRenderer.decodeText(data, textEncodingName: textEncodingName)
+        if inPlace, let payload = updatePayload(for: text, url: url) {
+            // The whole page only if the update can't be used.
+            return .update(payload, page: { self.pageHTML(for: text, url: url, accentHex: accentHex) })
+        }
+        return .page(pageHTML(for: text, url: url, accentHex: accentHex))
+    }
+
+    /// The charset to show a too-big file in, without decoding it.
+    static func charset(of data: Data, textEncodingName: String?) -> String {
+        if let name = textEncodingName, !name.isEmpty { return name }
+        if data.starts(with: [0xFF, 0xFE]) { return "utf-16le" }
+        if data.starts(with: [0xFE, 0xFF]) { return "utf-16be" }
+        return "utf-8"
+    }
+}
+
+/// A Markdown, JSON or text file made ready for its tab (`RenderedFileKind.render`).
+enum RenderedFileResult {
+    /// The whole page.
+    case page(String)
+    /// An update for the page already showing; `page` builds the whole page if it can't be used.
+    case update([String: Any], page: () -> String)
+    /// Too big to render: the file's bytes, for WebKit's own plain-text display.
+    case plain(Data, charset: String)
 }
 
 /// Handles opening local (`file://`) and remote (`http(s)://`) Markdown, JSON, and plain-text
@@ -151,6 +192,13 @@ extension Tab {
             && webView.url.map { Self.markdownKey($0) == key } == true
         markdownReloadInPlace = false
 
+        // Too big to render, and WebKit can show it as it comes: leave it to WebKit. A big
+        // response without a length (or a compressed one) is caught once it has downloaded.
+        if !responseURL.isFileURL, response.expectedContentLength > RenderedFileKind.maxSourceBytes,
+           navigationResponse.canShowMIMEType {
+            return nil
+        }
+
         if responseURL.isFileURL {
             renderLocalFile(url: shown, kind: kind, in: webView, reloadInPlace: reloadInPlace)
             return .cancel
@@ -170,12 +218,8 @@ extension Tab {
             guard let self, let webView, self.webView === webView, self.markdownGeneration == gen else { return }
             self.markdownDownload = nil
             switch outcome {
-            case .rendered(let html, let payload, let inPlace):
-                if inPlace, let payload {
-                    self.applyRenderedFileUpdate(payload, kind: kind, fallbackHTML: html, url: shown, in: webView)
-                } else {
-                    self.commitRenderedFilePage(html: html, kind: kind, url: shown, in: webView)
-                }
+            case .rendered(let result):
+                self.show(result, kind: kind, url: shown, in: webView, generation: gen)
             case .failed(let error):
                 self.pendingURL = nil
                 self.showErrorPage(WebEngine.errorPage(for: error, url: shown), at: shown, in: webView)
@@ -248,17 +292,11 @@ extension Tab {
 
         Self.renderedFileQueue.async { [weak self, weak webView] in
             do {
-                let data = try Data(contentsOf: url)
-                let text = MarkdownRenderer.decodeText(data)
-                let html = kind.pageHTML(for: text, url: url, accentHex: accent)
-                let payload = reloadInPlace ? kind.updatePayload(for: text, url: url) : nil
+                let data = try Data(contentsOf: url, options: .mappedIfSafe)
+                let result = kind.render(data, url: url, textEncodingName: nil, accentHex: accent, inPlace: reloadInPlace)
                 DispatchQueue.main.async {
                     guard let self, let webView, self.webView === webView, self.markdownGeneration == gen else { return }
-                    if reloadInPlace, let payload {
-                        self.applyRenderedFileUpdate(payload, kind: kind, fallbackHTML: html, url: url, in: webView)
-                    } else {
-                        self.commitRenderedFilePage(html: html, kind: kind, url: url, in: webView)
-                    }
+                    self.show(result, kind: kind, url: url, in: webView, generation: gen)
                 }
             } catch {
                 DispatchQueue.main.async {
@@ -270,17 +308,38 @@ extension Tab {
         }
     }
 
-    private func commitRenderedFilePage(html: String, kind: RenderedFileKind, url: URL, in webView: WKWebView) {
+    private func show(_ result: RenderedFileResult, kind: RenderedFileKind, url: URL, in webView: WKWebView, generation gen: Int) {
+        switch result {
+        case .page(let html):
+            commitRenderedFilePage(Data(html.utf8), kind: kind, url: url, in: webView)
+        case .plain(let data, let charset):
+            commitRenderedFilePage(data, contentType: "text/plain; charset=\(charset)", kind: kind, url: url, in: webView)
+        case .update(let payload, let page):
+            applyRenderedFileUpdate(payload, kind: kind, url: url, in: webView) { [weak self, weak webView] in
+                Self.renderedFileQueue.async {
+                    let html = page()
+                    DispatchQueue.main.async {
+                        guard let self, let webView, self.webView === webView, self.markdownGeneration == gen else { return }
+                        self.commitRenderedFilePage(Data(html.utf8), kind: kind, url: url, in: webView)
+                    }
+                }
+            }
+        }
+    }
+
+    private func commitRenderedFilePage(
+        _ data: Data, contentType: String = "text/html; charset=utf-8",
+        kind: RenderedFileKind, url: URL, in webView: WKWebView
+    ) {
         let key = Self.markdownKey(url)
         committingRenderedFile = (key, kind)
         renderedFileKeys[key] = kind
-        let data = Data(html.utf8)
         guard let response = HTTPURLResponse(
             url: url,
             statusCode: 200,
             httpVersion: "HTTP/1.1",
             headerFields: [
-                "Content-Type": "text/html; charset=utf-8",
+                "Content-Type": contentType,
                 "Content-Length": String(data.count),
             ]
         ) else {
@@ -293,9 +352,9 @@ extension Tab {
     private func applyRenderedFileUpdate(
         _ payload: [String: Any],
         kind: RenderedFileKind,
-        fallbackHTML: String,
         url: URL,
-        in webView: WKWebView
+        in webView: WKWebView,
+        fallback: @escaping () -> Void
     ) {
         let fn = kind.updateFunctionName
         let js = """
@@ -313,7 +372,7 @@ extension Tab {
                     self.browser?.tabDidChange(self, properties: .title)
                 }
             } else {
-                self.commitRenderedFilePage(html: fallbackHTML, kind: kind, url: url, in: webView)
+                fallback()
             }
         }
     }
@@ -325,7 +384,7 @@ extension Tab {
 /// renders it off the main thread, and deletes the temporary file immediately.
 final class MarkdownDownload: NSObject, WKDownloadDelegate {
     enum Outcome {
-        case rendered(html: String, payload: [String: Any]?, inPlace: Bool)
+        case rendered(RenderedFileResult)
         case failed(Error)
     }
 
@@ -399,11 +458,11 @@ final class MarkdownDownload: NSObject, WKDownloadDelegate {
         Self.renderQueue.async {
             defer { try? FileManager.default.removeItem(at: file) }
             do {
-                let data = try Data(contentsOf: file)
-                let text = MarkdownRenderer.decodeText(data, textEncodingName: encoding)
-                let html = kind.pageHTML(for: text, url: url, accentHex: accent)
-                let payload = inPlace ? kind.updatePayload(for: text, url: url) : nil
-                DispatchQueue.main.async { finish?(.rendered(html: html, payload: payload, inPlace: inPlace)) }
+                // Mapped: a file too big to render goes to WebKit as it is, and stays readable
+                // once the file is deleted.
+                let data = try Data(contentsOf: file, options: .alwaysMapped)
+                let result = kind.render(data, url: url, textEncodingName: encoding, accentHex: accent, inPlace: inPlace)
+                DispatchQueue.main.async { finish?(.rendered(result)) }
             } catch {
                 DispatchQueue.main.async { finish?(.failed(error)) }
             }

@@ -185,7 +185,9 @@ enum MarkdownRenderer {
     }
 
     /// Builds the payload dictionary for live-updating an already-open Markdown page on reload.
-    static func updatePayload(for markdown: String, url: URL) -> [String: Any] {
+    /// Nil for a file too big to parse (`maxRenderBytes`): its raw-text page is built whole.
+    static func updatePayload(for markdown: String, url: URL) -> [String: Any]? {
+        guard markdown.utf8.count <= maxRenderBytes else { return nil }
         let doc = parse(markdown, sourceURL: url)
         return [
             "title": doc.title,

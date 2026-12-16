@@ -6,6 +6,37 @@ import XCTest
 
 final class TextAndJSONTests: XCTestCase {
 
+    // MARK: - Size limits
+
+    /// Past `maxSourceBytes` nothing is rendered; ⌘R on Markdown past `maxRenderBytes` builds the
+    /// raw page rather than parsing it for an update; a small file updates in place.
+    func testBigFilesAreNotRendered() {
+        let url = URL(string: "https://example.com/notes.md")!
+        let huge = Data(repeating: UInt8(ascii: "a"), count: RenderedFileKind.maxSourceBytes + 1)
+        for kind in [RenderedFileKind.markdown, .json, .text] {
+            guard case .plain(let data, let charset) = kind.render(huge, url: url, textEncodingName: nil, accentHex: "#000000", inPlace: true) else {
+                return XCTFail("\(kind) rendered a file past the limit")
+            }
+            XCTAssertEqual(data.count, huge.count)
+            XCTAssertEqual(charset, "utf-8")
+        }
+        XCTAssertEqual(RenderedFileKind.charset(of: Data([0xFF, 0xFE, 0x41, 0x00]), textEncodingName: nil), "utf-16le")
+        XCTAssertEqual(RenderedFileKind.charset(of: huge, textEncodingName: "iso-8859-1"), "iso-8859-1")
+
+        let big = String(repeating: "# a\n", count: MarkdownRenderer.maxRenderBytes / 4 + 1)
+        XCTAssertNil(MarkdownRenderer.updatePayload(for: big, url: url))
+
+        let small = Data("# Title\n\nHello".utf8)
+        guard case .update(let payload, let page) = RenderedFileKind.markdown.render(small, url: url, textEncodingName: nil, accentHex: "#000000", inPlace: true) else {
+            return XCTFail("a small file didn't update in place")
+        }
+        XCTAssertEqual(payload["title"] as? String, "Title")
+        XCTAssertTrue(page().contains("Hello"))
+        guard case .page = RenderedFileKind.markdown.render(small, url: url, textEncodingName: nil, accentHex: "#000000", inPlace: false) else {
+            return XCTFail("a first load didn't build the page")
+        }
+    }
+
     // MARK: - Detection & Priority
 
     func testRenderedFileKindDetectionAndPriority() {
