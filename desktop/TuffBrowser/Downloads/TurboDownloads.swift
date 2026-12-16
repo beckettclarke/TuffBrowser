@@ -121,16 +121,21 @@ extension DownloadManager {
     // MARK: Taking over from WebKit
 
     /// A download WebKit has started that the multi-connection engine can do faster: a plain
-    /// GET of a big file from a server that takes ranges. WebKit's is called off and ours
-    /// starts at the same place. Returns false to leave it to WebKit.
-    func takeOver(_ download: WKDownload, item: DownloadItem, response: URLResponse, destination: URL) -> Bool {
+    /// GET of a big file from a server that takes ranges. Ours starts at the same place while
+    /// WebKit's waits; `carryOn(false)` calls WebKit's off once the engine's first answer is a
+    /// range of the same file. Any other answer (HTTP sign-in the engine can't repeat, a link
+    /// that worked once, a server that has changed its mind) or none within `handoffWait`
+    /// hands it back with `carryOn(true)`. Returns false to leave it to WebKit from the start.
+    func takeOver(_ download: WKDownload, item: DownloadItem, response: URLResponse, destination: URL, carryOn: @escaping (Bool) -> Void) -> Bool {
         // Not a request the engine can't repeat as it was (an extension's custom headers).
         // An image to convert once it arrives finishes through WebKit, where that happens.
         guard Self.httpSettings.turbo, item.retryable, item.convertTo == nil, store(for: item) != nil, let http = response as? HTTPURLResponse, http.statusCode == 200,
               let url = http.url ?? download.originalRequest?.url, ["http", "https"].contains(url.scheme?.lowercased() ?? ""),
               (download.originalRequest?.httpMethod ?? "GET") == "GET", http.expectedContentLength >= 2 << 20,
               http.value(forHTTPHeaderField: "Accept-Ranges")?.lowercased().contains("bytes") == true,
-              http.value(forHTTPHeaderField: "Content-Encoding").map({ $0.isEmpty || $0 == "identity" }) ?? true
+              http.value(forHTTPHeaderField: "Content-Encoding").map({ $0.isEmpty || $0 == "identity" }) ?? true,
+              // It would have to queue, and WebKit's can't wait that long.
+              runningTransfers < Self.httpSettings.maxActive
         else { return false }
         item.download = nil
         item.observation = nil
@@ -150,8 +155,44 @@ extension DownloadManager {
         state.headers = headers
         item.totalBytes = state.total
         guard let store = store(for: item) else { return false }
+        item.webKitHandoff = (download, carryOn)
         startWithCookies(item, state, store: store)
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.handoffWait) { [weak self, weak item, weak download] in
+            guard let self, let item, let download, item.webKitHandoff?.download === download else { return }
+            self.handBack(item)
+        }
         return true
+    }
+
+    static let handoffWait: TimeInterval = 20
+
+    /// The engine couldn't show it can do it: stop it, and WebKit's download carries on.
+    private func handBack(_ item: DownloadItem) {
+        guard let handoff = item.webKitHandoff else { return }
+        item.webKitHandoff = nil
+        cancelPendingStart(item)
+        if let transfer = item.transfer {
+            transfer.onFinish = nil
+            transfer.cancel()
+            item.transfer = nil
+        } else if let part = item.transferState?.partPath {
+            try? FileManager.default.removeItem(atPath: part)
+        }
+        item.transferState = nil
+        item.connections = 0
+        item.transferSegments = []
+        item.bytesReceived = 0
+        attach(handoff.download, to: item)
+        handoff.carryOn(true)
+        scheduleSave()
+        runQueue()
+    }
+
+    /// The engine has it (or the user stopped it first): WebKit's download is called off.
+    private func releaseHandoff(_ item: DownloadItem) {
+        guard let handoff = item.webKitHandoff else { return }
+        item.webKitHandoff = nil
+        handoff.carryOn(false)
     }
 
     /// Starts the engine for `item` once the cookies for its address are read, unless it was
@@ -226,6 +267,13 @@ extension DownloadManager {
             }
         )
         item.transfer = transfer
+        if item.webKitHandoff != nil {
+            transfer.mustConfirm = true
+            transfer.onConfirmed = { [weak self, weak item] in
+                guard let self, let item else { return }
+                self.releaseHandoff(item)
+            }
+        }
         item.state = .running
         item.lastSampleTime = nil
         item.bytesPerSecond = nil
@@ -252,6 +300,10 @@ extension DownloadManager {
         }
         transfer.onFinish = { [weak self, weak item, weak transfer] result in
             guard let self, let item, let transfer, item.transfer === transfer else { return }
+            if case .failure = result, item.webKitHandoff != nil {
+                self.handBack(item)
+                return
+            }
             item.transferState = transfer.snapshot()
             item.transfer = nil
             item.connections = 0
@@ -314,6 +366,7 @@ extension DownloadManager {
     // MARK: Pause / resume
 
     func pause(_ item: DownloadItem) {
+        releaseHandoff(item)
         if item.startPending {
             cancelPendingStart(item)
             item.state = .failed(DownloadItem.pausedReason)
@@ -380,6 +433,7 @@ extension DownloadManager {
 
     /// Takes an item off the list, optionally moving its file to the Trash.
     func remove(_ item: DownloadItem, deleteFile: Bool) {
+        releaseHandoff(item)
         cancelPendingStart(item)
         if let transfer = item.transfer { transfer.cancel(); item.transfer = nil }
         if item.state == .running, item.download != nil { item.download?.cancel(); item.download = nil }

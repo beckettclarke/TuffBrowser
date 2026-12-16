@@ -1441,6 +1441,9 @@ final class DownloadItem: Identifiable {
     /// carry on after a pause, a failure or a relaunch.
     @ObservationIgnored var transfer: HTTPTransfer?
     @ObservationIgnored var transferState: HTTPTransfer.State?
+    /// WebKit's download, waiting on where to save while the engine checks that it can do it
+    /// (`DownloadManager.takeOver`). Called with true WebKit carries on; with false it's called off.
+    @ObservationIgnored var webKitHandoff: (download: WKDownload, carryOn: (Bool) -> Void)?
     /// Connections the engine has open right now.
     var connections = 0
     /// Latest segment map and server metadata pushed from `HTTPTransfer` so the downloads page
@@ -1883,22 +1886,27 @@ extension DownloadManager: WKDownloadDelegate {
                 // Time spent in the save panel isn't download time.
                 item?.startedAt = Date()
                 if let item { ExtensionDownloads.shared.changed(item) }
-                // Big files from servers that take ranges go to the multi-connection engine instead.
-                if let item, self.takeOver(download, item: item, response: response, destination: url) {
-                    completionHandler(nil)
+                let saveWithWebKit = {
+                    // Replacing a file (the save panel asked first): WebKit won't overwrite one, so the
+                    // download goes to a temporary name beside it and replaces it only once it has
+                    // finished. A download that fails or is cancelled leaves the old file as it was.
+                    if FileManager.default.fileExists(atPath: url.path) {
+                        let temp = url.deletingLastPathComponent()
+                            .appendingPathComponent(".\(url.lastPathComponent).\(UUID().uuidString.prefix(8)).download")
+                        item?.partialFile = temp
+                        completionHandler(temp)
+                    } else {
+                        completionHandler(url)
+                    }
+                }
+                // Big files from servers that take ranges go to the multi-connection engine instead,
+                // once it has shown it can fetch them; until then WebKit's download waits here.
+                if let item, self.takeOver(download, item: item, response: response, destination: url, carryOn: { keep in
+                    if keep { saveWithWebKit() } else { completionHandler(nil) }
+                }) {
                     return
                 }
-                // Replacing a file (the save panel asked first): WebKit won't overwrite one, so the
-                // download goes to a temporary name beside it and replaces it only once it has
-                // finished. A download that fails or is cancelled leaves the old file as it was.
-                if FileManager.default.fileExists(atPath: url.path) {
-                    let temp = url.deletingLastPathComponent()
-                        .appendingPathComponent(".\(url.lastPathComponent).\(UUID().uuidString.prefix(8)).download")
-                    item?.partialFile = temp
-                    completionHandler(temp)
-                } else {
-                    completionHandler(url)
-                }
+                saveWithWebKit()
             }
             guard Self.shouldAsk(for: item, destination: destination) else {
                 accept(destination)

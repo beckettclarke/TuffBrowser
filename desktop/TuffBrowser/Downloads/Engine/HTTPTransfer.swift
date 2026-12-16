@@ -76,6 +76,13 @@ final class HTTPTransfer: NSObject, URLSessionDataDelegate {
         var lastModified: String?
     }
 
+    /// Taking over a download from WebKit, which waits meanwhile: the first answer must be a
+    /// 206 for the same file (same size and validators), or the transfer fails at once, without
+    /// retrying, so WebKit's download can carry on instead (HTTP sign-in, links that work once).
+    /// `onConfirmed` says on the main thread that WebKit's download can be called off.
+    var mustConfirm = false
+    var onConfirmed: (() -> Void)?
+
     /// Progress and the end, on the main thread.
     var onProgress: ((Int64, Int64) -> Void)?
     var onProgressUpdate: ((ProgressUpdate) -> Void)?
@@ -312,6 +319,21 @@ final class HTTPTransfer: NSObject, URLSessionDataDelegate {
             return
         }
         let seg = state.segments[worker.segment]
+        if mustConfirm {
+            let range = http.value(forHTTPHeaderField: "Content-Range").flatMap(Self.contentRange)
+            guard http.statusCode == 206, let range, range.start == seg.pos, range.total == state.total,
+                  Self.validatorsMatch(
+                    savedETag: state.etag, savedLastModified: state.lastModified,
+                    responseETag: http.value(forHTTPHeaderField: "ETag"),
+                    responseLastModified: http.value(forHTTPHeaderField: "Last-Modified"))
+            else {
+                completionHandler(.cancel)
+                fail("The server said \(http.statusCode)")
+                return
+            }
+            mustConfirm = false
+            DispatchQueue.main.async { self.onConfirmed?() }
+        }
         switch http.statusCode {
         case 206:
             guard let range = http.value(forHTTPHeaderField: "Content-Range"), let parsed = Self.contentRange(range), parsed.start == seg.pos else {
@@ -459,6 +481,7 @@ final class HTTPTransfer: NSObject, URLSessionDataDelegate {
         guard let worker = workers.removeValue(forKey: k) else { return }
         session.finishTasksAndInvalidate()
         guard status == .running else { return }
+        if mustConfirm { fail((error as NSError?)?.localizedDescription ?? "The connection dropped"); return }
         if worker.refused { fillConnections(); return }
         let index = worker.segment
         var seg = state.segments[index]
