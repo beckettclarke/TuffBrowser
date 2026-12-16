@@ -124,6 +124,9 @@ struct PageMenu: View {
                                          text: allowed ? "Blocking ads on \(host)" : "Allowing ads on \(host)"))
                     }
                 }
+                .overlay(alignment: .topTrailing) {
+                    if let tab, !allowed { BlockedCountBadge(tab: tab) }
+                }
             }
             PageMenuTile(
                 width: tileWidth, height: tileHeight,
@@ -175,6 +178,29 @@ struct PageMenu: View {
     /// The anchor popups opened from the menu hang off: the address bar it came from.
     static weak var anchor: NSView?
 
+}
+
+/// How many requests the blocker stopped on the page, on the shield's corner. It reads the count
+/// itself, so only it changes as the count goes up.
+private struct BlockedCountBadge: View {
+    @Environment(\.accent) private var accent
+    let tab: Tab
+
+    var body: some View {
+        let count = tab.blockedRequests
+        if count > 0 {
+            Text(count > 999 ? "999+" : "\(count)")
+                .font(.system(size: 9.5, weight: .bold, design: .rounded))
+                .monospacedDigit()
+                .foregroundStyle(.white)
+                .padding(.horizontal, 4)
+                .frame(minWidth: 16, minHeight: 15)
+                .background(Capsule().fill(accent))
+                .offset(x: 4, y: -5)
+                .help(count == 1 ? "1 request blocked on this page" : "\(count) requests blocked on this page")
+                .accessibilityLabel(count == 1 ? "1 request blocked" : "\(count) requests blocked")
+        }
+    }
 }
 
 /// An action tile in the menu's top grid.

@@ -986,6 +986,10 @@ enum DebugHooks {
             }
             let status = RegionalListsStatus.shared
             log("regional on=\(AppSettings.shared.privacy.regionalFilterLists) building=\(status.building.sorted()) failed=\(status.failed.sorted()) records=\(ContentBlocker.shared.regionalRecords.mapValues(\.identifiers)) suggested=\(ContentBlocker.suggestedRegionalLists().map(\.id))")
+        case "blockedcount":
+            // blockedcount — requests blocked on the selected tab's page, and the time spent on WebKit's reports.
+            log(String(format: "blockedcount tab=%d reports=%d reportTime=%.3fms", state.selectedTab?.blockedRequests ?? -1,
+                       Tab.blockReports, Tab.blockReportTime * 1000))
         case "myfilters":
             // myfilters set <rules, lines split by \n> | status — the user's own rules (Settings → Privacy).
             let filters = UserFilters.shared

@@ -213,6 +213,12 @@ final class ContentBlocker {
 
     func isSkipping(_ controller: WKUserContentController) -> Bool { skipped.contains(controller) }
 
+    /// A rule list of the blocker's (built-in, regional or the user's), not an extension's or a
+    /// site setting's.
+    static func isOwnList(_ identifier: String) -> Bool {
+        identifier.hasPrefix("tuff.blocker.") || identifier.hasPrefix("tuff.region.") || identifier.hasPrefix("tuff.user.")
+    }
+
     #if DEBUG
     /// What a tab carries of the blocker, for `blockerscripts` in a debug script.
     func debugSummary(of controller: WKUserContentController) -> String {

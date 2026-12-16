@@ -135,4 +135,23 @@ final class UserFiltersTests: XCTestCase {
         XCTAssertEqual(result.generic.simple, [".other"])
         XCTAssertNil(result.generic.keyed[".banner"])
     }
+
+    /// The count in the page menu: each blocked address once (every list that blocks a load reports
+    /// it, and a script's preload is a second load), shown a moment later, and gone with the page.
+    func testBlockedCountCountsEachAddressOncePerPage() {
+        let tab = Tab(url: URL(string: "https://news.example"))
+        let ad = URL(string: "https://ads.example/a.js")!
+        tab.countBlockedRequest(ad)
+        tab.countBlockedRequest(ad)
+        tab.countBlockedRequest(URL(string: "https://ads.example/b.gif")!)
+        tab.countBlockedRequest(ad)
+        XCTAssertEqual(tab.blockedRequests, 0, "shown at most four times a second, not per report")
+        RunLoop.main.run(until: Date().addingTimeInterval(0.4))
+        XCTAssertEqual(tab.blockedRequests, 2)
+        tab.resetBlockedRequests()
+        XCTAssertEqual(tab.blockedRequests, 0)
+        tab.countBlockedRequest(ad)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.4))
+        XCTAssertEqual(tab.blockedRequests, 1, "a new page counts its own")
+    }
 }

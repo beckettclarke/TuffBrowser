@@ -38,6 +38,18 @@ final class Tab: NSObject, Identifiable {
     /// Pop-ups the page tried to open that the pop-up blocker stopped (see `PopupBlocker`).
     /// Cleared when the page changes.
     var blockedPopups: [URL] = []
+    /// Requests the ad blocker stopped on the page showing, as WebKit reports them (`Tab+Web`).
+    /// Only the shield in the page menu reads it; it changes at most four times a second.
+    private(set) var blockedRequests = 0
+    @ObservationIgnored private var blockedTally = 0
+    @ObservationIgnored private var blockedTallyScheduled = false
+    /// The addresses counted on this page (hashed).
+    @ObservationIgnored private var blockedURLs: Set<Int> = []
+    #if DEBUG
+    /// Main-thread time spent on WebKit's blocked-load reports, for `blockedcount` in a debug script.
+    static var blockReportTime: CFTimeInterval = 0
+    static var blockReports = 0
+    #endif
     /// When WebKit last asked this tab's page for a new window (`createWebViewWith`): a
     /// `window.open` that returned null just after it wasn't refused (`noopener` returns null).
     @ObservationIgnored var lastWindowRequest: Date?
@@ -786,7 +798,31 @@ final class Tab: NSObject, Identifiable {
         waiters.forEach { $0.resume(returning: true) }
     }
 
+    /// One more request blocked on this page.
+    func countBlockedRequest(_ url: URL) {
+        // Each list that blocks a load reports it, and a script's preload is a second
+        // load of the same address: count each address once per page.
+        if blockedURLs.count >= 4096 { blockedURLs.removeAll(keepingCapacity: true) }
+        guard blockedURLs.insert(url.absoluteString.hashValue).inserted else { return }
+        blockedTally += 1
+        guard !blockedTallyScheduled else { return }
+        blockedTallyScheduled = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
+            guard let self else { return }
+            self.blockedTallyScheduled = false
+            if self.blockedRequests != self.blockedTally { self.blockedRequests = self.blockedTally }
+        }
+    }
+
+    /// A new page: nothing blocked on it yet.
+    func resetBlockedRequests() {
+        blockedTally = 0
+        blockedURLs.removeAll()
+        if blockedRequests != 0 { blockedRequests = 0 }
+    }
+
     private func tearDownWebView() {
+        resetBlockedRequests()
         if savedInteractionState == nil {
             cachedSessionState = nil
             sessionStateDirty = true

@@ -361,6 +361,7 @@ extension Tab: WKNavigationDelegate {
         ExtensionClickAccess.shared.tabNavigated(self)
         lastSameDocumentURL = webView.url
         mediaFrame = nil
+        resetBlockedRequests()
         // The certificate error page commits at the address that failed; anything else ends it.
         if let failure = certificateFailure, webView.url != failure.url { certificateFailure = nil }
         if let warning = httpsWarningURL, webView.url != warning { httpsWarningURL = nil }
@@ -469,6 +470,21 @@ extension Tab: WKNavigationDelegate {
             self.updateFaviconURL(iconURL)
         }
         browser?.scheduleSave()
+    }
+
+    /// WebKit's report of what a content rule list did to a load (private API, as Safari's
+    /// blocked-content count uses). Blocked loads are reported without any `notify` rules; the
+    /// message comes from the web process whether or not anything listens, so this adds one
+    /// call per blocked request on the main thread and nothing to the page.
+    @objc(_webView:contentRuleListWithIdentifier:performedAction:forURL:)
+    func webView(_ webView: WKWebView, contentRuleListWithIdentifier identifier: String, performedAction action: NSObject, forURL url: URL) {
+        #if DEBUG
+        let started = CACurrentMediaTime()
+        defer { Tab.blockReportTime += CACurrentMediaTime() - started; Tab.blockReports += 1 }
+        #endif
+        guard webView === self.webView, ContentBlocker.isOwnList(identifier),
+              (action.value(forKey: "blockedLoad") as? Bool) == true else { return }
+        countBlockedRequest(url)
     }
 
     /// WebKit's (private) same-document callback: a single-page app (YouTube, GitHub) moving to
