@@ -1166,7 +1166,9 @@ final class TuffPDFView: PDFView {
 
     /// The signature under `point` (view space), and whether the point is on its resize corner.
     private func stamp(at point: NSPoint) -> (PDFAnnotation, PDFPage, Bool)? {
-        guard let viewer, let stamp = viewer.signature(atViewPoint: point), let page = stamp.page else { return nil }
+        guard let viewer, let stamp = viewer.signature(atViewPoint: point), let page = stamp.page,
+              // A signed PDF's own stamps stay put until the user has agreed to change it.
+              viewer.markingAllowed || !viewer.isSigned else { return nil }
         let onPage = convert(point, to: page)
         let handle = Self.resizeHandle / max(scaleFactor, 0.01)
         let corner = onPage.x > stamp.bounds.maxX - handle && onPage.y < stamp.bounds.minY + handle
