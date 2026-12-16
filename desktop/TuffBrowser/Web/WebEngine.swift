@@ -626,6 +626,7 @@ enum WebEngine {
         LiveFavicon.install(into: controller)
         WebAppBadge.install(into: controller)
         PopupBlocker.install(into: controller)
+        GlobalPrivacyControl.install(into: controller)
         Passkeys.install(into: controller)
         PasswordAutofill.install(into: controller)
         ContactAutofill.install(into: controller)

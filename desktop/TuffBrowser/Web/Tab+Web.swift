@@ -21,6 +21,7 @@ extension Tab: WKNavigationDelegate {
         // subframe's load follows the page it is in.
         let pageURL = (navigationAction.targetFrame?.isMainFrame ?? true) ? navigationAction.request.url : webView.url
         SiteSettings.apply(to: preferences, for: pageURL, incognito: browser?.isPrivate ?? false)
+        GlobalPrivacyControl.activate(on: preferences)
         if navigationAction.targetFrame?.isMainFrame ?? true {
             let ua = SiteSettings.shared.resolvedUserAgent(for: pageURL, incognito: browser?.isPrivate ?? false)
             if webView.customUserAgent != ua { webView.customUserAgent = ua }

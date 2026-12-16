@@ -1122,11 +1122,14 @@ final class FaviconStore {
         var cookieStore: WKHTTPCookieStore?
         var userAgent: String?
         var referrer: URL?
+        /// Global Privacy Control was on for the page: its icon's request carries it too.
+        var globalPrivacyControl = false
 
         init(webView: WKWebView, userAgent: String? = nil) {
             cookieStore = webView.configuration.websiteDataStore.httpCookieStore
             self.userAgent = userAgent ?? webView.customUserAgent.flatMap { $0.isEmpty ? nil : $0 }
             referrer = webView.url
+            globalPrivacyControl = GlobalPrivacyControl.isOn
         }
 
         init() {}
@@ -1286,6 +1289,7 @@ final class FaviconStore {
             request.setValue("\(scheme)://\(host)\(port)/", forHTTPHeaderField: "Referer")
         }
         request.setValue("image/avif,image/webp,image/png,image/svg+xml,image/*;q=0.8,*/*;q=0.5", forHTTPHeaderField: "Accept")
+        if context.globalPrivacyControl { request.setValue("1", forHTTPHeaderField: "Sec-GPC") }
         guard includeCookies, let store = context.cookieStore else { return completion(request) }
         store.getAllCookies { cookies in
             let matching = Self.cookies(cookies, for: url)

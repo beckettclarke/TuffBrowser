@@ -1166,6 +1166,14 @@ struct PrivacyPage: View {
                 SwitchRow(title: "Warn about fraudulent websites", isOn: $settings.privacy.fraudWarnings)
             }
 
+            SettingsGroup(title: "Tracking") {
+                SwitchRow(
+                    title: "Ask sites not to sell or share my data",
+                    detail: "Sends Global Privacy Control with every request. Where the law backs it, as in California, sites must honour it. Applies to pages loaded from now on.",
+                    isOn: $settings.privacy.globalPrivacyControl
+                )
+            }
+
             SettingsGroup(title: "Translation", footer: "Translating on this Mac is private, and works offline once a language is downloaded. Google Translate sends the page’s text to Google. Incognito windows always ask before using it.") {
                 SettingsRow(title: "When a language isn’t on this Mac", detail: "Download it, or translate with Google Translate.") {
                     TuffMenu(selection: $settings.privacy.translationFallback, options: TranslationFallback.allCases, label: \.label)

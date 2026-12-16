@@ -239,6 +239,7 @@ enum SettingsSearch {
         .row("Upgrade to HTTPS", .privacy, in: "Security", "secure ssl tls https-first"),
         .row("Always use secure connections", .privacy, in: "Security", "https-only https-first secure ssl tls insecure http warning"),
         .row("Warn about fraudulent websites", .privacy, in: "Security", "phishing malware safe browsing fraud"),
+        .row("Ask sites not to sell or share my data", .privacy, in: "Tracking", "global privacy control gpc sec-gpc do not track dnt sell share opt out ccpa"),
 
         .row("When a language isn’t on this Mac", .privacy, in: "Translation", named: "Translation", "translate google translation language download"),
         .row("Share anonymous usage statistics", .privacy, in: "Analytics", "analytics telemetry tracking posthog usage data statistics"),

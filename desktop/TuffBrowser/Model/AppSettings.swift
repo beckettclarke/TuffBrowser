@@ -290,6 +290,8 @@ struct PrivacySettings: Codable, Equatable {
     var blockAds = true
     /// Sites (and their subdomains) the blocker leaves alone.
     var adBlockAllowlist: [String] = []
+    /// Global Privacy Control: `Sec-GPC: 1` and `navigator.globalPrivacyControl` (`GlobalPrivacyControl`).
+    var globalPrivacyControl = false
     /// Send anonymous usage counts (`Analytics`).
     var shareUsageStats = true
 }
@@ -315,6 +317,7 @@ extension PrivacySettings {
         blockLocationRequests = try c.decodeIfPresent(Bool.self, forKey: .blockLocationRequests) ?? d.blockLocationRequests
         blockAds = try c.decodeIfPresent(Bool.self, forKey: .blockAds) ?? d.blockAds
         adBlockAllowlist = try c.decodeIfPresent([String].self, forKey: .adBlockAllowlist) ?? d.adBlockAllowlist
+        globalPrivacyControl = try c.decodeIfPresent(Bool.self, forKey: .globalPrivacyControl) ?? d.globalPrivacyControl
         shareUsageStats = try c.decodeIfPresent(Bool.self, forKey: .shareUsageStats) ?? d.shareUsageStats
     }
 }
@@ -512,6 +515,7 @@ final class AppSettings {
             if privacy.blockAds != oldValue.blockAds || privacy.adBlockAllowlist != oldValue.adBlockAllowlist {
                 ContentBlocker.shared.settingsChanged()
             }
+            if privacy.globalPrivacyControl != oldValue.globalPrivacyControl { GlobalPrivacyControl.settingChanged() }
             if !privacy.shareUsageStats { Analytics.forgetID() }
         }
     }

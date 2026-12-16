@@ -1033,6 +1033,10 @@ enum DebugHooks {
             // capture — the selected tab's camera / microphone / full-screen state.
             let tab = state.selectedTab
             log("capture camera=\(tab?.cameraInUse ?? false) mic=\(tab?.microphoneInUse ?? false) fullscreen=\(tab?.isFullScreen ?? false)")
+        case "gpc":
+            // gpc on|off — Settings → Privacy & Security → Global Privacy Control.
+            AppSettings.shared.privacy.globalPrivacyControl = argument == "on"
+            log("gpc \(AppSettings.shared.privacy.globalPrivacyControl)")
         case "js":
             let rest2 = rest
             state.selectedTab?.webView?.evaluateJavaScript(argument) { result, error in

@@ -221,7 +221,7 @@ final class ExtensionSettings {
         register("privacy.network.httpsOnlyMode", get: { "never" })
         fixed("privacy.websites.firstPartyIsolate", false)
         fixed("privacy.websites.resistFingerprinting", false)
-        fixed("privacy.network.globalPrivacyControl", false)
+        register("privacy.network.globalPrivacyControl", get: { self.app.privacy.globalPrivacyControl })
     }
 
     // MARK: browser.browserSettings (Firefox)
