@@ -29,11 +29,12 @@ enum JSONRenderer {
     // 830 MB and 1.7 s; 66,000 nodes in Pretty, 1 GB and 2.8 s. Each limit below keeps a page
     // under about 200 MB and a second, and past the last one WebKit shows the file as plain text.
 
-    /// Past this, the file isn't parsed: the page shows its text in one block (Raw, no line
-    /// numbers or colours), about 40 MB a megabyte. Past it, plain text (`RenderedFileKind`).
+    /// Past this, Tuff doesn't render the file at all: WebKit shows it as plain text
+    /// (`RenderedFileKind.maxSourceBytes`).
     static let maxRenderBytes = 3 * 1024 * 1024
-    /// Past this, the file is shown in that one block whatever its shape: the viewer holds it
-    /// in five copies (tree, Pretty, Raw and two scripts).
+    /// Past this, the file isn't parsed: the page shows its text in one block (Raw, no line
+    /// numbers or colours), about 40 MB a megabyte. Under it the viewer holds the file in five
+    /// copies (tree, Pretty, Raw and two scripts).
     static let maxViewerBytes = 1024 * 1024
     /// Tree DOM node cap; past it a valid file opens in Pretty, which costs about half as much.
     static let maxTreeNodes = 5_000
