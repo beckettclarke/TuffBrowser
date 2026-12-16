@@ -583,8 +583,10 @@ struct CommandBarView: View {
         }
         local = items
 
-        // Search engine suggestions, debounced.
-        guard settings.general.searchSuggestions, let url = engine.suggestURL(for: query) else {
+        // Search engine suggestions, debounced. Never for an address (it may carry tokens or
+        // private hosts) and never from an Incognito window.
+        guard settings.general.searchSuggestions, !state.isPrivate, SearchSuggestions.mayAsk(for: query),
+              let url = engine.suggestURL(for: query) else {
             remote = []
             return
         }
