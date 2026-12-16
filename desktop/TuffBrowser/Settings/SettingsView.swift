@@ -1151,7 +1151,7 @@ struct PrivacyPage: View {
                 }
             }
 
-            SettingsGroup(title: "Content blocking", footer: "Uses EasyList, EasyPrivacy, the uBlock filter lists and Peter Lowe’s list, updated every few days. Turn it off for one site from the page menu.") {
+            SettingsGroup(title: "Content blocking", footer: "Uses EasyList, EasyPrivacy, the uBlock filter lists and Peter Lowe’s list, updated every 12 hours. Turn it off for one site from the page menu.") {
                 SwitchRow(title: "Block ads and trackers", detail: "Stops ad and tracking requests before they load, and hides empty ad spaces.", isOn: $settings.privacy.blockAds)
                 if !settings.privacy.adBlockAllowlist.isEmpty {
                     SettingsRow(title: "Allowed sites", detail: settings.privacy.adBlockAllowlist.joined(separator: ", ")) {
