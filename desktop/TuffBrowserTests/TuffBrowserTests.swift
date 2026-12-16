@@ -64,6 +64,9 @@ final class ResolveTests: XCTestCase {
             ("www.array.map", "https://www.array.map"),
             ("array.map/x", "https://array.map/x"),
             ("readme.md", "https://readme.md"),
+            ("docs.new", "https://docs.new"),
+            ("example.page", "https://example.page"),
+            ("example.link", "https://example.link"),
         ]
         for (text, url) in opens {
             XCTAssertEqual(resolve(text), url, text)
@@ -71,7 +74,7 @@ final class ResolveTests: XCTestCase {
         XCTAssertTrue(resolve("münchen.de").hasPrefix("https://"), "münchen.de")
         let searches = [
             "3.14", "9.99", "10.5", "v1.25", "12.31.2026", "1.5kg", "1.1.1", "array.map", "np.array",
-            "useState.foo", "Mr.Smith", "node.js", "index.html", "user.name", "e.g.", "nas/admin", "and/or",
+            "useState.foo", "Mr.Smith", "node.js", "index.html", "window.open", "e.g.", "nas/admin", "and/or",
             "me@example.com", "std::vector", "John 3:16", "example.com is down", "how to cook rice",
             "javascript:alert(1)", "JavaScript:alert(document.cookie)", "javascript://%0aalert(1)",
             "data: science jobs", "swift", "1.2.3.400",

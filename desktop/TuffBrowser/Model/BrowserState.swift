@@ -1256,12 +1256,12 @@ final class BrowserState {
         "local", "localhost", "test", "internal", "lan", "home", "corp", "intranet", "example", "invalid",
     ]
 
-    /// Real top-level domains that are also common method and property names (`array.map`,
-    /// `user.name`, `window.open`). `name.tld` alone is searched; with `www.`, a third label, a
-    /// path or a port it opens.
+    /// Companies' own top-level domains, with next to no sites on them, that are also common method
+    /// and property names (`array.map`, `window.open`). `name.tld` alone is searched; with `www.`, a
+    /// third label, a path or a port it opens. Endings anyone can register stay out, however much
+    /// they look like code: `docs.new`, `.page`, `.link` and `.name` are real sites.
     private static let codeLikeTLDs: Set<String> = [
-        "map", "foo", "bar", "new", "call", "date", "link", "page", "run", "save", "search", "select",
-        "show", "style", "top", "name", "open", "data", "target", "next", "play", "now", "click",
+        "map", "call", "open", "data", "target", "next", "play", "now", "select", "save", "search",
     ]
 
     /// Schemes that open typed without `//` after them (`mailto:a@b.c`, `about:blank`).
