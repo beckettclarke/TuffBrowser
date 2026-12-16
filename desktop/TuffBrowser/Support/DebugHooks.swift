@@ -488,11 +488,15 @@ enum DebugHooks {
             let sent = NSApp.sendAction(Selector(argument + ":"), to: AppDelegate.shared, from: nil)
             log("action \(argument) sent=\(sent)")
         case "site":
-            // site js|popups on|off|default — this tab's site settings.
+            // site js|popups|awake on|off|default — this tab's site settings (awake on: never unloaded).
             let words = argument.split(separator: " ").map(String.init)
             let value: Bool? = words.last == "default" ? nil : words.last == "on"
             SiteSettings.shared.update(state.selectedTab?.url, incognito: state.isPrivate) { entry in
-                if words.first == "js" { entry.javaScript = value } else { entry.popups = value }
+                switch words.first {
+                case "js": entry.javaScript = value
+                case "awake": entry.neverSleep = value == true ? true : nil
+                default: entry.popups = value
+                }
             }
         case "complete":
             log("complete \(argument) => \(HistoryStore.shared.hostCompletion(for: argument, profileID: BrowserState.shared.currentProfile.id) ?? "-")")

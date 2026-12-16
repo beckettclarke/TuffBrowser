@@ -205,6 +205,7 @@ enum SettingsSearch {
              "archive old idle auto close cleanup tidy"),
         .row("Picture in Picture when switching tabs", .tabs, in: "Video", "pip video floating player"),
         .row("Unload background tabs after", .tabs, in: "Memory", "memory sleep suspend discard performance ram"),
+        .row("Sites never unloaded", .tabs, in: "Memory", "never sleep keep awake loaded exception site memory discard"),
 
         // Spaces & Profiles
         .group("Spaces", .spaces, named: "Spaces", "workspace rename reorder icon colour delete add new"),

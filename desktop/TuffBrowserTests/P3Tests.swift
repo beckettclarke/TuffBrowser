@@ -232,6 +232,33 @@ final class P3Tests: XCTestCase {
         XCTAssertEqual(SiteSettings.shared.resolvedUserAgent(for: url, incognito: false), AppSettings.shared.advanced.resolvedUserAgent)
     }
 
+    /// "Never unload" matches a site as its other settings do: the host without "www.", or a
+    /// pattern; Incognito's choice stays in Incognito.
+    func testNeverSleepSiteSetting() {
+        let store = SiteSettings.shared
+        store.update(key: "kept-awake.example", incognito: false) { $0.neverSleep = true }
+        defer { store.update(key: "kept-awake.example", incognito: false) { $0.neverSleep = nil } }
+        XCTAssertTrue(store.neverSleeps(URL(string: "https://kept-awake.example/a"), incognito: false))
+        XCTAssertTrue(store.neverSleeps(URL(string: "https://www.kept-awake.example/"), incognito: false))
+        XCTAssertTrue(store.neverSleeps(URL(string: "https://kept-awake.example/"), incognito: true))
+        XCTAssertFalse(store.neverSleeps(URL(string: "https://mail.kept-awake.example/"), incognito: false))
+        XCTAssertFalse(store.neverSleeps(URL(string: "https://other.example/"), incognito: false))
+        XCTAssertFalse(store.neverSleeps(nil, incognito: false))
+        XCTAssertTrue(store.neverSleepSites.contains("kept-awake.example"))
+
+        let pattern = "https://*.kept-pattern.example"
+        store.update(key: pattern, incognito: false) { $0.neverSleep = true }
+        defer { store.update(key: pattern, incognito: false) { $0.neverSleep = nil } }
+        XCTAssertTrue(store.neverSleeps(URL(string: "https://mail.kept-pattern.example/"), incognito: false))
+
+        let secret = URL(string: "https://incognito-awake.example/")
+        store.update(secret, incognito: true) { $0.neverSleep = true }
+        defer { store.forgetIncognito() }
+        XCTAssertTrue(store.neverSleeps(secret, incognito: true))
+        XCTAssertFalse(store.neverSleeps(secret, incognito: false))
+        XCTAssertFalse(store.neverSleepSites.contains("incognito-awake.example"))
+    }
+
     // MARK: - Contact autofill profile
 
     func testContactProfileFieldMapping() {

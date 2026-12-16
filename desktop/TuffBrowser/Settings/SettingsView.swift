@@ -884,6 +884,22 @@ struct TabsPage: View {
                 SettingsRow(title: "Unload background tabs after") {
                     TuffMenu(selection: $settings.general.sleepAfterMinutes, options: Self.sleepOptions, label: Self.sleepLabel)
                 }
+                let keptSites = SiteSettings.shared.neverSleepSites
+                SettingsRow(
+                    title: "Sites never unloaded",
+                    detail: keptSites.isEmpty
+                        ? "None. To keep a site’s tabs loaded, set Unloading to Never in its site settings (the page menu)."
+                        : "Their tabs stay loaded, even when the Mac runs low on memory. You can still unload one yourself.",
+                    symbol: "moon.zzz"
+                )
+                ForEach(keptSites, id: \.self) { site in
+                    SettingsRow(title: site, symbol: "globe") {
+                        Button("Remove") {
+                            SiteSettings.shared.update(key: site, incognito: false) { $0.neverSleep = nil }
+                        }
+                        .buttonStyle(TuffButtonStyle())
+                    }
+                }
             }
         }
     }

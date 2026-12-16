@@ -2127,6 +2127,12 @@ final class BrowserState {
         source.resume()
     }
 
+    /// The tab's site is set never to be unloaded (Site Settings): automatic sleeping leaves it
+    /// alone, even under critical memory pressure. Sleeping it by hand still works.
+    private func keptAwake(_ tab: Tab) -> Bool {
+        SiteSettings.shared.neverSleeps(tab.url, incognito: isPrivate)
+    }
+
     func sleepForMemoryPressure(critical: Bool) {
         FaviconStore.shared.trimMemory()
         FaviconColors.trimMemory()
@@ -2139,7 +2145,7 @@ final class BrowserState {
         }
         let cutoff = Date().addingTimeInterval(-5 * 60)
         let candidates = allTabs
-            .filter { $0.isAwake && !isOnScreen($0) && !$0.isBusy }
+            .filter { $0.isAwake && !isOnScreen($0) && !$0.isBusy && !keptAwake($0) }
             .sorted { $0.lastActive < $1.lastActive }
         let targets: [Tab]
         if critical {
@@ -2173,6 +2179,8 @@ final class BrowserState {
             if tab.lastActive < bfCacheCutoff {
                 WebEngine.clearBackForwardCache(of: webView)
             }
+            // A site kept loaded loses only its back / forward cache.
+            if keptAwake(tab) { continue }
             guard let pid = ProcessMemory.webContentPID(of: webView),
                   let bytes = ProcessMemory.physicalFootprint(pid: pid),
                   bytes >= limit else { continue }
@@ -2194,7 +2202,7 @@ final class BrowserState {
         guard overflow > 0 else { return }
         let cutoff = Date().addingTimeInterval(-2 * 60)
         let candidates = background
-            .filter { !$0.isBusy && $0.lastActive < cutoff }
+            .filter { !$0.isBusy && $0.lastActive < cutoff && !keptAwake($0) }
             .sorted { $0.lastActive < $1.lastActive }
             .prefix(overflow)
         for tab in candidates {
@@ -2217,7 +2225,7 @@ final class BrowserState {
         // once a background tab has been untouched for at least 2 hours (or twice the sleep window),
         // such an editor no longer keeps it awake.
         let forceCutoff = Date().addingTimeInterval(-Double(max(minutes * 2, 120)) * 60)
-        for tab in allTabs where tab.isAwake && !isOnScreen(tab) && !tab.isBusy && tab.lastActive < cutoff {
+        for tab in allTabs where tab.isAwake && !isOnScreen(tab) && !tab.isBusy && tab.lastActive < cutoff && !keptAwake(tab) {
             // Text typed into form fields and not sent yet would be lost; such a tab stays awake.
             let allowed: Tab.UnsavedInput = tab.lastActive < forceCutoff ? .editor : .none
             tab.checkUnsavedInput { [weak self, weak tab] unsaved in

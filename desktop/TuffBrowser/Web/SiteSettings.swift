@@ -89,11 +89,13 @@ final class SiteSettings {
         var userAgent: UserAgentMode?
         /// Custom user-agent string when `userAgent == .custom`.
         var customUserAgent: String?
+        /// `true`: the site's tabs are never unloaded automatically (idle, heavy, memory pressure).
+        var neverSleep: Bool?
 
         var isEmpty: Bool {
             javaScript == nil && popups == nil && autoplay == nil && sound == nil
                 && images == nil && cookies == nil && automaticDownloads == nil && clipboard == nil && autoVerify == nil
-                && userAgent == nil && (customUserAgent?.isEmpty ?? true)
+                && userAgent == nil && (customUserAgent?.isEmpty ?? true) && neverSleep == nil
         }
 
         /// This entry's choices, with `other`'s wherever this one has none.
@@ -105,7 +107,8 @@ final class SiteSettings {
                 cookies: cookies ?? other.cookies, automaticDownloads: automaticDownloads ?? other.automaticDownloads,
                 clipboard: clipboard ?? other.clipboard, autoVerify: autoVerify ?? other.autoVerify,
                 userAgent: userAgent ?? other.userAgent,
-                customUserAgent: userAgent != nil ? customUserAgent : (customUserAgent ?? other.customUserAgent)
+                customUserAgent: userAgent != nil ? customUserAgent : (customUserAgent ?? other.customUserAgent),
+                neverSleep: neverSleep ?? other.neverSleep
             )
         }
     }
@@ -209,6 +212,17 @@ final class SiteSettings {
 
     func clipboardSetting(for url: URL?, incognito: Bool) -> String {
         entry(for: url, incognito: incognito).clipboard ?? defaultClipboard ?? "ask"
+    }
+
+    /// The site is set never to be unloaded automatically (its tabs still sleep when you ask).
+    func neverSleeps(_ url: URL?, incognito: Bool) -> Bool {
+        guard url != nil, !sites.isEmpty || (incognito && !incognitoSites.isEmpty) else { return false }
+        return entry(for: url, incognito: incognito).neverSleep == true
+    }
+
+    /// Sites set never to be unloaded, for Settings › Tabs.
+    var neverSleepSites: [String] {
+        sites.filter { $0.value.neverSleep == true }.keys.sorted()
     }
 
     func autoVerifyAllowed(for url: URL?, incognito: Bool) -> Bool {
@@ -765,6 +779,14 @@ struct SiteSettingsPanel: View {
                 }
                 autoplayRow(entry.autoplay, fallback: inherited.autoplay ?? privacy.autoplay) { value in
                     change(url, tab) { $0.autoplay = value }
+                }
+                SiteSettingRow(title: "Unloading", symbol: "moon.zzz") {
+                    Menu {
+                        Button("Default") { store.update(url, incognito: incognito) { $0.neverSleep = nil } }
+                        Button("Never") { store.update(url, incognito: incognito) { $0.neverSleep = true } }
+                    } label: {
+                        Text(entry.neverSleep == true ? "Never" : (inherited.neverSleep == true ? "Default (Never)" : "Default"))
+                    }
                 }
                 userAgentRow(
                     entry.userAgent,

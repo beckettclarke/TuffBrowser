@@ -52,6 +52,7 @@ enum SiteList {
             if let js = entry.javaScript { parts.append("JavaScript \(js ? "on" : "off")") }
             if let popups = entry.popups { parts.append("Pop-ups \(popups ? "allowed" : "blocked")") }
             if let autoplay = entry.autoplay { parts.append("Autoplay: \(autoplay.label)") }
+            if entry.neverSleep == true { parts.append("Never unloaded") }
         }
         if let key = SiteZoom.key(for: URL(string: origin)), let zoom = SiteZoom.shared.saved[key] {
             parts.append("Zoom \(Int((zoom * 100).rounded()))%")
@@ -207,7 +208,7 @@ struct SiteDetailPage: View {
             }
 
             if let key {
-                SettingsGroup(title: "Content", footer: "Default follows the settings on the Websites page. Changes apply the next time a page of this site loads.") {
+                SettingsGroup(title: "Content", footer: "Default follows the settings on the Websites page (unloading, the Tabs page). Changes other than unloading apply the next time a page of this site loads.") {
                     SettingsRow(title: "JavaScript", symbol: "curlybraces") {
                         TuffMenu(selection: contentBinding(key, \.javaScript), options: [nil, true, false]) {
                             Self.allowLabel($0, fallback: privacy.javaScript)
@@ -221,6 +222,11 @@ struct SiteDetailPage: View {
                     SettingsRow(title: "Autoplay", symbol: "play.rectangle") {
                         TuffMenu(selection: contentBinding(key, \.autoplay), options: [nil] + AutoplayPolicy.allCases) {
                             $0?.label ?? "Default (\(privacy.autoplay.label))"
+                        }
+                    }
+                    SettingsRow(title: "Unloading", symbol: "moon.zzz") {
+                        TuffMenu(selection: contentBinding(key, \.neverSleep), options: [nil, true]) {
+                            $0 == true ? "Never" : "Default"
                         }
                     }
                     SettingsRow(title: "User agent", symbol: "desktopcomputer") {
