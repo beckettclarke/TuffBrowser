@@ -130,7 +130,12 @@ final class HistoryStore {
 
     private var entries: [String: HistoryEntry] = [:]
     private let file: URL
-    private let saver = Debouncer(delay: 3)
+    /// New visits and titles: the whole file is rewritten (24 ms for 2,000 pages, 225 ms for
+    /// 20,000), so at most once every 30 s however often pages change their titles, and a crash
+    /// loses no more than that. Quitting saves at once.
+    private let saver = Debouncer(delay: 30, maximumWait: 30)
+    /// Deletions go to disk sooner, so deleted history doesn't linger in the file.
+    private let deletionSaver = Debouncer(delay: 3)
     private let writer = HistoryWriter()
     private let limit: Int
     private var loaded = false
@@ -173,6 +178,7 @@ final class HistoryStore {
 
     deinit {
         saver.cancel()
+        deletionSaver.cancel()
     }
 
     /// Entry by entry: one that can't be read is left out, and a damaged file is set aside
@@ -497,7 +503,7 @@ final class HistoryStore {
             if let old = entries.removeValue(forKey: key) { removeFromHostIndex(old) }
         }
         topSitesCache.removeValue(forKey: profileID)
-        saver.schedule { [weak self] in self?.saveNow() }
+        deletionSaver.schedule { [weak self] in self?.saveNow() }
         ExtensionEventPush.shared.emit("history.onVisitRemoved", args: [["allHistory": false, "urls": urls.map(\.absoluteString)]])
         Self.postRemoved(urls, profileID: profileID)
     }
@@ -525,7 +531,7 @@ final class HistoryStore {
             Self.postTrimmed([url], profileID: profileID)
         }
         topSitesCache.removeValue(forKey: profileID)
-        saver.schedule { [weak self] in self?.saveNow() }
+        deletionSaver.schedule { [weak self] in self?.saveNow() }
     }
 
     /// The site to complete a partly typed address to, inline in the command bar: the most
@@ -625,6 +631,8 @@ final class HistoryStore {
     func saveNow(synchronously: Bool = false) {
         // Writing before the file was read would replace it with only this run's visits.
         ensureLoaded()
+        saver.cancel()
+        deletionSaver.cancel()
         if entries.count > limit {
             // Trim down to ~90% of the cap so we don't re-sort on every subsequent page visit,
             // updating `hostVisits` incrementally without rebuilding the whole index.
@@ -723,7 +731,7 @@ final class HistoryStore {
             removeFromHostIndex(old)
             topSitesCache.removeValue(forKey: profileID)
         }
-        saver.schedule { [weak self] in self?.saveNow() }
+        deletionSaver.schedule { [weak self] in self?.saveNow() }
         ExtensionEventPush.shared.emit("history.onVisitRemoved", args: [["allHistory": false, "urls": [url.absoluteString]]])
         Self.postRemoved([url], profileID: profileID)
     }
@@ -760,7 +768,7 @@ final class HistoryStore {
         }
         guard changed else { return }
         if let profileID { topSitesCache.removeValue(forKey: profileID) } else { topSitesCache.removeAll() }
-        saver.schedule { [weak self] in self?.saveNow() }
+        deletionSaver.schedule { [weak self] in self?.saveNow() }
         if !removed.isEmpty {
             ExtensionEventPush.shared.emit("history.onVisitRemoved", args: [["allHistory": false, "urls": removed]])
         }

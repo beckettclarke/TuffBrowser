@@ -989,6 +989,35 @@ final class BrowserRegressionTests: XCTestCase {
         XCTAssertFalse(blocker.isSkipping(controller))
     }
 
+    /// New visits wait for the 30 s save; a deletion goes to disk within a few seconds and takes
+    /// the waiting visits with it.
+    func testVisitsSaveLaterButDeletionsSoon() throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["TUFF_SLOW_TESTS"] == "1", "waits 8 s; run make test-full")
+        let original = AppSettings.shared.privacy
+        var privacy = original
+        privacy.saveHistory = true
+        AppSettings.shared.privacy = privacy
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("tuff-history-\(UUID().uuidString)")
+        var store: HistoryStore! = HistoryStore(file: file, loadInBackground: false)
+        defer {
+            store = nil
+            AppSettings.shared.privacy = original
+            try? FileManager.default.removeItem(at: file)
+        }
+        let profile = UUID()
+        let kept = URL(string: "https://example.com/kept")!
+        let gone = URL(string: "https://example.com/gone")!
+        store.record(url: kept, title: "Kept", profileID: profile)
+        store.record(url: gone, title: "Gone", profileID: profile)
+        RunLoop.main.run(until: Date().addingTimeInterval(4))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
+
+        store.deleteUrl(gone, profileID: profile)
+        RunLoop.main.run(until: Date().addingTimeInterval(4))
+        let saved = try JSONDecoder().decode([HistoryEntry].self, from: Data(contentsOf: file))
+        XCTAssertEqual(saved.map(\.url), [kept])
+    }
+
     func testDelayedHistoryWriteCannotOverwriteNewerState() throws {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent("tuff-history-writer-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: file) }
