@@ -1239,7 +1239,6 @@ final class BrowserState {
         }
     }
 
-    /// Turns whatever was typed into a URL: a real URL, a bare domain, or a search.
     /// Endings of file names that aren't top-level domains, so typing "readme.html" searches
     /// rather than trying to open https://readme.html. Real TLDs that are also file endings
     /// (.md, .py, .zip, .mov, .sh, .rs, .ai…) are left out: those stay addresses, as in Chrome.
@@ -1251,9 +1250,44 @@ final class BrowserState {
         "plist", "sql", "lock", "bak", "tmp", "ipynb", "psd",
     ]
 
-    static func resolve(_ input: String, engine: SearchEngine) -> URL {
+    /// Top-level domains kept for local networks and testing (RFC 6761, 6762, ICANN's `.internal`,
+    /// and home routers' habits); typed with a name in front, they open over http.
+    private static let localTLDs: Set<String> = [
+        "local", "localhost", "test", "internal", "lan", "home", "corp", "intranet", "example", "invalid",
+    ]
+
+    /// Real top-level domains that are also common method and property names (`array.map`,
+    /// `user.name`, `window.open`). `name.tld` alone is searched; with `www.`, a third label, a
+    /// path or a port it opens.
+    private static let codeLikeTLDs: Set<String> = [
+        "map", "foo", "bar", "new", "call", "date", "link", "page", "run", "save", "search", "select",
+        "show", "style", "top", "name", "open", "data", "target", "next", "play", "now", "click",
+    ]
+
+    /// Schemes that open typed without `//` after them (`mailto:a@b.c`, `about:blank`).
+    private static let bareSchemes: Set<String> = [
+        "about", "data", "mailto", "tel", "sms", "magnet", "file", "view-source", "javascript",
+    ]
+
+    /// The scheme typed at the start, if the text is a URL with one: `scheme://…`, or one of
+    /// `bareSchemes` followed by something other than a space. `localhost:3000` has none.
+    static func typedScheme(_ text: String) -> String? {
+        guard let colon = text.firstIndex(of: ":") else { return nil }
+        let scheme = text[..<colon].lowercased()
+        guard let first = scheme.first, first.isASCII, first.isLetter,
+              scheme.allSatisfy({ ($0.isASCII && ($0.isLetter || $0.isNumber)) || "+.-".contains($0) }) else { return nil }
+        let after = text[text.index(after: colon)...]
+        if after.hasPrefix("//") { return scheme }
+        guard bareSchemes.contains(scheme), let next = after.first, !next.isWhitespace else { return nil }
+        return scheme
+    }
+
+    /// Turns what was typed into the address bar into a URL: the address it names, or a search.
+    /// `javascript:` is searched rather than run unless `allowingScripts` (a bookmarklet's address).
+    static func resolve(_ input: String, engine: SearchEngine, allowingScripts: Bool = false) -> URL {
         let text = input.trimmed
         if let bang = BangStore.resolve(text) { return bang }
+        let search = engine.searchURL(for: text)
         let lower = text.lowercased()
         // Local file URLs (including unencoded spaces) or existing local paths (/..., ~/...).
         if lower.hasPrefix("file://") {
@@ -1268,37 +1302,61 @@ final class BrowserState {
                 return URL(fileURLWithPath: expanded)
             }
         }
-        if !text.contains(" ") {
-            if lower.contains("://") || lower.hasPrefix("about:") || lower.hasPrefix("data:") || lower.hasPrefix("file:"),
-               let url = URL(string: text), url.scheme != nil {
-                return url
-            }
-            // An IPv6 address in brackets, as in a URL: [::1]:8080, [2001:db8::1]/path.
-            if lower.hasPrefix("["), let close = lower.firstIndex(of: "]") {
-                let address = lower[lower.index(after: lower.startIndex)..<close]
-                if address.contains(":"), address.allSatisfy({ $0.isHexDigit || $0 == ":" || $0 == "." || $0 == "%" }),
-                   let url = URL(string: "http://" + text), url.host != nil {
-                    return url
-                }
-            }
-            let hostPart = lower.split(separator: "/").first.map(String.init) ?? lower
-            let bareHost = hostPart.split(separator: ":").first.map(String.init) ?? hostPart
-            let isLocal = bareHost == "localhost" || bareHost.hasSuffix(".local") || bareHost.hasSuffix(".localhost")
-            let octets = bareHost.split(separator: ".", omittingEmptySubsequences: false)
-            let isIP = octets.count == 4 && octets.allSatisfy { Int($0).map { (0...255).contains($0) } ?? false }
-            let hasPort = hostPart.contains(":") && Int(hostPart.split(separator: ":").last ?? "") != nil
-            let looksLikeDomain = bareHost.contains(".") && !bareHost.hasSuffix(".") && !bareHost.hasPrefix(".")
-                && (bareHost.split(separator: ".").last?.count ?? 0) >= 2
-                && bareHost.allSatisfy { $0.isLetter || $0.isNumber || $0 == "." || $0 == "-" }
-                // "index.html", "node.js", "notes.txt": a file name, not a site.
-                && !Self.fileExtensions.contains(bareHost.split(separator: ".").last.map(String.init) ?? "")
-            if isLocal || isIP || (hasPort && !bareHost.isEmpty && bareHost.allSatisfy { $0.isLetter || $0.isNumber || $0 == "." || $0 == "-" }) {
-                if let url = URL(string: "http://" + text) { return url }
-            } else if looksLikeDomain, let url = URL(string: "https://" + text) {
-                return url
-            }
+        // A scheme typed out always opens (spaces in the rest are encoded), except a script.
+        if let scheme = typedScheme(text) {
+            if scheme == "javascript" && !allowingScripts { return search }
+            if let url = URL(string: text), url.scheme != nil { return url }
+            return search
         }
-        return engine.searchURL(for: text)
+        // An IPv6 address in brackets, as in a URL: [::1]:8080, [2001:db8::1]/path.
+        if lower.hasPrefix("["), !lower.contains(where: \.isWhitespace), let close = lower.firstIndex(of: "]") {
+            let address = lower[lower.index(after: lower.startIndex)..<close]
+            if address.contains(":"), address.allSatisfy({ $0.isHexDigit || $0 == ":" || $0 == "." || $0 == "%" }),
+               let url = URL(string: "http://" + text), url.host != nil {
+                return url
+            }
+            return search
+        }
+        // The host is everything before a path, query or fragment; spaces may follow it, not be in it.
+        let hostEnd = text.firstIndex(where: { "/?#".contains($0) }) ?? text.endIndex
+        let typedHost = String(text[..<hostEnd])
+        var host = typedHost.lowercased()
+        let hasPath = hostEnd != text.endIndex
+        guard !host.isEmpty, !host.contains(where: \.isWhitespace), !host.contains("@") else { return search }
+        var port: Int?
+        if let colon = host.lastIndex(of: ":") {
+            let digits = host[host.index(after: colon)...]
+            guard !digits.isEmpty, digits.allSatisfy({ $0.isASCII && $0.isNumber }), let number = Int(digits),
+                  (1...65535).contains(number) else { return search }
+            port = number
+            host = String(host[..<colon])
+        }
+        if host.hasSuffix(".") { host.removeLast() }  // "example.com." is fully qualified
+        let labels = host.split(separator: ".", omittingEmptySubsequences: false).map(String.init)
+        guard !host.isEmpty, !labels.contains(where: \.isEmpty),
+              host.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "." || $0 == "-" }) else { return search }
+        let http = URL(string: "http://" + text) ?? search
+        if host == "localhost" || host.hasSuffix(".localhost") { return http }
+        if labels.count == 4, labels.allSatisfy({ $0.count <= 3 && $0.allSatisfy { $0.isASCII && $0.isNumber } && (Int($0) ?? 256) <= 255 }) {
+            return http
+        }
+        guard let tld = labels.last, labels.count > 1 else {
+            // One name: a machine on the network when a port or a lone slash says so ("nas:5000",
+            // "nas/"); otherwise a word to search for ("nas/admin" too, as "and/or" would be).
+            return port != nil || text[hostEnd...] == "/" ? http : search
+        }
+        if tld.allSatisfy(\.isNumber) { return search }  // 3.14, 12.31.2026, v1.25
+        if Self.localTLDs.contains(tld) { return http }
+        guard PublicSuffix.isTopLevelDomain(tld), !Self.fileExtensions.contains(tld) else {
+            return port != nil ? http : search  // array.prototype, np.array, 1.5kg, Mr.Smith
+        }
+        if port != nil { return http }
+        // A camelCase name is code (useState.foo), not a site; GitHub.com and iCloud.com are sites.
+        if typedHost.split(separator: ".").contains(where: { $0.range(of: "^[a-z]{2,}[A-Z]", options: .regularExpression) != nil }) {
+            return search
+        }
+        if Self.codeLikeTLDs.contains(tld), labels.count == 2, !hasPath { return search }
+        return URL(string: "https://" + text) ?? search
     }
 
     func copyCurrentURL() {

@@ -55,6 +55,19 @@ enum PublicSuffix {
         host.isEmpty || host.contains(":") || host.allSatisfy { $0.isNumber || $0 == "." }
     }
 
+    /// Whether `label` is a top-level domain on the list (`com`, `uk`, `рф`). Punycode TLDs
+    /// (`xn--…`) count, since the list spells them in Unicode.
+    static func isTopLevelDomain(_ label: String) -> Bool {
+        let label = label.lowercased()
+        if label.hasPrefix("xn--") && label.count > 4 { return true }
+        return rules.exact.contains(label) || rules.wildcard.contains(label)
+    }
+
+    /// Reads the list on a background thread, so the first lookup (≈30 ms) doesn't land on a key press.
+    static func prepare() {
+        DispatchQueue.global(qos: .utility).async { _ = rules }
+    }
+
     /// The public suffix `host` ends in (`co.uk` for `a.b.co.uk`, `github.io` for `x.github.io`).
     /// Unlisted TLDs count as suffixes of one label, as the list's default `*` rule says.
     static func suffix(of rawHost: String) -> String? {

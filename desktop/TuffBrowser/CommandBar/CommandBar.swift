@@ -257,6 +257,7 @@ struct CommandBarView: View {
         .animation(Motion.quick, value: items.count)
         .onAppear {
             if settings.mods.bangs { BangStore.shared.prepare() }
+            PublicSuffix.prepare()
             if mode != .splitTab { actions = CommandActions.all(state: state) }
             if mode == .editCurrent, let url = state.selectedTab?.url {
                 text = url.absoluteString

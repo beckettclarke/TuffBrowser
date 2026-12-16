@@ -472,7 +472,7 @@ extension BrowserState {
         guard result.confirmed else { return true }
         let title = result.fields.first ?? bookmark.title
         let address = result.fields.count > 1 ? result.fields[1].trimmed : ""
-        let url = address.isEmpty ? bookmark.url : Self.resolve(address, engine: AppSettings.shared.general.searchEngine)
+        let url = address.isEmpty ? bookmark.url : Self.resolve(address, engine: AppSettings.shared.general.searchEngine, allowingScripts: true)
         BookmarkStore.shared.update(bookmark.id, title: title, url: url, profile: profile)
         return true
     }

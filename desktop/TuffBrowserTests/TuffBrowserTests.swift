@@ -27,6 +27,62 @@ final class ResolveTests: XCTestCase {
         XCTAssertEqual(resolve("[::1]:8080"), "http://[::1]:8080")
     }
 
+    /// What the address bar does with each kind of input: open it (as written) or search for it.
+    func testAddressOrSearchTable() {
+        let opens: [(String, String)] = [
+            ("github.com", "https://github.com"),
+            ("GitHub.com", "https://GitHub.com"),
+            ("iCloud.com", "https://iCloud.com"),
+            ("example.com?q=1", "https://example.com?q=1"),
+            ("example.com#top", "https://example.com#top"),
+            ("example.com/?q=hello world", "https://example.com/?q=hello%20world"),
+            ("example.com.", "https://example.com."),
+            ("www.example.co.uk/a", "https://www.example.co.uk/a"),
+            ("foo.github.io", "https://foo.github.io"),
+            ("xn--mnchen-3ya.de", "https://xn--mnchen-3ya.de"),
+            ("example.com:8080", "http://example.com:8080"),
+            ("https://example.com/a b", "https://example.com/a%20b"),
+            ("http://intranet/x", "http://intranet/x"),
+            ("mailto:a@b.com", "mailto:a@b.com"),
+            ("about:blank", "about:blank"),
+            ("tuff://downloads", "tuff://downloads"),
+            ("localhost", "http://localhost"),
+            ("localhost:3000", "http://localhost:3000"),
+            ("app.localhost/x", "http://app.localhost/x"),
+            ("192.168.1.1", "http://192.168.1.1"),
+            ("1.1.1.1", "http://1.1.1.1"),
+            ("10.0.0.2:8080/admin", "http://10.0.0.2:8080/admin"),
+            ("[::1]:8080", "http://[::1]:8080"),
+            ("[2001:db8::1]/path", "http://[2001:db8::1]/path"),
+            ("printer.local", "http://printer.local"),
+            ("foo.test", "http://foo.test"),
+            ("foo.internal/status", "http://foo.internal/status"),
+            ("router.lan", "http://router.lan"),
+            ("nas:5000", "http://nas:5000"),
+            ("nas:5000/admin", "http://nas:5000/admin"),
+            ("nas/", "http://nas/"),
+            ("www.array.map", "https://www.array.map"),
+            ("array.map/x", "https://array.map/x"),
+            ("readme.md", "https://readme.md"),
+        ]
+        for (text, url) in opens {
+            XCTAssertEqual(resolve(text), url, text)
+        }
+        XCTAssertTrue(resolve("münchen.de").hasPrefix("https://"), "münchen.de")
+        let searches = [
+            "3.14", "9.99", "10.5", "v1.25", "12.31.2026", "1.5kg", "1.1.1", "array.map", "np.array",
+            "useState.foo", "Mr.Smith", "node.js", "index.html", "user.name", "e.g.", "nas/admin", "and/or",
+            "me@example.com", "std::vector", "John 3:16", "example.com is down", "how to cook rice",
+            "javascript:alert(1)", "JavaScript:alert(document.cookie)", "javascript://%0aalert(1)",
+            "data: science jobs", "swift", "1.2.3.400",
+        ]
+        for text in searches {
+            XCTAssertTrue(resolve(text).hasPrefix("https://duckduckgo.com/"), "\(text) should be a search, got \(resolve(text))")
+        }
+        // A bookmarklet's address, edited in its card, stays a script.
+        XCTAssertEqual(BrowserState.resolve("javascript:void(0)", engine: .duckduckgo, allowingScripts: true).scheme, "javascript")
+    }
+
     func testFileNamesAndSentencesAreSearched() {
         for text in ["index.html", "node.js", "how to cook rice", "swift"] {
             XCTAssertFalse(resolve(text).hasPrefix("https://\(text)"), "\(text) should be a search")
