@@ -44,14 +44,14 @@ and open it in Xcode if you prefer.
 | Tab archive | Tabs closed by "Close tabs I haven’t viewed in" (Settings → Tabs) are kept for 30 days in History → Archived Tabs, and the command bar finds them |
 | AppleScript | A Chrome-style dictionary (`Resources/Tuff.sdef`): windows, `tabs` with `URL` / `title` / `id` / `loading`, `active tab`, `active tab index`, `make new tab`, `close`, `reload`, `go back` / `go forward`, `select`. Raycast, Alfred and time trackers that read the current tab work |
 | Split view | `⌘\` opens a page beside the current one (type an address, or pick an open tab), right-click a tab → **Open in Split View**, drag a tab onto the middle of another tab's row, or drag it onto the left or right half of the page (VS Code style; over a split, it takes that side's place). The pair shares one sidebar row, two halves as in Arc; dragging a half elsewhere in the list takes it out. Each space keeps its pair: picking either tab shows both again, any other tab shows on its own. Click a side (or `⌥⌘\`) to give it the keyboard; it gets an outline, and the toolbar, find and menus act on it. Drag the divider to resize (double-click evens it up); View → Swap Split Sides; `⌘\` again, or closing either tab, goes back to one page. Saved with the session |
-| Appearance | Settings → Appearance: glass / vibrancy / solid, transparency, blur radius, grain, sheen, tint or per-space colours, page corner radius and gap, presets |
+| Appearance | Settings → Theme: glass / vibrancy / solid / seamless, transparency, blur radius, grain, sheen, tint or per-space colours, page corner radius and gap, presets |
 | Extensions | Install from the Chrome Web Store or Firefox Add-ons (the store's own "Add to Chrome" / "Add to Firefox" button reads "Add to Tuff", or "Remove from Tuff" once installed), by link / ID, or load unpacked. Toolbar popups, badges, context-menu items, shortcuts, options pages, native messaging, side panels |
 | Extension linking | Extensions run in every space by default. **Use In** (Settings → Extensions, or right-click an extension's button) limits one to some profiles and/or spaces: it is loaded while one of those spaces is showing and unloaded otherwise, keeping its storage |
 | Side panels | Chrome `side_panel` / `chrome.sidePanel` and Firefox `sidebar_action` / `browser.sidebarAction` extensions open in a resizable panel to the right of the page: from the extension's button (or its right-click menu), or `⌥⌘S` for the last one used |
 | Media / DRM | Presents as Safari and uses WebKit's FairPlay, which is what Netflix, Spotify, Disney+ etc. use for Safari. Widevine does not exist on WebKit (see Known limitations) |
 | Picture in picture | Sites' own PiP buttons and the video context menu work; `⌃⌘P` (or the tab's right-click menu) pops the page's video out or back in. A video playing with sound goes into PiP when you switch away from its tab and comes back when you return (Settings → Tabs → Video). Tabs in PiP are never unloaded |
 | Browser basics | Downloads, find in page, zoom, print, full-screen video, camera / mic / location prompts, website notifications (no push), HTTP auth, Web Inspector (`⌥⌘I`), session restore, default-browser registration |
-| Updates | None built in yet — download a new build to update |
+| Updates | Built in (Flint, `desktop/Vendor/Flint`): release builds check GitHub Releases shortly after launch and then daily, on the stable or nightly channel, and install in place. Settings → About Tuff has the channel, the daily check and "Check Now" |
 
 ## Extension compatibility
 
@@ -204,5 +204,5 @@ branding/        shared logo SVG, app icons, and favicon
   add it: Google licenses Widevine only to Chromium- and Firefox-based browsers.
 - The adjustable blur uses the window server's per-window blur radius (the same call
   terminals use); if it is ever unavailable, pick the Vibrancy style.
-- No bookmarks manager. The built-in blocker covers standard filters and uBO Lite's advanced
+- Bookmarks have a bar (horizontal layout), a menu and command-bar results, but no manager page. The built-in blocker covers standard filters and uBO Lite's advanced
   scriptlets; full uBlock Origin still cannot block network requests through WebKit.
