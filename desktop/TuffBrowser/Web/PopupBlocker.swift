@@ -8,6 +8,12 @@ import WebKit
 /// WebKit blocks silently: with `javaScriptCanOpenWindowsAutomatically` off, a `window.open`
 /// without a click just returns null and no delegate hears of it. A small script in each frame
 /// notices that null and reports it. It only reports; WebKit still does the blocking.
+///
+/// A null isn't always a refusal: `window.open(url, '_blank', 'noopener')` returns null when it
+/// worked, and a window Tuff opens as a tab of its own returns null too. WebKit asks the tab
+/// for the window first in those cases (`createWebViewWith`), so a report that comes right
+/// after such a request is dropped. Any frame can post to the handler, so a report is only an
+/// http(s) address (or about:blank), and choosing it opens it as ⌘-clicking a link would.
 enum PopupBlocker {
     static let handlerName = "tuffPopupBlocked"
     private static let handler = MessageHandler()
@@ -46,12 +52,26 @@ enum PopupBlocker {
         func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
             guard let tab = (message.webView as? TuffWebView)?.tab,
                   let text = message.body as? String,
-                  let url = URL(string: text),
+                  let url = URL(string: text), PopupBlocker.mayReport(url),
                   // Only the blocker's real refusals count: when pop-ups are allowed, a null
                   // window means something else (a sandboxed frame), not a blocked pop-up.
-                  !tab.popupsAllowed else { return }
+                  !tab.popupsAllowed,
+                  !PopupBlocker.windowWasRequested(at: tab.lastWindowRequest) else { return }
             tab.popupWasBlocked(url)
         }
+    }
+
+    /// What a page may put in the list: a web address, or a blank window.
+    static func mayReport(_ url: URL) -> Bool {
+        let scheme = url.scheme?.lowercased()
+        if scheme == "http" || scheme == "https" { return url.host?.isEmpty == false }
+        return url.absoluteString.lowercased() == "about:blank"
+    }
+
+    /// Whether WebKit asked the tab for a window just now, so the null came from a window that opened.
+    static func windowWasRequested(at date: Date?, now: Date = Date()) -> Bool {
+        guard let date else { return false }
+        return now.timeIntervalSince(date) < 1
     }
 }
 
@@ -68,10 +88,15 @@ extension Tab {
         if blockedPopups.count > PopupBlocker.limit { blockedPopups.removeFirst() }
     }
 
-    /// Opens a blocked pop-up as a tab next to this one.
+    /// Opens a blocked pop-up as a tab next to this one, as ⌘-clicking a link to it would.
     func openBlockedPopup(_ url: URL) {
         blockedPopups.removeAll { $0 == url }
-        browser?.newTab(url: url, after: self)
+        guard PopupBlocker.mayReport(url) else { return }
+        browser?.newTab(url: Self.linkTarget(url), after: self)
+    }
+
+    private static func linkTarget(_ url: URL) -> URL {
+        AppSettings.shared.mods.stripTrackingParams ? TrackingParameters.cleaned(url) : url
     }
 
     /// "Always Allow Pop-ups from {site}": saves the site's choice, opens what was blocked.
@@ -80,7 +105,9 @@ extension Tab {
         SiteSettings.shared.update(url, incognito: incognito) { $0.popups = true }
         let waiting = blockedPopups
         blockedPopups.removeAll()
-        for url in waiting { browser?.newTab(url: url, select: false, after: self) }
+        for url in waiting where PopupBlocker.mayReport(url) {
+            browser?.newTab(url: Self.linkTarget(url), select: false, after: self)
+        }
         reload()
     }
 }

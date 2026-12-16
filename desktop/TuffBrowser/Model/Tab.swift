@@ -38,6 +38,9 @@ final class Tab: NSObject, Identifiable {
     /// Pop-ups the page tried to open that the pop-up blocker stopped (see `PopupBlocker`).
     /// Cleared when the page changes.
     var blockedPopups: [URL] = []
+    /// When WebKit last asked this tab's page for a new window (`createWebViewWith`): a
+    /// `window.open` that returned null just after it wasn't refused (`noopener` returns null).
+    @ObservationIgnored var lastWindowRequest: Date?
     /// The page is full screen (a video, the Fullscreen API).
     var isFullScreen = false
     /// False once an https page has loaded something over plain http (mixed content).

@@ -2830,3 +2830,24 @@ final class ExtensionPageConfigurationTests: XCTestCase {
         XCTAssertTrue(DownloadsWebPage.isApprovedFolder(picked.path))
     }
 }
+
+final class PopupBlockerTests: XCTestCase {
+    /// Pages can only put web addresses (or a blank window) in the "Pop-up blocked" list.
+    func testOnlyWebAddressesCanBeReported() {
+        for text in ["https://example.com/a", "http://127.0.0.1:8080/", "about:blank"] {
+            XCTAssertTrue(PopupBlocker.mayReport(URL(string: text)!), text)
+        }
+        for text in ["file:///etc/hosts", "tuff://settings", "javascript:alert(1)", "data:text/html,hi",
+                     "blob:https://example.com/1", "about:srcdoc", "mailto:a@b.c"] {
+            XCTAssertFalse(PopupBlocker.mayReport(URL(string: text)!), text)
+        }
+    }
+
+    /// A null from `window.open` right after WebKit asked for the window (noopener) isn't a block.
+    func testNullAfterAWindowRequestIsNotABlock() {
+        let now = Date()
+        XCTAssertFalse(PopupBlocker.windowWasRequested(at: nil, now: now))
+        XCTAssertTrue(PopupBlocker.windowWasRequested(at: now.addingTimeInterval(-0.05), now: now))
+        XCTAssertFalse(PopupBlocker.windowWasRequested(at: now.addingTimeInterval(-5), now: now))
+    }
+}

@@ -699,6 +699,7 @@ extension Tab: WKUIDelegate {
         _ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
         for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures
     ) -> WKWebView? {
+        lastWindowRequest = Date()
         guard let browser else { return nil }
         // A web app: a link to another site that would open a tab opens in Tuff instead.
         if WebAppMode.isActive, navigationAction.navigationType == .linkActivated,
