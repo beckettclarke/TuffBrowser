@@ -14,6 +14,7 @@ struct PasswordsPage: View {
     @State private var onlyIssues = false
     @State private var profileID: UUID?
     @State private var revealed: Set<UUID> = []
+    @State private var catalog = LoginCatalog()
 
     /// Until when the passwords stay unlocked.
     private static var unlockedUntil: Date?
@@ -113,8 +114,8 @@ struct PasswordsPage: View {
 
     @ViewBuilder
     private func healthGroup(profile: UUID) -> some View {
-        let all = store.logins.filter { $0.profile == profile }
-        let health = PasswordHealth.analyze(all)
+        let all = catalog.update(store.logins, profile: profile).sorted
+        let health = catalog.health
         if !all.isEmpty {
             let summaryText: String = {
                 if health.totalAtRisk == 0 { return "All \(all.count) saved passwords look strong and unique." }
@@ -147,11 +148,10 @@ struct PasswordsPage: View {
     // MARK: Saved
 
     private func savedGroup(profile: UUID) -> some View {
-        let all = store.logins.filter { $0.profile == profile }
-            .sorted { ($0.displayName, $0.username) < ($1.displayName, $1.username) }
-        let health = PasswordHealth.analyze(all)
-        let q = query.trimmed.lowercased()
-        let filteredByQuery = q.isEmpty ? all : all.filter { $0.displayName.lowercased().contains(q) || $0.username.lowercased().contains(q) }
+        let catalog = self.catalog.update(store.logins, profile: profile)
+        let all = catalog.sorted
+        let health = catalog.health
+        let filteredByQuery = catalog.matching(query.trimmed.lowercased())
         let shown = onlyIssues ? filteredByQuery.filter { health.issuesByLogin[$0.id] != nil } : filteredByQuery
         return SettingsGroup(
             title: "Saved passwords",
@@ -419,6 +419,40 @@ struct PasswordsPage: View {
                     confirmTitle: "OK", cancelTitle: nil
                 ))
             }
+        }
+    }
+}
+
+/// The Passwords page's list, sorted and checked once per change to the logins rather than on
+/// every key typed in its search box (sorting compares each login's host, parsed from its origin).
+private final class LoginCatalog {
+    private var source: [SavedLogin]?
+    private var profile: UUID?
+    private(set) var sorted: [SavedLogin] = []
+    private(set) var health = PasswordHealth.analyze([])
+    /// Each sorted login's host and username, lowercased, for searching.
+    private var searchKeys: [(host: String, username: String)] = []
+
+    /// Brings the list up to date with `logins` (all profiles') for `profile`.
+    @discardableResult
+    func update(_ logins: [SavedLogin], profile: UUID) -> LoginCatalog {
+        let mine = logins.filter { $0.profile == profile }
+        guard mine != source || profile != self.profile else { return self }
+        source = mine
+        self.profile = profile
+        let keyed = mine.map { (login: $0, host: $0.displayName) }
+            .sorted { ($0.host, $0.login.username) < ($1.host, $1.login.username) }
+        sorted = keyed.map(\.login)
+        searchKeys = keyed.map { ($0.host.lowercased(), $0.login.username.lowercased()) }
+        health = PasswordHealth.analyze(sorted)
+        return self
+    }
+
+    /// The sorted logins whose host or username contains `query` (already lowercased).
+    func matching(_ query: String) -> [SavedLogin] {
+        guard !query.isEmpty else { return sorted }
+        return sorted.indices.compactMap { i in
+            searchKeys[i].host.contains(query) || searchKeys[i].username.contains(query) ? sorted[i] : nil
         }
     }
 }

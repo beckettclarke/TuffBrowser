@@ -1196,22 +1196,13 @@ final class SyncManager {
         if !deleted.isEmpty { HistoryStore.shared.delete(deleted, profileID: profile) }
         applying = false
 
-        // Pages visited here since the server last heard about them.
-        let changed = HistoryStore.shared.entries(profileID: profile)
-            .filter { $0.lastVisit.timeIntervalSince1970 > (state.historySynced[$0.url.absoluteString] ?? 0) + 1 }
-            .sorted { $0.lastVisit > $1.lastVisit }
-            .prefix(5000)
-        var outgoing: [Session.Outgoing] = []
-        var assigned: [(String, String, Double)] = []
-        for entry in changed {
-            let address = entry.url.absoluteString
-            guard address.utf8.count <= 65536 else { continue }
-            let guid = state.historyGUIDs[address] ?? SyncGUID.make()
-            let visits = entry.visitDates.sorted(by: >).prefix(20).map { ["date": Int64($0.timeIntervalSince1970 * 1_000_000), "type": 1] }
-            let record: [String: Any] = ["id": guid, "histUri": address, "title": String(entry.title.prefix(2000)), "visits": Array(visits)]
-            outgoing.append(Session.Outgoing(id: guid, cleartext: record))
-            assigned.append((address, guid, entry.lastVisit.timeIntervalSince1970))
-        }
+        // Pages visited here since the server last heard about them, found off the main thread
+        // (up to 20,000 pages to filter and sort). Only this sync changes the maps it reads.
+        let changes = await Self.historyChanges(
+            HistoryStore.shared.entries(profileID: profile), synced: state.historySynced, guids: state.historyGUIDs
+        )
+        var outgoing = changes.0
+        let assigned = changes.1
         let removed = state.historyRemoved
         for guid in Set(removed) {
             outgoing.append(Session.Outgoing(id: guid, cleartext: ["id": guid, "deleted": true]))
@@ -1229,6 +1220,31 @@ final class SyncManager {
         }
         lastSync = self.lastSync(lastSync, "history", records: records, decrypted: Set(objects.keys), previous: progress.lastSync)
         state.engines[SyncKind.history.rawValue] = SyncState.Engine(syncID: progress.syncID, lastSync: lastSync)
+    }
+
+    /// The records to upload for pages visited since the server last heard about them (newest
+    /// 5,000), and the (address, GUID, last visit) each one settles once uploaded.
+    nonisolated private static func historyChanges(
+        _ entries: [HistoryEntry], synced: [String: Double], guids: [String: String]
+    ) async -> ([Session.Outgoing], [(String, String, Double)]) {
+        await Task.detached(priority: .userInitiated) {
+            let changed = entries
+                .filter { $0.lastVisit.timeIntervalSince1970 > (synced[$0.url.absoluteString] ?? 0) + 1 }
+                .sorted { $0.lastVisit > $1.lastVisit }
+                .prefix(5000)
+            var outgoing: [Session.Outgoing] = []
+            var assigned: [(String, String, Double)] = []
+            for entry in changed {
+                let address = entry.url.absoluteString
+                guard address.utf8.count <= 65536 else { continue }
+                let guid = guids[address] ?? SyncGUID.make()
+                let visits = entry.visitDates.sorted(by: >).prefix(20).map { ["date": Int64($0.timeIntervalSince1970 * 1_000_000), "type": 1] }
+                let record: [String: Any] = ["id": guid, "histUri": address, "title": String(entry.title.prefix(2000)), "visits": Array(visits)]
+                outgoing.append(Session.Outgoing(id: guid, cleartext: record))
+                assigned.append((address, guid, entry.lastVisit.timeIntervalSince1970))
+            }
+            return (outgoing, assigned)
+        }.value
     }
 
     // MARK: Spaces
@@ -1392,114 +1408,32 @@ final class SyncManager {
         let (records, modified) = try await session.storage.records("passwords", newer: progress.lastSync)
         let objects = await session.decrypted(records, "passwords")
 
-        var base: [String: [String: Any]] = [:]
-        for (id, text) in state.loginMirror {
-            if let object = (try? JSONSerialization.jsonObject(with: Data(text.utf8))) as? [String: Any] { base[id] = object }
-        }
-        var remote = base
-        for record in records {
-            guard let object = objects[record.id] else { continue }
-            remote[record.id] = object["deleted"] as? Bool == true ? nil : object
-        }
-
-        let mine = store.logins.filter { $0.profile == profile }
-        var ids = state.loginIDs.filter { id, _ in mine.contains { $0.id == id } }
-        var local: [String: SavedLogin] = [:]
-        for login in mine { if let guid = ids[login.id] { local[guid] = login } }
-        // The first time, a login Tuff and the account both have is the same login.
-        for login in mine where ids[login.id] == nil {
-            let match = remote.first { guid, record in
-                local[guid] == nil && base[guid] == nil && Self.fields(record).map { $0.origin == login.origin && $0.username == login.username } == true
-            }?.key
-            let guid = match ?? "{\(login.id.uuidString.lowercased())}"
-            ids[login.id] = guid
-            local[guid] = login
-        }
-
-        var upserts: [SavedLogin] = []
-        var removals = Set<UUID>()
-        var outgoing: [Session.Outgoing] = []
-        var mirror: [String: [String: Any]] = [:]
-        let now = Date()
-
-        func upload(_ guid: String, _ login: SavedLogin, over existing: [String: Any]?) throws {
-            var record = existing ?? [:]
-            let previous = existing.flatMap(Self.fields)
-            record["id"] = guid
-            record.removeValue(forKey: "deleted")
-            record["hostname"] = login.origin
-            if record["formSubmitURL"] == nil && record["httpRealm"] == nil { record["formSubmitURL"] = login.origin }
-            if record["httpRealm"] == nil { record["httpRealm"] = NSNull() }
-            record["username"] = login.username
-            record["password"] = login.password
-            record["usernameField"] = record["usernameField"] ?? ""
-            record["passwordField"] = record["passwordField"] ?? ""
-            let ms = { (date: Date) in Int64(date.timeIntervalSince1970 * 1000) }
-            if record["timeCreated"] == nil { record["timeCreated"] = ms(login.created) }
-            if previous?.password != login.password || record["timePasswordChanged"] == nil { record["timePasswordChanged"] = ms(now) }
-            record["timeLastUsed"] = ms(login.lastUsed ?? login.created)
-            if record["timesUsed"] == nil { record["timesUsed"] = 1 }
-            mirror[guid] = record
-            outgoing.append(Session.Outgoing(id: guid, cleartext: record))
-        }
-        func adopt(_ guid: String, _ record: [String: Any], replacing old: SavedLogin?) {
-            guard let fields = Self.fields(record) else { return }
-            // The GUID's own UUID unless another profile's login already has it.
-            let fromGUID = Self.uuid(fromGUID: guid).flatMap { store.login(withID: $0) == nil ? $0 : nil }
-            let id = old?.id ?? ids.first { $0.value == guid }?.key ?? fromGUID ?? UUID()
-            let date = { (key: String) in (record[key] as? NSNumber).map { Date(timeIntervalSince1970: $0.doubleValue / 1000) } }
-            var login = old ?? SavedLogin(id: id, origin: fields.origin, username: fields.username, password: fields.password, profile: profile)
-            login.origin = fields.origin
-            login.username = fields.username
-            login.password = fields.password
-            if old == nil, let created = date("timeCreated") { login.created = created }
-            if let used = date("timeLastUsed"), used > (login.lastUsed ?? .distantPast) { login.lastUsed = used }
-            ids[login.id] = guid
-            upserts.append(login)
-            mirror[guid] = record
-        }
-
-        for guid in Set(local.keys).union(remote.keys) {
-            let l = local[guid], r = remote[guid], b = base[guid]
-            let lf = l.map(Self.fields), rf = r.flatMap(Self.fields), bf = b.flatMap(Self.fields)
-            // Logins Tuff can't use (not for a web page): left as they are.
-            if let r, rf == nil, l == nil {
-                mirror[guid] = r
-                continue
-            }
-            switch (l, r) {
-            case let (l?, r?):
-                if bf != nil, rf == bf {
-                    if lf != bf { try upload(guid, l, over: r) } else { mirror[guid] = r }
-                } else if rf != lf {
-                    // Matched on a first sync with different passwords: the newer one.
-                    let remoteChanged = (r["timePasswordChanged"] as? NSNumber).map { Date(timeIntervalSince1970: $0.doubleValue / 1000) }
-                    if bf == nil, let remoteChanged, (l.lastUsed ?? l.created) > remoteChanged {
-                        try upload(guid, l, over: r)
-                    } else {
-                        adopt(guid, r, replacing: l)
-                    }
-                } else {
-                    mirror[guid] = r
-                }
-            case let (l?, nil):
-                if let bf, lf == bf { removals.insert(l.id) } else { try upload(guid, l, over: b) }
-            case let (nil, r?):
-                if let bf, rf == bf {
-                    outgoing.append(Session.Outgoing(id: guid, cleartext: ["id": guid, "deleted": true]))
-                } else {
-                    adopt(guid, r, replacing: nil)
-                }
-            case (nil, nil):
-                break
+        // Worked out off the main thread from copies (a first sync pairs every login with the
+        // account's), and applied only if the logins didn't change meanwhile.
+        var plan: PasswordPlan
+        var attempts = 0
+        while true {
+            let logins = store.logins
+            plan = await Self.planPasswords(
+                logins: logins, profile: profile, knownIDs: state.loginIDs, mirror: state.loginMirror,
+                records: records, objects: objects
+            )
+            if store.logins == logins { break }
+            attempts += 1
+            if attempts >= 3 {
+                NSLog("Tuff: passwords kept changing during sync; trying again shortly")
+                DispatchQueue.main.asyncAfter(deadline: .now() + 30) { SyncManager.shared.syncNow() }
+                return
             }
         }
+        var mirror = plan.mirror
+        let remote = plan.remote
+        let outgoing = plan.outgoing
 
         applying = true
-        store.applySync(upserts, removing: removals)
+        store.applySync(plan.upserts, removing: plan.removals)
         applying = false
-        for id in removals { ids[id] = nil }
-        state.loginIDs = ids
+        state.loginIDs = plan.ids
 
         let uploads = try await session.encrypted(outgoing, "passwords")
         var lastSync = max(modified, session.info["passwords"] ?? 0, progress.lastSync)
@@ -1515,25 +1449,171 @@ final class SyncManager {
         state.engines[SyncKind.passwords.rawValue] = SyncState.Engine(syncID: progress.syncID, lastSync: lastSync)
     }
 
+    private struct PasswordPlan {
+        var ids: [UUID: String]
+        var upserts: [SavedLogin]
+        var removals: Set<UUID>
+        var outgoing: [Session.Outgoing]
+        var mirror: [String: [String: Any]]
+        /// The account's logins as they stand: the mirror's, with what was fetched on top.
+        var remote: [String: [String: Any]]
+    }
+
+    /// What a password sync does, from copies: Tuff's `logins`, the IDs paired with the account's
+    /// before (`knownIDs`), the last-synced records (`mirror`) and the fetched ones.
+    nonisolated private static func planPasswords(
+        logins: [SavedLogin], profile: UUID, knownIDs: [UUID: String], mirror mirrorText: [String: String],
+        records: [SyncRecord], objects: [String: [String: Any]]
+    ) async -> PasswordPlan {
+        await Task.detached(priority: .userInitiated) {
+            var base: [String: [String: Any]] = [:]
+            for (id, text) in mirrorText {
+                if let object = (try? JSONSerialization.jsonObject(with: Data(text.utf8))) as? [String: Any] { base[id] = object }
+            }
+            var remote = base
+            for record in records {
+                guard let object = objects[record.id] else { continue }
+                remote[record.id] = object["deleted"] as? Bool == true ? nil : object
+            }
+
+            let mine = logins.filter { $0.profile == profile }
+            let allIDs = Set(logins.map(\.id))
+            let paired = pairLogins(mine, known: knownIDs, remote: remote, base: base)
+            var ids = paired.ids
+            let local = paired.local
+
+            var upserts: [SavedLogin] = []
+            var removals = Set<UUID>()
+            var outgoing: [Session.Outgoing] = []
+            var mirror: [String: [String: Any]] = [:]
+            let now = Date()
+
+            func upload(_ guid: String, _ login: SavedLogin, over existing: [String: Any]?) {
+                var record = existing ?? [:]
+                let previous = existing.flatMap(Self.fields)
+                record["id"] = guid
+                record.removeValue(forKey: "deleted")
+                record["hostname"] = login.origin
+                if record["formSubmitURL"] == nil && record["httpRealm"] == nil { record["formSubmitURL"] = login.origin }
+                if record["httpRealm"] == nil { record["httpRealm"] = NSNull() }
+                record["username"] = login.username
+                record["password"] = login.password
+                record["usernameField"] = record["usernameField"] ?? ""
+                record["passwordField"] = record["passwordField"] ?? ""
+                let ms = { (date: Date) in Int64(date.timeIntervalSince1970 * 1000) }
+                if record["timeCreated"] == nil { record["timeCreated"] = ms(login.created) }
+                if previous?.password != login.password || record["timePasswordChanged"] == nil { record["timePasswordChanged"] = ms(now) }
+                record["timeLastUsed"] = ms(login.lastUsed ?? login.created)
+                if record["timesUsed"] == nil { record["timesUsed"] = 1 }
+                mirror[guid] = record
+                outgoing.append(Session.Outgoing(id: guid, cleartext: record))
+            }
+            func adopt(_ guid: String, _ record: [String: Any], replacing old: SavedLogin?) {
+                guard let fields = Self.fields(record) else { return }
+                // The GUID's own UUID unless another profile's login already has it.
+                let fromGUID = Self.uuid(fromGUID: guid).flatMap { allIDs.contains($0) ? nil : $0 }
+                let id = old?.id ?? ids.first { $0.value == guid }?.key ?? fromGUID ?? UUID()
+                let date = { (key: String) in (record[key] as? NSNumber).map { Date(timeIntervalSince1970: $0.doubleValue / 1000) } }
+                var login = old ?? SavedLogin(id: id, origin: fields.origin, username: fields.username, password: fields.password, profile: profile)
+                login.origin = fields.origin
+                login.username = fields.username
+                login.password = fields.password
+                if old == nil, let created = date("timeCreated") { login.created = created }
+                if let used = date("timeLastUsed"), used > (login.lastUsed ?? .distantPast) { login.lastUsed = used }
+                ids[login.id] = guid
+                upserts.append(login)
+                mirror[guid] = record
+            }
+
+            for guid in Set(local.keys).union(remote.keys) {
+                let l = local[guid], r = remote[guid], b = base[guid]
+                let lf = l.map(Self.fields), rf = r.flatMap(Self.fields), bf = b.flatMap(Self.fields)
+                // Logins Tuff can't use (not for a web page): left as they are.
+                if let r, rf == nil, l == nil {
+                    mirror[guid] = r
+                    continue
+                }
+                switch (l, r) {
+                case let (l?, r?):
+                    if bf != nil, rf == bf {
+                        if lf != bf { upload(guid, l, over: r) } else { mirror[guid] = r }
+                    } else if rf != lf {
+                        // Matched on a first sync with different passwords: the newer one.
+                        let remoteChanged = (r["timePasswordChanged"] as? NSNumber).map { Date(timeIntervalSince1970: $0.doubleValue / 1000) }
+                        if bf == nil, let remoteChanged, (l.lastUsed ?? l.created) > remoteChanged {
+                            upload(guid, l, over: r)
+                        } else {
+                            adopt(guid, r, replacing: l)
+                        }
+                    } else {
+                        mirror[guid] = r
+                    }
+                case let (l?, nil):
+                    if let bf, lf == bf { removals.insert(l.id) } else { upload(guid, l, over: b) }
+                case let (nil, r?):
+                    if let bf, rf == bf {
+                        outgoing.append(Session.Outgoing(id: guid, cleartext: ["id": guid, "deleted": true]))
+                    } else {
+                        adopt(guid, r, replacing: nil)
+                    }
+                case (nil, nil):
+                    break
+                }
+            }
+
+            for id in removals { ids[id] = nil }
+            return PasswordPlan(ids: ids, upserts: upserts, removals: removals, outgoing: outgoing, mirror: mirror, remote: remote)
+        }.value
+    }
+
+    /// Pairs each of `mine` with an account record: the one it was paired with before, or, the
+    /// first time, a record nothing else claims for the same origin and username; otherwise a
+    /// new GUID. Records are indexed once (each one's URL parsed once), then taken in
+    /// `remote`'s own order, as a scan of `remote` per login would find them.
+    nonisolated static func pairLogins(
+        _ mine: [SavedLogin], known: [UUID: String], remote: [String: [String: Any]], base: [String: [String: Any]]
+    ) -> (ids: [UUID: String], local: [String: SavedLogin]) {
+        let mineIDs = Set(mine.map(\.id))
+        var ids = known.filter { mineIDs.contains($0.key) }
+        var local: [String: SavedLogin] = [:]
+        for login in mine { if let guid = ids[login.id] { local[guid] = login } }
+        struct Key: Hashable { var origin: String; var username: String }
+        var candidates: [Key: [String]] = [:]
+        if mine.contains(where: { ids[$0.id] == nil }) {
+            for (guid, record) in remote where base[guid] == nil {
+                guard let fields = fields(record) else { continue }
+                candidates[Key(origin: fields.origin, username: fields.username), default: []].append(guid)
+            }
+        }
+        // The first time, a login Tuff and the account both have is the same login.
+        for login in mine where ids[login.id] == nil {
+            let match = candidates[Key(origin: login.origin, username: login.username)]?.first { local[$0] == nil }
+            let guid = match ?? "{\(login.id.uuidString.lowercased())}"
+            ids[login.id] = guid
+            local[guid] = login
+        }
+        return (ids, local)
+    }
+
     private struct LoginFields: Equatable {
         var origin: String
         var username: String
         var password: String
     }
 
-    private static func fields(_ login: SavedLogin) -> LoginFields {
+    nonisolated private static func fields(_ login: SavedLogin) -> LoginFields {
         LoginFields(origin: login.origin, username: login.username, password: login.password)
     }
 
     /// What a password record says, for a web page's sign-in; nil for anything else.
-    private static func fields(_ record: [String: Any]) -> LoginFields? {
+    nonisolated private static func fields(_ record: [String: Any]) -> LoginFields? {
         guard let hostname = record["hostname"] as? String, let origin = SitePermissions.origin(of: URL(string: hostname)),
               let password = record["password"] as? String else { return nil }
         return LoginFields(origin: origin, username: record["username"] as? String ?? "", password: password)
     }
 
     /// Firefox's login GUIDs are UUIDs in braces; reusing them keeps the two sides' IDs alike.
-    private static func uuid(fromGUID guid: String) -> UUID? {
+    nonisolated private static func uuid(fromGUID guid: String) -> UUID? {
         UUID(uuidString: guid.trimmingCharacters(in: CharacterSet(charactersIn: "{}")))
     }
 
