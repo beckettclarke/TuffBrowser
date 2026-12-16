@@ -93,19 +93,30 @@ final class HTTPTransfer: NSObject, URLSessionDataDelegate {
         let session: URLSession
         let task: URLSessionDataTask
         var segment: Int
+        /// Where its range stood when it started, to tell a connection that got somewhere.
+        var startPos: Int64
+        /// Bytes at the start of a whole-file answer that are already here.
+        var skip: Int64 = 0
         var validated = false
         var finishedEarly = false
         /// The server refused one connection too many: not an error, just fewer connections.
         var refused = false
-        init(session: URLSession, task: URLSessionDataTask, segment: Int) {
+        init(session: URLSession, task: URLSessionDataTask, segment: Int, startPos: Int64) {
             self.session = session
             self.task = task
             self.segment = segment
+            self.startPos = startPos
         }
     }
 
     private var workers: [Int: Worker] = [:]  // by task identifier ^ session hash
-    private var retries: [Int: Int] = [:]  // by segment
+    private var retries: [Int: Int] = [:]  // by segment: tries in a row that brought nothing
+    /// Times the download started over because the server stopped honouring ranges or sent a
+    /// different file. Past `maxRestarts` it carries on with one connection.
+    private var restarts = 0
+    private static let maxRestarts = 3
+    /// The server has answered a range request with a range.
+    private var rangesSeen = false
     private var fd: Int32 = -1
     private var lastReport = Date.distantPast
     private var deciding = false
@@ -244,7 +255,7 @@ final class HTTPTransfer: NSObject, URLSessionDataDelegate {
             request.setValue("bytes=0-", forHTTPHeaderField: "Range")
         }
         let task = session.dataTask(with: request)
-        workers[key(task, session)] = Worker(session: session, task: task, segment: index)
+        workers[key(task, session)] = Worker(session: session, task: task, segment: index, startPos: segment.pos)
         task.resume()
     }
 
@@ -323,19 +334,40 @@ final class HTTPTransfer: NSObject, URLSessionDataDelegate {
                 if state.segments[worker.segment].end == .max { state.segments[worker.segment].end = parsed.total }
             }
             state.acceptsRanges = true
+            rangesSeen = true
         case 200:
+            if seg.pos > 0, state.segments.count == 1, sameFile(http) {
+                // The whole file again, though the rest was asked for (one server of several
+                // that ignores ranges, say): skip what's here already and carry on.
+                worker.skip = seg.pos
+                break
+            }
             // No ranges (or the file changed): only a fresh single stream works.
+            var rangesWork = false
             if seg.pos > 0 || state.segments.count > 1 {
                 if state.acceptsRanges && state.segments.contains(where: { $0.pos > $0.start }) {
-                    restartFromScratch()
-                    completionHandler(.cancel)
-                    return
+                    if restarts < Self.maxRestarts {
+                        restartFromScratch()
+                        completionHandler(.cancel)
+                        return
+                    }
+                    // It keeps happening: take this whole file as the only connection rather
+                    // than asking again and splitting again.
+                    if fd >= 0 { ftruncate(fd, 0) }
+                    state.etag = nil
+                    state.lastModified = nil
+                    maxConnections = 1
                 }
+                // It has answered ranges before: they're still worth asking for to pick up
+                // after a dropped connection.
+                rangesWork = rangesSeen
             }
-            state.acceptsRanges = false
+            state.acceptsRanges = rangesWork
             state.total = http.expectedContentLength
             state.segments = [Segment(start: 0, pos: 0, end: state.total >= 0 ? state.total : .max)]
+            retries = [:]
             worker.segment = 0
+            worker.startPos = 0
             for (k, w) in workers where w !== worker { w.task.cancel(); w.session.invalidateAndCancel(); workers[k] = nil }
         case 416 where state.total > 0 && seg.pos >= state.total:
             state.segments[worker.segment].pos = seg.end
@@ -391,6 +423,13 @@ final class HTTPTransfer: NSObject, URLSessionDataDelegate {
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
         guard status == .running, let worker = workers[key(dataTask, session)], worker.validated, fd >= 0 else { return }
+        var data = data
+        if worker.skip > 0 {
+            let drop = Int(min(worker.skip, Int64(data.count)))
+            worker.skip -= Int64(drop)
+            data = data.subdata(in: data.startIndex + drop..<data.endIndex)
+            if data.isEmpty { return }
+        }
         var seg = state.segments[worker.segment]
         let room = seg.end == .max ? Int64(data.count) : max(0, seg.end - seg.pos)
         let n = Int(min(Int64(data.count), room))
@@ -433,27 +472,44 @@ final class HTTPTransfer: NSObject, URLSessionDataDelegate {
                 return
             }
         }
-        // Failed or cut short: try that range again, backing off, a few times.
-        let tries = (retries[index] ?? 0) + 1
-        retries[index] = tries
-        guard tries <= 8 else {
-            if workers.isEmpty { fail((error as NSError?)?.localizedDescription ?? "The connection dropped") }
-            return
-        }
         if !state.acceptsRanges && seg.pos > 0 {
             // Can't carry on mid-file without ranges.
             fail("The server can’t resume this download")
             return
         }
-        queue.asyncAfter(deadline: .now() + min(pow(2, Double(tries - 1)), 15)) { [self] in
+        // Failed or cut short (some servers cap each reply). A connection that brought something
+        // asks for the rest straight away; only tries in a row that brought nothing count, and
+        // those back off.
+        let tries = seg.pos > worker.startPos ? 0 : (retries[index] ?? 0) + 1
+        retries[index] = tries
+        guard tries <= 8 else {
+            if workers.isEmpty { fail((error as NSError?)?.localizedDescription ?? "The connection dropped") }
+            return
+        }
+        let delay = tries == 0 ? 0 : min(pow(2, Double(tries - 1)), 15)
+        queue.asyncAfter(deadline: .now() + delay) { [self] in
             guard status == .running, !state.segments[index].done, !workers.values.contains(where: { $0.segment == index }) else { return }
             spawn(index)
         }
     }
 
+    /// A whole-file answer is the same file as what's downloaded so far: the same strong ETag
+    /// (else the same Last-Modified) and size.
+    private func sameFile(_ http: HTTPURLResponse) -> Bool {
+        guard state.total > 0, http.expectedContentLength == state.total else { return false }
+        if let saved = state.etag, !saved.hasPrefix("W/") { return http.value(forHTTPHeaderField: "ETag") == saved }
+        guard state.etag == nil, let saved = state.lastModified else { return false }
+        return http.value(forHTTPHeaderField: "ETag") == nil && http.value(forHTTPHeaderField: "Last-Modified") == saved
+    }
+
     private func restartFromScratch() {
         for (_, w) in workers { w.task.cancel(); w.session.invalidateAndCancel() }
         workers.removeAll()
+        retries = [:]
+        restarts += 1
+        // Again and again: different servers behind one address answer differently, so stop
+        // splitting across them.
+        if restarts >= Self.maxRestarts { maxConnections = 1 }
         state.segments = [Segment(start: 0, pos: 0, end: .max)]
         state.total = -1
         state.etag = nil
