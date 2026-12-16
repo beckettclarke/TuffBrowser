@@ -291,20 +291,10 @@ extension DownloadManager {
     }
 
     private func transferFinished(_ item: DownloadItem, at url: URL) {
-        Self.markQuarantined(url, source: item.url)
         item.destination = url
         item.filename = url.lastPathComponent
-        item.fraction = 1
-        item.finishedAt = Date()
-        let size = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize).flatMap { $0 }.map(Int64.init) ?? item.bytesReceived
-        item.bytesReceived = size
-        item.totalBytes = size
-        item.state = .finished
         item.transferState = nil
-        scheduleSave()
-        ExtensionDownloads.shared.changed(item)
-        DistributedNotificationCenter.default().post(name: Notification.Name("com.apple.DownloadFileFinished"), object: url.path)
-        fileDidFinish(item)
+        didFinish(item, counted: item.bytesReceived)
     }
 
     /// After any download finishes: torrent files go to the torrent client.

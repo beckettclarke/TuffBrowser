@@ -1696,6 +1696,35 @@ final class DownloadManager: NSObject {
         NSWorkspace.shared.activateFileViewerSelecting([url])
     }
 
+    /// The end of every finished web download, from WebKit or the multi-connection engine (one
+    /// place, so the two can't drift apart): Gatekeeper's flag, the size on disk, the Dock bounce,
+    /// opening safe files when the user asked, and torrent files to the torrent client.
+    func didFinish(_ item: DownloadItem, counted: Int64) {
+        if let destination = item.destination { Self.markQuarantined(destination, source: item.url) }
+        item.fraction = 1
+        item.finishedAt = Date()
+        // The file on disk is the truth; fall back to what the progress counted.
+        let onDisk = (try? item.destination?.resourceValues(forKeys: [.fileSizeKey]).fileSize).flatMap { $0 }
+        let size = onDisk.map(Int64.init) ?? counted
+        item.bytesReceived = size
+        item.totalBytes = size
+        item.state = .finished
+        scheduleSave()
+        ExtensionDownloads.shared.changed(item)
+        if let path = item.destination?.path {
+            // Makes the Downloads stack in the Dock bounce, like other browsers.
+            DistributedNotificationCenter.default().post(
+                name: Notification.Name("com.apple.DownloadFileFinished"), object: path
+            )
+        }
+        if AppSettings.shared.downloads.openSafeFiles, let url = item.destination,
+           Self.safeExtensions.contains(url.pathExtension.lowercased()) {
+            NSWorkspace.shared.open(url)
+        }
+        fileDidFinish(item)
+        releaseIdleHelpers()
+    }
+
     /// Deletes what a download that was replacing a file had written so far.
     static func discardPartialFile(of item: DownloadItem) {
         guard let temp = item.partialFile else { return }
@@ -1944,32 +1973,10 @@ extension DownloadManager: WKDownloadDelegate {
                 return
             }
         }
-        if let destination = item.destination { Self.markQuarantined(destination, source: item.url) }
-        item.fraction = 1
-        item.finishedAt = Date()
-        // The file on disk is the truth; fall back to what the progress counted.
-        let onDisk = (try? item.destination?.resourceValues(forKeys: [.fileSizeKey]).fileSize).flatMap { $0 }
-        let size = onDisk.map(Int64.init) ?? max(download.progress.completedUnitCount, item.bytesReceived)
-        item.bytesReceived = size
-        item.totalBytes = size
-        item.state = .finished
         item.download = nil
         item.observation = nil
         item.resumeData = nil
-        scheduleSave()
-        ExtensionDownloads.shared.changed(item)
-        if let path = item.destination?.path {
-            // Makes the Downloads stack in the Dock bounce, like other browsers.
-            DistributedNotificationCenter.default().post(
-                name: Notification.Name("com.apple.DownloadFileFinished"), object: path
-            )
-        }
-        if AppSettings.shared.downloads.openSafeFiles, let url = item.destination,
-           Self.safeExtensions.contains(url.pathExtension.lowercased()) {
-            NSWorkspace.shared.open(url)
-        }
-        fileDidFinish(item)
-        releaseIdleHelpers()
+        didFinish(item, counted: max(download.progress.completedUnitCount, item.bytesReceived))
     }
 
     func download(_ download: WKDownload, didFailWithError error: Error, resumeData: Data?) {
