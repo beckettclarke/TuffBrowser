@@ -955,7 +955,8 @@ final class ExtensionContentScripts {
 
         let raw = context.currentPermissionMatchPatterns.map(\.string)
         if let record, record.access == .specific {
-            let allowedSites = record.allowedSites ?? []
+            // Sites the user picked, and those a click gave it for now (ExtensionClickAccess).
+            let allowedSites = (record.allowedSites ?? []) + ExtensionClickAccess.shared.patterns(for: record.id)
             return (intersectPatterns(raw, granted: allowedSites, allowFile: allowFile), allowFile)
         }
         return (raw, allowFile)

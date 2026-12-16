@@ -1520,12 +1520,24 @@ struct ExtensionsPage: View {
     @Environment(BrowserState.self) private var state
     @State private var manualInput = ""
     @State private var detailID: String?
+    #if DEBUG
+    /// Set by the `extdetail` debug command: the page opens on this extension.
+    static var debugDetailID: String?
+    #endif
 
     var body: some View {
         if let detailID {
             ExtensionDetailPage(id: detailID) { self.detailID = nil }
         } else {
             list
+            #if DEBUG
+                .onAppear {
+                    if let id = Self.debugDetailID {
+                        Self.debugDetailID = nil
+                        detailID = id
+                    }
+                }
+            #endif
         }
     }
 

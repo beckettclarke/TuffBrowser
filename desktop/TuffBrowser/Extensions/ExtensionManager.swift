@@ -37,6 +37,7 @@ struct ExtensionRecord: Codable, Identifiable, Equatable {
     var allowIncognito: Bool?
     /// Manifest permissions the user switched off.
     var deniedPermissions: [String]?
+    /// Where it may run (nil: all the sites it asks for). See `SiteAccess`.
     var siteAccess: SiteAccess?
     /// Match patterns the extension may use when `siteAccess` is `.specific`.
     var allowedSites: [String]?
@@ -48,15 +49,22 @@ struct ExtensionRecord: Codable, Identifiable, Equatable {
     var isStaticTheme: Bool { isTheme == true }
 }
 
+/// Chrome's "Site access" for an extension, plus "No sites". `onClick` ("When clicked") gives
+/// it a tab's site only when the user clicks its button or presses its shortcut there
+/// (`ExtensionClickAccess`).
 enum SiteAccess: String, Codable, CaseIterable {
-    case all, specific, none
+    case all, specific, onClick, none
     var title: String {
         switch self {
         case .all: "All sites"
         case .specific: "Specific sites"
+        case .onClick: "When clicked"
         case .none: "No sites"
         }
     }
+
+    /// The pattern Tuff adds for a whole site ("On this site").
+    static func sitePattern(for host: String) -> String { "*://\(host)/*" }
 }
 
 struct SidePanelPrefs: Codable, Equatable {
@@ -496,10 +504,14 @@ final class ExtensionManager: NSObject {
             for pattern in webExtension.allRequestedMatchPatterns {
                 context.setPermissionStatus(.grantedExplicitly, for: pattern)
             }
-        case .specific, .none:
+        case .none:
             for pattern in webExtension.allRequestedMatchPatterns {
                 context.setPermissionStatus(.deniedExplicitly, for: pattern)
             }
+        case .specific, .onClick:
+            // Left asked-for but not granted: WebKit lets a denial win over any narrower grant,
+            // so denying `<all_urls>` would also undo the sites picked below and those a click
+            // gives (ExtensionClickAccess). WebKit's own requests to ask the user are declined.
             if record.access == .specific {
                 for text in record.allowedSites ?? [] {
                     if let pattern = try? WKWebExtension.MatchPattern(string: text) {
@@ -555,6 +567,7 @@ final class ExtensionManager: NSObject {
         }
         deferredBackgroundIDs.remove(id)
         ExtensionSystem.shared.extensionUnloaded(id)
+        ExtensionClickAccess.shared.extensionUnloaded(id)
         ExtensionNotifications.shared.extensionUnloaded(id)
         ExtensionOffscreen.shared.extensionUnloaded(id)
         ExtensionEventPush.shared.extensionUnloaded(id)
@@ -1503,6 +1516,9 @@ final class ExtensionManager: NSObject {
         if activeState.isPrivate {
             guard isAllowedInIncognito(id) else { return }
         }
+        if let record = records.first(where: { $0.id == id }) {
+            ExtensionClickAccess.shared.invoked(context, record: record, in: activeState.selectedTab)
+        }
         if !activeState.isPrivate, SidePanelManager.shared.actionTogglesPanel(id) {
             trace("performAction \(id) toggles side panel")
             SidePanelManager.shared.toggle(id)
@@ -1545,6 +1561,10 @@ final class ExtensionManager: NSObject {
         }
         for (id, context) in ranked {
             guard let command = context.command(for: event) else { continue }
+            // A shortcut counts as a click for "When clicked" site access, as in Chrome.
+            if let record = records.first(where: { $0.id == id }) {
+                ExtensionClickAccess.shared.invoked(context, record: record, in: BrowserState.active.selectedTab)
+            }
             // WebKit would run the action itself, skipping the side panel; send it the same
             // way a click on the toolbar button goes.
             let panels = SidePanelManager.shared
@@ -1578,6 +1598,7 @@ final class ExtensionManager: NSObject {
     }
     func didClose(_ tab: Tab) {
         controller.didCloseTab(tab, windowIsClosing: false)
+        ExtensionClickAccess.shared.tabClosed(tab)
         guard tab.browser?.isPrivate != true else { return }
         SidePanelManager.shared.tabClosed(tab)
         ExtensionDebugger.shared.tabClosed(tab)
@@ -1592,6 +1613,7 @@ final class ExtensionManager: NSObject {
         }
     }
     func didChange(_ tab: Tab, properties: WKWebExtension.TabChangedProperties) {
+        if properties.contains(.URL) { ExtensionClickAccess.shared.tabNavigated(tab) }
         controller.didChangeTabProperties(properties, for: tab)
         // The toolbar shows the selected tab's actions; a background tab navigating changes
         // nothing in it, and shouldn't make it rebuild every extension's button.
@@ -1861,6 +1883,12 @@ extension ExtensionManager: WKWebExtensionControllerDelegate {
         in tab: (any WKWebExtensionTab)?, for extensionContext: WKWebExtensionContext,
         completionHandler: @escaping (Set<URL>, Date?) -> Void
     ) {
+        // Sites the user kept from it in its site access settings: as in Chrome, a click on its
+        // button grants them, not a card.
+        if let record = records.first(where: { $0.id == extensionContext.uniqueIdentifier }), record.access != .all {
+            completionHandler([], nil)
+            return
+        }
         let hosts = Set(urls.compactMap { $0.host }).sorted()
         let shown = hosts.prefix(4).joined(separator: ", ") + (hosts.count > 4 ? " and \(hosts.count - 4) more" : "")
         ask(extensionContext, [.init(symbol: "globe", text: "Read and change your data on \(shown)")]) {

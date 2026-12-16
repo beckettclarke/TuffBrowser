@@ -2744,6 +2744,69 @@ final class ExtensionAPIExpansionTests: XCTestCase {
     }
 
     @MainActor
+    func testWhenClickedSiteAccessGrantsTheClickedSiteUntilTheTabLeavesIt() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("click-access-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try #"{"manifest_version":3,"name":"Click access","version":"1.0","host_permissions":["https://*.example.com/*"]}"#
+            .write(to: directory.appendingPathComponent("manifest.json"), atomically: true, encoding: .utf8)
+        let configuration = WKWebExtensionController.Configuration.nonPersistent()
+        configuration.defaultWebsiteDataStore = .nonPersistent()
+        let controller = WKWebExtensionController(configuration: configuration)
+        let webExtension = try await WKWebExtension(resourceBaseURL: directory)
+        let context = WKWebExtensionContext(for: webExtension)
+        context.uniqueIdentifier = "click-access-\(UUID().uuidString)"
+        var record = ExtensionRecord(id: context.uniqueIdentifier, source: .unpacked, name: "Click access", version: "1.0", enabled: true)
+        record.siteAccess = .onClick
+        ExtensionManager.grantPermissions(to: context, webExtension: webExtension, record: record)
+        try controller.load(context)
+        let access = ExtensionClickAccess.shared
+        defer {
+            access.extensionUnloaded(context.uniqueIdentifier)
+            try? controller.unload(context)
+        }
+        let page = URL(string: "https://www.example.com/a")!
+        let other = URL(string: "https://other.org/")!
+        XCTAssertFalse(context.hasAccess(to: page))
+
+        // A click on a site it doesn't ask for gives nothing.
+        let elsewhere = Tab(url: other)
+        access.invoked(context, record: record, in: elsewhere)
+        XCTAssertTrue(access.patterns(for: context.uniqueIdentifier).isEmpty)
+
+        // A click on one it asks for gives that site, and only it.
+        let tab = Tab(url: page)
+        access.invoked(context, record: record, in: tab)
+        XCTAssertEqual(access.patterns(for: context.uniqueIdentifier), ["https://www.example.com/*"])
+        XCTAssertTrue(context.hasAccess(to: URL(string: "https://www.example.com/b")!))
+        XCTAssertFalse(context.hasAccess(to: URL(string: "https://mail.example.com/")!))
+
+        // Staying on the site keeps it; going to another site ends it.
+        tab.url = URL(string: "https://www.example.com/c")!
+        access.tabNavigated(tab)
+        XCTAssertTrue(context.hasAccess(to: page))
+        tab.url = URL(string: "https://mail.example.com/")!
+        access.tabNavigated(tab)
+        XCTAssertTrue(access.patterns(for: context.uniqueIdentifier).isEmpty)
+        XCTAssertFalse(context.hasAccess(to: page))
+        XCTAssertFalse(context.hasAccess(to: URL(string: "https://mail.example.com/")!))
+
+        // "All sites" (the default) needs no click, and clicks add nothing.
+        record.siteAccess = nil
+        access.invoked(context, record: record, in: tab)
+        XCTAssertTrue(access.patterns(for: context.uniqueIdentifier).isEmpty)
+
+        // The choice is kept across an update, and "onClick" reads back from the records file.
+        record.siteAccess = .onClick
+        let updated = ExtensionManager.preservingState(of: record, into: ExtensionRecord(
+            id: record.id, source: .unpacked, name: "Click access", version: "2.0", enabled: true
+        ))
+        XCTAssertEqual(updated.access, .onClick)
+        let decoded = try JSONDecoder().decode(ExtensionRecord.self, from: JSONEncoder().encode(updated))
+        XCTAssertEqual(decoded.siteAccess, .onClick)
+    }
+
+    @MainActor
     func testResponseFilterRejectsUnknownGuessedAndCrossExtensionRequestIDs() async throws {
         let wr = ExtensionWebRequestBlocking.shared
         let ownerID = "wr-owner-\(UUID().uuidString)"

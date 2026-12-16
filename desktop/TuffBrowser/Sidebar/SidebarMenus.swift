@@ -437,6 +437,9 @@ enum SidebarMenus {
         }
 
         let record = extensions.records.first { $0.id == action.id }
+        if let record, let siteAccess = siteAccess(record, tab: state.selectedTab, extensions: extensions) {
+            items.append(siteAccess)
+        }
         let links = record.map { extensions.liveLinks($0) } ?? []
         var useInItems: [NSMenuItem] = [
             TuffMenuItem("All Spaces", symbol: "square.grid.2x2", checked: links.isEmpty) {
@@ -468,6 +471,40 @@ enum SidebarMenus {
             extensions.uninstall(id: action.id)
         })
         return items
+    }
+
+    /// Chrome's "This can read and change site data", for the selected tab's site: only when the
+    /// extension asks for that site.
+    private static func siteAccess(_ record: ExtensionRecord, tab: Tab?, extensions: ExtensionManager) -> NSMenuItem? {
+        guard let url = tab?.webView?.url ?? tab?.url, ExtensionClickAccess.sitePattern(for: url) != nil,
+              let host = url.host(percentEncoded: false), !host.isEmpty,
+              let webExtension = extensions.contexts[record.id]?.webExtension,
+              ExtensionClickAccess.asksFor(url, in: webExtension) else { return nil }
+        let id = record.id
+        let site = SiteAccess.sitePattern(for: host)
+        let onSite = record.access == .specific && (record.allowedSites ?? []).contains(site)
+        let items = [
+            TuffMenuItem("When You Click It", symbol: "cursorarrow.click", checked: record.access == .onClick || (record.access == .specific && !onSite)) {
+                extensions.changeAccess(id: id) { record in
+                    var sites = record.allowedSites ?? []
+                    sites.removeAll { $0 == site }
+                    record.allowedSites = sites.isEmpty ? nil : sites
+                    record.siteAccess = record.access == .specific && !sites.isEmpty ? .specific : .onClick
+                }
+            },
+            TuffMenuItem("On \(host)", symbol: "globe", checked: onSite) {
+                extensions.changeAccess(id: id) { record in
+                    var sites = record.access == .all ? [] : record.allowedSites ?? []
+                    if !sites.contains(site) { sites.append(site) }
+                    record.allowedSites = sites
+                    record.siteAccess = .specific
+                }
+            },
+            TuffMenuItem("On All Sites", symbol: "network", checked: record.access == .all) {
+                extensions.changeAccess(id: id) { $0.siteAccess = nil }
+            },
+        ]
+        return TuffMenuItem(submenu: "Site Access", symbol: "hand.raised", items: items)
     }
 
     // MARK: - Capture indicator & Side panel

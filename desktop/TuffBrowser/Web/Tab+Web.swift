@@ -355,6 +355,9 @@ extension Tab: WKNavigationDelegate {
         ExtensionContentScripts.shared.pageGone(webView)
         ExtensionMenus.shared.pageGone(webView)
         WebNotifications.pageGone(webView)
+        // A "When clicked" grant for another site ends (Tuff's own loads set `url` before
+        // the web view's changes, so the address observer doesn't report them).
+        ExtensionClickAccess.shared.tabNavigated(self)
         lastSameDocumentURL = webView.url
         mediaFrame = nil
         // The certificate error page commits at the address that failed; anything else ends it.

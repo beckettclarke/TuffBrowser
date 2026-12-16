@@ -788,6 +788,59 @@ enum DebugHooks {
             let icon = ExtensionManager.shared.actions(for: state.selectedTab).first?.icon
             if let png = icon?.pngData { try? png.write(to: URL(fileURLWithPath: argument)) }
             log("exticon \(icon.map { "\($0.size)" } ?? "nil") -> \(argument)")
+        case "extmenu":
+            // extmenu <action index> — shows that extension button's menu as Tuff's card and logs it.
+            let actions = ExtensionManager.shared.actions(for: state.selectedTab)
+            guard let i = Int(argument), actions.indices.contains(i) else { log("extmenu: no action"); break }
+            func describe(_ items: [NSMenuItem]) -> String {
+                items.filter { !$0.isSeparatorItem }.map {
+                    ($0.state == .on ? "*" : "") + $0.title + ($0.submenu.map { " [" + describe($0.items) + "]" } ?? "")
+                }.joined(separator: ", ")
+            }
+            MainActor.assumeIsolated {
+                let items = SidebarMenus.extensionAction(actions[i], state: state, extensions: .shared)
+                log("extmenu " + describe(items))
+                PageContextMenu.present(TuffMenuItem.menu(items), at: CGPoint(x: 140, y: 120), in: state, nativeAllowed: false)
+            }
+        case "extmenuopen":
+            // extmenuopen <title> — opens that submenu of the card on screen.
+            if let card = state.pageContextMenu, let item = card.items.items.first(where: { $0.title == argument }) {
+                card.open(item, at: 0)
+            } else {
+                log("extmenuopen: no \(argument)")
+            }
+        case "extmenupick":
+            // extmenupick <action index> <title> — runs a row (at any depth) of that button's menu.
+            let words = argument.split(separator: " ", maxSplits: 1).map(String.init)
+            let actions = ExtensionManager.shared.actions(for: state.selectedTab)
+            guard words.count == 2, let i = Int(words[0]), actions.indices.contains(i) else { log("extmenupick: no action"); break }
+            func find(_ items: [NSMenuItem]) -> TuffMenuItem? {
+                for item in items {
+                    if item.title == words[1], let tuff = item as? TuffMenuItem, tuff.handler != nil { return tuff }
+                    if let found = find(item.submenu?.items ?? []) { return found }
+                }
+                return nil
+            }
+            MainActor.assumeIsolated {
+                let row = find(SidebarMenus.extensionAction(actions[i], state: state, extensions: .shared))
+                log("extmenupick \(words[1]) found=\(row != nil)")
+                state.pageContextMenu?.close()
+                row?.handler?()
+            }
+        case "extsites":
+            // extsites — each extension's site access and what WebKit has granted it.
+            for record in ExtensionManager.shared.records {
+                let granted = ExtensionManager.shared.contexts[record.id].map { $0.grantedPermissionMatchPatterns.keys.map(\.string).sorted() } ?? []
+                log("extsites \(record.name) access=\(record.access.rawValue) sites=\(record.allowedSites ?? []) granted=\(granted)")
+            }
+        case "appearance":
+            // appearance light|dark|auto
+            AppSettings.shared.theme.appearance = argument == "light" ? .light : argument == "dark" ? .dark : .auto
+        case "extdetail":
+            // extdetail <index> — opens Settings → Extensions on that extension's page.
+            let records = ExtensionManager.shared.records
+            if let i = Int(argument), records.indices.contains(i) { ExtensionsPage.debugDetailID = records[i].id }
+            AppDelegate.shared?.showSettings(tab: .extensions)
         case "extaction":
             let actions = ExtensionManager.shared.actions(for: state.selectedTab)
             log("actions: \(actions.map { "\($0.name) badge=\($0.badge) icon=\($0.icon != nil)" })")

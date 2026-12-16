@@ -42,7 +42,7 @@ struct ExtensionDetailPage: View {
 
                 SettingsGroup(title: "Site access", footer: siteFooter(record, declared)) {
                     SettingsRow(title: "This extension can read and change", detail: declared.hosts.isEmpty ? "It asks for no sites in its manifest." : nil) {
-                        TuffSegmented(
+                        TuffMenu(
                             selection: Binding(
                                 get: { record.access },
                                 set: { value in extensions.changeAccess(id: id) { $0.siteAccess = value == .all ? nil : value } }
@@ -154,6 +154,8 @@ struct ExtensionDetailPage: View {
         }
         if record.access == .specific {
             text += "Use match patterns such as https://*.example.com/*."
+        } else if record.access == .onClick {
+            text += "It runs on a site only after you click its button or press its shortcut there, until the tab goes to another site."
         }
         return text.trimmingCharacters(in: .whitespaces)
     }
