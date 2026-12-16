@@ -34,6 +34,8 @@ final class ImageViewer {
     private(set) var favicon: NSImage?
     /// The picture is shown scaled down (it is bigger than `ImageDocument`'s limits).
     private(set) var reduced = false
+    /// The full picture has decoded: until then `shown` is the 320 px thumbnail, so Markup waits.
+    private(set) var fullReady = false
 
     private(set) var orientation = ImageOrientation()
     private(set) var zoomMode: ZoomMode = .fit
@@ -126,28 +128,38 @@ final class ImageViewer {
 
     // MARK: Loading
 
-    /// Opens the image in `file`. False when ImageIO can't read it.
-    func load(file: URL) -> Bool {
+    /// Opens the image in `file`, all of it off the main thread (a 48 MP PNG takes a second
+    /// for its thumbnail alone). `completion` gets false when ImageIO can't read it, and isn't
+    /// called if another picture is opened or the viewer closes first.
+    func load(file: URL, completion: @escaping (Bool) -> Void) {
         close()
-        guard let document = ImageDocument(file: file) else { return false }
-        generation += 1
         let gen = generation
-        self.document = document
-        reduced = ImageDocument.displayScale(width: document.info.pixelWidth, height: document.info.pixelHeight) < 1
-        frameIndex = 0
-
-        // A small copy straight away, so there is something on screen (and an icon for the tab)
-        // while the full picture decodes.
-        let thumbnail = document.thumbnail(side: 320)
-        if let thumbnail {
-            preview = NSImage(cgImage: thumbnail, size: NSSize(width: thumbnail.width, height: thumbnail.height))
-            favicon = Self.favicon(from: thumbnail)
-            base = thumbnail
-            shown = thumbnail
-        }
-        canvas.show(image: thumbnail, size: orientedSize, refit: true)
-
         frameQueue.async { [weak self] in
+            guard let document = ImageDocument(file: file) else {
+                DispatchQueue.main.async {
+                    guard let self, self.generation == gen else { return }
+                    completion(false)
+                }
+                return
+            }
+            // A small copy first, so there is something on screen (and an icon for the tab)
+            // while the full picture decodes.
+            let thumbnail = document.thumbnail(side: 320)
+            DispatchQueue.main.async {
+                guard let self, self.generation == gen else { return }
+                self.document = document
+                self.reduced = ImageDocument.displayScale(width: document.info.pixelWidth, height: document.info.pixelHeight) < 1
+                self.frameIndex = 0
+                if let thumbnail {
+                    self.preview = NSImage(cgImage: thumbnail, size: NSSize(width: thumbnail.width, height: thumbnail.height))
+                    self.favicon = Self.favicon(from: thumbnail)
+                    self.base = thumbnail
+                    self.shown = thumbnail
+                }
+                self.canvas.show(image: thumbnail, size: self.orientedSize, refit: true)
+                completion(true)
+            }
+
             let full = document.displayImage()
             var appearance = (thumbnail ?? full).map(ImageAnalysisMath.appearance(of:)) ?? .neutral
             let blurred = (thumbnail ?? full).flatMap(ImageBackdrop.blurred)
@@ -163,10 +175,10 @@ final class ImageViewer {
                     if document.isAnimated { self.frames.setObject(full, forKey: 0, cost: Self.cost(full)) }
                     self.redraw()
                 }
+                self.fullReady = true
                 if document.isAnimated { self.play() }
             }
         }
-        return true
     }
 
     /// Lets go of the picture and everything made from it.
@@ -178,6 +190,7 @@ final class ImageViewer {
         canvas.clearLiveText()
         frames.removeAllObjects()
         document = nil
+        fullReady = false
         base = nil
         shown = nil
         backdrop = nil
@@ -293,10 +306,22 @@ final class ImageViewer {
 
     private func orientationChanged() {
         frames.removeAllObjects()
-        if isAnimated, let document { base = document.frame(frameIndex) ?? base }
         zoomMode = zoomMode == .fill ? .fill : .fit
-        redraw(refit: true)
         if liveText != .off { analyzeForLiveText() }
+        guard isAnimated, let document else {
+            redraw(refit: true)
+            return
+        }
+        // A cached frame on show may not be `base`: decode the one on show again, off the main thread.
+        let index = frameIndex, gen = generation
+        frameQueue.async { [weak self] in
+            let raw = document.frame(index)
+            DispatchQueue.main.async {
+                guard let self, self.generation == gen else { return }
+                if let raw, self.frameIndex == index { self.base = raw }
+                self.redraw(refit: true)
+            }
+        }
     }
 
     // MARK: Tools
@@ -511,10 +536,12 @@ final class ImageViewer {
 
     // MARK: Actions
 
-    /// The picture as shown (turned, the current frame), as PNG.
-    private func shownPNG() -> Data? {
-        guard let shown else { return nil }
-        return NSBitmapImageRep(cgImage: shown).representation(using: .png, properties: [:])
+    /// What "as shown" means for a copy or a download: the current frame (the still image, for a
+    /// still), turned and flipped. Made from the file at its true size, not from what is on screen.
+    private var shownPNGRecipe: (data: Data, index: Int, animated: Bool, orientation: ImageOrientation)? {
+        guard let document, let data = document.data() else { return nil }
+        let animated = document.isAnimated
+        return (data, animated ? frameIndex : document.stillIndex, animated, orientation)
     }
 
     func copyImage() {
@@ -522,11 +549,21 @@ final class ImageViewer {
         let pasteboard = NSPasteboard.general
         pasteboard.clearContents()
         // The file itself when the picture is as it came (an animation stays one), plus a PNG
-        // of what is on screen for apps that don't read the format.
+        // of what is on screen for apps that don't read the format. The PNG is only made if an
+        // app asks for it, from the file's bytes, so it still works once the tab has closed.
+        let item = NSPasteboardItem()
+        var types: [NSPasteboard.PasteboardType] = []
         if orientation.isIdentity, let type = document.info.typeIdentifier, let data = document.data() {
-            pasteboard.setData(data, forType: NSPasteboard.PasteboardType(type))
+            let type = NSPasteboard.PasteboardType(type)
+            item.setData(data, forType: type)
+            types.append(type)
         }
-        if let png = shownPNG() { pasteboard.setData(png, forType: .png) }
+        if !types.contains(.png), let recipe = shownPNGRecipe {
+            let provider = ImagePNGProvider(data: recipe.data, index: recipe.index, animated: recipe.animated, orientation: recipe.orientation)
+            item.setDataProvider(provider, forTypes: [.png])
+            ImagePNGProvider.current = provider
+        }
+        pasteboard.writeObjects([item])
         tab?.browser?.show(Toast(symbol: "photo.on.rectangle", text: "Copied image"))
     }
 
@@ -559,12 +596,24 @@ final class ImageViewer {
         }
     }
 
-    /// Saves the frame on screen as a PNG.
+    /// Saves the frame on screen as a PNG, at the picture's true size.
     func saveFrame() {
-        guard let png = shownPNG() else { return }
+        guard let recipe = shownPNGRecipe else { return }
         let base = (filename as NSString).deletingPathExtension
         let name = isAnimated ? "\(base) – frame \(frameIndex + 1).png" : "\(base).png"
-        Self.saveData(png, named: name, sourceURL: url, isPrivate: tab?.browser?.isPrivate ?? false)
+        let sourceURL = url
+        let isPrivate = tab?.browser?.isPrivate ?? false
+        let browser = tab?.browser
+        DispatchQueue.global(qos: .userInitiated).async {
+            let png = ImageDocument.png(from: recipe.data, index: recipe.index, animated: recipe.animated, orientation: recipe.orientation)
+            DispatchQueue.main.async {
+                guard let png else {
+                    browser?.show(Toast(symbol: "exclamationmark.triangle.fill", text: "Couldn’t save the image"))
+                    return
+                }
+                Self.saveData(png, named: name, sourceURL: sourceURL, isPrivate: isPrivate)
+            }
+        }
     }
 
     private static func saveData(_ data: Data, named name: String, sourceURL: URL?, isPrivate: Bool) {
@@ -615,10 +664,15 @@ final class ImageViewer {
     var canSearchByImage: Bool { url.flatMap(ReverseImageSearch.googleLens(for:)) != nil }
 
     /// Opens the picture as it is shown in the markup editor (draw, crop, then copy or save).
+    /// Waits for the full picture (`fullReady`); one bigger than the display limits is edited as
+    /// the scaled-down copy on screen, and the user is told its size.
     func markup() {
-        guard let shown, let browser = tab?.browser else { return }
+        guard fullReady, let shown, let browser = tab?.browser else { return }
         if playing { pause() }
         let w = CGFloat(shown.width), h = CGFloat(shown.height)
+        if reduced {
+            browser.show(Toast(symbol: "info.circle", text: "Markup uses a \(shown.width) × \(shown.height) copy of this big picture"))
+        }
         // Strokes are sized in points: a big photo gets a point size that fits the editor, so a
         // "medium" pen is as thick on it as on a screenshot.
         let pixelScale = max(1, max(w, h) / 1400)
@@ -666,5 +720,33 @@ final class ImageViewer {
         default: return false
         }
         return true
+    }
+}
+
+/// Makes the PNG of a copied picture when an app asks for it (`ImageViewer.copyImage`), from the
+/// file's bytes, so it works after the tab has closed and costs nothing if no one pastes.
+final class ImagePNGProvider: NSObject, NSPasteboardItemDataProvider {
+    /// The pasteboard item doesn't keep its provider: this does, until the pasteboard changes.
+    static var current: ImagePNGProvider?
+
+    private let data: Data
+    private let index: Int
+    private let animated: Bool
+    private let orientation: ImageOrientation
+
+    init(data: Data, index: Int, animated: Bool, orientation: ImageOrientation) {
+        self.data = data
+        self.index = index
+        self.animated = animated
+        self.orientation = orientation
+    }
+
+    func pasteboard(_ pasteboard: NSPasteboard?, item: NSPasteboardItem, provideDataForType type: NSPasteboard.PasteboardType) {
+        guard let png = ImageDocument.png(from: data, index: index, animated: animated, orientation: orientation) else { return }
+        item.setData(png, forType: type)
+    }
+
+    func pasteboardFinishedWithDataProvider(_ pasteboard: NSPasteboard) {
+        if Self.current === self { Self.current = nil }
     }
 }

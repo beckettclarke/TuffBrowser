@@ -39,11 +39,12 @@ extension Tab {
     /// `format`: what it is (by default, from the file's extension).
     func showPDF(file: URL, url: URL, filename: String?, format: DocumentFormat? = nil, commit: Bool) {
         let viewer = startPDF(url: url, filename: filename, format: format ?? .of(file: file))
-        viewer.open(file: file)
-        if commit {
-            commitPDFPage(viewer)
-        } else {
-            pdfAwaitingCommit = false
+        if !commit { pdfAwaitingCommit = false }
+        // A picture is read off the main thread: its page commits, and it gets its icon, once
+        // it has been read (at once for a PDF).
+        viewer.open(file: file) { [weak self, weak viewer] in
+            guard let self, let viewer, self.pdf === viewer else { return }
+            if commit { self.commitPDFPage(viewer) } else if viewer.image != nil { self.showViewerFavicon(viewer) }
         }
     }
 

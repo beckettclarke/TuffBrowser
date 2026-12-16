@@ -103,6 +103,39 @@ final class ImageDocument: @unchecked Sendable {
     /// The bytes of the file, for copying and converting.
     func data() -> Data? { try? Data(contentsOf: file, options: .mappedIfSafe) }
 
+    /// The image to save or copy for frame `index` (the still image, for a still): its true size,
+    /// however big, the right way up. Slow for a big image: run it off the main thread.
+    static func fullImage(_ source: CGImageSource, index: Int, animated: Bool) -> CGImage? {
+        if animated {
+            return CGImageSourceCreateImageAtIndex(source, index, [kCGImageSourceShouldCacheImmediately: true] as CFDictionary)
+        }
+        let properties = CGImageSourceCopyPropertiesAtIndex(source, index, nil) as? [CFString: Any]
+        let width = properties?[kCGImagePropertyPixelWidth] as? Int ?? 0
+        let height = properties?[kCGImagePropertyPixelHeight] as? Int ?? 0
+        // As in `displayImage`: the thumbnail call applies the EXIF orientation.
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: max(1, width, height),
+            kCGImageSourceShouldCacheImmediately: true,
+        ]
+        if width > 0, height > 0, let image = CGImageSourceCreateThumbnailAtIndex(source, index, options as CFDictionary) { return image }
+        return CGImageSourceCreateImageAtIndex(source, index, [kCGImageSourceShouldCacheImmediately: true] as CFDictionary)
+    }
+
+    /// A PNG of frame `index` of the image file in `data` at its true size, turned and flipped as
+    /// the viewer shows it. Slow for a big image (2.4 s for 48 MP): never on the main thread
+    /// unless another app is waiting for it.
+    static func png(from data: Data, index: Int, animated: Bool, orientation: ImageOrientation) -> Data? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
+              let image = fullImage(source, index: index, animated: animated),
+              let turned = orientation.apply(to: image) else { return nil }
+        let out = NSMutableData()
+        guard let destination = CGImageDestinationCreateWithData(out, UTType.png.identifier as CFString, 1, nil) else { return nil }
+        CGImageDestinationAddImage(destination, turned, nil)
+        return CGImageDestinationFinalize(destination) ? out as Data : nil
+    }
+
     // MARK: Helpers
 
     private static func pixelArea(_ source: CGImageSource, _ index: Int) -> Int {

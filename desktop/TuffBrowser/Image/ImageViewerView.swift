@@ -171,7 +171,7 @@ private struct ImageToolbar: View {
                 }
             }
             ToolToggle(symbol: "eyedropper", on: image.tool == .picker, help: "Pick a Colour  C") { image.setTool(.picker) }
-            IconButton(symbol: "pencil.tip.crop.circle", size: 13.5, help: "Markup and Crop  M") { image.markup() }
+            IconButton(symbol: "pencil.tip.crop.circle", size: 13.5, help: "Markup and Crop  M", disabled: !image.fullReady) { image.markup() }
             ToolToggle(symbol: "info.circle", on: image.inspectorVisible, help: "Info  I") { image.inspectorVisible.toggle() }
             PillDivider()
             IconButton(symbol: "square.and.arrow.up", size: 13, help: "Share") { image.share() }

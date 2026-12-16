@@ -152,6 +152,32 @@ final class ImageViewerTests: XCTestCase {
         XCTAssertLessThanOrEqual(40000 * ImageDocument.displayScale(width: 40000, height: 200), CGFloat(ImageDocument.maxDisplaySide))
     }
 
+    /// Copy and "Download as Shown" make their PNG from the file: the true size even past the
+    /// display limits, EXIF orientation applied, then the viewer's own turn.
+    func testShownPNGIsFullSizeAndTurned() throws {
+        // A strip longer than the display limit: shown scaled down, saved in full.
+        let wide = filled(ImageDocument.maxDisplaySide + 100, 2) { x, _ in (UInt8(x & 255), 0, 0, 255) }
+        let wideURL = write([wide], name: "wide.png", type: .png)
+        let document = try XCTUnwrap(ImageDocument(file: wideURL))
+        XCTAssertLessThan(try XCTUnwrap(document.displayImage()).width, wide.width)
+        let full = try XCTUnwrap(ImageDocument.png(from: try Data(contentsOf: wideURL), index: 0, animated: false, orientation: ImageOrientation()))
+        let fullImage = try XCTUnwrap(CGImageSourceCreateImageAtIndex(try XCTUnwrap(CGImageSourceCreateWithData(full as CFData, nil)), 0, nil))
+        XCTAssertEqual(fullImage.width, wide.width)
+        XCTAssertEqual(fullImage.height, 2)
+
+        // Stored 40×20, tagged "turn 90° clockwise" (shows 20×40), then turned once more: 40×20.
+        let photo = filled(40, 20) { _, _ in (10, 200, 10, 255) }
+        let photoURL = write([photo], name: "photo.jpg", type: .jpeg, frameProperties: [[kCGImagePropertyOrientation: 6]])
+        var turn = ImageOrientation()
+        let upright = try XCTUnwrap(ImageDocument.png(from: try Data(contentsOf: photoURL), index: 0, animated: false, orientation: turn))
+        let uprightImage = try XCTUnwrap(CGImageSourceCreateImageAtIndex(try XCTUnwrap(CGImageSourceCreateWithData(upright as CFData, nil)), 0, nil))
+        XCTAssertEqual([uprightImage.width, uprightImage.height], [20, 40])
+        turn.rotate(clockwise: true)
+        let turned = try XCTUnwrap(ImageDocument.png(from: try Data(contentsOf: photoURL), index: 0, animated: false, orientation: turn))
+        let turnedImage = try XCTUnwrap(CGImageSourceCreateImageAtIndex(try XCTUnwrap(CGImageSourceCreateWithData(turned as CFData, nil)), 0, nil))
+        XCTAssertEqual([turnedImage.width, turnedImage.height], [40, 20])
+    }
+
     // MARK: Colours and backdrop
 
     func testKeyColoursFindTheMainColoursAndTheirShares() throws {

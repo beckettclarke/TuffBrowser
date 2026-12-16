@@ -208,21 +208,31 @@ final class PDFViewer: NSObject {
     }
 
     /// Opens the document from a file. PDFKit reads it lazily: only what is drawn is decoded.
-    func open(file: URL) {
+    /// `ready` runs once it is open (or has failed): at once for a PDF, later for a picture,
+    /// which is read off the main thread.
+    func open(file: URL, then ready: (() -> Void)? = nil) {
         progressObservation = nil
         download = nil
         endFind()
         fileURL = file
         appName = Self.appName(toOpen: file, format: format)
         if let image {
-            guard image.load(file: file) else {
-                withAnimation(Motion.quick) { phase = .failed("This file isn’t a picture Tuff can read.") }
-                return
+            // Reading a big picture takes a moment: the tab shows it loading until the first
+            // copy is on screen.
+            if phase != .downloading { phase = .downloading }
+            image.load(file: file) { [weak self] readable in
+                guard let self else { return }
+                defer { ready?() }
+                guard readable else {
+                    withAnimation(Motion.quick) { self.phase = .failed("This file isn’t a picture Tuff can read.") }
+                    return
+                }
+                withAnimation(Motion.quick) { self.phase = .ready }
+                self.focus()
             }
-            withAnimation(Motion.quick) { phase = .ready }
-            focus()
             return
         }
+        defer { ready?() }
         if let quickLook {
             // Quick Look draws it out of process (as Finder's preview does), page by page as it scrolls.
             quickLook.previewItem = file as NSURL
@@ -900,8 +910,8 @@ extension PDFViewer: WKDownloadDelegate {
             return
         }
         PDFFiles.secure(file, source: url)
-        open(file: file)
-        onDownloaded?(file)
+        // A picture's page commits once it is read, so its title has the picture's size.
+        open(file: file) { [weak self] in self?.onDownloaded?(file) }
     }
 
     func download(_ download: WKDownload, didFailWithError error: Error, resumeData: Data?) {
