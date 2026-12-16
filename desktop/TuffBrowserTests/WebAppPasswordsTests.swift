@@ -128,6 +128,24 @@ final class WebAppPasswordsTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: appFolder.appendingPathComponent("passwords.key").path))
     }
 
+    /// The same login in both, with different passwords: the one used last stays.
+    func testOldAppVaultDoesNotReplaceANewerPassword() throws {
+        let appFolder = host.appendingPathComponent("Web Apps/app-3", isDirectory: true)
+        try FileManager.default.createDirectory(at: appFolder, withIntermediateDirectories: true)
+        let tuff = PasswordStore(folder: host)
+        tuff.save(origin: "https://mail.example.com", username: "stale", password: "tuffs-old", profile: profile)
+        let old = PasswordStore(folder: appFolder)
+        old.save(origin: "https://mail.example.com", username: "me", password: "apps-old", profile: UUID())
+        old.save(origin: "https://mail.example.com", username: "stale", password: "apps-new", profile: UUID())
+        old.flush()
+        tuff.save(origin: "https://mail.example.com", username: "me", password: "tuffs-new", profile: profile)
+        WebAppPasswords.takeIn(store: tuff, hostDataDir: host, profiles: [profile], isRunning: { _ in false })
+        XCTAssertEqual(tuff.logins.first { $0.username == "me" }?.password, "tuffs-new")
+        XCTAssertEqual(tuff.logins.first { $0.username == "stale" }?.password, "apps-new")
+        // Written before the app's vault went.
+        XCTAssertEqual(PasswordStore(folder: host).logins.count, 2)
+    }
+
     func testSiteMatching() {
         let app = config()
         XCTAssertTrue(WebAppPasswords.belongs("https://mail.example.com", to: app))

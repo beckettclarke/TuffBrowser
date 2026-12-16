@@ -185,15 +185,21 @@ enum WebAppPasswords {
         let root = inboxRoot(hostDataDir: hostDataDir)
         for folder in (try? fm.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)) ?? [] {
             guard (try? folder.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true else { continue }
+            var taken: [URL] = []
+            var waiting = false
             for (file, entry) in entries(in: folder) {
                 guard let entry else {
                     // Can't be opened (damaged, or its key is gone): keep it aside, out of the way.
                     try? fm.moveItem(at: file, to: file.appendingPathExtension("unreadable"))
                     continue
                 }
-                guard apply(entry, profile: profile(entry.profile), to: store) else { return }
-                try? fm.removeItem(at: file)
+                guard apply(entry, profile: profile(entry.profile), to: store) else { waiting = true; break }
+                taken.append(file)
             }
+            // Only once Tuff's vault is on disk with them.
+            if !taken.isEmpty { store.flush() }
+            for file in taken { try? fm.removeItem(at: file) }
+            if waiting { return }
             // The folder and its key stay while the app is installed (it may be writing).
             let appID = folder.lastPathComponent
             let left = ((try? fm.contentsOfDirectory(atPath: folder.path)) ?? []).filter { $0 != keyFileName }
@@ -213,10 +219,14 @@ enum WebAppPasswords {
             guard case let .opened(old, _, _) = PasswordStore.open(file: vault, keyFile: key) else { continue }
             let owner = profile(config?.profileID.flatMap(UUID.init(uuidString:)))
             for login in old.logins {
+                // The same login in Tuff, used since: its password is the newer one.
+                if let mine = store.logins.first(where: { $0.origin == login.origin && $0.username == login.username && $0.profile == owner }),
+                   (mine.lastUsed ?? mine.created) >= (login.lastUsed ?? login.created) { continue }
                 let entry = Entry(kind: .save, origin: login.origin, username: login.username, password: login.password,
                                   totpSecret: login.totpSecret, profile: owner, date: login.lastUsed ?? login.created)
                 guard apply(entry, profile: owner, to: store) else { return }
             }
+            store.flush()
             try? fm.removeItem(at: vault)
             try? fm.removeItem(at: key)
         }
