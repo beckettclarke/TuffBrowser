@@ -807,8 +807,8 @@ struct LayoutPage: View {
 struct TabsPage: View {
     @Environment(AppSettings.self) private var settings
 
-    private static let idleOptions = [0, 12, 24, 168, 720]
-    private static func idleLabel(_ hours: Int) -> String {
+    static let idleOptions = [0, 12, 24, 168, 720]
+    static func idleLabel(_ hours: Int) -> String {
         switch hours {
         case 0: "Never"
         case 12: "12 hours"

@@ -117,7 +117,7 @@ private struct OnboardingCard: View {
     @Environment(BrowserState.self) private var state
 
     static let width: CGFloat = 600
-    static let height: CGFloat = 436
+    static let height: CGFloat = 500
 
     var body: some View {
         let onboarding = Onboarding.shared
@@ -503,14 +503,30 @@ private struct TabsChoice: View {
     @Environment(AppSettings.self) private var settings
 
     var body: some View {
-        HStack(spacing: 14) {
-            ForEach(TabLayout.allCases) { layout in
-                let selected = settings.tabs.layout == layout
-                ChoiceTile(title: layout.label, symbol: layout.symbol, selected: selected) {
-                    withAnimation(Motion.snappy) { settings.tabs.layout = layout }
-                } preview: {
-                    LayoutPreview(layout: layout, running: selected)
-                        .frame(height: 212)
+        @Bindable var settings = settings
+        VStack(alignment: .leading, spacing: 16) {
+            HStack(spacing: 14) {
+                ForEach(TabLayout.allCases) { layout in
+                    let selected = settings.tabs.layout == layout
+                    ChoiceTile(title: layout.label, symbol: layout.symbol, selected: selected) {
+                        withAnimation(Motion.snappy) { settings.tabs.layout = layout }
+                    } preview: {
+                        LayoutPreview(layout: layout, running: selected)
+                            .frame(height: 176)
+                    }
+                }
+            }
+            SettingsGroup {
+                // What goes with the layout picked: which side the sidebar is on, or the bookmarks bar.
+                if settings.tabs.layout == .vertical {
+                    SettingsRow(title: "Sidebar on the", symbol: settings.tabs.sidebarSide.symbol) {
+                        TuffSegmented(selection: $settings.tabs.sidebarSide, options: SidebarSide.allCases) { $0.label }
+                    }
+                } else {
+                    SwitchRow(title: "Show the bookmarks bar", symbol: "bookmark", isOn: $settings.tabs.showBookmarksBar)
+                }
+                SettingsRow(title: "Close tabs I haven’t viewed in", symbol: "archivebox") {
+                    TuffMenu(selection: $settings.tabs.closeIdleAfterHours, options: TabsPage.idleOptions, label: TabsPage.idleLabel)
                 }
             }
         }
@@ -545,42 +561,55 @@ private struct LayoutPreview: View {
     }
 
     private func vertical(_ palette: MiniPalette) -> some View {
+        let right = AppSettings.shared.tabs.sidebarSide == .right
+        return HStack(spacing: 0) {
+            if right {
+                MiniPage(accent: MiniPalette.pages[active])
+                    .padding([.top, .leading, .bottom], 6)
+                sidebar(palette)
+            } else {
+                sidebar(palette)
+                MiniPage(accent: MiniPalette.pages[active])
+                    .padding([.top, .trailing, .bottom], 6)
+            }
+        }
+    }
+
+    private func sidebar(_ palette: MiniPalette) -> some View {
         let rowHeight: CGFloat = 17, rowGap: CGFloat = 5
         let widths: [CGFloat] = [34, 26, 38, 22]
-        return HStack(spacing: 0) {
-            VStack(alignment: .leading, spacing: 8) {
-                MiniPalette.trafficLights(6)
-                    .padding(.top, 2)
-                Capsule().fill(palette.ink.opacity(0.13)).frame(height: 13)
-                ZStack(alignment: .topLeading) {
-                    RoundedRectangle(cornerRadius: 5, style: .continuous)
-                        .fill(palette.ink.opacity(0.16))
-                        .frame(height: rowHeight)
-                        .offset(y: CGFloat(active) * (rowHeight + rowGap))
-                    VStack(alignment: .leading, spacing: rowGap) {
-                        ForEach(0..<Self.tabCount, id: \.self) { i in
-                            HStack(spacing: 5) {
-                                RoundedRectangle(cornerRadius: 2, style: .continuous)
-                                    .fill(MiniPalette.pages[i])
-                                    .frame(width: 8, height: 8)
-                                Capsule()
-                                    .fill(palette.ink.opacity(i == active ? 0.6 : 0.32))
-                                    .frame(width: widths[i], height: 3.5)
-                            }
-                            .padding(.horizontal, 5)
-                            .frame(height: rowHeight)
+        return VStack(alignment: .leading, spacing: 8) {
+            // On the right the window's buttons stay at the top left, over the page.
+            MiniPalette.trafficLights(6)
+                .padding(.top, 2)
+                .opacity(AppSettings.shared.tabs.sidebarSide == .right ? 0 : 1)
+            Capsule().fill(palette.ink.opacity(0.13)).frame(height: 13)
+            ZStack(alignment: .topLeading) {
+                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                    .fill(palette.ink.opacity(0.16))
+                    .frame(height: rowHeight)
+                    .offset(y: CGFloat(active) * (rowHeight + rowGap))
+                VStack(alignment: .leading, spacing: rowGap) {
+                    ForEach(0..<Self.tabCount, id: \.self) { i in
+                        HStack(spacing: 5) {
+                            RoundedRectangle(cornerRadius: 2, style: .continuous)
+                                .fill(MiniPalette.pages[i])
+                                .frame(width: 8, height: 8)
+                            Capsule()
+                                .fill(palette.ink.opacity(i == active ? 0.6 : 0.32))
+                                .frame(width: widths[i], height: 3.5)
                         }
+                        .padding(.horizontal, 5)
+                        .frame(height: rowHeight)
                     }
                 }
-                Spacer(minLength: 0)
             }
-            .padding(.leading, 9)
-            .padding(.trailing, 5)
-            .padding(.top, 8)
-            .frame(width: 78)
-            MiniPage(accent: MiniPalette.pages[active])
-                .padding([.top, .trailing, .bottom], 6)
+            Spacer(minLength: 0)
         }
+        .padding(.leading, 9)
+        .padding(.trailing, 5)
+        .padding(.top, 8)
+        .frame(width: 78)
     }
 
     private func horizontal(_ palette: MiniPalette) -> some View {
@@ -622,6 +651,21 @@ private struct LayoutPreview: View {
             }
             .padding(.horizontal, 10)
             .frame(height: 18)
+            if AppSettings.shared.tabs.showBookmarksBar {
+                HStack(spacing: 6) {
+                    ForEach([18, 26, 14, 22], id: \.self) { width in
+                        HStack(spacing: 3) {
+                            Image(systemName: "bookmark.fill").font(.system(size: 5))
+                            Capsule().frame(width: CGFloat(width), height: 3)
+                        }
+                        .foregroundStyle(palette.ink.opacity(0.35))
+                    }
+                    Spacer(minLength: 0)
+                }
+                .padding(.horizontal, 12)
+                .frame(height: 12)
+                .transition(.opacity)
+            }
             MiniPage(accent: MiniPalette.pages[active])
                 .padding(6)
         }
