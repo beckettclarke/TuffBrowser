@@ -490,6 +490,16 @@ extension BrowserWindowController: NSWindowDelegate {
         }
     }
 
+    /// An Incognito window's tabs go with it, so PDFs with changes ask to keep them first.
+    func windowShouldClose(_ sender: NSWindow) -> Bool {
+        guard state.isPrivate, state.allTabs.contains(where: { $0.pdf?.hasUnsavedChanges == true }) else { return true }
+        Task { @MainActor [weak self] in
+            guard let self, await self.state.keepPDFChanges(in: self.state.allTabs, before: "close the window") else { return }
+            self.window.close()
+        }
+        return false
+    }
+
     func windowWillClose(_ notification: Notification) {
         guard state.isPrivate else { return }
         // Let go of the window's pages, and with them its in-memory cookies and storage.

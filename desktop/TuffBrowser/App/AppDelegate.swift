@@ -563,15 +563,13 @@ extension AppDelegate: NSApplicationDelegate {
         if quitConfirmed { return pauseDownloadsThenQuit() }
         // PDFs with marks or a form filled in: Save, Don't Save or Cancel for each first (on its
         // tab), then the quit goes on as usual.
-        let changedPDFs = BrowserState.all.flatMap(\.allTabs).compactMap(\.pdf).filter(\.hasUnsavedChanges)
-        if !changedPDFs.isEmpty {
+        if BrowserState.all.contains(where: { $0.allTabs.contains { $0.pdf?.hasUnsavedChanges == true } }) {
             guard !askingAboutPDFs else { return .terminateCancel }
             askingAboutPDFs = true
             Task { @MainActor in
                 var carryOn = true
-                for pdf in changedPDFs {
-                    if let tab = pdf.tab, let browser = tab.browser, browser.selectedTab !== tab { browser.select(tab) }
-                    guard await pdf.askToKeepChanges("quit") else { carryOn = false; break }
+                for browser in BrowserState.all where carryOn {
+                    carryOn = await browser.keepPDFChanges(in: browser.allTabs, before: "quit")
                 }
                 self.askingAboutPDFs = false
                 if carryOn { NSApp.terminate(nil) }

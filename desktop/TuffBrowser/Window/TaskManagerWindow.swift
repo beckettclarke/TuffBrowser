@@ -589,7 +589,7 @@ final class TaskManagerModel: @unchecked Sendable {
         switch entry.kind {
         case .tab(let tabID, _):
             guard let pair = liveTabs[tabID] else { return }
-            pair.tab.sleep()
+            pair.browser.unload(pair.tab)
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in self?.refresh() }
         case .extensionProcess(let extID):
             ExtensionManager.shared.reload(id: extID)
@@ -608,7 +608,7 @@ final class TaskManagerModel: @unchecked Sendable {
     func unloadAllBackgroundTabs() {
         let states = AppDelegate.shared?.allBrowserStates ?? [BrowserState.shared]
         for browser in states {
-            for tab in browser.allTabs where tab.isAwake && !browser.isOnScreen(tab) && !tab.isBusy {
+            for tab in browser.allTabs where tab.isAwake && !browser.isOnScreen(tab) && !tab.isBusy && tab.pdf?.hasUnsavedChanges != true {
                 tab.sleep()
             }
         }

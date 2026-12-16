@@ -404,6 +404,10 @@ enum DebugHooks {
             if let tab = state.selectedTab { state.move(tab, to: .favorites) }
         case "close":
             state.closeSelectedTab()
+        case "closewindow":
+            // closewindow — the red button of the window the script acts on.
+            state.window?.performClose(nil)
+            log("closewindow visible=\(state.window?.isVisible ?? false)")
         case "back":
             state.selectedTab?.goBack()
         case "navmenu":

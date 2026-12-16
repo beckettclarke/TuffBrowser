@@ -139,7 +139,8 @@ extension Tab: WKWebExtensionTab {
     }
 
     func close(for context: WKWebExtensionContext, completionHandler: @escaping ((any Error)?) -> Void) {
-        browser?.close(self, force: true)
+        // A PDF with changes still asks the user to keep them.
+        browser?.close(self, force: pdf?.hasUnsavedChanges != true)
         completionHandler(nil)
     }
 

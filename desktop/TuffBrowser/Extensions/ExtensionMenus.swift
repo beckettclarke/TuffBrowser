@@ -348,7 +348,7 @@ final class ExtensionMenus: NSObject {
 
     @objc private func overrideCloseTab(_ sender: NSMenuItem) {
         guard let tab = sender.representedObject as? Tab else { return }
-        BrowserState.shared.close(tab, force: true)
+        BrowserState.shared.close(tab, force: tab.pdf?.hasUnsavedChanges != true)
     }
 
     @objc private func overrideOpenBookmark(_ sender: NSMenuItem) {

@@ -228,7 +228,7 @@ enum SidebarMenus {
             })
         }
         if tab.isAwake, !state.isOnScreen(tab) {
-            items.append(TuffMenuItem("Unload to Save Memory", symbol: "moon.zzz") { tab.sleep() })
+            items.append(TuffMenuItem("Unload to Save Memory", symbol: "moon.zzz") { state.unload(tab) })
         }
 
         items.append(.separator())

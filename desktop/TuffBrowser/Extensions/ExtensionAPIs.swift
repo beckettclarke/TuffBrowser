@@ -1320,6 +1320,7 @@ final class ExtensionAPIBridge {
         case ("tabs", "discard"):
             let tab = try ExtensionFind.tab(args["tabIndex"])
             guard !browser.isOnScreen(tab) else { throw APIError("Cannot discard the active tab.") }
+            guard tab.pdf?.hasUnsavedChanges != true else { throw APIError("Cannot discard a PDF with unsaved changes.") }
             tab.sleep()
             finish(nil)
         case ("tabs", "highlight"):

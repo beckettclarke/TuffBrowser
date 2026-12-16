@@ -505,10 +505,9 @@ final class BrowserState {
     func close(_ tab: Tab, force: Bool = false, recordClosed: Bool = true) {
         guard section(of: tab) != nil else { return }
         // A PDF with marks or a form filled in: Save, Don't Save or Cancel first, on the tab itself.
-        if !force, let pdf = tab.pdf, pdf.hasUnsavedChanges {
-            if selectedTab !== tab { select(tab) }
+        if !force, tab.pdf?.hasUnsavedChanges == true {
             Task { @MainActor [weak self, weak tab] in
-                guard await pdf.askToKeepChanges("close the tab"), let self, let tab else { return }
+                guard let self, let tab, await self.keepPDFChanges(in: [tab], before: "close the tab") else { return }
                 self.close(tab, force: force, recordClosed: recordClosed)
             }
             return
@@ -521,6 +520,26 @@ final class BrowserState {
             return
         }
         closeNow(tab, recordClosed: recordClosed)
+    }
+
+    /// Before `tabs` go (`doing`: "close the window"…): Save, Don't Save or Cancel for each PDF with
+    /// marks or a form filled in, on its own tab. False when the user cancelled one, or a save failed.
+    @MainActor
+    func keepPDFChanges(in tabs: [Tab], before doing: String) async -> Bool {
+        for tab in tabs {
+            guard let pdf = tab.pdf, pdf.hasUnsavedChanges else { continue }
+            if selectedTab !== tab { select(tab) }
+            guard await pdf.askToKeepChanges(doing) else { return false }
+        }
+        return true
+    }
+
+    /// Unloads a tab because the user asked to; a PDF with changes asks to keep them first.
+    func unload(_ tab: Tab) {
+        guard tab.pdf?.hasUnsavedChanges == true else { tab.sleep(); return }
+        Task { @MainActor in
+            if await keepPDFChanges(in: [tab], before: "unload the tab") { tab.sleep() }
+        }
     }
 
     private func closeNow(_ tab: Tab, recordClosed: Bool = true) {
@@ -1610,7 +1629,8 @@ final class BrowserState {
         )
         if host == .browser { prompt.browser = self }
         Task { @MainActor in
-            guard await PromptPresenter.present(prompt), spaces.contains(where: { $0 === space }) else { return }
+            guard await PromptPresenter.present(prompt), spaces.contains(where: { $0 === space }),
+                  await keepPDFChanges(in: space.allPinned + space.tabs, before: "delete the space") else { return }
             delete(space)
         }
     }
