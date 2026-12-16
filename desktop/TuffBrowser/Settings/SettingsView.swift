@@ -1934,6 +1934,18 @@ struct AboutPage: View {
     @State private var appeared = false
 
     var body: some View {
+        // Scrolls only when the crash reports don't leave room for it all.
+        GeometryReader { geo in
+            ScrollView {
+                content
+                    .frame(minHeight: geo.size.height)
+            }
+            .scrollBounceBehavior(.basedOnSize)
+        }
+        .onAppear { withAnimation(.spring(response: 0.5, dampingFraction: 0.7)) { appeared = true } }
+    }
+
+    private var content: some View {
         VStack(spacing: 0) {
             Spacer()
             Image(nsImage: NSApp.applicationIconImage)
@@ -1955,11 +1967,14 @@ struct AboutPage: View {
             UpdatesGroup()
                 .frame(maxWidth: 440)
                 .padding(.top, 30)
+            CrashReportsGroup()
+                .frame(maxWidth: 440)
+                .padding(.top, 18)
             Spacer()
         }
         .padding(.horizontal, 26)
+        .padding(.vertical, 12)
         .frame(maxWidth: .infinity)
-        .onAppear { withAnimation(.spring(response: 0.5, dampingFraction: 0.7)) { appeared = true } }
     }
 }
 

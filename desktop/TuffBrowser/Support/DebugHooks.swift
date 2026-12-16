@@ -840,6 +840,19 @@ enum DebugHooks {
                     log("dockmenu: no item \(argument)")
                 }
             }
+        case "crashes":
+            // crashes — logs Tuff's crash reports and the newest one's text; crashes check — the
+            // after-launch check; crashes view — the newest in its card; crashes issue — its GitHub link.
+            let reports = CrashReports.load()
+            switch argument {
+            case "check": CrashReports.checkAfterLaunch()
+            case "view":
+                if let report = reports.first { MainActor.assumeIsolated { CrashReports.present(report, host: .browser) } }
+            case "issue": log("crashes issue \(reports.first.flatMap(CrashReports.issueURL(for:))?.absoluteString ?? "none")")
+            default:
+                log("crashes \(reports.map { "\($0.id): \($0.summary)" })")
+                if let report = reports.first { log("crashes newest:\n\(report.text)") }
+            }
         case "shortcuts":
             // shortcuts list | set <id> <[cmd+][shift+][opt+][ctrl+]key> | clear <id> | reset — Settings →
             // Shortcuts without the recorder (`id` is MenuShortcuts' "newTab:", "selectTabByNumber:#3"…).

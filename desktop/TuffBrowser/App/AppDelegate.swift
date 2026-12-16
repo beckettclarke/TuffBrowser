@@ -474,6 +474,8 @@ extension AppDelegate: NSApplicationDelegate {
             WebAppInstaller.refreshAll()
             // Passwords saved in web apps since Tuff last ran, and from now on as they come.
             WebAppPasswords.start()
+            // After a crash, say so once (and offer the report). Reads files off the main thread.
+            CrashReports.checkAfterLaunch()
         }
         Task { @MainActor in
             // Tabs already loading went out without the restored cookies (signed out, or with

@@ -39,9 +39,19 @@ struct ClosedTab: Codable {
 }
 
 struct Toast: Identifiable, Equatable {
+    /// A button on the toast, which then stays up longer and takes clicks.
+    struct Action {
+        var title: String
+        var run: () -> Void
+    }
+
     let id = UUID()
     var symbol: String
     var text: String
+    var action: Action?
+    var duration: TimeInterval = 1.8
+
+    static func == (a: Toast, b: Toast) -> Bool { a.id == b.id }
 }
 
 /// The single source of truth for the browser window: spaces, tabs, selection and chrome state.
@@ -1505,7 +1515,7 @@ final class BrowserState {
 
     func show(_ toast: Toast) {
         animate(Motion.snappy) { self.toast = toast }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.8) { [weak self] in
+        DispatchQueue.main.asyncAfter(deadline: .now() + toast.duration) { [weak self] in
             guard let self, self.toast?.id == toast.id else { return }
             self.animate(Motion.smooth) { self.toast = nil }
         }

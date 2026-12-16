@@ -97,7 +97,7 @@ struct RootView: View {
                     .padding(sidebarOnRight ? .trailing : .leading, docked ? width : 0)
                     .transition(.move(edge: .top).combined(with: .opacity))
                     .zIndex(11)
-                    .allowsHitTesting(false)
+                    .allowsHitTesting(toast.action != nil)
             }
 
             if let screenshot = state.screenshot {
@@ -552,6 +552,18 @@ struct ToastView: View {
                 .font(.system(size: 12, weight: .semibold))
             Text(toast.text)
                 .font(.system(size: 13, weight: .medium))
+            if let action = toast.action {
+                Button(action: action.run) {
+                    Text(action.title)
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 3)
+                        .background(Capsule().fill(.white.opacity(0.18)))
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .padding(.leading, 2)
+            }
         }
         .foregroundStyle(.white)
         .padding(.horizontal, 14)
