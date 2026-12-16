@@ -627,23 +627,57 @@ final class Tab: NSObject, Identifiable {
         return false
     }
 
-    /// Whether the page has text typed into a field that hasn't been sent: a field whose value
-    /// differs from what the page put there. Read in a world of Tuff's own, so the page can't
-    /// change the answer. A page that never answers (hung) never calls back, so it isn't
-    /// unloaded behind the user's back either.
-    func checkUnsavedInput(_ completion: @escaping (Bool) -> Void) {
-        guard let webView, !awaitingExtension else { completion(false); return }
-        webView.evaluateJavaScript(Self.unsavedInputScript, in: nil, in: WebEngine.scriptWorld) { result in
-            switch result {
-            case .success(let value): completion((value as? Bool) ?? false)
-            case .failure: completion(false)
+    /// What a page has typed into it and not sent yet. `fields` is text in ordinary form fields
+    /// (inputs and text areas), which sleeping would lose: WebKit's saved state doesn't keep it.
+    /// `editor` is only a changed rich-text editor (`[contenteditable]`): web apps like Google
+    /// Docs keep theirs changed forever and save it themselves, so those tabs may still be slept
+    /// after a long while.
+    enum UnsavedInput: Int, Comparable {
+        case none = 0, editor = 1, fields = 2
+        static func < (a: Self, b: Self) -> Bool { a.rawValue < b.rawValue }
+    }
+
+    /// Whether the page has text typed into it that hasn't been sent, in any frame (cross-origin
+    /// ones too). Read in a world of Tuff's own, so the page can't change the answer. A page that
+    /// never answers (hung) never calls back, so it isn't unloaded behind the user's back either.
+    func checkUnsavedInput(_ completion: @escaping (UnsavedInput) -> Void) {
+        guard let webView, !awaitingExtension else { completion(.none); return }
+        Self.checkUnsavedInput(in: webView, completion)
+    }
+
+    static func checkUnsavedInput(in webView: WKWebView, _ completion: @escaping (UnsavedInput) -> Void) {
+        func ask(_ frame: WKFrameInfo?, _ done: @escaping (UnsavedInput) -> Void) {
+            webView.evaluateJavaScript(unsavedInputScript, in: frame, in: WebEngine.scriptWorld) { result in
+                if case .success(let value) = result, let n = value as? Int { done(UnsavedInput(rawValue: n) ?? .none) }
+                else { done(.none) }
             }
+        }
+        let selector = NSSelectorFromString("_frames:")
+        typealias Frames = @convention(c) (AnyObject, Selector, @escaping @convention(block) (AnyObject?) -> Void) -> Void
+        guard let method = class_getInstanceMethod(WKWebView.self, selector) else { ask(nil, completion); return }
+        unsafeBitCast(method_getImplementation(method), to: Frames.self)(webView, selector) { root in
+            var frames: [WKFrameInfo] = []
+            func walk(_ node: AnyObject?) {
+                guard let node else { return }
+                if let info = node.value(forKey: "info") as? WKFrameInfo, !info.isMainFrame { frames.append(info) }
+                for child in node.value(forKey: "childFrames") as? [AnyObject] ?? [] { walk(child) }
+            }
+            walk(root)
+            var worst = UnsavedInput.none
+            var left = frames.count + 1
+            let answer: (UnsavedInput) -> Void = { found in
+                worst = max(worst, found)
+                left -= 1
+                if left == 0 { completion(worst) }
+            }
+            ask(nil, answer)
+            for frame in frames { ask(frame, answer) }
         }
     }
 
     private static let unsavedInputTrackingScript = WKUserScript(
         source: contentEditableTrackingSource, injectionTime: .atDocumentStart,
-        forMainFrameOnly: true, in: WebEngine.scriptWorld
+        forMainFrameOnly: false, in: WebEngine.scriptWorld
     )
 
     static func installUnsavedInputTracking(into controller: WKUserContentController) {
@@ -654,11 +688,12 @@ final class Tab: NSObject, Identifiable {
     (() => {
       const initial = new WeakMap(), dirty = new WeakSet();
       const textOf = (el) => ((el.innerText || el.textContent || '').replace(/[\\u200B-\\u200D\\uFEFF]/g, '').trim());
-      // Runs on every keystroke and focus change. `isContentEditable` can bring style up to date,
+      // Runs in every frame, on each keystroke and focus change. `isContentEditable` can bring style up to date,
       // so it is only asked inside a [contenteditable] (the only kind `unsavedInputScript` looks
       // at); text fields, the usual target, leave at once.
       const editor = (target) => {
         if (!(target instanceof Element) || target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement) return null;
+        if (document.designMode === 'on') return document.body;
         if (!target.closest('[contenteditable]')) return null;
         let el = target;
         while (el && !el.isContentEditable) el = el.parentElement;
@@ -692,12 +727,15 @@ final class Tab: NSObject, Identifiable {
         if (skip.has((el.type || '').toLowerCase()) || el.disabled || el.readOnly) continue;
         const role = (el.getAttribute('role') || '').toLowerCase();
         if (role === 'searchbox' || role === 'combobox' || el.closest('[role="search"]')) continue;
-        if (el.value && el.value.trim().length > 0 && el.value !== el.defaultValue) return true;
+        if (el.value && el.value.trim().length > 0 && el.value !== el.defaultValue) return 2;
       }
       for (const el of document.querySelectorAll('[contenteditable]')) {
-        if (el.isContentEditable && window.__tuffContentEditableDirty && window.__tuffContentEditableDirty(el)) return true;
+        if (el.isContentEditable && window.__tuffContentEditableDirty && window.__tuffContentEditableDirty(el)) return 1;
       }
-      return false;
+      // A frame in design mode (older rich-text editors) is one editor.
+      if (document.designMode === 'on' && document.body && window.__tuffContentEditableDirty
+          && window.__tuffContentEditableDirty(document.body)) return 1;
+      return 0;
     })()
     """
 

@@ -2069,7 +2069,7 @@ final class BrowserState {
         source.resume()
     }
 
-    private func sleepForMemoryPressure(critical: Bool) {
+    func sleepForMemoryPressure(critical: Bool) {
         FaviconStore.shared.trimMemory()
         FaviconColors.trimMemory()
         for tab in allTabs {
@@ -2093,12 +2093,10 @@ final class BrowserState {
         for tab in targets {
             // Under critical memory pressure, background tabs idle for at least 5 minutes are
             // unloaded even if a web app (e.g. Google Docs) keeps a contenteditable node dirty.
-            if critical && tab.lastActive < cutoff {
-                tab.sleep()
-                continue
-            }
+            // Text typed into form fields keeps a tab awake even then: sleeping would lose it.
+            let allowed: Tab.UnsavedInput = critical && tab.lastActive < cutoff ? .editor : .none
             tab.checkUnsavedInput { [weak self, weak tab] unsaved in
-                guard let self, let tab, !unsaved, tab.isAwake, !self.isOnScreen(tab), !tab.isBusy else { return }
+                guard let self, let tab, unsaved <= allowed, tab.isAwake, !self.isOnScreen(tab), !tab.isBusy else { return }
                 tab.sleep()
             }
         }
@@ -2120,12 +2118,10 @@ final class BrowserState {
             guard let pid = ProcessMemory.webContentPID(of: webView),
                   let bytes = ProcessMemory.physicalFootprint(pid: pid),
                   bytes >= limit else { continue }
-            if tab.lastActive < forceCutoff {
-                tab.sleep()
-                continue
-            }
+            // A changed rich-text editor stops keeping it awake after 2 hours; typed form fields never do.
+            let allowed: Tab.UnsavedInput = tab.lastActive < forceCutoff ? .editor : .none
             tab.checkUnsavedInput { [weak self, weak tab] unsaved in
-                guard let self, let tab, !unsaved, tab.isAwake, !self.isOnScreen(tab), !tab.isBusy,
+                guard let self, let tab, unsaved <= allowed, tab.isAwake, !self.isOnScreen(tab), !tab.isBusy,
                       tab.lastActive < idleCutoff else { return }
                 tab.sleep()
             }
@@ -2145,7 +2141,7 @@ final class BrowserState {
             .prefix(overflow)
         for tab in candidates {
             tab.checkUnsavedInput { [weak self, weak tab] unsaved in
-                guard let self, let tab, !unsaved, tab.isAwake, !self.isOnScreen(tab), !tab.isBusy,
+                guard let self, let tab, unsaved == .none, tab.isAwake, !self.isOnScreen(tab), !tab.isBusy,
                       tab.lastActive < cutoff else { return }
                 tab.sleep()
             }
@@ -2161,16 +2157,13 @@ final class BrowserState {
         let cutoff = Date().addingTimeInterval(-Double(minutes) * 60)
         // Auto-saving web apps (Google Docs, Notion, etc.) keep `[contenteditable]` dirty forever;
         // once a background tab has been untouched for at least 2 hours (or twice the sleep window),
-        // unload it anyway unless it is actively busy (audio, call, PiP, dialog).
+        // such an editor no longer keeps it awake.
         let forceCutoff = Date().addingTimeInterval(-Double(max(minutes * 2, 120)) * 60)
         for tab in allTabs where tab.isAwake && !isOnScreen(tab) && !tab.isBusy && tab.lastActive < cutoff {
-            if tab.lastActive < forceCutoff {
-                tab.sleep()
-                continue
-            }
-            // Text typed into the page and not sent yet would be lost; such a tab stays awake.
+            // Text typed into form fields and not sent yet would be lost; such a tab stays awake.
+            let allowed: Tab.UnsavedInput = tab.lastActive < forceCutoff ? .editor : .none
             tab.checkUnsavedInput { [weak self, weak tab] unsaved in
-                guard let self, let tab, !unsaved, tab.isAwake, !self.isOnScreen(tab), !tab.isBusy,
+                guard let self, let tab, unsaved <= allowed, tab.isAwake, !self.isOnScreen(tab), !tab.isBusy,
                       tab.lastActive < cutoff else { return }
                 tab.sleep()
             }
@@ -2186,7 +2179,7 @@ final class BrowserState {
         }
         for tab in stale {
             tab.checkUnsavedInput { [weak self, weak tab] unsaved in
-                guard let self, let tab, !unsaved, !self.isOnScreen(tab), !tab.isBusy, tab.lastActive < cutoff else { return }
+                guard let self, let tab, unsaved == .none, !self.isOnScreen(tab), !tab.isBusy, tab.lastActive < cutoff else { return }
                 self.archive(tab)
                 self.close(tab, force: true, recordClosed: false)
             }

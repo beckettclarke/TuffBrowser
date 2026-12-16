@@ -430,6 +430,27 @@ enum DebugHooks {
             log("history url=\(tab?.url?.absoluteString ?? "-") back=\(list?.backList.map(\.url.absoluteString) ?? []) forward=\(list?.forwardList.map(\.url.absoluteString) ?? []) index=\(state.currentSpace.tabs.firstIndex { $0 === tab } ?? -1) notSecure=\(tab?.isNotSecure ?? false)")
         case "sleep":
             state.allTabs.filter { !state.isOnScreen($0) }.forEach { $0.sleep() }
+        case "idlesleep":
+            // idlesleep <minutes> [pressure|critical] — ages every background tab by that many minutes,
+            // runs the idle-sleep pass (or the memory pressure one), then logs which tabs are awake and
+            // what each has unsaved. Pages can take seconds to answer under load: `wait`, then `idlesleep 0`.
+            let words = argument.split(separator: " ").map(String.init)
+            let minutes = Double(words.first ?? "") ?? 0
+            for tab in state.allTabs where !state.isOnScreen(tab) { tab.lastActive = Date().addingTimeInterval(-minutes * 60) }
+            switch words.dropFirst().first {
+            case "pressure": state.sleepForMemoryPressure(critical: false)
+            case "critical": state.sleepForMemoryPressure(critical: true)
+            default: state.sleepIdleTabs()
+            }
+            let rest2 = rest
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
+                log("idlesleep awake: \(state.allTabs.map { "\($0.url?.lastPathComponent ?? "-")=\($0.isAwake)\($0.isBusy ? " busy" : "")\(state.isOnScreen($0) ? " shown" : "")" })")
+                for tab in state.allTabs where tab.isAwake {
+                    tab.checkUnsavedInput { log("idlesleep unsaved \(tab.url?.lastPathComponent ?? "-")=\($0)") }
+                }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1) { run(rest2) }
+            }
+            return
         case "idleclose":
             // idleclose — ages every background tab by a week and runs "Close tabs I haven't viewed
             // in" (as if set to 1 hour), which moves them to the archive.

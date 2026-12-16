@@ -971,20 +971,18 @@ final class BrowserRegressionTests: XCTestCase {
                 view.evaluateJavaScript(source, in: nil, in: .page) { _ in continuation.resume() }
             }
         }
-        func dirty() async -> Bool {
+        func unsaved() async -> Tab.UnsavedInput {
             await withCheckedContinuation { continuation in
-                view.evaluateJavaScript(Tab.unsavedInputScript, in: nil, in: WebEngine.scriptWorld) { result in
-                    if case .success(let value) = result { continuation.resume(returning: (value as? Bool) ?? false) }
-                    else { continuation.resume(returning: false) }
-                }
+                Tab.checkUnsavedInput(in: view) { continuation.resume(returning: $0) }
             }
         }
+        func dirty() async -> Bool { await unsaved() != .none }
 
         var value = await dirty()
         XCTAssertFalse(value)
         await run("document.querySelector('input').value = 'typed';")
-        value = await dirty()
-        XCTAssertTrue(value)
+        let kind = await unsaved()
+        XCTAssertEqual(kind, .fields)
         await run("document.querySelector('input').value = 'default';")
         value = await dirty()
         XCTAssertFalse(value)
@@ -996,8 +994,8 @@ final class BrowserRegressionTests: XCTestCase {
         editor.innerHTML = 'Edited';
         editor.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText' }));
         """)
-        value = await dirty()
-        XCTAssertTrue(value)
+        let editorKind = await unsaved()
+        XCTAssertEqual(editorKind, .editor)
         await run("""
         var editor = document.getElementById('editor');
         editor.innerHTML = 'Initial';
@@ -1027,6 +1025,57 @@ final class BrowserRegressionTests: XCTestCase {
         """)
         value = await dirty()
         XCTAssertFalse(value)
+        view.navigationDelegate = nil
+    }
+
+    /// Text typed into a field inside an iframe, same-origin or not, counts too.
+    @MainActor
+    func testUnsavedInputLooksInsideFrames() async {
+        let loaded = expectation(description: "framed page loaded")
+        let waiter = PageWaiter(loaded)
+        let configuration = WKWebViewConfiguration()
+        configuration.websiteDataStore = .nonPersistent()
+        Tab.installUnsavedInputTracking(into: configuration.userContentController)
+        let view = WKWebView(frame: NSRect(x: 0, y: 0, width: 400, height: 400), configuration: configuration)
+        view.navigationDelegate = waiter
+        view.loadHTMLString("""
+        <iframe id='same' srcdoc="<textarea></textarea>"></iframe>
+        <iframe id='other' src="data:text/html,<input id=f value=start>"></iframe>
+        """, baseURL: URL(string: "https://outer.example/"))
+        await fulfillment(of: [loaded], timeout: 5)
+        func unsaved() async -> Tab.UnsavedInput {
+            await withCheckedContinuation { continuation in
+                Tab.checkUnsavedInput(in: view) { continuation.resume(returning: $0) }
+            }
+        }
+        func frames() async -> [WKFrameInfo] {
+            await withCheckedContinuation { continuation in
+                let selector = NSSelectorFromString("_frames:")
+                typealias Frames = @convention(c) (AnyObject, Selector, @escaping @convention(block) (AnyObject?) -> Void) -> Void
+                let method = class_getInstanceMethod(WKWebView.self, selector)!
+                unsafeBitCast(method_getImplementation(method), to: Frames.self)(view, selector) { root in
+                    let children = (root?.value(forKey: "childFrames") as? [AnyObject]) ?? []
+                    continuation.resume(returning: children.compactMap { $0.value(forKey: "info") as? WKFrameInfo })
+                }
+            }
+        }
+        func run(_ source: String, in frame: WKFrameInfo) async {
+            await withCheckedContinuation { continuation in
+                view.evaluateJavaScript(source, in: frame, in: .page) { _ in continuation.resume() }
+            }
+        }
+        var kind = await unsaved()
+        XCTAssertEqual(kind, .none)
+        let children = await frames()
+        XCTAssertEqual(children.count, 2)
+        for frame in children {
+            await run("var f = document.querySelector('textarea, input'); f.value = 'typed in a frame';", in: frame)
+            kind = await unsaved()
+            XCTAssertEqual(kind, .fields, "\(frame.securityOrigin.host)")
+            await run("var f = document.querySelector('textarea, input'); f.value = f.defaultValue;", in: frame)
+            kind = await unsaved()
+            XCTAssertEqual(kind, .none)
+        }
         view.navigationDelegate = nil
     }
 
