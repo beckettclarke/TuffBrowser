@@ -117,14 +117,27 @@ final class ExtensionCapture: NSObject, WKScriptMessageHandlerWithReply {
     func mintTabStreamID(
         targetTabIndex: Int?,
         consumerTabIndex: Int?,
-        extensionID: String
+        context: WKWebExtensionContext
     ) throws -> String {
         let tab = try ExtensionFind.tab(targetTabIndex)
+        try Self.checkTabCapture(tab, context: context)
+        let consumerTab: Tab? = try consumerTabIndex.map { try ExtensionFind.tab($0) }
+        return mintTabStreamID(targetTab: tab, consumerTab: consumerTab, extensionID: context.uniqueIdentifier)
+    }
+
+    /// Chrome's rule for `tabCapture`: only a tab the extension was invoked on (its button, its
+    /// shortcut or its menu item, until the tab goes to another site), never an Incognito tab,
+    /// and never Tuff's own or another extension's page. (`desktopCapture` has the user pick.)
+    static func checkTabCapture(_ tab: Tab, context: WKWebExtensionContext) throws {
         guard tab.browser === BrowserState.shared, !(tab.browser?.isPrivate ?? true) else {
             throw Failure("Cannot capture a private tab.")
         }
-        let consumerTab: Tab? = try consumerTabIndex.map { try ExtensionFind.tab($0) }
-        return mintTabStreamID(targetTab: tab, consumerTab: consumerTab, extensionID: extensionID)
+        guard !ExtensionFind.isOffLimits(tab.webView?.url ?? tab.url, for: context) else {
+            throw Failure("This page cannot be captured.")
+        }
+        guard context.hasActiveUserGesture(in: tab) else {
+            throw Failure("Extension has not been invoked for the current page (see activeTab permission).")
+        }
     }
 
     func mintTabStreamID(targetTab: Tab, consumerTab: Tab?, extensionID: String) -> String {
@@ -144,12 +157,10 @@ final class ExtensionCapture: NSObject, WKScriptMessageHandlerWithReply {
         return tokenID
     }
 
-    func startActiveTabCapture(options: [String: Any], extensionID: String) throws -> [String: Any] {
+    func startActiveTabCapture(options: [String: Any], context: WKWebExtensionContext) throws -> [String: Any] {
         let tab = try ExtensionFind.tab(options["tabIndex"])
-        guard tab.browser === BrowserState.shared, !(tab.browser?.isPrivate ?? true) else {
-            throw Failure("Cannot capture a private tab.")
-        }
-        return startCapture(source: .tab(tab), extensionID: extensionID, constraints: options)
+        try Self.checkTabCapture(tab, context: context)
+        return startCapture(source: .tab(tab), extensionID: context.uniqueIdentifier, constraints: options)
     }
 
     func startActiveTabCapture(tab: Tab, options: [String: Any], extensionID: String) -> [String: Any] {

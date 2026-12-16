@@ -1459,6 +1459,25 @@ final class ExtensionAPIExpansionTests: XCTestCase {
         XCTAssertTrue(tabSources.contains { $0.choice.id == "tab:\(tab.id.uuidString)" })
     }
 
+    @MainActor
+    func testCaptureAndFindRefuseInternalAndOtherExtensionPagesAndUninvokedTabs() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("capture-check-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try #"{"manifest_version":3,"name":"Capture check","version":"1.0","permissions":["tabCapture"]}"#
+            .write(to: directory.appendingPathComponent("manifest.json"), atomically: true, encoding: .utf8)
+        let context = WKWebExtensionContext(for: try await WKWebExtension(resourceBaseURL: directory))
+
+        XCTAssertTrue(ExtensionFind.isOffLimits(URL(string: "tuff://history"), for: context))
+        XCTAssertTrue(ExtensionFind.isOffLimits(URL(string: "chrome-extension://abcdefghijklmnopabcdefghijklmnop/page.html"), for: context))
+        XCTAssertFalse(ExtensionFind.isOffLimits(URL(string: "https://example.com/"), for: context))
+        XCTAssertFalse(ExtensionFind.isOffLimits(nil, for: context))
+
+        // A tab the extension wasn't invoked on can't be captured.
+        let tab = Tab(url: URL(string: "https://example.com/")!)
+        XCTAssertThrowsError(try ExtensionCapture.checkTabCapture(tab, context: context))
+    }
+
     // MARK: - contentSettings.autoVerify.set
 
     func testContentSettingsAutoVerifyPerSiteAndGlobal() throws {

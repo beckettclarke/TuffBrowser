@@ -99,10 +99,19 @@ enum ExtensionPageCapture {
 
     /// The tab's page with its pictures, styles and frames as one MHTML document, as Chrome makes
     /// it. WebKit saves pages as Web Archives, which hold the same resources; this repacks one.
-    static func saveAsMHTML(_ args: [String: Any], finish: @escaping (Any?) -> Void, fail: @escaping (Error) -> Void) {
+    /// As in Chrome, only after the extension was invoked on the tab (its button, shortcut or
+    /// menu item) or with access to every site, and never on Tuff's own or other extensions' pages.
+    static func saveAsMHTML(
+        _ args: [String: Any], context: WKWebExtensionContext, finish: @escaping (Any?) -> Void, fail: @escaping (Error) -> Void
+    ) {
         do {
-            let tab = try ExtensionFind.tab(args["tabIndex"])
+            let tab = try ExtensionFind.readableTab(args["tabIndex"], for: context)
             guard let webView = tab.webView else { throw Failure("The tab isn’t loaded.") }
+            let url = webView.url ?? tab.url
+            let invoked = context.hasActiveUserGesture(in: tab)
+            guard let url, invoked || (context.hasAccessToAllHosts && context.hasAccess(to: url, in: tab)) else {
+                throw Failure("Missing activeTab permission, or permission for every site.")
+            }
             let title = tab.title
             webView.createWebArchiveData { result in
                 switch result {

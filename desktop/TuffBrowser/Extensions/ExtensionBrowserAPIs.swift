@@ -516,9 +516,28 @@ enum ExtensionFind {
         return tab
     }
 
-    static func find(_ args: [String: Any], finish: @escaping (Any?) -> Void, fail: @escaping (Error) -> Void) {
+    /// Pages no extension may read or capture: Tuff's own (`tuff://`) and other extensions'.
+    static func isOffLimits(_ url: URL?, for context: WKWebExtensionContext) -> Bool {
+        if InternalPage.isInternal(url) { return true }
+        if ExtensionManager.isExtensionPage(url) { return ExtensionManager.shared.context(forPage: url) !== context }
+        return false
+    }
+
+    /// The tab, unless its page is off limits to the extension (as Firefox keeps its own
+    /// `about:` pages from `browser.find`).
+    static func readableTab(_ index: Any?, for context: WKWebExtensionContext) throws -> Tab {
+        let tab = try tab(index)
+        guard !isOffLimits(tab.webView?.url ?? tab.url, for: context) else {
+            throw Failure("Cannot access contents of this page.")
+        }
+        return tab
+    }
+
+    static func find(
+        _ args: [String: Any], context: WKWebExtensionContext, finish: @escaping (Any?) -> Void, fail: @escaping (Error) -> Void
+    ) {
         do {
-            let tab = try tab(args["tabIndex"])
+            let tab = try readableTab(args["tabIndex"], for: context)
             guard let webView = tab.webView else { return finish(["count": 0]) }
             guard let query = args["queryphrase"] as? String, !query.isEmpty else { throw Failure("queryphrase is required.") }
             let options: [String: Any] = [
@@ -540,9 +559,11 @@ enum ExtensionFind {
         }
     }
 
-    static func highlight(_ args: [String: Any], finish: @escaping (Any?) -> Void, fail: @escaping (Error) -> Void) {
+    static func highlight(
+        _ args: [String: Any], context: WKWebExtensionContext, finish: @escaping (Any?) -> Void, fail: @escaping (Error) -> Void
+    ) {
         do {
-            let tab = try tab(args["tabIndex"])
+            let tab = try readableTab(args["tabIndex"], for: context)
             guard let webView = tab.webView else { return finish(nil) }
             let options: [String: Any] = ["index": args["rangeIndex"] as? Int ?? -1, "noScroll": args["noScroll"] as? Bool ?? false]
             webView.callAsyncJavaScript(highlightScript, arguments: ["o": options], in: nil, in: world) { result in
@@ -553,9 +574,11 @@ enum ExtensionFind {
         }
     }
 
-    static func removeHighlighting(_ args: [String: Any], finish: @escaping (Any?) -> Void, fail: @escaping (Error) -> Void) {
+    static func removeHighlighting(
+        _ args: [String: Any], context: WKWebExtensionContext, finish: @escaping (Any?) -> Void, fail: @escaping (Error) -> Void
+    ) {
         do {
-            let tab = try tab(args["tabIndex"])
+            let tab = try readableTab(args["tabIndex"], for: context)
             guard let webView = tab.webView else { return finish(nil) }
             webView.callAsyncJavaScript(clearScript, arguments: [:], in: nil, in: world) { _ in finish(nil) }
         } catch {

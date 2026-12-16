@@ -713,11 +713,11 @@ final class ExtensionAPIBridge {
             try ExtensionClipboard.setImageData(base64: try Self.string(args["data"]), type: try Self.string(args["imageType"]))
             finish(nil)
         case ("find", "find"):
-            ExtensionFind.find(args, finish: finish, fail: fail)
+            ExtensionFind.find(args, context: context, finish: finish, fail: fail)
         case ("find", "highlightResults"):
-            ExtensionFind.highlight(args, finish: finish, fail: fail)
+            ExtensionFind.highlight(args, context: context, finish: finish, fail: fail)
         case ("find", "removeHighlighting"):
-            ExtensionFind.removeHighlighting(args, finish: finish, fail: fail)
+            ExtensionFind.removeHighlighting(args, context: context, finish: finish, fail: fail)
 
         // chrome.omnibox (the command bar asks; see ExtensionOmnibox).
         case ("omnibox", "setDefaultSuggestion"):
@@ -857,6 +857,11 @@ final class ExtensionAPIBridge {
         case ("webRequest", "getSecurityInfo"):
             let tab = args["tabIndex"] != nil ? (try? ExtensionFind.tab(args["tabIndex"])) : nil
             let requestURL = (args["url"] as? String).flatMap(URL.init(string:)) ?? tab?.url
+            // As in Firefox: only for requests the extension has host access to.
+            guard let requestURL, !ExtensionFind.isOffLimits(requestURL, for: context),
+                  context.hasAccess(to: requestURL, in: tab) else {
+                throw APIError("Missing host permission for the request’s site.")
+            }
             finish(ExtensionSecurityInfo.shared.securityInfo(
                 for: requestURL,
                 tab: tab,
@@ -1024,13 +1029,13 @@ final class ExtensionAPIBridge {
         case ("tabCapture", "startActive"):
             finish(try ExtensionCapture.shared.startActiveTabCapture(
                 options: args,
-                extensionID: context.uniqueIdentifier
+                context: context
             ))
         case ("tabCapture", "getMediaStreamId"):
             finish(try ExtensionCapture.shared.mintTabStreamID(
                 targetTabIndex: args["targetTabIndex"] as? Int,
                 consumerTabIndex: args["consumerTabIndex"] as? Int,
-                extensionID: context.uniqueIdentifier
+                context: context
             ))
         case ("tabCapture", "getCapturedTabs"):
             finish(ExtensionCapture.shared.capturedTabs(for: context.uniqueIdentifier))
@@ -1337,7 +1342,7 @@ final class ExtensionAPIBridge {
         case ("tabs", "saveAsPDF"):
             ExtensionPageCapture.saveAsPDF(args, finish: finish, fail: fail)
         case ("pageCapture", "saveAsMHTML"):
-            ExtensionPageCapture.saveAsMHTML(args, finish: finish, fail: fail)
+            ExtensionPageCapture.saveAsMHTML(args, context: context, finish: finish, fail: fail)
         case ("runtime", "getContexts"):
             finish(extensionContexts(context))
         case ("runtime", "getBrowserInfo"):
