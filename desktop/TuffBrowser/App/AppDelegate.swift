@@ -31,6 +31,8 @@ final class AppDelegate: NSObject {
     private var quitPromptID: UUID?
     /// Set once the user has said yes, so the follow-up `terminate` goes straight through.
     private var quitConfirmed = false
+    /// Save / Don't Save is being asked for PDFs with changes before quitting.
+    private var askingAboutPDFs = false
     /// Running downloads have been stopped for quitting (`pauseDownloadsThenQuit`).
     private var downloadsPausedForQuit = false
     private var sessionCookiesCleared = false
@@ -559,6 +561,23 @@ extension AppDelegate: NSApplicationDelegate {
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         if quitConfirmed { return pauseDownloadsThenQuit() }
+        // PDFs with marks or a form filled in: Save, Don't Save or Cancel for each first (on its
+        // tab), then the quit goes on as usual.
+        let changedPDFs = BrowserState.all.flatMap(\.allTabs).compactMap(\.pdf).filter(\.hasUnsavedChanges)
+        if !changedPDFs.isEmpty {
+            guard !askingAboutPDFs else { return .terminateCancel }
+            askingAboutPDFs = true
+            Task { @MainActor in
+                var carryOn = true
+                for pdf in changedPDFs {
+                    if let tab = pdf.tab, let browser = tab.browser, browser.selectedTab !== tab { browser.select(tab) }
+                    guard await pdf.askToKeepChanges("quit") else { carryOn = false; break }
+                }
+                self.askingAboutPDFs = false
+                if carryOn { NSApp.terminate(nil) }
+            }
+            return .terminateCancel
+        }
         let testing = Paths.testDataDirectory != nil && !Self.confirmQuitInTests
         let downloading = runningCopy == nil ? DownloadManager.shared.activeCount : 0
         // Downloads in progress are worth a card even with "confirm before quitting" off.

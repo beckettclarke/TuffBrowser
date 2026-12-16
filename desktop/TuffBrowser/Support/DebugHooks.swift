@@ -560,6 +560,98 @@ enum DebugHooks {
                 }
                 log("pdf form changed=\(pdf.formChanged) editing=\(pdf.view.isEditingField) \(fields)")
             case "save": pdf.saveCopy()
+            // Markup: pdf markup on|off, pdf markupmenu, pdf style <highlight|underline|strikeOut>,
+            // pdf color <yellow|green|blue|pink|purple>, pdf selecttext <text>, pdf mark <text>
+            // (selects its first match and marks it, as the tool does), pdf marks, pdf clickmark <n>
+            // (a click on the nth mark with the tool on), pdf menu <n> (the right-click menu there),
+            // pdf undo|redo|changes|savechanges, pdf printto <path>
+            case "markup": pdf.setTool(value == "off" ? .select : .markup)
+            case "markupmenu": pdf.dropdown = .markup
+            case "style": pdf.markupStyle = MarkupStyle(rawValue: value) ?? .highlight
+            case "color": pdf.markupColor = MarkupColor(rawValue: value) ?? .yellow
+            case "selecttext", "mark":
+                // Looked for in each page's text (`findString` would also feed the find bar's highlights).
+                let document = pdf.document
+                let found = (0..<(document?.pageCount ?? 0)).lazy.compactMap { index -> PDFSelection? in
+                    guard let page = document?.page(at: index), let text = page.string,
+                          let range = text.range(of: value, options: .caseInsensitive) else { return nil }
+                    return page.selection(for: NSRange(range, in: text))
+                }.first
+                if let found { pdf.view.setCurrentSelection(found, animate: false) }
+                if words.first == "mark" { pdf.markSelection() }
+                log("pdf \(words.first!) \(found == nil ? "not found" : "done") marks=\(pdf.allMarks().count) edits=\(pdf.edits)")
+            case "marks":
+                let marks = pdf.allMarks().map { mark -> String in
+                    let page = mark.page.flatMap { pdf.document?.index(for: $0) } ?? -1
+                    return "\(mark.type ?? "-")@p\(page + 1) \(mark.color.usingColorSpace(.sRGB).map { String(format: "#%02X%02X%02X", Int($0.redComponent * 255), Int($0.greenComponent * 255), Int($0.blueComponent * 255)) } ?? "-") quads=\((mark.quadrilateralPoints ?? []).count / 4) \(Int(mark.bounds.minX)),\(Int(mark.bounds.minY)) \(Int(mark.bounds.width))x\(Int(mark.bounds.height))"
+                }
+                log("pdf marks \(marks)")
+            case "clickmark", "menu":
+                let marks = pdf.allMarks()
+                let index = (Int(value) ?? 1) - 1
+                guard marks.indices.contains(index), let page = marks[index].page else { log("pdf \(words[0]): no mark \(value)"); break }
+                let mark = marks[index]
+                let quads = (mark.quadrilateralPoints ?? []).map(\.pointValue)
+                let onPage = quads.count >= 4
+                    ? NSPoint(x: mark.bounds.minX + (quads[0].x + quads[3].x) / 2, y: mark.bounds.minY + (quads[0].y + quads[3].y) / 2)
+                    : NSPoint(x: mark.bounds.midX, y: mark.bounds.midY)
+                let point = pdf.view.convert(onPage, from: page)
+                if words[0] == "clickmark" {
+                    let hit = pdf.mark(atViewPoint: point)
+                    if pdf.tool == .markup, let hit { pdf.removeMark(hit) }
+                    log("pdf clickmark hit=\(hit === mark) marks=\(pdf.allMarks().count) edits=\(pdf.edits)")
+                } else if let event = NSEvent.mouseEvent(
+                    with: .rightMouseDown, location: pdf.view.convert(point, to: nil), modifierFlags: [], timestamp: 0,
+                    windowNumber: pdf.view.window?.windowNumber ?? 0, context: nil, eventNumber: 0, clickCount: 1, pressure: 1
+                ) {
+                    log("pdf menu \(pdf.view.menu(for: event)?.items.map { $0.isSeparatorItem ? "—" : "\($0.title)|\($0.action.map(NSStringFromSelector) ?? "-")|\($0.view.map { "\(type(of: $0))" } ?? "")" } ?? [])")
+                }
+            case "drag", "clickon":
+                // pdf drag <text> — a real mouse drag across that text (as the user selects it);
+                // pdf clickon <text> — a real click on its middle.
+                let document = pdf.document
+                let found = (0..<(document?.pageCount ?? 0)).lazy.compactMap { index -> (PDFPage, NSRange)? in
+                    guard let page = document?.page(at: index), let text = page.string,
+                          let range = text.range(of: value, options: .caseInsensitive) else { return nil }
+                    return (page, NSRange(range, in: text))
+                }.first
+                guard let (page, range) = found, let window = pdf.view.window else { log("pdf \(words[0]): not found"); break }
+                func point(_ index: Int) -> NSPoint {
+                    let r = page.characterBounds(at: index)
+                    return pdf.view.convert(pdf.view.convert(NSPoint(x: r.midX, y: r.midY), from: page), to: nil)
+                }
+                let start = words[0] == "drag" ? point(range.location) : {
+                    let a = point(range.location), b = point(NSMaxRange(range) - 1)
+                    return NSPoint(x: (a.x + b.x) / 2, y: (a.y + b.y) / 2)
+                }()
+                let end = words[0] == "drag" ? point(NSMaxRange(range) - 1) : start
+                func event(_ type: NSEvent.EventType, _ at: NSPoint) -> NSEvent? {
+                    NSEvent.mouseEvent(with: type, location: at, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                       windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)
+                }
+                // The rest go in the queue first: PDFKit may follow the press itself.
+                if words[0] == "drag" {
+                    for step in 1...6 {
+                        let t = CGFloat(step) / 6
+                        if let e = event(.leftMouseDragged, NSPoint(x: start.x + (end.x - start.x) * t, y: start.y + (end.y - start.y) * t)) { NSApp.postEvent(e, atStart: false) }
+                    }
+                }
+                if let up = event(.leftMouseUp, end) { NSApp.postEvent(up, atStart: false) }
+                // Straight to the PDF view: a window in the background (as in a script) takes a
+                // click only as bringing it forward.
+                if let down = event(.leftMouseDown, start) { pdf.view.mouseDown(with: down) }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+                    log("pdf \(words[0]) \(value): selection=\(pdf.view.currentSelection?.string ?? "-") marks=\(pdf.allMarks().count) edits=\(pdf.edits)")
+                }
+            case "undo": pdf.undoMark(); log("pdf undo marks=\(pdf.allMarks().count) edits=\(pdf.edits)")
+            case "redo": pdf.redoMark(); log("pdf redo marks=\(pdf.allMarks().count) edits=\(pdf.edits)")
+            case "changes":
+                log("pdf changes unsaved=\(pdf.hasUnsavedChanges) edits=\(pdf.edits) saved=\(pdf.savedEdits) undo=\(pdf.marks.undoActionName) canUndo=\(pdf.marks.canUndo) tool=\(pdf.tool) signed=\(pdf.isSigned)")
+            case "savechanges":
+                pdf.saveChanges { ok in log("pdf savechanges ok=\(ok) unsaved=\(pdf.hasUnsavedChanges) marks=\(pdf.allMarks().count) file=\(pdf.fileURL?.path ?? "-")") }
+            case "printto":
+                pdf.print(toPDF: URL(fileURLWithPath: value))
+                log("pdf printto \(value) exists=\(FileManager.default.fileExists(atPath: value))")
             case "fill":
                 // pdf fill <field>=<text> — as if typed into that form field.
                 let parts = value.split(separator: "=", maxSplits: 1).map(String.init)
@@ -1678,6 +1770,9 @@ enum DebugHooks {
         case "quit":
             NSApp.terminate(nil)
             return
+        case "tryquit":
+            // tryquit — asks to quit and carries on with the script (to answer a card it raises).
+            NSApp.terminate(nil)
         default:
             log("unknown command: \(command)")
         }

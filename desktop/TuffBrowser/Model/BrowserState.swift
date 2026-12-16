@@ -504,6 +504,15 @@ final class BrowserState {
     /// ⇧⌘T (Reopen Closed Tab) keeps surfacing tabs closed by hand.
     func close(_ tab: Tab, force: Bool = false, recordClosed: Bool = true) {
         guard section(of: tab) != nil else { return }
+        // A PDF with marks or a form filled in: Save, Don't Save or Cancel first, on the tab itself.
+        if !force, let pdf = tab.pdf, pdf.hasUnsavedChanges {
+            if selectedTab !== tab { select(tab) }
+            Task { @MainActor [weak self, weak tab] in
+                guard await pdf.askToKeepChanges("close the tab"), let self, let tab else { return }
+                self.close(tab, force: force, recordClosed: recordClosed)
+            }
+            return
+        }
         if !force, tab.webView != nil {
             tab.requestClose { [weak self, weak tab] in
                 guard let self, let tab else { return }

@@ -137,6 +137,11 @@ private struct PDFToolbar: View {
                 .truncationMode(.middle)
                 .layoutPriority(-1)
                 .help(viewer.filename)
+            if viewer.edits != viewer.savedEdits {
+                SaveChangesButton(viewer: viewer)
+                    .padding(.leading, 6)
+                    .transition(.opacity.combined(with: .scale(scale: 0.9)))
+            }
             Spacer(minLength: 12)
 
             IconButton(symbol: "minus.magnifyingglass", size: 13, help: "Zoom Out (⌘−)", disabled: !ready) { viewer.zoomOut() }
@@ -149,6 +154,9 @@ private struct PDFToolbar: View {
                 if state.findVisible { state.focusFindField() } else { state.findVisible = true }
             }
             IconButton(symbol: "rotate.right", size: 13, help: "Rotate Clockwise", disabled: !ready) { viewer.rotate(clockwise: true) }
+            MarkupToolButton(viewer: viewer)
+                .opacity(ready ? 1 : 0.4)
+                .allowsHitTesting(ready)
             IconButton(symbol: "square.and.arrow.down", size: 13, help: "Download", disabled: !ready) { viewer.saveCopy() }
             IconButton(symbol: "printer", size: 13, help: "Print (⌘P)", disabled: !ready) { viewer.print() }
             DropdownButton(viewer: viewer, kind: .more) {
@@ -161,6 +169,72 @@ private struct PDFToolbar: View {
             .allowsHitTesting(ready)
         }
         .padding(.horizontal, 8)
+    }
+}
+
+/// The highlighter: a click turns the markup tool on or off (its colour shows under it); the
+/// arrow beside it opens the style, colour and saving.
+private struct MarkupToolButton: View {
+    @Environment(\.accent) private var accent
+    let viewer: PDFViewer
+    @State private var hovering = false
+
+    var body: some View {
+        let on = viewer.tool == .markup
+        HStack(spacing: 0) {
+            Button {
+                viewer.setTool(on ? .select : .markup)
+            } label: {
+                Image(systemName: viewer.markupStyle.symbol)
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(on ? accent : .primary.opacity(hovering ? 0.95 : 0.62))
+                    .frame(width: 26, height: 28)
+                    .overlay(alignment: .bottom) {
+                        Capsule().fill(viewer.markupColor.swatch).frame(width: 12, height: 3).offset(y: -3)
+                    }
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(SquishButtonStyle())
+            .help(on ? "Stop Marking Up Text" : "Mark Up Text: select text to \(viewer.markupStyle.title.lowercased()) it; click a mark to remove it")
+            .accessibilityLabel(Text("Mark Up Text"))
+            .accessibilityAddTraits(on ? .isSelected : [])
+            DropdownButton(viewer: viewer, kind: .markup) {
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 8, weight: .bold))
+                    .frame(width: 13, height: 28)
+            }
+            .help("Markup Style and Colour")
+        }
+        .background(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(on ? accent.opacity(0.16) : .primary.opacity(hovering ? 0.08 : 0))
+        )
+        .onHover { hovering = $0 }
+        .animation(.easeOut(duration: 0.15), value: hovering)
+    }
+}
+
+/// Shown while there are marks not yet saved: saves them into the file (a PDF on this Mac) or a
+/// copy in the downloads folder (one from the web).
+private struct SaveChangesButton: View {
+    @Environment(\.accent) private var accent
+    let viewer: PDFViewer
+
+    var body: some View {
+        Button {
+            viewer.saveChanges()
+        } label: {
+            Text(viewer.url.isFileURL ? "Save" : "Save a Copy")
+                .font(.system(size: 11.5, weight: .semibold))
+                .foregroundStyle(accent)
+                .padding(.horizontal, 9)
+                .frame(height: 22)
+                .background(Capsule().fill(accent.opacity(0.16)))
+                .contentShape(Capsule())
+        }
+        .buttonStyle(SquishButtonStyle(scale: 0.95))
+        .help(viewer.url.isFileURL ? "Save the changes into “\(viewer.filename)”" : "Save a copy with the changes to your downloads folder")
+        .fixedSize()
     }
 }
 
@@ -276,7 +350,7 @@ private struct PDFDropdownLayer: View {
         GeometryReader { geo in
             if let open = viewer.dropdown, let anchor = anchors[open] {
                 let button = geo[anchor]
-                let width: CGFloat = open == .more ? 268 : 196
+                let width: CGFloat = open == .more ? 268 : open == .markup ? 252 : 196
                 let x = open == .more
                     ? min(button.maxX - width, geo.size.width - width - 8)
                     : max(8, min(button.midX - width / 2, geo.size.width - width - 8))
@@ -303,6 +377,7 @@ private struct PDFDropdownLayer: View {
             switch kind {
             case .more: PDFMoreMenu(viewer: viewer)
             case .zoom: PDFZoomMenu(viewer: viewer)
+            case .markup: PDFMarkupMenu(viewer: viewer)
             }
         }
         .padding(5)
@@ -343,9 +418,10 @@ private struct PDFMoreMenu: View {
                 options: [
                     .init(id: "select", symbol: "character.cursor.ibeam", help: "Text Selection Tool"),
                     .init(id: "hand", symbol: "hand.raised", help: "Hand Tool"),
+                    .init(id: "markup", symbol: "highlighter", help: "Markup Tool: select text to mark it up"),
                 ],
-                selected: viewer.tool == .hand ? "hand" : "select"
-            ) { viewer.setTool($0 == "hand" ? .hand : .select) }
+                selected: viewer.tool == .hand ? "hand" : viewer.tool == .markup ? "markup" : "select"
+            ) { viewer.setTool($0 == "hand" ? .hand : $0 == "markup" ? .markup : .select) }
             SegmentRow(
                 title: "Scrolling",
                 options: [

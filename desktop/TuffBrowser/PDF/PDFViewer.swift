@@ -30,9 +30,11 @@ final class PDFViewer: NSObject {
     enum ZoomMode: Equatable { case auto, pageFit, pageWidth, custom }
     enum ScrollMode: String, CaseIterable { case page, vertical, horizontal }
     enum Spreads: String, CaseIterable { case none, odd, even }
-    enum Tool { case select, hand }
+    /// `markup`: a text selection made becomes a highlight (or underline, or strikethrough), and
+    /// a click on one takes it off (`PDFMarkup.swift`).
+    enum Tool { case select, hand, markup }
     enum SidebarPane { case pages, outline }
-    enum Dropdown: Hashable { case zoom, more }
+    enum Dropdown: Hashable { case zoom, more, markup }
 
     /// The PDF's address as the tab shows it (a `#page=` fragment included).
     let url: URL
@@ -61,6 +63,23 @@ final class PDFViewer: NSObject {
     /// Bumped when pages are rotated, so thumbnails redraw.
     var rotationGeneration = 0
     var hasOutline = false
+
+    // Markup (`PDFMarkup.swift`)
+    var markupStyle: MarkupStyle {
+        didSet { UserDefaults.standard.set(markupStyle.rawValue, forKey: Self.markupStyleKey) }
+    }
+    var markupColor: MarkupColor {
+        didSet { UserDefaults.standard.set(markupColor.rawValue, forKey: Self.markupColorKey) }
+    }
+    /// Marks made (and not undone) since the PDF opened, against `savedEdits`: unsaved while they differ.
+    var edits = 0
+    @ObservationIgnored var savedEdits = 0
+    /// Undo for marks, the viewer's own so ⌘Z in one PDF never reaches into another tab's.
+    @ObservationIgnored let marks = UndoManager()
+    /// The user has been told a signed PDF's signature won't match once marked, and went on.
+    @ObservationIgnored var markingAllowed = false
+    /// Save / Don't Save is on screen for this PDF (a second ⌘W doesn't ask again).
+    @ObservationIgnored var askingToKeep = false
 
     // Find
     private(set) var findQuery = ""
@@ -93,12 +112,14 @@ final class PDFViewer: NSObject {
     @ObservationIgnored private var isForm = false
     /// The form's values from just before the user first reached for a field, to tell whether
     /// anything was filled in (`formChanged`). Nil until then.
-    @ObservationIgnored private var formSnapshot: [String]?
+    @ObservationIgnored var formSnapshot: [String]?
     /// The password that unlocked the document, to protect a filled-in copy with it again.
     @ObservationIgnored private var password: String?
-    @ObservationIgnored private var writing = false
+    @ObservationIgnored var writing = false
 
     private static let sidebarKey = "pdf.sidebarVisible"
+    private static let markupStyleKey = "pdf.markupStyle"
+    private static let markupColorKey = "pdf.markupColor"
 
     init(url: URL, filename: String?, format: DocumentFormat = .pdf, tab: Tab?) {
         self.url = url
@@ -116,6 +137,9 @@ final class PDFViewer: NSObject {
         }
         let defaults = UserDefaults.standard
         sidebarVisible = defaults.object(forKey: Self.sidebarKey) as? Bool ?? false
+        markupStyle = defaults.string(forKey: Self.markupStyleKey).flatMap(MarkupStyle.init) ?? .highlight
+        markupColor = defaults.string(forKey: Self.markupColorKey).flatMap(MarkupColor.init) ?? .yellow
+        marks.groupsByEvent = false
         initialPage = Self.pageFragment(url)
         super.init()
         if format.isImage { image = ImageViewer(owner: self) }
@@ -244,6 +268,11 @@ final class PDFViewer: NSObject {
             withAnimation(Motion.quick) { phase = .failed("This file isn’t a PDF Tuff can read.") }
             return
         }
+        // Opened again after saving: the password that opened it still does.
+        if document.isLocked, let password, document.unlock(withPassword: password) {
+            present(document)
+            return
+        }
         if document.isLocked {
             self.document = document
             withAnimation(Motion.quick) { phase = .locked }
@@ -267,6 +296,9 @@ final class PDFViewer: NSObject {
             return CGPDFDictionaryGetDictionary(catalog, "AcroForm", &form)
         } ?? false
         formSnapshot = nil
+        marks.removeAllActions()
+        edits = 0
+        savedEdits = 0
         if !hasOutline, sidebarPane == .outline { sidebarPane = .pages }
         selectedPages = []
 
@@ -330,6 +362,7 @@ final class PDFViewer: NSObject {
         image?.close()
         image?.canvas.removeFromSuperview()
         document = nil
+        marks.removeAllActions()
         thumbnails.reset()
     }
 
@@ -392,6 +425,7 @@ final class PDFViewer: NSObject {
 
     func setTool(_ value: Tool) {
         tool = value
+        if value != .select { view.clearSelection() }
         view.handTool = value == .hand
         view.window?.invalidateCursorRects(for: view)
     }
@@ -586,15 +620,37 @@ final class PDFViewer: NSObject {
         operation.runModal(for: window, delegate: nil, didRun: nil, contextInfo: nil)
     }
 
+    #if DEBUG
+    /// Prints to a PDF file with no panel, as Print… would print (`pdf printto` in a debug script).
+    func print(toPDF file: URL) {
+        guard let document else { return }
+        let info = (NSPrintInfo.shared.copy() as? NSPrintInfo) ?? NSPrintInfo.shared
+        info.jobDisposition = .save
+        info.dictionary()[NSPrintInfo.AttributeKey.jobSavingURL] = file
+        guard let operation = document.printOperation(for: info, scalingMode: .pageScaleToFit, autoRotate: true) else { return }
+        operation.showsPrintPanel = false
+        operation.showsProgressPanel = false
+        operation.run()
+    }
+    #endif
+
     /// Saves the PDF to the downloads folder: copied from the file already on disk, or, with a
-    /// form filled in, the document as it is now.
+    /// form filled in or marks made, the document as it is now. For a PDF from the web that copy
+    /// is where its changes are kept (`saveChanges`); a file on this Mac keeps its own.
     func saveCopy() {
         guard fileURL != nil else { return }
+        if !url.isFileURL, hasUnsavedChanges { saveChanges(); return }
         withCurrentFile { [weak self] file, written in
             guard let self else { return }
             DownloadManager.shared.addLocalCopy(of: file, filename: self.filename, sourceURL: self.url, isPrivate: self.tab?.browser?.isPrivate ?? false)
             if written { PDFFiles.remove([file.deletingLastPathComponent()]) }
         }
+    }
+
+    /// Opens the document again from `file` (just saved over), on the page it was on.
+    func reopen(_ file: URL) {
+        initialPage = pageIndex
+        open(file: file)
     }
 
     // MARK: Filled-in forms
@@ -638,13 +694,24 @@ final class PDFViewer: NSObject {
     }
 
     /// The file to hand on (`body` runs on the main thread): the one on disk, or, with the form
-    /// filled in, the document written to a new file under the PDF's name (`written`), off the
-    /// main thread. A protected PDF stays protected: its password (the one that opened it) and
-    /// its restrictions go with it.
+    /// filled in or marks made (`hasUnsavedChanges`), the document written to a new file under
+    /// the PDF's name (`written`), off the main thread. A protected PDF stays protected: its
+    /// password (the one that opened it) and its restrictions go with it.
     func withCurrentFile(_ body: @escaping (_ file: URL, _ written: Bool) -> Void) {
         guard let fileURL else { return }
-        guard format.isPDF, formChanged, let document else { body(fileURL, false); return }
-        guard !writing else { return }
+        guard format.isPDF, hasUnsavedChanges, document != nil else { body(fileURL, false); return }
+        let destination = PDFFiles.directory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+            .appendingPathComponent(filename.lowercased().hasSuffix(".pdf") ? filename : filename + ".pdf")
+        writeDocument(to: destination) { ok in
+            if ok { body(destination, true) }
+        }
+    }
+
+    /// Writes the document as it is now to `destination` off the main thread; `done` gets whether
+    /// it worked, on the main thread. `temporary`: a copy of Tuff's own (its folder is made 0700,
+    /// and the file is kept like a download, `PDFFiles.secure`).
+    func writeDocument(to destination: URL, temporary: Bool = true, _ done: @escaping (Bool) -> Void) {
+        guard let document, !writing else { done(false); return }
         // Typing still in a field goes into the document first.
         if view.isEditingField { view.window?.makeFirstResponder(view) }
         var options: [PDFDocumentWriteOption: Any] = [:]
@@ -655,23 +722,22 @@ final class PDFViewer: NSObject {
             options[.ownerPasswordOption] = document.permissionsStatus == .owner ? (password ?? "") : UUID().uuidString
             options[.accessPermissionsOption] = NSNumber(value: Self.permissionsToWrite(keeping: document.accessPermissions.rawValue))
         }
-        let destination = PDFFiles.directory.appendingPathComponent(UUID().uuidString, isDirectory: true)
-            .appendingPathComponent(filename.lowercased().hasSuffix(".pdf") ? filename : filename + ".pdf")
         let source = url
         writing = true
         // Pages are drawn off the main thread already (thumbnails); writing reads them the same way.
-        DispatchQueue.global(qos: .userInitiated).async {
-            try? FileManager.default.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            if temporary {
+                try? FileManager.default.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            }
             let ok = document.write(to: destination, withOptions: options)
-            if ok { PDFFiles.secure(destination, source: source) }
-            DispatchQueue.main.async { [weak self] in
+            if ok, temporary { PDFFiles.secure(destination, source: source) }
+            DispatchQueue.main.async {
                 guard let self else { return }
                 self.writing = false
-                if ok {
-                    body(destination, true)
-                } else {
-                    self.tab?.browser?.show(Toast(symbol: "exclamationmark.triangle.fill", text: "Couldn’t save what was filled in"))
+                if !ok {
+                    self.tab?.browser?.show(Toast(symbol: "exclamationmark.triangle.fill", text: "Couldn’t save the changes"))
                 }
+                done(ok)
             }
         }
     }
@@ -712,7 +778,7 @@ final class PDFViewer: NSObject {
     /// Opens the file in Preview (a PDF) or the app that opens its kind (Pages, Word, Keynote…).
     /// A filled-in form goes as it is now.
     func openInApp() {
-        if format.isPDF, formChanged {
+        if format.isPDF, hasUnsavedChanges {
             withCurrentFile { [weak self] file, _ in self?.open(inApp: file) }
             return
         }
@@ -855,7 +921,7 @@ final class PDFViewer: NSObject {
     }
 
     @MainActor
-    private func ask(_ prompt: Prompt) async -> PromptResult {
+    func ask(_ prompt: Prompt) async -> PromptResult {
         var prompt = prompt
         prompt.browser = tab?.browser
         let result = await PromptPresenter.ask(prompt)
@@ -1087,6 +1153,10 @@ final class TuffPDFView: PDFView {
     }
     private var dragStart: (point: NSPoint, origin: NSPoint)?
     private var lastSize: CGSize = .zero
+    /// Where a press began with the markup tool on, and the mark it was on (a click there takes it off).
+    private var markPress: (point: NSPoint, mark: PDFAnnotation?)?
+    /// The text selected when the right-click menu opened (PDFKit may let go of it meanwhile).
+    private var menuSelection: PDFSelection?
 
     private var scrollView: NSScrollView? { documentView?.enclosingScrollView }
 
@@ -1118,6 +1188,17 @@ final class TuffPDFView: PDFView {
     override func mouseDown(with event: NSEvent) {
         viewer?.willInteract()
         if let tab = viewer?.tab { tab.browser?.pageWasClicked(tab) }
+        if let viewer, viewer.tool == .markup, event.clickCount == 1 {
+            let point = convert(event.locationInWindow, from: nil)
+            markPress = (point, viewer.mark(atViewPoint: point))
+            super.mouseDown(with: event)
+            // PDFKit follows the drag itself and takes the mouse-up with it (then the app's
+            // current event); otherwise `mouseUp` finishes.
+            if markPress != nil, let up = NSApp.currentEvent, up.type == .leftMouseUp {
+                finishMarkPress(at: up.locationInWindow)
+            }
+            return
+        }
         guard handTool, let clip = scrollView?.contentView else { return super.mouseDown(with: event) }
         dragStart = (event.locationInWindow, clip.bounds.origin)
         NSCursor.closedHand.set()
@@ -1139,6 +1220,11 @@ final class TuffPDFView: PDFView {
     }
 
     override func mouseUp(with event: NSEvent) {
+        if markPress != nil {
+            super.mouseUp(with: event)
+            finishMarkPress(at: event.locationInWindow)
+            return
+        }
         guard handTool, dragStart != nil else { return super.mouseUp(with: event) }
         dragStart = nil
         NSCursor.openHand.set()
@@ -1162,6 +1248,91 @@ final class TuffPDFView: PDFView {
 
     override func cursorUpdate(with event: NSEvent) {
         if handTool { NSCursor.openHand.set() } else { super.cursorUpdate(with: event) }
+    }
+
+    /// The press with the markup tool is over (`windowPoint`, where it ended): a click on a mark
+    /// takes it off; text selected becomes a mark.
+    private func finishMarkPress(at windowPoint: NSPoint) {
+        guard let press = markPress, let viewer else { return }
+        markPress = nil
+        let end = convert(windowPoint, from: nil)
+        let moved = hypot(end.x - press.point.x, end.y - press.point.y) > 3
+        if !moved, let mark = press.mark {
+            clearSelection()
+            viewer.removeMark(mark)
+            return
+        }
+        viewer.markSelection()
+    }
+
+    // MARK: Undo for marks
+
+    /// ⌘Z / ⇧⌘Z reach here while the PDF has the keyboard, and only when there's a mark to undo
+    /// or redo (otherwise they go on to the window as before).
+    @objc func undo(_ sender: Any?) { viewer?.undoMark() }
+    @objc func redo(_ sender: Any?) { viewer?.redoMark() }
+
+    override func responds(to selector: Selector!) -> Bool {
+        if selector == #selector(undo(_:)) { return viewer?.marks.canUndo ?? false }
+        if selector == #selector(redo(_:)) { return viewer?.marks.canRedo ?? false }
+        return super.responds(to: selector)
+    }
+
+    // MARK: Right-click
+
+    /// PDFKit's menu, with marking the selected text (or taking off the mark clicked) first.
+    override func menu(for event: NSEvent) -> NSMenu? {
+        let selection = currentSelection.flatMap { ($0.string ?? "").trimmed.isEmpty ? nil : $0.copy() as? PDFSelection }
+        menuSelection = selection
+        let menu = super.menu(for: event) ?? NSMenu()
+        guard let viewer, viewer.isPDFReady else { return menu }
+        // PDFKit's own markup items (its style picker, Remove, Add Note) would change the page
+        // behind Undo's back and never count as unsaved; Tuff's take their place.
+        for item in menu.items.reversed() {
+            let action = item.action.map(NSStringFromSelector) ?? ""
+            let viewName = item.view.map { String(describing: type(of: $0)) } ?? ""
+            if viewName.contains("Markup") || (action.hasPrefix("_") && ["Markup", "Note", "ighlight", "nderline", "trike"].contains { action.contains($0) }) {
+                menu.removeItem(item)
+            }
+        }
+        while let first = menu.items.first, first.isSeparatorItem { menu.removeItem(first) }
+        for index in stride(from: menu.items.count - 1, to: 0, by: -1)
+        where menu.items[index].isSeparatorItem && menu.items[index - 1].isSeparatorItem {
+            menu.removeItem(at: index)
+        }
+        var items: [NSMenuItem] = []
+        let point = convert(event.locationInWindow, from: nil)
+        if let mark = viewer.mark(atViewPoint: point) {
+            let item = NSMenuItem(title: "Remove \(PDFViewer.kindName(mark))", action: #selector(removeMarkItem(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = mark
+            item.image = NSImage(systemSymbolName: "eraser", accessibilityDescription: nil)
+            items.append(item)
+        }
+        if selection != nil {
+            for style in MarkupStyle.allCases {
+                let item = NSMenuItem(title: style.title, action: #selector(markItem(_:)), keyEquivalent: "")
+                item.target = self
+                item.representedObject = style.rawValue
+                let config = NSImage.SymbolConfiguration(paletteColors: [viewer.markupColor.color(for: .underline)])
+                item.image = NSImage(systemSymbolName: style.symbol, accessibilityDescription: nil)?.withSymbolConfiguration(config)
+                items.append(item)
+            }
+        }
+        guard !items.isEmpty else { return menu }
+        if !menu.items.isEmpty { items.append(.separator()) }
+        for (index, item) in items.enumerated() { menu.insertItem(item, at: index) }
+        return menu
+    }
+
+    @objc private func markItem(_ sender: NSMenuItem) {
+        guard let style = (sender.representedObject as? String).flatMap(MarkupStyle.init) else { return }
+        viewer?.markSelection(menuSelection, style: style)
+    }
+
+    @objc private func removeMarkItem(_ sender: NSMenuItem) {
+        guard let mark = sender.representedObject as? PDFAnnotation else { return }
+        viewer?.removeMark(mark)
     }
 
     /// The web address of the link under the mouse, if there is one.

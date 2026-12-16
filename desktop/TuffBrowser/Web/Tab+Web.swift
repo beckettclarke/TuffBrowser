@@ -130,6 +130,22 @@ extension Tab: WKNavigationDelegate {
             return
         }
         if isMainFrame { lastCleanedNavigationURL = nil }
+        // Leaving (or reloading) a PDF with marks or a form filled in: Save, Don't Save or Cancel
+        // first, then the same navigation again.
+        if isMainFrame, let pdf, pdf.hasUnsavedChanges, committingPDF != PDFViewer.key(url),
+           PDFViewer.key(pdf.url) != PDFViewer.key(url) || navigationAction.navigationType == .reload {
+            decisionHandler(.cancel, preferences)
+            let request = navigationAction.request
+            let type = navigationAction.navigationType
+            let item = type == .backForward
+                ? (webView.backForwardList.backList.reversed() + webView.backForwardList.forwardList).first { $0.url == url }
+                : nil
+            Task { @MainActor [weak self, weak webView] in
+                guard await pdf.askToKeepChanges("leave the PDF"), let self, let webView, self.pdf === pdf else { return }
+                if let item { webView.go(to: item) } else if type == .reload { self.reload() } else { webView.load(request) }
+            }
+            return
+        }
         // A main-frame navigation is now in flight; extensions read it as `pendingUrl` until it commits.
         if isMainFrame {
             pendingURL = url
