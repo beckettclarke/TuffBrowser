@@ -34,7 +34,7 @@ final class PDFViewer: NSObject {
     /// a click on one takes it off (`PDFMarkup.swift`). `note`: a click puts a note there (`PDFNotes.swift`).
     enum Tool { case select, hand, markup, note }
     enum SidebarPane { case pages, outline }
-    enum Dropdown: Hashable { case zoom, more, markup }
+    enum Dropdown: Hashable { case zoom, more, markup, signature }
 
     /// The PDF's address as the tab shows it (a `#page=` fragment included).
     let url: URL
@@ -80,6 +80,8 @@ final class PDFViewer: NSObject {
     @ObservationIgnored var markingAllowed = false
     /// Save / Don't Save is on screen for this PDF (a second ⌘W doesn't ask again).
     @ObservationIgnored var askingToKeep = false
+    /// Bumped when the saved signature is deleted, so the signature menu shows it gone.
+    var signatureGeneration = 0
 
     // Find
     private(set) var findQuery = ""
@@ -1157,6 +1159,19 @@ final class TuffPDFView: PDFView {
     private var markPress: (point: NSPoint, mark: PDFAnnotation?)?
     /// The text selected when the right-click menu opened (PDFKit may let go of it meanwhile).
     private var menuSelection: PDFSelection?
+    /// A signature being dragged: moved, or resized from its lower-right corner.
+    private var stampDrag: (stamp: PDFAnnotation, page: PDFPage, start: CGPoint, original: CGRect, resizing: Bool)?
+    /// How close to a signature's lower-right corner (in view points) a drag resizes it.
+    private static let resizeHandle: CGFloat = 12
+
+    /// The signature under `point` (view space), and whether the point is on its resize corner.
+    private func stamp(at point: NSPoint) -> (PDFAnnotation, PDFPage, Bool)? {
+        guard let viewer, let stamp = viewer.signature(atViewPoint: point), let page = stamp.page else { return nil }
+        let onPage = convert(point, to: page)
+        let handle = Self.resizeHandle / max(scaleFactor, 0.01)
+        let corner = onPage.x > stamp.bounds.maxX - handle && onPage.y < stamp.bounds.minY + handle
+        return (stamp, page, corner)
+    }
 
     private var scrollView: NSScrollView? { documentView?.enclosingScrollView }
 
@@ -1192,6 +1207,11 @@ final class TuffPDFView: PDFView {
         // tool, a click anywhere else on a page puts one there.
         if let viewer, viewer.isPDFReady, !handTool, event.clickCount == 1 {
             let point = convert(event.locationInWindow, from: nil)
+            if let (stamp, page, corner) = stamp(at: point) {
+                stampDrag = (stamp, page, convert(point, to: page), stamp.bounds, corner)
+                (corner ? NSCursor.frameResize(position: .bottomRight, directions: .all) : NSCursor.closedHand).set()
+                return
+            }
             if let note = viewer.note(atViewPoint: point) {
                 viewer.editNote(note)
                 return
@@ -1218,6 +1238,24 @@ final class TuffPDFView: PDFView {
     }
 
     override func mouseDragged(with event: NSEvent) {
+        if let drag = stampDrag {
+            let now = convert(convert(event.locationInWindow, from: nil), to: drag.page)
+            let dx = now.x - drag.start.x, dy = now.y - drag.start.y
+            let box = drag.page.bounds(for: .cropBox)
+            var bounds = drag.original
+            if drag.resizing {
+                // Wider or narrower from the corner, keeping its shape; the top left stays put.
+                let width = max(24, min(box.maxX - bounds.minX, drag.original.width + dx))
+                let height = width * drag.original.height / max(1, drag.original.width)
+                bounds = CGRect(x: bounds.minX, y: drag.original.maxY - height, width: width, height: height)
+            } else {
+                bounds.origin.x = min(max(box.minX, bounds.minX + dx), box.maxX - bounds.width)
+                bounds.origin.y = min(max(box.minY, bounds.minY + dy), box.maxY - bounds.height)
+            }
+            drag.stamp.bounds = bounds
+            annotationsChanged(on: drag.page)
+            return
+        }
         guard handTool, let start = dragStart, let scroll = scrollView else { return super.mouseDragged(with: event) }
         let clip = scroll.contentView
         let dx = event.locationInWindow.x - start.point.x
@@ -1233,6 +1271,12 @@ final class TuffPDFView: PDFView {
     }
 
     override func mouseUp(with event: NSEvent) {
+        if let drag = stampDrag {
+            stampDrag = nil
+            viewer?.setSignatureBounds(drag.stamp, to: drag.stamp.bounds, from: drag.original)
+            window?.invalidateCursorRects(for: self)
+            return
+        }
         if markPress != nil {
             super.mouseUp(with: event)
             finishMarkPress(at: event.locationInWindow)
@@ -1249,6 +1293,8 @@ final class TuffPDFView: PDFView {
         viewer?.hover(link: link(at: event))
         if handTool {
             NSCursor.openHand.set()
+        } else if let (_, _, corner) = stamp(at: convert(event.locationInWindow, from: nil)) {
+            (corner ? NSCursor.frameResize(position: .bottomRight, directions: .all) : NSCursor.openHand).set()
         } else if viewer?.tool == .note {
             NSCursor.crosshair.set()
         } else {
@@ -1323,7 +1369,13 @@ final class TuffPDFView: PDFView {
         }
         var items: [NSMenuItem] = []
         let point = convert(event.locationInWindow, from: nil)
-        if let note = viewer.note(atViewPoint: point) {
+        if let stamp = viewer.signature(atViewPoint: point) {
+            let item = NSMenuItem(title: "Delete Signature", action: #selector(removeMarkItem(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = stamp
+            item.image = NSImage(systemSymbolName: "trash", accessibilityDescription: nil)
+            items.append(item)
+        } else if let note = viewer.note(atViewPoint: point) {
             for (title, action, symbol) in [("Edit Note…", #selector(editNoteItem(_:)), "pencil"), ("Delete Note", #selector(deleteNoteItem(_:)), "trash")] {
                 let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
                 item.target = self

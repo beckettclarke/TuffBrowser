@@ -136,6 +136,7 @@ extension PDFViewer {
         case "Underline": "Underline"
         case "StrikeOut": "Strikethrough"
         case "FreeText", "Text": "Note"
+        case "Stamp": "Signature"
         default: "Highlight"
         }
     }

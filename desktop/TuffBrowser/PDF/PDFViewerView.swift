@@ -160,6 +160,15 @@ private struct PDFToolbar: View {
             NoteToolButton(viewer: viewer)
                 .opacity(ready ? 1 : 0.4)
                 .allowsHitTesting(ready)
+            DropdownButton(viewer: viewer, kind: .signature) {
+                Image(systemName: "signature")
+                    .font(.system(size: 13, weight: .medium))
+                    .frame(width: 28, height: 28)
+            }
+            .help("Signature: put your handwritten signature on the page")
+            .accessibilityLabel(Text("Signature"))
+            .opacity(ready ? 1 : 0.4)
+            .allowsHitTesting(ready)
             IconButton(symbol: "square.and.arrow.down", size: 13, help: "Download", disabled: !ready) { viewer.saveCopy() }
             IconButton(symbol: "printer", size: 13, help: "Print (⌘P)", disabled: !ready) { viewer.print() }
             DropdownButton(viewer: viewer, kind: .more) {
@@ -383,7 +392,7 @@ private struct PDFDropdownLayer: View {
         GeometryReader { geo in
             if let open = viewer.dropdown, let anchor = anchors[open] {
                 let button = geo[anchor]
-                let width: CGFloat = open == .more ? 268 : open == .markup ? 252 : 196
+                let width: CGFloat = open == .more ? 268 : open == .markup || open == .signature ? 252 : 196
                 let x = open == .more
                     ? min(button.maxX - width, geo.size.width - width - 8)
                     : max(8, min(button.midX - width / 2, geo.size.width - width - 8))
@@ -411,6 +420,7 @@ private struct PDFDropdownLayer: View {
             case .more: PDFMoreMenu(viewer: viewer)
             case .zoom: PDFZoomMenu(viewer: viewer)
             case .markup: PDFMarkupMenu(viewer: viewer)
+            case .signature: PDFSignatureMenu(viewer: viewer)
             }
         }
         .padding(5)

@@ -53,6 +53,9 @@ struct Prompt: Identifiable {
     var destructive = false
     /// Edited in place while the card is up; `PromptResult.fields` has what was typed.
     var fields: [Field] = []
+    /// Content of the asker's own below the text and fields (the PDF viewer's signature pad); it
+    /// keeps its state in a model the asker holds.
+    var accessory: AnyView?
     /// A checkbox beside the buttons (e.g. "Don’t ask again"); nil for none.
     var checkbox: String?
     var checked = false
@@ -278,6 +281,10 @@ struct PromptCard: View {
                         PromptField(prompt: prompt, index: index)
                     }
                 }
+            }
+
+            if let accessory = prompt.accessory {
+                accessory
             }
 
             if !prompt.choices.isEmpty {

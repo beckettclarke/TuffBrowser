@@ -679,6 +679,46 @@ enum DebugHooks {
                     }
                 }
                 log("pdf \(words[0]) notes=\(pdf.allNotes().count) edits=\(pdf.edits)")
+            // Signatures: pdf sigmenu, pdf sigdraw (the drawing card), pdf sigtest (a made-up
+            // signature, saved and placed), pdf sigplace (the saved one), pdf sigs,
+            // pdf sigdrag <n> <dx> <dy> [corner] (a real drag of it, in view points), pdf sigforget
+            case "sigmenu": pdf.dropdown = .signature
+            case "sigdraw": pdf.drawSignature()
+            case "sigtest":
+                let pad = SignaturePadModel()
+                pad.strokes = [(0...40).map { i in CGPoint(x: 30 + Double(i) * 7, y: 80 - 30 * sin(Double(i) / 4)) },
+                               [CGPoint(x: 60, y: 100), CGPoint(x: 280, y: 95)]]
+                if let image = pad.image().flatMap(PDFSignature.normalized) {
+                    SavedSignature.save(image)
+                    pdf.whenMarkingAllowed { pdf.placeSignature(image) }
+                }
+                log("pdf sigtest saved=\(SavedSignature.exists) sigs=\(pdf.allSignatures().count) edits=\(pdf.edits)")
+            case "sigplace":
+                if let image = SavedSignature.load() { pdf.whenMarkingAllowed { pdf.placeSignature(image) } }
+                log("pdf sigplace saved=\(SavedSignature.exists) sigs=\(pdf.allSignatures().count)")
+            case "sigforget":
+                SavedSignature.delete()
+                log("pdf sigforget saved=\(SavedSignature.exists)")
+            case "sigs":
+                log("pdf sigs saved=\(SavedSignature.exists) \(pdf.allSignatures().map { "\($0.type ?? "-")@p\(($0.page.flatMap { pdf.document?.index(for: $0) } ?? -1) + 1) \(Int($0.bounds.minX)),\(Int($0.bounds.minY)) \(Int($0.bounds.width))x\(Int($0.bounds.height))" })")
+            case "sigdrag":
+                let parts = value.split(separator: " ").map(String.init)
+                let sigs = pdf.allSignatures()
+                guard parts.count >= 3, let n = Int(parts[0]), sigs.indices.contains(n - 1), let page = sigs[n - 1].page,
+                      let dx = Double(parts[1]), let dy = Double(parts[2]), let window = pdf.view.window else { log("pdf sigdrag: bad arguments"); break }
+                let b = sigs[n - 1].bounds
+                let onPage = parts.count > 3 ? CGPoint(x: b.maxX - 1, y: b.minY + 1) : CGPoint(x: b.midX, y: b.midY)
+                let start = pdf.view.convert(pdf.view.convert(onPage, from: page), to: nil)
+                func event(_ type: NSEvent.EventType, _ at: NSPoint) -> NSEvent? {
+                    NSEvent.mouseEvent(with: type, location: at, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber,
+                                       context: nil, eventNumber: 0, clickCount: 1, pressure: 1)
+                }
+                let end = NSPoint(x: start.x + dx, y: start.y + dy)
+                if let e = event(.leftMouseDown, start) { pdf.view.mouseDown(with: e) }
+                if let e = event(.leftMouseDragged, NSPoint(x: start.x + dx / 2, y: start.y + dy / 2)) { pdf.view.mouseDragged(with: e) }
+                if let e = event(.leftMouseDragged, end) { pdf.view.mouseDragged(with: e) }
+                if let e = event(.leftMouseUp, end) { pdf.view.mouseUp(with: e) }
+                log("pdf sigdrag \(Int(sigs[n - 1].bounds.minX)),\(Int(sigs[n - 1].bounds.minY)) \(Int(sigs[n - 1].bounds.width))x\(Int(sigs[n - 1].bounds.height)) undo=\(pdf.marks.undoActionName) edits=\(pdf.edits)")
             case "undo": pdf.undoMark(); log("pdf undo marks=\(pdf.allMarks().count) edits=\(pdf.edits)")
             case "redo": pdf.redoMark(); log("pdf redo marks=\(pdf.allMarks().count) edits=\(pdf.edits)")
             case "changes":

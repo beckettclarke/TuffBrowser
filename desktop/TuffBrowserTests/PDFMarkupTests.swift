@@ -225,3 +225,126 @@ final class PDFMarkupTests: XCTestCase {
         XCTAssertTrue(notes.allSatisfy(\.shouldPrint))
     }
 }
+
+/// Signatures: a picture on the page that is written into the PDF and moves with Undo, and the
+/// saved one sealed on disk.
+final class PDFSignatureTests: XCTestCase {
+    private var folder: URL!
+    private var savedFolder: URL!
+
+    override func setUpWithError() throws {
+        folder = FileManager.default.temporaryDirectory.appendingPathComponent("tuff-pdfsig-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        savedFolder = SavedSignature.folder
+        SavedSignature.folder = folder
+    }
+
+    override func tearDown() {
+        SavedSignature.folder = savedFolder
+        try? FileManager.default.removeItem(at: folder)
+    }
+
+    private func signature() throws -> CGImage {
+        let pad = SignaturePadModel()
+        pad.strokes = [(0...60).map { CGPoint(x: 20 + Double($0) * 5, y: 70 - 25 * sin(Double($0) / 5)) }]
+        return try XCTUnwrap(pad.image().flatMap(PDFSignature.normalized))
+    }
+
+    /// The share of dark pixels in `rect` of the page as drawn.
+    private func ink(in rect: CGRect, of page: PDFPage) -> Double {
+        let box = page.bounds(for: .mediaBox)
+        let space = CGColorSpace(name: CGColorSpace.sRGB)!
+        let context = CGContext(data: nil, width: Int(box.width), height: Int(box.height), bitsPerComponent: 8, bytesPerRow: 0,
+                                space: space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        context.setFillColor(.white)
+        context.fill(box)
+        page.draw(with: .mediaBox, to: context)
+        let data = context.makeImage()!.dataProvider!.data! as Data
+        var dark = 0, all = 0
+        for y in Int(rect.minY)..<Int(rect.maxY) {
+            for x in Int(rect.minX)..<Int(rect.maxX) {
+                // Rows run from the top in the bitmap.
+                let i = (Int(box.height) - 1 - y) * context.bytesPerRow + x * 4
+                all += 1
+                if data[i] < 128 && data[i + 1] < 128 && data[i + 2] < 160 { dark += 1 }
+            }
+        }
+        return Double(dark) / Double(max(all, 1))
+    }
+
+    func testSignatureIsWrittenIntoThePDFAndMovesWithUndo() throws {
+        let file = folder.appendingPathComponent("text.pdf")
+        try PDFMarkupTests.textPDF().write(to: file)
+        let viewer = PDFViewer(url: URL(string: "https://example.com/text.pdf")!, filename: "text.pdf", tab: nil)
+        viewer.open(file: file)
+        defer { viewer.close() }
+        let stamp = try XCTUnwrap(viewer.placeSignature(try signature()))
+        let placed = stamp.bounds
+        XCTAssertEqual(placed.width, 160, accuracy: 0.5)
+        XCTAssertTrue(viewer.hasUnsavedChanges)
+
+        let moved = placed.offsetBy(dx: -40, dy: -200)
+        viewer.setSignatureBounds(stamp, to: moved)
+        XCTAssertEqual(viewer.marks.undoActionName, "Move Signature")
+        viewer.undoMark()
+        XCTAssertEqual(stamp.bounds, placed)
+        viewer.redoMark()
+        XCTAssertEqual(stamp.bounds, moved)
+
+        let done = expectation(description: "written")
+        var written: URL?
+        viewer.withCurrentFile { url, _ in written = url; done.fulfill() }
+        wait(for: [done], timeout: 20)
+        let copy = try XCTUnwrap(written)
+        defer { try? FileManager.default.removeItem(at: copy.deletingLastPathComponent()) }
+        let page = try XCTUnwrap(PDFDocument(url: copy)?.page(at: 0))
+        let stamps = page.annotations.filter { $0.type == "Stamp" }
+        XCTAssertEqual(stamps.count, 1)
+        let back = stamps.first?.bounds ?? .zero
+        XCTAssertEqual(back.minX, moved.minX, accuracy: 0.01)
+        XCTAssertEqual(back.minY, moved.minY, accuracy: 0.01)
+        XCTAssertEqual(back.width, moved.width, accuracy: 0.01)
+        XCTAssertEqual(back.height, moved.height, accuracy: 0.01)
+        XCTAssertTrue(stamps.first?.shouldPrint ?? false)
+        // The picture itself is in the file: ink where the signature is, none where it was.
+        XCTAssertGreaterThan(ink(in: moved, of: page), 0.02)
+        XCTAssertEqual(ink(in: placed, of: page), 0, accuracy: 0.001)
+    }
+
+    func testSavedSignatureIsSealedAndDeletable() throws {
+        XCTAssertFalse(SavedSignature.exists)
+        let image = try signature()
+        SavedSignature.save(image)
+        XCTAssertTrue(SavedSignature.exists)
+        let sealed = try Data(contentsOf: folder.appendingPathComponent("signature.sealed"))
+        XCTAssertNil(NSImage(data: sealed), "not readable as a picture on disk")
+        let attributes = try FileManager.default.attributesOfItem(atPath: folder.appendingPathComponent("signature.sealed").path)
+        XCTAssertEqual((attributes[.posixPermissions] as? NSNumber)?.intValue, 0o600)
+        let back = try XCTUnwrap(SavedSignature.load())
+        XCTAssertEqual(back.width, image.width)
+        XCTAssertEqual(back.height, image.height)
+
+        SavedSignature.delete()
+        XCTAssertFalse(SavedSignature.exists)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: folder.appendingPathComponent("signature.key").path))
+        XCTAssertNil(SavedSignature.load())
+    }
+
+    func testPictureOfSignatureLosesItsPaper() throws {
+        // Dark ink on off-white paper.
+        let space = CGColorSpace(name: CGColorSpace.sRGB)!
+        let context = CGContext(data: nil, width: 400, height: 200, bitsPerComponent: 8, bytesPerRow: 0, space: space,
+                                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        context.setFillColor(CGColor(srgbRed: 0.95, green: 0.94, blue: 0.9, alpha: 1))
+        context.fill(CGRect(x: 0, y: 0, width: 400, height: 200))
+        context.setStrokeColor(CGColor(srgbRed: 0.05, green: 0.05, blue: 0.2, alpha: 1))
+        context.setLineWidth(6)
+        context.move(to: CGPoint(x: 100, y: 80))
+        context.addLine(to: CGPoint(x: 300, y: 120))
+        context.strokePath()
+        let result = try XCTUnwrap(PDFSignature.fromPicture(context.makeImage()!))
+        XCTAssertLessThan(result.width, 240, "cropped to the ink")
+        let data = result.dataProvider!.data! as Data
+        XCTAssertEqual(data[3], 0, "the paper's corner is see-through")
+    }
+}

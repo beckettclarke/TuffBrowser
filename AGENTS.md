@@ -282,7 +282,7 @@ Examples:
   holding the items the user switched on (`BackupItem`). Each item lists the Application Support files it
   owns in `BackupItem.paths`: **a new data file in `Paths.appSupport` needs adding there** or it won't be
   backed up. Cookies are read through `WKHTTPCookieStore` (`cookies.json`); site storage, extension page
-  storage, the Sync sign-in and `session-cookies.sealed` are deliberately not included.
+  storage, the Sync sign-in, `session-cookies.sealed` and the saved PDF signature (`signature.sealed`) are deliberately not included.
 - Restore is staged in `PendingRestore/` and applied at the next launch (`AppDelegate.applicationWillFinishLaunching`,
   before anything reads the files; settings and cookies apply once the app is up), then Tuff relaunches
   itself. Replaced files are kept in `Before Restore/`. Never swap files under the running app: it writes
