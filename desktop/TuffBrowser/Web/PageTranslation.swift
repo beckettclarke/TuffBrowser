@@ -297,13 +297,34 @@ extension Tab {
         let engine: PageTranslation.Engine
         if status == .installed {
             engine = .device
-        } else if automatically, let keep = keepTranslating {
+        } else if automatically, let keep = keepTranslating,
+                  Self.mayFollow(keep.engine, from: keep.site, to: url, incognito: browser?.isPrivate ?? false) {
             engine = keep.engine
         } else {
-            guard let chosen = await chooseEngine(source: source, target: target, canDownload: status == .supported) else { return }
+            guard let chosen = await chooseEngine(source: source, target: target, canDownload: status == .supported) else {
+                // Declined on a page the tab moved on to: stop following along.
+                if automatically { keepTranslating = nil }
+                return
+            }
             engine = chosen
         }
         startTranslation(PageTranslation(source: source, target: target, engine: engine, announce: !automatically))
+    }
+
+    /// Whether a page the tab moved on to may be translated with the engine used for the one
+    /// before, without asking. This Mac's engine always; Google only on the same site, and never
+    /// in Incognito, where every page asks. (`chooseEngine` still sends a page to Google without
+    /// asking when Settings say to use Google, outside Incognito.)
+    static func mayFollow(_ engine: PageTranslation.Engine, from site: String?, to url: URL?, incognito: Bool) -> Bool {
+        guard engine == .google else { return true }
+        guard !incognito, let site, let current = translationSite(url) else { return false }
+        return site == current
+    }
+
+    /// The site (registrable domain) a page is on, for following a Google translation.
+    static func translationSite(_ url: URL?) -> String? {
+        guard let host = url?.host(percentEncoded: false), !host.isEmpty else { return nil }
+        return PublicSuffix.registrableDomain(of: host) ?? host
     }
 
     /// The language isn't on this Mac: download it, or use Google? Settings can answer for
@@ -416,7 +437,7 @@ extension Tab {
         let stream = AsyncStream<Void> { translationMore = $0 }
         do {
             // Pages the tab goes to next follow along, even before this one is done.
-            keepTranslating = (run.source, run.target, run.engine)
+            keepTranslating = (run.source, run.target, run.engine, Self.translationSite(url))
             try await translateNewText(in: webView, engine: run.engine, with: translate)
             guard translation?.id == id else { return }
             translation?.phase = .translated

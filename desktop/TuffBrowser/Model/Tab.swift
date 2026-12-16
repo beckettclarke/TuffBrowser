@@ -200,7 +200,7 @@ final class Tab: NSObject, Identifiable {
     @ObservationIgnored var pendingLogin: CapturedLogin?
     @ObservationIgnored var pendingLoginShowing = false
     /// Pages this tab goes to in `source` are translated too, until Show Original.
-    @ObservationIgnored var keepTranslating: (source: Locale.Language, target: Locale.Language, engine: PageTranslation.Engine)?
+    @ObservationIgnored var keepTranslating: (source: Locale.Language, target: Locale.Language, engine: PageTranslation.Engine, site: String?)?
     /// A Google translation in progress (one on this Mac runs in `TranslationHost`).
     @ObservationIgnored var translationRun: Task<Void, Never>?
     /// Told when the translated page adds text (`PageTranslator`).
