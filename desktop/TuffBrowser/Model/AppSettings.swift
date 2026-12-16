@@ -290,6 +290,8 @@ struct PrivacySettings: Codable, Equatable {
     var blockAds = true
     /// Sites (and their subdomains) the blocker leaves alone.
     var adBlockAllowlist: [String] = []
+    /// Regional filter lists switched on (`ContentBlocker.regionalLists` ids). None by default.
+    var regionalFilterLists: [String] = []
     /// Global Privacy Control: `Sec-GPC: 1` and `navigator.globalPrivacyControl` (`GlobalPrivacyControl`).
     var globalPrivacyControl = false
     /// Send anonymous usage counts (`Analytics`).
@@ -317,6 +319,7 @@ extension PrivacySettings {
         blockLocationRequests = try c.decodeIfPresent(Bool.self, forKey: .blockLocationRequests) ?? d.blockLocationRequests
         blockAds = try c.decodeIfPresent(Bool.self, forKey: .blockAds) ?? d.blockAds
         adBlockAllowlist = try c.decodeIfPresent([String].self, forKey: .adBlockAllowlist) ?? d.adBlockAllowlist
+        regionalFilterLists = try c.decodeIfPresent([String].self, forKey: .regionalFilterLists) ?? d.regionalFilterLists
         globalPrivacyControl = try c.decodeIfPresent(Bool.self, forKey: .globalPrivacyControl) ?? d.globalPrivacyControl
         shareUsageStats = try c.decodeIfPresent(Bool.self, forKey: .shareUsageStats) ?? d.shareUsageStats
     }
@@ -512,7 +515,8 @@ final class AppSettings {
                     if let view = tab.webView { WebEngine.applyLiveSettings(to: view) }
                 }
             }
-            if privacy.blockAds != oldValue.blockAds || privacy.adBlockAllowlist != oldValue.adBlockAllowlist {
+            if privacy.blockAds != oldValue.blockAds || privacy.adBlockAllowlist != oldValue.adBlockAllowlist
+                || privacy.regionalFilterLists != oldValue.regionalFilterLists {
                 ContentBlocker.shared.settingsChanged()
             }
             if privacy.globalPrivacyControl != oldValue.globalPrivacyControl { GlobalPrivacyControl.settingChanged() }

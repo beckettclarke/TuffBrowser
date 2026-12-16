@@ -22,18 +22,18 @@ import Foundation
 enum GenericHiding {
     /// Where a selector with exceptions applies: on `included` (`*` for every site) and its
     /// subdomains, except on `excluded` and theirs.
-    struct Variant: Equatable {
+    struct Variant: Equatable, Codable {
         var included: String
         var excluded: [String]
     }
 
-    struct Entry: Equatable {
+    struct Entry: Equatable, Codable {
         var selector: String
         /// nil: on every site.
         var variants: [Variant]?
     }
 
-    struct Rules: Equatable {
+    struct Rules: Equatable, Codable {
         /// `.class` and `#id` selectors that apply everywhere, as the lists write them.
         var simple: [String] = []
         /// Every other selector the script can look up, under its key: the class or id it starts
@@ -49,6 +49,18 @@ enum GenericHiding {
         var pageExceptions: [String] = []
 
         var isEmpty: Bool { simple.isEmpty && keyed.isEmpty }
+
+        /// Another list's rules added to these (a regional list's, `ContentBlocker`), for one script.
+        func merging(_ other: Rules) -> Rules {
+            var out = self
+            let simple = Set(out.simple)
+            out.simple += other.simple.filter { !simple.contains($0) }
+            out.keyed.merge(other.keyed) { $0 + $1 }
+            out.hideOffHosts = Array(Set(out.hideOffHosts + other.hideOffHosts)).sorted()
+            out.hideOffURLs += other.hideOffURLs.filter { !out.hideOffURLs.contains($0) }
+            out.pageExceptions += other.pageExceptions.filter { !out.pageExceptions.contains($0) }
+            return out
+        }
     }
 
     struct Partition: Equatable {

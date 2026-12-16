@@ -975,6 +975,17 @@ enum DebugHooks {
                 ContentBlocker.shared.toggleAllowed(host: host, reloading: state.selectedTab)
             }
             log("blocker enabled=\(AppSettings.shared.privacy.blockAds) allowed=\(AppSettings.shared.privacy.adBlockAllowlist)")
+        case "regional":
+            // regional on|off <id> | status — a regional filter list (Settings → Privacy).
+            let words = argument.split(separator: " ").map(String.init)
+            var privacy = AppSettings.shared.privacy
+            if words.count == 2 {
+                privacy.regionalFilterLists.removeAll { $0 == words[1] }
+                if words[0] == "on" { privacy.regionalFilterLists.append(words[1]) }
+                AppSettings.shared.privacy = privacy
+            }
+            let status = RegionalListsStatus.shared
+            log("regional on=\(AppSettings.shared.privacy.regionalFilterLists) building=\(status.building.sorted()) failed=\(status.failed.sorted()) records=\(ContentBlocker.shared.regionalRecords.mapValues(\.identifiers)) suggested=\(ContentBlocker.suggestedRegionalLists().map(\.id))")
         case "myfilters":
             // myfilters set <rules, lines split by \n> | status — the user's own rules (Settings → Privacy).
             let filters = UserFilters.shared

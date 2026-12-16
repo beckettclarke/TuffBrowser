@@ -1,6 +1,54 @@
 import AppKit
 import SwiftUI
 
+/// Settings → Privacy & Security → Lists for other languages: the regional filter lists, all off
+/// until switched on. The ones for the Mac's languages come first, marked; the rest are a click away.
+struct RegionalListsGroup: View {
+    @Environment(AppSettings.self) private var settings
+    @State private var showAll = false
+
+    var body: some View {
+        let suggested = ContentBlocker.suggestedRegionalLists()
+        let on = Set(settings.privacy.regionalFilterLists)
+        let others = ContentBlocker.regionalLists.filter { list in !suggested.contains { $0.id == list.id } }
+        let shown = suggested + others.filter { showAll || on.contains($0.id) }
+        let hidden = others.count - others.filter { on.contains($0.id) }.count
+        SettingsGroup(
+            title: "Lists for other languages",
+            footer: "Extra rules for sites in other languages, kept by the people named. Off until you switch one on; each is fetched and updated like the lists above."
+        ) {
+            ForEach(shown, id: \.id) { list in
+                SwitchRow(title: list.name, detail: detail(list, suggested: suggested.contains { $0.id == list.id }), isOn: binding(list.id))
+            }
+            if !showAll, hidden > 0 {
+                SettingsRow(title: "\(hidden) more \(hidden == 1 ? "language" : "languages")") {
+                    Button("Show All") { withAnimation(Motion.snappy) { showAll = true } }
+                        .buttonStyle(TuffButtonStyle(kind: .plain))
+                }
+            }
+        }
+    }
+
+    private func detail(_ list: ContentBlocker.FilterList, suggested: Bool) -> String {
+        let status = RegionalListsStatus.shared
+        if status.building.contains(list.id) { return "\(list.source) · fetching and compiling…" }
+        if status.failed.contains(list.id) { return "\(list.source) · couldn’t be fetched; trying again later" }
+        return suggested ? "\(list.source) · for your Mac’s language" : list.source
+    }
+
+    private func binding(_ id: String) -> Binding<Bool> {
+        Binding(
+            get: { settings.privacy.regionalFilterLists.contains(id) },
+            set: { on in
+                var privacy = settings.privacy
+                privacy.regionalFilterLists.removeAll { $0 == id }
+                if on { privacy.regionalFilterLists.append(id) }
+                settings.privacy = privacy
+            }
+        )
+    }
+}
+
 /// Settings → Privacy & Security → My filter rules: the user's own rules (`UserFilters`), typed or
 /// pasted into one editor and applied with the button or on leaving the editor, never on each key
 /// press. Lines Tuff can't use are listed with their number and why.

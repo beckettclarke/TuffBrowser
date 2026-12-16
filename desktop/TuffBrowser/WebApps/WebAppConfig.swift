@@ -147,9 +147,11 @@ enum WebAppMode {
         }
         let source = URL(fileURLWithPath: app.hostDataDir).appendingPathComponent("ContentBlocker", isDirectory: true)
         let target = app.dataDir.appendingPathComponent("ContentBlocker", isDirectory: true)
+        // The newest of the records of what was compiled: the built-in lists, the regional ones, the user's own.
         func stamp(_ folder: URL) -> Date? {
-            (try? folder.appendingPathComponent("compiled.json").resourceValues(forKeys: [.contentModificationDateKey]))?
-                .contentModificationDate
+            ["compiled.json", "regional.json", "my-filters.json"].compactMap {
+                (try? folder.appendingPathComponent($0).resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
+            }.max()
         }
         guard let hostStamp = stamp(source) else { return }
         if let ours = stamp(target), ours >= hostStamp { return }

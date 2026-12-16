@@ -1160,6 +1160,8 @@ struct PrivacyPage: View {
                 }
             }
 
+            RegionalListsGroup()
+
             MyFiltersGroup()
 
             SettingsGroup(title: "Security") {

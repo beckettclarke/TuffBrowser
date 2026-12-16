@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import Observation
 import WebKit
 
 /// Tuff's built-in ad and tracker blocker.
@@ -18,6 +19,10 @@ final class ContentBlocker {
         let id: String
         let name: String
         let url: URL
+        /// Languages (ISO 639-1) whose sites a regional list is for.
+        var languages: [String] = []
+        /// Who keeps a regional list.
+        var source = ""
     }
 
     /// Roughly uBlock Origin's default selection.
@@ -48,6 +53,57 @@ final class ContentBlocker {
             url: URL(string: "https://secure.fanboy.co.nz/fanboy-cookiemonster.txt")!
         ),
     ]
+
+    /// Lists for sites in other languages, off unless the user turns one on (Settings → Privacy).
+    /// Each is compiled into lists of its own; its generic hiding by class and id joins the
+    /// built-in lists' in the one script (`GenericHiding`). The ones uBlock Origin offers.
+    static let regionalLists: [FilterList] = [
+        FilterList(id: "de", name: "German", url: URL(string: "https://easylist.to/easylistgermany/easylistgermany.txt")!,
+                   languages: ["de", "lb", "rm"], source: "EasyList Germany"),
+        FilterList(id: "fr", name: "French", url: URL(string: "https://filters.adtidy.org/extension/ublock/filters/16.txt")!,
+                   languages: ["fr", "br", "oc"], source: "AdGuard French"),
+        FilterList(id: "es", name: "Spanish", url: URL(string: "https://easylist-downloads.adblockplus.org/easylistspanish.txt")!,
+                   languages: ["es", "ca", "gl", "eu"], source: "EasyList Spanish"),
+        FilterList(id: "es-pt", name: "Spanish and Portuguese", url: URL(string: "https://filters.adtidy.org/extension/ublock/filters/9.txt")!,
+                   languages: ["es", "pt"], source: "AdGuard Spanish/Portuguese"),
+        FilterList(id: "it", name: "Italian", url: URL(string: "https://easylist-downloads.adblockplus.org/easylistitaly.txt")!,
+                   languages: ["it"], source: "EasyList Italy"),
+        FilterList(id: "nl", name: "Dutch", url: URL(string: "https://filters.adtidy.org/extension/ublock/filters/8.txt")!,
+                   languages: ["nl", "fy", "af"], source: "AdGuard Dutch"),
+        FilterList(id: "pl", name: "Polish", url: URL(string: "https://raw.githubusercontent.com/MajkiIT/polish-ads-filter/master/polish-adblock-filters/adblock.txt")!,
+                   languages: ["pl"], source: "Polish Filters"),
+        FilterList(id: "cs", name: "Czech and Slovak", url: URL(string: "https://raw.githubusercontent.com/tomasko126/easylistczechandslovak/master/filters.txt")!,
+                   languages: ["cs", "sk"], source: "EasyList Czech and Slovak"),
+        FilterList(id: "nordic", name: "Norwegian, Danish and Icelandic", url: URL(string: "https://raw.githubusercontent.com/DandelionSprout/adfilt/master/NorwegianList.txt")!,
+                   languages: ["nb", "nn", "no", "da", "is", "fo"], source: "Dandelion Sprout’s Nordic Filters"),
+        FilterList(id: "sv", name: "Swedish", url: URL(string: "https://raw.githubusercontent.com/lassekongo83/Frellwits-filter-lists/master/Frellwits-Swedish-Filter.txt")!,
+                   languages: ["sv"], source: "Frellwit’s Swedish Filter"),
+        FilterList(id: "ru", name: "Russian", url: URL(string: "https://raw.githubusercontent.com/easylist/ruadlist/master/RuAdList-uBO.txt")!,
+                   languages: ["ru", "be", "kk", "uz"], source: "RU AdList"),
+        FilterList(id: "uk", name: "Ukrainian", url: URL(string: "https://filters.adtidy.org/extension/ublock/filters/23.txt")!,
+                   languages: ["uk"], source: "AdGuard Ukrainian"),
+        FilterList(id: "tr", name: "Turkish", url: URL(string: "https://filters.adtidy.org/extension/ublock/filters/13.txt")!,
+                   languages: ["tr"], source: "AdGuard Turkish"),
+        FilterList(id: "zh", name: "Chinese", url: URL(string: "https://filters.adtidy.org/extension/ublock/filters/224.txt")!,
+                   languages: ["zh"], source: "AdGuard Chinese"),
+        FilterList(id: "ja", name: "Japanese", url: URL(string: "https://filters.adtidy.org/extension/ublock/filters/7.txt")!,
+                   languages: ["ja"], source: "AdGuard Japanese"),
+        FilterList(id: "ko", name: "Korean", url: URL(string: "https://cdn.jsdelivr.net/npm/@filteringdev/filterslists-ko@latest/dist/filterslist-uBlockOrigin-classic.txt")!,
+                   languages: ["ko"], source: "List-KR"),
+    ]
+
+    /// The regional lists for the languages in `preferred` (the Mac's, by default), most
+    /// preferred first.
+    static func suggestedRegionalLists(for preferred: [String] = Locale.preferredLanguages) -> [FilterList] {
+        var out: [FilterList] = []
+        for identifier in preferred {
+            guard let language = Locale(identifier: identifier).language.languageCode?.identifier else { continue }
+            for list in regionalLists where list.languages.contains(language) && !out.contains(where: { $0.id == list.id }) {
+                out.append(list)
+            }
+        }
+        return out
+    }
 
     private var activeLists: [FilterList] {
         Self.lists + (AppSettings.shared.mods.hideCookieBanners ? Self.cookieBannerLists : [])
@@ -92,6 +148,8 @@ final class ContentBlocker {
     }
     /// A rebuild asked for while one was under way (the user's exceptions changed).
     private var rebuildQueued = false
+    private var regionalBusy = false
+    private var regionalQueued = false
     private var timer: Timer?
 
     private var enabled: Bool { AppSettings.shared.privacy.blockAds }
@@ -110,6 +168,10 @@ final class ContentBlocker {
     private var savedURL: URL { folder.appendingPathComponent("compiled.json") }
     private lazy var store: WKContentRuleListStore? = WKContentRuleListStore(url: folder.appendingPathComponent("Compiled", isDirectory: true))
     private var userRecordURL: URL { folder.appendingPathComponent("my-filters.json") }
+    private var regionalRecordURL: URL { folder.appendingPathComponent("regional.json") }
+    /// The built-in lists' generic hiding rules, to make the script again with regional lists' rules.
+    private var mainRulesURL: URL { folder.appendingPathComponent("generic-rules.json") }
+    private func regionalRulesURL(_ id: String) -> URL { folder.appendingPathComponent("generic-rules-\(id).json") }
 
     private var saved: Saved? {
         (try? Data(contentsOf: savedURL)).flatMap { try? JSONDecoder().decode(Saved.self, from: $0) }
@@ -219,6 +281,7 @@ final class ContentBlocker {
         } else if cookieBannersChanged, enabled {
             refreshIfNeeded(force: true)
         }
+        if enabled, started { refreshRegional() }
     }
 
     private func activate(_ lists: [WKContentRuleList]) {
@@ -246,7 +309,7 @@ final class ContentBlocker {
         let files = FileManager.default
         let legacy = Paths.appSupport.appendingPathComponent("ContentRuleLists", isDirectory: true)
         let compiled = folder.appendingPathComponent("Compiled", isDirectory: true)
-        let live = Set((saved?.identifiers ?? []) + (userRecord?.identifiers ?? []))
+        let live = Set((saved?.identifiers ?? []) + (userRecord?.identifiers ?? []) + regionalRecords.values.flatMap(\.identifiers))
         Self.cleanupQueue.async {
             try? files.removeItem(at: legacy)
             guard !live.isEmpty, let enumerator = files.enumerator(
@@ -255,7 +318,7 @@ final class ContentBlocker {
             for case let url as URL in enumerator {
                 guard (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true else { continue }
                 let name = url.lastPathComponent
-                let owned = ["tuff.blocker.", "tuff.ubo.", "tuff.user."].contains { name.hasPrefix($0) || name.hasPrefix("ContentRuleList-" + $0) }
+                let owned = ["tuff.blocker.", "tuff.ubo.", "tuff.user.", "tuff.region."].contains { name.hasPrefix($0) || name.hasPrefix("ContentRuleList-" + $0) }
                 guard owned else { continue }
                 let current = live.contains { name == $0 || name == "ContentRuleList-" + $0 || name.contains($0 + ".") }
                 if !current { try? files.removeItem(at: url) }
@@ -280,12 +343,14 @@ final class ContentBlocker {
             } else {
                 self.refreshIfNeeded()
             }
+            self.refreshRegional()
         }
         advanced.start(in: advancedFolder) {
             scriptsRead = true
             finish()
         }
         startUserFilters()
+        startRegional()
         if let saved, let store {
             lookUp(saved.identifiers, in: store) { [weak self] lists in
                 guard let self else { return }
@@ -297,7 +362,10 @@ final class ContentBlocker {
             listsRead = true
             DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in self?.refreshIfNeeded() }
         }
-        let t = Timer.scheduledTimer(withTimeInterval: 6 * 3600, repeats: true) { [weak self] _ in self?.refreshIfNeeded() }
+        let t = Timer.scheduledTimer(withTimeInterval: 6 * 3600, repeats: true) { [weak self] _ in
+            self?.refreshIfNeeded()
+            self?.refreshRegional()
+        }
         t.tolerance = 3600
         timer = t
     }
@@ -390,8 +458,10 @@ final class ContentBlocker {
     @MainActor
     private func build(from texts: [String], fingerprint: String, exceptions: String, checked: Date) {
         guard !texts.isEmpty, let store else { building = false; return }
+        // A regional list's generic hiding joins these lists' in one script, made from both their rules.
+        let rulesKept = enabledRegional.isEmpty || FileManager.default.fileExists(atPath: mainRulesURL.path)
         if let saved, saved.fingerprint == fingerprint, saved.parserVersion == FilterListParser.version, !active.isEmpty,
-           saved.generic != true || advanced.hasGeneric {
+           saved.generic != true || advanced.hasGeneric, rulesKept {
             // Unchanged: just note that it was checked.
             save(Saved(
                 fingerprint: fingerprint, identifiers: saved.identifiers, updated: checked,
@@ -401,12 +471,15 @@ final class ContentBlocker {
             return
         }
         let started = Date()
+        let rulesURL = mainRulesURL
+        let regionalRules = enabledRegional.map { regionalRulesURL($0.id) }
         SelectorValidator.shared.prepare { [weak self] in
             Task.detached(priority: .utility) {
                 let result = FilterListParser.parse(texts) { selectors in
                     SelectorValidator.shared.validSync(selectors)
                 }
-                let generic = GenericHiding.script(for: result.generic)
+                if let data = try? JSONEncoder().encode(result.generic) { try? data.write(to: rulesURL, options: .atomic) }
+                let generic = GenericHiding.script(for: Self.merging(result.generic, with: regionalRules))
                 await MainActor.run {
                     guard let self else { return }
                     let seconds = String(format: "%.1f", Date().timeIntervalSince(started))
@@ -490,6 +563,231 @@ final class ContentBlocker {
         for text in texts { hasher.update(data: Data(text.utf8)) }
         return hasher.finalize().map { String(format: "%02x", $0) }.joined()
     }
+}
+
+// MARK: - Regional lists
+
+extension ContentBlocker {
+    /// What a regional list was last compiled into (`regional.json`, by list).
+    struct RegionRecord: Codable {
+        var fingerprint: String
+        var identifiers: [String]
+        /// When it was last fetched (or found unchanged).
+        var updated: Date
+        /// `UserFilters.exceptionsKey` of the user's exceptions it carries.
+        var exceptions: String
+    }
+
+    var regionalRecords: [String: RegionRecord] {
+        (try? Data(contentsOf: regionalRecordURL)).flatMap { try? JSONDecoder().decode([String: RegionRecord].self, from: $0) } ?? [:]
+    }
+
+    private func saveRegional(_ records: [String: RegionRecord]) {
+        if let data = try? JSONEncoder().encode(records) { try? data.write(to: regionalRecordURL, options: .atomic) }
+    }
+
+    /// The regional lists switched on.
+    var enabledRegional: [FilterList] {
+        let on = Set(AppSettings.shared.privacy.regionalFilterLists)
+        return Self.regionalLists.filter { on.contains($0.id) }
+    }
+
+    /// At launch: the regional lists switched on, as they were compiled.
+    func startRegional() {
+        guard let store else { return }
+        let records = regionalRecords
+        for list in enabledRegional {
+            guard let record = records[list.id] else { continue }
+            lookUpUserLists(record.identifiers, in: store) { [weak self] lists in
+                guard let self, let lists, self.enabledRegional.contains(where: { $0.id == list.id }) else { return }
+                self.replaceLists { self.extra["region." + list.id] = lists }
+            }
+        }
+    }
+
+    /// Brings the regional lists in line with the settings: takes out the ones switched off, and
+    /// fetches and compiles the ones switched on that are missing, out of date or made with other
+    /// exceptions. A list that can't be fetched keeps its last copy.
+    func refreshRegional() {
+        guard enabled, let store else { return }
+        guard !regionalBusy else { regionalQueued = true; return }
+        var records = regionalRecords
+        let wanted = Set(enabledRegional.map(\.id))
+        // Switched off: its lists, copy and rules go.
+        let off = Set(records.keys).union(extra.keys.filter { $0.hasPrefix("region.") }.map { String($0.dropFirst(7)) })
+            .subtracting(wanted)
+        // A list switched off before it was ever compiled leaves only its copy (and a failure noted).
+        for list in Self.regionalLists where !wanted.contains(list.id) && !off.contains(list.id) {
+            RegionalListsStatus.shared.failed.remove(list.id)
+            let copy = listsFolder.appendingPathComponent("region-\(list.id).txt")
+            if FileManager.default.fileExists(atPath: copy.path) { try? FileManager.default.removeItem(at: copy) }
+        }
+        if !off.isEmpty {
+            replaceLists { for id in off { extra["region." + id] = nil } }
+            for id in off {
+                RegionalListsStatus.shared.failed.remove(id)
+                for identifier in records[id]?.identifiers ?? [] { store.removeContentRuleList(forIdentifier: identifier) { _ in } }
+                records[id] = nil
+                try? FileManager.default.removeItem(at: listsFolder.appendingPathComponent("region-\(id).txt"))
+                try? FileManager.default.removeItem(at: regionalRulesURL(id))
+            }
+            saveRegional(records)
+            remakeGenericScript()
+        }
+        let exceptions = UserFilters.shared.appliedExceptions
+        let exceptionsKey = UserFilters.exceptionsKey(exceptions)
+        var work: [(list: FilterList, fetch: Bool)] = []
+        for list in enabledRegional {
+            guard let record = records[list.id], extra["region." + list.id] != nil else {
+                work.append((list, true))
+                continue
+            }
+            if Date().timeIntervalSince(record.updated) > Self.refreshInterval {
+                work.append((list, true))
+            } else if record.exceptions != exceptionsKey || !record.fingerprint.hasPrefix("v\(FilterListParser.version).") {
+                work.append((list, false))
+            }
+        }
+        guard !work.isEmpty else { return }
+        regionalBusy = true
+        RegionalListsStatus.shared.building = Set(work.map(\.list.id))
+        let folder = listsFolder
+        Task.detached(priority: .utility) {
+            for item in work {
+                await self.buildRegional(item.list, fetch: item.fetch, exceptions: exceptions, exceptionsKey: exceptionsKey, folder: folder, store: store)
+            }
+            await MainActor.run {
+                self.regionalBusy = false
+                RegionalListsStatus.shared.building = []
+                if self.regionalQueued {
+                    self.regionalQueued = false
+                    self.refreshRegional()
+                }
+            }
+        }
+    }
+
+    /// Fetches (or reads the copy of) one regional list and compiles it if it changed.
+    private func buildRegional(
+        _ list: FilterList, fetch: Bool, exceptions: String, exceptionsKey: String, folder: URL, store: WKContentRuleListStore
+    ) async {
+        let file = folder.appendingPathComponent("region-\(list.id).txt")
+        var text: String?
+        if fetch { text = await self.fetch(list.url, depth: 0) }
+        if let text {
+            try? text.write(to: file, atomically: true, encoding: .utf8)
+        } else {
+            text = try? String(contentsOf: file, encoding: .utf8)
+        }
+        let fetched = fetch && text != nil
+        guard let text else {
+            await MainActor.run { _ = RegionalListsStatus.shared.failed.insert(list.id) }
+            return
+        }
+        let texts = exceptions.isEmpty ? [text] : [text, exceptions]
+        let hash = Self.fingerprint(texts)
+        let fingerprint = "v\(FilterListParser.version)." + hash
+        let unchanged: Bool = await MainActor.run {
+            RegionalListsStatus.shared.failed.remove(list.id)
+            guard var record = self.regionalRecords[list.id], record.fingerprint == fingerprint,
+                  self.extra["region." + list.id] != nil else { return false }
+            if fetched { record.updated = Date() }
+            var records = self.regionalRecords
+            records[list.id] = record
+            self.saveRegional(records)
+            return true
+        }
+        guard !unchanged else { return }
+        // Generic hiding by class and id joins the built-in lists' in the script, as theirs does.
+        await withCheckedContinuation { continuation in SelectorValidator.shared.prepare { continuation.resume() } }
+        let result = FilterListParser.parse(texts) { SelectorValidator.shared.validSync($0) }
+        let prefix = "tuff.region.\(list.id).\(hash.prefix(12))."
+        var compiled = await Self.compileAll(result.lists, prefix: prefix, in: store)
+        if compiled == nil {
+            // One rule WebKit refuses fails its whole list: look for it by halves and leave it out.
+            var sources: [String] = []
+            for source in result.lists {
+                guard let rules = (try? JSONSerialization.jsonObject(with: Data(source.utf8))) as? [Any] else { continue }
+                let usable = await Self.usableRules(rules, in: store)
+                NSLog("Tuff: \(rules.count - usable.count) rules of the \(list.source) list didn’t compile and were left out")
+                if !usable.isEmpty, let data = try? JSONSerialization.data(withJSONObject: usable), let json = String(data: data, encoding: .utf8) {
+                    sources.append(json)
+                }
+            }
+            compiled = await Self.compileAll(sources, prefix: prefix, in: store)
+        }
+        guard let lists = compiled else {
+            NSLog("Tuff: the \(list.source) list didn’t compile; keeping the last one")
+            await MainActor.run { _ = RegionalListsStatus.shared.failed.insert(list.id) }
+            return
+        }
+        if let data = try? JSONEncoder().encode(result.generic) { try? data.write(to: regionalRulesURL(list.id), options: .atomic) }
+        await MainActor.run {
+            // Switched off meanwhile.
+            guard self.enabledRegional.contains(where: { $0.id == list.id }) else {
+                for list in lists { store.removeContentRuleList(forIdentifier: list.identifier) { _ in } }
+                return
+            }
+            var records = self.regionalRecords
+            let old = records[list.id]
+            let identifiers = lists.indices.map { prefix + String($0) }
+            records[list.id] = RegionRecord(
+                fingerprint: fingerprint, identifiers: identifiers,
+                updated: fetched ? Date() : (old?.updated ?? .distantPast), exceptions: exceptionsKey
+            )
+            self.saveRegional(records)
+            self.replaceLists { self.extra["region." + list.id] = lists }
+            for identifier in old?.identifiers ?? [] where !identifiers.contains(identifier) {
+                store.removeContentRuleList(forIdentifier: identifier) { _ in }
+            }
+            ExtensionManager.shared.trace("blocker: regional \(list.id) \(result.networkFilters) network + \(result.cosmeticFilters) cosmetic filters in \(lists.count) lists")
+            self.remakeGenericScript()
+        }
+    }
+
+    /// The rules of a list WebKit refused, without the ones it refuses (found by halves).
+    private static func usableRules(_ rules: [Any], in store: WKContentRuleListStore) async -> [Any] {
+        guard !rules.isEmpty, let data = try? JSONSerialization.data(withJSONObject: rules),
+              let json = String(data: data, encoding: .utf8) else { return [] }
+        if await compileAll([json], prefix: "tuff.region.check.", in: store, keep: false) != nil { return rules }
+        guard rules.count > 1 else { return [] }
+        let half = rules.count / 2
+        return await usableRules(Array(rules[..<half]), in: store) + usableRules(Array(rules[half...]), in: store)
+    }
+
+    /// The built-in lists' generic hiding rules with those of the regional lists switched on.
+    static func merging(_ main: GenericHiding.Rules, with files: [URL]) -> GenericHiding.Rules {
+        files.reduce(main) { rules, file in
+            guard let data = try? Data(contentsOf: file), let other = try? JSONDecoder().decode(GenericHiding.Rules.self, from: data) else { return rules }
+            return rules.merging(other)
+        }
+    }
+
+    /// Makes the generic hiding script again from the built-in lists' rules and the regional
+    /// lists' (one switched on or off). Without the built-in lists' rules on disk (lists made by
+    /// an older Tuff), those lists are made again, which writes them.
+    private func remakeGenericScript() {
+        guard saved?.generic == true else { return }
+        let rulesURL = mainRulesURL
+        let files = enabledRegional.map { regionalRulesURL($0.id) }
+        guard FileManager.default.fileExists(atPath: rulesURL.path) else {
+            if !files.isEmpty { refreshIfNeeded(force: true, offline: true) }
+            return
+        }
+        Task.detached(priority: .utility) {
+            guard let data = try? Data(contentsOf: rulesURL), let main = try? JSONDecoder().decode(GenericHiding.Rules.self, from: data) else { return }
+            let script = GenericHiding.script(for: Self.merging(main, with: files))
+            await MainActor.run { self.advanced.activate(generic: script) }
+        }
+    }
+}
+
+/// Which regional lists are being fetched and compiled, or couldn't be fetched, for Settings.
+@Observable
+final class RegionalListsStatus {
+    static let shared = RegionalListsStatus()
+    var building: Set<String> = []
+    var failed: Set<String> = []
 }
 
 // MARK: - The user's own rules
@@ -652,6 +950,7 @@ extension ContentBlocker {
             // Built again with them; tabs keep the lists they have until then.
             filters.rebuildingForExceptions = enabled
             refreshIfNeeded(offline: true)
+            refreshRegional()
         }
     }
 
