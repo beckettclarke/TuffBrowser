@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Privacy &amp; Sync — Tuff</title>
-  <meta name="description" content="Built-in ad and tracker blocking, private passwords, Firefox and Zen Sync, and one-file encrypted backups in Tuff.">
+  <meta name="description" content="Built-in ad and tracker blocking, private passwords, Firefox and Zen Sync, one-file encrypted backups, and exactly what Tuff sends and where.">
   <link rel="icon" type="image/png" href="./assets/favicon.png">
   <script>try{var t=localStorage.getItem('tuff.theme');if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t);}catch(e){}</script>
   <link rel="stylesheet" href="./styles.css">
@@ -62,7 +62,7 @@
       <div class="container">
         <h1 class="page-title">Privacy &amp; Sync</h1>
         <p class="page-desc">
-          Built-in ad blocking, encrypted local passwords, end-to-end encrypted Firefox and Zen Sync, and one-file backups.
+          Built-in ad blocking, encrypted local passwords, end-to-end encrypted Firefox and Zen Sync, one-file backups, and exactly what Tuff sends and where.
         </p>
       </div>
     </section>
@@ -75,12 +75,12 @@
             <p class="feature-eyebrow">Built-in Protection</p>
             <h2 class="feature-heading">Blocks ads and trackers without slowing pages down</h2>
             <p class="feature-text">
-              Tuff ships with over 265,000 ad and tracker rules updated twice a day — including YouTube ad blocking — running natively inside WebKit. Turn it off for a single site anytime from the page menu.
+              Tuff ships with more than 250,000 ad and tracker rules updated twice a day — including YouTube ad blocking — running natively inside WebKit. Turn it off for a single site anytime from the page menu.
             </p>
             <ul class="feature-points">
               <li><strong>Automatic HTTPS:</strong> upgrades sites to encrypted connections automatically, with an optional HTTPS-Only mode.</li>
               <li><strong>Private by default:</strong> third-party cookies and unrequested pop-ups are blocked; camera, mic, and location are controlled per site.</li>
-              <li><strong>On-device translation:</strong> translates pages locally with Apple Translation unless you choose Google Translate.</li>
+              <li><strong>On-device translation:</strong> translates pages locally with Apple Translation. Google Translate is used only if you choose it, and then the page’s text goes to Google. Incognito windows always ask first.</li>
             </ul>
           </div>
           <div class="feature-media">
@@ -106,7 +106,7 @@
             </p>
             <ul class="feature-points">
               <li><strong>Send Tab:</strong> right-click any tab to send it straight to your phone or another computer.</li>
-              <li><strong>Switching from Chrome:</strong> bring over your bookmarks, history, and passwords in one click with Import.</li>
+              <li><strong>Switching from Chrome:</strong> bring over your bookmarks and history in one click with Import, and your passwords from a CSV export.</li>
             </ul>
           </div>
           <div class="feature-media">
@@ -141,6 +141,77 @@
                 <img src="./assets/shots/settings-backup.png" alt="Backup and Restore settings in Tuff">
               </div>
             </div>
+          </div>
+        </div>
+      </div>
+    </section>
+    <!-- 4. Usage statistics -->
+    <section class="section section-border" id="usage-statistics">
+      <div class="container">
+        <div class="feature-split reverse">
+          <div class="feature-copy">
+            <p class="feature-eyebrow">Usage Statistics</p>
+            <h2 class="feature-heading">A few anonymous counts, and a switch to stop them</h2>
+            <p class="feature-text">
+              So we know how many people use Tuff and which versions and settings they use, Tuff sends a few anonymous counts to PostHog, an analytics service. It’s on by default in downloaded copies of Tuff. Turn it off in <strong>Settings → Privacy &amp; Security → Analytics</strong>, or on the welcome screen when you first open Tuff.
+            </p>
+            <ul class="feature-points">
+              <li><strong>When:</strong> <span>each time Tuff opens, the first time it’s opened or brought to the front on a new day, and the first time it opens after an update.</span></li>
+              <li><strong>What:</strong> <span>Tuff’s version, whether it’s a stable or nightly build, the update channel you follow and whether Tuff checks for updates by itself, and your macOS version (like 15.4). When Tuff opens and once a day, also how its main settings are set: switches and choices like tab layout, theme, search engine, ad blocking, HTTPS-Only, history, passwords and translation. Nothing you type in is sent: a custom search engine or user agent is just “custom”.</span></li>
+              <li><strong>A random ID:</strong> <span>made on your Mac the first time a count is sent, so that one person opening Tuff five times in a day counts once. It isn’t made from your Mac, your name or any account.</span></li>
+              <li><strong>Never sent:</strong> <span>the pages you visit, their addresses or titles, your searches, history, bookmarks, passwords, tabs, Sync account, or your Mac’s hardware or serial number.</span></li>
+              <li><strong>Where to:</strong> <span>straight to PostHog’s US server (<code style="font-family:var(--font-mono);font-size:13.5px;">us.i.posthog.com</code>) over HTTPS, without PostHog’s own code and without cookies. Tuff asks PostHog not to build a profile of you and not to work out a location from your connection.</span></li>
+              <li><strong>Turning it off:</strong> <span>Tuff stops sending counts at once and deletes the random ID from your Mac. Turn it back on and a new ID is made. Counts already sent stay with PostHog.</span></li>
+            </ul>
+          </div>
+          <div class="feature-media">
+            <div class="settings-plate">
+              <div class="settings-row">
+                <span class="settings-row-title">Share anonymous usage statistics</span>
+                <span class="kbd-inline">On by default</span>
+              </div>
+              <div class="settings-row">
+                <span class="settings-row-title">Tuff opens</span>
+                <span class="kbd-inline">app_launched</span>
+              </div>
+              <div class="settings-row">
+                <span class="settings-row-title">First use each day</span>
+                <span class="kbd-inline">daily_active</span>
+              </div>
+              <div class="settings-row">
+                <span class="settings-row-title">First open after an update</span>
+                <span class="kbd-inline">app_updated</span>
+              </div>
+              <div class="settings-row">
+                <span class="settings-row-title">Pages, searches, history</span>
+                <span class="kbd-inline">Never</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 5. What else Tuff connects to -->
+    <section class="section-sm section-border">
+      <div class="container">
+        <h2 class="feature-heading" style="margin-bottom:20px;">What else Tuff connects to</h2>
+        <div class="grid-2">
+          <div class="quiet-note">
+            <strong>Ad-blocking lists</strong><br>
+            While ad blocking is on, Tuff downloads its lists from the people who make them every 12 hours: EasyList (<code style="font-family:var(--font-mono);font-size:13.5px;">easylist.to</code>), uBlock Origin’s lists and scripts (<code style="font-family:var(--font-mono);font-size:13.5px;">ublockorigin.github.io</code>, <code style="font-family:var(--font-mono);font-size:13.5px;">raw.githubusercontent.com</code>) and Peter Lowe’s list (<code style="font-family:var(--font-mono);font-size:13.5px;">pgl.yoyo.org</code>). The cookie-notice lists in Settings → Mods are fetched only if you turn them on.
+          </div>
+          <div class="quiet-note">
+            <strong>Search suggestions</strong><br>
+            As you type in the command bar, Tuff asks your search engine for suggestions, without cookies. Never for anything that looks like an address or a file path, and never in Incognito windows. Turn them off in Settings → Search.
+          </div>
+          <div class="quiet-note">
+            <strong>Updates</strong><br>
+            Tuff checks GitHub for a new version shortly after it opens and then once a day (Settings → About Tuff). Every few hours it asks the Chrome Web Store or Firefox Add-ons whether extensions you installed from them have a new version, unless you turn that off in Settings → Extensions.
+          </div>
+          <div class="quiet-note">
+            <strong>Site icons, translation and Sync</strong><br>
+            Site icons come from the sites themselves, never from an icon service. Translation happens on your Mac unless you choose Google Translate. Sync talks to Mozilla’s servers only after you sign in, and what it stores there is end-to-end encrypted.
           </div>
         </div>
       </div>
