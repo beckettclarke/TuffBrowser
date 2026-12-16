@@ -681,6 +681,7 @@ private struct AppearanceChoice: View {
     private let columns = Array(repeating: GridItem(.flexible(), spacing: 6), count: 4)
 
     var body: some View {
+        @Bindable var settings = settings
         VStack(alignment: .leading, spacing: 18) {
             SettingsGroup(title: "Background", footer: settings.theme.style.summary) {
                 LazyVGrid(columns: columns, spacing: 6) {
@@ -702,6 +703,9 @@ private struct AppearanceChoice: View {
                             withAnimation(Motion.smooth) { settings.theme.tintHex = hex }
                         }
                     }
+                }
+                SettingsRow(title: "Light or dark", detail: settings.theme.appearance == .auto ? "Picks whichever suits the colour." : nil) {
+                    TuffSegmented(selection: $settings.theme.appearance, options: AppearanceMode.allCases) { $0.label }
                 }
             }
         }
