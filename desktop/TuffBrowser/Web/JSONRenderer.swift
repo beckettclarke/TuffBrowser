@@ -32,13 +32,13 @@ enum JSONRenderer {
     /// Past this, Tuff doesn't render the file at all: WebKit shows it as plain text
     /// (`RenderedFileKind.maxSourceBytes`).
     static let maxRenderBytes = 3 * 1024 * 1024
-    /// Past this, the file isn't parsed: the page shows its text in one block (Raw, no line
-    /// numbers or colours), about 40 MB a megabyte. Under it the viewer holds the file in five
-    /// copies (tree, Pretty, Raw and two scripts).
+    /// Past this, the page shows the file in one block (indented if it is valid, no line numbers
+    /// or colours), about 40 MB a megabyte. Under it the viewer holds the file in five copies
+    /// (tree, Pretty, Raw and two scripts).
     static let maxViewerBytes = 1024 * 1024
     /// Tree DOM node cap; past it a valid file opens in Pretty, which costs about half as much.
     static let maxTreeNodes = 5_000
-    /// Pretty line cap (one line per node, about); past it, Raw in one block.
+    /// Pretty line cap (one line per node, about); past it, the indented text in one block.
     static let maxPrettyNodes = 8_000
     /// Raw view line cap: each line is an element with its number.
     static let maxRawLines = 15_000
@@ -520,20 +520,23 @@ enum JSONRenderer {
 
         let sizeStr = formatBytes(byteCount)
 
-        func light(_ meta: String) -> RenderedDocument {
-            RenderedDocument(
+        /// The file's text in one block: indented when it is valid (a minified one is a single
+        /// line otherwise), unless indenting makes it too big for the page too.
+        func light(_ meta: String, value: Value? = nil) -> RenderedDocument {
+            let pretty = value.map { $0.formatted() }.flatMap { $0.utf8.count <= maxRenderBytes ? $0 : nil }
+            return RenderedDocument(
                 title: filename,
                 filename: filename,
                 metaText: meta,
-                valid: false,
-                defaultMode: "raw",
+                valid: value != nil,
+                defaultMode: pretty == nil ? "raw" : "pretty",
                 hasTree: false,
-                hasPretty: false,
+                hasPretty: pretty != nil,
                 errorBannerText: "This JSON file is too big for the tree view. Showing its text instead.",
                 errorLine: nil,
                 treeHTML: "",
-                prettyLinesHTML: "",
-                prettyText: normalized,
+                prettyLinesHTML: pretty.map { "<div class=\"raw-plain\">\(escapeHTML($0))</div>" } ?? "",
+                prettyText: pretty ?? normalized,
                 rawLinesHTML: "<div class=\"raw-plain\">\(escapeHTML(normalized))</div>",
                 rawText: normalized,
                 simplifiedLarge: true
@@ -541,7 +544,7 @@ enum JSONRenderer {
         }
 
         if byteCount > maxViewerBytes {
-            return light("Large file · \(sizeStr)")
+            return light("Large file · \(sizeStr)", value: try? parseValue(normalized).get())
         }
         let lineCount = normalized.utf8.reduce(1) { $0 + ($1 == 0x0A ? 1 : 0) }
 
@@ -550,7 +553,7 @@ enum JSONRenderer {
             let nodes = value.nodeCount
             let meta = "\(value.summaryDescription) · \(sizeStr)"
             guard nodes <= maxPrettyNodes, lineCount <= maxRawLines else {
-                return light("\(meta) · \(nodes.formatted()) nodes")
+                return light("\(meta) · \(nodes.formatted()) nodes", value: value)
             }
             let prettyText = value.formatted()
             let prettyHTML = renderPrettyLinesHTML(value)

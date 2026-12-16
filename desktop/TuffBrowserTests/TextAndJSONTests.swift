@@ -37,8 +37,8 @@ final class TextAndJSONTests: XCTestCase {
         }
     }
 
-    /// JSON steps down by its cost in the page: tree, then Pretty, then its text in one block,
-    /// then (past `maxRenderBytes`) WebKit's plain text. Lines carry their numbers, no CSS counter.
+    /// JSON steps down by its cost in the page: tree, then Pretty, then its indented text in one
+    /// block, then (past `maxRenderBytes`) WebKit's plain text. Lines carry their numbers, no CSS counter.
     func testJSONViewerStepsDownWithSize() {
         func array(_ count: Int) -> String { "[" + (0..<count).map(String.init).joined(separator: ",") + "]" }
         let tree = JSONRenderer.render(array(JSONRenderer.maxTreeNodes - 1))
@@ -48,9 +48,18 @@ final class TextAndJSONTests: XCTestCase {
         XCTAssertEqual(pretty.defaultMode, "pretty")
         XCTAssertTrue(pretty.prettyLinesHTML.hasPrefix("<span data-n=\"1\">"))
         let light = JSONRenderer.render(array(JSONRenderer.maxPrettyNodes + 1))
-        XCTAssertEqual(light.defaultMode, "raw")
+        XCTAssertEqual(light.defaultMode, "pretty")
         XCTAssertTrue(light.simplifiedLarge)
-        XCTAssertFalse(light.hasPretty)
+        XCTAssertTrue(light.prettyLinesHTML.hasPrefix("<div class=\"raw-plain\">[\n"))
+        XCTAssertTrue(light.prettyText.hasPrefix("[\n"))
+        // Valid, but past its size once indented: the text as it came.
+        let wide = JSONRenderer.render("[" + String(repeating: "[[[[[[[[1]]]]]]]],", count: 40_000) + "1]")
+        XCTAssertEqual(wide.defaultMode, "raw")
+        XCTAssertFalse(wide.hasPretty)
+        // Big and not valid: the text as it came.
+        let broken = JSONRenderer.render("[" + String(repeating: " ", count: JSONRenderer.maxViewerBytes) + "}")
+        XCTAssertEqual(broken.defaultMode, "raw")
+        XCTAssertFalse(broken.valid)
         let manyLines = JSONRenderer.render("[\n" + String(repeating: "\n", count: JSONRenderer.maxRawLines) + "1]")
         XCTAssertTrue(manyLines.simplifiedLarge)
         let invalid = JSONRenderer.render("{\n\"a\": }")
