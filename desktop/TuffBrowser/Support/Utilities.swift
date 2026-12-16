@@ -243,6 +243,13 @@ enum DataStores {
         return stores
     }
 
+    /// The stores of open Incognito windows (each lives only as long as its window).
+    static var incognito: [WKWebsiteDataStore] {
+        BrowserState.all.filter(\.isPrivate).flatMap { $0.profiles.map(\.dataStore) }
+    }
+
+    static var allIncludingIncognito: [WKWebsiteDataStore] { all + incognito }
+
     static func extensionControllerConfiguration() -> WKWebExtensionController.Configuration {
         let configuration = testIdentifier.map { WKWebExtensionController.Configuration(identifier: $0) } ?? .default()
         WebCryptoKey.attach(to: configuration.defaultWebsiteDataStore)

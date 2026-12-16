@@ -276,6 +276,15 @@ final class ExtensionProxyRelay {
     private var expectedAuthHeader: String {
         "Basic " + Data("tuff:\(authToken)".utf8).base64EncodedString()
     }
+    /// Incognito stores sign in under another name, so the relay knows their traffic.
+    private static let privateUser = "tuff-private"
+    private var privateAuthHeader: String {
+        "Basic " + Data("\(Self.privateUser):\(authToken)".utf8).base64EncodedString()
+    }
+    /// Who may see and route Incognito traffic, as in Chrome: the `proxy.settings` mode only if the
+    /// extension that set it is allowed in Incognito, and only those extensions' `onRequest`.
+    private var privateModeAllowed = false
+    private var privateListenerIDs: Set<String> = []
 
     private var mode: RelayMode = .none
     private var requestListeners: [String: OnRequestListener] = [:]
@@ -292,6 +301,24 @@ final class ExtensionProxyRelay {
         return true
     }
 
+    /// Sets what Incognito traffic may reach (see `privateModeAllowed`).
+    func setIncognitoAccess(mode allowed: Bool, extensionIDs: Set<String>) {
+        queue.sync {
+            privateModeAllowed = allowed
+            privateListenerIDs = extensionIDs
+        }
+    }
+
+    /// Whether Incognito traffic has anything to do in the relay.
+    var needsPrivateRelay: Bool {
+        queue.sync {
+            if requestListeners.keys.contains(where: privateListenerIDs.contains) { return true }
+            guard privateModeAllowed else { return false }
+            if case .none = mode { return false }
+            return true
+        }
+    }
+
     // MARK: Lifecycle & configuration
 
     func setMode(_ newMode: RelayMode) {
@@ -305,7 +332,7 @@ final class ExtensionProxyRelay {
         }
         syncListenerState()
         DispatchQueue.main.async {
-            ExtensionSettings.shared.applyProxy(to: DataStores.all)
+            ExtensionSettings.shared.applyProxy(to: DataStores.allIncludingIncognito)
         }
     }
 
@@ -315,7 +342,7 @@ final class ExtensionProxyRelay {
         }
         syncListenerState()
         DispatchQueue.main.async {
-            ExtensionSettings.shared.applyProxy(to: DataStores.all)
+            ExtensionSettings.shared.applyProxy(to: DataStores.allIncludingIncognito)
         }
     }
 
@@ -353,14 +380,16 @@ final class ExtensionProxyRelay {
     }
 
     /// Returns a `nw_proxy_config_t` pointing WebKit at this loopback relay, starting it if needed.
-    func proxyConfiguration() -> nw_proxy_config_t? {
-        guard needsRelay else { return nil }
+    /// `isPrivate` gives Incognito stores their own sign-in, so their requests go only where
+    /// `setIncognitoAccess` allows.
+    func proxyConfiguration(isPrivate: Bool = false) -> nw_proxy_config_t? {
+        guard isPrivate ? needsPrivateRelay : needsRelay else { return nil }
         ensureStarted()
         let activePort = queue.sync { port }
         guard activePort > 0 else { return nil }
         let endpoint = nw_endpoint_create_host("127.0.0.1", String(activePort))
         let config = nw_proxy_config_create_http_connect(endpoint, nil)
-        nw_proxy_config_set_username_and_password(config, "tuff", authToken)
+        nw_proxy_config_set_username_and_password(config, isPrivate ? Self.privateUser : "tuff", authToken)
         return config
     }
 
@@ -461,13 +490,16 @@ final class ExtensionProxyRelay {
 
     // MARK: Route resolution
 
-    func resolveRoutes(url: String, host: String, method: String, completion: @escaping ([ProxyRoute], Bool) -> Void) {
+    func resolveRoutes(
+        url: String, host: String, method: String, isPrivate: Bool = false,
+        completion: @escaping ([ProxyRoute], Bool) -> Void
+    ) {
         if let override = onRequestResolverOverride {
             Task {
                 if let routes = await override(url, host) {
                     completion(routes, false)
                 } else {
-                    self.resolveStaticOrPAC(url: url, host: host, completion: completion)
+                    self.resolveStaticOrPAC(url: url, host: host, isPrivate: isPrivate, completion: completion)
                 }
             }
             return
@@ -475,12 +507,13 @@ final class ExtensionProxyRelay {
 
         let matchingListeners: [String] = queue.sync {
             requestListeners.values.compactMap { listener in
-                Self.matchesAnyPattern(url, patterns: listener.urlPatterns) ? listener.extensionID : nil
+                if isPrivate, !privateListenerIDs.contains(listener.extensionID) { return nil }
+                return Self.matchesAnyPattern(url, patterns: listener.urlPatterns) ? listener.extensionID : nil
             }
         }
 
         guard !matchingListeners.isEmpty else {
-            resolveStaticOrPAC(url: url, host: host, completion: completion)
+            resolveStaticOrPAC(url: url, host: host, isPrivate: isPrivate, completion: completion)
             return
         }
 
@@ -493,7 +526,7 @@ final class ExtensionProxyRelay {
                 if let routes {
                     completion(routes, false)
                 } else {
-                    self?.resolveStaticOrPAC(url: url, host: host, completion: completion)
+                    self?.resolveStaticOrPAC(url: url, host: host, isPrivate: isPrivate, completion: completion)
                 }
             }
             return id
@@ -507,6 +540,7 @@ final class ExtensionProxyRelay {
             "timeStamp": Date().timeIntervalSince1970 * 1000,
             "frameId": 0,
             "tabId": -1,
+            "incognito": isPrivate,
         ]
         DispatchQueue.main.async {
             ExtensionEventPush.shared.emit("proxy.onRequest", args: [details], extra: ["proxyRequestId": reqID], to: extID)
@@ -517,8 +551,10 @@ final class ExtensionProxyRelay {
         }
     }
 
-    private func resolveStaticOrPAC(url: String, host: String, completion: @escaping ([ProxyRoute], Bool) -> Void) {
-        let currentMode = queue.sync { mode }
+    private func resolveStaticOrPAC(
+        url: String, host: String, isPrivate: Bool, completion: @escaping ([ProxyRoute], Bool) -> Void
+    ) {
+        let currentMode: RelayMode = queue.sync { isPrivate && !privateModeAllowed ? .none : mode }
         switch currentMode {
         case .none, .direct:
             completion([.direct], false)
@@ -572,7 +608,9 @@ final class ExtensionProxyRelay {
     // MARK: Connection handling
 
     private func accept(_ client: NWConnection) {
-        let conn = RelayConnection(client: client, expectedAuth: expectedAuthHeader, relay: self, queue: queue)
+        let conn = RelayConnection(
+            client: client, expectedAuth: expectedAuthHeader, privateAuth: privateAuthHeader, relay: self, queue: queue
+        )
         let key = ObjectIdentifier(conn)
         activeTunnels[key] = conn
         conn.onClose = { [weak self] in
@@ -586,6 +624,9 @@ final class ExtensionProxyRelay {
 private final class RelayConnection {
     private let client: NWConnection
     private let expectedAuth: String
+    private let privateAuth: String
+    /// Signed in as an Incognito store.
+    private var isPrivate = false
     private weak var relay: ExtensionProxyRelay?
     private let queue: DispatchQueue
     private var buffer = Data()
@@ -593,9 +634,10 @@ private final class RelayConnection {
     private var closed = false
     var onClose: (() -> Void)?
 
-    init(client: NWConnection, expectedAuth: String, relay: ExtensionProxyRelay, queue: DispatchQueue) {
+    init(client: NWConnection, expectedAuth: String, privateAuth: String, relay: ExtensionProxyRelay, queue: DispatchQueue) {
         self.client = client
         self.expectedAuth = expectedAuth
+        self.privateAuth = privateAuth
         self.relay = relay
         self.queue = queue
     }
@@ -669,6 +711,10 @@ private final class RelayConnection {
             if lower.hasPrefix("proxy-authorization:") {
                 let value = line.dropFirst("proxy-authorization:".count).trimmingCharacters(in: .whitespaces)
                 if value == expectedAuth { authOK = true }
+                if value == privateAuth {
+                    authOK = true
+                    isPrivate = true
+                }
                 continue
             }
             if lower.hasPrefix("proxy-connection:") { continue }
@@ -702,7 +748,7 @@ private final class RelayConnection {
             fullURL = target
         }
 
-        relay?.resolveRoutes(url: fullURL, host: targetHost, method: method) { [weak self] routes, _ in
+        relay?.resolveRoutes(url: fullURL, host: targetHost, method: method, isPrivate: isPrivate) { [weak self] routes, _ in
             guard let self, !self.closed else { return }
             guard !routes.isEmpty else {
                 self.sendErrorAndClose("502 Bad Gateway")

@@ -539,6 +539,7 @@ final class ExtensionManager: NSObject {
     /// Saves a choice from the details page and starts the extension over so it applies.
     func changeAccess(id: String, _ change: (inout ExtensionRecord) -> Void) {
         update(id, change)
+        ExtensionSettings.shared.incognitoAccessChanged()
         revision += 1
         reload(id: id)
     }

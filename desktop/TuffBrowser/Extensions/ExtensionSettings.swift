@@ -64,9 +64,29 @@ final class ExtensionSettings {
 
     // MARK: ChromeSetting
 
-    func get(_ path: String, extensionID: String) throws -> [String: Any] {
+    /// `incognito`: the value Incognito windows use. Only the proxy differs there: one set by an
+    /// extension that isn't allowed in Incognito doesn't reach it.
+    func get(_ path: String, extensionID: String, incognito: Bool = false) throws -> [String: Any] {
         guard let setting = settings[path] else { throw Failure("Unknown setting: \(path).") }
-        return ["value": setting.get(), "levelOfControl": levelOfControl(path, extensionID: extensionID)]
+        var value = setting.get()
+        if incognito, path == "proxy.settings", !proxyReachesIncognito { value = ["mode": "system", "proxyType": "system"] }
+        return ["value": value, "levelOfControl": levelOfControl(path, extensionID: extensionID)]
+    }
+
+    /// Chrome's `scope` for `set` / `clear`. Tuff keeps one value per setting, for normal windows;
+    /// it reaches Incognito too when the extension is allowed there (as Chrome's `regular` does),
+    /// except a proxy set as `regular_only`. Incognito has no values of its own, so the Incognito
+    /// scopes are refused, with Chrome's error when the extension isn't allowed in Incognito.
+    static func checkScope(_ scope: Any?, allowedInIncognito: Bool) throws {
+        switch scope as? String {
+        case nil, "regular", "regular_only":
+            return
+        case "incognito_persistent", "incognito_session_only":
+            guard allowedInIncognito else { throw Failure("You do not have permission to access incognito preferences.") }
+            throw Failure("Tuff can’t give Incognito windows a setting of their own. A setting for normal windows applies there too while the extension is allowed in Incognito.")
+        case let other:
+            throw Failure("Unknown scope: \(other ?? "").")
+        }
     }
 
     private func levelOfControl(_ path: String, extensionID: String) -> String {
@@ -78,15 +98,25 @@ final class ExtensionSettings {
         }
     }
 
-    func set(_ path: String, value: Any, extensionID: String) throws {
+    func set(_ path: String, value: Any, extensionID: String, regularOnly: Bool = false) throws {
         guard let setting = settings[path] else { throw Failure("Unknown setting: \(path).") }
         guard let apply = setting.set else { throw Failure("\(path) can’t be changed in Tuff.") }
         if let other = saved.controllers[path], other != extensionID {
             throw Failure("\(path) is controlled by another extension.")
         }
+        let before = (controller: saved.controllers[path], original: saved.originals[path], regularOnly: saved.values[Self.proxyRegularOnlyKey])
         if saved.controllers[path] == nil { saved.originals[path] = Self.encode(setting.get()) }
-        try apply(value)
+        // Known before the value is applied: the proxy goes to Incognito by who set it.
         saved.controllers[path] = extensionID
+        if path == "proxy.settings" { saved.values[Self.proxyRegularOnlyKey] = regularOnly ? "true" : nil }
+        do {
+            try apply(value)
+        } catch {
+            saved.controllers[path] = before.controller
+            saved.originals[path] = before.original
+            saved.values[Self.proxyRegularOnlyKey] = before.regularOnly
+            throw error
+        }
         save()
         changed(path)
     }
@@ -114,6 +144,7 @@ final class ExtensionSettings {
         }
         saved.controllers[path] = nil
         saved.originals[path] = nil
+        if path == "proxy.settings" { saved.values[Self.proxyRegularOnlyKey] = nil }
     }
 
     /// Tells each listening extension, with the level of control as it sees it.
@@ -239,7 +270,7 @@ final class ExtensionSettings {
             let plan = try Self.validateAndPlanProxy(config)
             self.saved.values["proxy.settings"] = plan.isSystem ? nil : Self.encode(config)
             self.save()
-            self.activateProxyPlan(plan, stores: DataStores.all)
+            self.activateProxyPlan(plan, stores: DataStores.allIncludingIncognito)
         }
         if let existing = proxyConfig, let plan = try? Self.validateAndPlanProxy(existing), !plan.isSystem {
             activateProxyPlan(plan, stores: [])
@@ -385,7 +416,7 @@ final class ExtensionSettings {
                     }
                     let evaluator = try PACEvaluator(script: js)
                     ExtensionProxyRelay.shared.setMode(.pac(evaluator, mandatory: mandatory))
-                    await MainActor.run { self.applyProxy(to: DataStores.all) }
+                    await MainActor.run { self.applyProxy(to: DataStores.allIncludingIncognito) }
                 } catch {
                     ExtensionProxyRelay.shared.emitError(error.localizedDescription, fatal: mandatory)
                 }
@@ -397,27 +428,61 @@ final class ExtensionSettings {
                 if let js = await ExtensionProxyRelay.loadAutoDetectScript(),
                    let evaluator = try? PACEvaluator(script: js) {
                     ExtensionProxyRelay.shared.setMode(.pac(evaluator, mandatory: false))
-                    await MainActor.run { self.applyProxy(to: DataStores.all) }
+                    await MainActor.run { self.applyProxy(to: DataStores.allIncludingIncognito) }
                 }
             }
         }
     }
 
+    static let proxyRegularOnlyKey = "proxy.settings.regularOnly"
+
+    /// Whether the extension-set proxy applies in Incognito: only when the extension that set it is
+    /// allowed there, as in Chrome, and didn't set it for normal windows only.
+    var proxyReachesIncognito: Bool {
+        guard let controller = saved.controllers["proxy.settings"], saved.values[Self.proxyRegularOnlyKey] == nil else { return false }
+        return ExtensionManager.shared.isAllowedInIncognito(controller)
+    }
+
     /// Puts the extension-set proxy (or none) on website data stores; new ones get it as their
-    /// first web view is configured.
+    /// first web view is configured. Incognito stores get only what extensions allowed in
+    /// Incognito set up: the proxy itself, and their own `proxy.onRequest` listeners.
     func applyProxy(to stores: [WKWebsiteDataStore]) {
-        let configurations: [nw_proxy_config_t]
-        if let relayConfig = ExtensionProxyRelay.shared.proxyConfiguration() {
-            configurations = [relayConfig]
-        } else if let config = proxyConfig, case .native(let list) = (try? Self.validateAndPlanProxy(config)) {
-            configurations = list
-        } else {
-            configurations = []
-        }
+        var regular: [nw_proxy_config_t]?
+        var incognito: [nw_proxy_config_t]?
         for store in stores {
+            let configurations: [nw_proxy_config_t]
+            if store.isPersistent {
+                if regular == nil { regular = proxyConfigurations(isPrivate: false) }
+                configurations = regular ?? []
+            } else {
+                if incognito == nil { incognito = proxyConfigurations(isPrivate: true) }
+                configurations = incognito ?? []
+            }
             if configurations.isEmpty, (store.__proxyConfigurations ?? []).isEmpty { continue }
             store.__proxyConfigurations = configurations
         }
+    }
+
+    private func proxyConfigurations(isPrivate: Bool) -> [nw_proxy_config_t] {
+        let relay = ExtensionProxyRelay.shared
+        let reaches = !isPrivate || proxyReachesIncognito
+        if isPrivate {
+            let allowed = Set(ExtensionManager.shared.records.filter { $0.allowIncognito == true }.map(\.id))
+            relay.setIncognitoAccess(mode: reaches, extensionIDs: allowed)
+        }
+        if let relayConfig = relay.proxyConfiguration(isPrivate: isPrivate) {
+            return [relayConfig]
+        }
+        if reaches, let config = proxyConfig, case .native(let list) = (try? Self.validateAndPlanProxy(config)) {
+            return list
+        }
+        return []
+    }
+
+    /// An extension's Incognito access changed: Incognito windows' proxy follows.
+    func incognitoAccessChanged() {
+        guard hasProxy else { return }
+        applyProxy(to: DataStores.incognito)
     }
 
     /// Whether an extension has set a proxy or `proxy.onRequest` listener (so the common case does nothing per web view).

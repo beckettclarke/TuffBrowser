@@ -1200,6 +1200,42 @@ final class ExtensionAPIExpansionTests: XCTestCase {
         )
     }
 
+    func testExtensionProxyReachesIncognitoOnlyWhenAllowed() {
+        let relay = ExtensionProxyRelay.shared
+        let socks: [ProxyRoute] = [.socks4(host: "127.0.0.1", port: 1080)]
+        relay.setMode(.staticRoutes(socks, bypassList: []))
+        defer {
+            relay.setMode(.none)
+            relay.setIncognitoAccess(mode: false, extensionIDs: [])
+        }
+        func routes(isPrivate: Bool) -> [ProxyRoute] {
+            var result: [ProxyRoute] = []
+            relay.resolveRoutes(url: "https://example.com/", host: "example.com", method: "GET", isPrivate: isPrivate) { routes, _ in
+                result = routes
+            }
+            return result
+        }
+        relay.setIncognitoAccess(mode: false, extensionIDs: [])
+        XCTAssertEqual(routes(isPrivate: false), socks)
+        XCTAssertEqual(routes(isPrivate: true), [.direct])
+        XCTAssertFalse(relay.needsPrivateRelay)
+        XCTAssertNil(relay.proxyConfiguration(isPrivate: true))
+
+        relay.setIncognitoAccess(mode: true, extensionIDs: [])
+        XCTAssertEqual(routes(isPrivate: true), socks)
+        XCTAssertTrue(relay.needsPrivateRelay)
+
+        // Chrome's scopes: Incognito ones need Incognito access, and Tuff keeps no separate values.
+        XCTAssertNoThrow(try ExtensionSettings.checkScope(nil, allowedInIncognito: false))
+        XCTAssertNoThrow(try ExtensionSettings.checkScope("regular", allowedInIncognito: false))
+        XCTAssertNoThrow(try ExtensionSettings.checkScope("regular_only", allowedInIncognito: false))
+        XCTAssertThrowsError(try ExtensionSettings.checkScope("incognito_persistent", allowedInIncognito: false)) {
+            XCTAssertEqual($0.localizedDescription, "You do not have permission to access incognito preferences.")
+        }
+        XCTAssertThrowsError(try ExtensionSettings.checkScope("incognito_session_only", allowedInIncognito: true))
+        XCTAssertThrowsError(try ExtensionSettings.checkScope("everywhere", allowedInIncognito: true))
+    }
+
     // MARK: - theme.update (images & properties) and management.install hash verification
 
     func testThemeUpdateImagesPropertiesAndHashVerification() throws {

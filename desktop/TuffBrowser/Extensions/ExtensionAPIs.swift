@@ -651,12 +651,32 @@ final class ExtensionAPIBridge {
 
         // ChromeSetting-shaped settings: chrome.privacy, chrome.proxy.settings, Firefox
         // browserSettings, and fontSettings (ExtensionSettings).
+        // An extension not allowed in Incognito can neither read nor change what Incognito uses.
         case ("settings", "get"):
-            finish(try ExtensionSettings.shared.get(try Self.string(args["path"]), extensionID: context.uniqueIdentifier))
+            let incognito = args["incognito"] as? Bool ?? false
+            if incognito, !context.hasAccessToPrivateData {
+                throw APIError("You do not have permission to access incognito preferences.")
+            }
+            finish(try ExtensionSettings.shared.get(
+                try Self.string(args["path"]), extensionID: context.uniqueIdentifier, incognito: incognito
+            ))
         case ("settings", "set"):
-            try ExtensionSettings.shared.set(try Self.string(args["path"]), value: args["value"] ?? NSNull(), extensionID: context.uniqueIdentifier)
+            try ExtensionSettings.checkScope(args["scope"], allowedInIncognito: context.hasAccessToPrivateData)
+            try ExtensionSettings.shared.set(
+                try Self.string(args["path"]), value: args["value"] ?? NSNull(), extensionID: context.uniqueIdentifier,
+                regularOnly: args["scope"] as? String == "regular_only"
+            )
             finish(nil)
         case ("settings", "clear"):
+            let scope = args["scope"] as? String
+            if scope == "incognito_persistent" || scope == "incognito_session_only" {
+                // Incognito has no values of its own to clear.
+                guard context.hasAccessToPrivateData else {
+                    throw APIError("You do not have permission to access incognito preferences.")
+                }
+                finish(nil)
+                return
+            }
             try ExtensionSettings.shared.clear(try Self.string(args["path"]), extensionID: context.uniqueIdentifier)
             finish(nil)
         case ("fontSettings", "getFontList"):
@@ -664,8 +684,14 @@ final class ExtensionAPIBridge {
 
         // chrome.contentSettings
         case ("contentSettings", "get"):
+            if args["incognito"] as? Bool == true, !context.hasAccessToPrivateData {
+                throw APIError("You do not have permission to access incognito preferences.")
+            }
             finish(try ExtensionContentSettings.shared.get(type: try Self.string(args["type"]), args: args))
         case ("contentSettings", "set"):
+            if args["scope"] as? String == "incognito_session_only", !context.hasAccessToPrivateData {
+                throw APIError("You do not have permission to access incognito preferences.")
+            }
             try ExtensionContentSettings.shared.set(type: try Self.string(args["type"]), args: args, extensionID: context.uniqueIdentifier)
             finish(nil)
         case ("contentSettings", "clear"):
