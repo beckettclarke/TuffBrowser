@@ -163,17 +163,12 @@ final class P2Tests: XCTestCase {
 
     // MARK: - Performance P2 fixes
 
-    func testNotificationPermissionScriptEmbedsTableWithoutPromptFallback() {
-        let normalScript = WebNotifications.makeScript(
-            incognito: false,
-            tableJSON: #"{"https://allowed.example":"granted"}"#,
-            hasWildcards: false
-        )
+    func testNotificationPermissionScriptCarriesNoOtherSitesDecisions() {
+        let normalScript = WebNotifications.makeScript(incognito: false)
         XCTAssertTrue(normalScript.contains("var INCOGNITO = false;"))
-        XCTAssertTrue(normalScript.contains("var HAS_WILDCARDS = false;"))
-        XCTAssertTrue(normalScript.contains(#"https://allowed.example"#))
-
-        let incognitoScript = WebNotifications.makeScript(incognito: true, tableJSON: "{}", hasWildcards: false)
+        XCTAssertFalse(normalScript.contains("TABLE"))
+        XCTAssertFalse(normalScript.contains("__tuffNotifyUpdate"))
+        let incognitoScript = WebNotifications.makeScript(incognito: true)
         XCTAssertTrue(incognitoScript.contains("var INCOGNITO = true;"))
     }
 

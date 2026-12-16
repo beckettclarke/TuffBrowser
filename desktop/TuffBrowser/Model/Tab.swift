@@ -652,26 +652,17 @@ final class Tab: NSObject, Identifiable {
                 else { done(.none) }
             }
         }
-        let selector = NSSelectorFromString("_frames:")
-        typealias Frames = @convention(c) (AnyObject, Selector, @escaping @convention(block) (AnyObject?) -> Void) -> Void
-        guard let method = class_getInstanceMethod(WKWebView.self, selector) else { ask(nil, completion); return }
-        unsafeBitCast(method_getImplementation(method), to: Frames.self)(webView, selector) { root in
-            var frames: [WKFrameInfo] = []
-            func walk(_ node: AnyObject?) {
-                guard let node else { return }
-                if let info = node.value(forKey: "info") as? WKFrameInfo, !info.isMainFrame { frames.append(info) }
-                for child in node.value(forKey: "childFrames") as? [AnyObject] ?? [] { walk(child) }
-            }
-            walk(root)
+        webView.allFrames { frames in
+            let frames: [WKFrameInfo?] = frames ?? [nil]
             var worst = UnsavedInput.none
-            var left = frames.count + 1
-            let answer: (UnsavedInput) -> Void = { found in
-                worst = max(worst, found)
-                left -= 1
-                if left == 0 { completion(worst) }
+            var left = frames.count
+            for frame in frames {
+                ask(frame) { found in
+                    worst = max(worst, found)
+                    left -= 1
+                    if left == 0 { completion(worst) }
+                }
             }
-            ask(nil, answer)
-            for frame in frames { ask(frame, answer) }
         }
     }
 

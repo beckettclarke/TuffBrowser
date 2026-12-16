@@ -272,30 +272,6 @@ final class SitePermissions {
         return saved.map(\.origin).filter { seen.insert($0).inserted }
     }
 
-    /// Every origin with a remembered or session notification decision (exact origins only),
-    /// plus whether any wildcard notification rule exists.
-    func notificationPermissionTable() -> (exact: [String: String], hasWildcards: Bool) {
-        var exact: [String: String] = [:]
-        var hasWildcards = false
-        for entry in saved where entry.kind == .notifications {
-            if entry.origin.contains("*") {
-                hasWildcards = true
-            } else {
-                exact[entry.origin] = entry.granted ? "granted" : "denied"
-            }
-        }
-        let suffix = "|\(SitePermissionKind.notifications.rawValue)"
-        for (key, granted) in session where key.hasSuffix(suffix) {
-            let origin = String(key.dropLast(suffix.count))
-            if origin.contains("*") {
-                hasWildcards = true
-            } else {
-                exact[origin] = granted ? "granted" : "denied"
-            }
-        }
-        return (exact, hasWildcards)
-    }
-
     /// Forgets every answer for one site.
     func removeAll(origin: String) {
         saved.removeAll { $0.origin == origin }

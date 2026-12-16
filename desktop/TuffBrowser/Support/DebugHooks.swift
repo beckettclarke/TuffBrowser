@@ -1138,6 +1138,31 @@ enum DebugHooks {
             }
             poll()
             return
+        case "framejs":
+            // framejs <async function body> — runs in every frame of the selected tab's page (page world).
+            let rest2 = rest
+            guard let webView = state.selectedTab?.webView else { log("framejs: no page"); break }
+            webView.allFrames { frames in
+                let frames = frames ?? []
+                var left = frames.count
+                if left == 0 { log("framejs: no frames"); run(rest2); return }
+                for frame in frames {
+                    webView.callAsyncJavaScript(argument, arguments: [:], in: frame, in: .page) { result in
+                        log("framejs \(frame.isMainFrame ? "main" : "sub") \(frame.securityOrigin.protocol)://\(frame.securityOrigin.host):\(frame.securityOrigin.port) => \(result)")
+                        left -= 1
+                        if left == 0 { run(rest2) }
+                    }
+                }
+            }
+            return
+        case "sitepermission":
+            // sitepermission <origin> <kind> ask|allow|deny — as the site's settings would set it.
+            let words = argument.split(separator: " ").map(String.init)
+            if words.count == 3, let kind = SitePermissionKind(rawValue: words[1]), let setting = PermissionSetting(rawValue: words[2]) {
+                SitePermissions.shared.set(setting, origin: words[0], kind: kind, incognito: state.isPrivate)
+            } else {
+                log("sitepermission: <origin> <kind> ask|allow|deny")
+            }
         case "asyncjs":
             let rest2 = rest
             state.selectedTab?.webView?.callAsyncJavaScript(argument, arguments: [:], in: nil, in: .page) { result in

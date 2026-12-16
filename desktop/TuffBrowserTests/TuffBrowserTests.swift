@@ -1135,6 +1135,71 @@ final class BrowserRegressionTests: XCTestCase {
         view.navigationDelegate = nil
     }
 
+    /// Each frame learns only its own origin's notification decision, asked synchronously, and
+    /// hears about a change at once; a page can't stop that or read anyone else's.
+    @MainActor
+    func testNotificationPermissionIsPerFrameAndFollowsChanges() async {
+        final class Answers: NSObject, WKUIDelegate {
+            var decisions: [String: String] = [:]
+            var asked: [String] = []
+            func webView(_ webView: WKWebView, runJavaScriptTextInputPanelWithPrompt prompt: String, defaultText: String?,
+                         initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping (String?) -> Void) {
+                XCTAssertEqual(prompt, WebNotifications.permissionQuery)
+                asked.append(frame.securityOrigin.host)
+                completionHandler(decisions[frame.securityOrigin.host] ?? "default")
+            }
+        }
+        let loaded = expectation(description: "framed page loaded")
+        let waiter = PageWaiter(loaded)
+        let answers = Answers()
+        // The frame is a data: page: another origin (an opaque one, with no host).
+        answers.decisions = ["a.example": "granted", "": "denied"]
+        let configuration = WKWebViewConfiguration()
+        configuration.websiteDataStore = .nonPersistent()
+        WebNotifications.install(into: configuration.userContentController)
+        let view = WKWebView(frame: NSRect(x: 0, y: 0, width: 400, height: 400), configuration: configuration)
+        view.navigationDelegate = waiter
+        view.uiDelegate = answers
+        view.loadHTMLString("<iframe src='data:text/html,<p>b</p>'></iframe>", baseURL: URL(string: "https://a.example/"))
+        await fulfillment(of: [loaded], timeout: 5)
+
+        func frames() async -> [WKFrameInfo] {
+            await withCheckedContinuation { continuation in view.allFrames { continuation.resume(returning: $0 ?? []) } }
+        }
+        func run(_ source: String, in frame: WKFrameInfo) async -> String {
+            await withCheckedContinuation { continuation in
+                view.callAsyncJavaScript(source, arguments: [:], in: frame, in: .page) { result in
+                    continuation.resume(returning: (try? result.get()).map { "\($0)" } ?? "error")
+                }
+            }
+        }
+        let all = await frames()
+        XCTAssertEqual(all.count, 2)
+        guard all.count == 2 else { return }
+        let main = all[0], inner = all[1]
+        var value = await run("return Notification.permission", in: main)
+        XCTAssertEqual(value, "granted")
+        value = await run("return Notification.permission", in: inner)
+        XCTAssertEqual(value, "denied")
+        value = await run("return Notification.permission", in: main)
+        XCTAssertEqual(value, "granted")
+        XCTAssertEqual(answers.asked.sorted(), ["", "a.example"], "each frame asks once, for itself")
+
+        // The old hook that carried every site's decisions is gone, and the new one can't be replaced.
+        value = await run("return typeof window.__tuffNotifyUpdate", in: main)
+        XCTAssertEqual(value, "undefined")
+        value = await run("try { window.__tuffNotifyRefresh = function () {}; } catch (e) {} return 'ok'", in: inner)
+        answers.decisions = ["a.example": "denied", "": "granted"]
+        WebNotifications.refreshPermission(in: view)
+        try? await Task.sleep(nanoseconds: 300_000_000)
+        value = await run("return Notification.permission", in: main)
+        XCTAssertEqual(value, "denied")
+        value = await run("return Notification.permission", in: inner)
+        XCTAssertEqual(value, "granted")
+        view.navigationDelegate = nil
+        view.uiDelegate = nil
+    }
+
     func testMemoryThresholdsScaleWithPhysicalRAM() {
         let gib: UInt64 = 1024 * 1024 * 1024
         let mib: UInt64 = 1024 * 1024

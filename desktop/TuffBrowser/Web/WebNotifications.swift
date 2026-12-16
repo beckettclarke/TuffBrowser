@@ -15,7 +15,10 @@ import WebKit
 ///   key press, so sites can't throw the card up on load.
 /// - `Notification.permission` must answer synchronously, which a message to the app can't. The
 ///   script reads it with a `prompt()` carrying `permissionQuery`; `Tab` answers that one from
-///   the saved choices without showing anything (see `runJavaScriptTextInputPanelWithPrompt`).
+///   the saved choices for the asking frame's own origin, without showing anything (see
+///   `runJavaScriptTextInputPanelWithPrompt`). Each frame asks once, the first time it needs
+///   to, and again after Tuff tells it the user changed something (`permissionsDidChange`).
+///   Pages are never handed other sites' decisions: they'd be a slice of the user's history.
 /// - Notifications are posted to Notification Center. Clicking one brings its tab forward and
 ///   fires the page's `click` event; dismissing it fires `close`.
 ///
@@ -30,11 +33,11 @@ final class WebNotifications: NSObject {
     nonisolated private static let idPrefix = "tuff.web."
     nonisolated private static let category = "tuff.web"
     private static let messageHandler = MessageHandler()
-    private static let normalControllers = NSHashTable<WKUserContentController>.weakObjects()
-    private static var currentNormalScript: WKUserScript?
+    private static let normalScript = WKUserScript(
+        source: makeScript(incognito: false), injectionTime: .atDocumentStart, forMainFrameOnly: false, in: .page
+    )
     private static let incognitoScript = WKUserScript(
-        source: makeScript(incognito: true, tableJSON: "{}", hasWildcards: false),
-        injectionTime: .atDocumentStart, forMainFrameOnly: false, in: .page
+        source: makeScript(incognito: true), injectionTime: .atDocumentStart, forMainFrameOnly: false, in: .page
     )
 
     private let center = UNUserNotificationCenter.current()
@@ -66,66 +69,32 @@ final class WebNotifications: NSObject {
 
     nonisolated static func install(into controller: WKUserContentController, isPrivate: Bool = false) {
         MainActor.assumeIsolated {
-            if isPrivate {
-                controller.addUserScript(incognitoScript)
-            } else {
-                normalControllers.add(controller)
-                let script = currentNormalScript ?? rebuildNormalScript()
-                controller.addUserScript(script)
-            }
+            controller.addUserScript(isPrivate ? incognitoScript : normalScript)
             controller.addScriptMessageHandler(messageHandler, contentWorld: .page, name: handlerName)
         }
     }
 
-    /// Rebuilds the injected notification permission table whenever `SitePermissions` changes
-    /// and pushes the updated table to live normal-window pages so `Notification.permission`
-    /// never needs a synchronous `prompt()` round-trip.
+    /// Tells every frame of every open normal-window page to ask for its permission again, so
+    /// `Notification.permission` follows the user's change at once. Only a nudge: each frame then
+    /// asks for its own origin's answer.
     nonisolated static func permissionsDidChange() {
         Task { @MainActor in
-            let oldScript = currentNormalScript
-            let (tableJSON, hasWildcards) = currentTablePayload()
-            let newScript = WKUserScript(
-                source: makeScript(incognito: false, tableJSON: tableJSON, hasWildcards: hasWildcards),
-                injectionTime: .atDocumentStart, forMainFrameOnly: false, in: .page
-            )
-            currentNormalScript = newScript
-            let removeSel = NSSelectorFromString("_removeUserScript:")
-            for controller in normalControllers.allObjects {
-                if let oldScript, controller.responds(to: removeSel) {
-                    controller.perform(removeSel, with: oldScript)
-                }
-                controller.addUserScript(newScript)
-            }
-            let updateJS = "window.__tuffNotifyUpdate && window.__tuffNotifyUpdate(\(tableJSON), \(hasWildcards ? "true" : "false"))"
             for state in BrowserState.all where !state.isPrivate {
                 for tab in state.allTabs {
-                    tab.webView?.evaluateJavaScript(updateJS, completionHandler: nil)
+                    if let webView = tab.webView { refreshPermission(in: webView) }
                 }
             }
         }
     }
 
-    private static func currentTablePayload() -> (json: String, hasWildcards: Bool) {
-        let info = SitePermissions.shared.notificationPermissionTable()
-        let json: String
-        if let data = try? JSONSerialization.data(withJSONObject: info.exact, options: [.sortedKeys]),
-           let str = String(data: data, encoding: .utf8) {
-            json = str
-        } else {
-            json = "{}"
+    static func refreshPermission(in webView: WKWebView) {
+        let source = "if (window.__tuffNotifyRefresh) window.__tuffNotifyRefresh();"
+        webView.allFrames { frames in
+            guard let frames else { webView.evaluateJavaScript(source, completionHandler: nil); return }
+            for frame in frames {
+                webView.callAsyncJavaScript(source, arguments: [:], in: frame, in: .page) { _ in }
+            }
         }
-        return (json, info.hasWildcards)
-    }
-
-    @discardableResult
-    private static func rebuildNormalScript() -> WKUserScript {
-        let (tableJSON, hasWildcards) = currentTablePayload()
-        let script = WKUserScript(
-            source: makeScript(incognito: false, tableJSON: tableJSON, hasWildcards: hasWildcards),
-            injectionTime: .atDocumentStart, forMainFrameOnly: false, in: .page
-        )
-        currentNormalScript = script
-        return script
     }
 
     nonisolated static func isWebNotification(_ identifier: String) -> Bool { identifier.hasPrefix(idPrefix) }
@@ -317,36 +286,26 @@ final class WebNotifications: NSObject {
 
     // MARK: Page script
 
-    nonisolated static func makeScript(incognito: Bool, tableJSON: String, hasWildcards: Bool) -> String {
+    nonisolated static func makeScript(incognito: Bool) -> String {
     """
     (function () {
       if (window.__tuffNotify) return;
       var bridge = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.\(handlerName);
       if (!bridge) return;
       var send = function (m) { return bridge.postMessage(m); };
-      var ask = window.prompt;
+      var ask = window.prompt.bind(window);
       var QUERY = \(jsString(permissionQuery));
       var INCOGNITO = \(incognito ? "true" : "false");
-      var TABLE = \(tableJSON);
-      var HAS_WILDCARDS = \(hasWildcards ? "true" : "false");
-      var cached = null, cachedAt = 0;
-      window.__tuffNotifyUpdate = function (nextTable, nextWildcards) {
-        TABLE = nextTable || {};
-        HAS_WILDCARDS = !!nextWildcards;
-        cached = null;
-        cachedAt = 0;
-      };
+      // This frame's own answer, asked of Tuff the first time it's needed. Tuff clears it when
+      // the user changes a decision; a page calling this only makes the next read ask again.
+      var cached = null;
+      Object.defineProperty(window, '__tuffNotifyRefresh', { value: function () { cached = null; } });
       function permission() {
         if (INCOGNITO) return 'denied';
-        var exact = TABLE[location.origin];
-        if (exact === 'granted' || exact === 'denied') return exact;
-        if (!HAS_WILDCARDS) return cached !== null ? cached : 'default';
-        var now = Date.now();
-        if (cached === null || now - cachedAt > 1000) {
+        if (cached === null) {
           var answer = null;
-          try { answer = ask.call(window, QUERY); } catch (e) {}
+          try { answer = ask(QUERY); } catch (e) {}
           cached = (answer === 'granted' || answer === 'denied') ? answer : 'default';
-          cachedAt = now;
         }
         return cached;
       }
@@ -402,7 +361,6 @@ final class WebNotifications: NSObject {
         static requestPermission(callback) {
           var done = function (result) {
             cached = result;
-            cachedAt = Date.now();
             if (typeof callback === 'function') { try { callback(result); } catch (e) { setTimeout(function () { throw e; }, 0); } }
             return result;
           };

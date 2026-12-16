@@ -851,6 +851,24 @@ enum WebEngine {
 }
 
 extension WKWebView {
+    /// Every frame of the page, the main one first, cross-origin ones included (WebKit's
+    /// private `_frames:`). Nil when that isn't there; then only the main frame can be reached.
+    func allFrames(_ completion: @escaping ([WKFrameInfo]?) -> Void) {
+        let selector = NSSelectorFromString("_frames:")
+        typealias Frames = @convention(c) (AnyObject, Selector, @escaping @convention(block) (AnyObject?) -> Void) -> Void
+        guard let method = class_getInstanceMethod(WKWebView.self, selector) else { completion(nil); return }
+        unsafeBitCast(method_getImplementation(method), to: Frames.self)(self, selector) { root in
+            var frames: [WKFrameInfo] = []
+            func walk(_ node: AnyObject?) {
+                guard let node else { return }
+                if let info = node.value(forKey: "info") as? WKFrameInfo { frames.append(info) }
+                for child in node.value(forKey: "childFrames") as? [AnyObject] ?? [] { walk(child) }
+            }
+            walk(root)
+            completion(frames.isEmpty ? nil : frames)
+        }
+    }
+
     /// Shows the items of a menu WebKit made in Tuff's card (`PageContextMenu`), at `click` (a
     /// point in the window) or else the mouse. The items move to the card and keep their actions.
     func showContextCard(_ menu: NSMenu, click: NSPoint?, state: BrowserState) {
