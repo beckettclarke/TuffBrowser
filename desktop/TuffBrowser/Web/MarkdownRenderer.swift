@@ -246,8 +246,9 @@ enum MarkdownRenderer {
         }.joined(separator: "\n")
     }
 
+    /// Numbered in an attribute, not a CSS counter, which made WebKit's layout quadratic.
     private static func rawLinesHTML(_ text: String) -> String {
-        text.components(separatedBy: "\n").map { "<span>\(escapeHTML($0))</span>" }.joined()
+        text.components(separatedBy: "\n").enumerated().map { "<span data-n=\"\($0 + 1)\">\(escapeHTML($1))</span>" }.joined()
     }
 
     private static func buildPage(_ doc: RenderedDocument, url: URL, accentHex: String) -> String {
@@ -699,7 +700,7 @@ enum MarkdownRenderer {
         /* Raw view */
         .md-raw { max-width: 1080px; margin: 0 auto; padding: 14px 0 64px; }
         .md-raw pre {
-          margin: 0; font: 12.5px/1.5 var(--mono); counter-reset: line;
+          margin: 0; font: 12.5px/1.5 var(--mono);
           white-space: normal; tab-size: 4;
         }
         .md-raw pre span {
@@ -707,7 +708,7 @@ enum MarkdownRenderer {
           white-space: pre-wrap; word-break: break-word;
         }
         .md-raw pre span::before {
-          counter-increment: line; content: counter(line); position: absolute; left: 0; width: 50px;
+          content: attr(data-n); position: absolute; left: 0; width: 50px;
           text-align: right; color: var(--faint); user-select: none;
         }
 

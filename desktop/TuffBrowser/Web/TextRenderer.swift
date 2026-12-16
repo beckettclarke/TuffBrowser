@@ -165,8 +165,10 @@ enum TextRenderer {
         if doc.simplifiedLarge {
             return "<div class=\"txt-plain\">\(escapeHTML(doc.normalized))</div>"
         }
+        // Each line carries its number (`data-n`): a CSS counter made WebKit's layout quadratic
+        // when the page is parsed (20,000 lines: 4.6 s instead of 0.3 s; 40,000: over a minute).
         let lines = doc.normalized.isEmpty ? [""] : doc.normalized.components(separatedBy: "\n")
-        return lines.map { "<span>\(linkifyAndEscape($0))</span>" }.joined()
+        return lines.enumerated().map { "<span data-n=\"\($0 + 1)\">\(linkifyAndEscape($1))</span>" }.joined()
     }
 
     /// Escapes HTML and turns bare `http://` / `https://` URLs into clickable links.
@@ -451,7 +453,7 @@ enum TextRenderer {
         html[data-wrap="on"] .txt-wrap { max-width: 1100px; margin: 0 auto; min-width: 0; }
 
         #txtPre {
-          margin: 0; font: 13px/1.55 var(--mono); counter-reset: line;
+          margin: 0; font: 13px/1.55 var(--mono);
           white-space: normal; tab-size: 4;
         }
         #txtPre span {
@@ -462,7 +464,7 @@ enum TextRenderer {
           white-space: pre; word-break: normal;
         }
         #txtPre span::before {
-          counter-increment: line; content: counter(line); position: absolute; left: 0; width: 50px;
+          content: attr(data-n); position: absolute; left: 0; width: 50px;
           text-align: right; color: var(--faint); user-select: none; font-variant-numeric: tabular-nums;
         }
         html[data-lines="off"] #txtPre span { padding-left: 28px; }

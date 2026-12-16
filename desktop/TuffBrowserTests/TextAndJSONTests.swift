@@ -160,6 +160,22 @@ final class TextAndJSONTests: XCTestCase {
         XCTAssertTrue(html.contains("script-src 'nonce-"))
     }
 
+    /// Line numbers are written into each line, not counted by CSS: WebKit's counters made a
+    /// long file's layout quadratic (40,000 lines took over a minute to show).
+    func testLineNumbersAreAttributesNotCounters() {
+        let text = "one\ntwo\nthree"
+        let page = TextRenderer.pageHTML(for: text, url: URL(fileURLWithPath: "/tmp/a.txt"))
+        XCTAssertTrue(page.contains("<span data-n=\"3\">three</span>"))
+        let markdown = MarkdownRenderer.pageHTML(for: "# A\n\nb", url: URL(fileURLWithPath: "/tmp/a.md"))
+        XCTAssertTrue(markdown.contains("<span data-n=\"3\">b</span>"))
+        let source = SourcePage.html(for: nil, text: "<p>\n</p>")
+        XCTAssertTrue(source.contains("<span data-n=\"2\">&lt;/p&gt;</span>"))
+        for html in [page, markdown, source] {
+            XCTAssertFalse(html.contains("counter("))
+            XCTAssertTrue(html.contains("content: attr(data-n)"))
+        }
+    }
+
     // MARK: - JSONRenderer Parser & Rendering Tests
 
     func testJSONParserPreservesKeyOrderNumberPrecisionAndSurrogates() throws {
