@@ -266,6 +266,8 @@ final class AppDelegate: NSObject {
         if let tab = state.selectedTab { state.duplicate(tab) }
     }
 
+    @objc func closeDuplicateTabs(_ sender: Any?) { state.closeDuplicateTabs() }
+
     @objc func toggleMute(_ sender: Any?) {
         if let tab = state.selectedTab { tab.setMuted(!tab.isMuted) }
     }
@@ -323,6 +325,8 @@ extension AppDelegate: NSMenuItemValidation {
             return true
         case #selector(copyLink(_:)), #selector(copyCleanLink(_:)), #selector(copyMarkdownLink(_:)), #selector(duplicateTab(_:)):
             return tab?.url != nil
+        case #selector(closeDuplicateTabs(_:)):
+            return windowVisible && !state.duplicateTabsToClose().isEmpty
         case #selector(sharePage(_:)):
             return windowVisible && tab?.url != nil
         case #selector(takeScreenshot(_:)):

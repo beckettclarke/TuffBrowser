@@ -588,6 +588,84 @@ final class BrowserState {
         space.tabs.filter { $0.id != keep }.forEach { close($0) }
     }
 
+    // MARK: Duplicate tabs
+
+    /// What two tabs must share to count as duplicates: the whole address with its query, and
+    /// the fragment only where it looks like an app's route (`#/inbox`, `#!/page`), not a place
+    /// on the page. Scheme and host case, and a bare host's missing "/", don't count.
+    static func duplicateKey(_ url: URL) -> String {
+        guard var parts = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return url.absoluteString }
+        if let fragment = parts.percentEncodedFragment, !fragment.hasPrefix("/"), !fragment.hasPrefix("!") {
+            parts.percentEncodedFragment = nil
+        }
+        parts.scheme = parts.scheme?.lowercased()
+        if let host = parts.percentEncodedHost {
+            parts.percentEncodedHost = host.lowercased()
+            if parts.percentEncodedPath.isEmpty { parts.percentEncodedPath = "/" }
+        }
+        return parts.string ?? url.absoluteString
+    }
+
+    /// The tabs Close Duplicate Tabs would close in `space`: of each set showing the same address,
+    /// all but the selected one (or else the one used last). Pinned tabs, favourites, tabs playing
+    /// sound or in Picture in Picture, and tabs on screen stay; typed text is checked as they close.
+    func duplicateTabsToClose(in space: Space? = nil) -> [Tab] {
+        let space = space ?? currentSpace
+        var groups: [String: [Tab]] = [:]
+        var order: [String] = []
+        for tab in space.tabs + space.allPinned + favorites(in: space) {
+            guard let url = tab.url else { continue }
+            let key = Self.duplicateKey(url)
+            if groups[key] == nil { order.append(key) }
+            groups[key, default: []].append(tab)
+        }
+        var closing: [Tab] = []
+        for key in order {
+            guard let group = groups[key], group.count > 1 else { continue }
+            let keep = group.first { $0.id == space.selectedTabID } ?? group.max { $0.lastActive < $1.lastActive }
+            for tab in group where tab !== keep && space.tabs.contains(where: { $0 === tab })
+                && !tab.isPlayingAudio && !tab.isInPictureInPicture && !isOnScreen(tab) {
+                closing.append(tab)
+            }
+        }
+        return closing
+    }
+
+    /// Tabs → Close Duplicate Tabs: closes the current space's duplicates except those with text
+    /// typed into them, and says how many went. Each can come back with Reopen Closed Tab.
+    func closeDuplicateTabs() {
+        let candidates = duplicateTabsToClose()
+        guard !candidates.isEmpty else {
+            show(Toast(symbol: "checkmark", text: "No duplicate tabs in this space"))
+            return
+        }
+        var answers: [ObjectIdentifier: Bool] = [:]
+        var finished = false
+        let finish = { [weak self] in
+            guard let self, !finished else { return }
+            finished = true
+            // A page that didn't answer (hung, or still busy) counts as having typed text.
+            let closing = candidates.filter { answers[ObjectIdentifier($0)] == true && self.section(of: $0) == .tabs }
+            closing.forEach { self.close($0) }
+            let kept = candidates.count - closing.count
+            let text: String
+            if closing.isEmpty {
+                text = kept == 1 ? "The duplicate tab has typed text, so it stays open" : "The duplicate tabs have typed text, so they stay open"
+            } else {
+                text = "Closed \(closing.count) duplicate \(closing.count == 1 ? "tab" : "tabs") · ⇧⌘T reopens"
+                    + (kept > 0 ? " · \(kept) with typed text kept" : "")
+            }
+            self.show(Toast(symbol: "square.on.square", text: text))
+        }
+        for tab in candidates {
+            tab.checkUnsavedInput { unsaved in
+                answers[ObjectIdentifier(tab)] = unsaved == .none
+                if answers.count == candidates.count { finish() }
+            }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2, execute: finish)
+    }
+
     private func neighbour(of tab: Tab, in space: Space) -> Tab? {
         let spaceTabs = space.tabs + space.allPinned + favorites(in: space)
         if let successor = tab.successorTab, successor !== tab, spaceTabs.contains(where: { $0 === successor }) {

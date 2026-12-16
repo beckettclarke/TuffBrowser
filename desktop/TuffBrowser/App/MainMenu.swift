@@ -269,6 +269,7 @@ enum MainMenu {
             item("Pin Tab", #selector(AppDelegate.togglePin(_:)), "d"),
             item("Duplicate Tab", #selector(AppDelegate.duplicateTab(_:)), "d", [.command, .option]),
             item("Mute Tab", #selector(AppDelegate.toggleMute(_:)), "m", [.command, .shift]),
+            item("Close Duplicate Tabs", #selector(AppDelegate.closeDuplicateTabs(_:))),
             sep(),
         ]
         for n in 1...9 {

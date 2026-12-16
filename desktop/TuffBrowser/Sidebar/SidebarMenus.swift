@@ -254,6 +254,15 @@ enum SidebarMenus {
                 if space.selectedTabID != tab.id { state.select(tab) }
                 space.tabs.filter { $0 !== tab }.forEach { state.close($0) }
             })
+            if state.space(containing: tab) === state.currentSpace {
+                items.append(TuffMenuItem(
+                    "Close Duplicate Tabs",
+                    symbol: "square.on.square",
+                    enabled: !state.duplicateTabsToClose().isEmpty
+                ) {
+                    state.closeDuplicateTabs()
+                })
+            }
         }
         return items
     }
