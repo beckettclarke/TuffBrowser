@@ -245,7 +245,7 @@ enum TextRenderer {
         let nonce = randomNonce()
         let meta = metaText(for: doc)
         let content = contentHTML(for: doc)
-        let rawJSON = jsonStringLiteral(doc.normalized)
+        let rawJSON = doc.normalized.scriptStringLiteral
         let csp = "default-src 'none'; style-src 'unsafe-inline'; script-src 'nonce-\(nonce)'"
         let linesAttr = doc.simplifiedLarge ? "off" : "on"
 
@@ -511,18 +511,5 @@ enum TextRenderer {
 
     private static func escapeAttr(_ s: String) -> String {
         escapeHTML(s).replacingOccurrences(of: "'", with: "&#39;")
-    }
-
-    private static func jsonStringLiteral(_ s: String) -> String {
-        guard let data = try? JSONSerialization.data(withJSONObject: [s], options: []),
-              let arr = String(data: data, encoding: .utf8),
-              arr.count >= 2 else {
-            return "\"\""
-        }
-        let inner = String(arr.dropFirst().dropLast())
-        return inner
-            .replacingOccurrences(of: "</", with: "<\\/")
-            .replacingOccurrences(of: "\u{2028}", with: "\\u2028")
-            .replacingOccurrences(of: "\u{2029}", with: "\\u2029")
     }
 }

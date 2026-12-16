@@ -113,6 +113,23 @@ enum Grain {
 
 extension String {
     var trimmed: String { trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    /// The string as a JavaScript string literal that is safe inside an HTML `<script>`
+    /// element: `<` and `>` are escaped, so no `</script>`, `<!--` or `<script` in the text can
+    /// change how the HTML parser reads the script (`<!--` and then `<script` keep it from ever
+    /// ending), and U+2028 / U+2029 are escaped for older JavaScript.
+    var scriptStringLiteral: String {
+        guard let data = try? JSONSerialization.data(withJSONObject: [self]),
+              let array = String(data: data, encoding: .utf8),
+              array.count >= 2 else {
+            return "\"\""
+        }
+        return String(array.dropFirst().dropLast())
+            .replacingOccurrences(of: "<", with: "\\u003c")
+            .replacingOccurrences(of: ">", with: "\\u003e")
+            .replacingOccurrences(of: "\u{2028}", with: "\\u2028")
+            .replacingOccurrences(of: "\u{2029}", with: "\\u2029")
+    }
 }
 
 extension URL {

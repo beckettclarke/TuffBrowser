@@ -210,9 +210,9 @@ final class MarkdownTests: XCTestCase {
         XCTAssertFalse(doc.bodyHTML.contains("javascript:"))
 
         let page = MarkdownRenderer.pageHTML(for: md, url: url)
-        // Raw view HTML-escapes script tags; raw JSON literal escapes `</script>` so it cannot close the script element.
+        // Raw view HTML-escapes script tags; the raw source's literal escapes `<` and `>` so it cannot close the script element.
         XCTAssertTrue(page.contains("&lt;script&gt;alert('xss')&lt;/script&gt;"))
-        XCTAssertTrue(page.contains("<\\/script>"))
+        XCTAssertTrue(page.contains("\\u003c\\/script\\u003e"))
         XCTAssertTrue(page.contains("script-src 'nonce-"))
     }
 
@@ -412,4 +412,52 @@ private final class LocalMarkdownServer {
     }
 
     func stop() { listener.cancel() }
+}
+
+private final class ViewerPageWaiter: NSObject, WKNavigationDelegate {
+    let loaded: XCTestExpectation
+    init(_ loaded: XCTestExpectation) { self.loaded = loaded }
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { loaded.fulfill() }
+}
+
+/// The source text goes into the viewers' own script as a string. `<!--` and then `<script` in
+/// it once kept the HTML parser from ever ending that script, so the viewer's controls died.
+final class ViewerScriptLiteralTests: XCTestCase {
+    private static let tricky = "Use `<!--` to open a comment and `<script>` to add code. </script> \u{2028}end"
+
+    func testLiteralHasNoAngleBracketsAndReadsBackTheSame() throws {
+        let literal = Self.tricky.scriptStringLiteral
+        XCTAssertFalse(literal.contains("<"))
+        XCTAssertFalse(literal.contains(">"))
+        let decoded = try JSONSerialization.jsonObject(with: Data("[\(literal)]".utf8)) as? [String]
+        XCTAssertEqual(decoded, [Self.tricky])
+    }
+
+    private func pageScriptRan(_ html: String, check: String) throws -> Bool {
+        let configuration = WKWebViewConfiguration()
+        configuration.websiteDataStore = .nonPersistent()
+        let view = WKWebView(frame: NSRect(x: 0, y: 0, width: 600, height: 400), configuration: configuration)
+        let loaded = expectation(description: "loaded")
+        let waiter = ViewerPageWaiter(loaded)
+        view.navigationDelegate = waiter
+        view.loadHTMLString(html, baseURL: URL(string: "https://viewer.example/notes.md")!)
+        wait(for: [loaded], timeout: 10)
+        var ran = false
+        let read = expectation(description: "read")
+        view.evaluateJavaScript(check) { result, _ in
+            ran = result as? Bool ?? false
+            read.fulfill()
+        }
+        wait(for: [read], timeout: 10)
+        view.navigationDelegate = nil
+        return ran
+    }
+
+    func testMarkdownAndTextViewersScriptsRunWithCommentAndScriptInTheSource() throws {
+        let url = URL(string: "https://viewer.example/notes.md")!
+        let markdown = MarkdownRenderer.pageHTML(for: Self.tricky, url: url)
+        XCTAssertTrue(try pageScriptRan(markdown, check: "typeof window.__tuffMarkdownUpdate === 'function'"))
+        let text = TextRenderer.pageHTML(for: Self.tricky, url: URL(string: "https://viewer.example/notes.txt")!)
+        XCTAssertTrue(try pageScriptRan(text, check: "typeof window.__tuffTextUpdate === 'function'"))
+    }
 }

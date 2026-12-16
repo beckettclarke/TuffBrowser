@@ -86,7 +86,7 @@ final class TextAndJSONTests: XCTestCase {
 
         let html = TextRenderer.pageHTML(for: input, url: url)
         XCTAssertTrue(html.contains("&lt;script&gt;alert(1)&lt;/script&gt;"))
-        XCTAssertTrue(html.contains("<\\/script>"))
+        XCTAssertTrue(html.contains("\\u003c\\/script\\u003e"))
         XCTAssertTrue(html.contains("script-src 'nonce-"))
     }
 

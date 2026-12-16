@@ -843,8 +843,8 @@ enum JSONRenderer {
 
     private static func buildPage(_ doc: RenderedDocument, url: URL, accentHex: String) -> String {
         let nonce = randomNonce()
-        let rawJSON = jsonStringLiteral(doc.rawText)
-        let prettyJSON = jsonStringLiteral(doc.prettyText)
+        let rawJSON = doc.rawText.scriptStringLiteral
+        let prettyJSON = doc.prettyText.scriptStringLiteral
         let csp = "default-src 'none'; style-src 'unsafe-inline'; script-src 'nonce-\(nonce)'"
         let hasBanner = doc.errorBannerText != nil
         let bannerIsError = !doc.valid && !doc.simplifiedLarge
@@ -1472,19 +1472,5 @@ enum JSONRenderer {
 
     private static func escapeAttr(_ s: String) -> String {
         escapeHTML(s).replacingOccurrences(of: "'", with: "&#39;")
-    }
-
-    private static func jsonStringLiteral(_ s: String) -> String {
-        guard let data = try? JSONSerialization.data(withJSONObject: [s], options: []),
-              let arr = String(data: data, encoding: .utf8),
-              arr.count >= 2 else {
-            return "\"\""
-        }
-        let inner = String(arr.dropFirst().dropLast())
-        return inner
-            .replacingOccurrences(of: "<", with: "\\u003c")
-            .replacingOccurrences(of: ">", with: "\\u003e")
-            .replacingOccurrences(of: "\u{2028}", with: "\\u2028")
-            .replacingOccurrences(of: "\u{2029}", with: "\\u2029")
     }
 }

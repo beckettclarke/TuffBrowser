@@ -256,7 +256,7 @@ enum MarkdownRenderer {
         let rawLines = rawLinesHTML(doc.rawMarkdown)
         let meta = metaText(for: doc)
         let defaultRaw = doc.truncatedNotice != nil
-        let rawJSON = jsonStringLiteral(doc.rawMarkdown)
+        let rawJSON = doc.rawMarkdown.scriptStringLiteral
         let csp = "default-src 'none'; img-src https: http: data: blob:; media-src https: http: data: blob:; style-src 'unsafe-inline'; script-src 'nonce-\(nonce)'; font-src data:"
 
         return """
@@ -2580,18 +2580,6 @@ enum MarkdownRenderer {
         escapeHTML(s)
             .replacingOccurrences(of: "\"", with: "&quot;")
             .replacingOccurrences(of: "'", with: "&#39;")
-    }
-
-    private static func jsonStringLiteral(_ s: String) -> String {
-        guard let data = try? JSONSerialization.data(withJSONObject: [s]),
-              var array = String(data: data, encoding: .utf8),
-              array.count >= 2 else {
-            return "\"\""
-        }
-        array.removeFirst()
-        array.removeLast()
-        // Escape </script> so raw markdown containing </script> can never close our script tag.
-        return array.replacingOccurrences(of: "</", with: "<\\/")
     }
 }
 
