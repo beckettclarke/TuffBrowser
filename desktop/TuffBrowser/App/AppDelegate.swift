@@ -549,6 +549,11 @@ extension AppDelegate: NSApplicationDelegate {
         #endif
     }
 
+    /// Right-clicking the Dock icon (`DockMenu`).
+    func applicationDockMenu(_ sender: NSApplication) -> NSMenu? {
+        DockMenu.shared.make()
+    }
+
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         if !flag { showMainWindow() }
         return true

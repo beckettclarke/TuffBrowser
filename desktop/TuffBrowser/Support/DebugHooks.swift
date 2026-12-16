@@ -826,6 +826,20 @@ enum DebugHooks {
             }
         case "taskmanager":
             AppDelegate.shared?.showTaskManager()
+        case "dockmenu":
+            // dockmenu — logs the Dock icon's menu; dockmenu <title> — picks that item (in it or in
+            // its Recently Closed submenu).
+            MainActor.assumeIsolated {
+                let menu = DockMenu.shared.make()
+                let items = (menu?.items ?? []) + (menu?.items.compactMap(\.submenu).flatMap(\.items) ?? [])
+                if argument.isEmpty {
+                    log("dockmenu \(menu?.items.map { $0.isSeparatorItem ? "—" : $0.title + ($0.state == .on ? " ✓" : "") + ($0.submenu.map { " [\($0.items.map(\.title).joined(separator: ", "))]" } ?? "") } ?? ["none"])")
+                } else if let item = items.first(where: { $0.title == argument && $0.submenu == nil }), let action = item.action {
+                    NSApp.sendAction(action, to: item.target, from: item)
+                } else {
+                    log("dockmenu: no item \(argument)")
+                }
+            }
         case "shortcuts":
             // shortcuts list | set <id> <[cmd+][shift+][opt+][ctrl+]key> | clear <id> | reset — Settings →
             // Shortcuts without the recorder (`id` is MenuShortcuts' "newTab:", "selectTabByNumber:#3"…).
