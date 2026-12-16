@@ -53,7 +53,7 @@ and open it in Xcode if you prefer.
 | Duplicate tabs | Tabs → Close Duplicate Tabs (also in the command bar and a tab's right-click menu) closes the space's other tabs showing the same address, keeping the selected or last-used one. Pinned tabs, favourites, tabs playing sound and tabs with typed text stay; ⇧⌘T brings one back |
 | Tab unloading | Background tabs unload after the idle time in Settings → Tabs, or sooner when one grows heavy or memory runs short. A site set to never unload (Site Settings → Unloading) keeps its tabs loaded; Settings → Tabs → Memory lists those sites |
 | Bookmarks file | Bookmarks → Import Bookmarks… / Export Bookmarks… (and Settings → Import) read and write the HTML file every browser uses, folders, dates and the bookmarks bar included. An import goes in its own folder, and pages already bookmarked aren't added twice |
-| Browser basics | Downloads, find in page, zoom, print, full-screen video, camera / mic / location prompts, website notifications (no push), HTTP auth, Web Inspector (`⌥⌘I`), session restore, default-browser registration |
+| Browser basics | Downloads, find in page, zoom, print (pages, PDFs and pictures, fitted to the page), full-screen video, camera / mic / location prompts, website notifications (no push), HTTP auth, Web Inspector (`⌥⌘I`), session restore, default-browser registration |
 | Updates | Built in (Flint, `desktop/Vendor/Flint`): release builds check GitHub Releases shortly after launch and then daily, on the stable or nightly channel, and install in place. Settings → About Tuff has the channel, the daily check and "Check Now" |
 
 ## Extension compatibility

@@ -90,6 +90,8 @@ final class ImageViewer {
         return cache
     }()
     @ObservationIgnored private var analysisTask: Task<Void, Never>?
+    /// The picture is being made ready to print.
+    @ObservationIgnored private var printing = false
 
     private static let inspectorKey = "image.inspectorVisible"
     private static let gridKey = "image.transparencyGrid"
@@ -567,6 +569,49 @@ final class ImageViewer {
         tab?.browser?.show(Toast(symbol: "photo.on.rectangle", text: "Copied image"))
     }
 
+    /// ⌘P: prints the picture as it is on screen (this frame, turned and flipped) fitted to the
+    /// page, the page turned to suit it. The picture is decoded off the main thread at the size
+    /// the printer can use, and AppKit draws the pages on a thread of its own.
+    /// `toPDF` (debug scripts) saves the pages to that file without the print panel.
+    func print(toPDF file: URL? = nil) {
+        guard !printing, let recipe = shownPNGRecipe, let window = tab?.browser?.window ?? canvas.window else { return }
+        let info = (NSPrintInfo.shared.copy() as? NSPrintInfo) ?? NSPrintInfo()
+        if let file {
+            info.jobDisposition = .save
+            info.dictionary()[NSPrintInfo.AttributeKey.jobSavingURL] = file
+        }
+        let layout = ImagePrintLayout(imageSize: orientedSize, printInfo: info)
+        layout.apply(to: info)
+        printing = true
+        let title = filename
+        let browser = tab?.browser
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let image = ImageDocument.printImage(
+                from: recipe.data, index: recipe.index, animated: recipe.animated,
+                orientation: recipe.orientation, maxPixels: layout.pixelSize
+            )
+            DispatchQueue.main.async {
+                self?.printing = false
+                guard let image else {
+                    browser?.show(Toast(symbol: "exclamationmark.triangle.fill", text: "Couldn’t print the image"))
+                    return
+                }
+                let view = ImagePrintView(image: image, size: layout.pointSize)
+                let operation = NSPrintOperation(view: view, printInfo: info)
+                operation.jobTitle = title
+                operation.canSpawnSeparateThread = true
+                if file != nil {
+                    operation.showsPrintPanel = false
+                    operation.showsProgressPanel = false
+                }
+                operation.runModal(for: window, delegate: nil, didRun: nil, contextInfo: nil)
+            }
+        }
+    }
+
+    /// Can be printed now (⌘P's menu item).
+    var canPrint: Bool { document != nil && !printing }
+
     func copyAddress() {
         guard let url else { return }
         copyText(url.isFileURL ? url.path : url.absoluteString, toast: "Copied image address", symbol: "link")
@@ -748,5 +793,62 @@ final class ImagePNGProvider: NSObject, NSPasteboardItemDataProvider {
 
     func pasteboardFinishedWithDataProvider(_ pasteboard: NSPasteboard) {
         if Self.current === self { Self.current = nil }
+    }
+}
+
+// MARK: - Printing
+
+/// Where a picture goes on the printed page: fitted to the printable area, the paper turned to
+/// suit its shape, and how many pixels that takes (no more than the picture has, nor than
+/// 300 per inch, which is what photo printing uses).
+struct ImagePrintLayout: Equatable {
+    var landscape: Bool
+    /// The picture's size on paper, in points.
+    var pointSize: CGSize
+    /// The pixels to print it with.
+    var pixelSize: CGSize
+
+    static let pixelsPerInch: CGFloat = 300
+
+    init(imageSize: CGSize, printInfo: NSPrintInfo) {
+        landscape = imageSize.width > imageSize.height
+        var paper = printInfo.paperSize
+        // `paperSize` follows the orientation; work it out for the one we're about to set.
+        if (paper.width > paper.height) != landscape { paper = CGSize(width: paper.height, height: paper.width) }
+        let area = CGSize(
+            width: max(1, paper.width - printInfo.leftMargin - printInfo.rightMargin),
+            height: max(1, paper.height - printInfo.topMargin - printInfo.bottomMargin)
+        )
+        let w = max(1, imageSize.width), h = max(1, imageSize.height)
+        let fit = min(area.width / w, area.height / h)
+        pointSize = CGSize(width: (w * fit).rounded(.down), height: (h * fit).rounded(.down))
+        let pixels = min(1, fit * Self.pixelsPerInch / 72)
+        pixelSize = CGSize(width: max(1, (w * pixels).rounded()), height: max(1, (h * pixels).rounded()))
+    }
+
+    func apply(to info: NSPrintInfo) {
+        info.orientation = landscape ? .landscape : .portrait
+        info.horizontalPagination = .fit
+        info.verticalPagination = .fit
+        info.isHorizontallyCentered = true
+        info.isVerticallyCentered = true
+    }
+}
+
+/// The page a picture prints on: the picture filling the view.
+final class ImagePrintView: NSView {
+    private let image: CGImage
+
+    init(image: CGImage, size: CGSize) {
+        self.image = image
+        super.init(frame: CGRect(origin: .zero, size: size))
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard let context = NSGraphicsContext.current?.cgContext else { return }
+        context.interpolationQuality = .high
+        context.draw(image, in: bounds)
     }
 }

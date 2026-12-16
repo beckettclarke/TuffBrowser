@@ -592,7 +592,8 @@ enum DebugHooks {
             // image [info], image zoom <fit|fill|n>, image tool <picker|text|none>, image pick <x> <y>,
             // image inspector [on|off], image rotate [left], image flip [v], image grid, image play|pause,
             // image frame <n>, image markup, image crop <x> <y> <w> <h>, image zoommenu|save|more|close,
-            // image key <chars>, image lens, image appearance light|dark
+            // image key <chars>, image lens, image appearance light|dark, image print <pdf path>
+            // (prints to that file without the print panel)
             let words = argument.split(separator: " ").map(String.init)
             let value = words.count > 1 ? words[1] : ""
             guard let pdf = state.selectedTab?.pdf, let image = pdf.image else {
@@ -627,6 +628,10 @@ enum DebugHooks {
             case "more": image.dropdown = .more
             case "close": image.dropdown = nil
             case "lens": image.searchWithGoogleLens()
+            case "print":
+                let started = Date()
+                image.print(toPDF: URL(fileURLWithPath: value))
+                log("image print returned after \(Int(Date().timeIntervalSince(started) * 1000)) ms")
             case "appearance": AppSettings.shared.theme.appearance = value == "light" ? .light : .dark
             case "key":
                 for ch in value {

@@ -285,6 +285,54 @@ final class ImageViewerTests: XCTestCase {
         XCTAssertEqual(PixelSample(x: 0, y: 0, red: 1, green: 0.5, blue: 0, alpha: 1).hex, "#FF8000")
     }
 
+    // MARK: Printing
+
+    /// The paper turns to suit the picture, the picture fits the printable area, and no more
+    /// pixels go to the printer than it has or than 300 per inch.
+    func testPrintLayout() {
+        let info = NSPrintInfo()
+        info.paperSize = CGSize(width: 612, height: 792)
+        info.orientation = .portrait
+        info.leftMargin = 36; info.rightMargin = 36; info.topMargin = 36; info.bottomMargin = 36
+
+        let wide = ImagePrintLayout(imageSize: CGSize(width: 8000, height: 4000), printInfo: info)
+        XCTAssertTrue(wide.landscape)
+        XCTAssertEqual(wide.pointSize, CGSize(width: 720, height: 360))
+        XCTAssertEqual(wide.pixelSize, CGSize(width: 3000, height: 1500))
+
+        let tall = ImagePrintLayout(imageSize: CGSize(width: 300, height: 600), printInfo: info)
+        XCTAssertFalse(tall.landscape)
+        XCTAssertEqual(tall.pointSize, CGSize(width: 360, height: 720))
+        XCTAssertEqual(tall.pixelSize, CGSize(width: 300, height: 600), "a small picture keeps its own pixels")
+
+        tall.apply(to: info)
+        XCTAssertEqual(info.orientation, .portrait)
+        XCTAssertEqual(info.horizontalPagination, .fit)
+    }
+
+    /// What prints is what is on screen: turned (and scaled down when asked).
+    func testPrintImageIsTurnedAsShown() throws {
+        let red: (UInt8, UInt8, UInt8, UInt8) = (255, 0, 0, 255)
+        let blue: (UInt8, UInt8, UInt8, UInt8) = (0, 0, 255, 255)
+        // Left half red, right half blue, 40×20.
+        let url = write([filled(40, 20) { x, _ in x < 20 ? red : blue }], name: "print.png", type: .png)
+        let data = try Data(contentsOf: url)
+        var orientation = ImageOrientation()
+        orientation.rotate(clockwise: true)
+        let turned = try XCTUnwrap(ImageDocument.printImage(from: data, index: 0, animated: false, orientation: orientation, maxPixels: CGSize(width: 1000, height: 1000)))
+        XCTAssertEqual(turned.width, 20)
+        XCTAssertEqual(turned.height, 40)
+        // Turned clockwise, the red left half is on top.
+        let top = try XCTUnwrap(PixelSample.read(turned, x: 10, y: 2))
+        let bottom = try XCTUnwrap(PixelSample.read(turned, x: 10, y: 37))
+        XCTAssertGreaterThan(top.r, 0.9)
+        XCTAssertGreaterThan(bottom.b, 0.9)
+
+        let small = try XCTUnwrap(ImageDocument.printImage(from: data, index: 0, animated: false, orientation: ImageOrientation(), maxPixels: CGSize(width: 10, height: 5)))
+        XCTAssertEqual(small.width, 10)
+        XCTAssertEqual(small.height, 5)
+    }
+
     // MARK: Search and markup
 
     func testGoogleLensGetsTheAddressAndNothingElse() throws {

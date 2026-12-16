@@ -136,6 +136,24 @@ final class ImageDocument: @unchecked Sendable {
         return CGImageDestinationFinalize(destination) ? out as Data : nil
     }
 
+    /// Frame `index` turned and flipped as the viewer shows it, for printing: at its true size,
+    /// or scaled down to `maxPixels`. Slow for a big image: off the main thread.
+    static func printImage(from data: Data, index: Int, animated: Bool, orientation: ImageOrientation, maxPixels: CGSize) -> CGImage? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
+              let image = fullImage(source, index: index, animated: animated),
+              let turned = orientation.apply(to: image) else { return nil }
+        let width = Int(maxPixels.width), height = Int(maxPixels.height)
+        guard width > 0, height > 0, width < turned.width || height < turned.height else { return turned }
+        let space = turned.colorSpace.flatMap { $0.model == .rgb && $0.supportsOutput ? $0 : nil } ?? CGColorSpace(name: CGColorSpace.sRGB)!
+        guard let context = CGContext(
+            data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+            space: space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else { return turned }
+        context.interpolationQuality = .high
+        context.draw(turned, in: CGRect(x: 0, y: 0, width: width, height: height))
+        return context.makeImage() ?? turned
+    }
+
     // MARK: Helpers
 
     private static func pixelArea(_ source: CGImageSource, _ index: Int) -> Int {

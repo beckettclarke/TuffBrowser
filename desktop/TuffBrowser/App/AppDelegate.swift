@@ -278,7 +278,10 @@ final class AppDelegate: NSObject {
     @objc func selectSpaceByNumber(_ sender: NSMenuItem) { state.switchSpace(to: sender.tag - 1) }
 
     @objc func printPage(_ sender: Any?) {
-        if let pdf = state.selectedTab?.pdf { if pdf.isPDFReady { pdf.print() }; return }
+        if let pdf = state.selectedTab?.pdf {
+            if pdf.isPDFReady { pdf.print() } else if pdf.isReady, let image = pdf.image { image.print() }
+            return
+        }
         // In reader mode, the article prints rather than the page.
         guard let webView = state.selectedTab?.reader?.view ?? state.selectedTab?.webView, let window = state.window else { return }
         let operation = webView.printOperation(with: NSPrintInfo.shared)
@@ -314,7 +317,7 @@ extension AppDelegate: NSMenuItemValidation {
         case #selector(stopLoading(_:)):
             return tab.map { $0.isLoading || $0.pdf?.phase == .downloading } ?? false
         case #selector(printPage(_:)):
-            if let pdf = tab?.pdf { return pdf.isPDFReady }
+            if let pdf = tab?.pdf { return pdf.isPDFReady || (pdf.isReady && pdf.image?.canPrint == true) }
             return tab?.webView != nil
         case #selector(findInPage(_:)):
             return tab != nil && !document
