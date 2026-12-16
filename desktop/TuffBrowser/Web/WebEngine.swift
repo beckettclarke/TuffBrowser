@@ -613,41 +613,59 @@ enum WebEngine {
         if config.responds(to: NSSelectorFromString("_setMaskedURLSchemes:")) {
             config.setValue(NSSet(), forKey: "maskedURLSchemes")
         }
-        ExtensionStoreBridge.install(into: config.userContentController)
-        PictureInPicture.install(into: config.userContentController)
-        LiveFavicon.install(into: config.userContentController)
-        WebAppBadge.install(into: config.userContentController)
-        PopupBlocker.install(into: config.userContentController)
-        Passkeys.install(into: config.userContentController)
-        PasswordAutofill.install(into: config.userContentController)
-        ContactAutofill.install(into: config.userContentController)
-        PageTranslator.install(into: config.userContentController)
-        WebNotifications.install(into: config.userContentController, isPrivate: !dataStore.isPersistent)
-        EmbeddedSignIn.install(into: config.userContentController)
-        Tab.installUnsavedInputTracking(into: config.userContentController)
+        if dataStore.isPersistent { ExtensionCookieAccess.shared.watch(dataStore) }
+        config.setURLSchemeHandler(InternalPageHandler.shared, forURLScheme: InternalPage.scheme)
+        fillUserContent(config.userContentController, dataStore: dataStore)
+        return config
+    }
+
+    /// Tuff's page scripts, message handlers and rule lists, in a new tab's controller.
+    static func fillUserContent(_ controller: WKUserContentController, dataStore: WKWebsiteDataStore) {
+        ExtensionStoreBridge.install(into: controller)
+        PictureInPicture.install(into: controller)
+        LiveFavicon.install(into: controller)
+        WebAppBadge.install(into: controller)
+        PopupBlocker.install(into: controller)
+        Passkeys.install(into: controller)
+        PasswordAutofill.install(into: controller)
+        ContactAutofill.install(into: controller)
+        PageTranslator.install(into: controller)
+        WebNotifications.install(into: controller, isPrivate: !dataStore.isPersistent)
+        EmbeddedSignIn.install(into: controller)
+        Tab.installUnsavedInputTracking(into: controller)
         // Scripts extensions register at run time. Incognito windows only receive dynamic content
         // scripts from extensions explicitly approved for Incognito (`allowIncognito == true`).
         if dataStore.isPersistent {
-            ExtensionContentScripts.shared.attach(config.userContentController, incognito: false)
-            ExtensionExternalMessaging.shared.attach(config.userContentController)
-            ExtensionCookieAccess.shared.watch(dataStore)
-            ExtensionWebAuthn.shared.attach(config.userContentController)
-            ExtensionWebRequestBlocking.shared.attach(config.userContentController)
-            ExtensionMenus.shared.attach(config.userContentController)
-            ExtensionCapture.shared.attach(config.userContentController)
+            ExtensionContentScripts.shared.attach(controller, incognito: false)
+            ExtensionExternalMessaging.shared.attach(controller)
+            ExtensionWebAuthn.shared.attach(controller)
+            ExtensionWebRequestBlocking.shared.attach(controller)
+            ExtensionMenus.shared.attach(controller)
+            ExtensionCapture.shared.attach(controller)
         } else {
-            ExtensionContentScripts.shared.attach(config.userContentController, incognito: true)
+            ExtensionContentScripts.shared.attach(controller, incognito: true)
         }
-        SiteSettings.shared.attachContentRules(to: config.userContentController, incognito: !dataStore.isPersistent)
-        SiteMods.shared.attach(config.userContentController)
-        ContentBlocker.shared.attach(config.userContentController)
-        InternalPageHandler.shared.install(into: config)
-        config.userContentController.add(CertificateErrorHandler.shared, contentWorld: .page, name: CertificateErrorHandler.name)
-        config.userContentController.add(HTTPSWarningHandler.shared, contentWorld: .page, name: HTTPSWarningHandler.name)
+        SiteSettings.shared.attachContentRules(to: controller, incognito: !dataStore.isPersistent)
+        SiteMods.shared.attach(controller)
+        ContentBlocker.shared.attach(controller)
+        InternalPageHandler.shared.attach(controller)
+        controller.add(CertificateErrorHandler.shared, contentWorld: .page, name: CertificateErrorHandler.name)
+        controller.add(HTTPSWarningHandler.shared, contentWorld: .page, name: HTTPSWarningHandler.name)
         #if DEBUG
-        DebugHooks.installPageTracer(into: config.userContentController)
+        DebugHooks.installPageTracer(into: controller)
         #endif
-        return config
+    }
+
+    /// Gives a pop-up (`window.open`, a link with a target) a controller of its own, filled like
+    /// a new tab's. WebKit hands `createWebViewWith` a copy of the opener's configuration, and the
+    /// copy shares the opener's controller: the blocker's lists and scripts, set for each page's
+    /// site before it loads (`ContentBlocker.prepare`), would then follow whichever of the two
+    /// navigated last. WebKit only requires the configuration to be the one it gave (the opener
+    /// it is related to); `window.opener` and `postMessage` don't depend on the controller.
+    static func giveOwnUserContent(to configuration: WKWebViewConfiguration) {
+        let controller = WKUserContentController()
+        configuration.userContentController = controller
+        fillUserContent(controller, dataStore: configuration.websiteDataStore)
     }
 
     static func makeWebView(configuration: WKWebViewConfiguration? = nil, dataStore: WKWebsiteDataStore = DataStores.website) -> TuffWebView {

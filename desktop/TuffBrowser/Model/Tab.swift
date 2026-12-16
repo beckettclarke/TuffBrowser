@@ -438,14 +438,18 @@ final class Tab: NSObject, Identifiable {
         #if DEBUG
         LaunchClock.mark("dataStore")
         #endif
+        // A pop-up of a web page gets scripts and rule lists of its own, so that the blocker
+        // setting them up for its site leaves its opener's alone.
+        let ownUserContent = configuration != nil && opener != nil && opener?.hostExtension == nil
+        if ownUserContent, let configuration { WebEngine.giveOwnUserContent(to: configuration) }
         let view = WebEngine.makeWebView(configuration: configuration ?? extensionConfiguration, dataStore: store)
         #if DEBUG
         LaunchClock.mark("webView")
         #endif
 
-        // A popup's configuration is derived from its opener's, restrictions included. Its page
-        // scripts are the opener's own, so the blocker takes none away for either's sake.
-        if let configuration { ContentBlocker.shared.share(configuration.userContentController) }
+        // Any other popup's configuration is its opener's, scripts included, so the blocker
+        // takes none away for either's sake.
+        if let configuration, !ownUserContent { ContentBlocker.shared.share(configuration.userContentController) }
         hostExtension = configuration == nil ? owner : opener?.hostExtension
         view.tab = self
         view.navigationDelegate = self

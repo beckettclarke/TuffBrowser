@@ -73,9 +73,8 @@ final class InternalPageHandler: NSObject, WKURLSchemeHandler, WKScriptMessageHa
     private var active = Set<ObjectIdentifier>()
     private let fileQueue = DispatchQueue(label: "tuff.internal-pages", qos: .userInitiated)
 
-    func install(into configuration: WKWebViewConfiguration) {
-        configuration.setURLSchemeHandler(self, forURLScheme: InternalPage.scheme)
-        configuration.userContentController.addScriptMessageHandler(self, contentWorld: .page, name: Self.messageName)
+    func attach(_ controller: WKUserContentController) {
+        controller.addScriptMessageHandler(self, contentWorld: .page, name: Self.messageName)
     }
 
     // MARK: Serving
