@@ -754,9 +754,9 @@ final class ExtensionManager: NSObject {
 
     /// The Chrome version Tuff claims to the Web Store. It must be at least an extension's
     /// `minimum_chrome_version` or the store refuses to serve it, so it follows Chrome's
-    /// four-weekly releases (the same count the Chrome user agent uses).
+    /// releases (the same count the Chrome user agent uses).
     static var chromeProdVersion: String {
-        "\(AdvancedSettings.currentMajorVersion(known: 142, releasedOn: (2025, 10, 28))).0.0.0"
+        "\(AdvancedSettings.chromeMajorVersion()).0.0.0"
     }
 
     /// This Mac's architecture as the Chrome update service names it.
