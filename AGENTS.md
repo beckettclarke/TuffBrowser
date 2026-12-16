@@ -97,6 +97,10 @@ Every frame of every page pays for what Tuff injects, on top of what WebKit cost
 - **Nothing in Tuff's page scripts runs on every click, key press or scroll** unless the page needs it.
   `PasswordAutofill` adds those listeners only after a sign-in field shows up; searching the document on
   each click made Speedometer's TodoMVC delete / add steps 2–4× slower.
+- **Pages never get other sites' notification decisions** (`WebNotifications`): each frame asks for its
+  own once, with a `prompt()` Tuff answers silently, and is told to ask again when the user changes one.
+  A table of every origin baked into the page script saved that one round trip but handed pages a slice
+  of the user's history.
 - `desktop/scripts/perf/` has the harness: `bare.swift` (the bare `WKWebView` host, which takes rule
   lists and user scripts one at a time), `tuff.py` (runs a build with a debug script and timestamps
   its log), `loadstat.py` / `launchab.py` / `uibench.sh` (page loads, launch, UI frame hitches), and
