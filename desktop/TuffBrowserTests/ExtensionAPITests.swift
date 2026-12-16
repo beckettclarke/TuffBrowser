@@ -2576,7 +2576,7 @@ final class ExtensionAPIExpansionTests: XCTestCase {
         };
         // Simulate ExtensionEventPush delivering 'webRequest.__filterData' for 'abc' (base64 'YWJj').
         for (const fn of __msgListeners) {
-          fn({ __tuffEvent: 'webRequest.__filterData', __tuffDelivery: 'd-1', args: [{ requestId: 'req-42', dataBase64: 'YWJj' }] });
+          fn({ __tuffEvent: 'webRequest.__filterData', __tuffDelivery: 'd-1', args: [{ requestId: 'req-42', dataBase64: 'YWJj' }] }, { url: '__tuff_events.html' });
         }
         """)
         // Drain microtasks in JSC by evaluating a trivial expression.
@@ -3154,7 +3154,7 @@ final class ExtensionAPIExpansionTests: XCTestCase {
           __tuffDelivery: 'd:1',
           args: ['https://discord.com/assets/unread.ico'],
           favIconTabIndex: 0,
-        }));
+        }, { url: 'webkit-extension://ext-fav/__tuff_events.html' }));
         """)
         XCTAssertEqual(js.evaluateScript("updatedEvents.length")?.toInt32(), 2)
         XCTAssertEqual(js.evaluateScript("updatedEvents[1].tabId")?.toInt32(), 10)

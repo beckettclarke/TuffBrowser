@@ -2448,7 +2448,7 @@ final class ExtensionExternalMessagingTests: XCTestCase {
             query: () => Promise.resolve([{ id: 5, index: 3 }]),
             onRemoved: makeEvent(),
           },
-          runtime: { onMessage: makeEvent(), onMessageExternal: makeEvent(), getManifest: () => ({}) },
+          runtime: { onMessage: makeEvent(), onMessageExternal: makeEvent(), getManifest: () => ({}), getURL: (p) => 'webkit-extension://ext/' + p },
         };
         var browser = chrome;
         """)
@@ -2463,13 +2463,19 @@ final class ExtensionExternalMessagingTests: XCTestCase {
           if (message.now) sendResponse({ now: true });
           return false;
         });
-        function deliver(message, request) {
+        function deliver(message, request, sender) {
           chrome.runtime.onMessage.fire({
             __tuffEvent: 'runtime.__externalMessage', __tuffDelivery: 'd' + request,
             args: [message, { origin: 'https://claude.ai', url: 'https://claude.ai/x' }],
             senderTabIndex: 3, externalRequest: request,
-          });
+          }, sender || { id: 'ext', url: 'webkit-extension://ext/__tuff_events.html' });
         }
+        // Not from Tuff's relay page: a content script passing on what a page posted, or
+        // another extension page. Never delivered.
+        deliver({ fake: 1 }, 90, { id: 'ext', url: 'https://evil.example/', tab: { id: 5 } });
+        deliver({ fake: 2 }, 91, { id: 'ext', url: 'webkit-extension://ext/__tuff_events.html', tab: { id: 5 } });
+        deliver({ fake: 3 }, 92, { id: 'ext', url: 'webkit-extension://ext/popup.html' });
+        deliver({ fake: 4 }, 93, {});
         deliver({ now: 1 }, 1);
         deliver({ ignored: 1 }, 2);
         deliver({ later: 1 }, 3);

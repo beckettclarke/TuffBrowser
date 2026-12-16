@@ -1881,9 +1881,17 @@ enum ExtensionCompat {
           };
           const seenDeliveries = new Set();
           const deliveryOrder = [];
+          // Only Tuff sends these, from the extension's hidden relay page (ExtensionEventPush),
+          // which has no tab and runs no script of its own. Anything else (a content script
+          // passing on what a web page posted, say) must not fake native events. Read now,
+          // before the extension's own code runs.
+          let relayURL = null;
+          try { relayURL = String(root.runtime.getURL('\(eventRelayPage)')); } catch (e) {}
+          const fromTuff = (sender) => !!relayURL && !!sender && typeof sender === 'object' && !sender.tab
+            && typeof sender.url === 'string' && sender.url.split('#')[0] === relayURL;
           try {
-            root.runtime.onMessage.addListener((msg) => {
-              if (msg && typeof msg === 'object' && msg.__tuffEvent && nativeEvents[msg.__tuffEvent]) {
+            root.runtime.onMessage.addListener((msg, sender) => {
+              if (msg && typeof msg === 'object' && msg.__tuffEvent && nativeEvents[msg.__tuffEvent] && fromTuff(sender)) {
                 const delivery = msg.__tuffDelivery;
                 if (typeof delivery === 'string') {
                   if (seenDeliveries.has(delivery)) return;
