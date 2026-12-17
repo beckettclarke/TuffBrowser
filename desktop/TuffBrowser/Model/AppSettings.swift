@@ -250,6 +250,14 @@ struct ModSettings: Codable, Equatable {
     var stripTrackingParams = true
     /// Hide cookie-consent banners via uBO's cookie/annoyances list (off by default).
     var hideCookieBanners = false
+    /// The sidebar's media card (`MediaMiniPlayer`) for whatever's playing.
+    var mediaPlayer = true
+    /// Its three bouncing bars while it plays.
+    var mediaPlayerVisualizer = true
+    /// Its progress line along the bottom.
+    var mediaPlayerProgress = true
+    /// Keep it for music while you're on the tab playing it (never for a video on screen).
+    var mediaPlayerOnItsTab = true
 
     init() {}
 
@@ -259,6 +267,10 @@ struct ModSettings: Codable, Equatable {
         bangs = try c.decodeIfPresent(Bool.self, forKey: .bangs) ?? d.bangs
         stripTrackingParams = try c.decodeIfPresent(Bool.self, forKey: .stripTrackingParams) ?? d.stripTrackingParams
         hideCookieBanners = try c.decodeIfPresent(Bool.self, forKey: .hideCookieBanners) ?? d.hideCookieBanners
+        mediaPlayer = try c.decodeIfPresent(Bool.self, forKey: .mediaPlayer) ?? d.mediaPlayer
+        mediaPlayerVisualizer = try c.decodeIfPresent(Bool.self, forKey: .mediaPlayerVisualizer) ?? d.mediaPlayerVisualizer
+        mediaPlayerProgress = try c.decodeIfPresent(Bool.self, forKey: .mediaPlayerProgress) ?? d.mediaPlayerProgress
+        mediaPlayerOnItsTab = try c.decodeIfPresent(Bool.self, forKey: .mediaPlayerOnItsTab) ?? d.mediaPlayerOnItsTab
     }
 }
 

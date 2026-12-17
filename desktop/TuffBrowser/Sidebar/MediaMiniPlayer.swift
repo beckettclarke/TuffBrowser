@@ -8,12 +8,14 @@ import WebKit
 /// what's playing is a video on the page (you're already looking at it).
 struct MediaMiniPlayer: View {
     @Environment(BrowserState.self) private var state
+    @Environment(AppSettings.self) private var settings
     @Environment(\.accent) private var accent
     @State private var hovering = false
     @State private var nowPlaying = NowPlayingReader()
 
     var body: some View {
-        let candidate = mediaTab
+        // Settings → Mods → Media Player.
+        let candidate = settings.mods.mediaPlayer ? mediaTab : nil
         let shown = candidate.flatMap { shows($0) ? $0 : nil }
         VStack(spacing: 0) {
             // Something always on screen, so the reader can find out whether the tab in front is
@@ -79,7 +81,7 @@ struct MediaMiniPlayer: View {
                 // bars and the buttons share one fixed-width corner (the bars where mute appears),
                 // so the title keeps its width and doesn't re-truncate as they swap.
                 ZStack(alignment: .trailing) {
-                    if !hovering {
+                    if !hovering, settings.mods.mediaPlayerVisualizer {
                         PlayingBars(playing: tab.isPlayingAudio && !tab.isMuted)
                             .padding(.trailing, 6)
                             .transition(.opacity)
@@ -121,7 +123,9 @@ struct MediaMiniPlayer: View {
                 .fill(.primary.opacity(hovering ? 0.12 : 0.08))
         )
         .overlay(alignment: .bottom) {
-            MediaProgressLine(reader: nowPlaying, tabID: tab.id)
+            if settings.mods.mediaPlayerProgress {
+                MediaProgressLine(reader: nowPlaying, tabID: tab.id)
+            }
         }
         .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
         .overlay(
@@ -137,15 +141,16 @@ struct MediaMiniPlayer: View {
     }
 
     /// The tab the card is about: a background tab playing, else the tab in front if it plays,
-    /// else the one paused last.
+    /// else the one paused last. The tab in front only counts with "Show music on its own tab".
     private var mediaTab: Tab? {
         let selected = state.selectedTab
+        let onItsTab = settings.mods.mediaPlayerOnItsTab
         if let playing = state.allTabs.first(where: { $0 !== selected && $0.isPlayingAudio }) {
             return playing
         }
-        if let selected, selected.isPlayingAudio { return selected }
+        if onItsTab, let selected, selected.isPlayingAudio { return selected }
         if let pausedID = state.pausedMediaTabID,
-           let tab = state.allTabs.first(where: { $0.id == pausedID && $0.isAwake }) {
+           let tab = state.allTabs.first(where: { $0.id == pausedID && $0.isAwake && (onItsTab || $0 !== selected) }) {
             return tab
         }
         return nil

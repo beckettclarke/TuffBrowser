@@ -298,6 +298,10 @@ enum SettingsSearch {
         .row("Your bangs", .mods, in: nil, "custom bangs add keyword"),
         .row("Strip Tracking Parameters", .mods, in: nil, "utm fbclid gclid clean link tracking"),
         .row("Hide Cookie Banners", .mods, in: nil, "cookies consent annoyances ubo hide banners"),
+        .row("Media Player", .mods, in: nil, "now playing music spotify song artist album cover mini player sidebar card"),
+        .row("Show music on its own tab", .mods, in: nil, "media player now playing spotify active tab"),
+        .row("Visualizer", .mods, in: nil, "media player bars animation equalizer"),
+        .row("Progress line", .mods, in: nil, "media player song position time"),
         .row("Per-Site Mods", .mods, in: nil, "css js boosts zap element custom styles"),
         .row("Link Routing", .mods, in: nil, "air traffic control slack figma space route links"),
 

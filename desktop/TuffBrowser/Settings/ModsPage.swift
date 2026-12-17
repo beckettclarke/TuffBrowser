@@ -13,6 +13,7 @@ struct ModsPage: View {
             BangsMod(isOn: $settings.mods.bangs)
             TrackingParamsMod(isOn: $settings.mods.stripTrackingParams)
             CookieBannersMod(isOn: $settings.mods.hideCookieBanners)
+            MediaPlayerMod(mods: $settings.mods)
             SiteModsSection()
             LinkRoutingSection()
         }
@@ -232,6 +233,42 @@ private struct CookieBannersMod: View {
             }
         }
         .animation(Motion.snappy, value: isOn)
+    }
+}
+
+// MARK: Media player
+
+private struct MediaPlayerMod: View {
+    @Binding var mods: ModSettings
+    @Environment(\.accent) private var accent
+
+    var body: some View {
+        SettingsGroup(
+            footer: mods.mediaPlayer
+                ? "Shows what’s playing in another tab at the bottom of the sidebar. Hover it for play / pause, previous / next and mute; click it to go to the tab."
+                : nil
+        ) {
+            ModHeader(
+                title: "Media Player",
+                detail: "A card in the sidebar with the song, the artist and the cover.",
+                isOn: $mods.mediaPlayer
+            ) {
+                Image(systemName: "music.note")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(accent)
+            }
+
+            if mods.mediaPlayer {
+                SwitchRow(
+                    title: "Show music on its own tab",
+                    detail: "Keep the card while you’re on Spotify or another music site. Never for a video you’re watching.",
+                    isOn: $mods.mediaPlayerOnItsTab
+                )
+                SwitchRow(title: "Visualizer", detail: "Three bars that bounce while it plays.", isOn: $mods.mediaPlayerVisualizer)
+                SwitchRow(title: "Progress line", detail: "How far through the song it is, along the bottom.", isOn: $mods.mediaPlayerProgress)
+            }
+        }
+        .animation(Motion.snappy, value: mods.mediaPlayer)
     }
 }
 
