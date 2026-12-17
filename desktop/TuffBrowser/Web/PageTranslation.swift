@@ -140,8 +140,8 @@ enum PageTranslator {
           // Already translated and unchanged since.
           if (applied.has(node) && applied.get(node) === node.nodeValue) continue;
           if (!translatable(node)) continue;
+          // `apply` marks it done: a run cancelled before its batch comes back collects it again.
           originals.set(node, node.nodeValue);
-          applied.set(node, node.nodeValue);
           out.push([nodes.length, node.nodeValue.trim()]);
           nodes.push(node);
         }
@@ -486,6 +486,7 @@ extension Tab {
             try Task.checkCancellation()
             let batch = Array(segments[start..<min(start + size, segments.count)])
             let translated = try await translate(batch.map(\.text))
+            try Task.checkCancellation()
             guard self.webView === webView else { return }
             let results: [[Any]] = zip(batch, translated).map { [$0.id, $1] }
             _ = try await webView.callAsyncJavaScript(
