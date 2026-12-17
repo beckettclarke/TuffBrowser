@@ -1,0 +1,12 @@
+{
+  "images" : [
+    {
+      "filename" : "wayback.png",
+      "idiom" : "universal"
+    }
+  ],
+  "info" : {
+    "author" : "xcode",
+    "version" : 1
+  }
+}

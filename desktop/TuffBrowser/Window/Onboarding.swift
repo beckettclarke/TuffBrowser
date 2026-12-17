@@ -1386,29 +1386,28 @@ struct ExtensionOffer: Identifiable {
     let name: String
     /// Its Chrome Web Store ID.
     let chromeID: String
-    let symbol: String
-    let colorHex: String
-    /// Its Mac app, whose icon stands in for the extension's when it's installed.
+    /// Its icon in the asset catalog (`Extension-<name>`), as the Chrome Web Store shows it.
+    let icon: String
+    /// Its Mac app: people who have it are offered its extension first.
     var appBundleID: String?
     var id: String { chromeID }
 
-    var appURL: URL? { appBundleID.flatMap { NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0) } }
-    var appInstalled: Bool { appURL != nil }
+    var appInstalled: Bool { appBundleID.flatMap { NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0) } != nil }
 
     static let passwordManagers: [ExtensionOffer] = [
-        ExtensionOffer(name: "1Password", chromeID: "aeblfdkhhhdcdjpifhhbdiojplfjncoa", symbol: "lock.fill", colorHex: "#1A8CFF", appBundleID: "com.1password.1password"),
-        ExtensionOffer(name: "Bitwarden", chromeID: "nngceckbapebfimnlniiiahkandclblb", symbol: "shield.fill", colorHex: "#175DDC", appBundleID: "com.bitwarden.desktop"),
-        ExtensionOffer(name: "Proton Pass", chromeID: "ghmbeldphafepmbegfdlkpapadhbakde", symbol: "key.fill", colorHex: "#6D4AFF", appBundleID: "me.proton.pass.electron"),
+        ExtensionOffer(name: "1Password", chromeID: "aeblfdkhhhdcdjpifhhbdiojplfjncoa", icon: "Extension-1password", appBundleID: "com.1password.1password"),
+        ExtensionOffer(name: "Bitwarden", chromeID: "nngceckbapebfimnlniiiahkandclblb", icon: "Extension-bitwarden", appBundleID: "com.bitwarden.desktop"),
+        ExtensionOffer(name: "Proton Pass", chromeID: "ghmbeldphafepmbegfdlkpapadhbakde", icon: "Extension-protonpass", appBundleID: "me.proton.pass.electron"),
     ]
 
     /// Well-liked extensions that work well in Tuff, with what each does.
     static let popular: [(offer: ExtensionOffer, detail: String)] = [
-        (ExtensionOffer(name: "Dark Reader", chromeID: "eimadpbcbfnmbkopoojfekhnkhdbieeh", symbol: "moon.fill", colorHex: "#2B2F3A"), "A dark theme for every site"),
-        (ExtensionOffer(name: "Grammarly", chromeID: "kbfnbcaeplbcioakkpcpgfkobkghlhen", symbol: "text.badge.checkmark", colorHex: "#15C39A"), "Checks your writing as you type"),
-        (ExtensionOffer(name: "SponsorBlock", chromeID: "mnjggcdmjocbbbhaepdhchncahnbgone", symbol: "forward.end.fill", colorHex: "#D93B3B"), "Skips sponsor segments on YouTube"),
-        (ExtensionOffer(name: "YouTube Dislikes", chromeID: "gebbhagfogifgggkldgodflihgfeippi", symbol: "hand.thumbsdown.fill", colorHex: "#C4302B"), "Brings back dislike counts"),
-        (ExtensionOffer(name: "Refined GitHub", chromeID: "hlepfoohegkhhmjieoechaddaejaokhf", symbol: "chevron.left.forwardslash.chevron.right", colorHex: "#24292F"), "Small improvements all over GitHub"),
-        (ExtensionOffer(name: "Wayback Machine", chromeID: "fpnmgdkabkmnadcjpehmlllkndpkmiak", symbol: "building.columns.fill", colorHex: "#4A6B8A"), "Saved copies of pages that are gone"),
+        (ExtensionOffer(name: "Dark Reader", chromeID: "eimadpbcbfnmbkopoojfekhnkhdbieeh", icon: "Extension-darkreader"), "A dark theme for every site"),
+        (ExtensionOffer(name: "Grammarly", chromeID: "kbfnbcaeplbcioakkpcpgfkobkghlhen", icon: "Extension-grammarly"), "Checks your writing as you type"),
+        (ExtensionOffer(name: "SponsorBlock", chromeID: "mnjggcdmjocbbbhaepdhchncahnbgone", icon: "Extension-sponsorblock"), "Skips sponsor segments on YouTube"),
+        (ExtensionOffer(name: "YouTube Dislikes", chromeID: "gebbhagfogifgggkldgodflihgfeippi", icon: "Extension-ytdislikes"), "Brings back dislike counts"),
+        (ExtensionOffer(name: "Refined GitHub", chromeID: "hlepfoohegkhhmjieoechaddaejaokhf", icon: "Extension-refinedgithub"), "Small improvements all over GitHub"),
+        (ExtensionOffer(name: "Wayback Machine", chromeID: "fpnmgdkabkmnadcjpehmlllkndpkmiak", icon: "Extension-wayback"), "Saved copies of pages that are gone"),
     ]
 }
 
@@ -1478,18 +1477,16 @@ private struct ExtensionOfferTile: View {
     }
 
     @ViewBuilder private var icon: some View {
-        if let app = offer.appURL {
-            Image(nsImage: NSWorkspace.shared.icon(forFile: app.path))
+        if let image = NSImage(named: offer.icon) {
+            Image(nsImage: image)
                 .resizable()
                 .interpolation(.high)
                 .frame(width: 30, height: 30)
         } else {
-            Image(systemName: offer.symbol)
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(.white)
-                .frame(width: 28, height: 28)
-                .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Color(nsColor: NSColor(hex: offer.colorHex)).gradient))
-                .padding(1)
+            Image(systemName: "puzzlepiece.extension.fill")
+                .font(.system(size: 18))
+                .foregroundStyle(.primary.opacity(0.5))
+                .frame(width: 30, height: 30)
         }
     }
 
