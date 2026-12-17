@@ -243,9 +243,9 @@ extension BrowserWindowAdapter: WKWebExtensionWindow {
 
 // MARK: - "Add to Tuff" on the extension stores
 
-/// The Chrome Web Store and Firefox Add-ons only offer installs to their own browsers. On an
-/// extension's page this swaps the store's own "Add to Chrome" / "Add to Firefox" button (which
-/// is disabled, or replaced by a "get Firefox" link, in other browsers) for one that reads
+/// The Chrome Web Store, Edge Add-ons and Firefox Add-ons only offer installs to their own browsers.
+/// On an extension's page this swaps the store's own "Add to Chrome" / "Get" / "Add to Firefox"
+/// button (which is disabled, or replaced by a "get Firefox" link, in other browsers) for one that reads
 /// "Add to Tuff" — or "Remove from Tuff" once installed — and forwards clicks to `ExtensionManager`.
 ///
 /// The script runs in its own content world, so the store's scripts can't see or call the bridge.
@@ -255,18 +255,20 @@ enum ExtensionStoreBridge {
     private static let handler = StoreMessageHandler()
     private static let installedScript = ExtensionContentScripts.makeScript(
         source: script, time: .atDocumentEnd, mainFrameOnly: true,
-        include: ["https://chromewebstore.google.com/*", "https://addons.mozilla.org/*"], exclude: [], world: world
+        include: ["https://chromewebstore.google.com/*", "https://microsoftedge.microsoft.com/addons/*", "https://addons.mozilla.org/*"],
+        exclude: [], world: world
     )
 
     /// The stores move between pages without loading a new one, which the script can't see from
     /// its own world; the tab calls this whenever its address changes.
     static func addressChanged(in webView: WKWebView) {
-        guard let host = webView.url?.host, host == "chromewebstore.google.com" || host == "addons.mozilla.org" else { return }
+        guard let host = webView.url?.host,
+              ["chromewebstore.google.com", "microsoftedge.microsoft.com", "addons.mozilla.org"].contains(host) else { return }
         webView.evaluateJavaScript("window.__tuffStoreNavigated && window.__tuffStoreNavigated(), 0", in: nil, in: world) { _ in }
     }
 
     static func install(into controller: WKUserContentController) {
-        // Only on the two stores: anywhere else the script would just make a world of its own
+        // Only on the stores: anywhere else the script would just make a world of its own
         // in the page to find out it has nothing to do.
         controller.addUserScript(installedScript)
         controller.addScriptMessageHandler(handler, contentWorld: world, name: handlerName)
@@ -276,9 +278,10 @@ enum ExtensionStoreBridge {
     (function () {
       var host = location.hostname;
       var isChrome = host === 'chromewebstore.google.com';
+      var isEdge = host === 'microsoftedge.microsoft.com';
       var isFirefox = host === 'addons.mozilla.org';
       var bridge = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.tuffStore;
-      if ((!isChrome && !isFirefox) || !bridge || window.__tuffStore) return;
+      if ((!isChrome && !isEdge && !isFirefox) || !bridge || window.__tuffStore) return;
       window.__tuffStore = true;
 
       var LABELS = { absent: 'Add to Tuff', installed: 'Remove from Tuff', adding: 'Adding…', removing: 'Removing…' };
@@ -292,6 +295,10 @@ enum ExtensionStoreBridge {
         if (isChrome) {
           var m = location.pathname.match(/\/detail\/(?:[^\/]+\/)?([a-p]{32})(?:[\/?#]|$)/);
           return m ? { store: 'chrome', id: m[1] } : null;
+        }
+        if (isEdge) {
+          var e = location.pathname.match(/\/addons\/detail\/(?:[^\/]+\/)?([a-p]{32})(?:[\/?#]|$)/);
+          return e ? { store: 'edge', id: e[1] } : null;
         }
         var f = location.pathname.match(/\/(?:firefox|android)\/addon\/([^\/]+)/);
         return f ? { store: 'firefox', id: decodeURIComponent(f[1]) } : null;
@@ -311,6 +318,11 @@ enum ExtensionStoreBridge {
             if (text.length < 40 && /Chrome/.test(text)) return b;
           }
           return null;
+        }
+        if (isEdge) {
+          // "Get", disabled outside Edge. Cards for similar extensions have IDs with a suffix.
+          var info = current();
+          return info && document.getElementById('installButton-' + info.id);
         }
         // Themes can't be used in Tuff, so leave their pages alone.
         if (document.querySelector('.Addon-statictheme, .Addon-theme')) return null;
@@ -356,6 +368,20 @@ enum ExtensionStoreBridge {
         copy.setAttribute('role', 'button');
         copy.setAttribute('tabindex', '0');
         copy.style.cursor = 'pointer';
+        if (isEdge) {
+          // Edge's store styles its disabled button with classes, not just the attribute: paint
+          // ours as its enabled "Get" is, from the store's own theme.
+          var paint = function (state) {
+            copy.style.backgroundColor = 'var(--colorBrandBackground' + state + ', #2169EB)';
+          };
+          paint('');
+          copy.style.color = 'var(--colorNeutralForegroundOnBrand, #fff)';
+          copy.style.borderColor = 'transparent';
+          copy.addEventListener('mouseenter', function () { paint('Hover'); });
+          copy.addEventListener('mouseleave', function () { paint(''); });
+          copy.addEventListener('mousedown', function () { paint('Pressed'); });
+          copy.addEventListener('mouseup', function () { paint('Hover'); });
+        }
         copy.addEventListener('click', onClick, true);
         copy.addEventListener('keydown', function (e) { if (e.key === 'Enter' || e.key === ' ') onClick(e); }, true);
         return copy;
@@ -395,6 +421,11 @@ enum ExtensionStoreBridge {
           return;
         }
         if (isChrome) hideChromeBanner();
+        if (isEdge) {
+          // "Incompatible with your browser", under the store's button (after ours).
+          var note = button.parentElement && button.parentElement.querySelector('[aria-live]');
+          if (note && note.style.visibility !== 'hidden') note.style.visibility = 'hidden';
+        }
         if (isFirefox) {
           var download = document.querySelector('.InstallButtonWrapper-download');
           if (download) download.style.display = 'none';
@@ -496,6 +527,9 @@ extension StoreMessageHandler: WKScriptMessageHandlerWithReply {
         case "chrome" where host == "chromewebstore.google.com":
             guard id.range(of: "^[a-p]{32}$", options: .regularExpression) != nil else { return (nil, "bad id") }
             source = .chrome(id: id)
+        case "edge" where host == "microsoftedge.microsoft.com":
+            guard id.range(of: "^[a-p]{32}$", options: .regularExpression) != nil else { return (nil, "bad id") }
+            source = .edge(id: id)
         case "firefox" where host == "addons.mozilla.org":
             guard id.count < 200, id.range(of: "^[A-Za-z0-9._@{}+-]+$", options: .regularExpression) != nil else { return (nil, "bad id") }
             source = .firefox(slug: id)

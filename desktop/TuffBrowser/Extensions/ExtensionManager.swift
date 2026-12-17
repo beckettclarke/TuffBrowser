@@ -4,12 +4,12 @@ import Observation
 import WebKit
 
 struct ExtensionRecord: Codable, Identifiable, Equatable {
-    enum Source: String, Codable { case chrome, firefox, unpacked }
+    enum Source: String, Codable { case chrome, edge, firefox, unpacked }
 
-    /// Chrome Web Store ID for Chrome extensions; a stable generated ID otherwise.
+    /// The store's ID for Chrome and Edge extensions; a stable generated ID otherwise.
     var id: String
     var source: Source
-    /// Chrome ID or Firefox add-on slug — what we ask the store for when updating.
+    /// Chrome / Edge ID or Firefox add-on slug — what we ask the store for when updating.
     var storeID: String?
     var name: String
     /// The manifest's `version`, which the stores compare when updating.
@@ -754,16 +754,18 @@ final class ExtensionManager: NSObject {
 
     enum InstallSource {
         case chrome(id: String)
+        case edge(id: String)
         case firefox(slug: String)
         case archive(URL)
         case folder(URL)
     }
 
     enum InstallError: LocalizedError {
-        case badResponse, badArchive, noManifest, theme, cancelled
+        case badResponse, badSignature, badArchive, noManifest, theme, cancelled
         var errorDescription: String? {
             switch self {
             case .badResponse: "The store didn’t return an extension package."
+            case .badSignature: "The extension package wasn’t signed by its developer, so it may have been changed on the way. Try again on another network."
             case .badArchive: "The extension package couldn’t be unpacked."
             case .noManifest: "No manifest.json was found in the extension."
             case .theme: "This is a browser theme, which Tuff can’t use. Tuff’s own look is set in Settings › Appearance."
@@ -793,6 +795,13 @@ final class ExtensionManager: NSObject {
         return URL(string: "https://clients2.google.com/service/update2/crx?response=redirect&os=mac&arch=\(chromeArch)&os_arch=\(chromeArch)&prod=chromecrx&prodchannel=stable&prodversion=\(chromeProdVersion)&lang=en-US&acceptformat=crx2,crx3&x=\(x)")!
     }
 
+    /// Edge Add-ons' update service, as Edge itself asks it. It redirects to a CDN that only
+    /// serves plain HTTP, so the package's signature is checked before it is used (`CRXSignature`).
+    static func edgeDownloadURL(id: String) -> URL {
+        let x = "id%3D\(id)%26installsource%3Dondemand%26uc"
+        return URL(string: "https://edge.microsoft.com/extensionwebstorebase/v1/crx?response=redirect&prod=chromiumcrx&prodchannel=&x=\(x)")!
+    }
+
     /// Whether a manifest was written for Firefox: it names a Gecko ID (or the older
     /// `applications.gecko`), which Chrome extensions never do.
     static func isGeckoManifest(_ manifest: [String: Any]) -> Bool {
@@ -807,7 +816,7 @@ final class ExtensionManager: NSObject {
         return URL(string: "https://addons.mozilla.org/firefox/downloads/latest/\(encoded)/latest.xpi")
     }
 
-    /// Accepts a Chrome Web Store / Firefox Add-ons URL, or a bare Chrome extension ID.
+    /// Accepts a Chrome Web Store / Edge Add-ons / Firefox Add-ons URL, or a bare Chrome extension ID.
     static func source(from text: String) -> InstallSource? {
         let input = text.trimmed
         if input.range(of: "^[a-p]{32}$", options: .regularExpression) != nil { return .chrome(id: input) }
@@ -816,6 +825,10 @@ final class ExtensionManager: NSObject {
             if let id = url.pathComponents.last(where: { $0.range(of: "^[a-p]{32}$", options: .regularExpression) != nil }) {
                 return .chrome(id: id)
             }
+        }
+        if host == "microsoftedge.microsoft.com",
+           let id = url.pathComponents.last(where: { $0.range(of: "^[a-p]{32}$", options: .regularExpression) != nil }) {
+            return .edge(id: id)
         }
         if host == "addons.mozilla.org", let i = url.pathComponents.firstIndex(of: "addon"), i + 1 < url.pathComponents.count {
             return .firefox(slug: url.pathComponents[i + 1])
@@ -851,6 +864,7 @@ final class ExtensionManager: NSObject {
     func record(store: String, id: String) -> ExtensionRecord? {
         switch store {
         case "chrome": records.first { $0.source == .chrome && ($0.storeID == id || $0.id == id) }
+        case "edge": records.first { $0.source == .edge && $0.storeID == id }
         case "firefox": records.first { $0.source == .firefox && $0.storeID == id }
         default: nil
         }
@@ -952,6 +966,11 @@ final class ExtensionManager: NSObject {
             status = "Downloading from the Chrome Web Store…"
             package = try await Self.download(Self.chromeDownloadURL(id: chromeID))
             recordSource = .chrome; storeID = chromeID; id = chromeID; origin = "the Chrome Web Store"
+        case .edge(let edgeID):
+            status = "Downloading from Edge Add-ons…"
+            package = try await Self.download(Self.edgeDownloadURL(id: edgeID))
+            guard CRXSignature.verify(package, id: edgeID) else { throw InstallError.badSignature }
+            recordSource = .edge; storeID = edgeID; id = edgeID; origin = "Edge Add-ons"
         case .firefox(let slug):
             status = "Downloading from Firefox Add-ons…"
             guard let url = Self.firefoxDownloadURL(slug: slug) else { throw InstallError.badResponse }

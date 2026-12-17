@@ -1913,13 +1913,14 @@ struct ExtensionsPage: View {
     }
 
     private var list: some View {
-        SettingsPage(title: "Extensions", subtitle: "Chrome and Firefox extensions, running on WebKit.") {
+        SettingsPage(title: "Extensions", subtitle: "Chrome, Edge and Firefox extensions, running on WebKit.") {
             SettingsGroup(
                 title: "Add extensions",
-                footer: "Open an extension’s page in either store and click “Add to Tuff” where the store’s own install button usually is. Chrome (Manifest V2 and V3) and Firefox extensions run on WebKit’s WebExtensions engine; a few Chrome-only APIs are unavailable."
+                footer: "Open an extension’s page in any of these stores and click “Add to Tuff” where the store’s own install button usually is. Chrome and Edge (Manifest V2 and V3) and Firefox extensions run on WebKit’s WebExtensions engine; a few Chrome-only APIs are unavailable."
             ) {
                 HStack(spacing: 8) {
                     StoreTile(title: "Chrome Web Store", image: "Store-chrome") { open("https://chromewebstore.google.com/category/extensions") }
+                    StoreTile(title: "Edge Add-ons", image: "Store-edge") { open("https://microsoftedge.microsoft.com/addons/category/Edge-Extensions") }
                     StoreTile(title: "Firefox Add-ons", image: "Store-firefox") { open("https://addons.mozilla.org/firefox/extensions/") }
                     StoreTile(title: "Load Unpacked…", symbol: "shippingbox.fill") { loadUnpacked() }
                 }
@@ -1946,7 +1947,7 @@ struct ExtensionsPage: View {
             SettingsGroup(title: "Updates") {
                 SwitchRow(
                     title: "Update extensions automatically",
-                    detail: "Every few hours, install new versions of extensions from the Chrome Web Store and Firefox Add-ons. When this is off, use “Check for Update” in an extension’s menu.",
+                    detail: "Every few hours, install new versions of extensions from the Chrome Web Store, Edge Add-ons and Firefox Add-ons. When this is off, use “Check for Update” in an extension’s menu.",
                     isOn: Bindable(settings).general.autoUpdateExtensions
                 )
             }
@@ -2135,6 +2136,7 @@ struct ExtensionRow: View {
         let source: String
         switch record.source {
         case .chrome: source = "Chrome Web Store"
+        case .edge: source = "Edge Add-ons"
         case .firefox: source = "Firefox Add-ons"
         case .unpacked: source = "Unpacked"
         }

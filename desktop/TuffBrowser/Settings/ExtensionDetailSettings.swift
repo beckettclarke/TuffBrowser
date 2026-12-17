@@ -140,6 +140,7 @@ struct ExtensionDetailPage: View {
         let source: String
         switch record.source {
         case .chrome: source = "Chrome Web Store"
+        case .edge: source = "Edge Add-ons"
         case .firefox: source = "Firefox Add-ons"
         case .unpacked: source = "Unpacked"
         }

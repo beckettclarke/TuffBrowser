@@ -1417,7 +1417,7 @@ private struct ExtensionsChoice: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text("Tuff runs extensions from the Chrome Web Store and Firefox Add-ons. A few favourites to start with; the rest are a click away in Settings › Extensions.")
+            Text("Tuff runs extensions from the Chrome Web Store, Edge Add-ons and Firefox Add-ons. A few favourites to start with; the rest are a click away in Settings › Extensions.")
                 .font(.system(size: 12.5))
                 .foregroundStyle(.primary.opacity(0.55))
                 .fixedSize(horizontal: false, vertical: true)

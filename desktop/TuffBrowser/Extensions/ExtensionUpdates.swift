@@ -116,6 +116,7 @@ extension ExtensionManager {
         guard let storeID = record.storeID else { return false }
         switch record.source {
         case .chrome: return await installNow(.chrome(id: storeID), confirm: false)
+        case .edge: return await installNow(.edge(id: storeID), confirm: false)
         case .firefox: return await installNow(.firefox(slug: storeID), confirm: false)
         case .unpacked: return false
         }
@@ -128,6 +129,7 @@ extension ExtensionManager {
         guard let storeID = record.storeID else { return nil }
         switch record.source {
         case .chrome: return await chromeLatestVersion(id: storeID, installed: record.version)
+        case .edge: return await edgeLatestVersion(id: storeID, installed: record.version)
         case .firefox: return await firefoxLatestVersion(slug: storeID)
         case .unpacked: return nil
         }
@@ -139,6 +141,16 @@ extension ExtensionManager {
         let v = installed.isEmpty ? "0.0.0.0" : installed
         let x = "id%3D\(id)%26v%3D\(v.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? v)%26installsource%3Dondemand%26uc"
         guard let url = URL(string: "https://clients2.google.com/service/update2/crx?response=updatecheck&os=mac&arch=\(chromeArch)&os_arch=\(chromeArch)&prod=chromecrx&prodchannel=stable&prodversion=\(chromeProdVersion)&acceptformat=crx3&x=\(x)"),
+              let xml = await fetchText(url) else { return nil }
+        guard let check = xml.range(of: "<updatecheck[^>]*>", options: .regularExpression).map({ String(xml[$0]) }) else { return nil }
+        return updateCheckVersion(in: check, installed: installed)
+    }
+
+    /// Edge Add-ons speaks the same update protocol as Chrome's (it says nothing without `v`).
+    private static func edgeLatestVersion(id: String, installed: String) async -> String? {
+        let v = installed.isEmpty ? "0.0.0.0" : installed
+        let x = "id%3D\(id)%26v%3D\(v.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? v)%26installsource%3Dondemand%26uc"
+        guard let url = URL(string: "https://edge.microsoft.com/extensionwebstorebase/v1/crx?response=updatecheck&prod=chromiumcrx&prodchannel=&x=\(x)"),
               let xml = await fetchText(url) else { return nil }
         guard let check = xml.range(of: "<updatecheck[^>]*>", options: .regularExpression).map({ String(xml[$0]) }) else { return nil }
         return updateCheckVersion(in: check, installed: installed)
