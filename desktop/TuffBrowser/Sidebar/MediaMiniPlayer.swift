@@ -263,8 +263,9 @@ final class NowPlayingReader {
         let seekable: Bool
     }
 
-    /// Runs in the page's world: the position the page last gave `setPositionState` lives there
-    /// (`MediaSessionHook`). Without one, the playing `<audio>` / `<video>` says where it is.
+    /// Runs in the page's world, where `MediaSessionHook` keeps the position the page last gave
+    /// `setPositionState`, or else finds the player you're hearing (never a muted loop like
+    /// Spotify's Canvas video).
     private static let script = """
     (() => {
         const s = navigator.mediaSession, m = s && s.metadata;
@@ -273,11 +274,13 @@ final class NowPlayingReader {
             artwork: Array.from(m.artwork || []).map(a => ({ src: String(a.src || ''), sizes: String(a.sizes || '') }))
         } : null;
         const hook = s && typeof s['\(MediaSessionHook.key)'] === 'function' ? s['\(MediaSessionHook.key)']() : null;
-        let progress = hook && hook.progress;
-        const media = Array.from(document.querySelectorAll('video, audio')).filter(e => isFinite(e.duration) && e.duration > 0);
+        if (hook) return JSON.stringify({ metadata, progress: hook.progress, actions: hook.actions, seekable: hook.seekable });
+        // A frame without the hook (an embedded player): the playing <audio> / <video> with sound.
+        const media = Array.from(document.querySelectorAll('video, audio'))
+            .filter(e => !e.muted && e.volume > 0 && isFinite(e.duration) && e.duration > 0);
         const element = media.find(e => !e.paused && !e.ended) || media.find(e => e.currentTime > 0);
-        if (!progress && element) progress = { duration: element.duration, position: element.currentTime, age: 0 };
-        return JSON.stringify({ metadata, progress, actions: hook ? hook.actions : [], seekable: !!element });
+        const progress = element ? { duration: element.duration, position: element.currentTime, age: 0 } : null;
+        return JSON.stringify({ metadata, progress, actions: [], seekable: !!element });
     })()
     """
 
@@ -334,10 +337,14 @@ final class NowPlayingReader {
         guard let webView = tab.webView, tabID == tab.id else { return }
         let body = """
         const s = navigator.mediaSession, run = s && s['\(MediaSessionHook.key)'];
-        if (action && typeof run === 'function' && run.call(s, action)) return true;
+        if (typeof run === 'function') {
+            if (action && run.call(s, action)) return true;
+            return !!delta && run.call(s, 'skip', delta);
+        }
         if (!delta) return false;
-        const media = Array.from(document.querySelectorAll('video, audio')).filter(e => isFinite(e.duration) && e.duration > 0);
-        const e = media.find(e => !e.paused && !e.ended) || media.find(e => e.currentTime > 0) || media[0];
+        const media = Array.from(document.querySelectorAll('video, audio'))
+            .filter(e => !e.muted && e.volume > 0 && isFinite(e.duration) && e.duration > 0);
+        const e = media.find(e => !e.paused && !e.ended) || media.find(e => e.currentTime > 0);
         if (!e) return false;
         e.currentTime = Math.min(Math.max(e.currentTime + delta, 0), e.duration);
         return true;

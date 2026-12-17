@@ -111,7 +111,8 @@ Every frame of every page pays for what Tuff injects, on top of what WebKit cost
 - **The sidebar's media card asks the page, the page never reports** (`Sidebar/MediaMiniPlayer.swift`): while a
   background tab has media, it runs one small script in the page once a second (every 3 s paused). The only
   thing in every page is `Web/MediaSessionHook.swift`, main frames only, which wraps `MediaSession`'s setters
-  to remember what the page gave them (pages can't read their position back) and adds no listeners.
+  to remember what the page gave them (pages can't read their position back), and `HTMLMediaElement.play` to
+  keep weak references to the last few players (Spotify's isn't in the document). It adds no listeners.
 - **Pages never get other sites' notification decisions** (`WebNotifications`): each frame asks for its
   own once, with a `prompt()` Tuff answers silently, and is told to ask again when the user changes one.
   A table of every origin baked into the page script saved that one round trip but handed pages a slice
