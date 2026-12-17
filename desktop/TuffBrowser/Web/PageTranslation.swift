@@ -453,7 +453,9 @@ extension Tab {
             try await translateNewText(in: webView, engine: run.engine, with: translate)
             guard translation?.id == id else { return }
             translation?.phase = .translated
-            if run.announce {
+            // Once: coming back to the tab runs this again.
+            if translation?.announce == true {
+                translation?.announce = false
                 browser?.show(Toast(symbol: "character.bubble", text: run.engine == .google
                     ? "Translated from \(run.sourceName) with Google" : "Translated from \(run.sourceName)"))
             }
