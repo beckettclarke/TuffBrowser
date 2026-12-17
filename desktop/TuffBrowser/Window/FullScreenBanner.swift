@@ -25,6 +25,14 @@ final class FullScreenBanner {
         let host = NSHostingView(rootView: FullScreenBannerView(site: site))
         host.layoutSubtreeIfNeeded()
         let size = host.fittingSize
+        // Measured once, then the panel's size is ours. Left to size the panel, the hosting view
+        // crashed Tuff: the banner sits 28–66 pt from the top of the screen, across a notched
+        // MacBook's camera housing, so the panel's frame changed its safe area, which changed
+        // its size, which moved the frame again, until AppKit gave up on the layout loop
+        // ("more Update Constraints in Window passes than there are views") and aborted.
+        host.sizingOptions = []
+        host.safeAreaRegions = []
+        host.frame = NSRect(origin: .zero, size: size)
         let frame = NSRect(
             x: screen.frame.midX - size.width / 2,
             y: screen.frame.maxY - size.height - 28,
