@@ -75,35 +75,41 @@ struct MediaMiniPlayer: View {
                 .buttonStyle(.plain)
                 .help("Switch to \(tab.displayTitle)")
 
-                if !hovering {
-                    PlayingBars(playing: tab.isPlayingAudio && !tab.isMuted)
-                        .padding(.trailing, 4)
-                        .transition(.opacity)
-                }
-                // Everything you can press shows on hover, so nothing moves under the pointer.
-                if hovering {
-                    HStack(spacing: 0) {
-                        IconButton(
-                            symbol: tab.isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill",
-                            size: 11, side: 24,
-                            help: tab.isMuted ? "Unmute" : "Mute"
-                        ) {
-                            tab.setMuted(!tab.isMuted)
-                        }
-                        if !tab.isPlayingAudio {
-                            IconButton(symbol: "xmark", size: 9, weight: .bold, side: 24, help: "Dismiss") {
-                                state.pausedMediaTabID = nil
+                // Everything you can press shows on hover, so nothing moves under the pointer. The
+                // bars and the buttons share one fixed-width corner (the bars where mute appears),
+                // so the title keeps its width and doesn't re-truncate as they swap.
+                ZStack(alignment: .trailing) {
+                    if !hovering {
+                        PlayingBars(playing: tab.isPlayingAudio && !tab.isMuted)
+                            .padding(.trailing, 6)
+                            .transition(.opacity)
+                    }
+                    if hovering {
+                        HStack(spacing: 0) {
+                            IconButton(
+                                symbol: tab.isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill",
+                                size: 11, side: 24,
+                                help: tab.isMuted ? "Unmute" : "Mute"
+                            ) {
+                                tab.setMuted(!tab.isMuted)
+                            }
+                            if !tab.isPlayingAudio {
+                                IconButton(symbol: "xmark", size: 9, weight: .bold, side: 24, help: "Dismiss") {
+                                    state.pausedMediaTabID = nil
+                                }
                             }
                         }
+                        .transition(.opacity)
                     }
-                    .transition(.opacity)
                 }
+                .frame(width: tab.isPlayingAudio ? 24 : 48, alignment: .trailing)
             }
             if hovering {
                 MediaControlsRow(reader: nowPlaying, tab: tab, controls: controls) {
                     togglePlayback(in: tab)
                 }
-                .transition(.opacity.combined(with: .move(edge: .top)))
+                // Revealed by the card growing under it (the card clips), with only a nudge of its own.
+                .transition(.opacity.combined(with: .offset(y: -4)))
             }
         }
         .padding(.horizontal, 10)
@@ -124,8 +130,9 @@ struct MediaMiniPlayer: View {
         )
         .padding(.horizontal, 10)
         .padding(.bottom, 6)
-        .onHover { hovering = $0 }
-        .animation(Motion.snappy, value: hovering)
+        // One animation for the whole sidebar, so the card's growing and everything above it
+        // moving up happen together (an `.animation` here reached only the card).
+        .onHover { inside in withAnimation(Motion.snappy) { hovering = inside } }
         .transition(.move(edge: .bottom).combined(with: .opacity))
     }
 
