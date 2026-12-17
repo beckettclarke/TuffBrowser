@@ -68,7 +68,8 @@ enum MediaSessionHook {
       }
       Object.defineProperty(proto, '\(key)', {
         // No command: where the song is and which actions the page handles. 'skip': moves the
-        // player by `delta` seconds. Any other: runs the page's handler for that action.
+        // player by `delta` seconds. Any other: runs the page's handler for that action ('play' /
+        // 'pause' without one play or pause the player itself).
         // Both return whether there was something to do it to.
         value: function (command, delta) {
           if (command === 'skip') {
@@ -79,6 +80,12 @@ enum MediaSessionHook {
           }
           if (command) {
             var handler = handlers[command];
+            if (!handler && (command === 'play' || command === 'pause')) {
+              var media = player();
+              if (!media) return false;
+              if (command === 'pause') media.pause(); else media.play().catch(function () {});
+              return true;
+            }
             if (!handler) return false;
             var details = { action: command };
             if (command === 'seekbackward' || command === 'seekforward') details.seekOffset = 10;

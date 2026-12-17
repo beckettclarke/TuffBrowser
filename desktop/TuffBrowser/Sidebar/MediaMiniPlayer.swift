@@ -154,6 +154,15 @@ struct MediaMiniPlayer: View {
         if tab.isPlayingAudio {
             state.pausedMediaTabID = tab.id
         }
+        // The page's own play / pause first: Spotify's player isn't in the document, and the one
+        // video that is there is its muted Canvas loop.
+        nowPlaying.setPlaying(!tab.isPlayingAudio, in: tab) { handled in
+            if !handled { toggleDocumentMedia(in: tab, webView: webView) }
+        }
+    }
+
+    /// For pages without Tuff's hook (an embedded player in a frame): every playing element.
+    private func toggleDocumentMedia(in tab: Tab, webView: WKWebView) {
         let js = """
         (() => {
             const media = Array.from(document.querySelectorAll('video, audio'));
@@ -365,6 +374,19 @@ final class NowPlayingReader {
         guard let url else { return }
         let image = await ArtworkCache.image(for: url)
         if artworkURL == url { artwork = image }
+    }
+
+    /// Plays or pauses through the page's own handler, or the player the hook knows; false if
+    /// the page has no hook (a frame), and the caller should look in the document itself.
+    func setPlaying(_ play: Bool, in tab: Tab, completion: @escaping (Bool) -> Void) {
+        guard let webView = tab.webView, tabID == tab.id else { completion(false); return }
+        let body = """
+        const s = navigator.mediaSession, run = s && s['\(MediaSessionHook.key)'];
+        return typeof run === 'function' && run.call(s, play ? 'play' : 'pause');
+        """
+        webView.callAsyncJavaScript(body, arguments: ["play": play], in: playerFrame, in: .page) { result in
+            completion((try? result.get()) as? Bool ?? false)
+        }
     }
 
     /// Presses previous / next (or skips 10 seconds), then reads the page again so the new song shows.
