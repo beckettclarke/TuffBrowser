@@ -33,6 +33,9 @@ struct MediaMiniPlayer: View {
     private func card(for tab: Tab) -> some View {
         let info = nowPlaying.tabID == tab.id ? nowPlaying.info : nil
         let controls = nowPlaying.tabID == tab.id ? nowPlaying.controls : MediaControls()
+        // Settings → Mods → Media Player → Album colours: the card, its bars and its line take the cover's colour.
+        let tint = settings.mods.mediaPlayerTint && nowPlaying.tabID == tab.id
+            ? nowPlaying.artworkTint.map { Color(nsColor: $0) } : nil
         VStack(spacing: 4) {
             HStack(spacing: 8) {
                 Button {
@@ -118,10 +121,17 @@ struct MediaMiniPlayer: View {
         .padding(.top, 8)
         // The progress line covers the bottom 2 points, so leave room for it.
         .padding(.bottom, 10)
-        .background(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(.primary.opacity(hovering ? 0.12 : 0.08))
-        )
+        .background {
+            ZStack {
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(.primary.opacity(hovering ? 0.12 : 0.08))
+                if let tint {
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .fill(tint.opacity(hovering ? 0.32 : 0.26))
+                        .transition(.opacity)
+                }
+            }
+        }
         .overlay(alignment: .bottom) {
             if settings.mods.mediaPlayerProgress {
                 MediaProgressLine(reader: nowPlaying, tabID: tab.id)
@@ -130,8 +140,10 @@ struct MediaMiniPlayer: View {
         .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .strokeBorder(accent.opacity(tab.isPlayingAudio ? 0.35 : 0.12), lineWidth: 0.5)
+                .strokeBorder((tint ?? accent).opacity(tab.isPlayingAudio ? 0.35 : 0.12), lineWidth: 0.5)
         )
+        .environment(\.accent, tint ?? accent)
+        .animation(.easeInOut(duration: 0.5), value: nowPlaying.artworkTint)
         .padding(.horizontal, 10)
         .padding(.bottom, 6)
         // One animation for the whole sidebar, so the card's growing and everything above it
@@ -283,6 +295,8 @@ final class NowPlayingReader {
     private(set) var tabID: UUID?
     private(set) var info: NowPlayingInfo?
     private(set) var artwork: NSImage?
+    /// The cover's colour, made gentle enough to tint the card with (`ArtworkCache.tint`).
+    private(set) var artworkTint: NSColor?
     /// Read only by `MediaProgressLine` and `MediaControlsRow`, so the card itself doesn't redraw every second.
     private(set) var progress: MediaProgress?
     private(set) var controls = MediaControls()
@@ -339,6 +353,7 @@ final class NowPlayingReader {
             tabID = tab.id
             info = nil
             artwork = nil
+            artworkTint = nil
             artworkURL = nil
             progress = nil
             controls = MediaControls()
@@ -383,9 +398,13 @@ final class NowPlayingReader {
         guard url != artworkURL else { return }
         artworkURL = url
         artwork = nil
-        guard let url else { return }
+        // The old tint stays until the new cover's arrives, so it moves from one to the next.
+        guard let url else { artworkTint = nil; return }
         let image = await ArtworkCache.image(for: url)
-        if artworkURL == url { artwork = image }
+        if artworkURL == url {
+            artwork = image
+            artworkTint = image.flatMap { ArtworkCache.tint(of: $0) }
+        }
     }
 
     /// Plays or pauses through the page's own handler, or the player the hook knows; false if
@@ -626,6 +645,36 @@ enum ArtworkCache {
         configuration.urlCache = nil
         return URLSession(configuration: configuration)
     }()
+
+    /// The cover's colour for tinting: an average that favours its colourful pixels (a grey cover
+    /// stays grey), brought into a brightness that reads in light and dark sidebars. A 16×16
+    /// copy is plenty, and it's worked out once per song.
+    static func tint(of image: NSImage) -> NSColor? {
+        let side = 16
+        guard let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil),
+              let space = CGColorSpace(name: CGColorSpace.sRGB),
+              let context = CGContext(data: nil, width: side, height: side, bitsPerComponent: 8, bytesPerRow: side * 4,
+                                      space: space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+        context.interpolationQuality = .medium
+        context.draw(cgImage, in: CGRect(x: 0, y: 0, width: side, height: side))
+        guard let data = context.data else { return nil }
+        let pixels = data.bindMemory(to: UInt8.self, capacity: side * side * 4)
+        var red = 0.0, green = 0.0, blue = 0.0, total = 0.0
+        for index in 0..<(side * side) {
+            let alpha = Double(pixels[index * 4 + 3]) / 255
+            guard alpha > 0.5 else { continue }
+            let r = Double(pixels[index * 4]) / 255, g = Double(pixels[index * 4 + 1]) / 255, b = Double(pixels[index * 4 + 2]) / 255
+            let high = max(r, g, b), low = min(r, g, b)
+            let saturation = high > 0 ? (high - low) / high : 0
+            let weight = 0.05 + saturation * high
+            red += r * weight; green += g * weight; blue += b * weight; total += weight
+        }
+        guard total > 0 else { return nil }
+        let average = NSColor(srgbRed: red / total, green: green / total, blue: blue / total, alpha: 1)
+        var hue: CGFloat = 0, saturation: CGFloat = 0, brightness: CGFloat = 0, alpha: CGFloat = 0
+        average.getHue(&hue, saturation: &saturation, brightness: &brightness, alpha: &alpha)
+        return NSColor(hue: hue, saturation: min(saturation * 1.15, 0.8), brightness: min(max(brightness, 0.5), 0.85), alpha: 1)
+    }
 
     static func image(for url: URL) async -> NSImage? {
         if let image = images[url] { return image }

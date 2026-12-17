@@ -258,6 +258,8 @@ struct ModSettings: Codable, Equatable {
     var mediaPlayerProgress = true
     /// Keep it for music while you're on the tab playing it (never for a video on screen).
     var mediaPlayerOnItsTab = true
+    /// Tint its background towards the cover's colours.
+    var mediaPlayerTint = true
 
     init() {}
 
@@ -271,6 +273,7 @@ struct ModSettings: Codable, Equatable {
         mediaPlayerVisualizer = try c.decodeIfPresent(Bool.self, forKey: .mediaPlayerVisualizer) ?? d.mediaPlayerVisualizer
         mediaPlayerProgress = try c.decodeIfPresent(Bool.self, forKey: .mediaPlayerProgress) ?? d.mediaPlayerProgress
         mediaPlayerOnItsTab = try c.decodeIfPresent(Bool.self, forKey: .mediaPlayerOnItsTab) ?? d.mediaPlayerOnItsTab
+        mediaPlayerTint = try c.decodeIfPresent(Bool.self, forKey: .mediaPlayerTint) ?? d.mediaPlayerTint
     }
 }
 

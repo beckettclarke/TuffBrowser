@@ -264,6 +264,7 @@ private struct MediaPlayerMod: View {
                     detail: "Keep the card while you’re on Spotify or another music site. Never for a video you’re watching.",
                     isOn: $mods.mediaPlayerOnItsTab
                 )
+                SwitchRow(title: "Album colours", detail: "Tint the card with the colours of the cover.", isOn: $mods.mediaPlayerTint)
                 SwitchRow(title: "Visualizer", detail: "Three bars that bounce while it plays.", isOn: $mods.mediaPlayerVisualizer)
                 SwitchRow(title: "Progress line", detail: "How far through the song it is, along the bottom.", isOn: $mods.mediaPlayerProgress)
             }
