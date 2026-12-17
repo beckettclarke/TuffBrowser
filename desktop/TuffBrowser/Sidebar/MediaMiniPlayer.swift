@@ -59,6 +59,11 @@ struct MediaMiniPlayer: View {
                     .buttonStyle(.plain)
                     .help("Switch to \(tab.displayTitle)")
 
+                    if !hovering {
+                        PlayingBars(playing: tab.isPlayingAudio && !tab.isMuted)
+                            .padding(.trailing, 4)
+                            .transition(.opacity)
+                    }
                     // Everything you can press shows on hover, so nothing moves under the pointer.
                     if hovering {
                         HStack(spacing: 0) {
@@ -410,6 +415,101 @@ private struct MediaControlsRow: View {
         let total = Int(seconds.isFinite ? max(seconds, 0) : 0)
         let (hours, minutes, secs) = (total / 3600, total / 60 % 60, total % 60)
         return hours > 0 ? String(format: "%d:%02d:%02d", hours, minutes, secs) : String(format: "%d:%02d", minutes, secs)
+    }
+}
+
+/// Three bars bouncing while the tab plays, still while it's paused or muted. Not the real sound
+/// (a page's audio, Spotify's least of all, isn't Tuff's to listen to): Core Animation moves them,
+/// so the sidebar doesn't redraw while they do.
+struct PlayingBars: View {
+    let playing: Bool
+    @Environment(\.accent) private var accent
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private struct Representable: NSViewRepresentable {
+        let tint: NSColor
+        let animating: Bool
+
+        final class BarsView: NSView {
+            private let bars = (0..<3).map { _ in CALayer() }
+            /// Each bar's own period and lowest point, so they never line up.
+            private static let rhythm: [(duration: Double, low: CGFloat)] = [(0.52, 0.3), (0.38, 0.22), (0.6, 0.35)]
+            var tint: NSColor = .controlAccentColor { didSet { updateColor() } }
+            var animating = false { didSet { if animating != oldValue { updateAnimation() } } }
+
+            override init(frame frameRect: NSRect) {
+                super.init(frame: frameRect)
+                wantsLayer = true
+                for bar in bars {
+                    bar.anchorPoint = CGPoint(x: 0.5, y: 0)
+                    bar.cornerRadius = 1
+                    layer?.addSublayer(bar)
+                }
+                updateColor()
+                updateAnimation()
+            }
+
+            required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+            override var isFlipped: Bool { false }
+
+            override func layout() {
+                super.layout()
+                let width: CGFloat = 2.5
+                let gap = (bounds.width - width * 3) / 2
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
+                for (index, bar) in bars.enumerated() {
+                    bar.bounds = CGRect(x: 0, y: 0, width: width, height: bounds.height)
+                    bar.position = CGPoint(x: width / 2 + CGFloat(index) * (width + gap), y: 0)
+                }
+                CATransaction.commit()
+            }
+
+            private func updateColor() {
+                let color = (tint.usingColorSpace(.deviceRGB) ?? tint).cgColor
+                for bar in bars { bar.backgroundColor = color }
+            }
+
+            private func updateAnimation() {
+                for (index, bar) in bars.enumerated() {
+                    bar.removeAnimation(forKey: "bounce")
+                    let (duration, low) = Self.rhythm[index]
+                    // Still: a little step, so a paused card still reads as "music".
+                    bar.transform = CATransform3DMakeScale(1, animating ? low : [0.35, 0.6, 0.45][index], 1)
+                    guard animating else { continue }
+                    let bounce = CABasicAnimation(keyPath: "transform.scale.y")
+                    bounce.fromValue = low
+                    bounce.toValue = 1
+                    bounce.duration = duration
+                    bounce.autoreverses = true
+                    bounce.repeatCount = .infinity
+                    bounce.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                    bounce.timeOffset = duration * Double(index) * 0.4
+                    bounce.isRemovedOnCompletion = false
+                    bar.add(bounce, forKey: "bounce")
+                }
+            }
+        }
+
+        func makeNSView(context: Context) -> BarsView {
+            let view = BarsView(frame: NSRect(x: 0, y: 0, width: 12, height: 12))
+            view.tint = tint
+            view.animating = animating
+            return view
+        }
+
+        func updateNSView(_ view: BarsView, context: Context) {
+            view.tint = tint
+            view.animating = animating
+        }
+    }
+
+    var body: some View {
+        Representable(tint: NSColor(accent.opacity(playing ? 0.9 : 0.45)), animating: playing && !reduceMotion)
+            .frame(width: 12, height: 12)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
     }
 }
 
