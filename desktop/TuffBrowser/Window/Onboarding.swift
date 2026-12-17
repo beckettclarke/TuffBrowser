@@ -11,7 +11,7 @@ final class Onboarding {
     static let shared = Onboarding()
 
     enum Step: Int, CaseIterable {
-        case welcome, importData, tabs, spaces, appearance, search, privacy, passwords, extensions, finish
+        case welcome, importData, tabs, spaces, appearance, search, privacy, passwords, extensions, sync, finish
 
         var title: String {
             switch self {
@@ -24,6 +24,7 @@ final class Onboarding {
             case .privacy: "Privacy"
             case .passwords: "Passwords & Autofill"
             case .extensions: "Extensions"
+            case .sync: "Sync"
             case .finish: "Finish Setup"
             }
         }
@@ -37,6 +38,8 @@ final class Onboarding {
     private(set) var browsers: [BrowserSource] = []
     /// Spaces added from the Spaces step, by preset name, so picking one again takes it away.
     var addedSpaces: [String: UUID] = [:]
+    /// Open Mozilla's sign-in page when setup ends (the Sync step), rather than a new tab.
+    var signInToSync = false
     /// The last step change went forward: the new page comes in from the right.
     private(set) var forward = true
 
@@ -64,6 +67,8 @@ final class Onboarding {
     private func applies(_ step: Step) -> Bool {
         switch step {
         case .importData: !browsers.isEmpty
+        // Only for people with a Firefox or Zen to sync with, who aren't signed in already.
+        case .sync: browsers.contains { $0.engine == .firefox } && MainActor.assumeIsolated { SyncManager.shared.account == nil }
         default: true
         }
     }
@@ -102,8 +107,15 @@ final class Onboarding {
         if Paths.testDataDirectory == nil { UserDefaults.standard.set(true, forKey: Self.doneKey) }
         animate(.easeOut(duration: 0.25)) { isShowing = false }
         let state = BrowserState.shared
-        // Straight on to the first page.
-        if state.selectedTab == nil { state.openNewTab() } else { state.focusWebView() }
+        if signInToSync, MainActor.assumeIsolated({ SyncManager.shared.account == nil }) {
+            signInToSync = false
+            MainActor.assumeIsolated { SyncManager.shared.beginSignIn() }
+        } else if state.selectedTab == nil {
+            // Straight on to the first page.
+            state.openNewTab()
+        } else {
+            state.focusWebView()
+        }
     }
 
     private func animate(_ animation: Animation, _ body: () -> Void) {
@@ -185,6 +197,7 @@ private struct OnboardingCard: View {
         case .privacy: OnboardingPage(step: step) { PrivacyChoice() }
         case .passwords: OnboardingPage(step: step) { PasswordsChoice() }
         case .extensions: OnboardingPage(step: step) { ExtensionsChoice() }
+        case .sync: OnboardingPage(step: step) { SyncChoice() }
         case .finish: OnboardingPage(step: step) { FinishChoice() }
         }
     }
@@ -1461,6 +1474,57 @@ private struct ExtensionOfferTile: View {
             // Asks first, on Tuff's card, with what the extension can do.
             await ExtensionManager.shared.installNow(.chrome(id: offer.chromeID))
             adding = false
+        }
+    }
+}
+
+// MARK: - Sync
+
+/// Firefox Sync, for people who also use Firefox or Zen. Signing in happens on Mozilla's page in a
+/// tab, so it waits until the welcome screen is done.
+private struct SyncChoice: View {
+    private let columns = Array(repeating: GridItem(.flexible(), spacing: 8), count: 3)
+
+    var body: some View {
+        let onboarding = Onboarding.shared
+        let names = onboarding.browsers.filter { $0.engine == .firefox }.map(\.name)
+        // Spaces are Zen's sidebar; Firefox has none.
+        let kinds: [SyncKind] = [.bookmarks, .history, .passwords, .tabs] + (names.contains("Zen") ? [.spaces] : [])
+        VStack(alignment: .leading, spacing: 16) {
+            HStack(spacing: 14) {
+                Image(systemName: "arrow.triangle.2.circlepath")
+                    .font(.system(size: 22, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: 52, height: 52)
+                    .background(RoundedRectangle(cornerRadius: 13, style: .continuous).fill(Color.orange.gradient))
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("Keep Tuff and \(names.joined(separator: " and ")) in step")
+                        .font(.system(size: 15, weight: .semibold))
+                    Text("Sign in with a Mozilla account and the same things show up in both, and on your other Macs. It’s end-to-end encrypted: Mozilla can’t read it.")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.primary.opacity(0.55))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+
+            LazyVGrid(columns: columns, alignment: .leading, spacing: 8) {
+                ForEach(kinds) { kind in
+                    Label(kind.title, systemImage: kind.symbol)
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundStyle(.primary.opacity(0.75))
+                        .padding(.horizontal, 12)
+                        .frame(maxWidth: .infinity, minHeight: 34, alignment: .leading)
+                        .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(.primary.opacity(0.045)))
+                }
+            }
+
+            SettingsGroup(footer: "Mozilla’s sign-in page opens in a tab when you finish. Make an account there if you don’t have one.") {
+                SwitchRow(
+                    title: "Sign in when setup is done",
+                    symbol: "person.crop.circle.badge.checkmark",
+                    isOn: Binding(get: { onboarding.signInToSync }, set: { onboarding.signInToSync = $0 })
+                )
+            }
         }
     }
 }
