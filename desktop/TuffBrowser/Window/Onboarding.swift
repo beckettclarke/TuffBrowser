@@ -1038,10 +1038,25 @@ private struct AppearanceChoice: View {
     @Environment(AppSettings.self) private var settings
     @Environment(BrowserState.self) private var state
 
+    /// Light or dark here is the colour itself: each comes with its own swatches, and the text
+    /// follows the colour (Match Tint). Settings › Theme can still set the text on its own, but
+    /// dark text on a dark colour (or light on light) isn't a choice to offer on the way in.
+    private enum Mode: Hashable, CaseIterable {
+        case light, dark
+        var label: String { self == .light ? "Light" : "Dark" }
+        var swatches: [String] { self == .light ? Space.presetPages[3] : Array(Space.palette.prefix(8)) }
+    }
+
     private let columns = Array(repeating: GridItem(.flexible(), spacing: 6), count: 4)
 
+    private var colorHex: String {
+        settings.theme.useSpaceColors ? state.currentSpace.colorHex : settings.theme.tintHex
+    }
+
+    private var mode: Mode { NSColor(hex: colorHex).luminance < 0.55 ? .dark : .light }
+
     var body: some View {
-        @Bindable var settings = settings
+        let mode = mode
         VStack(alignment: .leading, spacing: 18) {
             SettingsGroup(title: "Background", footer: settings.theme.style.summary) {
                 LazyVGrid(columns: columns, spacing: 6) {
@@ -1050,24 +1065,33 @@ private struct AppearanceChoice: View {
                 .padding(8)
             }
             SettingsGroup {
-                if settings.theme.useSpaceColors {
-                    SettingsRow(title: "Colour") {
-                        SwatchPicker(selected: state.currentSpace.colorHex) { hex in
-                            withAnimation(Motion.smooth) { state.currentSpace.colorHex = hex }
-                            state.scheduleSave()
-                        }
-                    }
-                } else {
-                    SettingsRow(title: "Colour") {
-                        SwatchPicker(selected: settings.theme.tintHex) { hex in
-                            withAnimation(Motion.smooth) { settings.theme.tintHex = hex }
-                        }
-                    }
+                SettingsRow(title: "Light or dark") {
+                    TuffSegmented(selection: Binding(get: { mode }, set: { switchTo($0) }), options: Mode.allCases) { $0.label }
                 }
-                SettingsRow(title: "Light or dark", detail: settings.theme.appearance == .auto ? "Picks whichever suits the colour." : nil) {
-                    TuffSegmented(selection: $settings.theme.appearance, options: AppearanceMode.allCases) { $0.label }
+                SettingsRow(title: "Colour") {
+                    SwatchPicker(selected: colorHex, colors: mode.swatches) { setColor($0) }
                 }
             }
+        }
+    }
+
+    /// Takes the same place in the other set of swatches (the third light for the third dark).
+    private func switchTo(_ target: Mode) {
+        guard target != mode else { return }
+        let from = Space.presetPages[target == .light ? 0 : 3]
+        let to = Space.presetPages[target == .light ? 3 : 0]
+        let index = from.firstIndex { $0.caseInsensitiveCompare(colorHex) == .orderedSame } ?? 0
+        setColor(to[min(index, to.count - 1)])
+    }
+
+    private func setColor(_ hex: String) {
+        // The text follows the colour, so the two always go together.
+        settings.theme.appearance = .auto
+        if settings.theme.useSpaceColors {
+            withAnimation(Motion.smooth) { state.currentSpace.colorHex = hex }
+            state.scheduleSave()
+        } else {
+            withAnimation(Motion.smooth) { settings.theme.tintHex = hex }
         }
     }
 }
