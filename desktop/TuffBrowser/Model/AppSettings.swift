@@ -470,7 +470,7 @@ struct Theme: Codable, Equatable {
     /// The colour for `LoadingBackdrop.color`.
     var loadingColorHex: String = "#1E2124"
     /// How a page already on screen shows it is loading.
-    var loadingIndicator: LoadingIndicator = .spinner
+    var loadingIndicator: LoadingIndicator = .bar
 
     init() {}
 
