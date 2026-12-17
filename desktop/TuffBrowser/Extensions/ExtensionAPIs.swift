@@ -1888,6 +1888,7 @@ final class ExtensionAPIBridge {
             "isApp": false,
             "disabledReason": record.enabled ? "unknown" : "user",
         ]
+        if let name = record.versionName { info["versionName"] = name }
         if let optionsURL = context?.optionsPageURL { info["optionsUrl"] = optionsURL.absoluteString }
         if let homepage = context?.webExtension.manifest["homepage_url"] as? String { info["homepageUrl"] = homepage }
         return info

@@ -103,7 +103,7 @@ extension ExtensionManager {
             let latest = await Self.latestVersion(of: record)
             status = nil
             if let latest, !Self.isVersion(latest, newerThan: record.version) {
-                BrowserState.shared.show(Toast(symbol: "checkmark.circle", text: "\(record.name) is up to date (\(record.version))"))
+                BrowserState.shared.show(Toast(symbol: "checkmark.circle", text: "\(record.name) is up to date (\(record.shownVersion))"))
                 return
             }
             // A newer version, or the store couldn't say: reinstall from the store.

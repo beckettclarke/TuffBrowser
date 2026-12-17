@@ -2138,7 +2138,7 @@ struct ExtensionRow: View {
         case .firefox: source = "Firefox Add-ons"
         case .unpacked: source = "Unpacked"
         }
-        var text = record.version.isEmpty ? source : "Version \(record.version) · \(source)"
+        var text = record.version.isEmpty ? source : "Version \(record.shownVersion) · \(source)"
         if record.enabled, extensions.linkSummary(record) != nil, extensions.contexts[record.id] == nil {
             text += " · Off in this space"
         }

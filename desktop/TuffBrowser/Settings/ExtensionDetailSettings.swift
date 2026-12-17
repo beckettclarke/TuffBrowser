@@ -143,7 +143,7 @@ struct ExtensionDetailPage: View {
         case .firefox: source = "Firefox Add-ons"
         case .unpacked: source = "Unpacked"
         }
-        return record.version.isEmpty ? source : "Version \(record.version) · \(source)"
+        return record.version.isEmpty ? source : "Version \(record.shownVersion) · \(source)"
     }
 
     private func siteFooter(_ record: ExtensionRecord, _ declared: ExtensionManager.DeclaredAccess) -> String {

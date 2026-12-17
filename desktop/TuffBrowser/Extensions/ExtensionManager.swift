@@ -12,7 +12,11 @@ struct ExtensionRecord: Codable, Identifiable, Equatable {
     /// Chrome ID or Firefox add-on slug — what we ask the store for when updating.
     var storeID: String?
     var name: String
+    /// The manifest's `version`, which the stores compare when updating.
     var version: String
+    /// The manifest's `version_name`, when it differs: what Chrome shows the user. Edge Add-ons
+    /// repackages extensions as `2026.1127.77.4` with `version_name` `1.77.4`.
+    var versionName: String?
     var enabled: Bool
     /// Only for unpacked extensions: the folder they are loaded from, in place.
     var path: String?
@@ -45,6 +49,7 @@ struct ExtensionRecord: Codable, Identifiable, Equatable {
     var fileAccess: Bool?
 
     var isPinned: Bool { pinned ?? false }
+    var shownVersion: String { versionName ?? version }
     var access: SiteAccess { siteAccess ?? .all }
     var isStaticTheme: Bool { isTheme == true }
 }
@@ -456,7 +461,8 @@ final class ExtensionManager: NSObject {
             ExtensionEventPush.shared.extensionLoaded(record.id, context: context)
             update(record.id) {
                 $0.name = webExtension.displayName ?? $0.name
-                $0.version = webExtension.displayVersion ?? webExtension.version ?? $0.version
+                $0.version = webExtension.version ?? $0.version
+                $0.versionName = webExtension.displayVersion.flatMap { $0 == webExtension.version ? nil : $0 }
                 $0.lastError = nil
             }
             // Tabs restored on this extension's pages woke up before it was available.
