@@ -277,6 +277,8 @@ enum SettingsSearch {
                "site permissions camera microphone location notifications ask allow deny block reset per site"),
         .row("Remember my choice by default", .websites, in: "Site permissions", "permissions remember camera microphone"),
         .row("Block location requests", .websites, in: "Site permissions", "location geolocation gps deny automatically"),
+        .group("Speech to text", .websites, named: "Microphone for speech to text",
+               "speech to text dictation voice input transcription microphone mic airpods order priority call mode"),
         .row("Block pop-ups", .websites, in: "Content", "popup popups windows new tabs"),
         .row("Allow JavaScript", .websites, in: "Content", "js scripts disable"),
         .row("Autoplay video and audio", .websites, in: "Content", "media sound video mute"),

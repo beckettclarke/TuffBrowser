@@ -1409,6 +1409,8 @@ struct WebsitesPage: View {
                 )
             }
 
+            SpeechMicrophonesGroup()
+
             SiteListGroup()
 
             OpenInAppAnswersGroup()
@@ -1464,6 +1466,73 @@ struct WebsitesPage: View {
                     TuffMenu(selection: $settings.advanced.minimumFontSize, options: Self.fontOptions) { $0 == 0 ? "No minimum" : "\(Int($0)) pt" }
                 }
             }
+        }
+    }
+}
+
+/// Settings → Websites → Speech to text: which microphone speech recognition listens with
+/// (`PageSpeech`), as an order. The first one connected is used; System input follows the Mac.
+private struct SpeechMicrophonesGroup: View {
+    @Environment(AppSettings.self) private var settings
+    private var microphones = MicrophoneList.shared
+
+    var body: some View {
+        let connected = microphones.connected
+        let list = Microphones.displayOrder(saved: settings.privacy.speechMicrophones, connected: connected)
+        let used = list.first { entry in entry.isSystem || connected.contains { $0.uid == entry.id } }
+        SettingsGroup(
+            title: "Speech to text",
+            footer: "When a site or extension turns what you say into text, Tuff listens with the first microphone here that’s connected. "
+                + "Put your Mac’s microphone above System input to keep AirPods playing normally instead of switching to call mode."
+        ) {
+            ForEach(Array(list.enumerated()), id: \.element.id) { index, microphone in
+                let device = connected.first { $0.uid == microphone.id }
+                SettingsRow(
+                    title: microphone.isSystem ? "System input" : (device?.name ?? microphone.name),
+                    detail: detail(microphone, connected: device != nil, used: used == microphone),
+                    symbol: microphone.isSystem ? "gearshape" : "mic"
+                ) {
+                    if !microphone.isSystem, device == nil {
+                        IconButton(symbol: "xmark", size: 10, side: 24, help: "Forget this microphone") {
+                            withAnimation(Motion.snappy) { save(list.filter { $0 != microphone }) }
+                        }
+                    }
+                    IconButton(symbol: "chevron.up", size: 10, side: 24, help: "Use before the one above", disabled: index == 0) {
+                        move(list, from: index, by: -1)
+                    }
+                    IconButton(symbol: "chevron.down", size: 10, side: 24, help: "Use after the one below", disabled: index == list.count - 1) {
+                        move(list, from: index, by: 1)
+                    }
+                }
+            }
+        }
+        .onAppear { microphones.refresh() }
+    }
+
+    private func detail(_ microphone: SpeechMicrophone, connected: Bool, used: Bool) -> String? {
+        var parts: [String] = []
+        if microphone.isSystem {
+            parts.append("The Mac’s input" + (microphones.systemDefault.map { ", now \($0.name)" } ?? ""))
+        } else if !connected {
+            parts.append("Not connected")
+        }
+        if used { parts.append("In use") }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
+    private func move(_ list: [SpeechMicrophone], from index: Int, by offset: Int) {
+        let target = index + offset
+        guard list.indices.contains(target) else { return }
+        var reordered = list
+        reordered.swapAt(index, target)
+        withAnimation(Motion.snappy) { save(reordered) }
+    }
+
+    /// Keeps each microphone's current name, so one that's unplugged later still shows it.
+    private func save(_ list: [SpeechMicrophone]) {
+        settings.privacy.speechMicrophones = list.map { microphone in
+            guard let device = microphones.connected.first(where: { $0.uid == microphone.id }) else { return microphone }
+            return SpeechMicrophone(id: microphone.id, name: device.name)
         }
     }
 }
