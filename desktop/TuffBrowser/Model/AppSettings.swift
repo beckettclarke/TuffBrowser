@@ -412,6 +412,38 @@ struct AdvancedSettings: Codable, Equatable {
     }
 }
 
+/// What a page's card shows before the page has drawn anything (a tab just opened or woken),
+/// in place of WebKit's blank white.
+enum LoadingBackdrop: String, Codable, CaseIterable, Identifiable {
+    /// WebKit's own empty page, as before: white, or dark grey in dark mode.
+    case blank
+    /// The window shows through, as on the New Tab page.
+    case clear
+    /// A colour the user picks (`Theme.loadingColorHex`).
+    case color
+    /// Tuff's mark, as on the New Tab page, with a glowing stretch of light running round its edge.
+    case logoGlow
+    /// Tuff's mark with a wide band of colour sweeping through it, like a skeleton loader.
+    case logoShimmer
+    /// Tuff's mark filling from the bottom as the page loads.
+    case logoFill
+    /// Tuff's mark slowly brightening and dimming.
+    case logoBreathe
+    var id: String { rawValue }
+    var label: String {
+        switch self {
+        case .blank: "Blank"
+        case .clear: "Transparent"
+        case .color: "Colour"
+        case .logoGlow: "Logo with glowing edge"
+        case .logoShimmer: "Logo with shimmer"
+        case .logoFill: "Logo filling up"
+        case .logoBreathe: "Breathing logo"
+        }
+    }
+    var showsLogo: Bool { self == .logoGlow || self == .logoShimmer || self == .logoFill || self == .logoBreathe }
+}
+
 struct Theme: Codable, Equatable {
     var style: BackgroundStyle = .glass
     /// Window tint when "space colours" is off.
@@ -433,6 +465,10 @@ struct Theme: Codable, Equatable {
     var sheen: Double = 0.5
     /// Incognito windows use the Seamless background whatever `style` the others have.
     var incognitoSeamless: Bool = false
+    /// What a page shows before it has drawn anything.
+    var loadingBackdrop: LoadingBackdrop = .clear
+    /// The colour for `LoadingBackdrop.color`.
+    var loadingColorHex: String = "#1E2124"
 
     init() {}
 
@@ -450,6 +486,8 @@ struct Theme: Codable, Equatable {
         useSpaceColors = try c.decodeIfPresent(Bool.self, forKey: .useSpaceColors) ?? d.useSpaceColors
         sheen = try c.decodeIfPresent(Double.self, forKey: .sheen) ?? d.sheen
         incognitoSeamless = try c.decodeIfPresent(Bool.self, forKey: .incognitoSeamless) ?? d.incognitoSeamless
+        loadingBackdrop = (try? c.decodeIfPresent(LoadingBackdrop.self, forKey: .loadingBackdrop)) ?? d.loadingBackdrop
+        loadingColorHex = try c.decodeIfPresent(String.self, forKey: .loadingColorHex) ?? d.loadingColorHex
     }
 
     /// The theme as a window of this kind shows it.

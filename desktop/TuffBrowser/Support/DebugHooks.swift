@@ -965,6 +965,15 @@ enum DebugHooks {
             state.selectedTab?.resolvePermission(granted: argument == "none" ? nil : argument != "no", remember: true)
         case "preset":
             if let style = BackgroundStyle(rawValue: argument) { AppSettings.shared.theme.style = style }
+        case "loadingbackdrop":
+            // loadingbackdrop blank|clear|color|logoGlow|logoShimmer|logoFill|logoBreathe [#hex] — what a
+            // page shows before it has drawn; with no argument, logs whether the selected tab is still waiting.
+            let words = argument.split(separator: " ").map(String.init)
+            if let backdrop = words.first.flatMap(LoadingBackdrop.init(rawValue:)) {
+                AppSettings.shared.theme.loadingBackdrop = backdrop
+                if words.count > 1 { AppSettings.shared.theme.loadingColorHex = words[1] }
+            }
+            log("loadingbackdrop \(AppSettings.shared.theme.loadingBackdrop.rawValue) waiting=\(state.selectedTab?.awaitingFirstPaint ?? false)")
         case "theme":
             // theme key=value, e.g. "theme grain=0.8"
             let pair = argument.split(separator: "=").map(String.init)

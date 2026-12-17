@@ -548,6 +548,16 @@ struct AppearancePage: View {
             SettingsGroup(title: "Page", footer: "The rounded card the page sits in, and the gap between it and the window’s edge.") {
                 SliderRow(title: "Corner radius", value: $settings.theme.cardRadius, range: 0...24, step: 1, format: { "\(Int($0)) pt" })
                 SliderRow(title: "Border gap", value: $settings.theme.cardInset, range: 0...20, step: 1, format: { "\(Int($0)) pt" })
+                SettingsRow(title: "While a page loads", detail: "What shows before a new or reopened page has drawn anything.") {
+                    TuffMenu(selection: $settings.theme.loadingBackdrop, options: LoadingBackdrop.allCases) { $0.label }
+                }
+                if settings.theme.loadingBackdrop == .color {
+                    SettingsRow(title: "Loading colour") {
+                        SwatchPicker(selected: settings.theme.loadingColorHex) { hex in
+                            settings.theme.loadingColorHex = hex
+                        }
+                    }
+                }
             }
 
             HStack {

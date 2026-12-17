@@ -436,6 +436,8 @@ extension Tab: WKNavigationDelegate {
         #if DEBUG
         LaunchClock.mark("pageFinish")
         #endif
+        // A page with nothing to draw (no content, only a background) never reports a non-empty layout.
+        pageDidPaint()
         ExtensionManager.shared.firstPageDidFinish()
         guard let u = webView.url else { return }
         if loadingHome {
@@ -493,6 +495,32 @@ extension Tab: WKNavigationDelegate {
     /// blocked-content count uses). Blocked loads are reported without any `notify` rules; the
     /// message comes from the web process whether or not anything listens, so this adds one
     /// call per blocked request on the main thread and nothing to the page.
+    // MARK: First paint
+
+    /// `_WKRenderingProgressEventFirstVisuallyNonEmptyLayout` and `…FirstPaintWithSignificantArea`.
+    private static let firstPaintEvents: UInt = 1 << 1 | 1 << 2
+
+    /// Asks WebKit to say when a new web view first draws something (`renderingProgressDidChange`),
+    /// and covers it with the loading backdrop until then.
+    func watchFirstPaint(_ view: WKWebView) {
+        let selector = NSSelectorFromString("_setObservedRenderingProgressEvents:")
+        // Without the report nothing would take the backdrop away before the load finishes.
+        guard view.responds(to: selector) else { return }
+        typealias Fn = @convention(c) (AnyObject, Selector, UInt) -> Void
+        unsafeBitCast(view.method(for: selector), to: Fn.self)(view, selector, Self.firstPaintEvents)
+        awaitingFirstPaint = true
+    }
+
+    @objc(_webView:renderingProgressDidChange:)
+    func webView(_ webView: WKWebView, renderingProgressDidChange events: UInt) {
+        if events & Self.firstPaintEvents != 0 { pageDidPaint() }
+    }
+
+    /// The page has drawn (or never will): the web view shows instead of the backdrop.
+    func pageDidPaint() {
+        if awaitingFirstPaint { awaitingFirstPaint = false }
+    }
+
     @objc(_webView:contentRuleListWithIdentifier:performedAction:forURL:)
     func webView(_ webView: WKWebView, contentRuleListWithIdentifier identifier: String, performedAction action: NSObject, forURL url: URL) {
         #if DEBUG
@@ -550,10 +578,13 @@ extension Tab: WKNavigationDelegate {
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
         loadingHome = false
+        pageDidPaint()
         handleLoadFailure(webView, error: error)
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        // Not `pageDidPaint`: a real failure puts up an error page (which paints), and a load
+        // cancelled or turned into a download leaves nothing better than the backdrop to show.
         handleLoadFailure(webView, error: error)
     }
 
@@ -604,6 +635,8 @@ extension Tab: WKNavigationDelegate {
     /// reloads now and one in the background when it is next shown; a page that keeps crashing
     /// gets an error page instead of reloading forever.
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        // The page's drawing went with its process; the backdrop covers the blank until it is back.
+        awaitingFirstPaint = true
         let now = Date()
         recentCrashes = recentCrashes.filter { now.timeIntervalSince($0) < 60 } + [now]
         if recentCrashes.count >= 3 {

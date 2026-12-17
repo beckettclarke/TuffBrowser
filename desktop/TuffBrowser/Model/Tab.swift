@@ -59,6 +59,10 @@ final class Tab: NSObject, Identifiable {
     var hasOnlySecureContent = true
     /// Mirrors `webView != nil` so views can react to wake / sleep.
     var isAwake = false
+    /// The web view hasn't drawn a page yet (just opened, woken or reloaded after a crash): the card
+    /// shows the loading backdrop (`Theme.loadingBackdrop`) instead of WebKit's blank white.
+    /// Cleared by `pageDidPaint()`.
+    var awaitingFirstPaint = false
     /// A camera, microphone, location or notification request waiting for an answer (shown as a card over the page).
     var permissionRequest: PermissionRequest?
     /// Saved logins offered under the sign-in field that has the keyboard (`PasswordAutofill`).
@@ -476,6 +480,7 @@ final class Tab: NSObject, Identifiable {
         webView = view
         observe(view)
         isAwake = true
+        watchFirstPaint(view)
 
         if configuration == nil {
             if ExtensionManager.isExtensionPage(url), extensionConfiguration == nil {
@@ -863,6 +868,7 @@ final class Tab: NSObject, Identifiable {
         pageAssistant = nil
         previewImage = nil
         isAwake = false
+        awaitingFirstPaint = false
         isLoading = false
         isPlayingAudio = false
         isInPictureInPicture = false

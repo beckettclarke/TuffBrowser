@@ -598,11 +598,26 @@ struct WebCard: View {
         // show a page that was woken along with another (the other side of a split).
         let _ = tab?.isAwake
         let pageShowing = tab?.webView != nil && !newTabPage
+        // Before the page has drawn anything, the backdrop the user picked instead of WebKit's white.
+        let backdrop = settings.theme.loadingBackdrop
+        let covered = pageShowing && backdrop != .blank && (tab?.awaitingFirstPaint ?? false)
 
         ZStack(alignment: .top) {
             if tab == nil || newTabPage {
                 shape.fill(.primary.opacity(0.05))
             }
+            // Fades out as the page fades in (`WebStackView.setCovered`).
+            ZStack {
+                if covered {
+                    LoadingBackdropView(
+                        backdrop: backdrop, colorHex: settings.theme.loadingColorHex, radius: radius,
+                        animated: settings.animationsEnabled, webView: tab?.webView
+                    )
+                    .transition(.opacity)
+                }
+            }
+            .animation(settings.animationsEnabled ? .easeOut(duration: 0.25) : nil, value: covered)
+            .allowsHitTesting(false)
             if tab == nil {
                 // The vertical layout shows the same faded mark as an empty New Tab page. A web
                 // app's window is empty only for the moment before its page starts.
@@ -623,6 +638,7 @@ struct WebCard: View {
                 webView: pageShowing ? tab?.webView : nil,
                 radius: radius,
                 animated: settings.animationsEnabled,
+                covered: covered,
                 focus: { [weak state] in state?.focusWebView() }
             )
             .opacity(tab == nil ? 0 : 1)
@@ -718,7 +734,7 @@ struct WebCard: View {
         .overlay(shape.strokeBorder(accent.opacity(split && focused ? 0.85 : 0), lineWidth: 2).allowsHitTesting(false))
         .animation(Motion.quick, value: split && focused)
         // Solid once a page is showing: the empty state is see-through.
-        .modifier(CardShadow(cornerRadius: radius, opacity: 0.22, radius: 7, y: 2, solid: pageShowing, enabled: !seamless))
+        .modifier(CardShadow(cornerRadius: radius, opacity: 0.22, radius: 7, y: 2, solid: pageShowing && !(covered && backdrop != .color), enabled: !seamless))
         .animation(Motion.snappy, value: state.findVisible)
         .animation(Motion.snappy, value: tab?.permissionRequest?.id)
         .animation(Motion.quick, value: state.screenshotSelecting)
@@ -734,6 +750,8 @@ struct WebStack: NSViewRepresentable {
     let webView: WKWebView?
     let radius: CGFloat
     let animated: Bool
+    /// The page hasn't drawn yet: kept invisible over the card's loading backdrop.
+    var covered = false
     /// Hands the keyboard to the page once it is showing (the window's own state does it).
     let focus: () -> Void
 
@@ -742,6 +760,7 @@ struct WebStack: NSViewRepresentable {
     func updateNSView(_ view: WebStackView, context: Context) {
         view.layer?.cornerRadius = radius
         view.focus = focus
+        view.setCovered(covered, animated: animated)
         view.show(webView, animated: animated)
     }
 }
@@ -754,6 +773,7 @@ final class WebStackView: NSView {
 
     private weak var current: WKWebView?
     var focus: () -> Void = {}
+    private var covered = false
 
     /// The content viewport size of the main browser's live page host (when not split).
     static func viewportSize(for browser: BrowserState?) -> NSSize? {
@@ -842,6 +862,25 @@ final class WebStackView: NSView {
             for sub in subviews where sub !== webView { detachOutgoing(sub) }
         }
         focus()
+    }
+
+    /// Hides the page until it has drawn, then fades it in. By opacity, never `isHidden`: WebKit
+    /// doesn't draw a page it thinks is hidden, so the page would never get to say it had.
+    func setCovered(_ covered: Bool, animated: Bool) {
+        guard covered != self.covered else { return }
+        self.covered = covered
+        guard !covered, animated, window != nil else {
+            NSAnimationContext.runAnimationGroup { context in
+                context.duration = 0
+                animator().alphaValue = covered ? 0 : 1
+            }
+            return
+        }
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = 0.2
+            context.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            animator().alphaValue = 1
+        }
     }
 
     private func detachOutgoing(_ view: NSView) {
