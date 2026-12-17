@@ -3,14 +3,14 @@ import Observation
 import SwiftUI
 
 /// The welcome screen on a new profile: the logo, then the few choices worth making before the
-/// first page (tab layout, window style, search engine, ad blocking, default browser). Every
+/// first page (tab layout, window style, search engine, privacy, default browser). Every
 /// choice is the real setting, applied as it is picked, so the window behind changes with it.
 @Observable
 final class Onboarding {
     static let shared = Onboarding()
 
     enum Step: Int, CaseIterable {
-        case welcome, tabs, appearance, search, adBlocking, finish
+        case welcome, tabs, appearance, search, privacy, finish
 
         var title: String {
             switch self {
@@ -18,7 +18,7 @@ final class Onboarding {
             case .tabs: "Tabs"
             case .appearance: "Appearance"
             case .search: "Search Engine"
-            case .adBlocking: "Ad Blocking"
+            case .privacy: "Privacy"
             case .finish: "Finish Setup"
             }
         }
@@ -154,7 +154,7 @@ private struct OnboardingCard: View {
         case .tabs: OnboardingPage(step: step) { TabsChoice() }
         case .appearance: OnboardingPage(step: step) { AppearanceChoice() }
         case .search: OnboardingPage(step: step) { SearchChoice() }
-        case .adBlocking: OnboardingPage(step: step) { AdBlockingChoice() }
+        case .privacy: OnboardingPage(step: step) { PrivacyChoice() }
         case .finish: OnboardingPage(step: step) { FinishChoice() }
         }
     }
@@ -809,76 +809,115 @@ private struct EngineLogo: View {
     }
 }
 
-// MARK: - Ad blocking
+// MARK: - Privacy
 
-private struct AdBlockingChoice: View {
+private struct PrivacyChoice: View {
     @Environment(AppSettings.self) private var settings
 
     var body: some View {
         @Bindable var settings = settings
-        VStack(alignment: .leading, spacing: 18) {
-            AdBlockPreview(blocking: settings.privacy.blockAds)
-                .frame(height: 214)
+        VStack(alignment: .leading, spacing: 14) {
+            AdBlockPreview(blocking: settings.privacy.blockAds, hidingBanners: settings.mods.hideCookieBanners)
+                .frame(height: 116)
             SettingsGroup {
                 SwitchRow(title: "Block ads and trackers", symbol: "shield.lefthalf.filled", isOn: $settings.privacy.blockAds)
+                SwitchRow(title: "Hide cookie banners", symbol: "list.bullet.rectangle", isOn: $settings.mods.hideCookieBanners)
+                SwitchRow(title: "Ask sites not to sell or share my data", symbol: "hand.raised", isOn: $settings.privacy.globalPrivacyControl)
+                SwitchRow(title: "Clear history when Tuff quits", symbol: "clock.arrow.circlepath", isOn: $settings.privacy.clearHistoryOnQuit)
+                SwitchRow(title: "Share anonymous usage statistics", symbol: "chart.bar", isOn: $settings.privacy.shareUsageStats)
+                    .help("Helps improve Tuff. No browsing history, addresses, or personal data are ever sent.")
             }
         }
     }
 }
 
-/// A news page in miniature, with its ads folding away while blocking is on.
+/// A news page in miniature, with its ads folding away while blocking is on and its cookie
+/// banner dropping away while banners are hidden.
 private struct AdBlockPreview: View {
     let blocking: Bool
+    let hidingBanners: Bool
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
                 Capsule().fill(Color(white: 0.2)).frame(width: 46, height: 7)
                 Spacer()
                 ForEach(0..<3, id: \.self) { _ in Capsule().fill(Color(white: 0.75)).frame(width: 22, height: 4) }
             }
-            .frame(height: 12)
+            .frame(height: 10)
 
             Advert(kind: .banner)
-                .frame(height: blocking ? 0 : 38)
+                .frame(height: blocking ? 0 : 24)
                 .opacity(blocking ? 0 : 1)
-                .padding(.bottom, blocking ? -10 : 0)
+                .padding(.bottom, blocking ? -8 : 0)
 
             HStack(alignment: .top, spacing: blocking ? 0 : 12) {
-                VStack(alignment: .leading, spacing: 7) {
-                    Capsule().fill(Color(white: 0.25)).frame(width: 190, height: 7)
-                    Capsule().fill(Color(white: 0.25)).frame(width: 130, height: 7)
-                    RoundedRectangle(cornerRadius: 4, style: .continuous)
-                        .fill(Color(white: 0.88))
-                        .frame(height: 56)
-                        .padding(.vertical, 3)
-                    ForEach(0..<3, id: \.self) { i in
-                        Capsule().fill(Color(white: 0.8)).frame(width: i == 2 ? 150 : nil, height: 4)
+                VStack(alignment: .leading, spacing: 6) {
+                    Capsule().fill(Color(white: 0.25)).frame(width: 190, height: 6)
+                    Capsule().fill(Color(white: 0.25)).frame(width: 130, height: 6)
+                    ForEach(0..<4, id: \.self) { i in
+                        Capsule().fill(Color(white: 0.8)).frame(width: i == 3 ? 150 : nil, height: 4)
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 Advert(kind: .box)
-                    .frame(width: blocking ? 0 : 118)
+                    .frame(width: blocking ? 0 : 118, height: 58)
                     .opacity(blocking ? 0 : 1)
             }
             Spacer(minLength: 0)
         }
-        .padding(14)
+        .padding(12)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(Color(white: 0.98))
+        .overlay(alignment: .bottom) {
+            if !hidingBanners {
+                CookieBanner()
+                    .padding(8)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+        }
         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(alignment: .bottomTrailing) {
+        .overlay(alignment: .topTrailing) {
             Image(systemName: blocking ? "checkmark.shield.fill" : "shield.slash")
-                .font(.system(size: 15, weight: .semibold))
+                .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(blocking ? Color(red: 0.2, green: 0.68, blue: 0.4) : Color(white: 0.55))
                 .contentTransition(.symbolEffect(.replace))
-                .frame(width: 32, height: 32)
+                .frame(width: 26, height: 26)
                 .background(Circle().fill(.white))
                 .overlay(Circle().strokeBorder(.black.opacity(0.08), lineWidth: 0.5))
-                .padding(10)
+                .padding(.top, 28)
+                .padding(.trailing, 10)
+                .opacity(blocking ? 1 : 0.9)
         }
         .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(.primary.opacity(0.1), lineWidth: 0.5))
         .animation(AppSettings.shared.animationsEnabled ? .spring(response: 0.5, dampingFraction: 0.82) : nil, value: blocking)
+        .animation(AppSettings.shared.animationsEnabled ? .spring(response: 0.5, dampingFraction: 0.82) : nil, value: hidingBanners)
+    }
+}
+
+/// A cookie-consent bar, as most sites put along the bottom.
+private struct CookieBanner: View {
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "birthday.cake")
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(Color(white: 0.4))
+            VStack(alignment: .leading, spacing: 4) {
+                Capsule().fill(Color(white: 0.55)).frame(width: 150, height: 3.5)
+                Capsule().fill(Color(white: 0.75)).frame(width: 110, height: 3.5)
+            }
+            Spacer(minLength: 0)
+            Text("Accept all")
+                .font(.system(size: 8, weight: .bold))
+                .foregroundStyle(.white)
+                .padding(.horizontal, 8)
+                .frame(height: 16)
+                .background(Capsule().fill(Color(red: 0.2, green: 0.45, blue: 0.95)))
+        }
+        .padding(.horizontal, 10)
+        .frame(height: 30)
+        .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(.white))
+        .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(.black.opacity(0.14), lineWidth: 0.5))
     }
 }
 
@@ -916,7 +955,6 @@ private struct FinishChoice: View {
     private let columns = Array(repeating: GridItem(.flexible(), spacing: 10), count: 5)
 
     var body: some View {
-        @Bindable var settings = AppSettings.shared
         VStack(alignment: .leading, spacing: 18) {
             SettingsGroup {
                 SettingsRow(title: "Default browser", symbol: isDefault ? "checkmark.seal.fill" : "globe") {
@@ -931,14 +969,6 @@ private struct FinishChoice: View {
                         .buttonStyle(TuffButtonStyle(kind: .prominent))
                     }
                 }
-            }
-
-            SettingsGroup {
-                SwitchRow(
-                    title: "Share anonymous usage statistics",
-                    detail: "Helps improve Tuff. No browsing history, addresses, or personal data are ever sent.",
-                    isOn: $settings.privacy.shareUsageStats
-                )
             }
 
             if !browsers.isEmpty {
