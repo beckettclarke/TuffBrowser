@@ -130,6 +130,10 @@ enum PageTranslator {
         var out = [];
         var root = document.body || document.documentElement;
         if (!root) return out;
+        // Let go of text the page has removed (a feed's old items), so it can be freed.
+        for (var i = 0; i < nodes.length; i++) {
+          if (nodes[i] && !nodes[i].isConnected) { originals.delete(nodes[i]); nodes[i] = null; }
+        }
         if (originalTitle === null && document.title && letters.test(document.title)) {
           originalTitle = document.title;
           out.push([-1, document.title]);
