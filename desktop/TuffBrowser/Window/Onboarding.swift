@@ -3,18 +3,20 @@ import Observation
 import SwiftUI
 
 /// The welcome screen on a new profile: the logo, then the few choices worth making before the
-/// first page (tab layout, window style, search engine, privacy, default browser). Every
-/// choice is the real setting, applied as it is picked, so the window behind changes with it.
+/// first page (what to bring over from another browser, tab layout, window style, search engine,
+/// privacy, default browser). Every choice is the real setting, applied as it is picked, so the
+/// window behind changes with it. Steps that don't apply on this Mac are left out (`steps`).
 @Observable
 final class Onboarding {
     static let shared = Onboarding()
 
     enum Step: Int, CaseIterable {
-        case welcome, tabs, appearance, search, privacy, finish
+        case welcome, importData, tabs, appearance, search, privacy, finish
 
         var title: String {
             switch self {
             case .welcome: "Welcome to Tuff"
+            case .importData: "Bring Your Things Over"
             case .tabs: "Tabs"
             case .appearance: "Appearance"
             case .search: "Search Engine"
@@ -26,6 +28,10 @@ final class Onboarding {
 
     private(set) var isShowing = false
     private(set) var step: Step = .welcome
+    /// The steps shown this time, in order: those that apply on this Mac.
+    private(set) var steps: [Step] = Step.allCases
+    /// Other browsers on this Mac, looked for when the welcome screen opens.
+    private(set) var browsers: [BrowserSource] = []
     /// The last step change went forward: the new page comes in from the right.
     private(set) var forward = true
 
@@ -40,6 +46,8 @@ final class Onboarding {
 
     func show() {
         let state = BrowserState.shared
+        browsers = BrowserImporter.detect()
+        steps = Step.allCases.filter(applies)
         step = .welcome
         forward = true
         animate(.easeOut(duration: 0.3)) { isShowing = true }
@@ -48,12 +56,25 @@ final class Onboarding {
         state.window?.makeFirstResponder(nil)
     }
 
+    private func applies(_ step: Step) -> Bool {
+        switch step {
+        case .importData: !browsers.isEmpty
+        default: true
+        }
+    }
+
+    /// Where `step` is among the steps after the welcome (1 for the first), for the dots.
+    func number(of step: Step) -> Int { steps.firstIndex(of: step) ?? 0 }
+
+    var isLast: Bool { step == steps.last }
+
     func next() {
-        if let following = Step(rawValue: step.rawValue + 1) { go(to: following) } else { finish() }
+        let following = steps.first { $0.rawValue > step.rawValue }
+        if let following { go(to: following) } else { finish() }
     }
 
     func back() {
-        if let previous = Step(rawValue: step.rawValue - 1) { go(to: previous) }
+        if let previous = steps.last(where: { $0.rawValue < step.rawValue }) { go(to: previous) }
     }
 
     func go(to target: Step) {
@@ -151,6 +172,7 @@ private struct OnboardingCard: View {
     @ViewBuilder private func page(_ step: Onboarding.Step) -> some View {
         switch step {
         case .welcome: WelcomePage()
+        case .importData: OnboardingPage(step: step) { ImportChoice() }
         case .tabs: OnboardingPage(step: step) { TabsChoice() }
         case .appearance: OnboardingPage(step: step) { AppearanceChoice() }
         case .search: OnboardingPage(step: step) { SearchChoice() }
@@ -200,11 +222,12 @@ private struct OnboardingFooter: View {
     var body: some View {
         let accent = state.baseTint.derivedAccent
         let text: Color = accent.luminance > 0.45 ? Color.black.opacity(0.85) : .white
-        let last = step == Onboarding.Step.allCases.last
+        let onboarding = Onboarding.shared
+        let last = onboarding.isLast
         // A card on top (an extension's permissions, say) takes Return and Esc.
         let free = state.prompt == nil
         HStack(spacing: 8) {
-            if step.rawValue > 1 {
+            if onboarding.number(of: step) > 1 {
                 Button("Back") { Onboarding.shared.back() }
                     .buttonStyle(PromptButtonStyle(fill: .primary.opacity(0.1), text: .primary))
                     .transition(.opacity)
@@ -252,8 +275,9 @@ private struct StepDots: View {
     let current: Onboarding.Step
 
     var body: some View {
+        let steps = Onboarding.shared.steps
         HStack(spacing: 6) {
-            ForEach(Onboarding.Step.allCases.dropFirst(), id: \.self) { step in
+            ForEach(steps.dropFirst(), id: \.self) { step in
                 let on = step == current
                 Capsule()
                     .fill(.primary.opacity(on ? 0.75 : (step.rawValue < current.rawValue ? 0.35 : 0.16)))
@@ -261,7 +285,7 @@ private struct StepDots: View {
             }
         }
         .accessibilityElement()
-        .accessibilityLabel("Step \(current.rawValue) of \(Onboarding.Step.allCases.count - 1)")
+        .accessibilityLabel("Step \(Onboarding.shared.number(of: current)) of \(steps.count - 1)")
     }
 }
 
@@ -494,6 +518,177 @@ private struct MiniPage: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(Color(white: 0.98))
         .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+    }
+}
+
+// MARK: - Import
+
+/// Another browser's bookmarks, history, sign-ins and spaces, brought over without leaving the
+/// card. The same import as Settings › Import (`BrowserImporter.run`).
+private struct ImportChoice: View {
+    @Environment(BrowserState.self) private var state
+    @State private var source: BrowserSource?
+    @State private var profiles: [BrowserProfile] = []
+    @State private var profile: BrowserProfile?
+    @State private var kinds: Set<ImportKind> = Set(ImportKind.allCases)
+    @State private var importing = false
+    /// What happened, per browser, so going back to one shows it again.
+    @State private var outcomes: [String: ImportOutcome] = [:]
+
+    private let columns = Array(repeating: GridItem(.flexible(), spacing: 8), count: 6)
+
+    var body: some View {
+        let browsers = Onboarding.shared.browsers
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Bookmarks, history, sign-ins and spaces from the browser you use now. Tuff reads a copy and never changes it.")
+                .font(.system(size: 12.5))
+                .foregroundStyle(.primary.opacity(0.55))
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.top, -8)
+
+            LazyVGrid(columns: columns, spacing: 8) {
+                ForEach(browsers.prefix(12)) { browser in
+                    ImportSourceTile(source: browser, selected: browser == source) { pick(browser) }
+                }
+            }
+
+            if let source {
+                SettingsGroup(footer: footer(for: source)) {
+                    if profiles.count > 1, let current = profile {
+                        SettingsRow(title: "Profile", symbol: "person.crop.circle") {
+                            TuffMenu(selection: Binding(get: { current }, set: { profile = $0; outcomes[source.id] = nil }), options: profiles) { $0.name }
+                        }
+                    }
+                    HStack(spacing: 6) {
+                        ForEach(ImportKind.allCases.filter { source.kinds.contains($0) }) { kind in
+                            KindChip(title: chipTitle(kind), symbol: kind.symbol, on: kinds.contains(kind)) {
+                                if kinds.contains(kind) { kinds.remove(kind) } else { kinds.insert(kind) }
+                                outcomes[source.id] = nil
+                            }
+                            .help(chipHelp(kind, source: source))
+                        }
+                        Spacer(minLength: 8)
+                        importButton(source)
+                    }
+                    .padding(.horizontal, 10)
+                    .frame(minHeight: 46)
+                    if let outcome = outcomes[source.id] { outcomeRow(outcome, source: source) }
+                }
+                .id(source.id)
+            }
+        }
+        .onAppear {
+            // Start on the browser that opens links now: it's most likely the one in use.
+            let current = NSWorkspace.shared.urlForApplication(toOpen: URL(string: "https://example.com")!)
+                .flatMap { Bundle(url: $0)?.bundleIdentifier }
+            if source == nil, let first = browsers.first(where: { $0.bundleIDs.contains(current ?? "") }) ?? browsers.first {
+                pick(first)
+            }
+        }
+    }
+
+    @ViewBuilder private func importButton(_ source: BrowserSource) -> some View {
+        let chosen = kinds.intersection(source.kinds)
+        if importing {
+            ProgressView().controlSize(.small).frame(width: 60)
+        } else if case .done = outcomes[source.id] {
+            Label("Imported", systemImage: "checkmark.circle.fill")
+                .font(.system(size: 12.5, weight: .medium))
+                .foregroundStyle(.primary.opacity(0.6))
+        } else {
+            Button("Import") { run(source) }
+                .buttonStyle(TuffButtonStyle(kind: .prominent))
+                .disabled(chosen.isEmpty || profile == nil)
+        }
+    }
+
+    @ViewBuilder private func outcomeRow(_ outcome: ImportOutcome, source: BrowserSource) -> some View {
+        switch outcome {
+        case .done(let text):
+            SettingsRow(title: text, symbol: "checkmark.circle.fill")
+        case .failed(let text, let needsAccess):
+            SettingsRow(title: needsAccess ? "Tuff needs access" : "Couldn’t import", detail: text, symbol: "exclamationmark.triangle.fill") {
+                if needsAccess {
+                    Button("Open Settings") { BrowserImporter.openFullDiskAccess() }
+                        .buttonStyle(TuffButtonStyle())
+                }
+            }
+        }
+    }
+
+    private func chipTitle(_ kind: ImportKind) -> String {
+        switch kind {
+        case .history: "History"
+        case .bookmarks: "Bookmarks"
+        case .cookies: "Sign-ins"
+        case .spaces: "Spaces"
+        }
+    }
+
+    private func chipHelp(_ kind: ImportKind, source: BrowserSource) -> String {
+        switch kind {
+        case .history: "The \(BrowserImporter.historyLimit.formatted()) most recent pages you visited."
+        case .bookmarks: "Bookmarks and their folders. The bookmarks bar goes on Tuff’s bar."
+        case .cookies: "Cookies, so you stay signed in to sites."
+        case .spaces: "Each \(source.id == "arc" ? "space" : "workspace") with its pinned tabs and folders."
+        }
+    }
+
+    private func footer(for source: BrowserSource) -> String? {
+        if source.engine == .safari {
+            return "Safari keeps its data private: Tuff needs Full Disk Access (System Settings › Privacy & Security) to read it."
+        }
+        return nil
+    }
+
+    private func pick(_ browser: BrowserSource) {
+        guard browser != source else { return }
+        withAnimation(Motion.snappy) { source = browser }
+        profiles = BrowserImporter.profiles(for: browser)
+        profile = profiles.first
+    }
+
+    private func run(_ source: BrowserSource) {
+        guard let profile, !importing else { return }
+        let chosen = kinds.intersection(source.kinds)
+        guard !chosen.isEmpty else { return }
+        withAnimation(Motion.snappy) { importing = true }
+        Task { @MainActor in
+            let outcome = await BrowserImporter.run(source, profile: profile, kinds: chosen, into: state)
+            withAnimation(Motion.snappy) {
+                outcomes[source.id] = outcome
+                importing = false
+            }
+        }
+    }
+}
+
+/// One kind of thing to import, switched on and off like a tag.
+private struct KindChip: View {
+    @Environment(\.accent) private var accent
+    let title: String
+    let symbol: String
+    let on: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 5) {
+                Image(systemName: on ? "checkmark" : symbol)
+                    .font(.system(size: 10, weight: .bold))
+                    .contentTransition(.symbolEffect(.replace))
+                Text(title).font(.system(size: 12, weight: .medium))
+            }
+            .foregroundStyle(.primary.opacity(on ? 0.95 : 0.55))
+            .padding(.horizontal, 10)
+            .frame(height: 26)
+            .background(Capsule().fill(on ? AnyShapeStyle(accent.opacity(0.22)) : AnyShapeStyle(.primary.opacity(0.06))))
+            .overlay(Capsule().strokeBorder(on ? accent.opacity(0.8) : .primary.opacity(0.08), lineWidth: on ? 1 : 0.5))
+            .contentShape(Capsule())
+        }
+        .buttonStyle(SquishButtonStyle(scale: 0.95))
+        .animation(Motion.snappy, value: on)
+        .accessibilityAddTraits(on ? .isSelected : [])
     }
 }
 
@@ -950,9 +1145,6 @@ private struct Advert: View {
 private struct FinishChoice: View {
     @Environment(\.accent) private var accent
     @State private var isDefault = GeneralPage.checkDefault()
-    @State private var browsers: [BrowserSource] = []
-
-    private let columns = Array(repeating: GridItem(.flexible(), spacing: 10), count: 5)
 
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
@@ -970,22 +1162,7 @@ private struct FinishChoice: View {
                     }
                 }
             }
-
-            if !browsers.isEmpty {
-                SettingsGroup(title: "Import from") {
-                    LazyVGrid(columns: columns, spacing: 10) {
-                        ForEach(browsers.prefix(10)) { source in
-                            ImportSourceTile(source: source) {
-                                ImportPage.preselectedSourceID = source.id
-                                AppDelegate.shared?.showSettings(tab: .importData)
-                            }
-                        }
-                    }
-                    .padding(10)
-                }
-            }
         }
-        .onAppear { browsers = BrowserImporter.detect() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             isDefault = GeneralPage.checkDefault()
         }
@@ -993,7 +1170,9 @@ private struct FinishChoice: View {
 }
 
 private struct ImportSourceTile: View {
+    @Environment(\.accent) private var accent
     let source: BrowserSource
+    let selected: Bool
     let action: () -> Void
     @State private var hovering = false
 
@@ -1004,20 +1183,29 @@ private struct ImportSourceTile: View {
                     .resizable()
                     .interpolation(.high)
                     .frame(width: 36, height: 36)
-                Text(source.name)
+                Text(source.shortName)
                     .font(.system(size: 11.5, weight: .medium))
                     .foregroundStyle(.primary.opacity(0.85))
                     .lineLimit(1)
                     .truncationMode(.tail)
             }
             .frame(maxWidth: .infinity)
-            .padding(.vertical, 11)
-            .background(RoundedRectangle(cornerRadius: 11, style: .continuous).fill(.primary.opacity(hovering ? 0.08 : 0)))
+            .padding(.vertical, 10)
+            .background(
+                RoundedRectangle(cornerRadius: 11, style: .continuous)
+                    .fill(selected ? AnyShapeStyle(accent.opacity(0.18)) : AnyShapeStyle(.primary.opacity(hovering ? 0.07 : 0.035)))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 11, style: .continuous)
+                    .strokeBorder(selected ? accent : .primary.opacity(0.07), lineWidth: selected ? 1.5 : 0.5)
+            )
             .contentShape(Rectangle())
         }
         .buttonStyle(SquishButtonStyle(scale: 0.96))
         .onHover { hovering = $0 }
         .animation(Motion.quick, value: hovering)
+        .animation(Motion.snappy, value: selected)
+        .accessibilityAddTraits(selected ? .isSelected : [])
         .help("Import from \(source.name)")
     }
 }

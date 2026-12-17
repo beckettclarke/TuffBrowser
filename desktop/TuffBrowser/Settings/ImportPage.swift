@@ -19,14 +19,10 @@ struct ImportPage: View {
     private enum Phase: Equatable {
         case idle
         case importing
-        case done(String)
-        case failed(String, needsAccess: Bool)
+        case finished(ImportOutcome)
     }
 
     private let columns = [GridItem(.adaptive(minimum: 104, maximum: 140), spacing: 10)]
-
-    /// The browser to have picked when the page next opens (the welcome screen's import tiles).
-    static var preselectedSourceID: String?
 
     var body: some View {
         SettingsPage(title: "Import", subtitle: "Bring your history, bookmarks and spaces over from another browser.") {
@@ -55,9 +51,9 @@ struct ImportPage: View {
                     }
                     ForEach(ImportKind.allCases.filter { source.kinds.contains($0) }) { kind in
                         SwitchRow(
-                            title: title(for: kind),
+                            title: kind.title,
                             detail: detail(for: kind, source: source),
-                            symbol: symbol(for: kind),
+                            symbol: kind.symbol,
                             isOn: Binding(
                                 get: { kinds.contains(kind) },
                                 set: { on in
@@ -149,38 +145,20 @@ struct ImportPage: View {
             SettingsRow(title: "Importing from \(source.name)…", detail: "Copying and reading its data. Large histories take a few seconds.") {
                 ProgressView().controlSize(.small)
             }
-        case .done(let text):
+        case .finished(.done(let text)):
             SettingsRow(title: "Done", detail: text, symbol: "checkmark.circle.fill") {
                 Button("Show History") { AppDelegate.shared?.showHistory(nil) }
                     .buttonStyle(TuffButtonStyle())
             }
-        case .failed(let text, let needsAccess):
+        case .finished(.failed(let text, let needsAccess)):
             SettingsRow(title: needsAccess ? "Tuff needs access" : "Couldn’t import", detail: text, symbol: "exclamationmark.triangle.fill") {
                 if needsAccess {
-                    Button("Open Privacy Settings") { openFullDiskAccess() }
+                    Button("Open Privacy Settings") { BrowserImporter.openFullDiskAccess() }
                         .buttonStyle(TuffButtonStyle())
                 }
                 Button("Try Again") { run(source) }
                     .buttonStyle(TuffButtonStyle(kind: .prominent))
             }
-        }
-    }
-
-    private func title(for kind: ImportKind) -> String {
-        switch kind {
-        case .history: "History"
-        case .bookmarks: "Bookmarks"
-        case .cookies: "Cookies"
-        case .spaces: "Spaces & pinned tabs"
-        }
-    }
-
-    private func symbol(for kind: ImportKind) -> String {
-        switch kind {
-        case .history: "clock.arrow.circlepath"
-        case .bookmarks: "bookmark"
-        case .cookies: "lock.open"
-        case .spaces: "square.stack.3d.up"
         }
     }
 
@@ -222,10 +200,7 @@ struct ImportPage: View {
     private func refresh() {
         let found = BrowserImporter.detect()
         sources = found
-        if let id = Self.preselectedSourceID, let wanted = found.first(where: { $0.id == id }) {
-            Self.preselectedSourceID = nil
-            pick(wanted)
-        } else if let selected, let same = found.first(where: { $0 == selected }) {
+        if let selected, let same = found.first(where: { $0 == selected }) {
             pick(same, resetPhase: false)
         } else if let first = found.first {
             pick(first)
@@ -247,19 +222,9 @@ struct ImportPage: View {
         let chosen = kinds.intersection(source.kinds)
         guard !chosen.isEmpty else { return }
         withAnimation(Motion.snappy) { phase = .importing }
-        Task.detached(priority: .userInitiated) {
-            let bundle = BrowserImporter.read(source, profile: profile, kinds: chosen)
-            await MainActor.run {
-                var summary = BrowserImporter.apply(bundle, from: source, to: state)
-                if let cookies = bundle.cookies, !cookies.isEmpty {
-                    Task { @MainActor in
-                        summary.cookies = await BrowserImporter.applyCookies(cookies, to: state.currentProfile)
-                        withAnimation(Motion.snappy) { phase = outcome(of: bundle, summary: summary, source: source, chosen: chosen) }
-                    }
-                } else {
-                    withAnimation(Motion.snappy) { phase = outcome(of: bundle, summary: summary, source: source, chosen: chosen) }
-                }
-            }
+        Task { @MainActor in
+            let outcome = await BrowserImporter.run(source, profile: profile, kinds: chosen, into: state)
+            withAnimation(Motion.snappy) { phase = .finished(outcome) }
         }
     }
 
@@ -291,42 +256,6 @@ struct ImportPage: View {
         Task { @MainActor in
             let added = await BrowserImporter.applyCookies(parsed, to: targetProfile)
             fileImportStatus = "Imported \(added) \(added == 1 ? "cookie" : "cookies") into “\(targetProfile.name)”."
-        }
-    }
-
-    private func outcome(of bundle: ImportBundle, summary: ImportSummary, source: BrowserSource, chosen: Set<ImportKind>) -> Phase {
-        let failed = chosen.filter { bundle.problems[$0] != nil }
-        if bundle.needsAccess, summary.isEmpty {
-            let how = source.engine == .safari
-                ? "Turn on Tuff in System Settings › Privacy & Security › Full Disk Access, then try again."
-                : "macOS kept Tuff out of \(source.name)’s data. Allow it when asked, or turn on Tuff under Full Disk Access, then try again."
-            return .failed(how, needsAccess: true)
-        }
-        if !failed.isEmpty, summary.isEmpty {
-            let reasons = failed.compactMap { kind -> String? in
-                switch bundle.problems[kind] {
-                case .missing: "\(title(for: kind)): \(source.name) hasn’t saved any yet in this profile."
-                case .unreadable(let why): "\(title(for: kind)): \(why)"
-                case .noAccess: "\(title(for: kind)): no access."
-                case nil: nil
-                }
-            }
-            return .failed(reasons.joined(separator: " "), needsAccess: false)
-        }
-        var text = summary.text
-        if !failed.isEmpty {
-            let names = failed.map { title(for: $0).lowercased() }.sorted().joined(separator: " and ")
-            text += " Couldn’t read \(names)."
-        }
-        if source.engine == .chromium || source.engine == .firefox, NSRunningApplication.runningApplications(withBundleIdentifier: source.bundleIDs.first ?? "").isEmpty == false {
-            text += " \(source.name) is open, so changes from the last few seconds may be missing."
-        }
-        return .done(text)
-    }
-
-    private func openFullDiskAccess() {
-        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles") {
-            NSWorkspace.shared.open(url)
         }
     }
 }

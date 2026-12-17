@@ -23,6 +23,30 @@ import SwiftUI
 enum ImportKind: String, CaseIterable, Identifiable {
     case history, bookmarks, cookies, spaces
     var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .history: "History"
+        case .bookmarks: "Bookmarks"
+        case .cookies: "Cookies"
+        case .spaces: "Spaces & pinned tabs"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .history: "clock.arrow.circlepath"
+        case .bookmarks: "bookmark"
+        case .cookies: "lock.open"
+        case .spaces: "square.stack.3d.up"
+        }
+    }
+}
+
+/// How an import went, in words for the person who asked for it.
+enum ImportOutcome: Equatable {
+    case done(String)
+    case failed(String, needsAccess: Bool)
 }
 
 /// A browser Tuff knows how to read.
@@ -884,6 +908,55 @@ enum BrowserImporter {
         }
         if !newTabs.isEmpty { state.adopt(newTabs) }
         return summary
+    }
+
+    /// Reads the chosen kinds (off the main thread), adds them to `state` and says how it went:
+    /// what Settings › Import and the welcome screen's Import step run.
+    @MainActor
+    static func run(_ source: BrowserSource, profile: BrowserProfile, kinds: Set<ImportKind>, into state: BrowserState) async -> ImportOutcome {
+        let bundle = await Task.detached(priority: .userInitiated) { read(source, profile: profile, kinds: kinds) }.value
+        var summary = apply(bundle, from: source, to: state)
+        if let cookies = bundle.cookies, !cookies.isEmpty {
+            summary.cookies = await applyCookies(cookies, to: state.currentProfile)
+        }
+        return outcome(of: bundle, summary: summary, source: source, chosen: kinds)
+    }
+
+    static func outcome(of bundle: ImportBundle, summary: ImportSummary, source: BrowserSource, chosen: Set<ImportKind>) -> ImportOutcome {
+        let failed = chosen.filter { bundle.problems[$0] != nil }
+        if bundle.needsAccess, summary.isEmpty {
+            let how = source.engine == .safari
+                ? "Turn on Tuff in System Settings › Privacy & Security › Full Disk Access, then try again."
+                : "macOS kept Tuff out of \(source.name)’s data. Allow it when asked, or turn on Tuff under Full Disk Access, then try again."
+            return .failed(how, needsAccess: true)
+        }
+        if !failed.isEmpty, summary.isEmpty {
+            let reasons = failed.compactMap { kind -> String? in
+                switch bundle.problems[kind] {
+                case .missing: "\(kind.title): \(source.name) hasn’t saved any yet in this profile."
+                case .unreadable(let why): "\(kind.title): \(why)"
+                case .noAccess: "\(kind.title): no access."
+                case nil: nil
+                }
+            }
+            return .failed(reasons.joined(separator: " "), needsAccess: false)
+        }
+        var text = summary.text
+        if !failed.isEmpty {
+            let names = failed.map { $0.title.lowercased() }.sorted().joined(separator: " and ")
+            text += " Couldn’t read \(names)."
+        }
+        if source.engine == .chromium || source.engine == .firefox, NSRunningApplication.runningApplications(withBundleIdentifier: source.bundleIDs.first ?? "").isEmpty == false {
+            text += " \(source.name) is open, so changes from the last few seconds may be missing."
+        }
+        return .done(text)
+    }
+
+    /// System Settings › Privacy & Security › Full Disk Access, which Safari's data needs.
+    static func openFullDiskAccess() {
+        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles") {
+            NSWorkspace.shared.open(url)
+        }
     }
 
     // MARK: Cookies (Firefox / Zen + Netscape cookies.txt)
