@@ -2003,9 +2003,10 @@ enum DebugHooks {
                 }
             }
         case "scroll":
-            // scroll x y dy — a pixel-precise wheel event at a window point.
+            // scroll x y dy [settings] — a pixel-precise wheel event at a point in the window (or Settings).
             let v = argument.split(separator: " ").compactMap { Double($0) }
-            if v.count == 3, let window = state.window,
+            let scrolled = argument.hasSuffix("settings") ? AppDelegate.shared?.visibleSettingsWindow : state.window
+            if v.count == 3, let window = scrolled,
                let cg = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1, wheel1: Int32(v[2]), wheel2: 0, wheel3: 0) {
                 let screenPoint = window.convertPoint(toScreen: NSPoint(x: v[0], y: v[1]))
                 let height = NSScreen.screens.first?.frame.height ?? 0
