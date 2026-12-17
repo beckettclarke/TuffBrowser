@@ -202,6 +202,10 @@ Examples:
 - The bar (`Window/BookmarksBar.swift`) and the address bar's star exist only in the horizontal
   layout (`settings.tabs.showBookmarksBar`, ⇧⌘B, off by default). The vertical layout shows no
   bookmarks UI: the Bookmarks menu (`App/BookmarksMenu.swift`) and command bar results find them.
+- `tuff://bookmarks` (Bookmarks → Show All Bookmarks, ⌥⌘B) is an HTML page like History, for both layouts:
+  `Web/BookmarksPage.swift` holds the page and answers its `bm.*` messages (folder tree, search, drag to
+  reorder or move, edit / delete with undo, import / export). It redraws when `BookmarkStore.didChange` fires.
+  Bookmarklets are opened by the app, never run inside the privileged page.
 
 ## Passwords and translation
 
