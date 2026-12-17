@@ -536,7 +536,6 @@ private struct MediaControlsRow: View {
 /// so the sidebar doesn't redraw while they do.
 struct PlayingBars: View {
     let playing: Bool
-    @Environment(\.accent) private var accent
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private struct Representable: NSViewRepresentable {
@@ -579,9 +578,16 @@ struct PlayingBars: View {
                 CATransaction.commit()
             }
 
+            /// The tint is a system colour that differs in light and dark, resolved for this view.
             private func updateColor() {
-                let color = (tint.usingColorSpace(.deviceRGB) ?? tint).cgColor
+                var color: CGColor = tint.cgColor
+                effectiveAppearance.performAsCurrentDrawingAppearance { color = tint.cgColor }
                 for bar in bars { bar.backgroundColor = color }
+            }
+
+            override func viewDidChangeEffectiveAppearance() {
+                super.viewDidChangeEffectiveAppearance()
+                updateColor()
             }
 
             private func updateAnimation() {
@@ -619,7 +625,9 @@ struct PlayingBars: View {
     }
 
     var body: some View {
-        Representable(tint: NSColor(accent.opacity(playing ? 0.9 : 0.45)), animating: playing && !reduceMotion)
+        // The text colour, not the cover's: the card's background is made of the cover's colours,
+        // and bars in one of them disappeared into it.
+        Representable(tint: .labelColor.withAlphaComponent(playing ? 0.8 : 0.45), animating: playing && !reduceMotion)
             .frame(width: 12, height: 12)
             .allowsHitTesting(false)
             .accessibilityHidden(true)
