@@ -529,10 +529,12 @@ final class ExtensionDNR {
         _ condition: [String: Any], url: URL, urlString: String, initiator: URL?,
         resourceType: String, method: String, tabID: Int
     ) -> Bool {
-        if let types = condition["resourceTypes"] as? [String],
-           !types.contains(where: { $0.lowercased() == resourceType }) { return false }
-        if let excluded = condition["excludedResourceTypes"] as? [String],
-           excluded.contains(where: { $0.lowercased() == resourceType }) { return false }
+        let types = condition["resourceTypes"] as? [String]
+        let excludedTypes = condition["excludedResourceTypes"] as? [String]
+        if let types, !types.contains(where: { $0.lowercased() == resourceType }) { return false }
+        if let excludedTypes, excludedTypes.contains(where: { $0.lowercased() == resourceType }) { return false }
+        // Chrome: a rule that names neither matches every type but the page itself.
+        if types == nil, excludedTypes == nil, resourceType == "main_frame" { return false }
 
         if let methods = condition["requestMethods"] as? [String],
            !methods.contains(where: { $0.lowercased() == method }) { return false }
