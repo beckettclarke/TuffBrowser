@@ -44,6 +44,10 @@
 - **Don't turn on WebKit's process prewarming or web-process cache.** Both hand new pages a
   suspended process, and attaching to one blocked the main thread for 0.3–0.6 s in about half
   the tries measured.
+- **Loading backdrop** (Settings → Theme → Page, `Theme.loadingBackdrop`): until a new web view first draws
+  (`_webView:renderingProgressDidChange:`, `Tab.awaitingFirstPaint`), `WebStackView` keeps it at alpha 0 over
+  `Window/LoadingBackdrop.swift`. Never `isHidden`: WebKit doesn't draw a page it thinks is hidden, so it would
+  never report painting. The logo animations are Core Animation layers, so a page loading on the main thread can't stall them.
 - Rows and tiles get `selected` from their list, not by asking `state.selectedTab`; views that
   change many times a second (`LoadingSpinner`, `LinkPreview`) read their own state so their parents don't re-run.
 - **Launching** (`App/Launch.swift`): AppKit loads the Writing Tools framework on the main thread to
