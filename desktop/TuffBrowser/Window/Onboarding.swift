@@ -2,10 +2,11 @@ import AppKit
 import Observation
 import SwiftUI
 
-/// The welcome screen on a new profile: the logo, then the few choices worth making before the
-/// first page (what to bring over from another browser, tab layout, window style, search engine,
-/// privacy, default browser). Every choice is the real setting, applied as it is picked, so the
-/// window behind changes with it. Steps that don't apply on this Mac are left out (`steps`).
+/// The welcome screen on a new profile: the logo, then the choices worth making before the first
+/// page (what to bring over from another browser, tab layout, spaces, window style, search engine,
+/// privacy, passwords, extensions, sync), then the default browser and a few tips. Every choice is
+/// the real setting, applied as it is picked, so the window behind changes with it. Steps that
+/// don't apply on this Mac are left out (`steps`).
 @Observable
 final class Onboarding {
     static let shared = Onboarding()
@@ -25,7 +26,7 @@ final class Onboarding {
             case .passwords: "Passwords & Autofill"
             case .extensions: "Extensions"
             case .sync: "Sync"
-            case .finish: "Finish Setup"
+            case .finish: "You’re All Set"
             }
         }
     }
@@ -1535,6 +1536,8 @@ private struct FinishChoice: View {
     @Environment(\.accent) private var accent
     @State private var isDefault = GeneralPage.checkDefault()
 
+    private let columns = Array(repeating: GridItem(.flexible(), spacing: 8), count: 2)
+
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
             SettingsGroup {
@@ -1551,10 +1554,65 @@ private struct FinishChoice: View {
                     }
                 }
             }
+
+            SettingsGroup(title: "Good to know") {
+                LazyVGrid(columns: columns, spacing: 8) {
+                    TipTile(
+                        symbol: "magnifyingglass", title: "Command bar", keys: MenuShortcuts.keys(#selector(AppDelegate.newTab(_:))),
+                        text: "Search, go to a page, find an open tab or run a command, all from one box."
+                    )
+                    TipTile(
+                        symbol: "macwindow.on.rectangle", title: "Peek", keys: nil,
+                        text: "Shift-click a link to see it in a card over the page. Esc puts it away."
+                    )
+                    TipTile(
+                        symbol: "rectangle.split.2x1", title: "Split view", keys: MenuShortcuts.keys(#selector(AppDelegate.toggleSplit(_:))),
+                        text: "Two to four pages side by side, in one tab."
+                    )
+                    TipTile(
+                        symbol: "app.badge", title: "Web apps", keys: MenuShortcuts.keys(#selector(AppDelegate.installAsApp(_:))),
+                        text: "File › Install Page as App gives a site its own window and Dock icon."
+                    )
+                }
+                .padding(8)
+            }
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             isDefault = GeneralPage.checkDefault()
         }
+    }
+}
+
+/// One thing worth knowing about, with its shortcut when it has one.
+private struct TipTile: View {
+    let symbol: String
+    let title: String
+    let keys: String?
+    let text: String
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: symbol)
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(.primary.opacity(0.7))
+                .frame(width: 28, height: 28)
+                .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(.primary.opacity(0.08)))
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 6) {
+                    Text(title).font(.system(size: 12.5, weight: .semibold))
+                    if let keys { KeyHint(keys) }
+                }
+                .frame(height: 20)
+                Text(text)
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(.primary.opacity(0.5))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background(RoundedRectangle(cornerRadius: 11, style: .continuous).fill(.primary.opacity(0.035)))
     }
 }
 
