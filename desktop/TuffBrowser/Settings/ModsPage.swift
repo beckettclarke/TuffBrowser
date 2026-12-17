@@ -264,7 +264,7 @@ private struct MediaPlayerMod: View {
                     detail: "Keep the card while you’re on Spotify or another music site. Never for a video you’re watching.",
                     isOn: $mods.mediaPlayerOnItsTab
                 )
-                SwitchRow(title: "Album colours", detail: "Tint the card with the colours of the cover.", isOn: $mods.mediaPlayerTint)
+                SwitchRow(title: "Album colours", detail: "Colour the card with a soft blend of the cover’s main colours.", isOn: $mods.mediaPlayerTint)
                 SwitchRow(
                     title: "Glass",
                     detail: "Float the card over your tabs as frosted glass, so they show through it as you scroll.",

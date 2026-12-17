@@ -34,8 +34,8 @@ struct MediaMiniPlayer: View {
         let info = nowPlaying.tabID == tab.id ? nowPlaying.info : nil
         let controls = nowPlaying.tabID == tab.id ? nowPlaying.controls : MediaControls()
         // Settings → Mods → Media Player → Album colours: the card, its bars and its line take the cover's colour.
-        let tint = settings.mods.mediaPlayerTint && nowPlaying.tabID == tab.id
-            ? nowPlaying.artworkTint.map { Color(nsColor: $0) } : nil
+        let palette = settings.mods.mediaPlayerTint && nowPlaying.tabID == tab.id ? nowPlaying.artworkPalette : nil
+        let tint = palette.map { Color(nsColor: $0.dominant) }
         VStack(spacing: 4) {
             HStack(spacing: 8) {
                 Button {
@@ -129,9 +129,10 @@ struct MediaMiniPlayer: View {
                 }
                 RoundedRectangle(cornerRadius: 10, style: .continuous)
                     .fill(.primary.opacity(settings.mods.mediaPlayerGlass ? (hovering ? 0.08 : 0.04) : (hovering ? 0.12 : 0.08)))
-                if let tint {
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .fill(tint.opacity(hovering ? 0.32 : 0.26))
+                if let palette {
+                    // The cover's key colours as soft blobs, roughly where they are in the art.
+                    MeshGradient(width: 3, height: 3, points: Self.meshPoints, colors: palette.grid.map { Color(nsColor: $0) })
+                        .opacity(hovering ? 0.42 : 0.34)
                         .transition(.opacity)
                 }
             }
@@ -149,7 +150,7 @@ struct MediaMiniPlayer: View {
         // Lifts the floating card off the tabs; drawn from the outline, never from the blur.
         .modifier(CardShadow(cornerRadius: 10, opacity: 0.22, radius: 8, y: 2, enabled: settings.mods.mediaPlayerGlass, hollow: true))
         .environment(\.accent, tint ?? accent)
-        .animation(.easeInOut(duration: 0.5), value: nowPlaying.artworkTint)
+        .animation(.easeInOut(duration: 0.6), value: nowPlaying.artworkPalette)
         .padding(.horizontal, 10)
         .padding(.bottom, 6)
         // One animation for the whole sidebar, so the card's growing and everything above it
@@ -157,6 +158,14 @@ struct MediaMiniPlayer: View {
         .onHover { inside in withAnimation(Motion.snappy) { hovering = inside } }
         .transition(.move(edge: .bottom).combined(with: .opacity))
     }
+
+    /// The mesh's points: a regular 3×3 grid with its middle row bent, so the colours meet in
+    /// blobs rather than straight bands.
+    private static let meshPoints: [SIMD2<Float>] = [
+        [0, 0], [0.5, 0], [1, 0],
+        [0, 0.55], [0.42, 0.62], [1, 0.4],
+        [0, 1], [0.6, 1], [1, 1],
+    ]
 
     /// The tab the card is about: a background tab playing, else the tab in front if it plays,
     /// else the one paused last. The tab in front only counts with "Show music on its own tab".
@@ -301,8 +310,8 @@ final class NowPlayingReader {
     private(set) var tabID: UUID?
     private(set) var info: NowPlayingInfo?
     private(set) var artwork: NSImage?
-    /// The cover's colour, made gentle enough to tint the card with (`ArtworkCache.tint`).
-    private(set) var artworkTint: NSColor?
+    /// The cover's colours, made gentle enough to colour the card with (`ArtworkCache.palette`).
+    private(set) var artworkPalette: ArtworkPalette?
     /// Read only by `MediaProgressLine` and `MediaControlsRow`, so the card itself doesn't redraw every second.
     private(set) var progress: MediaProgress?
     private(set) var controls = MediaControls()
@@ -359,7 +368,7 @@ final class NowPlayingReader {
             tabID = tab.id
             info = nil
             artwork = nil
-            artworkTint = nil
+            artworkPalette = nil
             artworkURL = nil
             progress = nil
             controls = MediaControls()
@@ -404,12 +413,12 @@ final class NowPlayingReader {
         guard url != artworkURL else { return }
         artworkURL = url
         artwork = nil
-        // The old tint stays until the new cover's arrives, so it moves from one to the next.
-        guard let url else { artworkTint = nil; return }
+        // The old colours stay until the new cover's arrive, so they move from one to the next.
+        guard let url else { artworkPalette = nil; return }
         let image = await ArtworkCache.image(for: url)
         if artworkURL == url {
             artwork = image
-            artworkTint = image.flatMap { ArtworkCache.tint(of: $0) }
+            artworkPalette = image.flatMap { ArtworkCache.palette(of: $0) }
         }
     }
 
@@ -638,6 +647,14 @@ private struct MediaProgressLine: View {
     }
 }
 
+/// The cover's colours for the card (Settings → Mods → Media Player → Album colours).
+struct ArtworkPalette: Equatable {
+    /// The cover's leading colour: the card's outline, bars and progress line.
+    let dominant: NSColor
+    /// Nine colours, top row first, for the card's mesh gradient.
+    let grid: [NSColor]
+}
+
 /// Cover art, fetched without cookies and kept in memory for the last few songs.
 @MainActor
 enum ArtworkCache {
@@ -652,11 +669,11 @@ enum ArtworkCache {
         return URLSession(configuration: configuration)
     }()
 
-    /// The cover's colour for tinting: an average that favours its colourful pixels (a grey cover
-    /// stays grey), brought into a brightness that reads in light and dark sidebars. A 16×16
-    /// copy is plenty, and it's worked out once per song.
-    static func tint(of image: NSImage) -> NSColor? {
-        let side = 16
+    /// Up to five key colours of the cover (k-means over a 24×24 copy), laid out as a 3×3 grid:
+    /// each cell takes the key colour that most of that part of the cover belongs to, so the
+    /// card's gradient follows the art. Worked out once per song.
+    static func palette(of image: NSImage) -> ArtworkPalette? {
+        let side = 24
         guard let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil),
               let space = CGColorSpace(name: CGColorSpace.sRGB),
               let context = CGContext(data: nil, width: side, height: side, bitsPerComponent: 8, bytesPerRow: side * 4,
@@ -664,22 +681,71 @@ enum ArtworkCache {
         context.interpolationQuality = .medium
         context.draw(cgImage, in: CGRect(x: 0, y: 0, width: side, height: side))
         guard let data = context.data else { return nil }
-        let pixels = data.bindMemory(to: UInt8.self, capacity: side * side * 4)
-        var red = 0.0, green = 0.0, blue = 0.0, total = 0.0
-        for index in 0..<(side * side) {
-            let alpha = Double(pixels[index * 4 + 3]) / 255
-            guard alpha > 0.5 else { continue }
-            let r = Double(pixels[index * 4]) / 255, g = Double(pixels[index * 4 + 1]) / 255, b = Double(pixels[index * 4 + 2]) / 255
-            let high = max(r, g, b), low = min(r, g, b)
-            let saturation = high > 0 ? (high - low) / high : 0
-            let weight = 0.05 + saturation * high
-            red += r * weight; green += g * weight; blue += b * weight; total += weight
+        let bytes = data.bindMemory(to: UInt8.self, capacity: side * side * 4)
+
+        // The bitmap's first row is the top of the image.
+        var colors: [SIMD3<Double>] = []
+        var regions: [Int] = []
+        for y in 0..<side {
+            for x in 0..<side {
+                let i = (y * side + x) * 4
+                let alpha = Double(bytes[i + 3]) / 255
+                guard alpha > 0.5 else { continue }
+                let rgb = SIMD3(Double(bytes[i]), Double(bytes[i + 1]), Double(bytes[i + 2])) / (255 * alpha)
+                colors.append(rgb.clamped(lowerBound: .zero, upperBound: SIMD3(repeating: 1)))
+                regions.append((y * 3 / side) * 3 + x * 3 / side)
+            }
         }
-        guard total > 0 else { return nil }
-        let average = NSColor(srgbRed: red / total, green: green / total, blue: blue / total, alpha: 1)
+        guard !colors.isEmpty else { return nil }
+
+        func distance(_ a: SIMD3<Double>, _ b: SIMD3<Double>) -> Double { let d = a - b; return (d * d).sum() }
+        func nearest(_ color: SIMD3<Double>, in centres: [SIMD3<Double>]) -> Int {
+            centres.indices.min { distance(color, centres[$0]) < distance(color, centres[$1]) } ?? 0
+        }
+
+        // Seeds: the average, then each time the pixel furthest from every seed so far.
+        let k = min(5, colors.count)
+        var centres: [SIMD3<Double>] = [colors.reduce(SIMD3<Double>.zero, +) / Double(colors.count)]
+        while centres.count < k {
+            let gap = { (c: SIMD3<Double>) in centres.map { distance(c, $0) }.min() ?? 0 }
+            guard let furthest = colors.max(by: { gap($0) < gap($1) }), gap(furthest) > 0.002 else { break }
+            centres.append(furthest)
+        }
+        var cluster = [Int](repeating: 0, count: colors.count)
+        for round in 0..<9 {
+            for i in colors.indices { cluster[i] = nearest(colors[i], in: centres) }
+            guard round < 8 else { break }
+            var sums = [SIMD3<Double>](repeating: .zero, count: centres.count)
+            var counts = [Int](repeating: 0, count: centres.count)
+            for i in colors.indices { sums[cluster[i]] += colors[i]; counts[cluster[i]] += 1 }
+            for c in centres.indices where counts[c] > 0 { centres[c] = sums[c] / Double(counts[c]) }
+        }
+
+        var counts = [Int](repeating: 0, count: centres.count)
+        var byRegion = [[Int]](repeating: [Int](repeating: 0, count: centres.count), count: 9)
+        for i in colors.indices {
+            counts[cluster[i]] += 1
+            byRegion[regions[i]][cluster[i]] += 1
+        }
+        // The leading colour: common, and colourful rather than grey or near black.
+        func vividness(_ c: SIMD3<Double>) -> Double {
+            let high = c.max(), low = c.min()
+            return (high > 0 ? (high - low) / high : 0) * high
+        }
+        let leading = centres.indices.max { Double(counts[$0]) * (0.25 + vividness(centres[$0])) < Double(counts[$1]) * (0.25 + vividness(centres[$1])) } ?? 0
+        let grid = byRegion.map { tally -> NSColor in
+            let best = tally.indices.max { tally[$0] < tally[$1] } ?? leading
+            return gentle(tally[best] > 0 ? centres[best] : centres[leading])
+        }
+        return ArtworkPalette(dominant: gentle(centres[leading]), grid: grid)
+    }
+
+    /// A cover colour brought into a range that reads in light and dark sidebars.
+    private static func gentle(_ rgb: SIMD3<Double>) -> NSColor {
+        let color = NSColor(srgbRed: rgb.x, green: rgb.y, blue: rgb.z, alpha: 1)
         var hue: CGFloat = 0, saturation: CGFloat = 0, brightness: CGFloat = 0, alpha: CGFloat = 0
-        average.getHue(&hue, saturation: &saturation, brightness: &brightness, alpha: &alpha)
-        return NSColor(hue: hue, saturation: min(saturation * 1.15, 0.8), brightness: min(max(brightness, 0.5), 0.85), alpha: 1)
+        color.getHue(&hue, saturation: &saturation, brightness: &brightness, alpha: &alpha)
+        return NSColor(hue: hue, saturation: min(saturation * 1.15, 0.8), brightness: min(max(brightness, 0.4), 0.85), alpha: 1)
     }
 
     static func image(for url: URL) async -> NSImage? {

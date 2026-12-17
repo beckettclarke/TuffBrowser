@@ -258,7 +258,7 @@ struct ModSettings: Codable, Equatable {
     var mediaPlayerProgress = true
     /// Keep it for music while you're on the tab playing it (never for a video on screen).
     var mediaPlayerOnItsTab = true
-    /// Tint its background towards the cover's colours.
+    /// Colour its background with a mesh gradient of the cover's key colours.
     var mediaPlayerTint = true
     /// Float it over the bottom of the tab list as frosted glass, so tabs show through as they scroll.
     /// Off by default: the blur redraws while the list moves under it.
