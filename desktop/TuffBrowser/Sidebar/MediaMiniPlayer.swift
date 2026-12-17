@@ -123,8 +123,12 @@ struct MediaMiniPlayer: View {
         .padding(.bottom, 10)
         .background {
             ZStack {
+                if settings.mods.mediaPlayerGlass {
+                    // Frosted: the tabs scrolling under the card show through, blurred.
+                    VisualEffect(material: .popover, blending: .withinWindow)
+                }
                 RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .fill(.primary.opacity(hovering ? 0.12 : 0.08))
+                    .fill(.primary.opacity(settings.mods.mediaPlayerGlass ? (hovering ? 0.08 : 0.04) : (hovering ? 0.12 : 0.08)))
                 if let tint {
                     RoundedRectangle(cornerRadius: 10, style: .continuous)
                         .fill(tint.opacity(hovering ? 0.32 : 0.26))
@@ -142,6 +146,8 @@ struct MediaMiniPlayer: View {
             RoundedRectangle(cornerRadius: 10, style: .continuous)
                 .strokeBorder((tint ?? accent).opacity(tab.isPlayingAudio ? 0.35 : 0.12), lineWidth: 0.5)
         )
+        // Lifts the floating card off the tabs; drawn from the outline, never from the blur.
+        .modifier(CardShadow(cornerRadius: 10, opacity: 0.22, radius: 8, y: 2, enabled: settings.mods.mediaPlayerGlass, hollow: true))
         .environment(\.accent, tint ?? accent)
         .animation(.easeInOut(duration: 0.5), value: nowPlaying.artworkTint)
         .padding(.horizontal, 10)

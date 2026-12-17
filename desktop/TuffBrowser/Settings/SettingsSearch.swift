@@ -301,6 +301,7 @@ enum SettingsSearch {
         .row("Media Player", .mods, in: nil, "now playing music spotify song artist album cover mini player sidebar card"),
         .row("Show music on its own tab", .mods, in: nil, "media player now playing spotify active tab"),
         .row("Album colours", .mods, in: nil, "media player tint colors cover artwork background"),
+        .row("Glass", .mods, in: nil, named: "Media player glass", "media player frosted translucent blur see-through float tabs"),
         .row("Visualizer", .mods, in: nil, "media player bars animation equalizer"),
         .row("Progress line", .mods, in: nil, "media player song position time"),
         .row("Per-Site Mods", .mods, in: nil, "css js boosts zap element custom styles"),

@@ -260,6 +260,9 @@ struct ModSettings: Codable, Equatable {
     var mediaPlayerOnItsTab = true
     /// Tint its background towards the cover's colours.
     var mediaPlayerTint = true
+    /// Float it over the bottom of the tab list as frosted glass, so tabs show through as they scroll.
+    /// Off by default: the blur redraws while the list moves under it.
+    var mediaPlayerGlass = false
 
     init() {}
 
@@ -274,6 +277,7 @@ struct ModSettings: Codable, Equatable {
         mediaPlayerProgress = try c.decodeIfPresent(Bool.self, forKey: .mediaPlayerProgress) ?? d.mediaPlayerProgress
         mediaPlayerOnItsTab = try c.decodeIfPresent(Bool.self, forKey: .mediaPlayerOnItsTab) ?? d.mediaPlayerOnItsTab
         mediaPlayerTint = try c.decodeIfPresent(Bool.self, forKey: .mediaPlayerTint) ?? d.mediaPlayerTint
+        mediaPlayerGlass = try c.decodeIfPresent(Bool.self, forKey: .mediaPlayerGlass) ?? d.mediaPlayerGlass
     }
 }
 

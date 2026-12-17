@@ -15,8 +15,12 @@ extension EnvironmentValues {
 
 struct SidebarView: View {
     @Environment(BrowserState.self) private var state
+    @Environment(AppSettings.self) private var settings
 
     var body: some View {
+        // Settings → Mods → Media Player → Glass: the media card floats over the bottom of the
+        // tab list, which scrolls under it (the list ends in room enough to clear it).
+        let glassPlayer = settings.mods.mediaPlayerGlass
         VStack(spacing: 0) {
             TopControls()
             URLPill()
@@ -24,7 +28,10 @@ struct SidebarView: View {
             ExtensionBar()
             FavoritesGrid()
             SpacePager()
-            MediaMiniPlayer()
+                .overlay(alignment: .bottom) {
+                    if glassPlayer { MediaMiniPlayer() }
+                }
+            if !glassPlayer { MediaMiniPlayer() }
             BottomBar()
         }
         .background(WindowDragArea())

@@ -113,6 +113,8 @@ Every frame of every page pays for what Tuff injects, on top of what WebKit cost
   thing in every page is `Web/MediaSessionHook.swift`, main frames only, which wraps `MediaSession`'s setters
   to remember what the page gave them (pages can't read their position back), and `HTMLMediaElement.play` to
   keep weak references to the last few players (Spotify's isn't in the document). It adds no listeners.
+  Its Glass option (Settings → Mods → Media Player, off by default) floats it over the tab list with a
+  within-window blur, which redraws while the list scrolls under it; its shadow is `CardShadow(hollow:)`.
 - **Pages never get other sites' notification decisions** (`WebNotifications`): each frame asks for its
   own once, with a `prompt()` Tuff answers silently, and is told to ask again when the user changes one.
   A table of every origin baked into the page script saved that one round trip but handed pages a slice

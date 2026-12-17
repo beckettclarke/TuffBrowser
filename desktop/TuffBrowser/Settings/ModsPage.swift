@@ -265,6 +265,11 @@ private struct MediaPlayerMod: View {
                     isOn: $mods.mediaPlayerOnItsTab
                 )
                 SwitchRow(title: "Album colours", detail: "Tint the card with the colours of the cover.", isOn: $mods.mediaPlayerTint)
+                SwitchRow(
+                    title: "Glass",
+                    detail: "Float the card over your tabs as frosted glass, so they show through it as you scroll.",
+                    isOn: $mods.mediaPlayerGlass
+                )
                 SwitchRow(title: "Visualizer", detail: "Three bars that bounce while it plays.", isOn: $mods.mediaPlayerVisualizer)
                 SwitchRow(title: "Progress line", detail: "How far through the song it is, along the bottom.", isOn: $mods.mediaPlayerProgress)
             }
