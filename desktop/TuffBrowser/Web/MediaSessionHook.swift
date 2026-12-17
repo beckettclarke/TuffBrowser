@@ -91,7 +91,8 @@ enum MediaSessionHook {
               ? { duration: position.duration, position: position.position, age: performance.now() - position.at }
               : element && { duration: element.duration, position: element.currentTime, age: 0 },
             actions: Object.keys(handlers),
-            seekable: !!element
+            seekable: !!element,
+            video: !!element && element.tagName === 'VIDEO' && element.isConnected && element.videoWidth > 0 && element.offsetWidth > 0
           };
         }
       });

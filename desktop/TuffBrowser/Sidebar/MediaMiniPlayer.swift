@@ -2,9 +2,10 @@ import SwiftUI
 import WebKit
 
 /// Compact sidebar card showing media playing in a background tab: click it to go to the tab; hover
-/// it for play / pause, previous / next and mute, without switching away from what you're reading. When the page says what's
-/// playing (its Media Session), the card shows the cover, the song and the artist instead of the
-/// tab's title and site.
+/// it for play / pause, previous / next and mute, without switching away from what you're reading.
+/// When the page says what's playing (its Media Session), the card shows the cover, the song and
+/// the artist instead of the tab's title and site, and stays while you're on that tab too, unless
+/// what's playing is a video on the page (you're already looking at it).
 struct MediaMiniPlayer: View {
     @Environment(BrowserState.self) private var state
     @Environment(\.accent) private var accent
@@ -12,119 +13,140 @@ struct MediaMiniPlayer: View {
     @State private var nowPlaying = NowPlayingReader()
 
     var body: some View {
-        if let tab = activeBackgroundMediaTab {
-            let info = nowPlaying.tabID == tab.id ? nowPlaying.info : nil
-            let controls = nowPlaying.tabID == tab.id ? nowPlaying.controls : MediaControls()
-            VStack(spacing: 4) {
-                HStack(spacing: 8) {
-                    Button {
-                        state.select(tab)
-                    } label: {
-                        HStack(spacing: 8) {
-                            if let info {
-                                NowPlayingArtwork(tab: tab, image: nowPlaying.artwork)
-                                VStack(alignment: .leading, spacing: 1) {
-                                    Text(info.title)
-                                        .font(.system(size: 12, weight: .medium))
-                                        .foregroundStyle(.primary.opacity(0.92))
-                                        .lineLimit(1)
-                                        .truncationMode(.tail)
-                                    if let subtitle = info.subtitle {
-                                        Text(subtitle)
-                                            .font(.system(size: 10.5))
-                                            .foregroundStyle(.primary.opacity(0.5))
-                                            .lineLimit(1)
-                                            .truncationMode(.tail)
-                                    }
-                                }
-                            } else {
-                                TabIcon(tab: tab, size: 16)
-                                VStack(alignment: .leading, spacing: 1) {
-                                    Text(tab.displayTitle)
-                                        .font(.system(size: 12, weight: .medium))
-                                        .foregroundStyle(.primary.opacity(0.92))
-                                        .lineLimit(1)
-                                        .truncationMode(.tail)
-                                    Text(tab.url?.displayHost ?? "Playing")
+        let candidate = mediaTab
+        let shown = candidate.flatMap { shows($0) ? $0 : nil }
+        VStack(spacing: 0) {
+            // Something always on screen, so the reader can find out whether the tab in front is
+            // playing music before there's a card to hang it on.
+            Color.clear.frame(height: 0)
+            if let shown { card(for: shown) }
+        }
+        .animation(Motion.snappy, value: shown?.id)
+        .task(id: candidate?.id) {
+            if let candidate { await nowPlaying.follow(candidate) }
+        }
+    }
+
+    @ViewBuilder
+    private func card(for tab: Tab) -> some View {
+        let info = nowPlaying.tabID == tab.id ? nowPlaying.info : nil
+        let controls = nowPlaying.tabID == tab.id ? nowPlaying.controls : MediaControls()
+        VStack(spacing: 4) {
+            HStack(spacing: 8) {
+                Button {
+                    state.select(tab)
+                } label: {
+                    HStack(spacing: 8) {
+                        if let info {
+                            NowPlayingArtwork(tab: tab, image: nowPlaying.artwork)
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(info.title)
+                                    .font(.system(size: 12, weight: .medium))
+                                    .foregroundStyle(.primary.opacity(0.92))
+                                    .lineLimit(1)
+                                    .truncationMode(.tail)
+                                if let subtitle = info.subtitle {
+                                    Text(subtitle)
                                         .font(.system(size: 10.5))
                                         .foregroundStyle(.primary.opacity(0.5))
                                         .lineLimit(1)
                                         .truncationMode(.tail)
                                 }
                             }
-                            Spacer(minLength: 2)
+                        } else {
+                            TabIcon(tab: tab, size: 16)
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(tab.displayTitle)
+                                    .font(.system(size: 12, weight: .medium))
+                                    .foregroundStyle(.primary.opacity(0.92))
+                                    .lineLimit(1)
+                                    .truncationMode(.tail)
+                                Text(tab.url?.displayHost ?? "Playing")
+                                    .font(.system(size: 10.5))
+                                    .foregroundStyle(.primary.opacity(0.5))
+                                    .lineLimit(1)
+                                    .truncationMode(.tail)
+                            }
                         }
-                        .contentShape(Rectangle())
+                        Spacer(minLength: 2)
                     }
-                    .buttonStyle(.plain)
-                    .help("Switch to \(tab.displayTitle)")
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("Switch to \(tab.displayTitle)")
 
-                    if !hovering {
-                        PlayingBars(playing: tab.isPlayingAudio && !tab.isMuted)
-                            .padding(.trailing, 4)
-                            .transition(.opacity)
-                    }
-                    // Everything you can press shows on hover, so nothing moves under the pointer.
-                    if hovering {
-                        HStack(spacing: 0) {
-                            IconButton(
-                                symbol: tab.isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill",
-                                size: 11, side: 24,
-                                help: tab.isMuted ? "Unmute" : "Mute"
-                            ) {
-                                tab.setMuted(!tab.isMuted)
-                            }
-                            if !tab.isPlayingAudio {
-                                IconButton(symbol: "xmark", size: 9, weight: .bold, side: 24, help: "Dismiss") {
-                                    state.pausedMediaTabID = nil
-                                }
+                if !hovering {
+                    PlayingBars(playing: tab.isPlayingAudio && !tab.isMuted)
+                        .padding(.trailing, 4)
+                        .transition(.opacity)
+                }
+                // Everything you can press shows on hover, so nothing moves under the pointer.
+                if hovering {
+                    HStack(spacing: 0) {
+                        IconButton(
+                            symbol: tab.isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill",
+                            size: 11, side: 24,
+                            help: tab.isMuted ? "Unmute" : "Mute"
+                        ) {
+                            tab.setMuted(!tab.isMuted)
+                        }
+                        if !tab.isPlayingAudio {
+                            IconButton(symbol: "xmark", size: 9, weight: .bold, side: 24, help: "Dismiss") {
+                                state.pausedMediaTabID = nil
                             }
                         }
-                        .transition(.opacity)
                     }
-                }
-                if hovering {
-                    MediaControlsRow(reader: nowPlaying, tab: tab, controls: controls) {
-                        togglePlayback(in: tab)
-                    }
-                    .transition(.opacity.combined(with: .move(edge: .top)))
+                    .transition(.opacity)
                 }
             }
-            .padding(.horizontal, 10)
-            .padding(.top, 8)
-            // The progress line covers the bottom 2 points, so leave room for it.
-            .padding(.bottom, 10)
-            .background(
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .fill(.primary.opacity(hovering ? 0.12 : 0.08))
-            )
-            .overlay(alignment: .bottom) {
-                MediaProgressLine(reader: nowPlaying, tabID: tab.id)
+            if hovering {
+                MediaControlsRow(reader: nowPlaying, tab: tab, controls: controls) {
+                    togglePlayback(in: tab)
+                }
+                .transition(.opacity.combined(with: .move(edge: .top)))
             }
-            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .strokeBorder(accent.opacity(tab.isPlayingAudio ? 0.35 : 0.12), lineWidth: 0.5)
-            )
-            .padding(.horizontal, 10)
-            .padding(.bottom, 6)
-            .onHover { hovering = $0 }
-            .animation(Motion.snappy, value: hovering)
-            .transition(.move(edge: .bottom).combined(with: .opacity))
-            .task(id: tab.id) { await nowPlaying.follow(tab) }
         }
+        .padding(.horizontal, 10)
+        .padding(.top, 8)
+        // The progress line covers the bottom 2 points, so leave room for it.
+        .padding(.bottom, 10)
+        .background(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(.primary.opacity(hovering ? 0.12 : 0.08))
+        )
+        .overlay(alignment: .bottom) {
+            MediaProgressLine(reader: nowPlaying, tabID: tab.id)
+        }
+        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(accent.opacity(tab.isPlayingAudio ? 0.35 : 0.12), lineWidth: 0.5)
+        )
+        .padding(.horizontal, 10)
+        .padding(.bottom, 6)
+        .onHover { hovering = $0 }
+        .animation(Motion.snappy, value: hovering)
+        .transition(.move(edge: .bottom).combined(with: .opacity))
     }
 
-    private var activeBackgroundMediaTab: Tab? {
+    /// The tab the card is about: a background tab playing, else the tab in front if it plays,
+    /// else the one paused last.
+    private var mediaTab: Tab? {
         let selected = state.selectedTab
         if let playing = state.allTabs.first(where: { $0 !== selected && $0.isPlayingAudio }) {
             return playing
         }
+        if let selected, selected.isPlayingAudio { return selected }
         if let pausedID = state.pausedMediaTabID,
-           let tab = state.allTabs.first(where: { $0.id == pausedID && $0 !== selected && $0.isAwake }) {
+           let tab = state.allTabs.first(where: { $0.id == pausedID && $0.isAwake }) {
             return tab
         }
         return nil
+    }
+
+    /// Always for a tab you're not on; for the one in front, only when it's music, not a video.
+    private func shows(_ tab: Tab) -> Bool {
+        tab !== state.selectedTab || (nowPlaying.tabID == tab.id && nowPlaying.isMusic)
     }
 
     private func togglePlayback(in tab: Tab) {
@@ -243,6 +265,10 @@ final class NowPlayingReader {
     /// Read only by `MediaProgressLine` and `MediaControlsRow`, so the card itself doesn't redraw every second.
     private(set) var progress: MediaProgress?
     private(set) var controls = MediaControls()
+    /// Whether the page's player is a video shown on the page.
+    private(set) var showsVideo = false
+    /// Music, or anything else the page names that isn't a video on screen: worth a card even in front.
+    var isMusic: Bool { info != nil && !showsVideo }
     @ObservationIgnored private var artworkURL: URL?
     /// The frame the page's player answered from (nil: the main frame).
     @ObservationIgnored private var playerFrame: WKFrameInfo?
@@ -261,6 +287,8 @@ final class NowPlayingReader {
         let actions: [String]
         /// Whether there's an `<audio>` / `<video>` in the document to skip through.
         let seekable: Bool
+        /// Whether the player is a `<video>` shown on the page.
+        let video: Bool
     }
 
     /// Runs in the page's world, where `MediaSessionHook` keeps the position the page last gave
@@ -274,13 +302,14 @@ final class NowPlayingReader {
             artwork: Array.from(m.artwork || []).map(a => ({ src: String(a.src || ''), sizes: String(a.sizes || '') }))
         } : null;
         const hook = s && typeof s['\(MediaSessionHook.key)'] === 'function' ? s['\(MediaSessionHook.key)']() : null;
-        if (hook) return JSON.stringify({ metadata, progress: hook.progress, actions: hook.actions, seekable: hook.seekable });
+        if (hook) return JSON.stringify({ metadata, progress: hook.progress, actions: hook.actions, seekable: hook.seekable, video: hook.video });
         // A frame without the hook (an embedded player): the playing <audio> / <video> with sound.
         const media = Array.from(document.querySelectorAll('video, audio'))
             .filter(e => !e.muted && e.volume > 0 && isFinite(e.duration) && e.duration > 0);
         const element = media.find(e => !e.paused && !e.ended) || media.find(e => e.currentTime > 0);
         const progress = element ? { duration: element.duration, position: element.currentTime, age: 0 } : null;
-        return JSON.stringify({ metadata, progress, actions: [], seekable: !!element });
+        const video = !!element && element.tagName === 'VIDEO' && element.videoWidth > 0 && element.offsetWidth > 0;
+        return JSON.stringify({ metadata, progress, actions: [], seekable: !!element, video });
     })()
     """
 
@@ -292,11 +321,15 @@ final class NowPlayingReader {
             artworkURL = nil
             progress = nil
             controls = MediaControls()
+            showsVideo = false
             playerFrame = nil
         }
         while !Task.isCancelled {
             await refresh(from: tab)
-            try? await Task.sleep(for: .seconds(tab.isPlayingAudio ? 1 : 3))
+            // Once a second for a card that shows the time; slower for a paused one, or for the
+            // tab in front while it's only being checked for music.
+            let checkingOnly = tab === tab.browser?.selectedTab && !isMusic
+            try? await Task.sleep(for: .seconds(tab.isPlayingAudio && !checkingOnly ? 1 : 3))
         }
     }
 
@@ -319,6 +352,8 @@ final class NowPlayingReader {
         if found?.metadata != info { info = found?.metadata }
         let available = found.map { MediaControls(actions: Set($0.actions), seekable: $0.seekable) } ?? MediaControls()
         if available != controls { controls = available }
+        let video = found?.video ?? false
+        if video != showsVideo { showsVideo = video }
         let position = found?.progress.map { p in
             MediaProgress(elapsed: p.position + (tab.isPlayingAudio ? p.age / 1000 : 0), duration: p.duration)
         }
