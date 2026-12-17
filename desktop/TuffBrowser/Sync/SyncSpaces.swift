@@ -499,9 +499,22 @@ enum SidebarSync {
         var foldersIn: [String: [String]] = [:]
         var subfolders: [String: [String]] = [:]
         var folderSpace: [String: String] = [:]
+        /// A folder's parent, if it leads up to a folder in a space. Folders that are each other's
+        /// parents (only damaged records do that) are put in their space instead, or they and
+        /// their tabs would never be shown.
+        func parent(of fid: String) -> String? {
+            guard let first = string(d(fid)["parentFolderId"]), folderIDs.contains(first) else { return nil }
+            var seen: Set<String> = [fid]
+            var next: String? = first
+            while let current = next {
+                guard seen.insert(current).inserted else { return nil }
+                next = string(d(current)["parentFolderId"]).flatMap { folderIDs.contains($0) ? $0 : nil }
+            }
+            return first
+        }
         for fid in folderIDs.sorted() {
             let r = d(fid)
-            if let parent = string(r["parentFolderId"]), folderIDs.contains(parent), parent != fid {
+            if let parent = parent(of: fid) {
                 subfolders[parent, default: []].append(fid)
             } else {
                 let space = spaceOf(r)
@@ -535,14 +548,14 @@ enum SidebarSync {
             return result
         }
 
-        func folder(_ fid: String, into items: inout [SidebarSnapshot.Item], depth: Int = 0) {
+        func folder(_ fid: String, into items: inout [SidebarSnapshot.Item]) {
             let r = d(fid), id = uuid(fid)
             let mine = currentFolders[id]
             let name = mine != nil && !changed.contains(fid) ? mine!.name : string(r["name"]) ?? mine?.name ?? "Folder"
             let tabs = arrange(tabsIn[fid] ?? [], by: r["children"]).map(tab)
             items.append(.folder(SidebarSnapshot.Folder(id: id, name: name, tabs: tabs)))
-            guard depth < 8 else { return }
-            for sub in arrange(subfolders[fid] ?? [], by: r["children"]) { folder(sub, into: &items, depth: depth + 1) }
+            // `parent(of:)` leaves no loops, so this ends however deep Zen nests them.
+            for sub in arrange(subfolders[fid] ?? [], by: r["children"]) { folder(sub, into: &items) }
         }
 
         var spaces: [SidebarSnapshot.Space] = []

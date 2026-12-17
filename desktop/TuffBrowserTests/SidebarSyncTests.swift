@@ -198,6 +198,18 @@ final class SidebarSyncTests: XCTestCase {
         XCTAssertEqual(ZenTheme.hex(["gradientColors": [["c": [1e300, -5, 128.4]]]]), "#FF0080")
     }
 
+    func testFoldersThatAreEachOthersParentsStillShow() throws {
+        var sidebar = tuffSidebar(), server = zenServer(), memory = SidebarSync.Memory()
+        var f1 = try XCTUnwrap(SidebarSync.data(server["f1"]))
+        f1["parentFolderId"] = "f2"
+        server["f1"] = record("f1", "folder", f1)
+        sync(&sidebar, server: &server, memory: &memory, last: nil)
+        let science = try XCTUnwrap(sidebar.spaces.first { $0.name == "Science" })
+        let folders = science.pinned.compactMap { if case .folder(let f) = $0 { f } else { nil } }
+        XCTAssertEqual(Set(folders.map(\.name)), ["Labs", "Old"])
+        XCTAssertEqual(Set(folders.flatMap(\.tabs).map(\.url)), ["https://lab.example/", "https://old.example/"])
+    }
+
     /// Spaces sync plans from a snapshot taken before it waits; it applies only if the sidebar
     /// still looks the same right before (page titles don't count).
     func testSidebarChangesAreSeenButTitlesAreNot() {
