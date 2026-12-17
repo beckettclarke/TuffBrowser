@@ -11,7 +11,7 @@ final class Onboarding {
     static let shared = Onboarding()
 
     enum Step: Int, CaseIterable {
-        case welcome, importData, tabs, spaces, appearance, search, privacy, passwords, finish
+        case welcome, importData, tabs, spaces, appearance, search, privacy, passwords, extensions, finish
 
         var title: String {
             switch self {
@@ -23,6 +23,7 @@ final class Onboarding {
             case .search: "Search Engine"
             case .privacy: "Privacy"
             case .passwords: "Passwords & Autofill"
+            case .extensions: "Extensions"
             case .finish: "Finish Setup"
             }
         }
@@ -183,6 +184,7 @@ private struct OnboardingCard: View {
         case .search: OnboardingPage(step: step) { SearchChoice() }
         case .privacy: OnboardingPage(step: step) { PrivacyChoice() }
         case .passwords: OnboardingPage(step: step) { PasswordsChoice() }
+        case .extensions: OnboardingPage(step: step) { ExtensionsChoice() }
         case .finish: OnboardingPage(step: step) { FinishChoice() }
         }
     }
@@ -1360,6 +1362,36 @@ struct ExtensionOffer: Identifiable {
         ExtensionOffer(name: "Bitwarden", chromeID: "nngceckbapebfimnlniiiahkandclblb", symbol: "shield.fill", colorHex: "#175DDC", appBundleID: "com.bitwarden.desktop"),
         ExtensionOffer(name: "Proton Pass", chromeID: "ghmbeldphafepmbegfdlkpapadhbakde", symbol: "key.fill", colorHex: "#6D4AFF", appBundleID: "me.proton.pass.electron"),
     ]
+
+    /// Well-liked extensions that work well in Tuff, with what each does.
+    static let popular: [(offer: ExtensionOffer, detail: String)] = [
+        (ExtensionOffer(name: "Dark Reader", chromeID: "eimadpbcbfnmbkopoojfekhnkhdbieeh", symbol: "moon.fill", colorHex: "#2B2F3A"), "A dark theme for every site"),
+        (ExtensionOffer(name: "Grammarly", chromeID: "kbfnbcaeplbcioakkpcpgfkobkghlhen", symbol: "text.badge.checkmark", colorHex: "#15C39A"), "Checks your writing as you type"),
+        (ExtensionOffer(name: "SponsorBlock", chromeID: "mnjggcdmjocbbbhaepdhchncahnbgone", symbol: "forward.end.fill", colorHex: "#D93B3B"), "Skips sponsor segments on YouTube"),
+        (ExtensionOffer(name: "YouTube Dislikes", chromeID: "gebbhagfogifgggkldgodflihgfeippi", symbol: "hand.thumbsdown.fill", colorHex: "#C4302B"), "Brings back dislike counts"),
+        (ExtensionOffer(name: "Refined GitHub", chromeID: "hlepfoohegkhhmjieoechaddaejaokhf", symbol: "chevron.left.forwardslash.chevron.right", colorHex: "#24292F"), "Small improvements all over GitHub"),
+        (ExtensionOffer(name: "Wayback Machine", chromeID: "fpnmgdkabkmnadcjpehmlllkndpkmiak", symbol: "building.columns.fill", colorHex: "#4A6B8A"), "Saved copies of pages that are gone"),
+    ]
+}
+
+/// A few popular extensions to add in one click, and where to find the rest.
+private struct ExtensionsChoice: View {
+    private let columns = Array(repeating: GridItem(.flexible(), spacing: 8), count: 3)
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Tuff runs extensions from the Chrome Web Store and Firefox Add-ons. A few favourites to start with; the rest are a click away in Settings › Extensions.")
+                .font(.system(size: 12.5))
+                .foregroundStyle(.primary.opacity(0.55))
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.top, -8)
+            LazyVGrid(columns: columns, spacing: 8) {
+                ForEach(ExtensionOffer.popular, id: \.offer.id) { item in
+                    ExtensionOfferTile(offer: item.offer, detail: item.detail)
+                }
+            }
+        }
+    }
 }
 
 /// An extension's icon and name with an Add button, which becomes a tick once it's installed.
