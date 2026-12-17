@@ -820,9 +820,10 @@ enum Motion {
 
     static func apply(_ general: GeneralSettings) {
         pace = general.animationSpeed.durationScale
-        snappy = .spring(response: 0.3 * pace, dampingFraction: 0.82)
-        smooth = .spring(response: 0.42 * pace, dampingFraction: 0.88)
+        let bounce = general.animationBounce
+        snappy = .spring(response: 0.3 * pace, dampingFraction: bounce.damping(0.82))
+        smooth = .spring(response: 0.42 * pace, dampingFraction: bounce.damping(0.88))
         quick = .easeOut(duration: 0.16 * pace)
-        sidebar = .spring(response: 0.27 * pace, dampingFraction: 0.86)
+        sidebar = .spring(response: 0.27 * pace, dampingFraction: bounce.damping(0.86))
     }
 }

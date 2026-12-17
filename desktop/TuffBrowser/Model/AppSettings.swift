@@ -519,6 +519,27 @@ enum AnimationSpeed: String, Codable, CaseIterable, Identifiable {
     }
 }
 
+/// How far the app's springs overshoot before they settle (`Motion`).
+enum AnimationBounce: String, Codable, CaseIterable, Identifiable {
+    case smooth, normal, bouncy
+    var id: String { rawValue }
+    var label: String {
+        switch self {
+        case .smooth: "Smooth"
+        case .normal: "Normal"
+        case .bouncy: "Bouncy"
+        }
+    }
+    /// A spring's damping for this bounce, from the damping it has normally.
+    func damping(_ normal: Double) -> Double {
+        switch self {
+        case .smooth: 1
+        case .normal: normal
+        case .bouncy: normal - 0.24
+        }
+    }
+}
+
 struct GeneralSettings: Codable, Equatable {
     var searchEngine: SearchEngine = .google
     var searchSuggestions: Bool = true
@@ -530,6 +551,7 @@ struct GeneralSettings: Codable, Equatable {
     var restoreSession: Bool = true
     var reduceMotion: Bool = false
     var animationSpeed: AnimationSpeed = .normal
+    var animationBounce: AnimationBounce = .normal
     /// Install newer versions of store extensions on the periodic check (`ExtensionUpdates`).
     /// "Check for Update" in an extension's menu works either way.
     var autoUpdateExtensions: Bool = true
@@ -547,6 +569,7 @@ struct GeneralSettings: Codable, Equatable {
         restoreSession = try c.decodeIfPresent(Bool.self, forKey: .restoreSession) ?? d.restoreSession
         reduceMotion = try c.decodeIfPresent(Bool.self, forKey: .reduceMotion) ?? d.reduceMotion
         animationSpeed = (try? c.decodeIfPresent(AnimationSpeed.self, forKey: .animationSpeed)) ?? d.animationSpeed
+        animationBounce = (try? c.decodeIfPresent(AnimationBounce.self, forKey: .animationBounce)) ?? d.animationBounce
         autoUpdateExtensions = try c.decodeIfPresent(Bool.self, forKey: .autoUpdateExtensions) ?? d.autoUpdateExtensions
     }
 }

@@ -574,6 +574,9 @@ private struct AnimationsPage: View {
                     SettingsRow(title: "Speed", detail: "How quickly panels, tabs and cards move.") {
                         TuffSegmented(selection: $settings.general.animationSpeed, options: AnimationSpeed.allCases) { $0.label }
                     }
+                    SettingsRow(title: "Bounce", detail: "How much things spring past where they land before settling.") {
+                        TuffSegmented(selection: $settings.general.animationBounce, options: AnimationBounce.allCases) { $0.label }
+                    }
                 }
             }
 

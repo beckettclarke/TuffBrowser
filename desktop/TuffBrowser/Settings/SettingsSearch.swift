@@ -187,6 +187,7 @@ enum SettingsSearch {
         // Animations
         .row("Reduce animations", .animations, in: "Motion", "motion animation springs fades accessibility"),
         .row("Speed", .animations, in: "Motion", named: "Animation speed", "fast slow quick relaxed snappy duration"),
+        .row("Bounce", .animations, in: "Motion", named: "Animation bounce", "spring springy bouncy smooth overshoot playful"),
         .group("While a page loads", .animations, named: "Loading animation",
                "loading backdrop white flash blank transparent colour logo glow shimmer fill breathe skeleton"),
         .row("Loading colour", .animations, in: "While a page loads", "loading background colour"),
