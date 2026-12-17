@@ -157,8 +157,19 @@ final class ExtensionDNR {
         )
     }
 
+    /// Extensions `onRuleMatchedDebug` goes to. As in Chrome, only unpacked ones (it is for
+    /// debugging): every request is checked against all of an extension's rules on the main
+    /// thread, which a big installed blocker would turn into a stall on every page.
+    private func debugListeners() -> [String] {
+        let listening = ExtensionEventPush.shared.listeners(for: Self.debugEvent)
+        guard !listening.isEmpty else { return [] }
+        return ExtensionManager.shared.records
+            .filter { listening.contains($0.id) && $0.source == .unpacked }
+            .map(\.id)
+    }
+
     func updateDebugMonitoring() {
-        let shouldMonitor = !ExtensionEventPush.shared.listeners(for: Self.debugEvent).isEmpty
+        let shouldMonitor = !debugListeners().isEmpty
         guard shouldMonitor != isDebugMonitoring else { return }
         isDebugMonitoring = shouldMonitor
         for tab in BrowserState.shared.allTabs where tab.browser === BrowserState.shared && !(tab.browser?.isPrivate ?? true) {
@@ -193,7 +204,7 @@ final class ExtensionDNR {
     func handleResourceLoad(webView: WKWebView, resourceLoad: NSObject, request: NSURLRequest) {
         guard let url = request.url, let scheme = url.scheme?.lowercased(),
               scheme == "http" || scheme == "https" else { return }
-        let listeners = ExtensionEventPush.shared.listeners(for: Self.debugEvent)
+        let listeners = debugListeners()
         guard !listeners.isEmpty else { return }
         let allTabs = BrowserState.shared.allTabs
         guard let tabIndex = allTabs.firstIndex(where: { $0.webView === webView }),
