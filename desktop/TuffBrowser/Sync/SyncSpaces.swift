@@ -663,9 +663,11 @@ enum ZenTheme {
     static func hex(_ theme: Any?) -> String? {
         guard let theme = theme as? [String: Any], let dots = theme["gradientColors"] as? [[String: Any]] else { return nil }
         let dot = dots.first { $0["isPrimary"] as? Bool == true } ?? dots.first
+        // Clamped: `Int(_:)` traps on a number out of range, and this comes from the server.
         let rgb = (dot?["c"] as? [Any] ?? []).compactMap { ($0 as? NSNumber)?.doubleValue }
+            .map { $0.isFinite ? Int(min(max($0, 0), 255).rounded()) : 0 }
         guard rgb.count >= 3 else { return nil }
-        return String(format: "#%02X%02X%02X", Int(rgb[0].rounded()), Int(rgb[1].rounded()), Int(rgb[2].rounded()))
+        return String(format: "#%02X%02X%02X", rgb[0], rgb[1], rgb[2])
     }
 
     static func theme(hex: String) -> [String: Any]? {

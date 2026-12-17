@@ -194,6 +194,8 @@ final class SidebarSyncTests: XCTestCase {
         XCTAssertEqual(ZenIcons.zen(forSymbol: "graduationcap.fill"), "chrome://browser/skin/zen-icons/selectable/school.svg")
         XCTAssertNil(ZenIcons.symbol(forZen: "🍕"))
         XCTAssertEqual(ZenTheme.hex(ZenTheme.theme(hex: "#3E5266")), "#3E5266")
+        // Out-of-range numbers from the server are clamped, not a crash.
+        XCTAssertEqual(ZenTheme.hex(["gradientColors": [["c": [1e300, -5, 128.4]]]]), "#FF0080")
     }
 
     /// Spaces sync plans from a snapshot taken before it waits; it applies only if the sidebar
