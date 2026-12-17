@@ -676,10 +676,12 @@ struct ScreenshotEditor: View {
         session.endTextEditing()
         guard let png = session.pngData else { return }
         let folder = AppSettings.shared.downloads.folder
-        var url = folder.appendingPathComponent(session.filename)
+        let filename = session.filename
+        var url = folder.appendingPathComponent(filename)
         var n = 2
         while FileManager.default.fileExists(atPath: url.path) {
-            url = folder.appendingPathComponent(session.filename.replacingOccurrences(of: ".png", with: " \(n).png"))
+            // Numbered before the extension only: a page title can have ".png" in it too.
+            url = folder.appendingPathComponent("\((filename as NSString).deletingPathExtension) \(n).png")
             n += 1
         }
         do {
