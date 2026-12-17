@@ -229,14 +229,20 @@ struct ImportPage: View {
     }
 
     private func importPasswordsCSV() {
+        if let status = Self.importPasswordsCSV(into: state) { fileImportStatus = status }
+    }
+
+    /// Asks for a CSV export of passwords and adds them to the current profile's. Says what it
+    /// did, or nil when no file was picked. (Settings › Import and the welcome screen.)
+    static func importPasswordsCSV(into state: BrowserState) -> String? {
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [.commaSeparatedText, .plainText]
         panel.allowsMultipleSelection = false
         guard panel.runModal() == .OK, let url = panel.url,
-              let text = try? String(contentsOf: url, encoding: .utf8) else { return }
+              let text = try? String(contentsOf: url, encoding: .utf8) else { return nil }
         let profileID = state.bookmarksProfileID ?? state.currentProfile.id
         let added = PasswordStore.shared.importCSV(text, profile: profileID)
-        fileImportStatus = added == 0
+        return added == 0
             ? "No new passwords found in \(url.lastPathComponent)."
             : "Imported \(added) \(added == 1 ? "password" : "passwords") into “\(state.currentProfile.name)”."
     }

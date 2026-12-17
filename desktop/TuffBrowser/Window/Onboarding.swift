@@ -11,7 +11,7 @@ final class Onboarding {
     static let shared = Onboarding()
 
     enum Step: Int, CaseIterable {
-        case welcome, importData, tabs, spaces, appearance, search, privacy, finish
+        case welcome, importData, tabs, spaces, appearance, search, privacy, passwords, finish
 
         var title: String {
             switch self {
@@ -22,6 +22,7 @@ final class Onboarding {
             case .appearance: "Appearance"
             case .search: "Search Engine"
             case .privacy: "Privacy"
+            case .passwords: "Passwords & Autofill"
             case .finish: "Finish Setup"
             }
         }
@@ -181,6 +182,7 @@ private struct OnboardingCard: View {
         case .appearance: OnboardingPage(step: step) { AppearanceChoice() }
         case .search: OnboardingPage(step: step) { SearchChoice() }
         case .privacy: OnboardingPage(step: step) { PrivacyChoice() }
+        case .passwords: OnboardingPage(step: step) { PasswordsChoice() }
         case .finish: OnboardingPage(step: step) { FinishChoice() }
         }
     }
@@ -1284,6 +1286,150 @@ private struct Advert: View {
                 .padding(5)
         }
         .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+    }
+}
+
+// MARK: - Passwords and autofill
+
+private struct PasswordsChoice: View {
+    @Environment(AppSettings.self) private var settings
+    @Environment(BrowserState.self) private var state
+    @State private var csvStatus: String?
+
+    var body: some View {
+        @Bindable var settings = settings
+        VStack(alignment: .leading, spacing: 16) {
+            SettingsGroup(footer: "Saved passwords, addresses and cards are encrypted on this Mac. Cards are filled only after Touch ID, and never their security code.") {
+                SwitchRow(title: "Save and fill passwords", symbol: "key.fill", isOn: $settings.privacy.passwords)
+                SettingsRow(
+                    title: "Import passwords from a file",
+                    detail: csvStatus ?? "A CSV export from another browser, 1Password or Bitwarden.",
+                    symbol: csvStatus == nil ? "square.and.arrow.down" : "checkmark.circle.fill"
+                ) {
+                    Button("Choose File…") {
+                        if let status = ImportPage.importPasswordsCSV(into: state) { withAnimation(Motion.snappy) { csvStatus = status } }
+                    }
+                    .buttonStyle(TuffButtonStyle())
+                }
+                SwitchRow(
+                    title: "Fill in addresses",
+                    detail: "Your name, email, phone and address in forms, from the ones you save and your Me card.",
+                    symbol: "person.crop.circle",
+                    isOn: Binding(
+                        get: { settings.privacy.contactAutofill },
+                        set: { enabled in
+                            settings.privacy.contactAutofill = enabled
+                            if enabled, settings.privacy.contactsMeCard, ContactAutofill.shared.authorizationStatus == .notDetermined {
+                                ContactAutofill.shared.requestAccess { granted in settings.privacy.contactsMeCard = granted }
+                            }
+                        }
+                    )
+                )
+            }
+
+            SettingsGroup(title: "Use a password manager?") {
+                HStack(spacing: 8) {
+                    ForEach(ExtensionOffer.passwordManagers.sorted { $0.appInstalled && !$1.appInstalled }) { offer in
+                        ExtensionOfferTile(offer: offer)
+                    }
+                }
+                .padding(8)
+            }
+        }
+    }
+}
+
+// MARK: - Extensions
+
+/// An extension from the Chrome Web Store that the welcome screen can add in one click.
+struct ExtensionOffer: Identifiable {
+    let name: String
+    /// Its Chrome Web Store ID.
+    let chromeID: String
+    let symbol: String
+    let colorHex: String
+    /// Its Mac app, whose icon stands in for the extension's when it's installed.
+    var appBundleID: String?
+    var id: String { chromeID }
+
+    var appURL: URL? { appBundleID.flatMap { NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0) } }
+    var appInstalled: Bool { appURL != nil }
+
+    static let passwordManagers: [ExtensionOffer] = [
+        ExtensionOffer(name: "1Password", chromeID: "aeblfdkhhhdcdjpifhhbdiojplfjncoa", symbol: "lock.fill", colorHex: "#1A8CFF", appBundleID: "com.1password.1password"),
+        ExtensionOffer(name: "Bitwarden", chromeID: "nngceckbapebfimnlniiiahkandclblb", symbol: "shield.fill", colorHex: "#175DDC", appBundleID: "com.bitwarden.desktop"),
+        ExtensionOffer(name: "Proton Pass", chromeID: "ghmbeldphafepmbegfdlkpapadhbakde", symbol: "key.fill", colorHex: "#6D4AFF", appBundleID: "me.proton.pass.electron"),
+    ]
+}
+
+/// An extension's icon and name with an Add button, which becomes a tick once it's installed.
+private struct ExtensionOfferTile: View {
+    let offer: ExtensionOffer
+    var detail: String?
+    @State private var adding = false
+    @State private var hovering = false
+
+    var body: some View {
+        let installed = ExtensionManager.shared.record(store: "chrome", id: offer.chromeID) != nil
+        VStack(spacing: 6) {
+            icon
+            Text(offer.name)
+                .font(.system(size: 12.5, weight: .semibold))
+                .lineLimit(1)
+            if let detail {
+                Text(detail)
+                    .font(.system(size: 11))
+                    .foregroundStyle(.primary.opacity(0.5))
+                    .multilineTextAlignment(.center)
+                    .lineLimit(2, reservesSpace: true)
+            }
+            Group {
+                if installed {
+                    Label("Added", systemImage: "checkmark.circle.fill")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(.primary.opacity(0.55))
+                } else if adding {
+                    ProgressView().controlSize(.small)
+                } else {
+                    Button("Add") { add() }
+                        .buttonStyle(TuffButtonStyle())
+                }
+            }
+            .frame(height: 26)
+            .padding(.top, 2)
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 10)
+        .frame(maxWidth: .infinity)
+        .background(RoundedRectangle(cornerRadius: 11, style: .continuous).fill(.primary.opacity(hovering ? 0.06 : 0.035)))
+        .onHover { hovering = $0 }
+        .animation(Motion.snappy, value: installed)
+        .animation(Motion.snappy, value: adding)
+    }
+
+    @ViewBuilder private var icon: some View {
+        if let app = offer.appURL {
+            Image(nsImage: NSWorkspace.shared.icon(forFile: app.path))
+                .resizable()
+                .interpolation(.high)
+                .frame(width: 30, height: 30)
+        } else {
+            Image(systemName: offer.symbol)
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(.white)
+                .frame(width: 28, height: 28)
+                .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Color(nsColor: NSColor(hex: offer.colorHex)).gradient))
+                .padding(1)
+        }
+    }
+
+    private func add() {
+        adding = true
+        Task { @MainActor in
+            // Asks first, on Tuff's card, with what the extension can do.
+            await ExtensionManager.shared.installNow(.chrome(id: offer.chromeID))
+            adding = false
+        }
     }
 }
 
