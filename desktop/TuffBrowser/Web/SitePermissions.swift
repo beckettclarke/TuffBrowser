@@ -127,14 +127,20 @@ final class SitePermissions {
     @ObservationIgnored private let file = Paths.appSupport.appendingPathComponent("site-permissions.json")
 
     private init() {
-        guard let list = DataFile.loadList(Entry.self, from: file).value else { return }
+        guard var list = DataFile.loadList(Entry.self, from: file).value else { return }
+        // Bare hosts first, so an old camera + microphone answer is compared with answers of the
+        // same site below, whichever form they were saved in.
+        for index in list.indices where !list[index].origin.contains("://") {
+            list[index].origin = "https://" + list[index].origin.lowercased()
+        }
         var migrated = false
-        for var entry in list {
-            if !entry.origin.contains("://") { entry.origin = "https://" + entry.origin.lowercased() }
+        for entry in list {
             // Camera + microphone used to be one answer; each is now set on its own.
             if entry.kind == .cameraAndMicrophone {
                 migrated = true
-                for part in entry.kind.parts where !list.contains(where: { $0.origin == entry.origin && $0.kind == part }) {
+                for part in entry.kind.parts
+                where !list.contains(where: { $0.origin == entry.origin && $0.kind == part })
+                    && !saved.contains(where: { $0.origin == entry.origin && $0.kind == part }) {
                     saved.append(Entry(origin: entry.origin, kind: part, granted: entry.granted))
                 }
                 continue
