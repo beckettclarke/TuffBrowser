@@ -299,11 +299,20 @@ final class SidePanelManager {
     }
 
     private func perform(_ op: String, args: [String: Any], id: String, context: WKWebExtensionContext) throws -> Any? {
+        // The shim offers both APIs to every extension; only one that asked for a panel (the
+        // `sidePanel` permission, `side_panel` or `sidebar_action`) may have one.
+        guard declared(id) != nil else {
+            throw BridgeError("This extension has no side panel: it needs the “sidePanel” permission.")
+        }
         let tab = try tab(args)
         switch op {
         // Both APIs.
         case "open":
-            if let tab, tab !== browser.selectedTab { browser.select(tab) }
+            if let tab, tab !== browser.selectedTab {
+                // Only switch tabs for a panel that will show there.
+                guard url(for: id, tab: tab) != nil else { throw BridgeError("No active side panel for this extension.") }
+                browser.select(tab)
+            }
             guard open(id) else { throw BridgeError("No active side panel for this extension.") }
             return nil
         case "close":
