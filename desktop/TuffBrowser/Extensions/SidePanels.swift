@@ -411,9 +411,19 @@ final class SidePanelHost: NSObject, WKNavigationDelegate, WKUIDelegate {
             decisionHandler(.download)
             return
         }
-        guard let url = navigationAction.request.url, navigationAction.targetFrame?.isMainFrame ?? true,
-              !ExtensionManager.isExtensionPage(url),
-              !["about", "blob", "data"].contains(url.scheme ?? "") else {
+        guard let url = navigationAction.request.url, navigationAction.targetFrame?.isMainFrame ?? true else {
+            decisionHandler(.allow)
+            return
+        }
+        // Only its own extension's pages: the panel's permission cards name that extension and
+        // remember the answer for the page's origin, so another's page would be granted under its name.
+        if ExtensionManager.isExtensionPage(url) {
+            let manager = ExtensionManager.shared
+            let own = manager.contexts[extensionID].map { manager.context(forPage: url) === $0 } ?? false
+            decisionHandler(own ? .allow : .cancel)
+            return
+        }
+        guard !["about", "blob", "data"].contains(url.scheme ?? "") else {
             decisionHandler(.allow)
             return
         }
