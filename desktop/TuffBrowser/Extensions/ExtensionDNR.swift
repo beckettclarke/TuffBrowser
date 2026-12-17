@@ -120,10 +120,9 @@ final class ExtensionDNR {
 
     init(file: URL = Paths.appSupport.appendingPathComponent("extension-dnr-disabled.json")) {
         self.file = file
-        if let data = try? Data(contentsOf: file),
-           let decoded = try? JSONDecoder().decode([String: [String: [Int]]].self, from: data) {
-            disabled = decoded
-        }
+        // A damaged file is set aside rather than saved over: the ruleset files were already
+        // rewritten without the disabled rules, and only this list says which they were.
+        disabled = DataFile.load([String: [String: [Int]]].self, from: file).value ?? [:]
     }
 
     private func save() {

@@ -24,11 +24,9 @@ final class ExtensionEventPush {
     private var held: [String: [(event: String, args: [Any], extra: [String: Any])]] = [:]
 
     private init() {
-        if let data = try? Data(contentsOf: subscriptionsFile),
-           let decoded = try? JSONDecoder().decode([String: [String]].self, from: data) {
-            for (id, events) in decoded where !events.isEmpty {
-                savedSubscriptions[id] = Set(events)
-            }
+        let decoded = DataFile.load([String: [String]].self, from: subscriptionsFile).value ?? [:]
+        for (id, events) in decoded where !events.isEmpty {
+            savedSubscriptions[id] = Set(events)
         }
     }
 
