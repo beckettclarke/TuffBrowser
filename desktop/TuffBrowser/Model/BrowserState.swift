@@ -124,8 +124,14 @@ final class BrowserState {
     var screenshotProgress: Double?
     /// A captured screenshot open in the editor.
     var screenshot: ScreenshotSession?
-    /// The background tab most recently paused via the sidebar media mini player (so Resume stays handy).
+    /// The tab whose media last stopped, kept in the sidebar's media card (paused, with Play) so it
+    /// doesn't vanish the moment it's paused, however it was paused (the card, media keys, the page).
+    /// Cleared by the card's ✕, or after `pausedMediaLifetime` paused.
     var pausedMediaTabID: UUID?
+    /// When each tab started playing, so a sound of a few seconds (a chat ping) doesn't earn a card.
+    @ObservationIgnored private var mediaStartedAt: [UUID: Date] = [:]
+    @ObservationIgnored private var pausedMediaExpiry: DispatchWorkItem?
+    private static let pausedMediaLifetime: TimeInterval = 10 * 60
     /// Tabs currently highlighted together via ⌘-click or ⇧-click for bulk close/pin/move/drag.
     var multiSelectedTabIDs: Set<UUID> = []
     @ObservationIgnored private var multiSelectionAnchorID: UUID?
@@ -2125,6 +2131,7 @@ final class BrowserState {
 
     func tabDidChange(_ tab: Tab, properties: WKWebExtension.TabChangedProperties) {
         ext?.didChange(tab, properties: properties)
+        if properties.contains(.playingAudio) { mediaPlaybackDidChange(in: tab) }
         if tab === selectedTab, properties.contains(.title) { updateWindowTitle() }
         if properties.contains(.URL) {
             if tab === selectedTab { updateHandoff() }
@@ -2132,6 +2139,26 @@ final class BrowserState {
         } else if properties.contains(.title), tab.homeURL != nil {
             scheduleTitleSave()
         }
+    }
+
+    /// Keeps a tab whose media stops in the media card for a while, unless it only played a moment.
+    private func mediaPlaybackDidChange(in tab: Tab) {
+        if tab.isPlayingAudio {
+            mediaStartedAt[tab.id] = Date()
+            if pausedMediaTabID == tab.id { pausedMediaExpiry?.cancel() }
+            return
+        }
+        let started = mediaStartedAt.removeValue(forKey: tab.id)
+        let playedAWhile = started.map { Date().timeIntervalSince($0) >= 5 } ?? false
+        guard tab.isAwake, playedAWhile || pausedMediaTabID == tab.id else { return }
+        pausedMediaTabID = tab.id
+        pausedMediaExpiry?.cancel()
+        let expiry = DispatchWorkItem { [weak self, weak tab] in
+            guard let self, let tab, self.pausedMediaTabID == tab.id, !tab.isPlayingAudio else { return }
+            self.pausedMediaTabID = nil
+        }
+        pausedMediaExpiry = expiry
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.pausedMediaLifetime, execute: expiry)
     }
 
     func tabDidNavigate(_ tab: Tab) {
