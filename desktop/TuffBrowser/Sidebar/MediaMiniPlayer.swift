@@ -14,69 +14,76 @@ struct MediaMiniPlayer: View {
     var body: some View {
         if let tab = activeBackgroundMediaTab {
             let info = nowPlaying.tabID == tab.id ? nowPlaying.info : nil
-            HStack(spacing: 8) {
-                Button {
-                    state.select(tab)
-                } label: {
-                    HStack(spacing: 8) {
-                        if let info {
-                            NowPlayingArtwork(tab: tab, image: nowPlaying.artwork)
-                            VStack(alignment: .leading, spacing: 1) {
-                                Text(info.title)
-                                    .font(.system(size: 12, weight: .medium))
-                                    .foregroundStyle(.primary.opacity(0.92))
-                                    .lineLimit(1)
-                                    .truncationMode(.tail)
-                                if let subtitle = info.subtitle {
-                                    Text(subtitle)
+            let controls = nowPlaying.tabID == tab.id ? nowPlaying.controls : MediaControls()
+            VStack(spacing: 4) {
+                HStack(spacing: 8) {
+                    Button {
+                        state.select(tab)
+                    } label: {
+                        HStack(spacing: 8) {
+                            if let info {
+                                NowPlayingArtwork(tab: tab, image: nowPlaying.artwork)
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text(info.title)
+                                        .font(.system(size: 12, weight: .medium))
+                                        .foregroundStyle(.primary.opacity(0.92))
+                                        .lineLimit(1)
+                                        .truncationMode(.tail)
+                                    if let subtitle = info.subtitle {
+                                        Text(subtitle)
+                                            .font(.system(size: 10.5))
+                                            .foregroundStyle(.primary.opacity(0.5))
+                                            .lineLimit(1)
+                                            .truncationMode(.tail)
+                                    }
+                                }
+                            } else {
+                                TabIcon(tab: tab, size: 16)
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text(tab.displayTitle)
+                                        .font(.system(size: 12, weight: .medium))
+                                        .foregroundStyle(.primary.opacity(0.92))
+                                        .lineLimit(1)
+                                        .truncationMode(.tail)
+                                    Text(tab.url?.displayHost ?? "Playing")
                                         .font(.system(size: 10.5))
                                         .foregroundStyle(.primary.opacity(0.5))
                                         .lineLimit(1)
                                         .truncationMode(.tail)
                                 }
                             }
-                        } else {
-                            TabIcon(tab: tab, size: 16)
-                            VStack(alignment: .leading, spacing: 1) {
-                                Text(tab.displayTitle)
-                                    .font(.system(size: 12, weight: .medium))
-                                    .foregroundStyle(.primary.opacity(0.92))
-                                    .lineLimit(1)
-                                    .truncationMode(.tail)
-                                Text(tab.url?.displayHost ?? "Playing")
-                                    .font(.system(size: 10.5))
-                                    .foregroundStyle(.primary.opacity(0.5))
-                                    .lineLimit(1)
-                                    .truncationMode(.tail)
-                            }
+                            Spacer(minLength: 2)
                         }
-                        Spacer(minLength: 2)
+                        .contentShape(Rectangle())
                     }
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .help("Switch to \(tab.displayTitle)")
+                    .buttonStyle(.plain)
+                    .help("Switch to \(tab.displayTitle)")
 
-                IconButton(
-                    symbol: tab.isPlayingAudio ? "pause.fill" : "play.fill",
-                    size: 11, side: 24,
-                    help: tab.isPlayingAudio ? "Pause" : "Play"
-                ) {
-                    togglePlayback(in: tab)
-                }
-
-                IconButton(
-                    symbol: tab.isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill",
-                    size: 11, side: 24,
-                    help: tab.isMuted ? "Unmute" : "Mute"
-                ) {
-                    tab.setMuted(!tab.isMuted)
-                }
-
-                if !tab.isPlayingAudio {
-                    IconButton(symbol: "xmark", size: 9, weight: .bold, side: 20, help: "Dismiss") {
-                        state.pausedMediaTabID = nil
+                    IconButton(
+                        symbol: tab.isPlayingAudio ? "pause.fill" : "play.fill",
+                        size: 11, side: 24,
+                        help: tab.isPlayingAudio ? "Pause" : "Play"
+                    ) {
+                        togglePlayback(in: tab)
                     }
+
+                    IconButton(
+                        symbol: tab.isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill",
+                        size: 11, side: 24,
+                        help: tab.isMuted ? "Unmute" : "Mute"
+                    ) {
+                        tab.setMuted(!tab.isMuted)
+                    }
+
+                    if !tab.isPlayingAudio {
+                        IconButton(symbol: "xmark", size: 9, weight: .bold, side: 20, help: "Dismiss") {
+                            state.pausedMediaTabID = nil
+                        }
+                    }
+                }
+                if hovering, !controls.isEmpty {
+                    MediaControlsRow(reader: nowPlaying, tab: tab, controls: controls)
+                        .transition(.opacity.combined(with: .move(edge: .top)))
                 }
             }
             .padding(.horizontal, 10)
@@ -96,6 +103,7 @@ struct MediaMiniPlayer: View {
             .padding(.horizontal, 10)
             .padding(.bottom, 6)
             .onHover { hovering = $0 }
+            .animation(Motion.snappy, value: hovering)
             .transition(.move(edge: .bottom).combined(with: .opacity))
             .task(id: tab.id) { await nowPlaying.follow(tab) }
         }
@@ -176,6 +184,40 @@ struct NowPlayingInfo: Equatable, Decodable {
     }
 }
 
+/// The previous / next buttons the card can offer for what's playing: the page's own track
+/// buttons when it has them (Spotify, YouTube Music), else 10-second skips.
+struct MediaControls: Equatable {
+    enum Control: Equatable {
+        case action(String, seconds: Double)
+        case skip(Double)
+
+        /// The Media Session action to ask the page for, if any.
+        var action: String? { if case .action(let name, _) = self { name } else { nil } }
+        /// How far to move the `<audio>` / `<video>` itself when the page has no handler.
+        var seconds: Double {
+            switch self {
+            case .action(_, let seconds), .skip(let seconds): seconds
+            }
+        }
+    }
+
+    var previous: Control?
+    var next: Control?
+
+    init() {}
+
+    init(actions: Set<String>, seekable: Bool) {
+        if actions.contains("previoustrack") { previous = .action("previoustrack", seconds: 0) }
+        else if actions.contains("seekbackward") { previous = .action("seekbackward", seconds: -10) }
+        else if seekable { previous = .skip(-10) }
+        if actions.contains("nexttrack") { next = .action("nexttrack", seconds: 0) }
+        else if actions.contains("seekforward") { next = .action("seekforward", seconds: 10) }
+        else if seekable { next = .skip(10) }
+    }
+
+    var isEmpty: Bool { previous == nil && next == nil }
+}
+
 /// How far through the song or video the page is.
 struct MediaProgress: Equatable {
     let elapsed: Double
@@ -192,9 +234,12 @@ final class NowPlayingReader {
     private(set) var tabID: UUID?
     private(set) var info: NowPlayingInfo?
     private(set) var artwork: NSImage?
-    /// Read only by `MediaProgressLine`, so the card itself doesn't redraw every second.
+    /// Read only by `MediaProgressLine` and `MediaControlsRow`, so the card itself doesn't redraw every second.
     private(set) var progress: MediaProgress?
+    private(set) var controls = MediaControls()
     @ObservationIgnored private var artworkURL: URL?
+    /// The frame the page's player answered from (nil: the main frame).
+    @ObservationIgnored private var playerFrame: WKFrameInfo?
 
     private struct Snapshot: Decodable {
         struct Position: Decodable {
@@ -206,6 +251,10 @@ final class NowPlayingReader {
 
         let metadata: NowPlayingInfo?
         let progress: Position?
+        /// The Media Session actions the page handles (`nexttrack`, `seekbackward`…).
+        let actions: [String]
+        /// Whether there's an `<audio>` / `<video>` in the document to skip through.
+        let seekable: Bool
     }
 
     /// Runs in the page's world: the position the page last gave `setPositionState` lives there
@@ -217,13 +266,12 @@ final class NowPlayingReader {
             title: String(m.title), artist: String(m.artist || ''), album: String(m.album || ''),
             artwork: Array.from(m.artwork || []).map(a => ({ src: String(a.src || ''), sizes: String(a.sizes || '') }))
         } : null;
-        let progress = s && typeof s['\(MediaSessionHook.key)'] === 'function' ? s['\(MediaSessionHook.key)']() : null;
-        if (!progress) {
-            const media = Array.from(document.querySelectorAll('video, audio')).filter(e => isFinite(e.duration) && e.duration > 0);
-            const e = media.find(e => !e.paused && !e.ended) || media.find(e => e.currentTime > 0);
-            if (e) progress = { duration: e.duration, position: e.currentTime, age: 0 };
-        }
-        return JSON.stringify({ metadata, progress });
+        const hook = s && typeof s['\(MediaSessionHook.key)'] === 'function' ? s['\(MediaSessionHook.key)']() : null;
+        let progress = hook && hook.progress;
+        const media = Array.from(document.querySelectorAll('video, audio')).filter(e => isFinite(e.duration) && e.duration > 0);
+        const element = media.find(e => !e.paused && !e.ended) || media.find(e => e.currentTime > 0);
+        if (!progress && element) progress = { duration: element.duration, position: element.currentTime, age: 0 };
+        return JSON.stringify({ metadata, progress, actions: hook ? hook.actions : [], seekable: !!element });
     })()
     """
 
@@ -234,6 +282,8 @@ final class NowPlayingReader {
             artwork = nil
             artworkURL = nil
             progress = nil
+            controls = MediaControls()
+            playerFrame = nil
         }
         while !Task.isCancelled {
             await refresh(from: tab)
@@ -246,14 +296,20 @@ final class NowPlayingReader {
         var frames: [WKFrameInfo?] = [nil]
         if let frame = tab.mediaFrame, !frame.isMainFrame { frames.append(frame) }
         var found: Snapshot?
+        var foundFrame: WKFrameInfo?
         for frame in frames {
-            if let read = await Self.read(webView, frame: frame), read.metadata != nil || read.progress != nil {
+            if let read = await Self.read(webView, frame: frame),
+               read.metadata != nil || read.progress != nil || !read.actions.isEmpty {
                 found = read
+                foundFrame = frame
                 break
             }
         }
         guard !Task.isCancelled, tabID == tab.id else { return }
+        playerFrame = foundFrame
         if found?.metadata != info { info = found?.metadata }
+        let available = found.map { MediaControls(actions: Set($0.actions), seekable: $0.seekable) } ?? MediaControls()
+        if available != controls { controls = available }
         let position = found?.progress.map { p in
             MediaProgress(elapsed: p.position + (tab.isPlayingAudio ? p.age / 1000 : 0), duration: p.duration)
         }
@@ -267,6 +323,29 @@ final class NowPlayingReader {
         if artworkURL == url { artwork = image }
     }
 
+    /// Presses previous / next (or skips 10 seconds), then reads the page again so the new song shows.
+    func perform(_ control: MediaControls.Control, in tab: Tab) {
+        guard let webView = tab.webView, tabID == tab.id else { return }
+        let body = """
+        const s = navigator.mediaSession, run = s && s['\(MediaSessionHook.key)'];
+        if (action && typeof run === 'function' && run.call(s, action)) return true;
+        if (!delta) return false;
+        const media = Array.from(document.querySelectorAll('video, audio')).filter(e => isFinite(e.duration) && e.duration > 0);
+        const e = media.find(e => !e.paused && !e.ended) || media.find(e => e.currentTime > 0) || media[0];
+        if (!e) return false;
+        e.currentTime = Math.min(Math.max(e.currentTime + delta, 0), e.duration);
+        return true;
+        """
+        let arguments: [String: Any] = ["action": control.action ?? "", "delta": control.seconds]
+        webView.callAsyncJavaScript(body, arguments: arguments, in: playerFrame, in: .page) { [weak self, weak tab] _ in
+            Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(350))
+                guard let self, let tab, self.tabID == tab.id else { return }
+                await self.refresh(from: tab)
+            }
+        }
+    }
+
     private static func read(_ webView: WKWebView, frame: WKFrameInfo?) async -> Snapshot? {
         await withCheckedContinuation { continuation in
             webView.evaluateJavaScript(script, in: frame, in: .page) { result in
@@ -278,6 +357,51 @@ final class NowPlayingReader {
                 continuation.resume(returning: snapshot)
             }
         }
+    }
+}
+
+/// Shown while the pointer is over the card: previous / next (or 10-second skips) between the
+/// time played and the time left.
+private struct MediaControlsRow: View {
+    let reader: NowPlayingReader
+    let tab: Tab
+    let controls: MediaControls
+
+    var body: some View {
+        let progress = reader.tabID == tab.id ? reader.progress : nil
+        HStack(spacing: 0) {
+            Text(progress.map { Self.time($0.elapsed) } ?? "")
+                .frame(maxWidth: .infinity, alignment: .leading)
+            HStack(spacing: 14) {
+                button(controls.previous, forward: false)
+                button(controls.next, forward: true)
+            }
+            Text(progress.map { "-" + Self.time(max($0.duration - $0.elapsed, 0)) } ?? "")
+                .frame(maxWidth: .infinity, alignment: .trailing)
+        }
+        .font(.system(size: 10).monospacedDigit())
+        .foregroundStyle(.primary.opacity(0.5))
+        .padding(.bottom, 2)
+    }
+
+    private func button(_ control: MediaControls.Control?, forward: Bool) -> some View {
+        let symbol: String
+        let help: String
+        switch control?.action {
+        case "previoustrack": (symbol, help) = ("backward.fill", "Previous")
+        case "nexttrack": (symbol, help) = ("forward.fill", "Next")
+        default:
+            (symbol, help) = forward ? ("goforward.10", "Forward 10 Seconds") : ("gobackward.10", "Back 10 Seconds")
+        }
+        return IconButton(symbol: symbol, size: 12, side: 26, help: help, disabled: control == nil) {
+            if let control { reader.perform(control, in: tab) }
+        }
+    }
+
+    private static func time(_ seconds: Double) -> String {
+        let total = Int(seconds.isFinite ? max(seconds, 0) : 0)
+        let (hours, minutes, secs) = (total / 3600, total / 60 % 60, total % 60)
+        return hours > 0 ? String(format: "%d:%02d:%02d", hours, minutes, secs) : String(format: "%d:%02d", minutes, secs)
     }
 }
 
