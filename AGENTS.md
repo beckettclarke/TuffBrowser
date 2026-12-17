@@ -309,6 +309,20 @@ Examples:
   ahead of the page's requests, so the first load is already signed in (checked: no reload needed). Sites set
   to clear at quit are left out; Incognito keeps nothing.
 
+## Speech recognition
+
+- `Web/PageSpeech.swift` replaces `SpeechRecognition` / `webkitSpeechRecognition` in main frames of secure pages
+  and in extension pages (TuffAgent's voice input): a page-world class that talks to the `tuffSpeech` handler, and
+  `SpeechSession`, which feeds `SFSpeechRecognizer` (on-device when the language allows). Continuous mode splits
+  phrases on a 1 s pause, each its own result, as Chrome does. Subframes keep WebKit's.
+- Why: WebKit opens the microphone through the voice-processing unit. Its first start in a run took 0.9–1.4 s
+  before audio (0.4–0.6 s now), turned all other audio down to 18%, put AirPods in call mode, and always used the
+  Mac's default input. `Web/MicrophoneCapture.swift` is a plain AUHAL unit on the device chosen in Settings →
+  Websites → Speech to text (`PrivacySettings.speechMicrophones`, `Support/Microphones.swift`): first connected wins.
+  AVCaptureSession was measured at 2–6 s to start and AVAudioEngine can't follow a headset's rate change; don't swap.
+- Debug: `speechmic [uid,system,…]` sets the order and logs the devices; `TUFF_SPEECH_TEST_FILE=<audio file>` makes
+  recognitions hear that file instead of the microphone (results without making a sound).
+
 ## Backup & Restore
 
 - `Backup/Backup.swift` + Settings → Backup & Restore (`Settings/BackupSettings.swift`): one `.tuffbackup`

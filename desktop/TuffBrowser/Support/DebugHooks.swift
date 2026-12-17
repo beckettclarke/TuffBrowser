@@ -1422,6 +1422,16 @@ enum DebugHooks {
                 run(rest2)
             }
             return
+        case "speechmic":
+            // speechmic [uid,uid,system…] — sets the speech-to-text microphone order (Settings →
+            // Websites → Speech to text), then logs the microphones and the one that would be used.
+            if !argument.isEmpty {
+                AppSettings.shared.privacy.speechMicrophones = argument.split(separator: ",").map {
+                    $0 == SpeechMicrophone.systemID ? .system : SpeechMicrophone(id: String($0), name: String($0))
+                }
+            }
+            let order = AppSettings.shared.privacy.speechMicrophones
+            log("speechmic inputs=\(Microphones.inputs().map { "\($0.name) [\($0.uid)]" }) default=\(Microphones.systemDefault()?.name ?? "-") using=\(Microphones.preferred(order: order)?.name ?? "-")")
         case "engine":
             // engine — what WebKit's process pool is doing for the selected tab.
             if let pool = state.selectedTab?.webView?.configuration.value(forKey: "processPool") as? NSObject {

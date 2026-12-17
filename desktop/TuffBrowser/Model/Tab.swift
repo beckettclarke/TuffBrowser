@@ -35,6 +35,8 @@ final class Tab: NSObject, Identifiable {
     /// Muted capture (`.muted`) still counts: the page holds the device.
     var cameraInUse = false
     var microphoneInUse = false
+    /// WebKit's own microphone state; `microphoneInUse` also counts Tuff's speech recognition (`PageSpeech`).
+    @ObservationIgnored private var webMicrophoneInUse = false
     /// Pop-ups the page tried to open that the pop-up blocker stopped (see `PopupBlocker`).
     /// Cleared when the page changes.
     var blockedPopups: [URL] = []
@@ -654,7 +656,8 @@ final class Tab: NSObject, Identifiable {
         if isPlayingAudio || isLoading || isInPictureInPicture || permissionRequest != nil
             || !dialogWaiters.isEmpty || beforeUnloadShowing || pendingClose != nil
             || ExtensionDebugger.shared.isDebugging(self) { return true }
-        if let webView, webView.cameraCaptureState != .none || webView.microphoneCaptureState != .none { return true }
+        if let webView, webView.cameraCaptureState != .none || webView.microphoneCaptureState != .none
+            || SpeechSessions.shared.isListening(in: webView) { return true }
         return false
     }
 
@@ -840,6 +843,7 @@ final class Tab: NSObject, Identifiable {
             sessionStateDirty = true
         }
         resolvePermission(granted: nil)
+        if let webView { SpeechSessions.shared.stopAll(in: webView) }
         // Dialogs still waiting for the tab to be shown are answered "Cancel".
         let waiters = dialogWaiters
         dialogWaiters.removeAll()
@@ -956,7 +960,10 @@ final class Tab: NSObject, Identifiable {
             },
             view.observe(\.microphoneCaptureState, options: [.initial, .new]) { [weak self] view, _ in
                 let inUse = view.microphoneCaptureState != .none
-                DispatchQueue.main.async { if self?.microphoneInUse != inUse { self?.microphoneInUse = inUse } }
+                DispatchQueue.main.async {
+                    self?.webMicrophoneInUse = inUse
+                    self?.speechStateChanged()
+                }
             },
             view.observe(\.fullscreenState, options: [.new]) { [weak self] view, _ in
                 let state = view.fullscreenState
@@ -967,6 +974,12 @@ final class Tab: NSObject, Identifiable {
             view.addObserver(self, forKeyPath: Self.audioKeyPath, options: [.new], context: nil)
             observingAudio = true
         }
+    }
+
+    /// The microphone indicator: WebKit's capture, or Tuff's speech recognition listening here.
+    func speechStateChanged() {
+        let inUse = webMicrophoneInUse || (webView.map { SpeechSessions.shared.isListening(in: $0) } ?? false)
+        if microphoneInUse != inUse { microphoneInUse = inUse }
     }
 
     /// Shows "{site} is full screen" once the page has the screen, and takes it down when the
@@ -998,6 +1011,7 @@ final class Tab: NSObject, Identifiable {
     /// tracks end, as when the user stops sharing in Chrome or Safari.
     func stopCapture() {
         guard let webView else { return }
+        SpeechSessions.shared.stopAll(in: webView)
         if webView.cameraCaptureState != .none { webView.setCameraCaptureState(.none, completionHandler: nil) }
         if webView.microphoneCaptureState != .none { webView.setMicrophoneCaptureState(.none, completionHandler: nil) }
     }
@@ -1006,6 +1020,7 @@ final class Tab: NSObject, Identifiable {
     func setCaptureMuted(_ muted: Bool) {
         guard let webView else { return }
         let state: WKMediaCaptureState = muted ? .muted : .active
+        SpeechSessions.shared.setMuted(muted, in: webView)
         if webView.cameraCaptureState != .none { webView.setCameraCaptureState(state, completionHandler: nil) }
         if webView.microphoneCaptureState != .none { webView.setMicrophoneCaptureState(state, completionHandler: nil) }
     }
@@ -1013,7 +1028,9 @@ final class Tab: NSObject, Identifiable {
     var captureMuted: Bool {
         guard let webView else { return false }
         let states = [webView.cameraCaptureState, webView.microphoneCaptureState].filter { $0 != .none }
-        return !states.isEmpty && states.allSatisfy { $0 == .muted }
+        let speech = SpeechSessions.shared.isListening(in: webView)
+        if states.isEmpty { return speech && SpeechSessions.shared.isMuted(in: webView) }
+        return states.allSatisfy { $0 == .muted } && (!speech || SpeechSessions.shared.isMuted(in: webView))
     }
 
     override func observeValue(

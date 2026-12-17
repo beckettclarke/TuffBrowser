@@ -1676,6 +1676,8 @@ extension ExtensionManager {
         _ = ExtensionRelatedWebViewGuard.install
         let configuration = (base.copy() as? WKWebViewConfiguration) ?? base
         if let store { configuration.websiteDataStore = store }
+        // Voice input in an extension's pages (TuffAgent's side panel) uses Tuff's speech recognition.
+        PageSpeech.install(into: configuration.userContentController)
         let getter = NSSelectorFromString("_relatedWebView")
         let setter = NSSelectorFromString("_setRelatedWebView:")
         guard configuration.responds(to: getter), configuration.responds(to: setter),

@@ -318,6 +318,9 @@ struct PrivacySettings: Codable, Equatable {
     var globalPrivacyControl = false
     /// Send anonymous usage counts (`Analytics`).
     var shareUsageStats = true
+    /// The microphones speech recognition listens with, first connected one wins (`PageSpeech`,
+    /// `Microphones.preferred`). Empty means the Mac's input.
+    var speechMicrophones: [SpeechMicrophone] = []
 }
 
 extension PrivacySettings {
@@ -345,6 +348,7 @@ extension PrivacySettings {
         regionalFilterLists = try c.decodeIfPresent([String].self, forKey: .regionalFilterLists) ?? d.regionalFilterLists
         globalPrivacyControl = try c.decodeIfPresent(Bool.self, forKey: .globalPrivacyControl) ?? d.globalPrivacyControl
         shareUsageStats = try c.decodeIfPresent(Bool.self, forKey: .shareUsageStats) ?? d.shareUsageStats
+        speechMicrophones = try c.decodeIfPresent([SpeechMicrophone].self, forKey: .speechMicrophones) ?? d.speechMicrophones
     }
 }
 

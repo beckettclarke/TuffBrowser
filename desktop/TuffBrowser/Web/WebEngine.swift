@@ -624,6 +624,7 @@ enum WebEngine {
         ExtensionStoreBridge.install(into: controller)
         PictureInPicture.install(into: controller)
         MediaSessionHook.install(into: controller)
+        PageSpeech.install(into: controller)
         LiveFavicon.install(into: controller)
         WebAppBadge.install(into: controller)
         PopupBlocker.install(into: controller)

@@ -525,7 +525,8 @@ final class SidePanelHost: NSObject, WKNavigationDelegate, WKUIDelegate {
         askPermission(origin: origin, kind: .microphone, then: decisionHandler)
     }
 
-    private func askPermission(origin: WKSecurityOrigin, kind: SitePermissionKind, then decide: @escaping (Bool) -> Void) {
+    /// Also asked for Tuff's speech recognition (`PageSpeech`) in the panel.
+    func askPermission(origin: WKSecurityOrigin, kind: SitePermissionKind, then decide: @escaping (Bool) -> Void) {
         let key = SitePermissions.origin(of: origin)
         if let remembered = SitePermissions.shared.decision(origin: key, kind: kind, incognito: false) {
             decide(remembered)
