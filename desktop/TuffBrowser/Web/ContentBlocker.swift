@@ -447,18 +447,29 @@ final class ContentBlocker {
         request.setValue("Tuff", forHTTPHeaderField: "User-Agent")
         guard let (data, response) = try? await URLSession.shared.data(for: request),
               (response as? HTTPURLResponse)?.statusCode == 200,
-              let text = String(data: data, encoding: .utf8) else { return nil }
+              let text = String(data: data, encoding: .utf8), Self.looksLikeFilterList(text) else { return nil }
         guard depth < 2, text.contains("!#include ") else { return text }
         var out: [String] = []
         for line in text.components(separatedBy: .newlines) {
             if line.hasPrefix("!#include "), let included = URL(string: String(line.dropFirst(10)).trimmingCharacters(in: .whitespaces), relativeTo: url),
-               included.host == url.host, let body = await fetch(included.absoluteURL, depth: depth + 1) {
+               included.host == url.host {
+                // A part that can't be had fails the whole list, so the last full copy is used
+                // instead of one missing that part until the next refresh.
+                guard let body = await fetch(included.absoluteURL, depth: depth + 1) else { return nil }
                 out.append(body)
             } else {
                 out.append(line)
             }
         }
         return out.joined(separator: "\n")
+    }
+
+    /// A 200 that is a web page (a Wi-Fi sign-in page, a CDN's error page) isn't a list: taken
+    /// for one, it would replace the last good copy and switch blocking off until the next refresh.
+    static func looksLikeFilterList(_ text: String) -> Bool {
+        let start = text.prefix(512).drop { $0.isWhitespace || $0 == "\u{FEFF}" }
+        guard !start.isEmpty else { return false }
+        return !start.hasPrefix("<")
     }
 
     @MainActor

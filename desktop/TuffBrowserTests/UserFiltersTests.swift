@@ -19,6 +19,13 @@ final class BlockCounter: NSObject, WKNavigationDelegate {
 /// The user's own filter rules (`UserFilters`): what isn't understood is said so, and their
 /// exceptions undo the built-in lists' rules in WebKit itself, although each list is run on its own.
 final class UserFiltersTests: XCTestCase {
+    func testAWebPageIsNotTakenForAFilterList() {
+        XCTAssertTrue(ContentBlocker.looksLikeFilterList("[Adblock Plus 2.0]\n||ads.example^"))
+        XCTAssertTrue(ContentBlocker.looksLikeFilterList("\u{FEFF}! Title: uBlock filters\n##.ad"))
+        XCTAssertFalse(ContentBlocker.looksLikeFilterList("\n  <!DOCTYPE html><html><body>Sign in to Wi-Fi</body></html>"))
+        XCTAssertFalse(ContentBlocker.looksLikeFilterList(" \n"))
+    }
+
     func testLinesThatArentUnderstoodAreListedWithTheirNumber() {
         let text = """
         ! a comment
