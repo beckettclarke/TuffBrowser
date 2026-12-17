@@ -93,8 +93,9 @@ enum Screenshotter {
     private static let restoreJS = """
     (() => { const s = window.__tuffShot; if (!s) return 0;
       for (const [el, v, p] of s.hidden) { if (v) el.style.setProperty('visibility', v, p); else el.style.removeProperty('visibility'); }
-      document.documentElement.style.scrollBehavior = s.behavior;
+      // Back where it was before smooth scrolling is on again, so the page jumps there.
       window.scrollTo(s.x, s.y);
+      document.documentElement.style.scrollBehavior = s.behavior;
       delete window.__tuffShot; return 1; })()
     """
 
