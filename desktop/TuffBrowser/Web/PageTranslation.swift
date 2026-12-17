@@ -171,9 +171,11 @@ enum PageTranslator {
 
       function watch() {
         if (observer || !document.body || !bridge) return;
+        // At most every half second: a page whose text changes all the time (a clock, a ticker)
+        // would keep putting a debounce off for good.
         observer = new MutationObserver(function () {
-          clearTimeout(timer);
-          timer = setTimeout(function () { try { bridge.postMessage('more'); } catch (e) {} }, 500);
+          if (timer) return;
+          timer = setTimeout(function () { timer = null; try { bridge.postMessage('more'); } catch (e) {} }, 500);
         });
         observer.observe(document.body, { childList: true, subtree: true, characterData: true });
       }
@@ -181,6 +183,7 @@ enum PageTranslator {
       function restore() {
         if (observer) { observer.disconnect(); observer = null; }
         clearTimeout(timer);
+        timer = null;
         originals.forEach(function (value, node) { node.nodeValue = value; });
         if (originalTitle !== null) document.title = originalTitle;
         nodes = []; originals = new Map(); applied = new WeakMap(); originalTitle = null;
