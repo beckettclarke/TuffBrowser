@@ -30,6 +30,14 @@ final class ExtensionEventPush {
         }
     }
 
+    /// Drops what an extension subscribed to in earlier runs: it was uninstalled, or updated and
+    /// its new worker says again what it listens for when it starts (as on a first install).
+    /// Otherwise a listener an update took out would wake the worker for that event forever.
+    func forgetSavedSubscriptions(_ extensionID: String) {
+        guard savedSubscriptions.removeValue(forKey: extensionID) != nil else { return }
+        persistSubscriptions()
+    }
+
     /// Restores an extension's saved event subscriptions when it loads, without starting its relay
     /// or background worker until an event actually arrives (or background load runs after first paint).
     func extensionLoaded(_ extensionID: String, context: WKWebExtensionContext) {

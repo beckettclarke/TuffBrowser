@@ -626,6 +626,7 @@ final class ExtensionManager: NSObject {
         ExtensionCommands.shared.extensionUninstalled(id)
         ExtensionSessionValues.shared.extensionUninstalled(id)
         ExtensionDNR.shared.extensionUninstalled(id)
+        ExtensionEventPush.shared.forgetSavedSubscriptions(id)
         ExtensionSyncStorage.shared.extensionUninstalled(id, keepingSyncedData: MainActor.assumeIsolated { SyncManager.shared.isSignedIn })
         ExtensionGCM.shared.extensionUninstalled(id)
         if record.path == nil {
@@ -1163,6 +1164,7 @@ final class ExtensionManager: NSObject {
         let isUpdate = existing != nil
         iconCache[record.id] = nil
         unload(record.id)
+        if isUpdate { ExtensionEventPush.shared.forgetSavedSubscriptions(record.id) }
         records.removeAll { $0.id == record.id }
         records.append(record)
         saveRecords()
