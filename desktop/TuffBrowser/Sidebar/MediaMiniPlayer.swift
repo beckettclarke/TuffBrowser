@@ -85,6 +85,10 @@ struct MediaMiniPlayer: View {
                 RoundedRectangle(cornerRadius: 10, style: .continuous)
                     .fill(.primary.opacity(hovering ? 0.12 : 0.08))
             )
+            .overlay(alignment: .bottom) {
+                MediaProgressLine(reader: nowPlaying, tabID: tab.id)
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: 10, style: .continuous)
                     .strokeBorder(accent.opacity(tab.isPlayingAudio ? 0.35 : 0.12), lineWidth: 0.5)
@@ -172,24 +176,54 @@ struct NowPlayingInfo: Equatable, Decodable {
     }
 }
 
-/// Keeps the mini player's song, artist and cover up to date while it's on screen. Reads the
-/// page's metadata every couple of seconds (one small script in Tuff's world, nothing injected
-/// into pages), so it costs nothing while no background tab is playing.
+/// How far through the song or video the page is.
+struct MediaProgress: Equatable {
+    let elapsed: Double
+    let duration: Double
+
+    var fraction: Double { duration > 0 ? min(max(elapsed / duration, 0), 1) : 0 }
+}
+
+/// Keeps the mini player's song, artist, cover and position up to date while it's on screen.
+/// Asks the page once a second while it plays (every few seconds while paused), so it costs
+/// nothing while no background tab has media.
 @MainActor @Observable
 final class NowPlayingReader {
     private(set) var tabID: UUID?
     private(set) var info: NowPlayingInfo?
     private(set) var artwork: NSImage?
+    /// Read only by `MediaProgressLine`, so the card itself doesn't redraw every second.
+    private(set) var progress: MediaProgress?
     @ObservationIgnored private var artworkURL: URL?
 
+    private struct Snapshot: Decodable {
+        struct Position: Decodable {
+            let duration: Double
+            let position: Double
+            /// Milliseconds since the page reported `position`.
+            let age: Double
+        }
+
+        let metadata: NowPlayingInfo?
+        let progress: Position?
+    }
+
+    /// Runs in the page's world: the position the page last gave `setPositionState` lives there
+    /// (`MediaSessionHook`). Without one, the playing `<audio>` / `<video>` says where it is.
     private static let script = """
     (() => {
-        const m = navigator.mediaSession && navigator.mediaSession.metadata;
-        if (!m || !m.title) return '';
-        return JSON.stringify({
+        const s = navigator.mediaSession, m = s && s.metadata;
+        const metadata = m && m.title ? {
             title: String(m.title), artist: String(m.artist || ''), album: String(m.album || ''),
             artwork: Array.from(m.artwork || []).map(a => ({ src: String(a.src || ''), sizes: String(a.sizes || '') }))
-        });
+        } : null;
+        let progress = s && typeof s['\(MediaSessionHook.key)'] === 'function' ? s['\(MediaSessionHook.key)']() : null;
+        if (!progress) {
+            const media = Array.from(document.querySelectorAll('video, audio')).filter(e => isFinite(e.duration) && e.duration > 0);
+            const e = media.find(e => !e.paused && !e.ended) || media.find(e => e.currentTime > 0);
+            if (e) progress = { duration: e.duration, position: e.currentTime, age: 0 };
+        }
+        return JSON.stringify({ metadata, progress });
     })()
     """
 
@@ -199,10 +233,11 @@ final class NowPlayingReader {
             info = nil
             artwork = nil
             artworkURL = nil
+            progress = nil
         }
         while !Task.isCancelled {
             await refresh(from: tab)
-            try? await Task.sleep(for: .seconds(2))
+            try? await Task.sleep(for: .seconds(tab.isPlayingAudio ? 1 : 3))
         }
     }
 
@@ -210,13 +245,20 @@ final class NowPlayingReader {
         guard let webView = tab.webView else { return }
         var frames: [WKFrameInfo?] = [nil]
         if let frame = tab.mediaFrame, !frame.isMainFrame { frames.append(frame) }
-        var found: NowPlayingInfo?
+        var found: Snapshot?
         for frame in frames {
-            if let read = await Self.read(webView, frame: frame) { found = read; break }
+            if let read = await Self.read(webView, frame: frame), read.metadata != nil || read.progress != nil {
+                found = read
+                break
+            }
         }
         guard !Task.isCancelled, tabID == tab.id else { return }
-        if found != info { info = found }
-        let url = found?.bestArtworkURL
+        if found?.metadata != info { info = found?.metadata }
+        let position = found?.progress.map { p in
+            MediaProgress(elapsed: p.position + (tab.isPlayingAudio ? p.age / 1000 : 0), duration: p.duration)
+        }
+        if position != progress { progress = position }
+        let url = info?.bestArtworkURL
         guard url != artworkURL else { return }
         artworkURL = url
         artwork = nil
@@ -225,16 +267,37 @@ final class NowPlayingReader {
         if artworkURL == url { artwork = image }
     }
 
-    private static func read(_ webView: WKWebView, frame: WKFrameInfo?) async -> NowPlayingInfo? {
+    private static func read(_ webView: WKWebView, frame: WKFrameInfo?) async -> Snapshot? {
         await withCheckedContinuation { continuation in
-            webView.evaluateJavaScript(script, in: frame, in: WebEngine.scriptWorld) { result in
-                guard case .success(let value) = result, let json = value as? String, !json.isEmpty,
-                      let info = try? JSONDecoder().decode(NowPlayingInfo.self, from: Data(json.utf8)) else {
+            webView.evaluateJavaScript(script, in: frame, in: .page) { result in
+                guard case .success(let value) = result, let json = value as? String,
+                      let snapshot = try? JSONDecoder().decode(Snapshot.self, from: Data(json.utf8)) else {
                     continuation.resume(returning: nil)
                     return
                 }
-                continuation.resume(returning: info)
+                continuation.resume(returning: snapshot)
             }
+        }
+    }
+}
+
+/// A thin line along the bottom of the card showing how far through the song it is.
+private struct MediaProgressLine: View {
+    let reader: NowPlayingReader
+    let tabID: UUID
+    @Environment(\.accent) private var accent
+
+    var body: some View {
+        if reader.tabID == tabID, let progress = reader.progress {
+            GeometryReader { geometry in
+                ZStack(alignment: .leading) {
+                    Rectangle().fill(.primary.opacity(0.08))
+                    Rectangle().fill(accent.opacity(0.85))
+                        .frame(width: geometry.size.width * progress.fraction)
+                }
+            }
+            .frame(height: 2)
+            .transition(.opacity)
         }
     }
 }

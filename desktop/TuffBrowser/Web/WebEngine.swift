@@ -623,6 +623,7 @@ enum WebEngine {
     static func fillUserContent(_ controller: WKUserContentController, dataStore: WKWebsiteDataStore) {
         ExtensionStoreBridge.install(into: controller)
         PictureInPicture.install(into: controller)
+        MediaSessionHook.install(into: controller)
         LiveFavicon.install(into: controller)
         WebAppBadge.install(into: controller)
         PopupBlocker.install(into: controller)
