@@ -477,8 +477,7 @@ final class ExtensionDNR {
             guard file.path.hasPrefix(base + "/") else { continue }
             let backup = file.deletingLastPathComponent().appendingPathComponent(".__tuff_orig_" + file.lastPathComponent)
             let source = FileManager.default.fileExists(atPath: backup.path) ? backup : file
-            guard let data = try? Data(contentsOf: source),
-                  let rules = (try? JSONSerialization.jsonObject(with: data, options: [.json5Allowed])) as? [[String: Any]] else { continue }
+            guard let rules = parsedRuleset(at: source) else { continue }
             let disabledIDs = disabledByRuleset[id] ?? []
             let active = disabledIDs.isEmpty ? rules : rules.filter { rule in
                 guard let ruleID = rule["id"] as? Int else { return true }
@@ -487,6 +486,41 @@ final class ExtensionDNR {
             loaded.append((id, active))
         }
         return loaded
+    }
+
+    /// A ruleset file as parsed, while it stays unchanged: `onRuleMatchedDebug` and
+    /// `testMatchOutcome` would otherwise read and parse it again for every request.
+    private final class ParsedRuleset {
+        let modified: Date?
+        let rules: [[String: Any]]
+        init(modified: Date?, rules: [[String: Any]]) { self.modified = modified; self.rules = rules }
+    }
+
+    private static let parsedRulesets = NSCache<NSString, ParsedRuleset>()
+    /// Compiled `urlFilter` / `regexFilter` patterns (one per rule otherwise, every request).
+    private static let compiledPatterns: NSCache<NSString, NSRegularExpression> = {
+        let cache = NSCache<NSString, NSRegularExpression>()
+        cache.countLimit = 50_000
+        return cache
+    }()
+
+    private static func parsedRuleset(at file: URL) -> [[String: Any]]? {
+        let modified = (try? FileManager.default.attributesOfItem(atPath: file.path))?[.modificationDate] as? Date
+        let key = file.path as NSString
+        if let cached = parsedRulesets.object(forKey: key), cached.modified == modified { return cached.rules }
+        guard let data = try? Data(contentsOf: file),
+              let rules = (try? JSONSerialization.jsonObject(with: data, options: [.json5Allowed])) as? [[String: Any]] else { return nil }
+        parsedRulesets.setObject(ParsedRuleset(modified: modified, rules: rules), forKey: key)
+        return rules
+    }
+
+    private static func compiled(_ pattern: String, caseSensitive: Bool) -> NSRegularExpression? {
+        let key = ((caseSensitive ? "1" : "0") + pattern) as NSString
+        if let cached = compiledPatterns.object(forKey: key) { return cached }
+        let options: NSRegularExpression.Options = caseSensitive ? [] : [.caseInsensitive]
+        guard let regex = try? NSRegularExpression(pattern: pattern, options: options) else { return nil }
+        compiledPatterns.setObject(regex, forKey: key)
+        return regex
     }
 
     // MARK: Condition evaluation
@@ -541,8 +575,7 @@ final class ExtensionDNR {
             guard matchesURLFilter(urlFilter, urlString: urlString, caseSensitive: caseSensitive) else { return false }
         }
         if let regexFilter = condition["regexFilter"] as? String, !regexFilter.isEmpty {
-            let options: NSRegularExpression.Options = caseSensitive ? [] : [.caseInsensitive]
-            guard let regex = try? NSRegularExpression(pattern: regexFilter, options: options),
+            guard let regex = compiled(regexFilter, caseSensitive: caseSensitive),
                   regex.firstMatch(in: urlString, range: NSRange(urlString.startIndex..., in: urlString)) != nil else { return false }
         }
         return true
@@ -592,8 +625,7 @@ final class ExtensionDNR {
         }
         if endAnchored { pattern += "$" }
 
-        let options: NSRegularExpression.Options = caseSensitive ? [] : [.caseInsensitive]
-        guard let regex = try? NSRegularExpression(pattern: pattern, options: options) else { return false }
+        guard let regex = compiled(pattern, caseSensitive: caseSensitive) else { return false }
         return regex.firstMatch(in: urlString, range: NSRange(urlString.startIndex..., in: urlString)) != nil
     }
 }
