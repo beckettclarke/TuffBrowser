@@ -449,6 +449,7 @@ private struct MediaControlsRow: View {
         let progress = reader.tabID == tab.id ? reader.progress : nil
         HStack(spacing: 0) {
             Text(progress.map { Self.time($0.elapsed) } ?? "")
+                .foregroundStyle(.primary.opacity(0.5))
                 .frame(maxWidth: .infinity, alignment: .leading)
             HStack(spacing: 6) {
                 button(controls.previous, forward: false)
@@ -461,10 +462,11 @@ private struct MediaControlsRow: View {
                 button(controls.next, forward: true)
             }
             Text(progress.map { "-" + Self.time(max($0.duration - $0.elapsed, 0)) } ?? "")
+                .foregroundStyle(.primary.opacity(0.5))
                 .frame(maxWidth: .infinity, alignment: .trailing)
         }
+        // Only the times are dimmed: on the row, it compounded with the buttons' own dimming.
         .font(.system(size: 10).monospacedDigit())
-        .foregroundStyle(.primary.opacity(0.5))
         .padding(.bottom, 2)
     }
 
