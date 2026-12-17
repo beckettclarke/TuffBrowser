@@ -686,7 +686,13 @@ final class AppSettings {
         ContentBlocker.shared.settingsChanged()
     }
 
-    func resetTheme() { theme = Theme() }
+    /// The loading backdrop lives in `Theme` but on the Animations page, so Reset Theme leaves it alone.
+    func resetTheme() {
+        var fresh = Theme()
+        fresh.loadingBackdrop = theme.loadingBackdrop
+        fresh.loadingColorHex = theme.loadingColorHex
+        theme = fresh
+    }
 
     func resetAll() {
         theme = Theme()

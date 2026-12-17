@@ -4,7 +4,7 @@ import UniformTypeIdentifiers
 import WebKit
 
 enum SettingsTab: String, CaseIterable, Identifiable {
-    case general, sync, importData, backup, appearance, layout, tabs, spaces, search, downloads, privacy, passwords, websites, extensions, mods, shortcuts, advanced, about
+    case general, sync, importData, backup, appearance, layout, animations, tabs, spaces, search, downloads, privacy, passwords, websites, extensions, mods, shortcuts, advanced, about
     var id: String { rawValue }
 
     var label: String {
@@ -15,6 +15,7 @@ enum SettingsTab: String, CaseIterable, Identifiable {
         case .backup: "Backup & Restore"
         case .appearance: "Theme"
         case .layout: "Layout"
+        case .animations: "Animations"
         case .tabs: "Tabs"
         case .spaces: "Spaces & Profiles"
         case .search: "Search"
@@ -38,6 +39,7 @@ enum SettingsTab: String, CaseIterable, Identifiable {
         case .backup: "externaldrive.fill"
         case .appearance: "paintpalette.fill"
         case .layout: "rectangle.split.3x1.fill"
+        case .animations: "sparkles"
         case .tabs: "square.on.square"
         case .spaces: "square.stack.3d.up.fill"
         case .search: "magnifyingglass"
@@ -63,6 +65,7 @@ enum SettingsTab: String, CaseIterable, Identifiable {
         case .backup: "export import save everything file restore"
         case .appearance: "appearance look colour"
         case .layout: "sidebar tab position"
+        case .animations: "motion loading"
         case .tabs: ""
         case .spaces: "workspaces"
         case .search: "search engine"
@@ -81,7 +84,7 @@ enum SettingsTab: String, CaseIterable, Identifiable {
     /// Sidebar groups, separated by a little space; a group with a title gets a heading.
     static let groups: [(title: String?, tabs: [SettingsTab])] = [
         (nil, [.general, .sync, .importData, .backup]),
-        ("Appearance", [.appearance, .layout]),
+        ("Appearance", [.appearance, .layout, .animations]),
         ("Browsing", [.tabs, .spaces, .search, .downloads]),
         ("Privacy", [.privacy, .passwords, .websites]),
         ("Add-ons", [.extensions, .mods]),
@@ -244,6 +247,7 @@ struct SettingsView: View {
         case .backup: BackupPage()
         case .appearance: AppearancePage()
         case .layout: LayoutPage()
+        case .animations: AnimationsPage()
         case .tabs: TabsPage()
         case .spaces: SpacesPage()
         case .search: SearchPage()
@@ -550,6 +554,22 @@ struct AppearancePage: View {
                 SliderRow(title: "Border gap", value: $settings.theme.cardInset, range: 0...20, step: 1, format: { "\(Int($0)) pt" })
             }
 
+            HStack {
+                Spacer()
+                Button("Reset Theme") { withAnimation(Motion.smooth) { settings.resetTheme() } }
+                    .buttonStyle(TuffButtonStyle())
+                    .settingsAnchor("Reset Theme", radius: 10, inset: -4)
+            }
+        }
+    }
+}
+
+/// How Tuff moves: for now, what a page shows while it loads.
+private struct AnimationsPage: View {
+    @Environment(AppSettings.self) private var settings
+
+    var body: some View {
+        SettingsPage(title: "Animations", subtitle: "What moves while you browse.") {
             SettingsGroup(title: "While a page loads", footer: "What a new or reopened page shows before it has drawn anything.") {
                 HStack(spacing: 4) {
                     ForEach(LoadingBackdrop.allCases) { backdrop in
@@ -564,13 +584,6 @@ struct AppearancePage: View {
                         }
                     }
                 }
-            }
-
-            HStack {
-                Spacer()
-                Button("Reset Theme") { withAnimation(Motion.smooth) { settings.resetTheme() } }
-                    .buttonStyle(TuffButtonStyle())
-                    .settingsAnchor("Reset Theme", radius: 10, inset: -4)
             }
         }
     }

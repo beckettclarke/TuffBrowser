@@ -185,6 +185,11 @@ enum SettingsSearch {
         .row("Border gap", .appearance, in: "Page", "inset margin padding page edge"),
         .row("Reset Theme", .appearance, in: nil, "default restore appearance"),
 
+        // Animations
+        .group("While a page loads", .animations, named: "Loading animation",
+               "loading backdrop white flash blank transparent colour logo glow shimmer fill breathe skeleton"),
+        .row("Loading colour", .animations, in: "While a page loads", "loading background colour"),
+
         // Layout
         .row("Main browsing", .layout, in: "Tabs", named: "Tab position", "vertical horizontal tabs sidebar top tab bar layout"),
         .row("Incognito", .layout, in: "Tabs", named: "Tab position in Incognito", "private vertical horizontal tabs layout"),
