@@ -191,6 +191,8 @@ enum SettingsSearch {
         .group("While a page loads", .animations, named: "Loading animation",
                "loading backdrop white flash blank transparent colour logo glow shimmer fill breathe skeleton"),
         .row("Loading colour", .animations, in: "While a page loads", "loading background colour"),
+        .group("While a page you’re on loads", .animations, named: "Loading indicator",
+               "progress bar loading line glow edge spinner indicator"),
 
         // Layout
         .row("Main browsing", .layout, in: "Tabs", named: "Tab position", "vertical horizontal tabs sidebar top tab bar layout"),

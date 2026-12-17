@@ -469,6 +469,8 @@ struct Theme: Codable, Equatable {
     var loadingBackdrop: LoadingBackdrop = .clear
     /// The colour for `LoadingBackdrop.color`.
     var loadingColorHex: String = "#1E2124"
+    /// How a page already on screen shows it is loading.
+    var loadingIndicator: LoadingIndicator = .spinner
 
     init() {}
 
@@ -488,6 +490,7 @@ struct Theme: Codable, Equatable {
         incognitoSeamless = try c.decodeIfPresent(Bool.self, forKey: .incognitoSeamless) ?? d.incognitoSeamless
         loadingBackdrop = (try? c.decodeIfPresent(LoadingBackdrop.self, forKey: .loadingBackdrop)) ?? d.loadingBackdrop
         loadingColorHex = try c.decodeIfPresent(String.self, forKey: .loadingColorHex) ?? d.loadingColorHex
+        loadingIndicator = (try? c.decodeIfPresent(LoadingIndicator.self, forKey: .loadingIndicator)) ?? d.loadingIndicator
     }
 
     /// The theme as a window of this kind shows it.
@@ -738,11 +741,13 @@ final class AppSettings {
         ContentBlocker.shared.settingsChanged()
     }
 
-    /// The loading backdrop lives in `Theme` but on the Animations page, so Reset Theme leaves it alone.
+    /// The loading backdrop and indicator live in `Theme` but on the Animations page, so Reset Theme
+    /// leaves them alone.
     func resetTheme() {
         var fresh = Theme()
         fresh.loadingBackdrop = theme.loadingBackdrop
         fresh.loadingColorHex = theme.loadingColorHex
+        fresh.loadingIndicator = theme.loadingIndicator
         theme = fresh
     }
 

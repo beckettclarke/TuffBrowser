@@ -657,6 +657,14 @@ struct WebCard: View {
                     .transition(.opacity)
             }
 
+            if settings.theme.loadingIndicator != .spinner {
+                PageLoadIndicator(
+                    style: settings.theme.loadingIndicator, webView: pageShowing ? tab?.webView : nil,
+                    radius: radius, suppressed: covered
+                )
+                .allowsHitTesting(false)
+            }
+
             if let tab {
                 LinkPreview(tab: tab)
                 // One per tab: two tabs translating the same languages have equal configurations,

@@ -595,7 +595,72 @@ private struct AnimationsPage: View {
                     }
                 }
             }
+
+            SettingsGroup(title: "While a page you’re on loads", footer: "Following a link keeps the old page up until the new one draws. The tab’s spinner always shows; these add to it.") {
+                HStack(spacing: 4) {
+                    ForEach(LoadingIndicator.allCases) { indicator in
+                        LoadingIndicatorTile(indicator: indicator)
+                    }
+                }
+                .padding(8)
+            }
         }
+    }
+}
+
+/// One loading indicator, drawn on a small page card; a click picks it.
+private struct LoadingIndicatorTile: View {
+    @Environment(AppSettings.self) private var settings
+    let indicator: LoadingIndicator
+    @State private var hovering = false
+
+    var body: some View {
+        let selected = settings.theme.loadingIndicator == indicator
+        let shape = RoundedRectangle(cornerRadius: 9, style: .continuous)
+        Button {
+            withAnimation(Motion.quick) { settings.theme.loadingIndicator = indicator }
+        } label: {
+            VStack(spacing: 7) {
+                ZStack {
+                    shape.fill(.primary.opacity(0.05))
+                    // A page sketched in a few lines, so the bar and edge read as being on a page.
+                    VStack(alignment: .leading, spacing: 5) {
+                        Capsule().frame(width: 46, height: 5)
+                        Capsule().frame(width: 80, height: 4)
+                        Capsule().frame(width: 64, height: 4)
+                    }
+                    .foregroundStyle(.primary.opacity(0.12))
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                    .padding(12)
+                    if indicator == .spinner {
+                        LoadingSpinner(size: 18)
+                    } else {
+                        PageLoadIndicator(style: indicator, webView: nil, radius: 9, preview: true)
+                    }
+                }
+                .frame(height: 64)
+                .clipShape(shape)
+                .overlay(
+                    shape.strokeBorder(
+                        selected ? AnyShapeStyle(.primary.opacity(0.85)) : AnyShapeStyle(.primary.opacity(0.12)),
+                        lineWidth: selected ? 2 : 0.5
+                    )
+                )
+                Text(indicator.label)
+                    .font(.system(size: 12, weight: selected ? .semibold : .medium))
+                    .foregroundStyle(.primary.opacity(selected ? 0.95 : 0.7))
+            }
+            .padding(5)
+            .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(.primary.opacity(hovering ? 0.07 : 0)))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(SquishButtonStyle(scale: 0.97))
+        .frame(maxWidth: .infinity)
+        .onHover { hovering = $0 }
+        .animation(Motion.quick, value: hovering)
+        .animation(Motion.quick, value: selected)
+        .accessibilityLabel(indicator.label)
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
 
