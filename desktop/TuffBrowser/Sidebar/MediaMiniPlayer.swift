@@ -467,7 +467,8 @@ private struct MediaControlsRow: View {
         }
         // Only the times are dimmed: on the row, it compounded with the buttons' own dimming.
         .font(.system(size: 10).monospacedDigit())
-        .padding(.bottom, 2)
+        // Halfway between the cover and the progress line (the card's bottom padding is below).
+        .padding(.top, 4)
     }
 
     private func button(_ control: MediaControls.Control?, forward: Bool) -> some View {
