@@ -226,6 +226,11 @@ final class Tab: NSObject, Identifiable {
     @ObservationIgnored var translationRun: Task<Void, Never>?
     /// Told when the translated page adds text (`PageTranslator`).
     @ObservationIgnored var translationMore: AsyncStream<Void>.Continuation?
+    /// Counts the pages this tab has committed, so a translation that waited (detection, the
+    /// card) can tell the page it was asked for has gone.
+    @ObservationIgnored var translationPageGeneration = 0
+    /// A Translate Page is working out the language or waiting on the card.
+    @ObservationIgnored var translationStarting = false
     /// The address an error page of Tuff's is being put up for (`showErrorPage`), until it commits.
     @ObservationIgnored var errorPageURL: URL?
     /// The page on show is one of Tuff's error pages (can't connect, bad certificate, crashed):

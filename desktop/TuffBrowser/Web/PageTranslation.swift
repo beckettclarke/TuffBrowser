@@ -281,9 +281,17 @@ extension Tab {
     /// user's language, on this Mac or with Google as the user chooses.
     @MainActor
     func translatePage(automatically: Bool = false) async {
-        guard let webView, pdf == nil else { return }
+        guard let webView, pdf == nil, !translationStarting else { return }
+        translationStarting = true
+        defer { translationStarting = false }
+        // Every wait below (detection, availability, the card) can outlast the page: never
+        // translate, or send to Google, a page the user didn't ask about.
+        let page = translationPageGeneration
+        var stillHere: Bool { translationPageGeneration == page && self.webView === webView && translation == nil }
         let target = PageTranslation.preferredTarget
-        guard let source = await PageTranslator.detectLanguage(in: webView) else {
+        let detected = await PageTranslator.detectLanguage(in: webView)
+        guard stillHere else { return }
+        guard let source = detected else {
             if !automatically { browser?.show(Toast(symbol: "character.bubble", text: "Couldn’t tell what language this page is in")) }
             return
         }
@@ -294,6 +302,7 @@ extension Tab {
         // A later page in the same tab only follows along if it is in the language that was translated.
         if automatically, let keep = keepTranslating, !PageTranslation.sameLanguage(keep.source, source) { return }
         let status = await LanguageAvailability().status(from: source, to: target)
+        guard stillHere else { return }
         let engine: PageTranslation.Engine
         if status == .installed {
             engine = .device
@@ -301,7 +310,9 @@ extension Tab {
                   Self.mayFollow(keep.engine, from: keep.site, to: url, incognito: browser?.isPrivate ?? false) {
             engine = keep.engine
         } else {
-            guard let chosen = await chooseEngine(source: source, target: target, canDownload: status == .supported) else {
+            let choice = await chooseEngine(source: source, target: target, canDownload: status == .supported)
+            guard stillHere else { return }
+            guard let chosen = choice else {
                 // Declined on a page the tab moved on to: stop following along.
                 if automatically { keepTranslating = nil }
                 return
@@ -395,6 +406,7 @@ extension Tab {
 
     /// The page moved on: a translation was for the one before.
     func translationPageDidCommit() {
+        translationPageGeneration &+= 1
         guard translation != nil else { return }
         stopTranslation()
     }
