@@ -117,6 +117,11 @@ extension AppDelegate {
         state.toggleBookmarksBar()
     }
 
+    @objc func showBookmarks(_ sender: Any?) {
+        ensureBrowserWindow()
+        state.showBookmarks()
+    }
+
     @objc func newBookmarkFolder(_ sender: Any?) {
         ensureBrowserWindow()
         let state = self.state

@@ -247,6 +247,24 @@ final class BookmarkStore {
         change(profile) { list in _ = Self.take(id, from: &list) }
     }
 
+    /// Where a bookmark is: the folder it is in (nil for the bar) and its place there.
+    func location(of id: UUID, profile: UUID) -> (folder: UUID?, index: Int)? {
+        func find(in list: [Bookmark], folder: UUID?) -> (UUID?, Int)? {
+            if let index = list.firstIndex(where: { $0.id == id }) { return (folder, index) }
+            for item in list where item.isFolder {
+                if let found = find(in: item.children, folder: item.id) { return found }
+            }
+            return nil
+        }
+        return find(in: items(for: profile), folder: nil)
+    }
+
+    /// Puts a removed bookmark (a folder with what was in it) back where it was: Undo.
+    func restore(_ bookmark: Bookmark, into folder: UUID?, at index: Int, profile: UUID) {
+        guard self.bookmark(withID: bookmark.id, profile: profile) == nil else { return }
+        insert(bookmark, into: folder, at: index, profile: profile)
+    }
+
     /// Moves a bookmark to `index` in the bar (or in `folder`), counted with it already taken
     /// out; nil puts it at the end. A folder can't go inside itself.
     func move(_ id: UUID, into folder: UUID?, at index: Int?, profile: UUID) {
@@ -477,9 +495,9 @@ extension BrowserState {
         return true
     }
 
-    /// Asks for a name, then adds an empty folder at the end of the bar (or at `index`).
+    /// Asks for a name, then adds an empty folder at the end of the bar or of `parent` (or at `index`).
     @MainActor
-    func addBookmarkFolder(at index: Int? = nil) async {
+    func addBookmarkFolder(into parent: UUID? = nil, at index: Int? = nil) async {
         guard let profile = bookmarksProfileID else { return }
         var prompt = Prompt(
             symbol: "folder.badge.plus", title: "New Bookmark Folder", confirmTitle: "Add Folder",
@@ -489,7 +507,7 @@ extension BrowserState {
         let result = await PromptPresenter.ask(prompt)
         guard result.confirmed else { return }
         let name = result.fields.first?.trimmed ?? ""
-        BookmarkStore.shared.addFolder(named: name.isEmpty ? "New Folder" : name, profile: profile, at: index)
+        BookmarkStore.shared.addFolder(named: name.isEmpty ? "New Folder" : name, profile: profile, into: parent, at: index)
     }
 
     /// Removes a bookmark; a folder with pages in it asks first.

@@ -842,6 +842,17 @@ final class BrowserState {
         }
     }
 
+    /// Opens the Bookmarks page in a new tab, or goes to the tab already showing it in this space.
+    func showBookmarks() {
+        let space = currentSpace
+        let showing = (space.tabs + space.allPinned + favorites).first { InternalPage(url: $0.url) == .bookmarks }
+        if let showing {
+            select(showing)
+        } else {
+            newTab(url: InternalPage.bookmarks.url)
+        }
+    }
+
     /// Takes in tabs made outside the usual paths (an import from another browser): they need
     /// to know their window, and extensions need to hear about them.
     func adopt(_ tabs: [Tab]) {

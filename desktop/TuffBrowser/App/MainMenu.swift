@@ -252,6 +252,7 @@ enum MainMenu {
         // Bookmarks (the bookmarks themselves are filled in as it opens)
         let bookmarksMenu = submenu("Bookmarks", [
             item("Bookmark This Page", #selector(AppDelegate.bookmarkPage(_:)), "d", [.command, .shift]),
+            item("Show All Bookmarks", #selector(AppDelegate.showBookmarks(_:)), "b", [.command, .option]),
             item("Show Bookmarks Bar", #selector(AppDelegate.toggleBookmarksBar(_:)), "b", [.command, .shift]),
             item("New Bookmark Folder…", #selector(AppDelegate.newBookmarkFolder(_:))),
             sep(),

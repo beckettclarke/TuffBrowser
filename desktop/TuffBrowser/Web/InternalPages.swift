@@ -8,6 +8,8 @@ import WebKit
 /// app goes through the `tuff` message handler, which answers only these pages' main frames.
 enum InternalPage: String, CaseIterable {
     case history
+    /// `tuff://bookmarks`: every bookmark, in its folders, to find, sort and tidy (see `BookmarksPage`).
+    case bookmarks
     /// `tuff://downloads`: web downloads and torrents (see `DownloadsPage`).
     case downloads
     /// `tuff://source?url=…`: a page's HTML as the server sent it (View → View Source).
@@ -20,6 +22,7 @@ enum InternalPage: String, CaseIterable {
     var title: String {
         switch self {
         case .history: "History"
+        case .bookmarks: "Bookmarks"
         case .downloads: "Downloads"
         case .source: "Page Source"
         }
@@ -28,6 +31,7 @@ enum InternalPage: String, CaseIterable {
     var symbol: String {
         switch self {
         case .history: "clock.arrow.circlepath"
+        case .bookmarks: "bookmark"
         case .downloads: "arrow.down.circle"
         case .source: "chevron.left.forwardslash.chevron.right"
         }
@@ -100,6 +104,8 @@ final class InternalPageHandler: NSObject, WKURLSchemeHandler, WKScriptMessageHa
         switch InternalPage(url: url) {
         case .history:
             respond(urlSchemeTask, url: url, mime: "text/html", data: Data(HistoryPage.html().utf8))
+        case .bookmarks:
+            respond(urlSchemeTask, url: url, mime: "text/html", data: Data(BookmarksPage.html().utf8))
         case .downloads:
             respond(urlSchemeTask, url: url, mime: "text/html", data: Data(DownloadsWebPage.html().utf8))
         case .source:
@@ -229,6 +235,10 @@ final class InternalPageHandler: NSObject, WKURLSchemeHandler, WKScriptMessageHa
 
         if command.hasPrefix("dl.") {
             DownloadsWebPage.handle(command, body, browser: browser, reply: replyHandler)
+            return
+        }
+        if command.hasPrefix("bm.") {
+            BookmarksPage.handle(command, body, browser: browser, reply: replyHandler)
             return
         }
 
