@@ -158,7 +158,6 @@ enum SettingsSearch {
         .row("Reopen tabs", .general, in: "Startup & quitting", "restore session startup launch last windows"),
         .row("Ask before quitting", .general, in: "Startup & quitting", "confirm quit ⌘q command q close"),
         .row("Native right-click menu", .general, in: "Menus", "context menu right click control click secondary click custom tuff style links images"),
-        .row("Reduce animations", .general, in: "Motion", "motion animation springs fades accessibility"),
 
         // Import
         .group("Browser", .importData, named: "Import from another browser",
@@ -186,6 +185,7 @@ enum SettingsSearch {
         .row("Reset Theme", .appearance, in: nil, "default restore appearance"),
 
         // Animations
+        .row("Reduce animations", .animations, in: "Motion", "motion animation springs fades accessibility"),
         .group("While a page loads", .animations, named: "Loading animation",
                "loading backdrop white flash blank transparent colour logo glow shimmer fill breathe skeleton"),
         .row("Loading colour", .animations, in: "While a page loads", "loading background colour"),
