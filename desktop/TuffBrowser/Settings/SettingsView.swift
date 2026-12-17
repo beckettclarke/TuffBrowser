@@ -1850,8 +1850,8 @@ struct ExtensionsPage: View {
                 footer: "Open an extension’s page in either store and click “Add to Tuff” where the store’s own install button usually is. Chrome (Manifest V2 and V3) and Firefox extensions run on WebKit’s WebExtensions engine; a few Chrome-only APIs are unavailable."
             ) {
                 HStack(spacing: 8) {
-                    StoreTile(title: "Chrome Web Store", symbol: "bag.fill") { open("https://chromewebstore.google.com/category/extensions") }
-                    StoreTile(title: "Firefox Add-ons", symbol: "flame.fill") { open("https://addons.mozilla.org/firefox/extensions/") }
+                    StoreTile(title: "Chrome Web Store", image: "Store-chrome") { open("https://chromewebstore.google.com/category/extensions") }
+                    StoreTile(title: "Firefox Add-ons", image: "Store-firefox") { open("https://addons.mozilla.org/firefox/extensions/") }
                     StoreTile(title: "Load Unpacked…", symbol: "shippingbox.fill") { loadUnpacked() }
                 }
                 .padding(10)
@@ -1930,16 +1930,24 @@ struct ExtensionsPage: View {
 
 private struct StoreTile: View {
     let title: String
-    let symbol: String
+    var symbol: String?
+    /// A one-colour logo from the asset catalog, drawn in the tile's text colour.
+    var image: String?
     let action: () -> Void
     @State private var hovering = false
 
     var body: some View {
         Button(action: action) {
             VStack(spacing: 7) {
-                Image(systemName: symbol)
-                    .font(.system(size: 17, weight: .medium))
-                    .foregroundStyle(.primary.opacity(0.75))
+                Group {
+                    if let image {
+                        Image(image).resizable().scaledToFit().frame(width: 19, height: 19)
+                    } else if let symbol {
+                        Image(systemName: symbol).font(.system(size: 17, weight: .medium))
+                    }
+                }
+                .frame(height: 21)
+                .foregroundStyle(.primary.opacity(0.75))
                 Text(title)
                     .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(.primary.opacity(0.85))
