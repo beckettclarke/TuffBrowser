@@ -61,6 +61,16 @@ final class PDFFormTests: XCTestCase {
         document?.page(at: 0)?.annotations.first { $0.fieldName == "name" }
     }
 
+    func testAFilenameFromTheAddressStaysInItsFolder() throws {
+        let url = try XCTUnwrap(URL(string: "https://example.com/files/..%2F..%2F..%2Fescape.pdf"))
+        let name = PDFViewer.cleanFilename(nil, url: url, format: .pdf)
+        XCTAssertFalse(name.contains("/"), name)
+        XCTAssertFalse(name.hasPrefix("."), name)
+        XCTAssertEqual(PDFFiles.directory.appendingPathComponent(name).deletingLastPathComponent().standardizedFileURL,
+                       PDFFiles.directory.standardizedFileURL)
+        XCTAssertEqual(PDFViewer.cleanFilename("Report: Q3.pdf", url: url, format: .pdf), "Report_ Q3.pdf")
+    }
+
     func testUntouchedFormIsHandedOnAsItCame() throws {
         let file = folder.appendingPathComponent("form.pdf")
         try formPDF().write(to: file)

@@ -170,12 +170,15 @@ final class PDFViewer: NSObject {
         return parts.string ?? url.absoluteString
     }
 
-    private static func cleanFilename(_ suggested: String?, url: URL, format: DocumentFormat) -> String {
+    static func cleanFilename(_ suggested: String?, url: URL, format: DocumentFormat) -> String {
         var name = suggested?.trimmed ?? ""
         if name.isEmpty || name == "Unknown" {
             name = url.lastPathComponent.removingPercentEncoding ?? url.lastPathComponent
         }
         if name.isEmpty || name == "/" { name = url.host ?? "document" }
+        // Copies are written under this name (Open in Preview, a changed form, saving marks):
+        // `…/..%2F..%2Fx.pdf` decodes to `../../x.pdf`, which would put them outside Tuff's folder.
+        name = DownloadManager.cleanFilename(name)
         if !format.names(name) { name += "." + format.ext }
         return name
     }
