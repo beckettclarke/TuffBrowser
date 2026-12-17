@@ -570,6 +570,11 @@ private struct AnimationsPage: View {
         SettingsPage(title: "Animations", subtitle: "What moves while you browse.") {
             SettingsGroup(title: "Motion", footer: "Tuff also follows Reduce Motion in System Settings › Accessibility.") {
                 SwitchRow(title: "Reduce animations", detail: "Switch tabs and spaces without springs and fades.", isOn: $settings.general.reduceMotion)
+                if !settings.general.reduceMotion {
+                    SettingsRow(title: "Speed", detail: "How quickly panels, tabs and cards move.") {
+                        TuffSegmented(selection: $settings.general.animationSpeed, options: AnimationSpeed.allCases) { $0.label }
+                    }
+                }
             }
 
             SettingsGroup(title: "While a page loads", footer: "What a new or reopened page shows before it has drawn anything.") {

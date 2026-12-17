@@ -804,10 +804,25 @@ struct ByteNeedle {
     }
 }
 
+/// The app's animations, at the pace the user picked (Settings → Animations, `apply`). Stored, not
+/// computed from `AppSettings`, so views that use them don't start observing the settings.
 enum Motion {
-    static let snappy = Animation.spring(response: 0.3, dampingFraction: 0.82)
-    static let smooth = Animation.spring(response: 0.42, dampingFraction: 0.88)
-    static let quick = Animation.easeOut(duration: 0.16)
+    private(set) static var snappy = Animation.spring(response: 0.3, dampingFraction: 0.82)
+    private(set) static var smooth = Animation.spring(response: 0.42, dampingFraction: 0.88)
+    private(set) static var quick = Animation.easeOut(duration: 0.16)
     /// Docking / undocking the sidebar: fast and decisive, with just enough give to feel physical.
-    static let sidebar = Animation.spring(response: 0.27, dampingFraction: 0.86)
+    private(set) static var sidebar = Animation.spring(response: 0.27, dampingFraction: 0.86)
+    /// How much longer than normal everything takes (`AnimationSpeed`).
+    private(set) static var pace: Double = 1
+
+    /// A duration for AppKit or Core Animation, at the user's pace.
+    static func duration(_ seconds: Double) -> Double { seconds * pace }
+
+    static func apply(_ general: GeneralSettings) {
+        pace = general.animationSpeed.durationScale
+        snappy = .spring(response: 0.3 * pace, dampingFraction: 0.82)
+        smooth = .spring(response: 0.42 * pace, dampingFraction: 0.88)
+        quick = .easeOut(duration: 0.16 * pace)
+        sidebar = .spring(response: 0.27 * pace, dampingFraction: 0.86)
+    }
 }

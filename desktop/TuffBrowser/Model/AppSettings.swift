@@ -499,6 +499,26 @@ struct Theme: Codable, Equatable {
     }
 }
 
+/// How long the app's animations take (`Motion`).
+enum AnimationSpeed: String, Codable, CaseIterable, Identifiable {
+    case relaxed, normal, snappy
+    var id: String { rawValue }
+    var label: String {
+        switch self {
+        case .relaxed: "Relaxed"
+        case .normal: "Normal"
+        case .snappy: "Snappy"
+        }
+    }
+    var durationScale: Double {
+        switch self {
+        case .relaxed: 1.4
+        case .normal: 1
+        case .snappy: 0.7
+        }
+    }
+}
+
 struct GeneralSettings: Codable, Equatable {
     var searchEngine: SearchEngine = .google
     var searchSuggestions: Bool = true
@@ -509,6 +529,7 @@ struct GeneralSettings: Codable, Equatable {
     var sidePanelWidth: Double = 360
     var restoreSession: Bool = true
     var reduceMotion: Bool = false
+    var animationSpeed: AnimationSpeed = .normal
     /// Install newer versions of store extensions on the periodic check (`ExtensionUpdates`).
     /// "Check for Update" in an extension's menu works either way.
     var autoUpdateExtensions: Bool = true
@@ -525,6 +546,7 @@ struct GeneralSettings: Codable, Equatable {
         sidePanelWidth = try c.decodeIfPresent(Double.self, forKey: .sidePanelWidth) ?? d.sidePanelWidth
         restoreSession = try c.decodeIfPresent(Bool.self, forKey: .restoreSession) ?? d.restoreSession
         reduceMotion = try c.decodeIfPresent(Bool.self, forKey: .reduceMotion) ?? d.reduceMotion
+        animationSpeed = (try? c.decodeIfPresent(AnimationSpeed.self, forKey: .animationSpeed)) ?? d.animationSpeed
         autoUpdateExtensions = try c.decodeIfPresent(Bool.self, forKey: .autoUpdateExtensions) ?? d.autoUpdateExtensions
     }
 }
@@ -534,7 +556,13 @@ final class AppSettings {
     static let shared = AppSettings()
 
     var theme: Theme { didSet { if theme != oldValue { persist(Self.themeKey) } } }
-    var general: GeneralSettings { didSet { if general != oldValue { persist(Self.generalKey) } } }
+    var general: GeneralSettings {
+        didSet {
+            guard general != oldValue else { return }
+            persist(Self.generalKey)
+            Motion.apply(general)
+        }
+    }
     var behavior: BehaviorSettings { didSet { if behavior != oldValue { persist(Self.behaviorKey) } } }
     var tabs: TabSettings { didSet { if tabs != oldValue { persist(Self.tabsKey) } } }
     var search: SearchSettings { didSet { if search != oldValue { persist(Self.searchKey) } } }
@@ -621,6 +649,7 @@ final class AppSettings {
         advanced = Self.load(Self.advancedKey, AdvancedSettings())
         mods = Self.load(Self.modsKey, ModSettings())
         shortcuts = Self.load(Self.shortcutsKey, ShortcutSettings())
+        Motion.apply(general)
     }
 
     /// Decodes a settings group, filling fields added since it was saved from `fallback`.

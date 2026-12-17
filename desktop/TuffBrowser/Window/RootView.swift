@@ -616,7 +616,7 @@ struct WebCard: View {
                     .transition(.opacity)
                 }
             }
-            .animation(settings.animationsEnabled ? .easeOut(duration: 0.25) : nil, value: covered)
+            .animation(settings.animationsEnabled ? .easeOut(duration: Motion.duration(0.25)) : nil, value: covered)
             .allowsHitTesting(false)
             if tab == nil {
                 // The vertical layout shows the same faded mark as an empty New Tab page. A web
@@ -849,7 +849,7 @@ final class WebStackView: NSView {
 
         if fade {
             NSAnimationContext.runAnimationGroup { context in
-                context.duration = 0.14
+                context.duration = Motion.duration(0.14)
                 context.timingFunction = CAMediaTimingFunction(name: .easeOut)
                 webView.animator().alphaValue = 1
             } completionHandler: { [weak self] in
@@ -877,7 +877,7 @@ final class WebStackView: NSView {
             return
         }
         NSAnimationContext.runAnimationGroup { context in
-            context.duration = 0.2
+            context.duration = Motion.duration(0.2)
             context.timingFunction = CAMediaTimingFunction(name: .easeOut)
             animator().alphaValue = 1
         }
