@@ -243,9 +243,9 @@ extension BrowserWindowAdapter: WKWebExtensionWindow {
 
 // MARK: - "Add to Tuff" on the extension stores
 
-/// The Chrome Web Store, Edge Add-ons and Firefox Add-ons only offer installs to their own browsers.
-/// On an extension's page this swaps the store's own "Add to Chrome" / "Get" / "Add to Firefox"
-/// button (which is disabled, or replaced by a "get Firefox" link, in other browsers) for one that reads
+/// The Chrome Web Store and Firefox Add-ons only offer installs to their own browsers. On an
+/// extension's page this swaps the store's own "Add to Chrome" / "Add to Firefox" button (which
+/// is disabled, or replaced by a "get Firefox" link, in other browsers) for one that reads
 /// "Add to Tuff" — or "Remove from Tuff" once installed — and forwards clicks to `ExtensionManager`.
 ///
 /// The script runs in its own content world, so the store's scripts can't see or call the bridge.
@@ -255,15 +255,40 @@ enum ExtensionStoreBridge {
     private static let handler = StoreMessageHandler()
     private static let installedScript = ExtensionContentScripts.makeScript(
         source: script, time: .atDocumentEnd, mainFrameOnly: true,
-        include: ["https://chromewebstore.google.com/*", "https://microsoftedge.microsoft.com/addons/*", "https://addons.mozilla.org/*"],
-        exclude: [], world: world
+        include: ["https://chromewebstore.google.com/*", "https://addons.mozilla.org/*"], exclude: [], world: world
     )
+
+    /// Edge Add-ons is different: it lets any browser it takes for Edge install through the
+    /// browser's `chrome.webstorePrivate` / `chrome.management`, on every listing and card. On
+    /// its pages Tuff passes for Edge (`edgeUserAgent`, `navigator.userAgentData`) and answers
+    /// those calls from the page world (`edgeShim`), through a relay in the store world
+    /// (`edgeRelay`) to the same handler. Installs still go through Tuff's own permission card.
+    static let edgeHost = "microsoftedge.microsoft.com"
+    private static let edgeScripts = [
+        ExtensionContentScripts.makeScript(
+            source: edgeRelay, time: .atDocumentStart, mainFrameOnly: true,
+            include: ["https://\(edgeHost)/*"], exclude: [], world: world
+        ),
+        ExtensionContentScripts.makeScript(
+            source: edgeShim
+                .replacingOccurrences(of: "%MAJOR%", with: String(AdvancedSettings.chromeMajorVersion()))
+                .replacingOccurrences(of: "%ARCH%", with: edgeArchitecture),
+            time: .atDocumentStart, mainFrameOnly: true,
+            include: ["https://\(edgeHost)/*"], exclude: [], world: .page
+        ),
+    ]
+    private static var edgeArchitecture: String {
+        #if arch(arm64)
+        "arm"
+        #else
+        "x86"
+        #endif
+    }
 
     /// The stores move between pages without loading a new one, which the script can't see from
     /// its own world; the tab calls this whenever its address changes.
     static func addressChanged(in webView: WKWebView) {
-        guard let host = webView.url?.host,
-              ["chromewebstore.google.com", "microsoftedge.microsoft.com", "addons.mozilla.org"].contains(host) else { return }
+        guard let host = webView.url?.host, host == "chromewebstore.google.com" || host == "addons.mozilla.org" else { return }
         webView.evaluateJavaScript("window.__tuffStoreNavigated && window.__tuffStoreNavigated(), 0", in: nil, in: world) { _ in }
     }
 
@@ -271,6 +296,7 @@ enum ExtensionStoreBridge {
         // Only on the stores: anywhere else the script would just make a world of its own
         // in the page to find out it has nothing to do.
         controller.addUserScript(installedScript)
+        for script in edgeScripts { controller.addUserScript(script) }
         controller.addScriptMessageHandler(handler, contentWorld: world, name: handlerName)
     }
 
@@ -278,10 +304,9 @@ enum ExtensionStoreBridge {
     (function () {
       var host = location.hostname;
       var isChrome = host === 'chromewebstore.google.com';
-      var isEdge = host === 'microsoftedge.microsoft.com';
       var isFirefox = host === 'addons.mozilla.org';
       var bridge = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.tuffStore;
-      if ((!isChrome && !isEdge && !isFirefox) || !bridge || window.__tuffStore) return;
+      if ((!isChrome && !isFirefox) || !bridge || window.__tuffStore) return;
       window.__tuffStore = true;
 
       var LABELS = { absent: 'Add to Tuff', installed: 'Remove from Tuff', adding: 'Adding…', removing: 'Removing…' };
@@ -295,10 +320,6 @@ enum ExtensionStoreBridge {
         if (isChrome) {
           var m = location.pathname.match(/\/detail\/(?:[^\/]+\/)?([a-p]{32})(?:[\/?#]|$)/);
           return m ? { store: 'chrome', id: m[1] } : null;
-        }
-        if (isEdge) {
-          var e = location.pathname.match(/\/addons\/detail\/(?:[^\/]+\/)?([a-p]{32})(?:[\/?#]|$)/);
-          return e ? { store: 'edge', id: e[1] } : null;
         }
         var f = location.pathname.match(/\/(?:firefox|android)\/addon\/([^\/]+)/);
         return f ? { store: 'firefox', id: decodeURIComponent(f[1]) } : null;
@@ -318,11 +339,6 @@ enum ExtensionStoreBridge {
             if (text.length < 40 && /Chrome/.test(text)) return b;
           }
           return null;
-        }
-        if (isEdge) {
-          // "Get", disabled outside Edge. Cards for similar extensions have IDs with a suffix.
-          var info = current();
-          return info && document.getElementById('installButton-' + info.id);
         }
         // Themes can't be used in Tuff, so leave their pages alone.
         if (document.querySelector('.Addon-statictheme, .Addon-theme')) return null;
@@ -368,20 +384,6 @@ enum ExtensionStoreBridge {
         copy.setAttribute('role', 'button');
         copy.setAttribute('tabindex', '0');
         copy.style.cursor = 'pointer';
-        if (isEdge) {
-          // Edge's store styles its disabled button with classes, not just the attribute: paint
-          // ours as its enabled "Get" is, from the store's own theme.
-          var paint = function (state) {
-            copy.style.backgroundColor = 'var(--colorBrandBackground' + state + ', #2169EB)';
-          };
-          paint('');
-          copy.style.color = 'var(--colorNeutralForegroundOnBrand, #fff)';
-          copy.style.borderColor = 'transparent';
-          copy.addEventListener('mouseenter', function () { paint('Hover'); });
-          copy.addEventListener('mouseleave', function () { paint(''); });
-          copy.addEventListener('mousedown', function () { paint('Pressed'); });
-          copy.addEventListener('mouseup', function () { paint('Hover'); });
-        }
         copy.addEventListener('click', onClick, true);
         copy.addEventListener('keydown', function (e) { if (e.key === 'Enter' || e.key === ' ') onClick(e); }, true);
         return copy;
@@ -421,11 +423,6 @@ enum ExtensionStoreBridge {
           return;
         }
         if (isChrome) hideChromeBanner();
-        if (isEdge) {
-          // "Incompatible with your browser", under the store's button (after ours).
-          var note = button.parentElement && button.parentElement.querySelector('[aria-live]');
-          if (note && note.style.visibility !== 'hidden') note.style.visibility = 'hidden';
-        }
         if (isFirefox) {
           var download = document.querySelector('.InstallButtonWrapper-download');
           if (download) download.style.display = 'none';
@@ -506,6 +503,166 @@ enum ExtensionStoreBridge {
     """#
 }
 
+extension ExtensionStoreBridge {
+    /// Store world, Edge Add-ons only: passes the page-world shim's requests (DOM events
+    /// carrying JSON) to the `tuffStore` handler, which the page itself can't see.
+    fileprivate static let edgeRelay = #"""
+    (function () {
+      var bridge = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.tuffStore;
+      if (!bridge || window.__tuffEdgeRelay) return;
+      window.__tuffEdgeRelay = true;
+      document.addEventListener('tuff-edge-store', function (e) {
+        var msg;
+        try { msg = JSON.parse(e.detail); } catch (x) { return; }
+        if (!msg || typeof msg.seq !== 'number') return;
+        var request = { action: String(msg.action), store: 'edge', id: String(msg.id || '') };
+        if (typeof msg.enabled === 'boolean') request.enabled = msg.enabled;
+        bridge.postMessage(request).then(null, function () { return null; }).then(function (result) {
+          document.dispatchEvent(new CustomEvent('tuff-edge-store-reply',
+            { detail: JSON.stringify({ seq: msg.seq, result: result === undefined ? null : result }) }));
+        });
+      });
+    })();
+    """#
+
+    /// Page world, Edge Add-ons only. The store takes the browser for Edge when
+    /// `navigator.userAgentData` has a "Microsoft Edge" brand, then installs through
+    /// `chrome.webstorePrivate.beginInstallWithManifest3` + `completeInstallWithCV`, removes
+    /// through `chrome.management.uninstall`, and marks what's installed from
+    /// `chrome.management.getAll` / `onInstalled` / `onUninstalled`.
+    fileprivate static let edgeShim = #"""
+    (function () {
+      if (window.__tuffEdgeStore) return;
+      window.__tuffEdgeStore = true;
+
+      var major = '%MAJOR%';
+      var brands = [
+        { brand: 'Microsoft Edge', version: major },
+        { brand: 'Chromium', version: major },
+        { brand: 'Not_A Brand', version: '24' }
+      ];
+      var uaData = {
+        brands: brands, mobile: false, platform: 'macOS',
+        getHighEntropyValues: function () {
+          return Promise.resolve({
+            brands: brands, mobile: false, platform: 'macOS', architecture: '%ARCH%', bitness: '64',
+            model: '', platformVersion: '15.0.0', uaFullVersion: major + '.0.0.0',
+            fullVersionList: brands.map(function (b) { return { brand: b.brand, version: b.version + '.0.0.0' }; })
+          });
+        },
+        toJSON: function () { return { brands: brands, mobile: false, platform: 'macOS' }; }
+      };
+      try {
+        Object.defineProperty(Navigator.prototype, 'userAgentData', { get: function () { return uaData; }, configurable: true });
+      } catch (e) {}
+
+      var seq = 0, waiting = {};
+      document.addEventListener('tuff-edge-store-reply', function (e) {
+        var reply;
+        try { reply = JSON.parse(e.detail); } catch (x) { return; }
+        var done = reply && waiting[reply.seq];
+        if (!done) return;
+        delete waiting[reply.seq];
+        done(reply.result);
+      });
+      function ask(message) {
+        return new Promise(function (resolve) {
+          message.seq = ++seq;
+          waiting[message.seq] = resolve;
+          document.dispatchEvent(new CustomEvent('tuff-edge-store', { detail: JSON.stringify(message) }));
+        });
+      }
+
+      var runtime = { lastError: undefined };
+      function call(callback, error, value) {
+        if (typeof callback !== 'function') return;
+        runtime.lastError = error ? { message: error } : undefined;
+        try { callback(value); } finally { runtime.lastError = undefined; }
+      }
+      function event() {
+        var listeners = [];
+        return {
+          addListener: function (f) { if (listeners.indexOf(f) < 0) listeners.push(f); },
+          removeListener: function (f) { var i = listeners.indexOf(f); if (i >= 0) listeners.splice(i, 1); },
+          hasListener: function (f) { return listeners.indexOf(f) >= 0; },
+          fire: function (value) {
+            listeners.slice().forEach(function (f) {
+              try { f(value); } catch (e) { setTimeout(function () { throw e; }); }
+            });
+          }
+        };
+      }
+      var onInstalled = event(), onUninstalled = event();
+
+      function info(id, enabled) {
+        return { id: id, enabled: enabled, type: 'extension', installType: 'normal', mayDisable: true };
+      }
+      // What the store has been told is installed, so changes made elsewhere (Settings) reach
+      // it as onInstalled / onUninstalled when the page is looked at again.
+      var known = null;
+      function list() {
+        return ask({ action: 'list' }).then(function (result) {
+          var now = {};
+          (Array.isArray(result) ? result : []).forEach(function (x) { now[x.id] = !!x.enabled; });
+          return now;
+        });
+      }
+      function refresh() {
+        return list().then(function (now) {
+          if (known) {
+            Object.keys(known).forEach(function (id) { if (!(id in now)) onUninstalled.fire(id); });
+            Object.keys(now).forEach(function (id) {
+              if (!(id in known) || known[id] !== now[id]) onInstalled.fire(info(id, now[id]));
+            });
+          }
+          known = now;
+          return now;
+        });
+      }
+      document.addEventListener('visibilitychange', function () { if (document.visibilityState === 'visible' && known) refresh(); });
+      window.addEventListener('focus', function () { if (known) refresh(); });
+
+      var chrome = window.chrome || {};
+      if (!chrome.runtime) chrome.runtime = runtime;
+      chrome.webstorePrivate = {
+        // Tuff asks (its permission card), downloads and installs here; the store's
+        // completeInstall step then has nothing left to do.
+        beginInstallWithManifest3: function (details, callback) {
+          var id = details && details.id;
+          ask({ action: 'install', id: id }).then(function (state) {
+            call(callback, null, state === 'installed' ? '' : 'user_cancelled');
+          });
+        },
+        completeInstall: function (id, callback) { refresh().then(function () { call(callback); }); },
+        completeInstallWithCV: function (id, cv, callback) { refresh().then(function () { call(callback); }); },
+        isInIncognitoMode: function (callback) { call(callback, null, false); }
+      };
+      chrome.management = {
+        getAll: function (callback) {
+          refresh().then(function (now) {
+            call(callback, null, Object.keys(now).map(function (id) { return info(id, now[id]); }));
+          });
+        },
+        setEnabled: function (id, enabled, callback) {
+          ask({ action: 'enable', id: id, enabled: !!enabled }).then(function () {
+            return refresh();
+          }).then(function () { call(callback); });
+        },
+        uninstall: function (id, options, callback) {
+          if (typeof options === 'function') { callback = options; }
+          ask({ action: 'remove', id: id }).then(function (state) {
+            if (state !== 'absent') { call(callback, 'User cancelled uninstall.'); return; }
+            refresh().then(function () { call(callback); });
+          });
+        },
+        onInstalled: onInstalled,
+        onUninstalled: onUninstalled
+      };
+      window.chrome = chrome;
+    })();
+    """#
+}
+
 final class StoreMessageHandler: NSObject {}
 
 extension StoreMessageHandler: WKScriptMessageHandlerWithReply {
@@ -522,12 +679,19 @@ extension StoreMessageHandler: WKScriptMessageHandlerWithReply {
         let host = message.frameInfo.securityOrigin.host
         let manager = ExtensionManager.shared
 
+        // Edge Add-ons marks the extensions it lists that are installed: the Chromium ones, whose
+        // IDs are the same in either store.
+        if action == "list", store == "edge", host == ExtensionStoreBridge.edgeHost {
+            let listed = manager.records.filter { $0.source == .edge || $0.source == .chrome }
+            return (listed.map { ["id": $0.id, "enabled": $0.enabled] as [String: Any] }, nil)
+        }
+
         let source: ExtensionManager.InstallSource
         switch store {
         case "chrome" where host == "chromewebstore.google.com":
             guard id.range(of: "^[a-p]{32}$", options: .regularExpression) != nil else { return (nil, "bad id") }
             source = .chrome(id: id)
-        case "edge" where host == "microsoftedge.microsoft.com":
+        case "edge" where host == ExtensionStoreBridge.edgeHost:
             guard id.range(of: "^[a-p]{32}$", options: .regularExpression) != nil else { return (nil, "bad id") }
             source = .edge(id: id)
         case "firefox" where host == "addons.mozilla.org":
@@ -546,6 +710,10 @@ extension StoreMessageHandler: WKScriptMessageHandlerWithReply {
             if manager.record(store: store, id: id) == nil { await manager.installNow(source) }
         case "remove":
             if let record = manager.record(store: store, id: id) { _ = await manager.confirmUninstall(id: record.id) }
+        case "enable" where store == "edge":
+            if let record = manager.record(store: store, id: id), let enabled = body["enabled"] as? Bool {
+                manager.setEnabled(enabled, id: record.id)
+            }
         default:
             return (nil, "unknown action")
         }

@@ -864,7 +864,8 @@ final class ExtensionManager: NSObject {
     func record(store: String, id: String) -> ExtensionRecord? {
         switch store {
         case "chrome": records.first { $0.source == .chrome && ($0.storeID == id || $0.id == id) }
-        case "edge": records.first { $0.source == .edge && $0.storeID == id }
+        // A Chromium extension's ID comes from its key, so the same one has the same ID in both stores.
+        case "edge": records.first { ($0.source == .edge || $0.source == .chrome) && $0.id == id }
         case "firefox": records.first { $0.source == .firefox && $0.storeID == id }
         default: nil
         }

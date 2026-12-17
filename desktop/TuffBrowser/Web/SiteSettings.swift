@@ -233,7 +233,11 @@ final class SiteSettings {
     /// Applies a per-site override when configured; otherwise falls back to Settings → Advanced.
     func resolvedUserAgent(for url: URL?, incognito: Bool) -> String? {
         let e = entry(for: url, incognito: incognito)
-        guard let mode = e.userAgent else { return AppSettings.shared.advanced.resolvedUserAgent }
+        guard let mode = e.userAgent else {
+            // Edge Add-ons installs only into Edge (`ExtensionStoreBridge.edgeScripts`).
+            if url?.host == ExtensionStoreBridge.edgeHost { return AdvancedSettings.edgeUserAgent }
+            return AppSettings.shared.advanced.resolvedUserAgent
+        }
         switch mode {
         case .safari: return nil
         case .chrome: return AdvancedSettings.chromeUserAgent

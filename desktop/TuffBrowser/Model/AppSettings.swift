@@ -395,6 +395,11 @@ struct AdvancedSettings: Codable, Equatable {
         return "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/\(major).0.0.0 Safari/537.36"
     }
 
+    /// What Edge on a Mac sends. Only Edge Add-ons gets it (`SiteSettings.resolvedUserAgent`).
+    static var edgeUserAgent: String {
+        "\(chromeUserAgent) Edg/\(chromeMajorVersion()).0.0.0"
+    }
+
     static var firefoxUserAgent: String {
         let major = currentMajorVersion(known: 144, releasedOn: (2025, 10, 14))
         return "Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:\(major).0) Gecko/20100101 Firefox/\(major).0"
