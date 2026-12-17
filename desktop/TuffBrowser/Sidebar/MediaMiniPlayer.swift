@@ -87,7 +87,9 @@ struct MediaMiniPlayer: View {
                 }
             }
             .padding(.horizontal, 10)
-            .padding(.vertical, info == nil ? 8 : 7)
+            .padding(.top, 8)
+            // The progress line covers the bottom 2 points, so leave room for it.
+            .padding(.bottom, 10)
             .background(
                 RoundedRectangle(cornerRadius: 10, style: .continuous)
                     .fill(.primary.opacity(hovering ? 0.12 : 0.08))
@@ -485,7 +487,7 @@ private struct NowPlayingArtwork: View {
             if tab.favicon != nil {
                 TabIcon(tab: tab, size: 14)
                     .shadow(color: .black.opacity(0.35), radius: 1.5, y: 0.5)
-                    .offset(x: 4, y: 4)
+                    .offset(x: 3, y: 3)
             }
         }
         .animation(Motion.quick, value: image != nil)
