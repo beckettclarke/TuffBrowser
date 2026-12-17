@@ -1,8 +1,8 @@
 import SwiftUI
 import WebKit
 
-/// Compact sidebar card showing media playing in a background tab: jump to the tab, play/pause,
-/// or mute/unmute without switching away from what you're reading. When the page says what's
+/// Compact sidebar card showing media playing in a background tab: click it to go to the tab; hover
+/// it for play / pause, previous / next and mute, without switching away from what you're reading. When the page says what's
 /// playing (its Media Session), the card shows the cover, the song and the artist instead of the
 /// tab's title and site.
 struct MediaMiniPlayer: View {
@@ -59,31 +59,30 @@ struct MediaMiniPlayer: View {
                     .buttonStyle(.plain)
                     .help("Switch to \(tab.displayTitle)")
 
-                    IconButton(
-                        symbol: tab.isPlayingAudio ? "pause.fill" : "play.fill",
-                        size: 11, side: 24,
-                        help: tab.isPlayingAudio ? "Pause" : "Play"
-                    ) {
-                        togglePlayback(in: tab)
-                    }
-
-                    IconButton(
-                        symbol: tab.isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill",
-                        size: 11, side: 24,
-                        help: tab.isMuted ? "Unmute" : "Mute"
-                    ) {
-                        tab.setMuted(!tab.isMuted)
-                    }
-
-                    if !tab.isPlayingAudio {
-                        IconButton(symbol: "xmark", size: 9, weight: .bold, side: 20, help: "Dismiss") {
-                            state.pausedMediaTabID = nil
+                    // Everything you can press shows on hover, so nothing moves under the pointer.
+                    if hovering {
+                        HStack(spacing: 0) {
+                            IconButton(
+                                symbol: tab.isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill",
+                                size: 11, side: 24,
+                                help: tab.isMuted ? "Unmute" : "Mute"
+                            ) {
+                                tab.setMuted(!tab.isMuted)
+                            }
+                            if !tab.isPlayingAudio {
+                                IconButton(symbol: "xmark", size: 9, weight: .bold, side: 24, help: "Dismiss") {
+                                    state.pausedMediaTabID = nil
+                                }
+                            }
                         }
+                        .transition(.opacity)
                     }
                 }
-                if hovering, !controls.isEmpty {
-                    MediaControlsRow(reader: nowPlaying, tab: tab, controls: controls)
-                        .transition(.opacity.combined(with: .move(edge: .top)))
+                if hovering {
+                    MediaControlsRow(reader: nowPlaying, tab: tab, controls: controls) {
+                        togglePlayback(in: tab)
+                    }
+                    .transition(.opacity.combined(with: .move(edge: .top)))
                 }
             }
             .padding(.horizontal, 10)
@@ -362,20 +361,27 @@ final class NowPlayingReader {
     }
 }
 
-/// Shown while the pointer is over the card: previous / next (or 10-second skips) between the
-/// time played and the time left.
+/// Shown while the pointer is over the card: previous, play / pause and next (or 10-second skips)
+/// between the time played and the time left.
 private struct MediaControlsRow: View {
     let reader: NowPlayingReader
     let tab: Tab
     let controls: MediaControls
+    let togglePlayback: () -> Void
 
     var body: some View {
         let progress = reader.tabID == tab.id ? reader.progress : nil
         HStack(spacing: 0) {
             Text(progress.map { Self.time($0.elapsed) } ?? "")
                 .frame(maxWidth: .infinity, alignment: .leading)
-            HStack(spacing: 14) {
+            HStack(spacing: 6) {
                 button(controls.previous, forward: false)
+                IconButton(
+                    symbol: tab.isPlayingAudio ? "pause.fill" : "play.fill",
+                    size: 15, side: 30,
+                    help: tab.isPlayingAudio ? "Pause" : "Play",
+                    action: togglePlayback
+                )
                 button(controls.next, forward: true)
             }
             Text(progress.map { "-" + Self.time(max($0.duration - $0.elapsed, 0)) } ?? "")
