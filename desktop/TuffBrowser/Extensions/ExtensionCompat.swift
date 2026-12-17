@@ -1613,7 +1613,8 @@ enum ExtensionCompat {
             if (args.tabId !== undefined && args.tabId !== null) {
               let tab = null;
               try { tab = get ? await get(args.tabId) : null; } catch (e) {}
-              if (!tab) throw new Error('No tab with id: ' + args.tabId + '.');
+              // Tuff finds the tab by its index in the main window: an Incognito tab's would name another.
+              if (!tab || tab.incognito) throw new Error('No tab with id: ' + args.tabId + '.');
               args.tabIndex = tab.index;
             }
             const url = 'tuff-sidepanel://' + op + '/?d=' + encodeURIComponent(JSON.stringify(args));
@@ -1791,14 +1792,15 @@ enum ExtensionCompat {
             if (!details || typeof details.url !== 'string') return true;
             return filter.url.some((f) => f && typeof f === 'object' && urlMatches(details.url, f));
           };
-          // Tuff names tabs by their index (it can't know WebKit's tab ids); swap in the ids.
+          // Tuff names tabs by their index in the main window (it can't know WebKit's tab ids);
+          // swap in the ids. An Incognito window's tabs have indexes of their own, so never them.
           const resolve = async (msg) => {
             const args = Array.isArray(msg.args) ? msg.args : [];
             if (msg.tabs && args[0] && typeof args[0] === 'object') {
               let all = [];
               try { all = await root.tabs.query({}); } catch (e) {}
               for (const field of Object.keys(msg.tabs)) {
-                const tab = all.find((t) => t.index === msg.tabs[field]);
+                const tab = all.find((t) => t.index === msg.tabs[field] && !t.incognito);
                 args[0][field] = tab ? tab.id : -1;
               }
             }
@@ -1825,7 +1827,7 @@ enum ExtensionCompat {
               if (sender && typeof sender === 'object') {
                 try {
                   const all = await root.tabs.query({});
-                  const tab = all.find((t) => t.index === msg.senderTabIndex);
+                  const tab = all.find((t) => t.index === msg.senderTabIndex && !t.incognito);
                   if (tab) sender.tab = tab;
                 } catch (e) {}
               }
@@ -1834,7 +1836,7 @@ enum ExtensionCompat {
               let tabId = -1;
               try {
                 const all = await root.tabs.query({});
-                const tab = all.find((t) => t.index === msg.dnrTabIndex);
+                const tab = all.find((t) => t.index === msg.dnrTabIndex && !t.incognito);
                 if (tab) tabId = tab.id;
               } catch (e) {}
               args[0].request.tabId = tabId;
@@ -2213,12 +2215,17 @@ enum ExtensionCompat {
             search: api(async (properties) => {
               const p = properties || {};
               const args = { text: p.query, disposition: p.disposition || (p.tabId === undefined ? undefined : 'CURRENT_TAB') };
-              if (p.tabId !== undefined && p.tabId !== null) args.tabIndex = (await root.tabs.get(p.tabId)).index;
+              if (p.tabId !== undefined && p.tabId !== null) args.tabIndex = await indexOf(p.tabId);
               return call('search', 'query', args);
             }),
           });
-          // Tab ids <-> Tuff's indexes in the window (Tuff can't know WebKit's ids).
-          const indexOf = async (tabId) => (await root.tabs.get(tabId)).index;
+          // Tab ids <-> Tuff's indexes in the main window (Tuff can't know WebKit's ids). An
+          // Incognito tab's index is in its own window, so it would name a main-window tab.
+          const indexOf = async (tabId) => {
+            const tab = await root.tabs.get(tabId);
+            if (!tab || tab.incognito) throw new Error('No tab with id: ' + tabId + '.');
+            return tab.index;
+          };
           const indexesOf = async (ids) => Promise.all((Array.isArray(ids) ? ids : [ids]).map(indexOf));
           const focusedWindowId = async () => { try { return (await root.windows.getLastFocused()).id; } catch (e) { return -1; } };
           const inWindow = async (group) => { if (group && typeof group === 'object') group.windowId = await focusedWindowId(); return group; };
@@ -2742,7 +2749,7 @@ enum ExtensionCompat {
               let tabs = [];
               try { tabs = (await root.tabs.query({})) || []; } catch (e) {}
               return list.map((item) => {
-                const tab = tabs.find((t) => t.index === item.tabIndex);
+                const tab = tabs.find((t) => t.index === item.tabIndex && !t.incognito);
                 return { tabId: tab ? tab.id : -1, status: item.status, fullscreen: !!item.fullscreen };
               });
             }),
@@ -2821,7 +2828,7 @@ enum ExtensionCompat {
             if (typeof target.targetId === 'string') {
               const found = ((await call('debugger', 'getTargets', {})) || []).find((t) => t.id === target.targetId);
               if (!found) throw new Error('No target with given id found');
-              const tab = ((await root.tabs.query({})) || []).find((t) => t.index === found.tabIndex);
+              const tab = ((await root.tabs.query({})) || []).find((t) => t.index === found.tabIndex && !t.incognito);
               if (tab) return { tabId: tab.id };
             }
             throw new Error('Tuff can only debug tabs.');
