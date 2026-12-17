@@ -599,6 +599,10 @@ private struct NowPlayingArtwork: View {
         .overlay(alignment: .bottomTrailing) {
             if tab.favicon != nil {
                 TabIcon(tab: tab, size: 14)
+                    // Fills the see-through parts of icons like Spotify's (its stripes), which
+                    // otherwise show a light cover through them. Inset so it hides under the icon's edge.
+                    .background(Circle().fill(.black).padding(1.5))
+                    .compositingGroup()
                     .shadow(color: .black.opacity(0.35), radius: 1.5, y: 0.5)
                     .offset(x: 3, y: 3)
             }
