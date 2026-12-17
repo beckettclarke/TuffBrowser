@@ -548,9 +548,15 @@ struct AppearancePage: View {
             SettingsGroup(title: "Page", footer: "The rounded card the page sits in, and the gap between it and the window’s edge.") {
                 SliderRow(title: "Corner radius", value: $settings.theme.cardRadius, range: 0...24, step: 1, format: { "\(Int($0)) pt" })
                 SliderRow(title: "Border gap", value: $settings.theme.cardInset, range: 0...20, step: 1, format: { "\(Int($0)) pt" })
-                SettingsRow(title: "While a page loads", detail: "What shows before a new or reopened page has drawn anything.") {
-                    TuffMenu(selection: $settings.theme.loadingBackdrop, options: LoadingBackdrop.allCases) { $0.label }
+            }
+
+            SettingsGroup(title: "While a page loads", footer: "What a new or reopened page shows before it has drawn anything.") {
+                HStack(spacing: 4) {
+                    ForEach(LoadingBackdrop.allCases) { backdrop in
+                        LoadingBackdropTile(backdrop: backdrop)
+                    }
                 }
+                .padding(8)
                 if settings.theme.loadingBackdrop == .color {
                     SettingsRow(title: "Loading colour") {
                         SwatchPicker(selected: settings.theme.loadingColorHex) { hex in
@@ -567,6 +573,50 @@ struct AppearancePage: View {
                     .settingsAnchor("Reset Theme", radius: 10, inset: -4)
             }
         }
+    }
+}
+
+/// One loading backdrop, drawn as it looks (animating) in a small square; a click picks it.
+private struct LoadingBackdropTile: View {
+    @Environment(AppSettings.self) private var settings
+    let backdrop: LoadingBackdrop
+    @State private var hovering = false
+
+    var body: some View {
+        let selected = settings.theme.loadingBackdrop == backdrop
+        let shape = RoundedRectangle(cornerRadius: 9, style: .continuous)
+        Button {
+            withAnimation(Motion.quick) { settings.theme.loadingBackdrop = backdrop }
+        } label: {
+            VStack(spacing: 7) {
+                LoadingBackdropView(
+                    backdrop: backdrop, colorHex: settings.theme.loadingColorHex, radius: 9,
+                    animated: settings.animationsEnabled, webView: nil, logoWidth: 30, preview: true
+                )
+                .aspectRatio(1, contentMode: .fit)
+                .overlay(
+                    shape.strokeBorder(
+                        selected ? AnyShapeStyle(.primary.opacity(0.85)) : AnyShapeStyle(.primary.opacity(0.12)),
+                        lineWidth: selected ? 2 : 0.5
+                    )
+                )
+                Text(backdrop.label)
+                    .font(.system(size: 11.5, weight: selected ? .semibold : .medium))
+                    .foregroundStyle(.primary.opacity(selected ? 0.95 : 0.7))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+            }
+            .padding(5)
+            .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(.primary.opacity(hovering ? 0.07 : 0)))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(SquishButtonStyle(scale: 0.97))
+        .frame(maxWidth: .infinity)
+        .onHover { hovering = $0 }
+        .animation(Motion.quick, value: hovering)
+        .animation(Motion.quick, value: selected)
+        .accessibilityLabel(backdrop.label)
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
 

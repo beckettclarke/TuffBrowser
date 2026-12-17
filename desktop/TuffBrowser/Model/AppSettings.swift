@@ -435,10 +435,10 @@ enum LoadingBackdrop: String, Codable, CaseIterable, Identifiable {
         case .blank: "Blank"
         case .clear: "Transparent"
         case .color: "Colour"
-        case .logoGlow: "Logo with glowing edge"
-        case .logoShimmer: "Logo with shimmer"
-        case .logoFill: "Logo filling up"
-        case .logoBreathe: "Breathing logo"
+        case .logoGlow: "Glow"
+        case .logoShimmer: "Shimmer"
+        case .logoFill: "Fill"
+        case .logoBreathe: "Breathe"
         }
     }
     var showsLogo: Bool { self == .logoGlow || self == .logoShimmer || self == .logoFill || self == .logoBreathe }

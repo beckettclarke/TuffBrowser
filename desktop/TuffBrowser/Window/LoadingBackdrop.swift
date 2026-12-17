@@ -12,18 +12,25 @@ struct LoadingBackdropView: View {
     let animated: Bool
     /// For `logoFill`, which follows the page's load progress.
     let webView: WKWebView?
+    /// The mark's width: the New Tab page's, or smaller in Settings' samples.
+    var logoWidth: CGFloat = 120
+    /// A sample in Settings: `logoFill` loops instead of following a load.
+    var preview = false
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
         ZStack {
             if backdrop == .color {
                 shape.fill(Color(hex: colorHex))
+            } else if backdrop == .blank {
+                // WebKit's empty page: white, or dark grey in dark mode.
+                shape.fill(Color(nsColor: .textBackgroundColor))
             } else {
                 shape.fill(.primary.opacity(0.05))
             }
             if backdrop.showsLogo {
-                LoadingLogo(style: backdrop, tint: NSColor(accent), animated: animated, webView: webView)
-                    .frame(width: 120, height: 120 * TuffLogoShape.aspect)
+                LoadingLogo(style: backdrop, tint: NSColor(accent), animated: animated, preview: preview, webView: webView)
+                    .frame(width: logoWidth, height: logoWidth * TuffLogoShape.aspect)
             }
         }
         .allowsHitTesting(false)
@@ -36,12 +43,13 @@ private struct LoadingLogo: NSViewRepresentable {
     let style: LoadingBackdrop
     let tint: NSColor
     let animated: Bool
+    let preview: Bool
     let webView: WKWebView?
 
     func makeNSView(context: Context) -> LoadingLogoView { LoadingLogoView() }
 
     func updateNSView(_ view: LoadingLogoView, context: Context) {
-        view.configure(style: style, tint: tint, animated: animated)
+        view.configure(style: style, tint: tint, animated: animated, preview: preview)
         view.follow(webView)
     }
 }
@@ -50,6 +58,7 @@ final class LoadingLogoView: NSView {
     private var style: LoadingBackdrop?
     private var tint: NSColor = .controlAccentColor
     private var animated = true
+    private var preview = false
     private var layers: [CALayer] = []
     /// `logoFill`: the gradient that rises with the load, and the progress it shows.
     private var fillLayer: CAGradientLayer?
@@ -67,11 +76,12 @@ final class LoadingLogoView: NSView {
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-    func configure(style: LoadingBackdrop, tint: NSColor, animated: Bool) {
-        guard style != self.style || tint != self.tint || animated != self.animated else { return }
+    func configure(style: LoadingBackdrop, tint: NSColor, animated: Bool, preview: Bool) {
+        guard style != self.style || tint != self.tint || animated != self.animated || preview != self.preview else { return }
         self.style = style
         self.tint = tint
         self.animated = animated
+        self.preview = preview
         rebuild()
     }
 
@@ -106,6 +116,11 @@ final class LoadingLogoView: NSView {
 
     private func tinted(_ alpha: CGFloat) -> CGColor {
         (tint.usingColorSpace(.deviceRGB) ?? tint).withAlphaComponent(alpha).cgColor
+    }
+
+    /// Strokes and glows drawn for the 120-point mark, scaled to this one (no thinner than a hairline).
+    private func scaled(_ value: CGFloat) -> CGFloat {
+        max(value * bounds.width / 120, min(value, 0.75))
     }
 
     private func logoPath() -> CGPath {
@@ -144,17 +159,17 @@ final class LoadingLogoView: NSView {
     private func buildGlow() {
         let base = shapeLayer(fill: nil)
         base.strokeColor = label(0.16)
-        base.lineWidth = 1.5
+        base.lineWidth = scaled(1.5)
         base.lineJoin = .round
         layers.append(base)
 
         let run = shapeLayer(fill: nil)
         run.strokeColor = tinted(1)
-        run.lineWidth = 2
+        run.lineWidth = scaled(2)
         run.lineCap = .round
         run.lineJoin = .round
         run.shadowColor = tinted(1)
-        run.shadowRadius = 5
+        run.shadowRadius = scaled(5)
         run.shadowOpacity = 0.9
         run.shadowOffset = .zero
         // One dash a fifth of the way round, and the gap the rest: moving the phase runs it round.
@@ -212,7 +227,22 @@ final class LoadingLogoView: NSView {
         fill.endPoint = CGPoint(x: 0.5, y: 0)
         container.addSublayer(fill)
         fillLayer = fill
-        placeFill(animated: false)
+        if preview {
+            // No page to follow: rise, hold full for a moment, and start again.
+            fill.frame = bounds
+            if animated {
+                let h = bounds.height
+                let rise = CAKeyframeAnimation(keyPath: "transform.translation.y")
+                rise.values = [h * 0.94, h * 0.62, h * 0.4, h * 0.12, 0, 0]
+                rise.keyTimes = [0, 0.2, 0.45, 0.65, 0.8, 1]
+                rise.duration = 3
+                rise.repeatCount = .infinity
+                rise.isRemovedOnCompletion = false
+                fill.add(rise, forKey: "rise")
+            }
+        } else {
+            placeFill(animated: false)
+        }
         layers.append(container)
     }
 
@@ -247,7 +277,7 @@ final class LoadingLogoView: NSView {
 
     /// Raises the fill to the load's progress (a sliver even at the start, so it reads as filling).
     private func placeFill(animated: Bool) {
-        guard let fillLayer else { return }
+        guard let fillLayer, !preview else { return }
         let level = CGFloat(max(0.06, min(1, progress)))
         let height = bounds.height * level
         CATransaction.begin()
