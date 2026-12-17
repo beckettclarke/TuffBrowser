@@ -70,7 +70,7 @@ extension Tab: WKWebExtensionTab {
     }
 
     func activate(for context: WKWebExtensionContext, completionHandler: @escaping ((any Error)?) -> Void) {
-        browser?.select(self)
+        SidePanelManager.shared.selecting(for: context.uniqueIdentifier) { browser?.select(self) }
         completionHandler(nil)
     }
 
@@ -78,7 +78,7 @@ extension Tab: WKWebExtensionTab {
 
     func setSelected(_ selected: Bool, for context: WKWebExtensionContext, completionHandler: @escaping ((any Error)?) -> Void) {
         // There is always one active tab; deselecting isn't meaningful, so only honour selection.
-        if selected { browser?.select(self) }
+        if selected { SidePanelManager.shared.selecting(for: context.uniqueIdentifier) { browser?.select(self) } }
         completionHandler(nil)
     }
 

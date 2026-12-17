@@ -33,6 +33,14 @@ final class SidePanelManager {
 
     /// The panel opened last, which ⌥⌘S brings back.
     @ObservationIgnored private var lastOpenedID: String?
+    /// The open panel keeps the profile it was made in, though the selected tab is in another: its
+    /// extension took the browser there itself (an agent switching to a tab in a space of another
+    /// profile) or is driving a tab through the debugger. Rebuilding the panel in the new profile
+    /// would end whatever its page was doing, such as the agent's run. It follows the selected tab's
+    /// profile again once a tab of its own profile is selected, or it is closed and opened again.
+    @ObservationIgnored private var holdsProfile = false
+    /// The extension whose own tab call (`tabs.update({ active: true })`) is selecting a tab now.
+    @ObservationIgnored private var selectingFor: String?
 
     /// Options set at runtime. Chrome's global options and panel behaviour also live in the
     /// extension's record, since Chrome keeps them across restarts; Firefox's do not persist.
@@ -156,7 +164,7 @@ final class SidePanelManager {
         // longer resolve to a page don't count.
         let elsewhere = browser.allTabs.contains { tabOptions[id]?[$0.id] != nil && url(for: id, tab: $0) != nil }
         guard url(for: id, tab: browser.selectedTab) != nil || elsewhere else { return false }
-        if openID != id { host?.tearDown(); host = nil }
+        if openID != id { removeHost() }
         openID = id
         lastOpenedID = id
         refresh()
@@ -165,8 +173,7 @@ final class SidePanelManager {
 
     func close(_ id: String? = nil) {
         guard let openID, id == nil || id == openID else { return }
-        host?.tearDown()
-        host = nil
+        removeHost()
         self.openID = nil
         browser.focusWebView()
     }
@@ -193,27 +200,48 @@ final class SidePanelManager {
         guard let url = url(for: id, tab: browser.selectedTab),
               let configuration = extensions.contexts[id]?.webViewConfiguration else {
             // Not available on this tab: hide it until a tab that has it comes back.
-            host?.tearDown()
-            host = nil
+            removeHost()
             return
         }
         // The panel uses the profile of the tab it is shown with, like the extension's content scripts in
         // that tab: Claude's panel is claude.ai in a frame, and it only finds the claude.ai session if it
-        // uses the cookies the user signed in with. It is rebuilt when that profile changes.
+        // uses the cookies the user signed in with. It is rebuilt when that profile changes, unless its
+        // extension is at work in the browser (`holdsProfile`).
         let store = browser.selectedTab.map(browser.dataStore(for:)) ?? browser.currentProfile.dataStore
-        if let host, host.extensionID == id, host.webView.configuration.websiteDataStore === store {
-            if host.requestedURL != url { host.load(url) }
-        } else {
-            host?.tearDown()
-            host = nil
-            // In another profile's store the page can't share the extension's web process; this also drops
-            // a related web view WebKit picked from another store (the panel being replaced, say).
-            let pageConfiguration = ExtensionManager.extensionPageConfiguration(configuration, store: store)
-            host = SidePanelHost(extensionID: id, configuration: pageConfiguration, url: url)
+        if let host, host.extensionID == id {
+            if host.webView.configuration.websiteDataStore === store {
+                holdsProfile = false
+            } else if selectingFor == id || ExtensionDebugger.shared.isDebugging(extensionID: id) {
+                holdsProfile = true
+            }
+            if host.webView.configuration.websiteDataStore === store || holdsProfile {
+                if host.requestedURL != url { host.load(url) }
+                return
+            }
         }
+        removeHost()
+        // In another profile's store the page can't share the extension's web process; this also drops
+        // a related web view WebKit picked from another store (the panel being replaced, say).
+        let pageConfiguration = ExtensionManager.extensionPageConfiguration(configuration, store: store)
+        host = SidePanelHost(extensionID: id, configuration: pageConfiguration, url: url)
+    }
+
+    private func removeHost() {
+        host?.tearDown()
+        host = nil
+        holdsProfile = false
     }
 
     // MARK: Browser events
+
+    /// Runs extension `id`'s own tab selection, so its open panel doesn't lose its page if the tab is
+    /// in another profile.
+    func selecting(for id: String, _ select: () -> Void) {
+        let outer = selectingFor
+        selectingFor = id
+        defer { selectingFor = outer }
+        select()
+    }
 
     func selectedTabChanged() {
         guard openID != nil else { return }
