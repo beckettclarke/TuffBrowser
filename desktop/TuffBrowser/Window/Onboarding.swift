@@ -11,13 +11,14 @@ final class Onboarding {
     static let shared = Onboarding()
 
     enum Step: Int, CaseIterable {
-        case welcome, importData, tabs, appearance, search, privacy, finish
+        case welcome, importData, tabs, spaces, appearance, search, privacy, finish
 
         var title: String {
             switch self {
             case .welcome: "Welcome to Tuff"
             case .importData: "Bring Your Things Over"
             case .tabs: "Tabs"
+            case .spaces: "Spaces"
             case .appearance: "Appearance"
             case .search: "Search Engine"
             case .privacy: "Privacy"
@@ -32,6 +33,8 @@ final class Onboarding {
     private(set) var steps: [Step] = Step.allCases
     /// Other browsers on this Mac, looked for when the welcome screen opens.
     private(set) var browsers: [BrowserSource] = []
+    /// Spaces added from the Spaces step, by preset name, so picking one again takes it away.
+    var addedSpaces: [String: UUID] = [:]
     /// The last step change went forward: the new page comes in from the right.
     private(set) var forward = true
 
@@ -174,6 +177,7 @@ private struct OnboardingCard: View {
         case .welcome: WelcomePage()
         case .importData: OnboardingPage(step: step) { ImportChoice() }
         case .tabs: OnboardingPage(step: step) { TabsChoice() }
+        case .spaces: OnboardingPage(step: step) { SpacesChoice() }
         case .appearance: OnboardingPage(step: step) { AppearanceChoice() }
         case .search: OnboardingPage(step: step) { SearchChoice() }
         case .privacy: OnboardingPage(step: step) { PrivacyChoice() }
@@ -864,6 +868,149 @@ private struct LayoutPreview: View {
             MiniPage(accent: MiniPalette.pages[active])
                 .padding(6)
         }
+    }
+}
+
+// MARK: - Spaces
+
+/// A few ready-made spaces to start with, beside the one every profile has.
+private struct SpacesChoice: View {
+    @Environment(BrowserState.self) private var state
+
+    struct Preset: Identifiable {
+        let name: String
+        let icon: String
+        let colorHex: String
+        var id: String { name }
+    }
+
+    static let presets: [Preset] = [
+        Preset(name: "Work", icon: "briefcase.fill", colorHex: "#0B2233"),
+        Preset(name: "School", icon: "graduationcap.fill", colorHex: "#2E1A3A"),
+        Preset(name: "Personal", icon: "heart.fill", colorHex: "#2A1020"),
+        Preset(name: "Projects", icon: "hammer.fill", colorHex: "#163028"),
+        Preset(name: "Reading", icon: "book.fill", colorHex: "#2D2416"),
+        Preset(name: "Hobbies", icon: "paintbrush.fill", colorHex: "#1F2A44"),
+    ]
+
+    private let columns = Array(repeating: GridItem(.flexible(), spacing: 10), count: 3)
+
+    var body: some View {
+        let profileID = state.currentSpace.profileID
+        let spaces = state.spaces.filter { $0.profileID == profileID }
+        VStack(alignment: .leading, spacing: 16) {
+            Text(intro)
+                .font(.system(size: 12.5))
+                .foregroundStyle(.primary.opacity(0.55))
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.top, -8)
+
+            // The spaces as the sidebar will have them.
+            HStack(spacing: 6) {
+                ForEach(spaces.prefix(6)) { space in
+                    SpacePill(name: space.name, icon: space.icon, color: Color(nsColor: space.color))
+                        .transition(.scale(scale: 0.8).combined(with: .opacity))
+                }
+                if spaces.count > 6 {
+                    Text("+\(spaces.count - 6)")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(.primary.opacity(0.5))
+                }
+                Spacer(minLength: 0)
+            }
+            .frame(height: 30)
+
+            LazyVGrid(columns: columns, spacing: 10) {
+                ForEach(Self.presets) { preset in
+                    let existing = spaces.first { $0.name == preset.name }
+                    PresetTile(preset: preset, selected: existing != nil) { toggle(preset, existing: existing) }
+                        .disabled(existing != nil && Onboarding.shared.addedSpaces[preset.name] != existing?.id)
+                }
+            }
+        }
+    }
+
+    private var intro: String {
+        let keys = MenuShortcuts.numberedText(#selector(AppDelegate.selectSpaceByNumber(_:)))
+        let how = keys.isEmpty ? "from the bottom of the sidebar" : "with \(keys)"
+        return "Keep work, school and the rest apart. Each space has its own tabs, pinned tabs and colour; switch between them \(how). Add more any time."
+    }
+
+    private func toggle(_ preset: Preset, existing: Space?) {
+        let onboarding = Onboarding.shared
+        if let existing {
+            guard onboarding.addedSpaces[preset.name] == existing.id else { return }
+            onboarding.addedSpaces[preset.name] = nil
+            state.delete(existing)
+            state.scheduleSave()
+        } else {
+            let space = Space(name: preset.name, icon: preset.icon, colorHex: preset.colorHex, profileID: state.currentSpace.profileID)
+            onboarding.addedSpaces[preset.name] = space.id
+            withAnimation(Motion.snappy) { state.spaces.append(space) }
+            state.scheduleSave()
+        }
+    }
+}
+
+/// A space as a coloured capsule: its icon and name.
+private struct SpacePill: View {
+    let name: String
+    let icon: String
+    let color: Color
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Image(systemName: icon).font(.system(size: 10.5, weight: .semibold))
+            Text(name).font(.system(size: 12, weight: .medium)).lineLimit(1)
+        }
+        .foregroundStyle(.white.opacity(0.92))
+        .padding(.horizontal, 10)
+        .frame(height: 26)
+        .background(Capsule().fill(color.gradient))
+        .overlay(Capsule().strokeBorder(.white.opacity(0.14), lineWidth: 0.5))
+    }
+}
+
+private struct PresetTile: View {
+    @Environment(\.accent) private var accent
+    @Environment(\.isEnabled) private var isEnabled
+    let preset: SpacesChoice.Preset
+    let selected: Bool
+    let action: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+        Button(action: action) {
+            HStack(spacing: 10) {
+                Image(systemName: preset.icon)
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.92))
+                    .frame(width: 30, height: 30)
+                    .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color(nsColor: NSColor(hex: preset.colorHex)).gradient))
+                    .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(.white.opacity(0.14), lineWidth: 0.5))
+                Text(preset.name)
+                    .font(.system(size: 13, weight: selected ? .semibold : .medium))
+                    .foregroundStyle(.primary.opacity(selected ? 0.95 : 0.7))
+                    .lineLimit(1)
+                Spacer(minLength: 0)
+                Image(systemName: selected ? "checkmark.circle.fill" : "plus.circle")
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundStyle(selected ? accent : .primary.opacity(0.35))
+                    .contentTransition(.symbolEffect(.replace))
+            }
+            .padding(.horizontal, 10)
+            .frame(height: 50)
+            .background(shape.fill(selected ? AnyShapeStyle(accent.opacity(0.14)) : AnyShapeStyle(.primary.opacity(hovering ? 0.07 : 0.04))))
+            .overlay(shape.strokeBorder(selected ? accent : .primary.opacity(0.08), lineWidth: selected ? 1.5 : 0.5))
+            .opacity(isEnabled ? 1 : 0.6)
+            .contentShape(shape)
+        }
+        .buttonStyle(SquishButtonStyle(scale: 0.97))
+        .onHover { hovering = $0 }
+        .animation(Motion.quick, value: hovering)
+        .animation(Motion.snappy, value: selected)
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
 
