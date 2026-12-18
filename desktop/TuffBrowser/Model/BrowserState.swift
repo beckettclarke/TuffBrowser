@@ -226,7 +226,7 @@ final class BrowserState {
         return [shared] + additional.compactMap(\.state)
     }
 
-    private static var normalWindows: [BrowserState] { all.filter { !$0.isPrivate } }
+    static var normalWindows: [BrowserState] { all.filter { !$0.isPrivate } }
 
     /// The browser window in front, falling back to the main one.
     static var active: BrowserState {

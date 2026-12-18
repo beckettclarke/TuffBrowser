@@ -394,11 +394,14 @@ enum BackupBuilder {
         }
 
         if items.contains(.settings) { summaries[BackupItem.settings.rawValue] = "Settings and theme" }
+        // Every browser window's spaces go into session.json, not just this one's.
+        let windows = BrowserState.normalWindows.contains { $0 === state } ? BrowserState.normalWindows : [state]
+        let spaces = windows.flatMap(\.spaces)
         if items.contains(.spaces) {
-            summaries[BackupItem.spaces.rawValue] = "\(plural(state.spaces.count, "space")), \(plural(profiles.count, "profile"))"
+            summaries[BackupItem.spaces.rawValue] = "\(plural(spaces.count, "space")), \(plural(profiles.count, "profile"))"
         }
         if items.contains(.tabs) {
-            summaries[BackupItem.tabs.rawValue] = plural(state.spaces.flatMap(\.tabs).filter { $0.url != nil }.count, "tab")
+            summaries[BackupItem.tabs.rawValue] = plural(spaces.flatMap(\.tabs).filter { $0.url != nil }.count, "tab")
         }
         if items.contains(.bookmarks) {
             let count = BookmarkStore.shared.lists.values.reduce(0) { $0 + $1.flatMap { $0.isFolder ? $0.pages : ($0.isSeparator ? [] : [$0]) }.count }
