@@ -3,6 +3,18 @@ import XCTest
 @testable import Tuff
 
 final class GlobalPrivacyControlTests: XCTestCase {
+    func testInterruptedSetupStillGatesAnalyticsAfterSessionWasSaved() throws {
+        let suite = "onboarding-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        XCTAssertTrue(Onboarding.needsSetup(fresh: true, defaults: defaults))
+        XCTAssertFalse(Onboarding.needsSetup(fresh: false, defaults: defaults))
+        defaults.set(true, forKey: "tuff.onboardingInProgress")
+        XCTAssertTrue(Onboarding.needsSetup(fresh: false, defaults: defaults))
+        defaults.set(true, forKey: "tuff.onboarded")
+        XCTAssertFalse(Onboarding.needsSetup(fresh: true, defaults: defaults))
+    }
+
     func testOffByDefaultAndWhenMissing() throws {
         XCTAssertFalse(PrivacySettings().globalPrivacyControl)
         let saved = try JSONDecoder().decode(PrivacySettings.self, from: Data(#"{"blockAds":false}"#.utf8))

@@ -45,11 +45,18 @@ final class Onboarding {
     private(set) var forward = true
 
     private static let doneKey = "tuff.onboarded"
+    private static let pendingKey = "tuff.onboardingInProgress"
+    private var sawPrivacy = false
+
+    /// A quit during setup can leave a session file, so startedFresh alone isn't enough.
+    static func needsSetup(fresh: Bool, defaults: UserDefaults = .standard) -> Bool {
+        !defaults.bool(forKey: doneKey) && (fresh || defaults.bool(forKey: pendingKey))
+    }
 
     /// Shows the welcome screen on the first launch of a new profile.
     func showIfNeeded() {
-        guard Paths.testDataDirectory == nil, BrowserState.shared.startedFresh,
-              !UserDefaults.standard.bool(forKey: Self.doneKey) else { return }
+        guard Paths.testDataDirectory == nil, Self.needsSetup(fresh: BrowserState.shared.startedFresh) else { return }
+        UserDefaults.standard.set(true, forKey: Self.pendingKey)
         show()
     }
 
@@ -58,6 +65,7 @@ final class Onboarding {
         browsers = BrowserImporter.detect()
         steps = Step.allCases.filter(applies)
         step = .welcome
+        sawPrivacy = false
         forward = true
         animate(.easeOut(duration: 0.3)) { isShowing = true }
         state.closeCommandBar()
@@ -101,12 +109,23 @@ final class Onboarding {
         }
     }
 
-    /// Leaves setup where it is: everything not chosen yet keeps its default.
+    func privacyShown() { sawPrivacy = true }
+
+    /// Skipping before Privacy must not enable sharing sight unseen.
     func skip() { finish() }
 
     func finish() {
-        if Paths.testDataDirectory == nil { UserDefaults.standard.set(true, forKey: Self.doneKey) }
+        if Paths.testDataDirectory == nil {
+            let defaults = UserDefaults.standard
+            if defaults.bool(forKey: Self.pendingKey) {
+                if !sawPrivacy { AppSettings.shared.privacy.shareUsageStats = false }
+                AppSettings.shared.saveNow()
+            }
+            defaults.set(true, forKey: Self.doneKey)
+            defaults.removeObject(forKey: Self.pendingKey)
+        }
         animate(.easeOut(duration: 0.25)) { isShowing = false }
+        MainActor.assumeIsolated { Analytics.start() }
         let state = BrowserState.shared
         if signInToSync, MainActor.assumeIsolated({ SyncManager.shared.account == nil }) {
             signInToSync = false
@@ -1209,6 +1228,7 @@ private struct PrivacyChoice: View {
                 SwitchRow(title: "Ask sites not to sell or share my data", symbol: "hand.raised", isOn: $settings.privacy.globalPrivacyControl)
                 SwitchRow(title: "Clear history when Tuff quits", symbol: "clock.arrow.circlepath", isOn: $settings.privacy.clearHistoryOnQuit)
                 SwitchRow(title: "Share anonymous usage statistics", symbol: "chart.bar", isOn: $settings.privacy.shareUsageStats)
+                    .onAppear { Onboarding.shared.privacyShown() }
                     .help("Helps improve Tuff. No browsing history, addresses, or personal data are ever sent.")
             }
         }

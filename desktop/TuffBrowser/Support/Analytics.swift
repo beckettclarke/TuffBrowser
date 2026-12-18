@@ -24,11 +24,13 @@ enum Analytics {
     /// later doesn't report an update that didn't just happen.
     private static let lastVersionKey = "tuff.analyticsLastVersion"
 
+    private static var started = false
+
     private static var enabled: Bool {
         #if DEBUG
         false
         #else
-        !projectKey.isEmpty && AppSettings.shared.privacy.shareUsageStats && Paths.testDataDirectory == nil
+        started && !projectKey.isEmpty && AppSettings.shared.privacy.shareUsageStats && Paths.testDataDirectory == nil
         #endif
     }
 
@@ -38,6 +40,10 @@ enum Analytics {
     /// Sends the launch (and the update, if this version is new), then a daily ping whenever
     /// Tuff comes forward on a new day (a browser is often left open for weeks).
     static func start() {
+        // On first launch, finish() calls back after the user has made their choice.
+        // Delay even the activation observer and the launch/version bookkeeping.
+        guard !started, !Onboarding.shared.isShowing else { return }
+        started = true
         let previous = UserDefaults.standard.string(forKey: lastVersionKey)
         UserDefaults.standard.set(appVersion, forKey: lastVersionKey)
         if let previous, previous != appVersion {
