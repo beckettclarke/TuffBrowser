@@ -217,3 +217,23 @@ code { font-size: .92em; overflow-wrap: anywhere }
 .permissions img { max-width: none; width: 250%; margin: -1% 0 0 -75% }
 .privacy .hero .next { margin-top: 22px }
 .privacy .hero .shot { margin-block: 28px }
+
+/* Download and installation */
+.installer { padding-bottom: clamp(96px, 10vw, 168px) }
+.installer::before { background-position: 96% 40%; background-image: linear-gradient(#0008, #0009 58%, #101011), url("assets/wave.webp") }
+.app-icon { margin: 0 auto 28px; border-radius: 23%; box-shadow: 0 12px 28px #0005, 0 0 0 1px #ffffff30 }
+.version { margin-top: 21px; color: #ddd; font-size: 15px }
+.installer noscript a { display: inline-block; margin-top: 20px; text-decoration: underline }
+.chapter ol { list-style: none; margin: 0; padding: 0; counter-reset: install }
+.chapter li { position: relative; padding: 4px 0 0 62px; counter-increment: install }
+.chapter li + li { margin-top: 40px }
+.chapter li::before { content: counter(install); position: absolute; inset: 0 auto auto 0; border: 1px solid var(--line); width: 40px; height: 40px; border-radius: 50%; display: grid; place-items: center; font-weight: 500 }
+.chapter li p { margin-top: 10px; font-size: 18px }
+@media (max-width: 620px) {
+  .installer::before { background-position: right center; background-image: linear-gradient(#0009, #0005 60%, #101011), url("assets/wave-small.webp") }
+  .app-icon { width: 86px }
+  .installer h1 { font-size: 11.6vw }
+  .chapter li { padding-left: 50px }
+  .chapter li::before { width: 34px; height: 34px }
+  .chapter li h3 { font-size: 22px }
+}
