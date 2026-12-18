@@ -452,7 +452,7 @@ enum BackupSession {
         func scrub(_ value: Any) -> Any {
             if let list = value as? [Any] { return list.map(scrub) }
             guard var object = value as? Object else { return value }
-            for key in ["closedTabs", "archivedTabs", "history", "historyStored", "sessionState", "homeLanding"] {
+            for key in ["closedWindows", "closedTabs", "archivedTabs", "history", "historyStored", "sessionState", "homeLanding"] {
                 object[key] = nil
             }
             if !keepTabs {

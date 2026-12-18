@@ -101,6 +101,7 @@ final class AppDelegate: NSObject {
             controller.window.setFrame(controller.window.constrainFrameRect(frame, to: nil), display: false)
         }
         controller.onClose = { [weak self, weak controller] in
+            self?.mainState.rememberWindow(state)
             ExtensionManager.shared.unregisterWindow(state)
             state.tearDownAll()
             self?.additionalControllers.removeAll { $0 === controller }
@@ -198,6 +199,21 @@ final class AppDelegate: NSObject {
         } else {
             state.closeSelectedTab()
         }
+    }
+
+    var closedWindowChoices: [(id: UUID, title: String)] {
+        guard !state.isPrivate, !WebAppMode.isActive else { return [] }
+        var choices = mainState.recentlyClosedWindows
+        if let window = windowController?.window, !window.isVisible, !window.isMiniaturized {
+            choices.append((mainState.sessionWindowID, "Main Window"))
+        }
+        return choices
+    }
+
+    @objc func reopenClosedWindow(_ sender: NSMenuItem) {
+        guard !state.isPrivate, let id = sender.representedObject as? UUID ?? closedWindowChoices.first?.id else { return }
+        if id == mainState.sessionWindowID { showMainWindow() }
+        else if let (state, frame) = mainState.reopenWindow(id) { showAdditionalWindow(state, frame: frame) }
     }
 
     @objc func reopenClosedTab(_ sender: Any?) {
@@ -371,6 +387,8 @@ extension AppDelegate: NSMenuItemValidation {
                 ? "Show Original"
                 : "Translate to \(PageTranslation.name(of: PageTranslation.preferredTarget))"
             return tab?.translation != nil || (tab?.isAwake == true && tab?.pdf == nil && tab?.url != nil)
+        case #selector(reopenClosedWindow(_:)):
+            return !closedWindowChoices.isEmpty
         case #selector(reopenClosedTab(_:)):
             return state.hasClosedTabs
         case #selector(togglePin(_:)):

@@ -853,6 +853,7 @@ final class BrowserState {
     func forgetClosedTabs(profileID: UUID? = nil) {
         for state in isPrivate ? [self] : Self.normalWindows {
             guard let profileID else {
+                state.closedWindows.removeAll()
                 state.closedTabs.removeAll()
                 state.archivedTabs.removeAll()
                 continue
@@ -860,6 +861,7 @@ final class BrowserState {
             // Legacy entries without a surviving space have no known owner. Only a
             // global clear can safely remove them.
             let owned = Set(state.spaces.filter { $0.profileID == profileID }.map(\.id))
+            state.closedWindows.removeAll { $0.includes(profileID) }
             state.closedTabs.removeAll { $0.profileID.map { $0 == profileID } ?? owned.contains($0.spaceID) }
             state.archivedTabs.removeAll { $0.profileID.map { $0 == profileID } ?? owned.contains($0.spaceID) }
         }
@@ -2079,6 +2081,7 @@ final class BrowserState {
 
     private func removeProfile(_ profile: Profile, fallback: Profile) {
         let previous = selectedTab
+        closedWindows.removeAll { $0.includes(profile.id) }
         closedTabs.removeAll { $0.profileID == profile.id }
         archivedTabs.removeAll { $0.profileID == profile.id }
         for space in spaces(in: profile) { space.profileID = fallback.id }
@@ -2547,6 +2550,17 @@ final class BrowserState {
         var customTitle: String?
         /// Where the pinned page redirected to (`Tab.homeLandingURL`).
         var homeLanding: URL?
+
+        init(_ tab: Tab, stored: Bool) {
+            id = tab.id
+            url = tab.url
+            title = tab.title
+            homeURL = tab.homeURL
+            lastActive = tab.lastActive
+            historyStored = stored ? true : nil
+            customTitle = tab.customTitle
+            homeLanding = tab.homeLandingURL
+        }
     }
 
     private struct FolderSnapshot: Codable {
@@ -2601,8 +2615,80 @@ final class BrowserState {
         /// Tabs closed automatically, oldest first (`archivedTabs`).
         var archivedTabs: [ArchivedTab]?
         var windows: [SessionSnapshot]?
+        var closedWindows: [SessionSnapshot]?
         var windowID: UUID?
         var frame: CGRect?
+    }
+
+    // Keep lightweight snapshots, never the closed window, web views or timers. Dirty
+    // navigation data rides the next ordered session write, just like a closed tab's.
+    private final class ClosedWindow {
+        let snapshot: SessionSnapshot
+        let historyIDs: Set<UUID>
+        var pending: [UUID: Data]
+        init(_ snapshot: SessionSnapshot, pending: [UUID: Data] = [:]) {
+            self.snapshot = snapshot
+            self.pending = pending
+            let tabs = snapshot.spaces.flatMap { $0.pinned + $0.tabs } + (snapshot.profiles ?? []).flatMap(\.favorites)
+            historyIDs = Set(tabs.filter { $0.historyStored == true }.map(\.id))
+                .union((snapshot.closedTabs ?? []).compactMap { $0.historyStored == true ? $0.id : nil })
+        }
+
+        func includes(_ id: UUID) -> Bool {
+            snapshot.spaces.contains { $0.profile == id }
+                || snapshot.profiles?.contains { $0.id == id && !$0.favorites.isEmpty } == true
+                || snapshot.closedTabs?.contains { $0.profileID == id } == true
+                || snapshot.archivedTabs?.contains { $0.profileID == id } == true
+        }
+    }
+    @ObservationIgnored private var closedWindows: [ClosedWindow] = []
+    private static let closedWindowLimit = 10
+
+    func rememberWindow(_ state: BrowserState) {
+        guard !isPrivate, !state.isPrivate, state !== self, state.allTabs.contains(where: { $0.url != nil }) else { return }
+        var pending: [UUID: Data] = [:]
+        var closedWrites: [UUID: Data] = [:]
+        var ids: Set<UUID> = []
+        let snapshot = state.sessionSnapshot(keepHistory: true, snap: { tab in
+            tab.refreshSessionState()
+            let history = tab.sessionStateForSave()
+            pending[tab.id] = history.data
+            return TabSnapshot(tab, stored: history.stored)
+        }, historyWrites: &closedWrites, closedHistoryIDs: &ids)
+        pending.merge(closedWrites) { live, _ in live }
+        closedWindows.insert(ClosedWindow(snapshot, pending: pending), at: 0)
+        if closedWindows.count > Self.closedWindowLimit { closedWindows.removeLast() }
+    }
+
+    var recentlyClosedWindows: [(id: UUID, title: String)] {
+        closedWindows.compactMap {
+            let saved = $0.snapshot
+            guard let id = saved.windowID, saved.spaces.indices.contains(saved.currentSpace) else { return nil }
+            let space = saved.spaces[saved.currentSpace]
+            let tabs = saved.spaces.flatMap { $0.tabs + $0.pinned } + (saved.profiles ?? []).flatMap(\.favorites)
+            let selected = tabs.first { $0.id == space.selected } ?? tabs.first
+            let name = selected?.customTitle ?? selected?.url?.host ?? space.name
+            return (id, "\(name) — \(tabs.count) \(tabs.count == 1 ? "tab" : "tabs")")
+        }
+    }
+
+    func reopenWindow(_ id: UUID) -> (BrowserState, CGRect?)? {
+        guard !isPrivate, let index = closedWindows.firstIndex(where: { $0.snapshot.windowID == id }) else { return nil }
+        let entry = closedWindows.remove(at: index)
+        var saved = entry.snapshot
+        // Profile names and membership may have changed while the window was closed.
+        let old = saved.profiles ?? []
+        saved.profiles = profiles.map { profile in
+            let favorites = old.first { $0.id == profile.id }?.favorites ?? []
+            return ProfileSnapshot(id: profile.id, name: profile.name, icon: profile.icon,
+                                   favorites: favorites, sharedStore: profile.usesSharedStore)
+        }
+        let state = BrowserState()
+        Self.additional.append(Weak(state))
+        state.restoreWindow(saved, reopening: true, pending: entry.pending)
+        state.finishRestore()
+        scheduleSave()
+        return (state, saved.frame)
     }
 
     private func markClosedHistorySaved(_ ids: Set<UUID>) {
@@ -2715,11 +2801,7 @@ final class BrowserState {
                 if let data = state.data { historyWrites[t.id] = data }
                 if state.stored { referencedHistory.insert(t.id) }
             }
-            let saved = TabSnapshot(
-                id: t.id, url: t.url, title: t.title, homeURL: t.homeURL, lastActive: t.lastActive,
-                history: nil, historyStored: history?.stored == true ? true : nil, customTitle: t.customTitle,
-                homeLanding: t.homeLandingURL
-            )
+            let saved = TabSnapshot(t, stored: history?.stored == true)
             snapshots[ObjectIdentifier(t)] = saved
             return saved
         }
@@ -2729,10 +2811,17 @@ final class BrowserState {
             $0.sessionSnapshot(keepHistory: keepHistory, snap: snap, historyWrites: &closedWrites,
                                closedHistoryIDs: &closedHistoryIDs)
         }
+        let savedWindows = keepHistory ? closedWindows : []
+        snapshot.closedWindows = savedWindows.map(\.snapshot)
+        for entry in savedWindows {
+            referencedHistory.formUnion(entry.historyIDs)
+            historyWrites.merge(entry.pending) { live, _ in live }
+        }
         referencedHistory.formUnion(closedHistoryIDs)
         historyWrites.merge(closedWrites) { live, _ in live }
         let file = sessionFile
         let persist = {
+            for entry in savedWindows { entry.pending.removeAll() }
             for (tab, state) in tabHistorySaves { tab.didPersistSessionState(state) }
             for state in states {
                 state.markClosedHistorySaved(closedHistoryIDs)
@@ -2843,6 +2932,9 @@ final class BrowserState {
         guard !restored, !isPrivate, !WebAppMode.isActive else { return }
         let saved = readSession()
         restoreWindow(saved)
+        if !settings.privacy.clearHistoryOnQuit {
+            closedWindows = (saved?.closedWindows ?? []).prefix(Self.closedWindowLimit).map { ClosedWindow($0) }
+        }
         guard settings.general.restoreSession else { return }
         for snapshot in saved?.windows ?? [] where !snapshot.spaces.isEmpty {
             let state = BrowserState()
@@ -2854,16 +2946,16 @@ final class BrowserState {
 
     @ObservationIgnored var restoredWindows: [(BrowserState, CGRect?)] = []
 
-    private func restoreWindow(_ saved: SessionSnapshot?) {
+    private func restoreWindow(_ saved: SessionSnapshot?, reopening: Bool = false, pending: [UUID: Data] = [:]) {
         if let id = saved?.windowID { sessionWindowID = id }
         // With "Restore session" off, only the open tabs go: spaces, folders, pinned tabs,
         // favourites and profiles (and their cookies) are part of the browser's setup, not the
         // session. Pinned tabs and favourites start again on the page they were pinned on.
-        let keepOpenTabs = settings.general.restoreSession
+        let keepOpenTabs = reopening || settings.general.restoreSession
         func make(_ s: TabSnapshot) -> Tab {
             let reset = !keepOpenTabs && s.homeURL != nil
             let url = reset ? s.homeURL : s.url
-            let history = reset ? nil : s.history
+            let history = reset ? nil : (pending[s.id] ?? s.history)
             let stored = !reset && history == nil && s.historyStored == true
             let tab = Tab(
                 id: s.id, url: url, title: reset && url != s.url ? "" : s.title, homeURL: s.homeURL,
@@ -2880,8 +2972,11 @@ final class BrowserState {
         LaunchClock.mark("sessionRead")
         #endif
         // Closed tabs come back even when the session doesn't, so ⇧⌘T can reopen last time's tabs.
-        if !settings.privacy.clearHistoryOnQuit {
+        if reopening || !settings.privacy.clearHistoryOnQuit {
             closedTabs = Array((saved?.closedTabs ?? []).suffix(Self.closedTabLimit))
+            for i in closedTabs.indices {
+                if let id = closedTabs[i].id, let data = pending[id] { closedTabs[i].sessionState = data }
+            }
             archivedTabs = ArchivedTab.pruned(saved?.archivedTabs ?? [])
         }
 

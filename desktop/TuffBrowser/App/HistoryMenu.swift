@@ -31,7 +31,16 @@ final class HistoryMenuFiller: NSObject, NSMenuDelegate {
         // Recently Closed.
         let closed = state.recentlyClosedForMenu(limit: Self.closedLimit)
         let closedMenu = NSMenu(title: "Recently Closed")
-        if closed.isEmpty {
+        let windows = app.closedWindowChoices
+        for entry in windows {
+            let item = NSMenuItem(title: entry.title, action: #selector(AppDelegate.reopenClosedWindow(_:)), keyEquivalent: "")
+            item.target = app
+            item.representedObject = entry.id
+            item.image = NSImage(systemSymbolName: "macwindow", accessibilityDescription: "Window")
+            closedMenu.addItem(item)
+        }
+        if !windows.isEmpty && !closed.isEmpty { closedMenu.addItem(.separator()) }
+        if closed.isEmpty && windows.isEmpty {
             let none = NSMenuItem(title: "No Recently Closed Tabs", action: nil, keyEquivalent: "")
             none.isEnabled = false
             closedMenu.addItem(none)

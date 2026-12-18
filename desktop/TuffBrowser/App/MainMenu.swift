@@ -187,6 +187,7 @@ enum MainMenu {
             sep(),
             item("Close Tab", #selector(AppDelegate.closeTab(_:)), "w"),
             item("Close Window", #selector(AppDelegate.closeWindow(_:)), "w", [.command, .shift]),
+            item("Reopen Closed Window", #selector(AppDelegate.reopenClosedWindow(_:))),
             item("Reopen Closed Tab", #selector(AppDelegate.reopenClosedTab(_:)), "t", [.command, .shift]),
             sep(),
             item("Save Page As…", #selector(AppDelegate.savePageAs(_:)), "s", [.command, .shift]),
