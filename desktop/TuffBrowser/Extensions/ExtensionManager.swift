@@ -762,7 +762,7 @@ final class ExtensionManager: NSObject {
     }
 
     enum InstallError: LocalizedError {
-        case badResponse, badSignature, badArchive, noManifest, theme, cancelled
+        case badResponse, badSignature, badArchive, noManifest, theme, busy, cancelled
         var errorDescription: String? {
             switch self {
             case .badResponse: "The store didn’t return an extension package."
@@ -770,6 +770,7 @@ final class ExtensionManager: NSObject {
             case .badArchive: "The extension package couldn’t be unpacked."
             case .noManifest: "No manifest.json was found in the extension."
             case .theme: "This is a browser theme, which Tuff can’t use. Tuff’s own look is set in Settings › Appearance."
+            case .busy: "The extension is still starting or stopping. Try again in a moment."
             case .cancelled: "Cancelled."
             }
         }
@@ -948,7 +949,7 @@ final class ExtensionManager: NSObject {
                 throw InstallError.cancelled
             }
             let grants = Self.manifestGrants(from: manifest)
-            finishInstall(ExtensionRecord(
+            try await finishInstall(ExtensionRecord(
                 id: id, source: .unpacked, storeID: nil, name: Self.rawName(manifest),
                 version: manifest["version"] as? String ?? "", enabled: true, path: folder.path,
                 grantedPermissions: grants.permissions, grantedHosts: grants.hosts
@@ -1028,18 +1029,13 @@ final class ExtensionManager: NSObject {
         }
 
         ExtensionCompat.patch(extensionAt: root)
-        unload(id)
-        let destination = extensionsDirectory.appendingPathComponent(id, isDirectory: true)
-        try? fm.removeItem(at: destination)
-        try fm.moveItem(at: root, to: destination)
-
         let grants = Self.manifestGrants(from: manifest)
         let trustedGecko = (recordSource == .firefox && storeID != nil) ? ExtensionManagedStorage.geckoID(from: manifest) : nil
-        finishInstall(ExtensionRecord(
+        try await finishInstall(ExtensionRecord(
             id: id, source: recordSource, storeID: storeID, name: Self.rawName(manifest),
             version: manifest["version"] as? String ?? "", enabled: true, path: nil,
             geckoID: trustedGecko, grantedPermissions: grants.permissions, grantedHosts: grants.hosts
-        ))
+        ), replacingWith: root)
     }
 
     @MainActor
@@ -1184,33 +1180,85 @@ final class ExtensionManager: NSObject {
         return record
     }
 
+    /// WebKit detaches a context synchronously, but its worker can still answer
+    /// messages under the same origin until the old WebContent process has exited.
     @MainActor
-    private func finishInstall(_ newRecord: ExtensionRecord) {
-        let existing = records.first { $0.id == newRecord.id }
-        let record = Self.preservingState(of: existing, into: newRecord)
+    private func stopForUpdate(_ id: String) async throws {
+        guard let context = contexts[id] else { return }
+        let pid = ProcessMemory.backgroundWebProcessPID(of: context)
+        let pages = BrowserState.all.flatMap(\.allTabs).filter { $0.isAwake && $0.hostExtension === context }
+        trace("update: worker \(pid ?? 0), pages \(pages.compactMap { $0.webView.flatMap(ProcessMemory.webContentPID) })")
+        unload(id)
+        // Open options pages can keep the old process alive. Park them on the same
+        // placeholder used at session restore until the replacement loads.
+        for tab in pages { tab.rebuildForExtension() }
+        if let pid, ProcessMemory.sample(pid: pid) != nil {
+            let stopped = await withCheckedContinuation { (reply: CheckedContinuation<Bool, Never>) in
+                let source = DispatchSource.makeProcessSource(identifier: pid, eventMask: .exit, queue: .main)
+                func finish(_ success: Bool) {
+                    guard !source.isCancelled else { return }
+                    source.cancel()
+                    reply.resume(returning: success)
+                }
+                source.setEventHandler { finish(true) }
+                source.setRegistrationHandler {
+                    if ProcessMemory.sample(pid: pid) == nil { finish(true) }
+                }
+                source.activate()
+                // A timeout fails the update. It never permits loading over a live worker.
+                DispatchQueue.main.asyncAfter(deadline: .now() + 15) { finish(false) }
+            }
+            guard stopped else { throw InstallError.busy }
+        }
+        trace("update: stopped worker for \(id)")
+        await clearCaches(forExtension: id)
+    }
+
+    @MainActor
+    private func finishInstall(_ newRecord: ExtensionRecord, replacingWith folder: URL? = nil) async throws {
+        let id = newRecord.id
+        let existing = records.first { $0.id == id }
         let isUpdate = existing != nil
-        iconCache[record.id] = nil
-        unload(record.id)
-        if isUpdate { ExtensionEventPush.shared.forgetSavedSubscriptions(record.id) }
-        records.removeAll { $0.id == record.id }
+        // Keep space changes and concurrent installs from starting another load during teardown.
+        guard loading.insert(id).inserted else { throw InstallError.busy }
+        do {
+            defer { loading.remove(id) }
+            if isUpdate {
+                try await stopForUpdate(id)
+                guard records.contains(where: { $0.id == id }) else { throw InstallError.cancelled }
+            }
+            if let folder {
+                let destination = extensionsDirectory.appendingPathComponent(id, isDirectory: true)
+                let fm = FileManager.default
+                if fm.fileExists(atPath: destination.path) {
+                    _ = try fm.replaceItemAt(destination, withItemAt: folder)
+                } else {
+                    try fm.moveItem(at: folder, to: destination)
+                }
+            }
+        }
+        let record = Self.preservingState(of: records.first { $0.id == id }, into: newRecord)
+        iconCache[id] = nil
+        if isUpdate { ExtensionEventPush.shared.forgetSavedSubscriptions(id) }
+        records.removeAll { $0.id == id }
         records.append(record)
         saveRecords()
-        Task { @MainActor in
-            // When replacing a running extension, give WebKit a moment to tear the old
-            // background worker down before the new files are loaded under the same origin.
-            if isUpdate { try? await Task.sleep(nanoseconds: 800_000_000) }
-            await self.load(record)
-            // WebKit doesn't tell a newly added extension it was installed (it does say onStartup).
-            var installed: [String: Any] = ["reason": isUpdate ? "update" : "install"]
-            if isUpdate, let previous = existing?.version, !previous.isEmpty { installed["previousVersion"] = previous }
-            ExtensionEventPush.shared.emitWhenListening("runtime.onInstalled", args: [installed], to: record.id)
-            if !isUpdate {
-                SidePanelManager.shared.extensionInstalled(record.id)
-                ExtensionEventPush.shared.emit("management.onInstalled", args: [ExtensionAPIBridge.shared.managementInfo(record)])
-            }
-            let name = self.records.first { $0.id == record.id }?.name ?? record.name
-            self.browser.show(Toast(symbol: "puzzlepiece.extension.fill", text: isUpdate ? "Updated \(name)" : "Added \(name)"))
+        // Rebuild open extension pages too: otherwise they still message the old worker.
+        await load(record, reloaded: isUpdate)
+        guard let current = records.first(where: { $0.id == id }) else { throw InstallError.cancelled }
+        if let error = current.lastError {
+            throw NSError(domain: "Tuff.Extensions", code: 5, userInfo: [NSLocalizedDescriptionKey: error])
         }
+        // WebKit doesn't tell a newly added extension it was installed (it does say onStartup).
+        var installed: [String: Any] = ["reason": isUpdate ? "update" : "install"]
+        if isUpdate, let previous = existing?.version, !previous.isEmpty { installed["previousVersion"] = previous }
+        ExtensionEventPush.shared.emitWhenListening("runtime.onInstalled", args: [installed], to: record.id)
+        if !isUpdate {
+            SidePanelManager.shared.extensionInstalled(record.id)
+            ExtensionEventPush.shared.emit("management.onInstalled", args: [ExtensionAPIBridge.shared.managementInfo(record)])
+        }
+        let name = self.records.first { $0.id == record.id }?.name ?? record.name
+        self.browser.show(Toast(symbol: "puzzlepiece.extension.fill", text: isUpdate ? "Updated \(name)" : "Added \(name)"))
     }
 
     @MainActor
