@@ -1712,10 +1712,10 @@ enum ExtensionCompat {
           if (!tabs || typeof tabs.create !== 'function') continue;
           const create = tabs.create;
           const marker = '__tuff_api__:';
-          const call = async (namespace, method, args) => {
+          const call = async (namespace, method, args, windowId) => {
             const url = 'tuff-api://' + namespace + '/' + method + '/?d=' + encodeURIComponent(JSON.stringify(args || {}));
             try {
-              await create({ url, active: false });
+              await create(windowId === undefined ? { url, active: false } : { url, active: false, windowId });
             } catch (error) {
               const text = String((error && error.message) || error);
               const at = text.indexOf(marker);
@@ -1993,21 +1993,50 @@ enum ExtensionCompat {
             onEnabled: event('management.onEnabled'),
             onDisabled: event('management.onDisabled'),
           });
+          // WebKit owns numeric window IDs. Route through tabs.create in that
+          // window so native code receives the actual adapter, even for empty windows.
+          const sessionCall = (windowId, method, args) => {
+            if (!Number.isInteger(windowId)) throw new Error('Invalid session window.');
+            return call('sessions', method, args, windowId);
+          };
+          const recentSessions = async (limit) => {
+            const windows = (await root.windows.getAll()).filter(w => !w.incognito);
+            const lists = await Promise.all(windows.map(async w => {
+              const sessions = await sessionCall(w.id, 'getRecentlyClosed', { maxResults: limit });
+              for (const session of sessions) session.tab.windowId = w.id;
+              return sessions;
+            }));
+            return lists.flat().sort((a, b) => b.lastModified - a.lastModified);
+          };
+          const tabValue = async (tabId, method, args) => {
+            const tab = await root.tabs.get(tabId);
+            if (!tab || tab.incognito || !Number.isInteger(tab.index)) throw new Error('Invalid session tab.');
+            return sessionCall(tab.windowId, method, { ...args, tabIndex: tab.index });
+          };
+          const sessionValue = value => JSON.parse(JSON.stringify(value === undefined ? null : value));
           implement('sessions', {
-            getRecentlyClosed: api((filter) => call('sessions', 'getRecentlyClosed', filter)),
-            restore: api((sessionId) => call('sessions', 'restore', { sessionId: sessionId })),
+            getRecentlyClosed: api(async (filter) => {
+              const limit = Math.max(0, filter?.maxResults ?? 25);
+              return (await recentSessions(limit)).slice(0, limit);
+            }),
+            restore: api(async (sessionId) => {
+              const sessions = await recentSessions(30);
+              const match = sessionId == null ? sessions[0] : sessions.find(s => s.tab.sessionId === sessionId);
+              // A session from another device has no local owning window.
+              const id = match ? match.tab.windowId : await mainWindowId(root);
+              const restored = await sessionCall(id, 'restore', { sessionId: match ? match.tab.sessionId : sessionId });
+              if (restored?.tab) restored.tab.windowId = id;
+              return restored;
+            }),
             getDevices: api((filter) => call('sessions', 'getDevices', filter)),
-            forgetClosedTab: api((windowId, sessionId) => call('sessions', 'forgetClosedTab', { sessionId: sessionId })),
-            forgetClosedWindow: api((sessionId) => call('sessions', 'forgetClosedWindow', { sessionId: sessionId })),
-            // Firefox's values kept with a tab or the window (ExtensionSessionValues); stored as JSON.
-            getTabValue: api(async (tabId, key) => call('sessions', 'getValue', { tabIndex: await indexOf(tabId), key: key })),
-            setTabValue: api(async (tabId, key, value) =>
-              call('sessions', 'setValue', { tabIndex: await indexOf(tabId), key: key, value: JSON.parse(JSON.stringify(value === undefined ? null : value)) })),
-            removeTabValue: api(async (tabId, key) => call('sessions', 'removeValue', { tabIndex: await indexOf(tabId), key: key })),
-            getWindowValue: api((windowId, key) => call('sessions', 'getValue', { key: key })),
-            setWindowValue: api((windowId, key, value) =>
-              call('sessions', 'setValue', { key: key, value: JSON.parse(JSON.stringify(value === undefined ? null : value)) })),
-            removeWindowValue: api((windowId, key) => call('sessions', 'removeValue', { key: key })),
+            forgetClosedTab: api((windowId, sessionId) => sessionCall(windowId, 'forgetClosedTab', { sessionId })),
+            forgetClosedWindow: api((sessionId) => call('sessions', 'forgetClosedWindow', { sessionId })),
+            getTabValue: api((tabId, key) => tabValue(tabId, 'getValue', { key })),
+            setTabValue: api((tabId, key, value) => tabValue(tabId, 'setValue', { key, value: sessionValue(value) })),
+            removeTabValue: api((tabId, key) => tabValue(tabId, 'removeValue', { key })),
+            getWindowValue: api((windowId, key) => sessionCall(windowId, 'getValue', { key })),
+            setWindowValue: api((windowId, key, value) => sessionCall(windowId, 'setValue', { key, value: sessionValue(value) })),
+            removeWindowValue: api((windowId, key) => sessionCall(windowId, 'removeValue', { key })),
             onChanged: event('sessions.onChanged'),
             MAX_SESSION_RESULTS: 25,
           });

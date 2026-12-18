@@ -1853,7 +1853,8 @@ extension ExtensionManager: WKWebExtensionControllerDelegate {
         }
         // Native API calls from the compatibility shim (history, topSites, browsingData, management).
         if let url = configuration.url, url.scheme == ExtensionAPIBridge.scheme {
-            ExtensionAPIBridge.shared.handle(url, context: extensionContext) { error in
+            let window = (configuration.window as? BrowserWindowAdapter)?.browser
+            ExtensionAPIBridge.shared.handle(url, context: extensionContext, sessionWindow: window) { error in
                 completionHandler(nil, error)
             }
             return

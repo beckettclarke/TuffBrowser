@@ -3152,6 +3152,33 @@ final class ExtensionAPIExpansionTests: XCTestCase {
         XCTAssertTrue(values[3] is NSNull, "Internal tuff:// tab should not report a web favIconUrl")
     }
 
+    func testSessionShimRoutesToWebKitWindowAndExcludesIncognito() throws {
+        let js = try XCTUnwrap(JSContext())
+        js.evaluateScript("""
+        var globalThis = this, location = { protocol:'webkit-extension:', href:'webkit-extension://ext/bg.html' };
+        var calls = [], recent, restored, failure;
+        var chrome = {
+          runtime: { id:'ext', getManifest:()=>({permissions:['sessions']}), getURL:p=>'webkit-extension://ext/'+p },
+          windows: { getAll:async()=>[{id:5},{id:6,incognito:true},{id:7}] },
+          tabs: { create:async opts=>{
+            const id = opts.windowId;
+            calls.push(id);
+            const tab = { sessionId:'closed-'+id };
+            const value = opts.url.includes('getRecentlyClosed') ? [{lastModified:id,tab}] : {tab};
+            throw Error('__tuff_api__:'+JSON.stringify({value}));
+          }}
+        };
+        var browser = chrome;
+        """)
+        js.evaluateScript(ExtensionCompat.shim)
+        js.evaluateScript("""
+        chrome.sessions.getRecentlyClosed({maxResults:1}).then(list=>{ recent=list; return chrome.sessions.restore(); })
+          .then(result=>{restored=result;}).catch(e=>{failure=String(e);});
+        """)
+        XCTAssertTrue(js.evaluateScript("!failure && recent.length===1 && recent[0].tab.windowId===7")!.toBool())
+        XCTAssertTrue(js.evaluateScript("restored.tab.windowId===7 && !calls.includes(6) && calls.at(-1)===7")!.toBool())
+    }
+
     func testCompatShimPopulatesFavIconUrlOnQueryGetAndOnUpdated() throws {
         let js = JSContext()!
         var exception: String?

@@ -144,6 +144,8 @@ final class BrowserState {
     /// Watches which view has the keyboard, so clicking into the other side of a split moves
     /// the selection there (`firstResponderDidChange`).
     @ObservationIgnored private var responderObservation: NSKeyValueObservation?
+    /// Stable across session restore. WebKit's numeric window IDs last one run.
+    @ObservationIgnored private(set) var sessionWindowID = UUID()
     @ObservationIgnored private var closedTabs: [ClosedTab] = []
     private static let closedTabLimit = 30
     /// Tabs closed for being left unviewed, oldest first (`TabArchive.swift`).
@@ -915,7 +917,6 @@ final class BrowserState {
                     "sessionId": id.uuidString,
                     "url": closed.url.absoluteString,
                     "title": closed.title,
-                    "windowId": "1",
                     "index": closed.index ?? 0,
                 ],
             ]
@@ -967,7 +968,6 @@ final class BrowserState {
                 "sessionId": closed.id?.uuidString ?? "",
                 "url": closed.url.absoluteString,
                 "title": closed.title,
-                "windowId": "1",
             ],
         ]
     }
@@ -2557,6 +2557,7 @@ final class BrowserState {
         /// Tabs closed automatically, oldest first (`archivedTabs`).
         var archivedTabs: [ArchivedTab]?
         var windows: [SessionSnapshot]?
+        var windowID: UUID?
         var frame: CGRect?
     }
 
@@ -2623,7 +2624,7 @@ final class BrowserState {
             sidebarVisible: sidebarVisible,
             closedTabs: closedSnapshots,
             archivedTabs: keepHistory ? archivedTabs : nil,
-            frame: self === Self.shared ? nil : window?.frame
+            windowID: sessionWindowID, frame: self === Self.shared ? nil : window?.frame
         )
     }
 
@@ -2810,6 +2811,7 @@ final class BrowserState {
     @ObservationIgnored var restoredWindows: [(BrowserState, CGRect?)] = []
 
     private func restoreWindow(_ saved: SessionSnapshot?) {
+        if let id = saved?.windowID { sessionWindowID = id }
         // With "Restore session" off, only the open tabs go: spaces, folders, pinned tabs,
         // favourites and profiles (and their cookies) are part of the browser's setup, not the
         // session. Pinned tabs and favourites start again on the page they were pinned on.

@@ -90,7 +90,7 @@ final class ExtensionAPIBridge {
 
     /// Answers one shim call. Always completes with an error whose message carries `{value}` or
     /// `{error}` as JSON after `replyMarker`; the shim unpacks it.
-    func handle(_ url: URL, context: WKWebExtensionContext, completion: @escaping (Error) -> Void) {
+    func handle(_ url: URL, context: WKWebExtensionContext, sessionWindow: BrowserState? = nil, completion: @escaping (Error) -> Void) {
         let namespace = url.host ?? ""
         let method = url.pathComponents.dropFirst().first ?? ""
         var args: [String: Any] = [:]
@@ -114,7 +114,10 @@ final class ExtensionAPIBridge {
                     throw APIError("This extension does not have the \(permission) permission.")
                 }
             }
-            try perform(namespace: namespace, method: method, args: args, context: context, finish: finish, fail: fail)
+            if namespace == "sessions", method != "getDevices", sessionWindow?.isPrivate != false {
+                throw APIError("No normal browser window for this session.")
+            }
+            try perform(namespace: namespace, method: method, args: args, context: context, sessionWindow: sessionWindow ?? browser, finish: finish, fail: fail)
         } catch {
             fail(error)
         }
@@ -128,7 +131,7 @@ final class ExtensionAPIBridge {
     // MARK: Routing
 
     private func perform(
-        namespace: String, method: String, args: [String: Any], context: WKWebExtensionContext,
+        namespace: String, method: String, args: [String: Any], context: WKWebExtensionContext, sessionWindow: BrowserState,
         finish: @escaping (Any?) -> Void, fail: @escaping (Error) -> Void
     ) throws {
         switch (namespace, method) {
@@ -258,40 +261,47 @@ final class ExtensionAPIBridge {
 
         // chrome.sessions
         case ("sessions", "getRecentlyClosed"):
-            finish(browser.recentlyClosedSessions(maxResults: args["maxResults"] as? Int ?? 25))
+            finish(sessionWindow.recentlyClosedSessions(maxResults: args["maxResults"] as? Int ?? 25))
         case ("sessions", "restore"):
             // A tab from another device (getDevices): open it here.
             if let id = args["sessionId"] as? String, let remote = MainActor.assumeIsolated({ Self.syncedTab(sessionID: id) }) {
-                browser.newTab(url: remote.url)
+                sessionWindow.newTab(url: remote.url)
                 finish(nil)
                 break
             }
-            guard let restored = browser.restoreSession(id: args["sessionId"] as? String) else {
+            guard let restored = sessionWindow.restoreSession(id: args["sessionId"] as? String) else {
                 throw APIError("No recently closed session to restore.")
             }
             finish(restored)
         case ("sessions", "getDevices"):
             finish(MainActor.assumeIsolated { Self.syncedDevices(maxResults: args["maxResults"] as? Int ?? 25) })
         case ("sessions", "forgetClosedTab"):
-            guard browser.forgetClosedTab(id: try Self.string(args["sessionId"])) else {
+            guard sessionWindow.forgetClosedTab(id: try Self.string(args["sessionId"])) else {
                 throw APIError("Could not find closed tab using sessionId \(args["sessionId"] ?? "").")
             }
             finish(nil)
         case ("sessions", "forgetClosedWindow"):
-            // Tuff has the one window, so there are never closed windows to forget.
+            // Only closed tabs are retained.
             throw APIError("Could not find closed window using sessionId \(args["sessionId"] ?? "").")
         // Firefox's tab and window values (ExtensionSessionValues). No tab means the window.
-        case ("sessions", "getValue"):
-            let tab = args["tabIndex"] != nil ? try ExtensionFind.tab(args["tabIndex"]) : nil
-            finish(ExtensionSessionValues.shared.get(try Self.string(args["key"]), tab: tab, extensionID: context.uniqueIdentifier))
-        case ("sessions", "setValue"):
-            let tab = args["tabIndex"] != nil ? try ExtensionFind.tab(args["tabIndex"]) : nil
-            ExtensionSessionValues.shared.set(try Self.string(args["key"]), value: args["value"] ?? NSNull(), tab: tab, extensionID: context.uniqueIdentifier)
-            finish(nil)
-        case ("sessions", "removeValue"):
-            let tab = args["tabIndex"] != nil ? try ExtensionFind.tab(args["tabIndex"]) : nil
-            ExtensionSessionValues.shared.remove(try Self.string(args["key"]), tab: tab, extensionID: context.uniqueIdentifier)
-            finish(nil)
+        case ("sessions", "getValue"), ("sessions", "setValue"), ("sessions", "removeValue"):
+            let tab: Tab?
+            if let raw = args["tabIndex"] {
+                guard let index = raw as? Int, sessionWindow.allTabs.indices.contains(index) else { throw APIError("Invalid tab id.") }
+                tab = sessionWindow.allTabs[index]
+            } else { tab = nil }
+            let values = ExtensionSessionValues.shared
+            let key = try Self.string(args["key"])
+            switch method {
+            case "getValue":
+                finish(values.get(key, tab: tab, window: sessionWindow, extensionID: context.uniqueIdentifier))
+            case "setValue":
+                values.set(key, value: args["value"] ?? NSNull(), tab: tab, window: sessionWindow, extensionID: context.uniqueIdentifier)
+                finish(nil)
+            default:
+                values.remove(key, tab: tab, window: sessionWindow, extensionID: context.uniqueIdentifier)
+                finish(nil)
+            }
 
         // chrome.notifications
         case ("notifications", "create"):

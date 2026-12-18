@@ -5,7 +5,7 @@ import Foundation
 /// way). Firefox keeps them with the session, so they outlive a relaunch, and they follow a closed
 /// tab when it's reopened; so do these, saved by tab id in a file of their own.
 ///
-/// Tuff has the one browser window, so window values are kept under one key.
+/// The original window keeps the legacy key. Other windows use their session UUID.
 final class ExtensionSessionValues {
     static var shared: ExtensionSessionValues {
         if let instance { return instance }
@@ -28,8 +28,12 @@ final class ExtensionSessionValues {
         guard let data = try? Data(contentsOf: file),
               let saved = try? JSONSerialization.jsonObject(with: data) as? [String: [String: [String: Any]]] else { return }
         // Tabs that are gone (closed for good, or not brought back with the session) take theirs with them.
-        let state = BrowserState.shared
-        let known = Set(state.allTabs.map(\.id.uuidString) + state.closedTabIDs.map(\.uuidString) + [Self.windowKey])
+        var known = Set<String>()
+        for state in BrowserState.all where !state.isPrivate {
+            known.insert(Self.target(nil, state))
+            known.formUnion(state.allTabs.map(\.id.uuidString))
+            known.formUnion(state.closedTabIDs.map(\.uuidString))
+        }
         values = saved.mapValues { $0.filter { known.contains($0.key) } }.filter { !$0.value.isEmpty }
         let targets = { (all: [String: [String: [String: Any]]]) in all.values.reduce(0) { $0 + $1.count } }
         if targets(values) != targets(saved) { scheduleSave() }
@@ -37,24 +41,27 @@ final class ExtensionSessionValues {
 
     // MARK: The API
 
-    func get(_ key: String, tab: Tab?, extensionID: String) -> Any? {
-        values[extensionID]?[Self.target(tab)]?[key]
+    func get(_ key: String, tab: Tab?, window: BrowserState = .shared, extensionID: String) -> Any? {
+        values[extensionID]?[Self.target(tab, window)]?[key]
     }
 
-    func set(_ key: String, value: Any, tab: Tab?, extensionID: String) {
-        values[extensionID, default: [:]][Self.target(tab), default: [:]][key] = value
+    func set(_ key: String, value: Any, tab: Tab?, window: BrowserState = .shared, extensionID: String) {
+        values[extensionID, default: [:]][Self.target(tab, window), default: [:]][key] = value
         scheduleSave()
     }
 
-    func remove(_ key: String, tab: Tab?, extensionID: String) {
-        let target = Self.target(tab)
+    func remove(_ key: String, tab: Tab?, window: BrowserState = .shared, extensionID: String) {
+        let target = Self.target(tab, window)
         guard values[extensionID]?[target]?.removeValue(forKey: key) != nil else { return }
         if values[extensionID]?[target]?.isEmpty == true { values[extensionID]?[target] = nil }
         if values[extensionID]?.isEmpty == true { values[extensionID] = nil }
         scheduleSave()
     }
 
-    private static func target(_ tab: Tab?) -> String { tab?.id.uuidString ?? windowKey }
+    private static func target(_ tab: Tab?, _ window: BrowserState) -> String {
+        if let tab { return tab.id.uuidString }
+        return window === BrowserState.shared ? windowKey : "window-" + window.sessionWindowID.uuidString
+    }
 
     // MARK: Following tabs
 
