@@ -166,6 +166,7 @@ enum SettingsSearch {
         .row("Export bookmarks as HTML", .importData, in: "Bookmarks from File", "html netscape file save backup favorites favourites"),
 
         // Backup & Restore
+        .group("Automatic backups", .backup, named: "Automatic backups", "schedule daily weekly periodic local copies"),
         .group("Back up", .backup, named: "Back up Tuff",
                "backup export everything file save tabs spaces profiles bookmarks history passwords cookies extensions settings protect password encrypt"),
         .group("Restore", .backup, named: "Restore from a backup", "restore import file move computer migrate tuffbackup"),

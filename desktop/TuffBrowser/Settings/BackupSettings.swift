@@ -23,6 +23,8 @@ struct BackupPage: View {
 
     var body: some View {
         SettingsPage(title: "Backup & Restore", subtitle: "Save your tabs, spaces, profiles, extensions, passwords and more to one file, or bring them back.") {
+            AutomaticBackupSettings()
+
             SettingsGroup(
                 title: "Back up",
                 footer: "Not included: downloaded files, what extensions keep inside pages (a password manager’s vault, say), site storage other than cookies, and your Sync sign-in."
@@ -283,5 +285,40 @@ struct BackupPage: View {
                 withAnimation(Motion.smooth) { restoreError = "Couldn’t prepare the restore: \(error.localizedDescription)" }
             }
         }
+    }
+}
+
+private struct AutomaticBackupSettings: View {
+    @Bindable private var backups = AutomaticBackups.shared
+
+    var body: some View {
+        SettingsGroup(
+            title: "Automatic backups",
+            footer: "While Tuff is open, it keeps the latest seven copies on this Mac. These files are unencrypted and include settings, spaces, open tabs and bookmarks. Passwords, cookies and history are excluded."
+        ) {
+            SettingsRow(title: "Schedule", detail: "Missed backups run the next time Tuff opens.", symbol: "clock.arrow.circlepath") {
+                TuffMenu(selection: $backups.frequency, options: BackupFrequency.allCases) { $0.rawValue }
+            }
+            if BrowserState.shared.recoveryReason != nil {
+                SettingsRow(title: "Paused in Recovery Mode") { EmptyView() }
+            }
+            if backups.last != nil || backups.frequency != .off {
+                SettingsRow(title: backups.working ? "Backing up…" : "Last automatic backup",
+                            detail: backups.last?.formatted(date: .abbreviated, time: .shortened) ?? "No copies yet") {
+                    if backups.working { ProgressView().controlSize(.small) }
+                    if backups.last != nil {
+                        Button("Show in Finder") { NSWorkspace.shared.open(backups.directory) }
+                            .buttonStyle(TuffButtonStyle())
+                    }
+                }
+            }
+            if let failure = backups.failure {
+                SettingsRow(title: "Automatic backup failed", detail: failure, symbol: "exclamationmark.triangle.fill") {
+                    Button("Retry") { Task { await backups.runIfDue() } }
+                        .buttonStyle(TuffButtonStyle()).disabled(backups.working)
+                }
+            }
+        }
+        .onAppear { backups.refresh() }
     }
 }

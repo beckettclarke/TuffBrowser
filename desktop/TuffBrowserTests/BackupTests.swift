@@ -127,7 +127,7 @@ final class BackupTests: XCTestCase {
         {"spaces":[{"tabs":[{"url":"open","historyStored":true}],
         "pinnedItems":[{"folder":{"tabs":[{"url":"pin","history":"secret"}]}}]}],
         "profiles":[{"favorites":[{"historyStored":true,"history":"secret"}]}],
-        "archivedTabs":[{"url":"secret"}],"windows":[{"spaces":[{"tabs":[{"url":"other"}]}],
+        "closedWindows":[{"spaces":[{"tabs":[{"url":"secret"}]}]}],"archivedTabs":[{"url":"secret"}],"windows":[{"spaces":[{"tabs":[{"url":"other"}]}],
         "closedTabs":[{"sessionState":"secret"}],"archivedTabs":[{"url":"secret"}]}]}
         """
         for keepTabs in [true, false] {

@@ -595,6 +595,7 @@ extension AppDelegate: NSApplicationDelegate {
         } else {
             Onboarding.shared.showIfNeeded()
             SyncManager.shared.start()
+            AutomaticBackups.shared.start()
         }
         // Web apps made by an older Tuff are made again from this one.
         DispatchQueue.main.asyncAfter(deadline: .now() + 5) {

@@ -341,17 +341,21 @@ enum BackupBuilder {
 
         // What is on disk must be what is in memory.
         let state = BrowserState.shared
-        state.saveNow(synchronously: true)
-        BookmarkStore.shared.saveNow(synchronously: true)
-        HistoryStore.shared.saveNow(synchronously: true)
-        DownloadManager.shared.saveNow()
-        TorrentSession.shared.flushSync()
-        AppSettings.shared.saveNow()
-        ExtensionSessionValues.saveIfNeeded()
-        // Passwords saved in web apps that Tuff hasn't taken in yet.
-        WebAppPasswords.takeIn()
-        PasswordStore.shared.flush()
-        AutofillStore.shared.flush()
+        if items.contains(.spaces) { state.saveNow(synchronously: true) }
+        if items.contains(.bookmarks) { BookmarkStore.shared.saveNow(synchronously: true) }
+        if items.contains(.history) { HistoryStore.shared.saveNow(synchronously: true) }
+        if items.contains(.downloads) {
+            DownloadManager.shared.saveNow()
+            TorrentSession.shared.flushSync()
+        }
+        if items.contains(.settings) { AppSettings.shared.saveNow() }
+        if items.contains(.extensions) { ExtensionSessionValues.saveIfNeeded() }
+        if items.contains(.passwords) {
+            // Passwords saved in web apps that Tuff hasn't taken in yet.
+            WebAppPasswords.takeIn()
+            PasswordStore.shared.flush()
+            AutofillStore.shared.flush()
+        }
 
         var summaries: [String: String] = [:]
         let files = staging.appendingPathComponent("files", isDirectory: true)
