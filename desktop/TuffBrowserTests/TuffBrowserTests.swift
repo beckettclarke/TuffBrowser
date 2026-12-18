@@ -971,6 +971,17 @@ private final class PageWaiter: NSObject, WKNavigationDelegate {
 }
 
 final class BrowserRegressionTests: XCTestCase {
+    func testMiniPlayerOnlyShowsRepresentableTimes() throws {
+        for duration: Double in [.nan, .infinity, .greatestFiniteMagnitude, Double(Int.max), 0, -1] {
+            XCTAssertNil(MediaProgress(elapsed: 10, duration: duration))
+        }
+        XCTAssertNil(MediaProgress(elapsed: .infinity, duration: 10))
+        let progress = try XCTUnwrap(MediaProgress(elapsed: 1.25, duration: 5))
+        XCTAssertEqual(progress.fraction, 0.25)
+        XCTAssertEqual(MediaProgress(elapsed: -1, duration: 5)?.elapsed, 0)
+        XCTAssertEqual(MediaProgress(elapsed: 6, duration: 5)?.elapsed, 5)
+    }
+
     func testAllowlistIsRecordedBeforeBlockerListsActivate() {
         let blocker = ContentBlocker.shared
         let controller = WKUserContentController()

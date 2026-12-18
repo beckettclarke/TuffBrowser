@@ -299,7 +299,16 @@ struct MediaProgress: Equatable {
     let elapsed: Double
     let duration: Double
 
-    var fraction: Double { duration > 0 ? min(max(elapsed / duration, 0), 1) : 0 }
+    init?(elapsed: Double, duration: Double) {
+        // The time labels use whole seconds. Even a finite duration reported
+        // by a player can exceed Int's range (for example, a live stream).
+        guard duration > 0, duration < Double(Int.max), elapsed.isFinite else { return nil }
+        self.duration = duration
+        // Extrapolating between updates can take us past the end of a song.
+        self.elapsed = min(max(elapsed, 0), duration)
+    }
+
+    var fraction: Double { elapsed / duration }
 }
 
 /// Keeps the mini player's song, artist, cover and position up to date while it's on screen.
@@ -405,7 +414,7 @@ final class NowPlayingReader {
         if available != controls { controls = available }
         let video = found?.video ?? false
         if video != showsVideo { showsVideo = video }
-        let position = found?.progress.map { p in
+        let position = found?.progress.flatMap { p in
             MediaProgress(elapsed: p.position + (tab.isPlayingAudio ? p.age / 1000 : 0), duration: p.duration)
         }
         if position != progress { progress = position }
@@ -525,9 +534,9 @@ private struct MediaControlsRow: View {
     }
 
     private static func time(_ seconds: Double) -> String {
-        let total = Int(seconds.isFinite ? max(seconds, 0) : 0)
+        let total = Int(seconds)
         let (hours, minutes, secs) = (total / 3600, total / 60 % 60, total % 60)
-        return hours > 0 ? String(format: "%d:%02d:%02d", hours, minutes, secs) : String(format: "%d:%02d", minutes, secs)
+        return hours > 0 ? String(format: "%lld:%02d:%02d", hours, minutes, secs) : String(format: "%d:%02d", minutes, secs)
     }
 }
 
