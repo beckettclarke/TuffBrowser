@@ -86,58 +86,26 @@ p { color: var(--muted); text-wrap: pretty }
 .window { display: block; width: min(94.5%, 1289px); margin: 30px auto 0; cursor: zoom-in }
 .window img { width: 100% }
 
-/* Keep the centre clear for the title and the download controls. */
-.index .hero { display: grid; grid-template-columns: 100% }
+/* Feature links sit below the window, clear of the wallpaper. */
 .feature-chips {
-  width: min(95%, 1440px);
+  width: min(95%, 1000px);
   margin: 24px auto 0;
   justify-content: center;
   flex-wrap: wrap;
-  gap: 10px;
+  gap: 12px;
   font-size: 14px;
 }
-.feature-chips > div { display: contents }
 .feature-chips a {
   padding: 0 15px;
   gap: 8px;
   border-radius: 99px;
-  background: linear-gradient(#ffffff0f, #ffffff03), #1a1a1cb8;
-  border: 1px solid #ffffff30;
+  background: linear-gradient(#ffffff0a, transparent), var(--panel);
+  border: 1px solid var(--line);
   box-shadow: 0 4px 14px #0002, inset 0 1px #ffffff0d;
-  backdrop-filter: blur(12px);
 }
 .feature-chips svg { width: 18px; height: 18px }
-.feature-chips a:is(:hover, :focus-visible) { background-color: #3a3a3c; transform: translateY(-3px) }
+.feature-chips a:is(:hover, :focus-visible) { background-color: color-mix(in srgb, var(--panel), var(--ink) 9%); transform: translateY(-3px) }
 .feature-chips a:active { transform: scale(.97) }
-@media (max-width: 1079px) {
-  /* The chips wrap below the screenshot. Keep the wave aligned with the window. */
-  .index .hero::before { grid-row-end: 3 }
-  .feature-chips { padding-bottom: 28px }
-}
-@media (min-width: 1080px) {
-  .index .hero > .wrap, .feature-chips { grid-area: 1 / 1 }
-  .feature-chips {
-    pointer-events: none;
-    align-items: stretch;
-    justify-content: space-between;
-    margin: -18px auto -12px;
-    width: min(91%, 1390px);
-  }
-  .feature-chips > div { display: flex; flex-direction: column; justify-content: space-between; align-items: flex-start; width: 26% }
-  .feature-chips > div:last-child { align-items: flex-end }
-  .feature-chips a { pointer-events: auto; min-height: 40px }
-  .feature-chips > div:first-child a:nth-child(1) { margin-left: 36% }
-  .feature-chips > div:first-child a:nth-child(3) { margin-left: 23% }
-  .feature-chips > div:first-child a:nth-child(4) { margin-left: 7% }
-  .feature-chips > div:last-child a:nth-child(1) { margin-right: 32% }
-  .feature-chips > div:last-child a:nth-child(3) { margin-right: 54% }
-  .feature-chips > div:last-child a:nth-child(4) { margin-right: 4% }
-  .feature-chips > div:last-child a:nth-child(5) { margin-right: 26% }
-}
-@media (min-width: 1080px) and (prefers-reduced-motion: no-preference) {
-  .feature-chips a { animation: settle .65s .09s backwards }
-  .feature-chips a:nth-child(even) { animation-delay: .17s }
-}
 @media (max-width: 620px) {
   .feature-chips { gap: 8px; font-size: 13px }
   .feature-chips a { padding: 0 11px; gap: 6px }
@@ -298,7 +266,7 @@ code { font-size: .92em; overflow-wrap: anywhere }
 }
 
 @media (min-width: 621px) and (max-width: 1023px) and (orientation: portrait) {
-  .index .hero { min-height: 100svh; align-content: center; padding-top: 96px; gap: 40px }
+  .index .hero { min-height: 100svh; display: flex; flex-direction: column; justify-content: center; padding-top: 96px; gap: 40px }
   .index h1 { font-size: 9.6vw }
   .index .lead { font-size: 21px }
   .index .hero::before { background-size: cover, cover; background-position: right center }
