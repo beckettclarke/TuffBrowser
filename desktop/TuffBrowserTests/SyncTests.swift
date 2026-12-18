@@ -5,6 +5,17 @@ import XCTest
 /// Firefox Sync: the cryptography (checked against published vectors where there are some) and
 /// the bookmark merge.
 final class SyncTests: XCTestCase {
+    func testDeletedSyncProfileRequiresExplicitReplacement() throws {
+        let old = UUID(), remaining = UUID()
+        var state = SyncState()
+        state.profileID = old
+        let restored = try JSONDecoder().decode(SyncState.self, from: JSONEncoder().encode(state))
+        XCTAssertThrowsError(try restored.syncProfile(available: [remaining], needsChoice: false))
+        XCTAssertThrowsError(try restored.syncProfile(available: [], needsChoice: false))
+        XCTAssertEqual(try restored.syncProfile(available: [remaining, old], needsChoice: false), old)
+        XCTAssertEqual(try SyncState().syncProfile(available: [remaining], needsChoice: false), remaining)
+    }
+
     // MARK: Passwords
 
     /// The first password sync's pairing, indexed, gives exactly what the scan it replaced gave:

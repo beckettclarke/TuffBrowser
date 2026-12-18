@@ -103,6 +103,16 @@ struct SyncState: Codable {
     }
 
     var profileID: UUID?
+    /// A missing saved ID is a deleted profile, never a new, empty local replica.
+    func syncProfile(available: [UUID], needsChoice: Bool) throws -> UUID? {
+        if let profileID {
+            guard available.contains(profileID) else { throw SyncError.chooseProfile }
+            return profileID
+        }
+        if needsChoice && available.count != 1 { throw SyncError.chooseProfile }
+        return available.first
+    }
+
     /// This browser's record in the clients and tabs collections.
     var clientID = SyncGUID.make()
     var globalSyncID: String?
@@ -560,6 +570,20 @@ final class SyncManager {
         revision += 1
     }
 
+    // Keep the missing ID on disk so relaunching cannot silently select a different profile.
+    func profileDeleted(_ id: UUID) {
+        guard state.profileID == id else { return }
+        needsProfile = true
+        status = .failed(SyncError.chooseProfile.localizedDescription)
+    }
+
+    /// A profile can disappear or change while a fetch or merge is suspended.
+    private func checkProfile(_ id: UUID) throws {
+        guard state.profileID == id, !needsProfile,
+              BrowserState.shared.profiles.contains(where: { $0.id == id && !$0.isPrivate })
+        else { throw SyncError.chooseProfile }
+    }
+
     // MARK: Syncing
 
     func syncNow() {
@@ -619,17 +643,22 @@ final class SyncManager {
 
         await refreshSendTab()
         let clients = try await syncClients(session)
-        // Never a guess when the saved choice was lost, unless there is only one profile.
-        let profiles = BrowserState.shared.profiles.filter { !$0.isPrivate }
-        let fallback = needsProfile && profiles.count > 1 ? nil : profiles.first?.id
-        guard let profile = state.profileID ?? fallback else {
-            if needsProfile { throw SyncError.chooseProfile }
-            return
+        let browser = BrowserState.shared
+        guard browser.restored else { return }
+        let profile: UUID
+        do {
+            guard let id = try state.syncProfile(available: browser.profiles.filter { !$0.isPrivate }.map(\.id),
+                                                 needsChoice: needsProfile) else { return }
+            profile = id
+        } catch {
+            needsProfile = true
+            throw error
         }
-        if state.profileID == nil { state.profileID = profile }
+        state.profileID = profile
         needsProfile = false
         uploadFailures = 0
         for kind in SyncKind.allCases where isEnabled(kind) && !skipped.contains(kind) {
+            try checkProfile(profile)
             switch kind {
             case .bookmarks: try await syncBookmarks(session, profile: profile)
             case .history: try await syncHistory(session, profile: profile)
@@ -1044,6 +1073,7 @@ final class SyncManager {
     private func syncTabs(_ session: Session, profile: UUID, clients: [String: SyncDevice]) async throws {
         let (records, _) = try await session.storage.records("tabs", newer: nil)
         let objects = await session.decrypted(records, "tabs")
+        try checkProfile(profile)
         var found: [SyncDevice] = []
         for record in records where record.id != state.clientID {
             guard var device = clients[record.id], let object = objects[record.id], object["deleted"] as? Bool != true else { continue }
@@ -1093,6 +1123,7 @@ final class SyncManager {
         let progress = engine(.bookmarks)
         let (records, modified) = try await session.storage.records("bookmarks", newer: progress.lastSync)
         let objects = await session.decrypted(records, "bookmarks")
+        try checkProfile(profile)
 
         var baseRecords: [String: [String: Any]] = [:]
         for (id, text) in state.bookmarkMirror {
@@ -1140,9 +1171,11 @@ final class SyncManager {
             outgoing.append(Session.Outgoing(id: id, cleartext: ["id": id, "deleted": true]))
         }
         let uploads = try await session.encrypted(outgoing, "bookmarks")
+        try checkProfile(profile)
         var lastSync = max(modified, session.info["bookmarks"] ?? 0, progress.lastSync)
         if !uploads.isEmpty {
             let result = try await uploadCounted(session, "bookmarks", uploads, since: lastSync)
+            try checkProfile(profile)
             lastSync = result.modified
             // The server still has what it had, so the next sync sees the change again.
             for id in result.failed { mirror[id] = remoteRecords[id] }
@@ -1163,6 +1196,7 @@ final class SyncManager {
         let first = progress.lastSync == 0
         let (records, modified) = try await session.storage.records("history", newer: progress.lastSync, limit: first ? 5000 : 20000)
         let objects = await session.decrypted(records, "history")
+        try checkProfile(profile)
 
         var guidToURL: [String: String] = [:]
         for (url, guid) in state.historyGUIDs { guidToURL[guid] = url }
@@ -1208,9 +1242,11 @@ final class SyncManager {
             outgoing.append(Session.Outgoing(id: guid, cleartext: ["id": guid, "deleted": true]))
         }
         let uploads = try await session.encrypted(outgoing, "history")
+        try checkProfile(profile)
         var lastSync = max(modified, session.info["history"] ?? 0, progress.lastSync)
         if !uploads.isEmpty {
             let result = try await uploadCounted(session, "history", uploads, since: lastSync)
+            try checkProfile(profile)
             lastSync = result.modified
             for (address, guid, latest) in assigned where !result.failed.contains(guid) {
                 state.historyGUIDs[address] = guid
@@ -1343,6 +1379,7 @@ final class SyncManager {
                 lastSync: progress.lastSync, cached: sidebarCache, iconImages: iconImages
             )
             guard browser.restored, !browser.spaces.isEmpty else { return }
+            try checkProfile(profile)
             if browser.sidebarSnapshot().sameLayout(as: current) { break }
             attempts += 1
             if attempts >= 3 {
@@ -1407,6 +1444,7 @@ final class SyncManager {
         let progress = engine(.passwords)
         let (records, modified) = try await session.storage.records("passwords", newer: progress.lastSync)
         let objects = await session.decrypted(records, "passwords")
+        try checkProfile(profile)
 
         // Worked out off the main thread from copies (a first sync pairs every login with the
         // account's), and applied only if the logins didn't change meanwhile.
@@ -1418,6 +1456,7 @@ final class SyncManager {
                 logins: logins, profile: profile, knownIDs: state.loginIDs, mirror: state.loginMirror,
                 records: records, objects: objects
             )
+            try checkProfile(profile)
             if store.logins == logins { break }
             attempts += 1
             if attempts >= 3 {
@@ -1436,9 +1475,11 @@ final class SyncManager {
         state.loginIDs = plan.ids
 
         let uploads = try await session.encrypted(outgoing, "passwords")
+        try checkProfile(profile)
         var lastSync = max(modified, session.info["passwords"] ?? 0, progress.lastSync)
         if !uploads.isEmpty {
             let result = try await uploadCounted(session, "passwords", uploads, since: lastSync)
+            try checkProfile(profile)
             lastSync = result.modified
             for guid in result.failed { mirror[guid] = remote[guid] }
         }

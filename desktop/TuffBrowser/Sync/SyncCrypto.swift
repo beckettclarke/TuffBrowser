@@ -289,7 +289,7 @@ enum SyncError: LocalizedError {
         case .wrongKey: "Your sync data was encrypted with a key Tuff doesn’t have. Sign out and back in."
         case .conflict: "Another device was syncing at the same time. Tuff will try again in a moment."
         case .newerStorage: "Your account’s sync data is in a newer format than this version of Tuff understands. Update Tuff."
-        case .chooseProfile: "Tuff couldn’t read which profile syncs. Choose one below to go on syncing."
+        case .chooseProfile: "Choose a profile in Sync settings to resume syncing."
         case .partialUpload(let count): count == 1 ? "1 item couldn’t be uploaded. Tuff will try again at the next sync." : "\(count) items couldn’t be uploaded. Tuff will try again at the next sync."
         }
     }

@@ -123,7 +123,7 @@ struct SyncPage: View {
                     )
                 }
             }
-            if profiles.count > 1, sync.needsProfile {
+            if !profiles.isEmpty, sync.needsProfile {
                 // Sync's saved state was lost: no profile is assumed until one is chosen here.
                 SettingsRow(title: "Profile", detail: "Choose whose bookmarks, history and passwords sync. Sync waits until you do.", symbol: "exclamationmark.triangle.fill") {
                     TuffMenu(

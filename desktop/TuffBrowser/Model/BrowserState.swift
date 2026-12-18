@@ -1988,6 +1988,7 @@ final class BrowserState {
             state.removeProfile(local, fallback: fallback)
         }
         if !isPrivate {
+            MainActor.assumeIsolated { SyncManager.shared.profileDeleted(profile.id) }
             BookmarkStore.shared.moveAll(from: profile.id, to: fallback.id)
             PasswordStore.shared.moveAll(from: profile.id, to: fallback.id)
             AutofillStore.shared.moveAll(from: profile.id, to: fallback.id)
