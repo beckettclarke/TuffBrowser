@@ -556,8 +556,6 @@ enum BackupRestore {
     }
 
     private static var pending: URL { Paths.appSupport.appendingPathComponent("PendingRestore", isDirectory: true) }
-    /// What the last restore replaced, kept until the next one.
-    private static var beforeRestore: URL { Paths.appSupport.appendingPathComponent("Before Restore", isDirectory: true) }
 
     /// Profiles in the backup that this Tuff doesn't have: per-profile data (bookmarks, history,
     /// passwords, cookies) restored without the spaces and profiles would have no place to show.
@@ -574,7 +572,10 @@ enum BackupRestore {
         var items = requested.intersection(backup.manifest.items)
         if !items.contains(.spaces) { items.remove(.tabs) }
         let fm = FileManager.default
-        try? fm.removeItem(at: pending)
+        guard !fm.fileExists(atPath: pending.appendingPathComponent("plan.json").path) else {
+            throw BackupError.failed("A restore is already waiting. Restart Tuff to finish it.")
+        }
+        if fm.fileExists(atPath: pending.path) { try fm.removeItem(at: pending) }
         let files = pending.appendingPathComponent("files", isDirectory: true)
         try fm.createDirectory(at: files, withIntermediateDirectories: true)
 
@@ -611,99 +612,73 @@ enum BackupRestore {
             .write(to: pending.appendingPathComponent("plan.json"), options: .atomic)
     }
 
-    /// First thing at launch: moves the staged files into place, keeping what they replace.
-    /// Safe to re-run after a mid-restore crash: never deletes an in-progress `Before Restore`,
-    /// skips paths already finished or whose staged copy is already gone, and logs failures.
-    static func applyPendingFiles() {
+    /// Stop at the first failure. No store may open or save a partially replaced profile.
+    static func applyPendingFiles(in root: URL = Paths.appSupport) throws {
         let fm = FileManager.default
+        let pending = root.appendingPathComponent("PendingRestore")
+        let beforeRestore = root.appendingPathComponent("Before Restore")
         let planFile = pending.appendingPathComponent("plan.json")
-        guard let data = try? Data(contentsOf: planFile), var plan = try? JSONDecoder().decode(Plan.self, from: data) else {
-            // A restore that was cut short while staging.
-            if fm.fileExists(atPath: pending.path), !fm.fileExists(atPath: planFile.path) { try? fm.removeItem(at: pending) }
+        guard fm.fileExists(atPath: pending.path) else { return }
+        let contents = try fm.contentsOfDirectory(atPath: pending.path)
+        guard contents.contains("plan.json") else {
+            // Staging never committed. Do not apply loose settings or cookies.
+            try fm.removeItem(at: pending)
             return
         }
-        func persistPlan() {
-            do {
-                try JSONEncoder().encode(plan).write(to: planFile, options: .atomic)
-            } catch {
-                NSLog("Tuff: failed to save restore progress: \(error)")
-            }
+        var plan = try JSONDecoder().decode(Plan.self, from: Data(contentsOf: planFile))
+        func persistPlan() throws {
+            try JSONEncoder().encode(plan).write(to: planFile, options: .atomic)
         }
         if !plan.started {
-            if fm.fileExists(atPath: beforeRestore.path) {
-                do { try fm.removeItem(at: beforeRestore) } catch {
-                    NSLog("Tuff: couldn't clear previous Before Restore folder: \(error)")
-                }
-            }
-            do { try fm.createDirectory(at: beforeRestore, withIntermediateDirectories: true) } catch {
-                NSLog("Tuff: couldn't create Before Restore folder: \(error)")
-            }
+            if fm.fileExists(atPath: beforeRestore.path) { try fm.removeItem(at: beforeRestore) }
+            try fm.createDirectory(at: beforeRestore, withIntermediateDirectories: true)
             plan.started = true
-            persistPlan()
-        } else if !fm.fileExists(atPath: beforeRestore.path) {
-            try? fm.createDirectory(at: beforeRestore, withIntermediateDirectories: true)
+            try persistPlan()
         }
 
-        for path in plan.replace {
-            if plan.completed.contains(path) { continue }
-            let current = Paths.appSupport.appendingPathComponent(path)
+        for path in plan.replace where !plan.completed.contains(path) {
+            let current = root.appendingPathComponent(path)
             let staged = pending.appendingPathComponent("files/" + path)
             let kept = beforeRestore.appendingPathComponent(path)
             let stagedExists = fm.fileExists(atPath: staged.path)
-            let keptExists = fm.fileExists(atPath: kept.path)
-
-            // If a staged copy was expected for this path and is already gone, a previous
-            // interrupted run already moved it into place — don't move the restored file out.
             if plan.present.contains(path), !stagedExists {
-                plan.completed.insert(path)
-                persistPlan()
-                continue
-            }
-
-            if fm.fileExists(atPath: current.path) {
-                if !keptExists {
-                    do {
+                // A crash between rename and checkpoint leaves the replacement in place.
+                guard fm.fileExists(atPath: current.path) else {
+                    throw BackupError.failed("The staged copy of \(path) is missing.")
+                }
+            } else {
+                if fm.fileExists(atPath: current.path) {
+                    if fm.fileExists(atPath: kept.path) {
+                        try fm.removeItem(at: current)
+                    } else {
                         try fm.createDirectory(at: kept.deletingLastPathComponent(), withIntermediateDirectories: true)
                         try fm.moveItem(at: current, to: kept)
-                    } catch {
-                        NSLog("Tuff: restore skipped \(path) because backing up the current file failed: \(error)")
-                        continue
-                    }
-                } else {
-                    // The original is already safely in Before Restore; remove the partial copy.
-                    do { try fm.removeItem(at: current) } catch {
-                        NSLog("Tuff: restore couldn't replace \(path): \(error)")
-                        continue
                     }
                 }
-            }
-            if stagedExists {
-                do {
+                if stagedExists {
                     try fm.createDirectory(at: current.deletingLastPathComponent(), withIntermediateDirectories: true)
                     try fm.moveItem(at: staged, to: current)
-                } catch {
-                    NSLog("Tuff: restore failed to move \(path) into place: \(error)")
-                    continue
                 }
             }
             plan.completed.insert(path)
-            persistPlan()
+            try persistPlan()
         }
-        if plan.replace.contains("session.json") {
-            // The copy kept from the last launch would otherwise win if the new file can't be read.
-            try? fm.removeItem(at: Paths.appSupport.appendingPathComponent("session.backup.json"))
+        let previous = root.appendingPathComponent("session.backup.json")
+        if plan.replace.contains("session.json"), fm.fileExists(atPath: previous.path) {
+            try fm.removeItem(at: previous)
         }
         // Restoring an older backup must not make Sync upload tombstones for items created since.
-        SyncManager.resetForRestore(Set(plan.items))
+        SyncManager.resetForRestore(Set(plan.items), folder: root.appendingPathComponent("Sync"))
         let linksFile = pending.appendingPathComponent("external-app-links.json")
-        if let answers = (try? Data(contentsOf: linksFile)).flatMap({ try? JSONDecoder().decode([String].self, from: $0) }) {
+        if fm.fileExists(atPath: linksFile.path) {
+            let answers = try JSONDecoder().decode([String].self, from: Data(contentsOf: linksFile))
             UserDefaults.standard.set(answers, forKey: ExternalAppLinks.defaultsKey)
+            try fm.removeItem(at: linksFile)
         }
-        try? fm.removeItem(at: linksFile)
-        try? fm.removeItem(at: pending.appendingPathComponent("files"))
-        // Only what must wait for the app to be running stays: settings and cookies.
-        try? fm.removeItem(at: planFile)
-        finishIfDone()
+        let files = pending.appendingPathComponent("files")
+        if fm.fileExists(atPath: files.path) { try fm.removeItem(at: files) }
+        // Retain the completed plan until settings and cookies have also been consumed.
+        finishIfDone(in: pending)
     }
 
     /// Before the session is restored: puts the backed-up settings in.
@@ -743,10 +718,10 @@ enum BackupRestore {
         return true
     }
 
-    private static func finishIfDone() {
+    private static func finishIfDone(in pending: URL = pending) {
         let fm = FileManager.default
-        let left = (try? fm.contentsOfDirectory(atPath: pending.path)) ?? []
-        if left.filter({ $0 != ".DS_Store" }).isEmpty { try? fm.removeItem(at: pending) }
+        guard let left = try? fm.contentsOfDirectory(atPath: pending.path) else { return }
+        if left.filter({ $0 != ".DS_Store" && $0 != "plan.json" }).isEmpty { try? fm.removeItem(at: pending) }
     }
 
     /// Quits Tuff, then opens it again, which applies what is staged.

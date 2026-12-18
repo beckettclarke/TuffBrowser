@@ -43,6 +43,7 @@ final class AppDelegate: NSObject {
     /// A web app's first page is up (its sign-in cookies are in).
     private var webAppStarted = false
     /// Set when another copy was already running; this one hands over and quits.
+    private var restoreFailure: Error?
     private var runningCopy: NSRunningApplication?
     /// Tells extensions (`runtime.onBrowserUpdateAvailable`) when an update of Tuff is ready to install.
     private var updateWatch: AnyCancellable?
@@ -439,7 +440,12 @@ extension AppDelegate: NSApplicationDelegate {
             return
         }
         // A restore from a backup waits for this moment, before anything has read the files it replaces.
-        BackupRestore.applyPendingFiles()
+        do {
+            try BackupRestore.applyPendingFiles()
+        } catch {
+            restoreFailure = error
+            return
+        }
         BackupRestore.applyPendingSettings()
         #if DEBUG
         LaunchClock.mark("backupChecked")
@@ -462,6 +468,24 @@ extension AppDelegate: NSApplicationDelegate {
         if runningCopy != nil {
             // Quit without saving anything: this copy never loaded the profile.
             exit(0)
+        }
+        if let restoreFailure {
+            // Host the card alone. Building a browser window would open the partial profile.
+            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 640, height: 540),
+                                  styleMask: [.titled], backing: .buffered, defer: false)
+            window.center()
+            mainState.window = window
+            let prompt = Prompt(browser: mainState, symbol: "exclamationmark.triangle.fill",
+                                symbolColor: .systemOrange, title: "Restore paused",
+                                message: "\(restoreFailure.localizedDescription) Tuff kept the restore files. Reopen Tuff to retry.",
+                                confirmTitle: "Quit", cancelTitle: nil)
+            window.contentView = NSHostingView(rootView: PromptOverlay(prompt: prompt).environment(mainState))
+            Task { @MainActor in
+                await PromptPresenter.present(prompt)
+                window.orderOut(nil)
+                exit(1)
+            }
+            return
         }
         if WebAppMode.isActive {
             finishLaunchingWebApp()
@@ -530,6 +554,7 @@ extension AppDelegate: NSApplicationDelegate {
     }
 
     func application(_ application: NSApplication, open urls: [URL]) {
+        guard restoreFailure == nil else { return }
         if let other = runningCopy {
             // Hand links to the copy that is already running, then leave.
             guard let app = other.bundleURL else { exit(0) }
@@ -585,6 +610,7 @@ extension AppDelegate: NSApplicationDelegate {
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        guard restoreFailure == nil else { return false }
         if !flag { showMainWindow() }
         return true
     }
@@ -599,6 +625,7 @@ extension AppDelegate: NSApplicationDelegate {
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard restoreFailure == nil else { return .terminateNow }
         if quitConfirmed { return pauseDownloadsThenQuit() }
         // PDFs with marks or a form filled in: Save, Don't Save or Cancel for each first (on its
         // tab), then the quit goes on as usual.
@@ -721,6 +748,7 @@ extension AppDelegate: NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        guard restoreFailure == nil else { return }
         ExtensionManager.shared.beginSuspendAll()
         mainState.saveNow(synchronously: true)
         AppSettings.shared.saveNow()
@@ -743,6 +771,7 @@ extension AppDelegate: NSApplicationDelegate {
         continue userActivity: NSUserActivity,
         restorationHandler: @escaping ([any NSUserActivityRestoring]) -> Void
     ) -> Bool {
+        guard restoreFailure == nil else { return false }
         guard userActivity.activityType == NSUserActivityTypeBrowsingWeb,
               let url = userActivity.webpageURL,
               let scheme = url.scheme?.lowercased(),

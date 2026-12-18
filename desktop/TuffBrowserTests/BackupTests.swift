@@ -15,6 +15,33 @@ final class BackupTests: XCTestCase {
         try? FileManager.default.removeItem(at: folder)
     }
 
+    func testFailedRestoreKeepsPlanAndResumesAtUnfinishedFile() throws {
+        let fm = FileManager.default
+        let pending = folder.appendingPathComponent("PendingRestore")
+        let files = pending.appendingPathComponent("files")
+        let kept = folder.appendingPathComponent("Before Restore")
+        try fm.createDirectory(at: files, withIntermediateDirectories: true)
+        try fm.createDirectory(at: kept, withIntermediateDirectories: true)
+        let plan = pending.appendingPathComponent("plan.json")
+        try Data(#"{"items":[],"replace":["a","blocked/b"],"present":["a","blocked/b"],"started":true}"#.utf8).write(to: plan)
+        try fm.createDirectory(at: files.appendingPathComponent("blocked"), withIntermediateDirectories: true)
+        let staged = files.appendingPathComponent("blocked/b")
+        try Data("new".utf8).write(to: staged)
+        try Data("first".utf8).write(to: files.appendingPathComponent("a"))
+        try Data("original".utf8).write(to: folder.appendingPathComponent("a"))
+        let blocker = folder.appendingPathComponent("blocked")
+        try Data().write(to: blocker)
+        XCTAssertThrowsError(try BackupRestore.applyPendingFiles(in: folder))
+        XCTAssertTrue(fm.fileExists(atPath: plan.path))
+        XCTAssertEqual(try Data(contentsOf: staged), Data("new".utf8))
+        try fm.removeItem(at: blocker)
+        try BackupRestore.applyPendingFiles(in: folder)
+        XCTAssertEqual(try Data(contentsOf: folder.appendingPathComponent("blocked/b")), Data("new".utf8))
+        XCTAssertEqual(try Data(contentsOf: kept.appendingPathComponent("a")), Data("original".utf8))
+        XCTAssertEqual(try Data(contentsOf: folder.appendingPathComponent("a")), Data("first".utf8))
+        XCTAssertFalse(fm.fileExists(atPath: pending.path))
+    }
+
     func testPasswordProtectionRoundTrip() throws {
         let plain = Data("PK-pretend-zip".utf8)
         let sealed = try BackupCrypto.seal(plain, password: "correct horse")
