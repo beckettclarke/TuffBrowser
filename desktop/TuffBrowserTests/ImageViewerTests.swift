@@ -115,6 +115,28 @@ final class ImageViewerTests: XCTestCase {
         XCTAssertEqual(shown.height, 40)
     }
 
+    func testOutOfRangeMetadataLeavesOtherCameraDetailsIntact() throws {
+        let taken = "2026:12:03 14:22:10"
+        let info = ImageInfo(properties: [
+            kCGImagePropertyPixelWidth: Int(UInt32.max), kCGImagePropertyPixelHeight: Int(UInt32.max),
+            kCGImagePropertyDPIWidth: Double.greatestFiniteMagnitude,
+            kCGImagePropertyExifDictionary: [
+                kCGImagePropertyExifDateTimeOriginal: taken,
+                kCGImagePropertyExifOffsetTimeOriginal: "\(Int.max):00",
+                kCGImagePropertyExifExposureTime: Double.leastNormalMagnitude,
+                kCGImagePropertyExifISOSpeedRatings: [100],
+            ] as [CFString: Any],
+        ], typeIdentifier: nil, fileSize: nil, frameCount: 1, duration: nil)
+        XCTAssertNil(info.dpi)
+        XCTAssertEqual(info.exposure, "ISO 100")
+        XCTAssertEqual(info.dateTaken, try XCTUnwrap(ImageInfo.exifDate(taken, offset: nil)))
+        XCTAssertEqual(ImageInfo.exifDate(taken, offset: "+00:\(Int.max)"), info.dateTaken)
+        XCTAssertEqual(ImageInfo.exifDate(taken, offset: "-00:30"), ISO8601DateFormatter().date(from: "2026-12-03T14:52:10Z"))
+        XCTAssertTrue(info.megapixels.hasSuffix(" MP"))
+        XCTAssertEqual(ImageDocument.displayDelay(.infinity), 0.1)
+        XCTAssertEqual(ImageDocument.displayDelay(.nan), 0.1)
+    }
+
     func testAnimationTimingAndStillsWithSeveralImages() throws {
         let frames = (0..<3).map { i in filled(4, 4) { _, _ in (UInt8(i * 80), 0, 0, 255) } }
         let gif = write(frames, name: "a.gif", type: .gif,

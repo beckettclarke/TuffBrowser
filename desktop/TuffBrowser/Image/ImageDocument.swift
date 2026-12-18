@@ -156,9 +156,9 @@ final class ImageDocument: @unchecked Sendable {
 
     // MARK: Helpers
 
-    private static func pixelArea(_ source: CGImageSource, _ index: Int) -> Int {
+    private static func pixelArea(_ source: CGImageSource, _ index: Int) -> Double {
         let p = CGImageSourceCopyPropertiesAtIndex(source, index, nil) as? [CFString: Any]
-        return (p?[kCGImagePropertyPixelWidth] as? Int ?? 0) * (p?[kCGImagePropertyPixelHeight] as? Int ?? 0)
+        return Double(p?[kCGImagePropertyPixelWidth] as? Int ?? 0) * Double(p?[kCGImagePropertyPixelHeight] as? Int ?? 0)
     }
 
     private static func frameDelay(_ source: CGImageSource, _ index: Int) -> Double? {
@@ -178,7 +178,7 @@ final class ImageDocument: @unchecked Sendable {
 
     /// Browsers show frames timed under 20 ms at 100 ms (old GIFs counted on it), and so does this.
     static func displayDelay(_ delay: Double) -> Double {
-        delay < 0.02 ? 0.1 : delay
+        delay.isFinite && delay >= 0.02 ? delay : 0.1
     }
 }
 
@@ -229,7 +229,9 @@ struct ImageInfo {
         profileName = (p[kCGImagePropertyProfileName] as? String)?.trimmed.nilIfEmpty
         bitDepth = p[kCGImagePropertyDepth] as? Int
         hasAlpha = p[kCGImagePropertyHasAlpha] as? Bool ?? false
-        dpi = (p[kCGImagePropertyDPIWidth] as? Double).flatMap { $0 > 0 ? $0 : nil }
+        dpi = (p[kCGImagePropertyDPIWidth] as? Double).flatMap {
+            $0 > 0 && Int(exactly: $0.rounded()) != nil ? $0 : nil
+        }
 
         let tiff = p[kCGImagePropertyTIFFDictionary] as? [CFString: Any] ?? [:]
         let exif = p[kCGImagePropertyExifDictionary] as? [CFString: Any] ?? [:]
@@ -265,9 +267,9 @@ struct ImageInfo {
     }
 
     private static func timeZone(_ offset: String) -> TimeZone? {
-        let parts = offset.trimmed.split(separator: ":")
-        guard let first = parts.first, let hours = Int(first) else { return nil }
-        let minutes = parts.count > 1 ? Int(parts[1]) ?? 0 : 0
+        let parts = offset.trimmed.split(separator: ":", omittingEmptySubsequences: false)
+        guard parts.count <= 2, let first = parts.first, let hours = Int(first), (-18...18).contains(hours),
+              let minutes = parts.count == 2 ? Int(parts[1]) : 0, (0...59).contains(minutes) else { return nil }
         let sign = first.hasPrefix("-") ? -1 : 1
         return TimeZone(secondsFromGMT: hours * 3600 + sign * minutes * 60)
     }
@@ -289,7 +291,7 @@ struct ImageInfo {
     var fileSizeText: String? { fileSize.map { ByteCountFormatter.string(fromByteCount: $0, countStyle: .file) } }
 
     var megapixels: String {
-        let mp = Double(pixelWidth * pixelHeight) / 1_000_000
+        let mp = Double(pixelWidth) * Double(pixelHeight) / 1_000_000
         return mp >= 10 ? String(format: "%.0f MP", mp) : String(format: "%.1f MP", mp)
     }
 
@@ -316,8 +318,12 @@ struct ImageInfo {
     /// "1/250 s · ƒ/1.8 · ISO 100"
     var exposure: String? {
         var parts: [String] = []
-        if let t = exposureTime, t > 0 {
-            parts.append(t >= 1 ? String(format: "%g s", (t * 10).rounded() / 10) : "1/\(Int((1 / t).rounded())) s")
+        if let t = exposureTime, t.isFinite, t > 0 {
+            if t >= 1 {
+                parts.append(String(format: "%g s", (t * 10).rounded() / 10))
+            } else if let denominator = Int(exactly: (1 / t).rounded()) {
+                parts.append("1/\(denominator) s")
+            }
         }
         if let f = fNumber, f > 0 { parts.append(String(format: "ƒ/%g", (f * 10).rounded() / 10)) }
         if let iso, iso > 0 { parts.append("ISO \(iso)") }
