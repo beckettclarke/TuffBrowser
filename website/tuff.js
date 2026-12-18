@@ -77,6 +77,11 @@ search.addEventListener('click', event => {
   if (event.target === search) search.close();
 });
 search.addEventListener('keydown', event => {
+  if (event.key === 'Escape') {
+    event.preventDefault();
+    search.close();
+    return;
+  }
   const items = [...search.querySelectorAll('input, a, button')];
   if (event.key === 'Enter' && event.target === input) items[1]?.click();
   if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
