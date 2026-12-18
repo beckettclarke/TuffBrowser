@@ -445,11 +445,11 @@ extension AppDelegate: NSApplicationDelegate {
         do {
             try BackupRestore.applyPendingFiles()
             restoringCookies = try BackupRestore.pendingCookies()
+            try BackupRestore.applyPendingSettings()
         } catch {
             restoreFailure = error
             return
         }
-        BackupRestore.applyPendingSettings()
         #if DEBUG
         LaunchClock.mark("backupChecked")
         #endif

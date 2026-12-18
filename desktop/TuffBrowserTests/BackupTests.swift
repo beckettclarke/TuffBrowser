@@ -16,6 +16,28 @@ final class BackupTests: XCTestCase {
         try? FileManager.default.removeItem(at: folder)
     }
 
+    func testFailedSettingsImportRetainsInputAndPlan() throws {
+        let settings = folder.appendingPathComponent("settings.json")
+        let plan = folder.appendingPathComponent("plan.json")
+        try Data("bad settings".utf8).write(to: settings)
+        try Data("plan".utf8).write(to: plan)
+        XCTAssertThrowsError(try BackupRestore.applyPendingSettings(in: folder))
+        XCTAssertEqual(try Data(contentsOf: settings), Data("bad settings".utf8))
+        XCTAssertEqual(try Data(contentsOf: plan), Data("plan".utf8))
+    }
+
+    func testMissingStagedFileDoesNotCountAsAlreadyRestored() throws {
+        let pending = folder.appendingPathComponent("PendingRestore")
+        try FileManager.default.createDirectory(at: pending, withIntermediateDirectories: true)
+        let plan = pending.appendingPathComponent("plan.json")
+        try Data(#"{"items":[],"replace":["a"],"present":["a"]}"#.utf8).write(to: plan)
+        let current = folder.appendingPathComponent("a")
+        try Data("original".utf8).write(to: current)
+        XCTAssertThrowsError(try BackupRestore.applyPendingFiles(in: folder))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: plan.path))
+        XCTAssertEqual(try Data(contentsOf: current), Data("original".utf8))
+    }
+
     func testFailedRestoreKeepsPlanAndResumesAtUnfinishedFile() throws {
         let fm = FileManager.default
         let pending = folder.appendingPathComponent("PendingRestore")

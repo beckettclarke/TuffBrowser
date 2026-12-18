@@ -667,6 +667,11 @@ enum BackupRestore {
             try JSONEncoder().encode(plan).write(to: planFile, options: .atomic)
         }
         if !plan.started {
+            // Before the first move there is no possible interrupted rename. A missing
+            // source is a failure even if the original file still exists.
+            for path in plan.present where !fm.fileExists(atPath: pending.appendingPathComponent("files/" + path).path) {
+                throw BackupError.failed("The staged copy of \(path) is missing.")
+            }
             if fm.fileExists(atPath: beforeRestore.path) { try fm.removeItem(at: beforeRestore) }
             try fm.createDirectory(at: beforeRestore, withIntermediateDirectories: true)
             plan.started = true
@@ -719,13 +724,16 @@ enum BackupRestore {
     }
 
     /// Before the session is restored: puts the backed-up settings in.
-    static func applyPendingSettings() {
+    static func applyPendingSettings(in pending: URL = pending) throws {
         let file = pending.appendingPathComponent("settings.json")
-        guard let data = try? Data(contentsOf: file) else { return }
-        AppSettings.shared.importData(data)
+        guard FileManager.default.fileExists(atPath: file.path) else { return }
+        let data = try Data(contentsOf: file)
+        guard AppSettings.shared.importData(data) else {
+            throw BackupError.failed("The backed-up settings couldn’t be read.")
+        }
         AppSettings.shared.saveNow()
-        try? FileManager.default.removeItem(at: file)
-        finishIfDone()
+        try FileManager.default.removeItem(at: file)
+        finishIfDone(in: pending)
     }
 
     private static var cookieFile: URL { pending.appendingPathComponent("cookies.json") }
