@@ -28,8 +28,15 @@ final class ExtensionOffscreen {
             fail(error("The offscreen document must be a page of this extension."))
             return
         }
-        documents[id] = OffscreenDocument(configuration: context.webViewConfiguration, url: url)
-        finish(nil)
+        // Chrome resolves once the document has loaded, and extensions message it straight away
+        // (SingleFile asks it for each saved page's blob URL), so the call waits for the load too.
+        let document = OffscreenDocument(configuration: context.webViewConfiguration, url: url)
+        documents[id] = document
+        document.whenLoaded { [weak self, weak document] error in
+            guard let error else { finish(nil); return }
+            if let document, self?.documents[id] === document { self?.documents.removeValue(forKey: id)?.tearDown() }
+            fail(error)
+        }
     }
 
     /// The open offscreen document's address, if the extension has one.
@@ -59,21 +66,55 @@ final class ExtensionOffscreen {
 private final class OffscreenDocument: NSObject, WKNavigationDelegate {
     private var webView: WKWebView?
     let url: URL
+    private var loaded: ((Error?) -> Void)?
+    private var outcome: Error??
 
     init(configuration: WKWebViewConfiguration?, url: URL) {
         self.url = url
         super.init()
-        guard let configuration = configuration.map(ExtensionManager.hiddenPageConfiguration) else { return }
+        guard let configuration = configuration.map(ExtensionManager.hiddenPageConfiguration) else {
+            outcome = .some(NSError(domain: "Tuff.Offscreen", code: 1, userInfo: [NSLocalizedDescriptionKey: "The offscreen document could not be created."]))
+            return
+        }
         let view = WKWebView(frame: NSRect(x: 0, y: 0, width: 10, height: 10), configuration: configuration)
         view.navigationDelegate = self
         webView = view
         view.load(URLRequest(url: url))
     }
 
+    /// Calls `done` once the first load has finished (nil) or failed (the error).
+    func whenLoaded(_ done: @escaping (Error?) -> Void) {
+        if let outcome { done(outcome); return }
+        loaded = done
+        // A page whose load never finishes mustn't keep the extension waiting forever.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 15) { [weak self] in self?.settle(nil) }
+    }
+
+    private func settle(_ error: Error?) {
+        guard outcome == nil else { return }
+        outcome = .some(error)
+        let done = loaded
+        loaded = nil
+        done?(error)
+    }
+
     func tearDown() {
         webView?.stopLoading()
         webView?.navigationDelegate = nil
         webView = nil
+        settle(NSError(domain: "Tuff.Offscreen", code: 1, userInfo: [NSLocalizedDescriptionKey: "The offscreen document was closed."]))
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        settle(nil)
+    }
+
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        settle(error)
+    }
+
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        settle(error)
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
