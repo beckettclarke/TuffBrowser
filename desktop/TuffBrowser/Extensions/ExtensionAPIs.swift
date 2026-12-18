@@ -358,7 +358,7 @@ final class ExtensionAPIBridge {
 
         // chrome.downloads
         case ("downloads", "download"):
-            ExtensionDownloads.shared.download(options: args, finish: finish, fail: fail)
+            ExtensionDownloads.shared.download(options: args, context: context, finish: finish, fail: fail)
         case ("downloads", "search"):
             ExtensionDownloads.shared.search(query: args, finish: finish)
         case ("downloads", "erase"):

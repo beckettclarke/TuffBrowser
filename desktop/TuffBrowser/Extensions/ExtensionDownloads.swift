@@ -153,7 +153,11 @@ final class ExtensionDownloads {
 
     // MARK: Methods
 
-    func download(options: [String: Any], finish: @escaping (Any?) -> Void, fail: @escaping (Error) -> Void) {
+    /// `context` is the extension asking: a `blob:` URL it made is only reachable from its own pages.
+    func download(
+        options: [String: Any], context: WKWebExtensionContext? = nil,
+        finish: @escaping (Any?) -> Void, fail: @escaping (Error) -> Void
+    ) {
         guard let urlString = options["url"] as? String, let url = URL(string: urlString) else {
             fail(error("url is required."))
             return
@@ -185,11 +189,17 @@ final class ExtensionDownloads {
         item.requestedFilename = requested
         item.conflictAction = conflictAction
         item.saveLocation = options["saveAs"] as? Bool == true ? .ask : .downloadsFolder
-        // Retry repeats only a plain GET; a POST or custom headers can't be sent again from the list.
+        // Retry repeats only a plain GET; a POST or custom headers can't be sent again from the list,
+        // and a blob is gone once the extension lets it go.
         item.retryable = request.httpMethod == "GET" && (request.allHTTPHeaderFields ?? [:]).isEmpty
+            && url.scheme?.lowercased() != "blob"
         manager.items.insert(item, at: 0)
         created(item)
-        let initiator = DownloadInitiator(request: request, dataStore: store)
+        // A blob URL the extension made (SingleFile saves each page as one, from its offscreen
+        // document) can only be read from a page of the extension's own.
+        let extensionPage = url.scheme?.lowercased() == "blob"
+            ? context.flatMap { context in context.webViewConfiguration.map { ($0, context.baseURL) } } : nil
+        let initiator = DownloadInitiator(request: request, dataStore: store, extensionPage: extensionPage)
         initiator.onDownload = { [weak self, weak item] download in
             guard let self, let item, self.initiators.removeValue(forKey: id) != nil else { return }
             self.manager.attach(download, to: item)
@@ -462,20 +472,34 @@ private final class DownloadInitiator: NSObject, WKNavigationDelegate {
     private var webView: WKWebView?
     private let request: URLRequest
     private var delivered = false
+    /// The extension's address, for a blob of its own: the view shows an empty page there first.
+    private var extensionOrigin: URL?
     var onDownload: ((WKDownload) -> Void)?
     var onFail: ((Error) -> Void)?
 
-    init(request: URLRequest, dataStore: WKWebsiteDataStore) {
+    init(request: URLRequest, dataStore: WKWebsiteDataStore, extensionPage: (WKWebViewConfiguration, URL)? = nil) {
         self.request = request
         super.init()
-        let configuration = WKWebViewConfiguration()
-        configuration.websiteDataStore = dataStore
+        let configuration: WKWebViewConfiguration
+        if let (extensionConfiguration, origin) = extensionPage {
+            configuration = ExtensionManager.hiddenPageConfiguration(extensionConfiguration)
+            extensionOrigin = origin
+        } else {
+            configuration = WKWebViewConfiguration()
+            configuration.websiteDataStore = dataStore
+        }
         let view = WKWebView(frame: NSRect(x: 0, y: 0, width: 10, height: 10), configuration: configuration)
         view.navigationDelegate = self
         webView = view
     }
 
     func start() {
+        if let extensionOrigin {
+            // WebKit keeps blob URLs per data store and per top-level origin: only a page of the
+            // extension's own, in its store, can read one it made.
+            webView?.loadHTMLString("", baseURL: extensionOrigin)
+            return
+        }
         // WebKit follows redirects as a browser does: 301/302/303 turn a POST into a GET,
         // 307/308 send it again with its body.
         webView?.load(request)
@@ -510,6 +534,14 @@ private final class DownloadInitiator: NSObject, WKNavigationDelegate {
             guard let self, !self.delivered else { return }
             self.delivered = true
             self.onFail?(error)
+        }
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        guard extensionOrigin != nil, !delivered else { return }
+        extensionOrigin = nil
+        webView.startDownload(using: request) { [weak self] download in
+            self?.deliver(download)
         }
     }
 
