@@ -703,6 +703,7 @@ struct HorizontalToolbar: View {
             } else {
                 InlineExtensionActions()
             }
+            ToolbarExtensionsButton()
 
             DownloadsButton()
                 .popover(isPresented: $state.downloadsVisible, arrowEdge: .bottom) {
@@ -1039,6 +1040,25 @@ private struct InlineExtensionActions: View {
         if !actions.isEmpty {
             ExtensionActionRow(actions: actions, spacing: 3, maxSlots: 8)
                 .padding(.trailing, 4)
+        }
+    }
+}
+
+/// Opens the extensions that aren't pinned (and the way to add more), after the pinned ones.
+private struct ToolbarExtensionsButton: View {
+    @Environment(BrowserState.self) private var state
+    @Environment(ExtensionManager.self) private var extensions
+
+    var body: some View {
+        @Bindable var state = state
+        if state.selectedTab != nil, !state.isPrivate || extensions.hasIncognitoExtensions {
+            IconButton(symbol: "puzzlepiece.extension", size: 13, weight: .semibold, help: "Extensions") {
+                state.pageMenuVisible.toggle()
+            }
+            .background(AnchorView { PageMenu.extensionsAnchor = $0 })
+            .popover(isPresented: $state.pageMenuVisible, arrowEdge: .bottom) {
+                PageMenu(kind: .extensions)
+            }
         }
     }
 }

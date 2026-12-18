@@ -152,18 +152,17 @@ struct URLPill: View {
                     }
                     .transition(.opacity.combined(with: .scale(scale: 0.8)))
                 }
-                // The horizontal layout keeps only extensions here; the page actions are in the
-                // toolbar's ⋯ menu.
-                let horizontal = state.tabLayout == .horizontal
-                if showButtons, tab != nil, !(horizontal && state.isPrivate && !extensions.hasIncognitoExtensions) {
+                // The horizontal layout has no page menu here: its page actions are in the
+                // toolbar's ⋯ menu and its extensions button follows the pinned extensions.
+                if showButtons, tab != nil, state.tabLayout != .horizontal {
                     PillButton(
-                        symbol: horizontal ? "puzzlepiece.extension" : "slider.horizontal.3", size: 11.5, side: height > 32 ? 24 : 22,
-                        help: horizontal ? "Extensions" : "Page Menu", active: state.pageMenuVisible
+                        symbol: "slider.horizontal.3", size: 11.5, side: height > 32 ? 24 : 22,
+                        help: "Page Menu", active: state.pageMenuVisible
                     ) {
                         state.pageMenuVisible.toggle()
                     }
                     .popover(isPresented: $state.pageMenuVisible, arrowEdge: .bottom) {
-                        PageMenu(kind: horizontal ? .extensions : .full)
+                        PageMenu(kind: .full)
                     }
                     .transition(.opacity.combined(with: .scale(scale: 0.8)))
                 }

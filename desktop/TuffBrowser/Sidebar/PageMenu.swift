@@ -56,7 +56,7 @@ struct PageMenu: View {
             }
 
             if kind != .toolbar, !state.isPrivate || extensions.hasIncognitoExtensions {
-                PageMenuExtensions(tileWidth: (width - 24 - 6 * 5) / 6, close: closeThen)
+                PageMenuExtensions(tileWidth: (width - 24 - 6 * 5) / 6, anchor: kind == .extensions ? Self.extensionsAnchor : Self.anchor, close: closeThen)
             }
 
             if kind != .extensions {
@@ -177,6 +177,9 @@ struct PageMenu: View {
 
     /// The anchor popups opened from the menu hang off: the address bar it came from.
     static weak var anchor: NSView?
+    /// The horizontal toolbar's extensions button, which extension popups opened from its menu
+    /// hang off instead.
+    static weak var extensionsAnchor: NSView?
 
 }
 
@@ -245,6 +248,8 @@ private struct PageMenuExtensions: View {
     @Environment(BrowserState.self) private var state
     @Environment(ExtensionManager.self) private var extensions
     let tileWidth: CGFloat
+    /// What an extension's popup hangs off.
+    weak var anchor: NSView?
     let close: (@escaping () -> Void) -> Void
 
     /// Six square tiles to a row.
@@ -259,7 +264,7 @@ private struct PageMenuExtensions: View {
             LazyVGrid(columns: columns, spacing: 6) {
                 ForEach(unpinned) { action in
                     PageMenuExtensionTile(action: action, size: tileWidth) {
-                        close { extensions.performAction(id: action.id, anchoredTo: PageMenu.anchor) }
+                        close { [anchor] in extensions.performAction(id: action.id, anchoredTo: anchor) }
                     }
                 }
                 PageMenuAddTile(size: tileWidth) {
