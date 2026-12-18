@@ -2096,7 +2096,7 @@ final class BrowserState {
 
     private func removeProfile(_ profile: Profile, fallback: Profile) {
         let previous = selectedTab
-        closedWindows.removeAll { $0.includes(profile.id) }
+        closedWindows = closedWindows.compactMap { $0.removing(profile.id, spacesTo: fallback.id) }
         closedTabs.removeAll { $0.profileID == profile.id }
         archivedTabs.removeAll { $0.profileID == profile.id }
         for space in spaces(in: profile) { space.profileID = fallback.id }
@@ -2654,6 +2654,23 @@ final class BrowserState {
                 || snapshot.profiles?.contains { $0.id == id && !$0.favorites.isEmpty } == true
                 || snapshot.closedTabs?.contains { $0.profileID == id } == true
                 || snapshot.archivedTabs?.contains { $0.profileID == id } == true
+        }
+
+        /// This window after a profile is deleted: as with open windows, the profile's spaces
+        /// move to `fallback` and its favourites and closed tabs go. Nil when no page is left.
+        func removing(_ id: UUID, spacesTo fallback: UUID) -> ClosedWindow? {
+            guard includes(id) else { return self }
+            var saved = snapshot
+            for index in saved.spaces.indices where saved.spaces[index].profile == id {
+                saved.spaces[index].profile = fallback
+            }
+            saved.profiles?.removeAll { $0.id == id }
+            saved.closedTabs?.removeAll { $0.profileID == id }
+            saved.archivedTabs?.removeAll { $0.profileID == id }
+            let tabs = saved.spaces.flatMap { $0.pinned + $0.tabs } + (saved.profiles ?? []).flatMap(\.favorites)
+            guard tabs.contains(where: { $0.url != nil }) else { return nil }
+            let kept = Set(tabs.map(\.id)).union((saved.closedTabs ?? []).compactMap(\.id))
+            return ClosedWindow(saved, pending: pending.filter { kept.contains($0.key) })
         }
     }
     @ObservationIgnored private var closedWindows: [ClosedWindow] = []
