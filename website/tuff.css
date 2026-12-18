@@ -6,7 +6,7 @@
   --line: #ffffff26;
   --panel: #202022;
   --gutter: clamp(22px, 6vw, 88px);
-  --width: 1152px;
+  --width: 1200px;
   font: 16px/1.5 -apple-system, BlinkMacSystemFont, "Helvetica Neue", Helvetica, Arial, sans-serif;
   letter-spacing: -.006em;
 }
@@ -49,7 +49,7 @@ nav a, .github, .theme { display: inline-flex; align-items: center; min-height: 
 .github:hover, .theme:hover { transform: scale(1.1) }
 .get, .btn, .next { display: inline-flex; align-items: center; justify-content: center; gap: 9px; font-weight: 500; line-height: 1; letter-spacing: -.008em }
 .get, .btn { border-radius: 99px }
-.get { padding: 0 17px; min-height: 38px; border: 1px solid #ffffff47; background: #ffffff14; font-size: 14px }
+.get { padding: 0 17px; min-height: 44px; border: 1px solid #ffffff47; background: #ffffff14; font-size: 14px }
 .get:hover { background: #ffffff30 }
 .menu { display: none }
 .btn { padding: 0 26px; min-height: 52px; background: #fff; color: #101011; font-size: 17px; box-shadow: 0 2px 5px #0002 }
@@ -83,13 +83,15 @@ p { color: var(--muted); text-wrap: pretty }
 }
 .index h1 { font-size: clamp(48px, 7.4vw, 108px); font-weight: 650 }
 .lead { color: #ffffffe0; margin: 19px auto 0; font-size: clamp(18px, 1.55vw, 23px); line-height: 1.38; letter-spacing: -.009em; text-wrap: balance; max-width: 38em }
-.window { display: block; width: min(96%, 1236px); margin: 30px auto 0; cursor: zoom-in }
+.window { display: block; width: min(94.5%, 1289px); margin: 30px auto 0; cursor: zoom-in }
 .window img { width: 100% }
-.directory { display: grid; grid-template-columns: 2fr 3fr; padding-block: clamp(72px, 9vw, 130px); gap: 36px }
-.directory a { display: grid; grid-template-columns: auto 32px; gap: 10px 24px; padding-block: 30px; border-bottom: 1px solid var(--line) }
+.directory { display: grid; grid-template-columns: 1fr 1fr; padding-block: clamp(72px, 8vw, 116px); gap: 24px }
+.directory a:has(h3) { display: grid; grid-template-columns: auto 32px; gap: 10px 24px; padding-block: 30px; border-bottom: 1px solid var(--line) }
 .directory a:first-child { padding-top: 6px }
+.directory .next { margin-top: 12px; color: var(--muted) }
+.directory .next:hover { color: var(--ink) }
 .directory p { font-size: 18px; max-width: 28em }
-.directory svg { grid-column: 2; grid-row: 1 / 3; align-self: center; width: 26px; height: 26px }
+.directory h3 ~ svg { grid-column: 2; grid-row: 1 / 3; align-self: center; width: 26px; height: 26px }
 footer { border-top: 1px solid var(--line) }
 footer .wrap { padding-block: 30px; gap: 20px; flex-wrap: wrap }
 footer nav, .tools { font-size: 14px; color: var(--muted); gap: 24px }
@@ -105,7 +107,7 @@ dialog :is(a,button):is(:hover,:focus-visible) { background: var(--line) }
 
 @media (max-width: 880px) {
   .nav .wrap { min-height: 74px }
-  .menu { display: grid; place-content: center; gap: 6px; width: 44px; height: 44px; margin-right: -10px }
+  .menu { display: grid; place-content: center; gap: 6px; width: 44px; height: 44px }
   .menu span { width: 21px; height: 1.5px; background: currentColor; transition: transform .2s }
   .menu[aria-expanded=true] span:first-child { transform: translateY(3.75px) rotate(45deg) }
   .menu[aria-expanded=true] span:last-child { transform: translateY(-3.75px) rotate(-45deg) }
@@ -119,8 +121,8 @@ dialog :is(a,button):is(:hover,:focus-visible) { background: var(--line) }
   .hero::before { background-image: linear-gradient(#000a, #0004 48%, transparent 70%, #101011), url("assets/wave-small.webp"); background-size: cover; background-position: right center }
   .brand { font-size: 22px }
   .brand img { width: 25px }
-  .actions { gap: 4px }
-  .get { font-size: 13px; padding-inline: 13px; min-height: 36px }
+  .actions { gap: 8px }
+  .get { font-size: 13px; padding-inline: 13px; min-height: 44px }
   .index h1 { font-size: 14.6vw }
   .wide { display: none }
   .buttons { flex-direction: column; gap: 6px; margin-top: 26px }
@@ -236,4 +238,18 @@ code { font-size: .92em; overflow-wrap: anywhere }
   .chapter li { padding-left: 50px }
   .chapter li::before { width: 34px; height: 34px }
   .chapter li h3 { font-size: 22px }
+}
+
+@media (min-width: 621px) and (max-width: 1023px) and (orientation: portrait) {
+  .index .hero { min-height: 100svh; display: flex; flex-direction: column; justify-content: center; padding-top: 96px; gap: 40px }
+  .index h1 { font-size: 9.6vw }
+  .index .lead { font-size: 21px }
+  .index .hero::before { background-size: cover, cover; background-position: right center }
+}
+@media (scripting: none) {
+  .menu, .tools, .switcher { display: none }
+  @media (max-width: 880px) {
+    .nav nav { display: flex; justify-content: space-between; background: none; padding-block: 0; font-size: 14px }
+    .hero { padding-top: 160px }
+  }
 }
