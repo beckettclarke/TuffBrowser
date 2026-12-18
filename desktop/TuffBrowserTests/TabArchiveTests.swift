@@ -33,6 +33,31 @@ final class TabArchiveTests: XCTestCase {
         }
     }
 
+    @MainActor
+    func testReopeningAfterSpaceMovesUsesOriginalProfile() throws {
+        let window = BrowserState.makeWindow(from: .shared)
+        defer { window.tearDownAll() }
+        let original = Profile(name: "Original", icon: "person")
+        let other = Profile(name: "Other", icon: "star")
+        window.profiles = [original, other]
+        let moved = window.currentSpace
+        moved.profileID = original.id
+        let tab = Tab(url: URL(string: "about:blank"))
+        tab.browser = window
+        moved.tabs = [tab]
+        window.archive(tab)
+        window.close(tab, force: true)
+        moved.profileID = other.id
+        XCTAssertNil(window.restoreSession(id: UUID().uuidString))
+        window.reopenClosedTab()
+        XCTAssertEqual(window.currentProfile.id, original.id)
+        XCTAssertEqual(window.currentSpace.tabs.count, 1)
+        let archived = try XCTUnwrap(window.archivedTabs.first)
+        XCTAssertNotNil(window.restoreArchived(id: archived.id))
+        XCTAssertEqual(window.currentSpace.tabs.count, 2)
+        XCTAssertTrue(moved.tabs.isEmpty)
+    }
+
     func testPruneDropsTabsOlderThanThirtyDays() {
         let now = Date()
         let list = [entry(45, now: now), entry(31, now: now), entry(29, now: now), entry(1, now: now)]

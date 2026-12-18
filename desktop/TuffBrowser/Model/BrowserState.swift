@@ -823,19 +823,21 @@ final class BrowserState {
 
     /// Brings back the last closed tab in its old space and place, with its back / forward history.
     func reopenClosedTab() {
-        guard restored, let last = closedTabs.popLast() else { return }
-        if !isPrivate { ExtensionEventPush.shared.emit("sessions.onChanged", args: []) }
-        let space = spaces.first { $0.id == last.spaceID } ?? currentSpace
-        if space !== currentSpace, let index = spaces.firstIndex(where: { $0 === space }) { switchSpace(to: index) }
-        let tab = Tab(url: last.url, title: last.title, sessionState: last.loadSessionState())
-        tab.browser = self
-        if !isPrivate, let closedID = last.id { ExtensionSessionValues.shared.tabReopened(closedID, as: tab.id) }
-        let index = min(last.index ?? (settings.tabs.newTabPosition == .top ? 0 : space.tabs.count), space.tabs.count)
-        animate { space.tabs.insert(tab, at: index) }
-        tab.wake()
-        ext?.didOpen(tab)
-        select(tab)
-        scheduleSave()
+        guard restored else { return }
+        _ = restoreSession(id: nil)
+    }
+
+    /// Never hand a saved navigation stack to another profile's website data store.
+    func reopeningSpace(original: UUID, owner: UUID?) -> Space? {
+        let old = spaces.first { $0.id == original }
+        guard let id = owner ?? old?.profileID, let profile = profiles.first(where: { $0.id == id }) else { return nil }
+        if let old, old.profileID == id { return old }
+        if currentSpace.profileID == id { return currentSpace }
+        if let space = spaces.first(where: { $0.profileID == id }) { return space }
+        let space = addSpace(select: false)
+        space.profileID = id
+        space.name = profile.name
+        return space
     }
 
     /// Whether Reopen Closed Tab has anything to bring back.
@@ -945,15 +947,15 @@ final class BrowserState {
     /// restored session in Chrome's shape, or nil if there is nothing to restore.
     func restoreSession(id: String?) -> [String: Any]? {
         ensureClosedTabIDs()
-        let index: Int? = id.flatMap { id in closedTabs.firstIndex { $0.id?.uuidString == id } } ?? closedTabs.indices.last
-        guard let index else { return nil }
+        let index = id.map { id in closedTabs.firstIndex { $0.id?.uuidString == id } } ?? closedTabs.indices.last
+        guard let index, let space = reopeningSpace(original: closedTabs[index].spaceID, owner: closedTabs[index].profileID)
+        else { return nil }
         let closed = closedTabs.remove(at: index)
         if !isPrivate { ExtensionEventPush.shared.emit("sessions.onChanged", args: []) }
-        let space = spaces.first { $0.id == closed.spaceID } ?? currentSpace
         if space !== currentSpace, let i = spaces.firstIndex(where: { $0 === space }) { switchSpace(to: i) }
         let tab = Tab(url: closed.url, title: closed.title, sessionState: closed.loadSessionState())
         tab.browser = self
-        if let closedID = closed.id { ExtensionSessionValues.shared.tabReopened(closedID, as: tab.id) }
+        if !isPrivate, let closedID = closed.id { ExtensionSessionValues.shared.tabReopened(closedID, as: tab.id) }
         let atIndex = min(closed.index ?? (settings.tabs.newTabPosition == .top ? 0 : space.tabs.count), space.tabs.count)
         animate { space.tabs.insert(tab, at: atIndex) }
         tab.wake()
@@ -2015,6 +2017,8 @@ final class BrowserState {
 
     private func removeProfile(_ profile: Profile, fallback: Profile) {
         let previous = selectedTab
+        closedTabs.removeAll { $0.profileID == profile.id }
+        archivedTabs.removeAll { $0.profileID == profile.id }
         for space in spaces(in: profile) { space.profileID = fallback.id }
         for tab in profile.favorites {
             for space in spaces where space.selectedTabID == tab.id { space.selectedTabID = space.tabs.first?.id }

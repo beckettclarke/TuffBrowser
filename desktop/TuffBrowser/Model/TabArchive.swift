@@ -61,8 +61,8 @@ extension BrowserState {
     @discardableResult
     func restoreArchived(id: UUID) -> Tab? {
         guard let index = archivedTabs.firstIndex(where: { $0.id == id }) else { return nil }
+        guard let space = reopeningSpace(original: archivedTabs[index].spaceID, owner: archivedTabs[index].profileID) else { return nil }
         let entry = archivedTabs.remove(at: index)
-        let space = spaces.first { $0.id == entry.spaceID } ?? currentSpace
         if space !== currentSpace, let i = spaces.firstIndex(where: { $0 === space }) { switchSpace(to: i) }
         let tab = Tab(url: entry.url, title: entry.title)
         tab.browser = self
