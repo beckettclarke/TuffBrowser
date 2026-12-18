@@ -109,6 +109,7 @@ enum Analytics {
             "new_tab_page": s.tabs.newTabPage(for: s.tabs.layout),
             "bookmarks_bar": s.tabs.showBookmarksBar,
             "horizontal_folders": s.tabs.horizontalFolderStyle.rawValue,
+            "unified_tab_area": s.tabs.unifiedTabArea,
             "compact_rows": s.tabs.compactRows,
             "close_idle_tabs_hours": s.tabs.closeIdleAfterHours,
             "block_ads": s.privacy.blockAds,

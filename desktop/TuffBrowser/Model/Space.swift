@@ -1,7 +1,7 @@
 import AppKit
 import Observation
 
-/// One entry in a space's pinned section.
+/// One entry in a space's pinned section or general tab area: a tab or a folder.
 enum PinnedItem: Identifiable {
     case tab(Tab)
     case folder(Folder)
@@ -16,6 +16,8 @@ enum PinnedItem: Identifiable {
     var tab: Tab? { if case .tab(let tab) = self { tab } else { nil } }
     var folder: Folder? { if case .folder(let folder) = self { folder } else { nil } }
 }
+
+typealias TabItem = PinnedItem
 
 /// Two to four tabs shown side by side. The split shows whenever the space's selected tab is one
 /// of them; the selected one is the pane that has the keyboard (the "focused" pane).
@@ -155,7 +157,9 @@ final class Space: Identifiable {
     var profileID: UUID
     /// The pinned section in sidebar order: pinned tabs and folders of pinned tabs, mixed.
     var pinnedItems: [PinnedItem] = []
-    var tabs: [Tab] = []
+    /// The general tab area in sidebar / strip order: regular tabs, and (in unified tab area
+    /// mode) folders of regular tabs mixed freely among them.
+    var tabItems: [TabItem] = []
     var selectedTabID: UUID?
     /// Two of the space's tabs shown side by side (see `SplitPair`).
     var split: SplitPair?
@@ -170,10 +174,34 @@ final class Space: Identifiable {
 
     var color: NSColor { NSColor(hex: colorHex) }
 
+    /// Every regular tab in the general tab area, in folders or not, in visual order.
+    /// Setting this replaces `tabItems` with loose tabs (use `tabItems` / `insertTab` / `removeTab`
+    /// when preserving folders in the general tab area).
+    var tabs: [Tab] {
+        get {
+            tabItems.flatMap { item -> [Tab] in
+                switch item {
+                case .tab(let tab): [tab]
+                case .folder(let folder): folder.tabs
+                }
+            }
+        }
+        set {
+            tabItems = newValue.map(TabItem.tab)
+        }
+    }
+
+    /// Regular tabs that are not in a folder.
+    var looseTabs: [Tab] { tabItems.compactMap(\.tab) }
+
     /// Pinned tabs that are not in a folder.
     var pinned: [Tab] { pinnedItems.compactMap(\.tab) }
 
-    var folders: [Folder] { pinnedItems.compactMap(\.folder) }
+    var pinnedFolders: [Folder] { pinnedItems.compactMap(\.folder) }
+
+    var tabFolders: [Folder] { tabItems.compactMap(\.folder) }
+
+    var folders: [Folder] { pinnedFolders + tabFolders }
 
     /// Every pinned tab, in folders or not, in sidebar order.
     var allPinned: [Tab] {
@@ -190,15 +218,76 @@ final class Space: Identifiable {
         folders.first { $0.tabs.contains { $0 === tab } }
     }
 
+    /// Whether `folder` lives in the general tab area (`tabItems`) rather than `pinnedItems`.
+    func isTabFolder(_ folder: Folder) -> Bool {
+        tabItems.contains { $0.folder === folder }
+    }
+
     /// Where a loose pinned tab or a folder sits in `pinnedItems`.
     func pinnedIndex(of id: UUID) -> Int? {
         pinnedItems.firstIndex { $0.id == id }
     }
 
+    /// Where a loose regular tab or a unified folder sits in `tabItems`.
+    func tabIndex(of id: UUID) -> Int? {
+        tabItems.firstIndex { $0.id == id }
+    }
+
     /// Takes a tab out of the pinned section, wherever it is in it.
     func removePinned(_ tab: Tab) {
         pinnedItems.removeAll { $0.tab === tab }
-        for folder in folders { folder.tabs.removeAll { $0 === tab } }
+        for folder in pinnedFolders { folder.tabs.removeAll { $0 === tab } }
+    }
+
+    /// Takes a tab out of the general tab area, whether loose or inside a unified folder.
+    func removeTab(_ tab: Tab) {
+        tabItems.removeAll { $0.tab === tab }
+        for folder in tabFolders { folder.tabs.removeAll { $0 === tab } }
+    }
+
+    func insertTab(_ tab: Tab, at index: Int) {
+        tabItems.insert(.tab(tab), at: min(max(0, index), tabItems.count))
+    }
+
+    func appendTab(_ tab: Tab) {
+        tabItems.append(.tab(tab))
+    }
+
+    func removeAllTabs() {
+        tabItems.removeAll()
+    }
+
+    /// Reconciles `pinnedItems` and `tabItems` when switching between separate pinned tabs and
+    /// the unified tab area. Preserves each tab's `homeURL` when folding into `tabItems` so
+    /// toggling back restores previously pinned tabs and folders cleanly.
+    func applyUnifiedTabArea(_ unified: Bool) {
+        if unified {
+            guard !pinnedItems.isEmpty else { return }
+            tabItems.insert(contentsOf: pinnedItems, at: 0)
+            pinnedItems.removeAll()
+        } else {
+            var movedToPinned: [PinnedItem] = []
+            var remaining: [TabItem] = []
+            for item in tabItems {
+                switch item {
+                case .folder(let folder):
+                    for tab in folder.tabs where tab.homeURL == nil {
+                        tab.homeURL = tab.url
+                    }
+                    movedToPinned.append(.folder(folder))
+                case .tab(let tab):
+                    if tab.homeURL != nil {
+                        movedToPinned.append(.tab(tab))
+                    } else {
+                        remaining.append(.tab(tab))
+                    }
+                }
+            }
+            if !movedToPinned.isEmpty {
+                pinnedItems.append(contentsOf: movedToPinned)
+                tabItems = remaining
+            }
+        }
     }
 
     static let icons: [String] = [

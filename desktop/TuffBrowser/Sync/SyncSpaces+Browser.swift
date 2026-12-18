@@ -81,14 +81,14 @@ extension BrowserState {
             spaces: spaces.map { space in
                 SidebarSnapshot.Space(
                     id: space.id, name: space.name, icon: space.icon, colorHex: space.colorHex, profile: space.profileID,
-                    pinned: space.pinnedItems.compactMap { item in
+                    pinned: (space.pinnedItems + space.tabItems.filter { $0.folder != nil }).compactMap { item in
                         switch item {
                         case .tab(let tab): syncTab(tab, pinned: true).map(SidebarSnapshot.Item.tab)
                         case .folder(let folder):
                             .folder(SidebarSnapshot.Folder(id: folder.id, name: folder.name, tabs: folder.tabs.compactMap { syncTab($0, pinned: true) }))
                         }
                     },
-                    tabs: space.tabs.compactMap { syncTab($0, pinned: false) }
+                    tabs: space.looseTabs.compactMap { syncTab($0, pinned: false) }
                 )
             }
         )
@@ -261,10 +261,12 @@ extension BrowserState {
             }
             space.pinnedItems = items
             if includeTabs {
-                space.tabs = keeping(s.tabs.map { make($0, pinned: false) }, from: space.tabs, pinned: false)
+                space.tabs = keeping(s.tabs.map { make($0, pinned: false) }, from: space.looseTabs, pinned: false)
             } else {
-                kept.formUnion(space.tabs.map(\.id))
+                kept.formUnion(space.looseTabs.map(\.id))
+                space.tabItems = space.looseTabs.map(TabItem.tab)
             }
+            space.applyUnifiedTabArea(AppSettings.shared.tabs.unifiedTabArea)
             if movedProfile, let profile = profileByID[s.profile] {
                 for tab in space.allPinned + space.tabs { tab.moveToDataStore(profile.dataStore) }
             }

@@ -306,6 +306,10 @@ final class AppDelegate: NSObject {
 
     @objc func togglePin(_ sender: Any?) {
         guard let tab = state.selectedTab, let section = state.section(of: tab) else { return }
+        if AppSettings.shared.tabs.unifiedTabArea {
+            state.move(tab, to: section == .favorites ? .tabs : .favorites, in: state.currentSpace)
+            return
+        }
         state.move(tab, to: section == .tabs ? .pinned : .tabs, in: state.currentSpace)
     }
 
@@ -395,8 +399,12 @@ extension AppDelegate: NSMenuItemValidation {
             return state.hasClosedTabs
         case #selector(togglePin(_:)):
             guard let tab, let section = state.section(of: tab) else {
-                menuItem.title = "Pin Tab"
+                menuItem.title = AppSettings.shared.tabs.unifiedTabArea ? "Add to Favourites" : "Pin Tab"
                 return false
+            }
+            if AppSettings.shared.tabs.unifiedTabArea {
+                menuItem.title = section == .favorites ? "Remove from Favourites" : "Add to Favourites"
+                return true
             }
             menuItem.title = switch section {
             case .tabs: "Pin Tab"

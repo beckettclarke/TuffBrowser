@@ -69,6 +69,7 @@ struct TabStrip: View {
         let favorites = state.favorites
         let sidewaysFolders = settings.tabs.horizontalFolderStyle == .sideways
         let overflowMode = settings.tabs.horizontalTabOverflow
+        let unified = settings.tabs.unifiedTabArea
         HStack(spacing: Self.gap) {
             // Room for the traffic lights, which the window controller centres in this row.
             Color.clear.frame(width: state.isFullscreen ? 2 : 70, height: 1)
@@ -77,7 +78,17 @@ struct TabStrip: View {
                 ForEach(favorites) { tab in
                     CompactStripTab(tab: tab, section: .favorites, selected: tab.id == selectedID, space: space)
                 }
-                if sidewaysFolders {
+                if unified {
+                    if !favorites.isEmpty {
+                        StripSectionDivider()
+                    }
+                    UnifiedStripTabs(
+                        space: space,
+                        selectedID: selectedID,
+                        sidewaysFolders: sidewaysFolders,
+                        overflowMode: overflowMode
+                    )
+                } else if sidewaysFolders {
                     if !favorites.isEmpty {
                         StripSectionDivider()
                     }
@@ -106,12 +117,187 @@ struct TabStrip: View {
         .padding(.top, 4)
         .frame(maxHeight: .infinity)
         .animation(Motion.snappy, value: space?.tabs.map(\.id))
+        .animation(Motion.snappy, value: space?.tabItems.map(\.id))
         .animation(Motion.snappy, value: space?.pinnedItems.map(\.id))
         .animation(Motion.snappy, value: space?.folders.map(\.isOpen))
         .animation(Motion.snappy, value: space?.folders.flatMap { $0.tabs.map(\.id) })
         .animation(Motion.snappy, value: favorites.map(\.id))
         .animation(Motion.snappy, value: sidewaysFolders)
         .animation(Motion.snappy, value: overflowMode)
+        .animation(Motion.snappy, value: unified)
+    }
+}
+
+/// Horizontal strip in unified tab area mode: folders and regular tabs share one ordered list
+/// (like Chrome's tab strip with tab groups), with no separate pinned section or inner divider.
+private struct UnifiedStripTabs: View {
+    @Environment(BrowserState.self) private var state
+    let space: Space
+    let selectedID: UUID?
+    let sidewaysFolders: Bool
+    let overflowMode: HorizontalTabOverflow
+
+    var body: some View {
+        GeometryReader { geo in
+            let items = space.tabItems.filter { item in
+                switch item {
+                case .tab(let tab): !tab.isHidden
+                case .folder: true
+                }
+            }
+            let plusSlot = TabStrip.height + TabStrip.gap
+            let viewportWidth = max(0, geo.size.width - plusSlot)
+            let layout = measure(viewportWidth: viewportWidth, items: items)
+
+            HStack(spacing: 0) {
+                TabStripScrollView(
+                    viewportWidth: viewportWidth,
+                    contentWidth: layout.contentWidth,
+                    height: geo.size.height,
+                    selectedRange: layout.selectedRange,
+                    revealKey: selectedID,
+                    spaceID: space.id
+                ) {
+                    HStack(spacing: layout.outerGap) {
+                        ForEach(items) { item in
+                            switch item {
+                            case .tab(let tab):
+                                StripTab(tab: tab, section: .tabs, selected: tab.id == selectedID, space: space, tabWidth: layout.tabWidth)
+                                    .frame(width: layout.tabWidth)
+                                    .id(tab.id)
+                            case .folder(let folder):
+                                if sidewaysFolders {
+                                    SidewaysStripFolder(
+                                        folder: folder,
+                                        section: .tabs,
+                                        space: space,
+                                        selectedID: selectedID,
+                                        tabWidth: layout.tabWidth,
+                                        innerGap: layout.innerGap
+                                    )
+                                    .id(folder.id)
+                                } else {
+                                    StripFolder(
+                                        folder: folder,
+                                        section: .tabs,
+                                        space: space,
+                                        selectedID: selectedID
+                                    )
+                                    .id(folder.id)
+                                }
+                            }
+                        }
+                    }
+                    .frame(height: geo.size.height)
+                }
+
+                if layout.contentWidth > 0 {
+                    Color.clear.frame(width: TabStrip.gap, height: 1)
+                }
+
+                NewStripTabButton()
+                    .onDrop(of: tabDropTypes, delegate: TabDropDelegate(target: nil, section: .tabs, space: space, state: state))
+
+                // The rest of the row drops a tab or folder at the end of the unified list.
+                if !layout.overflows {
+                    Color.clear
+                        .frame(maxWidth: .infinity)
+                        .frame(height: TabStrip.height)
+                        .contentShape(Rectangle())
+                        .onDrop(of: tabDropTypes, delegate: TabDropDelegate(target: nil, section: .tabs, space: space, state: state))
+                        .allowsHitTesting(state.draggingTab != nil || state.draggingFolder != nil)
+                }
+            }
+            .frame(height: geo.size.height)
+        }
+    }
+
+    private func measure(
+        viewportWidth: CGFloat,
+        items: [TabItem]
+    ) -> (tabWidth: CGFloat, outerGap: CGFloat, innerGap: CGFloat, contentWidth: CGFloat, overflows: Bool, selectedRange: ClosedRange<CGFloat>?) {
+        var fixedItemsWidth: CGFloat = 0
+        var looseTabCount = 0
+        var openFolderTabCount = 0
+
+        for item in items {
+            switch item {
+            case .tab:
+                looseTabCount += 1
+            case .folder(let folder):
+                let renaming = state.renamingFolderID == folder.id
+                if sidewaysFolders {
+                    fixedItemsWidth += SidewaysStripFolder.headerWidth(for: folder, renaming: renaming)
+                    if folder.isOpen {
+                        openFolderTabCount += folder.tabs.filter { !$0.isHidden }.count
+                    }
+                } else {
+                    let showing = folder.tabs.contains { $0.id == selectedID }
+                    fixedItemsWidth += StripFolder.measuredWidth(for: folder, renaming: renaming, showingSelected: showing)
+                }
+            }
+        }
+
+        let flexCount = looseTabCount + openFolderTabCount
+        let outerGapCount = CGFloat(max(0, items.count - 1))
+        let floorWidth = overflowMode == .scroll ? TabStrip.minWidth : TabStrip.shrinkMinWidth
+
+        let outerGap: CGFloat
+        let innerGap: CGFloat
+        let tabWidth: CGFloat
+        if flexCount > 0 {
+            let defaultFixed = fixedItemsWidth + TabStrip.gap * outerGapCount + SidewaysStripFolder.innerGap * CGFloat(openFolderTabCount)
+            let fittedDefault = (viewportWidth - defaultFixed) / CGFloat(flexCount)
+            outerGap = TabStrip.itemGap(fittedAtDefaultGap: fittedDefault, overflow: overflowMode)
+            innerGap = overflowMode == .shrink ? max(TabStrip.compactGap, min(SidewaysStripFolder.innerGap, outerGap)) : SidewaysStripFolder.innerGap
+            let totalFixed = fixedItemsWidth + outerGap * outerGapCount + innerGap * CGFloat(openFolderTabCount)
+            let fitted = (viewportWidth - totalFixed) / CGFloat(flexCount)
+            tabWidth = min(TabStrip.maxWidth, max(floorWidth, fitted.rounded(.down)))
+        } else {
+            outerGap = TabStrip.gap
+            innerGap = SidewaysStripFolder.innerGap
+            tabWidth = TabStrip.maxWidth
+        }
+
+        var cursor: CGFloat = 0
+        var selectedRange: ClosedRange<CGFloat>?
+        var added = false
+        func advanceGap() {
+            if added { cursor += outerGap }
+            added = true
+        }
+
+        for item in items {
+            advanceGap()
+            switch item {
+            case .tab(let tab):
+                if tab.id == selectedID { selectedRange = cursor...(cursor + tabWidth) }
+                cursor += tabWidth
+            case .folder(let folder):
+                let renaming = state.renamingFolderID == folder.id
+                let start = cursor
+                if sidewaysFolders {
+                    let headerWidth = SidewaysStripFolder.headerWidth(for: folder, renaming: renaming)
+                    cursor += headerWidth
+                    if folder.isOpen {
+                        for tab in folder.tabs where !tab.isHidden {
+                            cursor += innerGap
+                            if tab.id == selectedID { selectedRange = cursor...(cursor + tabWidth) }
+                            cursor += tabWidth
+                        }
+                    } else if folder.tabs.contains(where: { $0.id == selectedID }) {
+                        selectedRange = start...cursor
+                    }
+                } else {
+                    let showing = folder.tabs.contains { $0.id == selectedID }
+                    let width = StripFolder.measuredWidth(for: folder, renaming: renaming, showingSelected: showing)
+                    cursor += width
+                    if showing { selectedRange = start...cursor }
+                }
+            }
+        }
+
+        return (tabWidth, outerGap, innerGap, cursor, cursor > viewportWidth + 0.5, selectedRange)
     }
 }
 
@@ -1319,16 +1505,29 @@ struct CompactStripTab: View {
     }
 }
 
-/// A folder of pinned tabs: a tile that opens a menu of its tabs. The tab on screen, if it is in
+/// A folder of tabs: a tile that opens a menu of its tabs. The tab on screen, if it is in
 /// the folder, shows beside it so the page showing is never missing from the strip.
 struct StripFolder: View {
     @Environment(BrowserState.self) private var state
     @Environment(StripDropdownController.self) private var dropdown
     @Environment(\.accent) private var accent
     let folder: Folder
+    var section: TabSection = .pinned
     let space: Space
     let selectedID: UUID?
     @State private var hovering = false
+
+    static func measuredWidth(for folder: Folder, renaming: Bool, showingSelected: Bool) -> CGFloat {
+        let header: CGFloat
+        if renaming {
+            header = 10 + 14 + 6 + 90 + 10
+        } else {
+            let font = NSFont.systemFont(ofSize: 12, weight: .semibold)
+            let text = min(90, ceil((folder.name as NSString).size(withAttributes: [.font: font]).width))
+            header = 10 + 14 + 6 + text + 6 + 10 + 10
+        }
+        return showingSelected ? header + TabStrip.gap + 36 : header
+    }
 
     var body: some View {
         let renaming = state.renamingFolderID == folder.id
@@ -1391,7 +1590,7 @@ struct StripFolder: View {
             .onDisappear { if dropdown.open == menuID { dropdown.open = nil } }
 
             if let showing {
-                CompactStripTab(tab: showing, section: .pinned, selected: true, space: space, folder: folder)
+                CompactStripTab(tab: showing, section: section, selected: true, space: space, folder: folder)
             }
         }
     }
@@ -1407,6 +1606,7 @@ struct SidewaysStripFolder: View {
     @Environment(BrowserState.self) private var state
     @Environment(\.accent) private var accent
     let folder: Folder
+    var section: TabSection = .pinned
     let space: Space
     let selectedID: UUID?
     let tabWidth: CGFloat
@@ -1435,7 +1635,7 @@ struct SidewaysStripFolder: View {
                 ForEach(visibleTabs) { tab in
                     StripTab(
                         tab: tab,
-                        section: .pinned,
+                        section: section,
                         selected: tab.id == selectedID,
                         space: space,
                         folder: folder,

@@ -228,13 +228,15 @@ enum DebugHooks {
             let name = { (tab: Tab) in
                 (tab.isDropPreview ? "~" : "") + (tab === state.selectedTab ? "*" : "") + tab.displayTitle
             }
-            let pinned = space.pinnedItems.map { item -> String in
+            let formatItem: (TabItem) -> String = { item in
                 switch item {
                 case .tab(let tab): name(tab)
                 case .folder(let folder): "[\(folder.name): \(folder.tabs.map(name).joined(separator: ", "))]"
                 }
             }
-            log("tablist fav=\(state.favorites.map(name)) pinned=\(pinned) tabs=\(space.tabs.map(name)) "
+            let pinned = space.pinnedItems.map(formatItem)
+            let tabs = space.tabItems.map(formatItem)
+            log("tablist fav=\(state.favorites.map(name)) pinned=\(pinned) tabs=\(tabs) "
                 + "dragging=\(state.draggingTab.map(name) ?? "-") files=\(state.fileDropTabs.count) split=\(state.visibleSplit != nil)")
         case "snap":
             snapshot(window: state.window, to: argument)
@@ -409,6 +411,14 @@ enum DebugHooks {
             if let value = HorizontalTabOverflow(rawValue: argument) {
                 AppSettings.shared.tabs.horizontalTabOverflow = value
             }
+        case "unified":
+            // unified on|off — toggle unified tab area (disables separate pinned tabs section).
+            let lower = argument.lowercased()
+            if lower == "on" || lower == "true" || lower == "1" {
+                AppSettings.shared.tabs.unifiedTabArea = true
+            } else if lower == "off" || lower == "false" || lower == "0" {
+                AppSettings.shared.tabs.unifiedTabArea = false
+            }
         case "foldercolor":
             // foldercolor <index> <color|none> — sets a folder's colour tint.
             let parts = argument.split(separator: " ", maxSplits: 1).map(String.init)
@@ -433,7 +443,8 @@ enum DebugHooks {
             // tofolder <index> — moves the selected tab into that folder of the current space.
             let folders = state.currentSpace.folders
             if let tab = state.selectedTab, let i = Int(argument), folders.indices.contains(i) {
-                state.move(tab, to: .pinned, in: state.currentSpace, folder: folders[i])
+                let targetSection: TabSection = state.currentSpace.isTabFolder(folders[i]) ? .tabs : .pinned
+                state.move(tab, to: targetSection, in: state.currentSpace, folder: folders[i])
             }
         case "fav":
             if let tab = state.selectedTab { state.move(tab, to: .favorites) }
@@ -1597,7 +1608,7 @@ enum DebugHooks {
                 let hosts = ["example.com", "apple.com", "wikipedia.org", "github.com", "news.ycombinator.com"]
                 let tab = Tab(url: URL(string: "https://\(hosts[i % hosts.count])/page/\(i)"), title: "Sample tab \(i) with a title long enough to fade out")
                 tab.browser = state
-                space.tabs.append(tab)
+                space.appendTab(tab)
             }
         case "resize":
             // resize <width> <height> — animated window resize.

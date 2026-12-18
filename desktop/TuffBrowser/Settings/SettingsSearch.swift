@@ -208,6 +208,8 @@ enum SettingsSearch {
         // Layout
         .row("Main browsing", .layout, in: "Tabs", named: "Tab position", "vertical horizontal tabs sidebar top tab bar layout"),
         .row("Incognito", .layout, in: "Tabs", named: "Tab position in Incognito", "private vertical horizontal tabs layout"),
+        .row("Unified tab area", .layout, in: "Tabs",
+             "disable pinned tabs hide pinned section unified tab area chrome folders today tabs"),
         .row("Folders open", .layout, in: "Horizontal tabs", named: "Horizontal folder style",
              "folders horizontal tabs dropdown sideways inline chrome tab groups menu expand"),
         .row("When tabs fill the bar", .layout, in: "Horizontal tabs", named: "Horizontal tab overflow",

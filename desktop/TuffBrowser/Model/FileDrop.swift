@@ -126,7 +126,7 @@ extension BrowserState {
         profiles.forEach { $0.favorites.removeAll { $0 === tab } }
         spaces.forEach { space in
             space.removePinned(tab)
-            space.tabs.removeAll { $0 === tab }
+            space.removeTab(tab)
         }
     }
 

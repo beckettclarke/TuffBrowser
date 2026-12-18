@@ -918,6 +918,11 @@ struct LayoutPage: View {
                 SettingsRow(title: "Incognito", detail: MenuShortcuts.keys(#selector(AppDelegate.newIncognitoWindow(_:))).map { "New Incognito window: \($0)" }) {
                     TuffSegmented(selection: $settings.tabs.incognitoLayout, options: TabLayout.allCases) { $0.label }
                 }
+                SwitchRow(
+                    title: "Unified tab area",
+                    detail: "Disable the separate pinned tabs section. Favourites stay at the top, and folders mix with regular tabs in both layouts.",
+                    isOn: $settings.tabs.unifiedTabArea
+                )
             }
 
             SettingsGroup(title: "Horizontal tabs") {

@@ -225,6 +225,9 @@ struct TabSettings: Codable, Equatable {
     var horizontalFolderStyle: HorizontalFolderStyle = .dropdown
     /// What happens when the horizontal tab strip fills up (scroll sideways vs keep shrinking).
     var horizontalTabOverflow: HorizontalTabOverflow = .scroll
+    /// Disable the separate pinned tabs section: favourites stay at the top, and folders mix
+    /// freely with regular tabs in one unified tab area (both in the sidebar and horizontal strip).
+    var unifiedTabArea = false
     /// ⌘T opens an empty tab (Tuff's mark on it) whose address is typed in the address bar,
     /// rather than the command bar alone. Kept per layout: on where the address bar sits over
     /// the page (horizontal), off where ⌘T's floating bar is the address bar (vertical).
@@ -249,6 +252,7 @@ struct TabSettings: Codable, Equatable {
         showBookmarksBar = try c.decodeIfPresent(Bool.self, forKey: .showBookmarksBar) ?? d.showBookmarksBar
         horizontalFolderStyle = (try? c.decodeIfPresent(HorizontalFolderStyle.self, forKey: .horizontalFolderStyle)) ?? d.horizontalFolderStyle
         horizontalTabOverflow = (try? c.decodeIfPresent(HorizontalTabOverflow.self, forKey: .horizontalTabOverflow)) ?? d.horizontalTabOverflow
+        unifiedTabArea = try c.decodeIfPresent(Bool.self, forKey: .unifiedTabArea) ?? d.unifiedTabArea
         newTabPageHorizontal = try c.decodeIfPresent(Bool.self, forKey: .newTabPageHorizontal) ?? d.newTabPageHorizontal
         newTabPageVertical = try c.decodeIfPresent(Bool.self, forKey: .newTabPageVertical) ?? d.newTabPageVertical
     }
@@ -641,7 +645,15 @@ final class AppSettings {
         }
     }
     var behavior: BehaviorSettings { didSet { if behavior != oldValue { persist(Self.behaviorKey) } } }
-    var tabs: TabSettings { didSet { if tabs != oldValue { persist(Self.tabsKey) } } }
+    var tabs: TabSettings {
+        didSet {
+            guard tabs != oldValue else { return }
+            persist(Self.tabsKey)
+            if tabs.unifiedTabArea != oldValue.unifiedTabArea {
+                BrowserState.unifiedTabAreaDidChange(tabs.unifiedTabArea)
+            }
+        }
+    }
     var search: SearchSettings { didSet { if search != oldValue { persist(Self.searchKey) } } }
     var privacy: PrivacySettings {
         didSet {

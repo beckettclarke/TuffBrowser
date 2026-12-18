@@ -841,9 +841,11 @@ private extension ClosedRange where Bound == Int {
 
 struct SpacePage: View {
     @Environment(BrowserState.self) private var state
+    @Environment(AppSettings.self) private var settings
     let space: Space
 
     var body: some View {
+        let unified = settings.tabs.unifiedTabArea
         // The selected row is worked out here, once, and handed to the rows. A row is selected
         // only while its space is the one showing.
         let selectedID = !state.spaces.isEmpty && state.currentSpace === space ? space.selectedTabID : nil
@@ -854,36 +856,46 @@ struct SpacePage: View {
 
             ScrollView(.vertical, showsIndicators: false) {
                 LazyVStack(spacing: 2) {
-                    let pinnedPair = SplitTabRow.Pair(in: space.pinned, split: space.split)
-                    ForEach(space.pinnedItems) { item in
-                        switch item {
-                        case .tab(let tab):
-                            if let pair = pinnedPair, tab === pair.first {
-                                SplitTabRow(pair: pair, section: .pinned, space: space, selectedID: selectedID)
-                            } else if pinnedPair?.containsSecondary(tab) != true {
-                                SidebarTabRow(tab: tab, section: .pinned, selected: tab.id == selectedID, space: space, split: split(tab))
+                    if !unified {
+                        let pinnedPair = SplitTabRow.Pair(in: space.pinned, split: space.split)
+                        ForEach(space.pinnedItems) { item in
+                            switch item {
+                            case .tab(let tab):
+                                if let pair = pinnedPair, tab === pair.first {
+                                    SplitTabRow(pair: pair, section: .pinned, space: space, selectedID: selectedID)
+                                } else if pinnedPair?.containsSecondary(tab) != true {
+                                    SidebarTabRow(tab: tab, section: .pinned, selected: tab.id == selectedID, space: space, split: split(tab))
+                                }
+                            case .folder(let folder):
+                                FolderSection(folder: folder, section: .pinned, space: space, selectedID: selectedID, partnerIDs: partnerIDs)
+                                    .transition(.scale(scale: 0.92, anchor: .leading).combined(with: .opacity))
                             }
-                        case .folder(let folder):
-                            FolderSection(folder: folder, space: space, selectedID: selectedID, partnerIDs: partnerIDs)
-                                .transition(.scale(scale: 0.92, anchor: .leading).combined(with: .opacity))
                         }
-                    }
-                    if !space.pinnedItems.isEmpty || state.draggingTab != nil {
-                        PinDropZone(space: space, empty: space.pinnedItems.isEmpty)
-                    }
+                        if !space.pinnedItems.isEmpty || state.draggingTab != nil {
+                            PinDropZone(space: space, empty: space.pinnedItems.isEmpty)
+                        }
 
-                    TabsDivider(space: space)
+                        TabsDivider(space: space)
+                    }
 
                     NewTabRow()
 
-                    let visibleTabs = space.tabs.filter { !$0.isHidden }
-                    let tabsPair = SplitTabRow.Pair(in: visibleTabs, split: space.split)
-                    ForEach(visibleTabs) { tab in
-                        // A split's tabs share one row, where the first of them is.
-                        if let pair = tabsPair, tab === pair.first {
-                            SplitTabRow(pair: pair, section: .tabs, space: space, selectedID: selectedID)
-                        } else if tabsPair?.containsSecondary(tab) != true {
-                            SidebarTabRow(tab: tab, section: .tabs, selected: tab.id == selectedID, space: space, split: split(tab))
+                    let looseVisibleTabs = space.looseTabs.filter { !$0.isHidden }
+                    let tabsPair = SplitTabRow.Pair(in: looseVisibleTabs, split: space.split)
+                    ForEach(space.tabItems) { item in
+                        switch item {
+                        case .tab(let tab):
+                            if !tab.isHidden {
+                                // A split's tabs share one row, where the first of them is.
+                                if let pair = tabsPair, tab === pair.first {
+                                    SplitTabRow(pair: pair, section: .tabs, space: space, selectedID: selectedID)
+                                } else if tabsPair?.containsSecondary(tab) != true {
+                                    SidebarTabRow(tab: tab, section: .tabs, selected: tab.id == selectedID, space: space, split: split(tab))
+                                }
+                            }
+                        case .folder(let folder):
+                            FolderSection(folder: folder, section: .tabs, space: space, selectedID: selectedID, partnerIDs: partnerIDs)
+                                .transition(.scale(scale: 0.92, anchor: .leading).combined(with: .opacity))
                         }
                     }
 
@@ -1094,28 +1106,31 @@ private struct SplitTabHalf: View {
 
 // MARK: - Folders
 
-/// A folder of pinned tabs: its header row, then its tabs, indented. A collapsed folder still
+/// A folder of tabs: its header row, then its tabs, indented. A collapsed folder still
 /// shows the tab that is open, as Arc does, so the page on screen never vanishes from the list.
 struct FolderSection: View {
     @Environment(BrowserState.self) private var state
     let folder: Folder
+    var section: TabSection = .pinned
     let space: Space
     let selectedID: UUID?
     /// Other panes of a split showing with the selected tab.
     var partnerIDs: Set<UUID> = []
 
     var body: some View {
-        let visible = folder.isOpen ? folder.tabs : folder.tabs.filter { $0.id == selectedID || partnerIDs.contains($0.id) }
+        let visible = folder.isOpen
+            ? folder.tabs.filter { !$0.isHidden }
+            : folder.tabs.filter { $0.id == selectedID || partnerIDs.contains($0.id) }
         let pair = SplitTabRow.Pair(in: visible, split: space.split)
         VStack(spacing: 2) {
             FolderRow(folder: folder, space: space)
             ForEach(visible) { tab in
                 if let pair, tab === pair.first {
-                    SplitTabRow(pair: pair, section: .pinned, space: space, folder: folder, selectedID: selectedID)
+                    SplitTabRow(pair: pair, section: section, space: space, folder: folder, selectedID: selectedID)
                         .padding(.leading, 16)
                 } else if pair?.containsSecondary(tab) != true {
                     SidebarTabRow(
-                        tab: tab, section: .pinned, selected: tab.id == selectedID, space: space, folder: folder,
+                        tab: tab, section: section, selected: tab.id == selectedID, space: space, folder: folder,
                         split: space.split?.contains(tab.id) == true ? (partnerIDs.contains(tab.id) ? .showing : .paired) : .none
                     )
                     .padding(.leading, 16)
@@ -1266,16 +1281,23 @@ struct FolderDropDelegate: DropDelegate {
         state.draggingTab != nil || state.draggingFolder != nil || state.joinFileDrag(info) || state.isFileDrag(info)
     }
 
+    private var folderSection: TabSection { space.isTabFolder(folder) ? .tabs : .pinned }
+
     func dropEntered(info: DropInfo) {
         state.noteDropActivity()
         if let dragged = state.draggingFolder {
-            guard dragged !== folder, let index = space.pinnedIndex(of: folder.id) else { return }
-            state.move(dragged, to: index)
+            guard dragged !== folder else { return }
+            if space.isTabFolder(folder), space.isTabFolder(dragged), let index = space.tabIndex(of: folder.id) {
+                state.move(dragged, to: index)
+            } else if let index = space.pinnedIndex(of: folder.id), space.pinnedIndex(of: dragged.id) != nil {
+                state.move(dragged, to: index)
+            }
             return
         }
         guard let dragged = state.draggingTab else { return }
         if folder.tabs.contains(where: { $0 === dragged }) {
-            state.move(dragged, to: .pinned, in: space, at: space.pinnedIndex(of: folder.id))
+            let at = folderSection == .tabs ? space.tabIndex(of: folder.id) : space.pinnedIndex(of: folder.id)
+            state.move(dragged, to: folderSection, in: space, at: at)
         } else {
             state.hoverFolderForDrop(folder, springDelay: springOpen ? 0.55 : nil)
         }
@@ -1302,14 +1324,14 @@ struct FolderDropDelegate: DropDelegate {
         }
         if state.incomingTab != nil {
             defer { endSidebarDrag(state) }
-            return state.receiveTabDrop(to: .pinned, in: space, folder: folder)
+            return state.receiveTabDrop(to: folderSection, in: space, folder: folder)
         }
         if let dragged = state.draggingTab, !folder.tabs.contains(where: { $0 === dragged }) {
             let moving = state.draggedTabs(including: dragged)
             for item in moving {
                 if state.spaces.contains(where: { $0.split?.contains(item.id) == true }) { state.leaveSplit(item) }
             }
-            state.moveTabs(moving, to: .pinned, in: space, folder: folder)
+            state.moveTabs(moving, to: folderSection, in: space, folder: folder)
             state.multiSelectedTabIDs.removeAll()
         }
         state.commitFileDrop()
@@ -1790,8 +1812,11 @@ struct TabDropDelegate: DropDelegate {
 
     private enum Zone { case before, after, split }
 
-    /// Folders can only be dropped among the loose items of the pinned section.
-    private var takesFolders: Bool { section == .pinned && folder == nil }
+    /// Folders can be dropped among loose items of the pinned section, or of the general tab area
+    /// in unified mode.
+    private var takesFolders: Bool {
+        (section == .pinned || (section == .tabs && AppSettings.shared.tabs.unifiedTabArea)) && folder == nil
+    }
 
     func validateDrop(info: DropInfo) -> Bool {
         state.draggingTab != nil || (state.draggingFolder != nil && takesFolders) || state.joinFileDrag(info)
@@ -1803,7 +1828,11 @@ struct TabDropDelegate: DropDelegate {
         state.closeSpringOpenedFolders(except: folder?.id)
         if let dragged = state.draggingFolder {
             guard takesFolders else { return }
-            state.move(dragged, to: target.flatMap { space.pinnedIndex(of: $0.id) } ?? space.pinnedItems.count)
+            if section == .pinned {
+                state.move(dragged, to: target.flatMap { space.pinnedIndex(of: $0.id) } ?? space.pinnedItems.count)
+            } else {
+                state.move(dragged, to: target.flatMap { space.tabIndex(of: $0.id) } ?? space.tabItems.count)
+            }
             return
         }
         guard let dragged = state.draggingTab, dragged !== target, dragged !== pairedWith else { return }
@@ -1861,13 +1890,14 @@ struct TabDropDelegate: DropDelegate {
         return endSidebarDrag(state)
     }
 
-    /// The tabs (and, among pinned ones, folders) of the list the row is in, in order.
+    /// The tabs (and, among loose items, folders) of the list the row is in, in order.
     private var listIDs: [UUID] {
         switch section {
         case .favorites: state.favorites.map(\.id)
         // Loose pinned tabs are placed among the folders, so they count in `pinnedItems`.
         case .pinned: folder?.tabs.map(\.id) ?? space.pinnedItems.map(\.id)
-        case .tabs: space.tabs.map(\.id)
+        // Loose regular tabs share `tabItems` with unified folders.
+        case .tabs: folder?.tabs.map(\.id) ?? space.tabItems.map(\.id)
         }
     }
 

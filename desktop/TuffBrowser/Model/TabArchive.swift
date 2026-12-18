@@ -66,8 +66,8 @@ extension BrowserState {
         if space !== currentSpace, let i = spaces.firstIndex(where: { $0 === space }) { switchSpace(to: i) }
         let tab = Tab(url: entry.url, title: entry.title)
         tab.browser = self
-        let at = AppSettings.shared.tabs.newTabPosition == .top ? 0 : space.tabs.count
-        animate { space.tabs.insert(tab, at: at) }
+        let at = AppSettings.shared.tabs.newTabPosition == .top ? 0 : space.tabItems.count
+        animate { space.insertTab(tab, at: at) }
         tab.wake()
         ext?.didOpen(tab)
         select(tab)

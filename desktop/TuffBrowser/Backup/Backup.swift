@@ -467,6 +467,7 @@ enum BackupSession {
                 if var spaces = object["spaces"] as? [Object] {
                     for i in spaces.indices {
                         spaces[i]["tabs"] = [Any]()
+                        spaces[i]["tabItems"] = nil
                         spaces[i]["selected"] = nil
                         spaces[i]["split"] = nil
                     }

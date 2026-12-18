@@ -107,10 +107,19 @@ final class ExtensionTabGroups {
         let properties = args["moveProperties"] as? [String: Any] ?? [:]
         guard let index = properties["index"] as? Int else { throw Failure("index is required.") }
         let all = browser.allTabs
-        var target = space.pinnedItems.count - 1
+        let inTabs = space.isTabFolder(folder)
+        var target = (inTabs ? space.tabItems.count : space.pinnedItems.count) - 1
         if index >= 0, index < all.count {
             let tab = all[index]
-            if let place = space.pinnedIndex(of: tab.id) {
+            if inTabs {
+                if let place = space.tabIndex(of: tab.id) {
+                    target = place
+                } else if let inFolder = space.folder(containing: tab), let place = space.tabIndex(of: inFolder.id) {
+                    target = place
+                } else if browser.section(of: tab) == .favorites {
+                    target = 0
+                }
+            } else if let place = space.pinnedIndex(of: tab.id) {
                 target = place
             } else if let inFolder = space.folder(containing: tab), let place = space.pinnedIndex(of: inFolder.id) {
                 target = place
@@ -138,8 +147,9 @@ final class ExtensionTabGroups {
             madeByExtension.insert(folder.id)
         }
         guard let space = browser.space(containing: folder) else { throw Failure("No group to add to.") }
+        let targetSection: TabSection = space.isTabFolder(folder) ? .tabs : .pinned
         for tab in tabs where browser.folder(containing: tab) !== folder {
-            browser.move(tab, to: .pinned, in: space, folder: folder)
+            browser.move(tab, to: targetSection, in: space, folder: folder)
         }
         return id(for: folder)
     }

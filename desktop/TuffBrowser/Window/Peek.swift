@@ -63,9 +63,15 @@ extension BrowserState {
         tab.webView?.removeFromSuperview()
         animate {
             peekTab = nil
-            let index = anchor.flatMap { a in space.tabs.firstIndex { $0 === a } }.map { $0 + 1 }
-                ?? (AppSettings.shared.tabs.newTabPosition == .top ? 0 : space.tabs.count)
-            space.tabs.insert(tab, at: min(index, space.tabs.count))
+            if let anchor,
+               let folder = space.tabFolders.first(where: { $0.tabs.contains { $0 === anchor } }),
+               let i = folder.tabs.firstIndex(where: { $0 === anchor }) {
+                folder.tabs.insert(tab, at: min(i + 1, folder.tabs.count))
+            } else {
+                let index = anchor.flatMap { space.tabIndex(of: $0.id) }.map { $0 + 1 }
+                    ?? (AppSettings.shared.tabs.newTabPosition == .top ? 0 : space.tabItems.count)
+                space.insertTab(tab, at: index)
+            }
             ext?.didOpen(tab)
             if split, canSplit(with: tab) { self.split(with: tab) } else { select(tab) }
         }

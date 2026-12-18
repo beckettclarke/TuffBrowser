@@ -21,10 +21,13 @@ enum SidebarMenus {
         let countLabel = "\(targets.count) Tabs"
         var items: [NSMenuItem] = []
 
+        let unified = AppSettings.shared.tabs.unifiedTabArea
         if section == .tabs {
-            items.append(TuffMenuItem("Pin \(countLabel)", symbol: "pin") {
-                state.moveTabs(targets, to: .pinned)
-            })
+            if !unified {
+                items.append(TuffMenuItem("Pin \(countLabel)", symbol: "pin") {
+                    state.moveTabs(targets, to: .pinned)
+                })
+            }
             items.append(TuffMenuItem("Add \(countLabel) to Favourites", symbol: "star") {
                 state.moveTabs(targets, to: .favorites)
             })
@@ -59,8 +62,9 @@ enum SidebarMenus {
                 targets.contains { target in !folder.tabs.contains { $0 === target } }
             }
             var folderItems: [NSMenuItem] = availableFolders.map { folder in
-                TuffMenuItem(folder.name, symbol: "folder.fill", tint: folder.tintColor) {
-                    state.moveTabs(targets, to: .pinned, in: space, folder: folder)
+                let folderSection: TabSection = space.isTabFolder(folder) ? .tabs : .pinned
+                return TuffMenuItem(folder.name, symbol: "folder.fill", tint: folder.tintColor) {
+                    state.moveTabs(targets, to: folderSection, in: space, folder: folder)
                     state.multiSelectedTabIDs.removeAll()
                 }
             }
@@ -96,8 +100,11 @@ enum SidebarMenus {
     private static func singleTab(_ tab: Tab, section: TabSection, state: BrowserState) -> [NSMenuItem] {
         var items: [NSMenuItem] = []
 
+        let unified = AppSettings.shared.tabs.unifiedTabArea
         if section == .tabs {
-            items.append(TuffMenuItem("Pin Tab", symbol: "pin") { state.move(tab, to: .pinned) })
+            if !unified {
+                items.append(TuffMenuItem("Pin Tab", symbol: "pin") { state.move(tab, to: .pinned) })
+            }
             items.append(TuffMenuItem("Add to Favourites", symbol: "star") { state.move(tab, to: .favorites) })
         } else if section == .pinned {
             items.append(TuffMenuItem("Unpin Tab", symbol: "pin.slash") { state.move(tab, to: .tabs) })
@@ -112,8 +119,9 @@ enum SidebarMenus {
             let current = space.folder(containing: tab)
             var folderItems: [NSMenuItem] = space.folders.compactMap { folder in
                 guard folder !== current else { return nil }
+                let folderSection: TabSection = space.isTabFolder(folder) ? .tabs : .pinned
                 return TuffMenuItem(folder.name, symbol: "folder.fill", tint: folder.tintColor) {
-                    state.move(tab, to: .pinned, in: space, folder: folder)
+                    state.move(tab, to: folderSection, in: space, folder: folder)
                 }
             }
             if !folderItems.isEmpty { folderItems.append(.separator()) }
@@ -122,9 +130,13 @@ enum SidebarMenus {
             })
             items.append(TuffMenuItem(submenu: "Add to Folder", symbol: "folder", items: folderItems))
 
-            if current != nil {
+            if let current {
+                let targetSection: TabSection = space.isTabFolder(current) ? .tabs : .pinned
+                let afterIndex = space.isTabFolder(current)
+                    ? space.tabIndex(of: current.id).map { $0 + 1 }
+                    : nil
                 items.append(TuffMenuItem("Remove from Folder", symbol: "folder.badge.minus") {
-                    state.move(tab, to: .pinned, in: space)
+                    state.move(tab, to: targetSection, in: space, at: afterIndex)
                 })
             }
 
@@ -304,18 +316,20 @@ enum SidebarMenus {
         ))
 
         let horizontal = state.tabLayout == .horizontal
+        let inTabs = space.isTabFolder(folder)
+        let list = inTabs ? space.tabItems : space.pinnedItems
         items.append(.separator())
         items.append(TuffMenuItem(
             horizontal ? "Move Left" : "Move Up",
             symbol: horizontal ? "arrow.left" : "arrow.up",
-            enabled: space.pinnedItems.first?.id != folder.id
+            enabled: list.first?.id != folder.id
         ) {
             state.move(folder, by: -1)
         })
         items.append(TuffMenuItem(
             horizontal ? "Move Right" : "Move Down",
             symbol: horizontal ? "arrow.right" : "arrow.down",
-            enabled: space.pinnedItems.last?.id != folder.id
+            enabled: list.last?.id != folder.id
         ) {
             state.move(folder, by: 1)
         })
@@ -334,7 +348,14 @@ enum SidebarMenus {
 
         items.append(.separator())
         items.append(TuffMenuItem("New Folder", symbol: "folder.badge.plus") { state.addFolder(in: space) })
-        items.append(TuffMenuItem("Delete Folder", symbol: "trash", destructive: true) { state.delete(folder) })
+        if inTabs, !folder.tabs.isEmpty {
+            items.append(TuffMenuItem("Close Tabs in Folder", symbol: "xmark.square", destructive: true) {
+                state.closeTabs(in: folder)
+            })
+        }
+        items.append(TuffMenuItem(inTabs ? "Ungroup Folder" : "Delete Folder", symbol: inTabs ? "rectangle.stack.badge.minus" : "trash", destructive: !inTabs) {
+            state.delete(folder)
+        })
         return items
     }
 

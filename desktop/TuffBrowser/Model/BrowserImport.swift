@@ -1003,6 +1003,7 @@ enum BrowserImporter {
                         return .folder(folder)
                     }
                 }
+                space.applyUnifiedTabArea(AppSettings.shared.tabs.unifiedTabArea)
                 summary.spaces += 1
                 summary.pinnedTabs += space.allPinned.count
             }
@@ -1064,8 +1065,22 @@ enum BrowserImporter {
         }
         tabs += loose.count
         withAnimation(Motion.smooth) {
-            space.pinnedItems.append(contentsOf: pinnedItems)
-            if newTabsAtTop { space.tabs.insert(contentsOf: loose, at: 0) } else { space.tabs.append(contentsOf: loose) }
+            if AppSettings.shared.tabs.unifiedTabArea {
+                let imported = pinnedItems + loose.map(TabItem.tab)
+                if newTabsAtTop {
+                    space.tabItems.insert(contentsOf: imported, at: 0)
+                } else {
+                    space.tabItems.append(contentsOf: imported)
+                }
+            } else {
+                space.pinnedItems.append(contentsOf: pinnedItems)
+                let looseItems = loose.map(TabItem.tab)
+                if newTabsAtTop {
+                    space.tabItems.insert(contentsOf: looseItems, at: 0)
+                } else {
+                    space.tabItems.append(contentsOf: looseItems)
+                }
+            }
         }
         return (tabs, groups)
     }
