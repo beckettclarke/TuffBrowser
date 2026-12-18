@@ -119,8 +119,8 @@ struct MediaMiniPlayer: View {
         }
         .padding(.horizontal, 10)
         .padding(.top, 8)
-        // The progress line covers the bottom 2 points, so leave room for it.
-        .padding(.bottom, 10)
+        // The progress line covers the bottom of the card, so leave room for it.
+        .padding(.bottom, 8 + MediaProgressLine.height)
         .background {
             ZStack {
                 if settings.mods.mediaPlayerGlass {
@@ -636,20 +636,23 @@ struct PlayingBars: View {
 
 /// A thin line along the bottom of the card showing how far through the song it is.
 private struct MediaProgressLine: View {
+    static let height: CGFloat = 3
+
     let reader: NowPlayingReader
     let tabID: UUID
-    @Environment(\.accent) private var accent
 
     var body: some View {
         if reader.tabID == tabID, let progress = reader.progress {
+            // The text colour, like the bars: in the cover's colour it vanished into the
+            // background, which is made of the cover's colours.
             GeometryReader { geometry in
                 ZStack(alignment: .leading) {
-                    Rectangle().fill(.primary.opacity(0.08))
-                    Rectangle().fill(accent.opacity(0.85))
+                    Rectangle().fill(.primary.opacity(0.14))
+                    Rectangle().fill(.primary.opacity(0.75))
                         .frame(width: geometry.size.width * progress.fraction)
                 }
             }
-            .frame(height: 2)
+            .frame(height: Self.height)
             .transition(.opacity)
         }
     }
@@ -657,7 +660,7 @@ private struct MediaProgressLine: View {
 
 /// The cover's colours for the card (Settings → Mods → Media Player → Album colours).
 struct ArtworkPalette: Equatable {
-    /// The cover's leading colour: the card's outline, bars and progress line.
+    /// The cover's leading colour: the card's outline.
     let dominant: NSColor
     /// Nine colours, top row first, for the card's mesh gradient.
     let grid: [NSColor]
