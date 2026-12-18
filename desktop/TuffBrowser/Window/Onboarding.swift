@@ -668,6 +668,7 @@ private struct ImportChoice: View {
         case .passwords: "Passwords"
         case .cookies: "Sign-ins"
         case .autofill: "Autofill"
+        case .tabs: "Tabs"
         case .spaces: "Spaces"
         }
     }
@@ -680,6 +681,7 @@ private struct ImportChoice: View {
             ? "Saved passwords. If \(source.name) has a Primary Password, Tuff asks for it."
             : "Saved passwords. macOS asks for your Mac’s login password once, to let Tuff unlock them."
         case .cookies: "Cookies, so you stay signed in to sites."
+        case .tabs: "Your open tabs. Each tab group becomes a folder, and the rest join your tabs."
         case .autofill: source.engine == .firefox ? "Saved addresses." : "Saved addresses and payment cards (never their security code)."
         case .spaces: "Each \(source.id == "arc" ? "space" : "workspace") with its pinned tabs and folders."
         }

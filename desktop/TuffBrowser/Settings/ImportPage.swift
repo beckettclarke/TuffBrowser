@@ -211,6 +211,8 @@ struct ImportPage: View {
             return source.engine == .firefox
                 ? "Saved addresses. \(source.name) locks its cards to itself, so add those in Settings › Passwords."
                 : "Saved addresses and payment cards. Cards come without their security code: Tuff never keeps one."
+        case .tabs:
+            return "The tabs open in \(source.name) now, or when it last closed, in the “\(state.currentSpace.name)” space: each tab group becomes a folder, pinned tabs stay pinned, and the rest join your tabs. Pages already open aren’t added twice."
         case .spaces:
             return source.id == "arc"
                 ? "Each Arc space becomes a space with its pinned tabs and folders. Favorites join your favorites grid."

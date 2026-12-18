@@ -338,6 +338,108 @@ final class BrowserImportTests: XCTestCase {
         }
     }
 
+    // MARK: Chromium open tabs
+
+    private func le(_ values: Int32...) -> [UInt8] {
+        values.flatMap { v in (0..<4).map { UInt8(UInt32(bitPattern: v) >> (8 * $0) & 0xFF) } }
+    }
+
+    private func navigation(tab: Int32, index: Int32, url: String, title: String) -> (UInt8, [UInt8]) {
+        var p = ChromiumSession.PickleWriter()
+        p.int32(tab); p.int32(index); p.string(url); p.string16(title); p.string("page-state"); p.int32(0)
+        return (6, p.bytes)
+    }
+
+    private func group(tab: Int32, high: UInt64, low: UInt64) -> (UInt8, [UInt8]) {
+        var body = le(tab, 0)
+        body += (0..<8).map { UInt8(high >> (8 * UInt64($0)) & 0xFF) } + (0..<8).map { UInt8(low >> (8 * UInt64($0)) & 0xFF) }
+        body += [1, 0, 0, 0, 0, 0, 0, 0]
+        return (25, body)
+    }
+
+    private func groupMetadata(high: UInt64, low: UInt64, title: String, color: UInt32, collapsed: Bool) -> (UInt8, [UInt8]) {
+        var p = ChromiumSession.PickleWriter()
+        p.uint64(high); p.uint64(low); p.string16(title); p.uint32(color); p.bool(collapsed); p.bool(false)
+        return (27, p.bytes)
+    }
+
+    /// Two normal windows and a pop-up: a pinned tab, a two-tab group, a tab that went back in its
+    /// history, a closed tab and a closed window.
+    private func sessionFile() -> Data {
+        ChromiumSession.file([
+            (9, le(1, 0)), (9, le(2, 1)), (9, le(3, 0)), (9, le(4, 0)),
+            (0, le(1, 10)), (2, le(10, 0)), navigation(tab: 10, index: 0, url: "https://mail.example/", title: "Mail"), (12, le(10, 1)),
+            (0, le(1, 11)), (2, le(11, 2)), navigation(tab: 11, index: 0, url: "https://news.example/a", title: "A"),
+            navigation(tab: 11, index: 1, url: "https://news.example/b", title: "B ✨"), (7, le(11, 0)),
+            (0, le(1, 12)), (2, le(12, 1)), navigation(tab: 12, index: 0, url: "https://docs.example/1", title: "Doc 1"),
+            group(tab: 12, high: 7, low: 9),
+            (0, le(3, 13)), (2, le(13, 0)), navigation(tab: 13, index: 0, url: "https://docs.example/2", title: "Doc 2"),
+            group(tab: 13, high: 7, low: 9),
+            groupMetadata(high: 7, low: 9, title: "Research", color: 6, collapsed: true),
+            (0, le(1, 14)), (2, le(14, 3)), navigation(tab: 14, index: 0, url: "https://closed.example/", title: "Gone"), (16, le(14, 0, 0, 0)),
+            (0, le(2, 15)), navigation(tab: 15, index: 0, url: "https://popup.example/", title: "Pop-up"),
+            (0, le(4, 16)), navigation(tab: 16, index: 0, url: "https://window-closed.example/", title: "W"), (17, le(4, 0, 0, 0)),
+            (0, le(3, 17)), (2, le(17, 1)), navigation(tab: 17, index: 0, url: "chrome://settings/", title: "Settings"),
+            (255, []),
+        ])
+    }
+
+    func testChromiumSessionTabsAndGroups() throws {
+        let open = try XCTUnwrap(ChromiumSession.parse(sessionFile()))
+        XCTAssertEqual(open.pinned.map(\.title), ["Mail"])
+        XCTAssertEqual(open.tabs.map(\.url.absoluteString), ["https://news.example/a"], "the page the tab is on, not the last one it visited")
+        XCTAssertEqual(open.groups.count, 1, "one group, though its tabs are in two windows")
+        let research = try XCTUnwrap(open.groups.first)
+        XCTAssertEqual(research.title, "Research")
+        XCTAssertEqual(research.color, "purple")
+        XCTAssertTrue(research.collapsed)
+        XCTAssertEqual(research.tabs.map(\.title), ["Doc 1", "Doc 2"])
+        XCTAssertNil(ChromiumSession.parse(Data("SNSS".utf8) + Data([5, 0, 0, 0])), "an encrypted file isn't read as empty")
+        XCTAssertNotNil(ChromiumSession.parse(sessionFile().prefix(200)), "a file cut off mid-command keeps what came before")
+    }
+
+    func testChromiumSessionPruning() throws {
+        let data = ChromiumSession.file([
+            (0, le(1, 1)),
+            navigation(tab: 1, index: 0, url: "https://a.example/", title: "a"),
+            navigation(tab: 1, index: 1, url: "https://b.example/", title: "b"),
+            navigation(tab: 1, index: 2, url: "https://c.example/", title: "c"),
+            (7, le(1, 2)),
+            (24, le(1, 0, 2)),
+        ])
+        XCTAssertEqual(try XCTUnwrap(ChromiumSession.parse(data)).tabs.map(\.title), ["c"], "pruned entries shift the selection down")
+    }
+
+    func testChromiumOpenTabsFromProfileFolder() throws {
+        let sessions = folder.appending(path: "Sessions")
+        try FileManager.default.createDirectory(at: sessions, withIntermediateDirectories: true)
+        try sessionFile().write(to: sessions.appending(path: "Session_13380000000000000"))
+        try ChromiumSession.file([]).write(to: sessions.appending(path: "Session_13390000000000000"))
+        XCTAssertEqual(try BrowserImporter.chromiumOpenTabs(folder).count, 4, "an empty newer file (Chrome just started) is passed over")
+    }
+
+    @MainActor
+    func testOpenTabsGoIntoTheSpace() throws {
+        let open = try XCTUnwrap(ChromiumSession.parse(sessionFile()))
+        let space = Space(name: "Test", icon: "star.fill", colorHex: "#111827", profileID: UUID())
+        space.tabs = [Tab(url: URL(string: "https://already.example/")!)]
+        let make = { (t: ImportedTab, pinned: Bool) in Tab(url: t.url, title: t.title, homeURL: pinned ? t.url : nil) }
+        let added = BrowserImporter.addOpenTabs(open, to: space, newTabsAtTop: false, make: make)
+        XCTAssertEqual(added.tabs, 4)
+        XCTAssertEqual(added.groups, 1)
+        XCTAssertEqual(space.pinned.map(\.title), ["Mail"])
+        XCTAssertEqual(space.folders.map(\.name), ["Research"])
+        XCTAssertEqual(space.folders.first?.color, "purple")
+        XCTAssertEqual(space.folders.first?.isOpen, false)
+        XCTAssertEqual(space.folders.first?.tabs.map(\.title), ["Doc 1", "Doc 2"])
+        XCTAssertEqual(space.tabs.map(\.title), ["", "A"], "the rest go in the tab list")
+        XCTAssertNil(space.tabs.last?.homeURL, "a loose tab has no home page")
+
+        let again = BrowserImporter.addOpenTabs(open, to: space, newTabsAtTop: false, make: make)
+        XCTAssertEqual(again.tabs, 0, "importing twice adds nothing")
+        XCTAssertEqual(space.folders.count, 1)
+    }
+
     // MARK: Adding
 
     func testImportedLoginsMergeIntoTheVault() {

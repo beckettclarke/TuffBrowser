@@ -23,7 +23,7 @@ import SwiftUI
 // MARK: - Sources
 
 enum ImportKind: String, CaseIterable, Identifiable {
-    case history, bookmarks, passwords, cookies, autofill, spaces
+    case history, bookmarks, passwords, cookies, autofill, tabs, spaces
     var id: String { rawValue }
 
     var title: String {
@@ -33,6 +33,7 @@ enum ImportKind: String, CaseIterable, Identifiable {
         case .passwords: "Passwords"
         case .cookies: "Cookies"
         case .autofill: "Addresses & cards"
+        case .tabs: "Open tabs & groups"
         case .spaces: "Spaces & pinned tabs"
         }
     }
@@ -44,6 +45,7 @@ enum ImportKind: String, CaseIterable, Identifiable {
         case .passwords: "key"
         case .cookies: "lock.open"
         case .autofill: "creditcard"
+        case .tabs: "square.on.square"
         case .spaces: "square.stack.3d.up"
         }
     }
@@ -222,6 +224,7 @@ struct ImportBundle {
     var cookies: [ImportedCookie]?
     var logins: [ImportedLogin]?
     var autofill: ImportedAutofill?
+    var openTabs: ImportedOpenTabs?
     var layout: ImportedLayout?
     var problems: [ImportKind: ImportProblem] = [:]
 
@@ -236,12 +239,15 @@ struct ImportSummary {
     var cookies = 0
     var addresses = 0
     var cards = 0
+    var openTabs = 0
+    var tabGroups = 0
     var spaces = 0
     var pinnedTabs = 0
     var favorites = 0
 
     var isEmpty: Bool {
-        pages == 0 && bookmarks == 0 && passwords == 0 && cookies == 0 && addresses == 0 && cards == 0 && spaces == 0 && favorites == 0
+        pages == 0 && bookmarks == 0 && passwords == 0 && cookies == 0 && addresses == 0 && cards == 0 && openTabs == 0
+            && spaces == 0 && favorites == 0
     }
 
     var text: String {
@@ -254,6 +260,9 @@ struct ImportSummary {
         if passwords > 0 { parts.append(n(passwords, "password", "passwords")) }
         if addresses > 0 { parts.append(n(addresses, "address", "addresses")) }
         if cards > 0 { parts.append(n(cards, "card", "cards")) }
+        if openTabs > 0 {
+            parts.append(n(openTabs, "open tab", "open tabs") + (tabGroups > 0 ? " (" + n(tabGroups, "tab group", "tab groups") + " as folders)" : ""))
+        }
         if cookies > 0 { parts.append(n(cookies, "cookie", "cookies")) }
         if spaces > 0 { parts.append(n(spaces, "space", "spaces") + " with " + n(pinnedTabs, "pinned tab", "pinned tabs")) }
         if favorites > 0 { parts.append(n(favorites, "favorite", "favorites")) }
@@ -274,7 +283,7 @@ enum BrowserImporter {
 
     static let known: [BrowserSource] = {
         func at(_ path: String) -> URL { support.appending(path: path, directoryHint: .isDirectory) }
-        let chromium: [ImportKind] = [.history, .bookmarks, .passwords, .cookies, .autofill]
+        let chromium: [ImportKind] = [.history, .bookmarks, .passwords, .cookies, .autofill, .tabs]
         let firefox: [ImportKind] = [.history, .bookmarks, .passwords, .cookies, .autofill]
         func blink(_ id: String, _ name: String, _ path: String, _ bundle: [String], keychain: [String], kinds: [ImportKind] = chromium, single: Bool = false) -> BrowserSource {
             BrowserSource(id: id, name: name, engine: .chromium, root: at(path), bundleIDs: bundle, kinds: kinds, singleProfile: single, keychainServices: keychain)
@@ -302,7 +311,7 @@ enum BrowserImporter {
             blink("sidekick", "Sidekick", "Sidekick", ["com.pushplaylabs.sidekick"], keychain: ["Sidekick Safe Storage"]),
             // Yandex adds a layer of its own over its passwords and cards.
             blink("yandex", "Yandex", "Yandex/YandexBrowser", ["ru.yandex.desktop.yandex-browser"], keychain: ["Yandex Safe Storage"],
-                  kinds: [.history, .bookmarks, .cookies]),
+                  kinds: [.history, .bookmarks, .cookies, .tabs]),
             gecko("waterfox", "Waterfox", "Waterfox", ["net.waterfox.waterfox"]),
             gecko("librewolf", "LibreWolf", "librewolf", ["org.mozilla.librewolf", "io.gitlab.librewolf-community.librewolf"]),
             gecko("floorp", "Floorp", "Floorp", ["one.ablaze.floorp"]),
@@ -470,6 +479,9 @@ enum BrowserImporter {
                 case .safari: ImportedAutofill()
                 }
             }
+        }
+        if wanted.contains(.tabs), source.engine == .chromium {
+            bundle.openTabs = attempt(.tabs) { try chromiumOpenTabs(profile.dir) }
         }
         if kinds.contains(.spaces), source.kinds.contains(.spaces) {
             bundle.layout = attempt(.spaces) {
@@ -945,11 +957,13 @@ enum BrowserImporter {
         var usedColors = Set(state.spaces.map(\.colorHex))
         var usedIcons = Set(state.spaces.map(\.icon))
 
-        func makeTab(_ t: ImportedTab) -> Tab {
-            let tab = Tab(url: t.url, title: t.title, homeURL: t.url)
+        /// A pinned tab keeps the page as its home; a loose one has none.
+        func makeTab(_ t: ImportedTab, pinned: Bool) -> Tab {
+            let tab = Tab(url: t.url, title: t.title, homeURL: pinned ? t.url : nil)
             newTabs.append(tab)
             return tab
         }
+        func makeTab(_ t: ImportedTab) -> Tab { makeTab(t, pinned: true) }
         func makeSpace(name: String, icon preferred: String?, color: String?) -> Space {
             let color = color ?? Space.palette.first { !usedColors.contains($0) } ?? Space.palette[(state.spaces.count + newSpaces.count) % Space.palette.count]
             usedColors.insert(color)
@@ -998,11 +1012,62 @@ enum BrowserImporter {
             }
         }
 
+        if let open = bundle.openTabs, !open.isEmpty {
+            let added = addOpenTabs(open, to: state.currentSpace, newTabsAtTop: AppSettings.shared.tabs.newTabPosition == .top, make: makeTab(_:pinned:))
+            summary.openTabs = added.tabs
+            summary.tabGroups = added.groups
+        }
+
         if !newSpaces.isEmpty {
             withAnimation(Motion.smooth) { state.spaces.append(contentsOf: newSpaces) }
         }
         if !newTabs.isEmpty { state.adopt(newTabs) }
         return summary
+    }
+
+    /// Puts another browser's open tabs in a space: each tab group becomes a folder in the pinned
+    /// section, pinned tabs stay pinned, and the rest join the space's tab list. A page already in
+    /// the space isn't added again, and a group whose folder is there already adds to it, so
+    /// importing twice changes nothing. Returns how many tabs and groups were added.
+    @MainActor
+    static func addOpenTabs(_ open: ImportedOpenTabs, to space: Space, newTabsAtTop: Bool, make: (ImportedTab, Bool) -> Tab) -> (tabs: Int, groups: Int) {
+        var present = space.allPinned.compactMap(\.url) + space.tabs.compactMap(\.url)
+        func isNew(_ tab: ImportedTab) -> Bool {
+            guard !present.contains(where: { Tab.samePage($0, tab.url) }) else { return false }
+            present.append(tab.url)
+            return true
+        }
+        var tabs = 0, groups = 0
+        var pinnedItems: [PinnedItem] = []
+        for tab in open.pinned where isNew(tab) {
+            pinnedItems.append(.tab(make(tab, true)))
+            tabs += 1
+        }
+        for group in open.groups {
+            let fresh = group.tabs.filter(isNew)
+            guard !fresh.isEmpty else { continue }
+            let name = group.title.trimmed.isEmpty ? "Tab Group" : group.title.trimmed
+            let made = fresh.map { make($0, true) }
+            if let folder = space.folders.first(where: { $0.name.caseInsensitiveCompare(name) == .orderedSame }) {
+                folder.tabs.append(contentsOf: made)
+            } else {
+                let folder = Folder(name: name, isOpen: !group.collapsed, color: group.color)
+                folder.tabs = made
+                pinnedItems.append(.folder(folder))
+                groups += 1
+            }
+            tabs += made.count
+        }
+        var loose: [Tab] = []
+        for tab in open.tabs where isNew(tab) {
+            loose.append(make(tab, false))
+        }
+        tabs += loose.count
+        withAnimation(Motion.smooth) {
+            space.pinnedItems.append(contentsOf: pinnedItems)
+            if newTabsAtTop { space.tabs.insert(contentsOf: loose, at: 0) } else { space.tabs.append(contentsOf: loose) }
+        }
+        return (tabs, groups)
     }
 
     /// Reads the chosen kinds (off the main thread), adds them to `state` and says how it went:

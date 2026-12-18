@@ -238,6 +238,9 @@ Examples:
   Password is asked for on a `Prompt`. Firefox's cards are locked to Firefox (OS keystore) and aren't imported.
 - Safari: history / bookmarks / `Cookies.binarycookies` need Full Disk Access; its passwords and cards only leave through
   File → Export Browsing Data (a ZIP, read by `readExport`, which also takes CSV / HTML / JSON).
+- Open tabs (Chromium, `Model/ChromiumSessions.swift`): the newest `Sessions/Session_*` (SNSS: UInt16 size, UInt8 id,
+  struct or `base::Pickle` contents) is replayed like Chromium's restore. Tab groups become folders (colours map by
+  number to `Folder.colorOptions`), pinned tabs stay pinned, the rest join `currentSpace.tabs`; pages already open are skipped.
 - `BrowserImportTests` builds each browser's files and reads them back; CommonCrypto doesn't check PKCS#7 padding, so
   `ImportCrypto.decryptCBC` does.
 
