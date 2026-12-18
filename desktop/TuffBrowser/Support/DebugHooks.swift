@@ -404,6 +404,11 @@ enum DebugHooks {
             if let value = HorizontalFolderStyle(rawValue: argument) {
                 AppSettings.shared.tabs.horizontalFolderStyle = value
             }
+        case "taboverflow":
+            // taboverflow scroll|shrink — horizontal tab strip overflow behaviour.
+            if let value = HorizontalTabOverflow(rawValue: argument) {
+                AppSettings.shared.tabs.horizontalTabOverflow = value
+            }
         case "foldercolor":
             // foldercolor <index> <color|none> — sets a folder's colour tint.
             let parts = argument.split(separator: " ", maxSplits: 1).map(String.init)

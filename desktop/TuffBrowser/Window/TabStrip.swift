@@ -32,8 +32,34 @@ struct TabStrip: View {
 
     static let height: CGFloat = 30
     static let gap: CGFloat = 5
+    static let compactGap: CGFloat = 2
     static let minWidth: CGFloat = 96
+    static let shrinkMinWidth: CGFloat = 26
     static let maxWidth: CGFloat = 220
+
+    /// Gap between items in the horizontal strip: normal `gap` in scroll mode, tightening down
+    /// to `compactGap` in shrink mode once tabs narrow below 64pt.
+    static func itemGap(fittedAtDefaultGap fitted: CGFloat, overflow: HorizontalTabOverflow) -> CGFloat {
+        guard overflow == .shrink, fitted < 64 else { return gap }
+        let t = max(0, min(1, (fitted - 32) / 32))
+        return (compactGap + t * (gap - compactGap)).rounded()
+    }
+
+    /// Computes tab width, spacing, content width, and overflow state for a row of regular tabs.
+    static func regularLayout(
+        count: Int,
+        viewportWidth: CGFloat,
+        overflow: HorizontalTabOverflow
+    ) -> (tabWidth: CGFloat, gap: CGFloat, contentWidth: CGFloat, overflows: Bool) {
+        guard count > 0 else { return (maxWidth, gap, 0, false) }
+        let floorWidth = overflow == .scroll ? minWidth : shrinkMinWidth
+        let fittedDefault = (viewportWidth - gap * CGFloat(count - 1)) / CGFloat(count)
+        let spacing = itemGap(fittedAtDefaultGap: fittedDefault, overflow: overflow)
+        let fitted = (viewportWidth - spacing * CGFloat(count - 1)) / CGFloat(count)
+        let width = min(maxWidth, max(floorWidth, fitted.rounded(.down)))
+        let contentWidth = width * CGFloat(count) + spacing * CGFloat(count - 1)
+        return (width, spacing, contentWidth, contentWidth > viewportWidth + 0.5)
+    }
 
     var body: some View {
         let space = state.spaces.isEmpty ? nil : state.currentSpace
@@ -41,6 +67,7 @@ struct TabStrip: View {
         let selectedID = space?.selectedTabID
         let favorites = state.favorites
         let sidewaysFolders = settings.tabs.horizontalFolderStyle == .sideways
+        let overflowMode = settings.tabs.horizontalTabOverflow
         HStack(spacing: Self.gap) {
             // Room for the traffic lights, which the window controller centres in this row.
             Color.clear.frame(width: state.isFullscreen ? 2 : 70, height: 1)
@@ -53,7 +80,7 @@ struct TabStrip: View {
                     if !favorites.isEmpty {
                         StripSectionDivider()
                     }
-                    SidewaysStripTabs(space: space, selectedID: selectedID)
+                    SidewaysStripTabs(space: space, selectedID: selectedID, overflowMode: overflowMode)
                 } else {
                     if !favorites.isEmpty && !space.pinnedItems.isEmpty {
                         StripSectionDivider()
@@ -69,7 +96,7 @@ struct TabStrip: View {
                     if !favorites.isEmpty || !space.pinnedItems.isEmpty {
                         StripSectionDivider()
                     }
-                    RegularStripTabs(space: space, selectedID: selectedID)
+                    RegularStripTabs(space: space, selectedID: selectedID, overflowMode: overflowMode)
                 }
             }
         }
@@ -83,15 +110,17 @@ struct TabStrip: View {
         .animation(Motion.snappy, value: space?.folders.flatMap { $0.tabs.map(\.id) })
         .animation(Motion.snappy, value: favorites.map(\.id))
         .animation(Motion.snappy, value: sidewaysFolders)
+        .animation(Motion.snappy, value: overflowMode)
     }
 }
 
 /// Horizontal strip in Chrome tab-group mode: loose pinned tabs, sideways-expanding folders,
-/// and regular tabs share the flexible width and scroll together when the strip fills up.
+/// and regular tabs share the flexible width and scroll or shrink when the strip fills up.
 private struct SidewaysStripTabs: View {
     @Environment(BrowserState.self) private var state
     let space: Space
     let selectedID: UUID?
+    let overflowMode: HorizontalTabOverflow
 
     var body: some View {
         GeometryReader { geo in
@@ -116,22 +145,28 @@ private struct SidewaysStripTabs: View {
                     revealKey: selectedID,
                     spaceID: space.id
                 ) {
-                    HStack(spacing: TabStrip.gap) {
+                    HStack(spacing: layout.outerGap) {
                         ForEach(pinnedItems) { item in
                             switch item {
                             case .tab(let tab):
                                 CompactStripTab(tab: tab, section: .pinned, selected: tab.id == selectedID, space: space)
                                     .id(tab.id)
                             case .folder(let folder):
-                                SidewaysStripFolder(folder: folder, space: space, selectedID: selectedID, tabWidth: layout.tabWidth)
-                                    .id(folder.id)
+                                SidewaysStripFolder(
+                                    folder: folder,
+                                    space: space,
+                                    selectedID: selectedID,
+                                    tabWidth: layout.tabWidth,
+                                    innerGap: layout.innerGap
+                                )
+                                .id(folder.id)
                             }
                         }
                         if hasDivider {
                             StripSectionDivider()
                         }
                         ForEach(regularTabs) { tab in
-                            StripTab(tab: tab, selected: tab.id == selectedID, space: space)
+                            StripTab(tab: tab, selected: tab.id == selectedID, space: space, tabWidth: layout.tabWidth)
                                 .frame(width: layout.tabWidth)
                                 .id(tab.id)
                         }
@@ -165,30 +200,41 @@ private struct SidewaysStripTabs: View {
         pinnedItems: [PinnedItem],
         regularTabs: [Tab],
         hasDivider: Bool
-    ) -> (tabWidth: CGFloat, contentWidth: CGFloat, overflows: Bool, selectedRange: ClosedRange<CGFloat>?) {
+    ) -> (tabWidth: CGFloat, outerGap: CGFloat, innerGap: CGFloat, contentWidth: CGFloat, overflows: Bool, selectedRange: ClosedRange<CGFloat>?) {
         let outerCount = pinnedItems.count + (hasDivider ? 1 : 0) + regularTabs.count
-        var fixedWidth: CGFloat = TabStrip.gap * CGFloat(max(0, outerCount - 1)) + (hasDivider ? 5.5 : 0)
-        var flexCount = regularTabs.count
+        var fixedItemsWidth: CGFloat = hasDivider ? 5.5 : 0
+        var openFolderTabCount = 0
 
         for item in pinnedItems {
             switch item {
             case .tab:
-                fixedWidth += 36
+                fixedItemsWidth += 36
             case .folder(let folder):
-                fixedWidth += SidewaysStripFolder.headerWidth(for: folder, renaming: state.renamingFolderID == folder.id)
+                fixedItemsWidth += SidewaysStripFolder.headerWidth(for: folder, renaming: state.renamingFolderID == folder.id)
                 if folder.isOpen {
-                    let visibleCount = folder.tabs.filter { !$0.isHidden }.count
-                    flexCount += visibleCount
-                    fixedWidth += SidewaysStripFolder.innerGap * CGFloat(visibleCount)
+                    openFolderTabCount += folder.tabs.filter { !$0.isHidden }.count
                 }
             }
         }
 
+        let flexCount = regularTabs.count + openFolderTabCount
+        let outerGapCount = CGFloat(max(0, outerCount - 1))
+        let floorWidth = overflowMode == .scroll ? TabStrip.minWidth : TabStrip.shrinkMinWidth
+
+        let outerGap: CGFloat
+        let innerGap: CGFloat
         let tabWidth: CGFloat
         if flexCount > 0 {
-            let fitted = (viewportWidth - fixedWidth) / CGFloat(flexCount)
-            tabWidth = min(TabStrip.maxWidth, max(TabStrip.minWidth, fitted.rounded(.down)))
+            let defaultFixed = fixedItemsWidth + TabStrip.gap * outerGapCount + SidewaysStripFolder.innerGap * CGFloat(openFolderTabCount)
+            let fittedDefault = (viewportWidth - defaultFixed) / CGFloat(flexCount)
+            outerGap = TabStrip.itemGap(fittedAtDefaultGap: fittedDefault, overflow: overflowMode)
+            innerGap = overflowMode == .shrink ? max(TabStrip.compactGap, min(SidewaysStripFolder.innerGap, outerGap)) : SidewaysStripFolder.innerGap
+            let totalFixed = fixedItemsWidth + outerGap * outerGapCount + innerGap * CGFloat(openFolderTabCount)
+            let fitted = (viewportWidth - totalFixed) / CGFloat(flexCount)
+            tabWidth = min(TabStrip.maxWidth, max(floorWidth, fitted.rounded(.down)))
         } else {
+            outerGap = TabStrip.gap
+            innerGap = SidewaysStripFolder.innerGap
             tabWidth = TabStrip.maxWidth
         }
 
@@ -196,7 +242,7 @@ private struct SidewaysStripTabs: View {
         var selectedRange: ClosedRange<CGFloat>?
         var added = false
         func advanceGap() {
-            if added { cursor += TabStrip.gap }
+            if added { cursor += outerGap }
             added = true
         }
 
@@ -212,7 +258,7 @@ private struct SidewaysStripTabs: View {
                 cursor += headerWidth
                 if folder.isOpen {
                     for tab in folder.tabs where !tab.isHidden {
-                        cursor += SidewaysStripFolder.innerGap
+                        cursor += innerGap
                         if tab.id == selectedID { selectedRange = cursor...(cursor + tabWidth) }
                         cursor += tabWidth
                     }
@@ -231,55 +277,49 @@ private struct SidewaysStripTabs: View {
             cursor += tabWidth
         }
 
-        return (tabWidth, cursor, cursor > viewportWidth + 0.5, selectedRange)
+        return (tabWidth, outerGap, innerGap, cursor, cursor > viewportWidth + 0.5, selectedRange)
     }
 }
 
-/// The space's regular tabs and the new-tab button. The tabs share out the room there is,
-/// between `minWidth` and `maxWidth` each; past that the row scrolls.
+/// The space's regular tabs and the new-tab button. In scroll mode, tabs share the width down to
+/// `minWidth` and scroll past that; in shrink mode, tabs keep narrowing down to icon-only tiles.
 private struct RegularStripTabs: View {
     @Environment(BrowserState.self) private var state
     let space: Space
     let selectedID: UUID?
+    let overflowMode: HorizontalTabOverflow
 
     var body: some View {
         GeometryReader { geo in
             let tabs = space.tabs.filter { !$0.isHidden }
             let plusSlot = TabStrip.height + TabStrip.gap
             let viewportWidth = max(0, geo.size.width - plusSlot)
-            let count = tabs.count
-            let width: CGFloat = {
-                guard count > 0 else { return TabStrip.maxWidth }
-                let fitted = (viewportWidth - TabStrip.gap * CGFloat(count - 1)) / CGFloat(count)
-                return min(TabStrip.maxWidth, max(TabStrip.minWidth, fitted.rounded(.down)))
-            }()
-            let contentWidth = count > 0 ? width * CGFloat(count) + TabStrip.gap * CGFloat(count - 1) : 0
-            let overflows = contentWidth > viewportWidth + 0.5
+            let layout = TabStrip.regularLayout(count: tabs.count, viewportWidth: viewportWidth, overflow: overflowMode)
             let selectedRange: ClosedRange<CGFloat>? = tabs.firstIndex(where: { $0.id == selectedID }).map { index in
-                let start = CGFloat(index) * (width + TabStrip.gap)
-                return start...(start + width)
+                let start = CGFloat(index) * (layout.tabWidth + layout.gap)
+                return start...(start + layout.tabWidth)
             }
 
             HStack(spacing: 0) {
                 TabStripScrollView(
                     viewportWidth: viewportWidth,
-                    contentWidth: contentWidth,
+                    contentWidth: layout.contentWidth,
                     height: geo.size.height,
                     selectedRange: selectedRange,
                     revealKey: selectedID,
                     spaceID: space.id
                 ) {
-                    HStack(spacing: TabStrip.gap) {
+                    HStack(spacing: layout.gap) {
                         ForEach(tabs) { tab in
-                            StripTab(tab: tab, selected: tab.id == selectedID, space: space)
-                                .frame(width: width)
+                            StripTab(tab: tab, selected: tab.id == selectedID, space: space, tabWidth: layout.tabWidth)
+                                .frame(width: layout.tabWidth)
                                 .id(tab.id)
                         }
                     }
                     .frame(height: geo.size.height)
                 }
 
-                if count > 0 {
+                if !tabs.isEmpty {
                     Color.clear.frame(width: TabStrip.gap, height: 1)
                 }
 
@@ -287,7 +327,7 @@ private struct RegularStripTabs: View {
                     .onDrop(of: tabDropTypes, delegate: TabDropDelegate(target: nil, section: .tabs, space: space, state: state))
 
                 // The rest of the row drops a tab at the end of the list.
-                if !overflows {
+                if !layout.overflows {
                     Color.clear
                         .frame(maxWidth: .infinity)
                         .frame(height: TabStrip.height)
@@ -850,76 +890,77 @@ struct StripTab: View {
     let space: Space
     var folder: Folder? = nil
     var groupTint: Color? = nil
+    var tabWidth: CGFloat = TabStrip.maxWidth
     @State private var hovering = false
 
     var body: some View {
         let renaming = state.renamingTabID == tab.id
+        let iconOnly = tabWidth < 56 && !renaming
+        let tight = tabWidth < 80
         let showClose = section == .tabs
-            ? (hovering || selected || AppSettings.shared.tabs.alwaysShowCloseButton)
+            ? (hovering || selected || (AppSettings.shared.tabs.alwaysShowCloseButton && tabWidth >= 68))
             : hovering
         let multiSelected = state.multiSelectedTabIDs.contains(tab.id) && !selected
-        HStack(spacing: 7) {
-            // The icon and title don't take clicks, so a press on them lands on the tile. The
-            // strip is in the title bar, and AppKit drags the window from any view there that
-            // doesn't claim the click itself, so grabbing a tab by its title moved the window.
-            TabIcon(tab: tab, size: 15)
-                .opacity(tab.isAwake || selected ? 1 : 0.7)
-                .allowsHitTesting(false)
+        let buttonSide: CGFloat = tight ? 16 : 18
 
-            if renaming {
-                InlineRenameField(
-                    initial: tab.displayTitle, placeholder: tab.pageTitle, size: 12.5,
-                    commit: { state.rename(tab, to: $0) },
-                    cancel: { state.renamingTabID = nil }
-                )
+        Group {
+            if iconOnly {
+                iconOnlyBody(buttonSide: buttonSide)
             } else {
-                Text(tab.displayTitle)
-                    .font(.system(size: 12.5, weight: .medium))
-                    .foregroundStyle(.primary.opacity(selected ? 0.95 : (tab.isAwake ? 0.75 : 0.55)))
-                    .lineLimit(1)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .truncationMode(.tail)
-                    .allowsHitTesting(false)
-            }
+                HStack(spacing: tight ? 5 : 7) {
+                    // The icon and title don't take clicks, so a press on them lands on the tile. The
+                    // strip is in the title bar, and AppKit drags the window from any view there that
+                    // doesn't claim the click itself, so grabbing a tab by its title moved the window.
+                    TabIcon(tab: tab, size: tight ? 14 : 15)
+                        .opacity(tab.isAwake || selected ? 1 : 0.7)
+                        .allowsHitTesting(false)
 
-            if tab.cameraInUse || tab.microphoneInUse {
-                CaptureIndicator(tab: tab, size: 18)
-            }
+                    if renaming {
+                        InlineRenameField(
+                            initial: tab.displayTitle, placeholder: tab.pageTitle, size: 12.5,
+                            commit: { state.rename(tab, to: $0) },
+                            cancel: { state.renamingTabID = nil }
+                        )
+                    } else if !showClose || tabWidth >= 68 {
+                        Text(tab.displayTitle)
+                            .font(.system(size: 12.5, weight: .medium))
+                            .foregroundStyle(.primary.opacity(selected ? 0.95 : (tab.isAwake ? 0.75 : 0.55)))
+                            .lineLimit(1)
+                            .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+                            .truncationMode(.tail)
+                            .allowsHitTesting(false)
+                    } else {
+                        Spacer(minLength: 0)
+                    }
 
-            if tab.isPlayingAudio || tab.isMuted {
-                Button {
-                    tab.setMuted(!tab.isMuted)
-                } label: {
-                    Image(systemName: tab.isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
-                        .font(.system(size: 9.5, weight: .semibold))
-                        .foregroundStyle(.primary.opacity(0.65))
-                        .symbolEffect(.variableColor.iterative, isActive: tab.isPlayingAudio && !tab.isMuted)
-                        .frame(width: 18, height: 18)
-                        .contentShape(Rectangle())
+                    if (tab.cameraInUse || tab.microphoneInUse), !tight || selected {
+                        CaptureIndicator(tab: tab, size: buttonSide)
+                    }
+
+                    if (tab.isPlayingAudio || tab.isMuted), !tight || selected {
+                        Button {
+                            tab.setMuted(!tab.isMuted)
+                        } label: {
+                            Image(systemName: tab.isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
+                                .font(.system(size: 9.5, weight: .semibold))
+                                .foregroundStyle(.primary.opacity(0.65))
+                                .symbolEffect(.variableColor.iterative, isActive: tab.isPlayingAudio && !tab.isMuted)
+                                .frame(width: buttonSide, height: buttonSide)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(SquishButtonStyle())
+                        .help(tab.isMuted ? "Unmute" : "Mute")
+                        .transition(.scale.combined(with: .opacity))
+                    }
+
+                    if showClose, !renaming {
+                        closeButton(size: buttonSide)
+                    }
                 }
-                .buttonStyle(SquishButtonStyle())
-                .help(tab.isMuted ? "Unmute" : "Mute")
-                .transition(.scale.combined(with: .opacity))
-            }
-
-            if showClose, !renaming {
-                Button {
-                    state.close(tab)
-                } label: {
-                    Image(systemName: section == .tabs ? "xmark" : "minus")
-                        .font(.system(size: 8.5, weight: .bold))
-                        .foregroundStyle(.primary.opacity(0.65))
-                        .frame(width: 18, height: 18)
-                        .background(RoundedRectangle(cornerRadius: 5, style: .continuous).fill(.primary.opacity(hovering ? 0.1 : 0)))
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(SquishButtonStyle())
-                .help(section == .tabs ? MenuShortcuts.help("Close Tab", #selector(AppDelegate.closeTab(_:))) : "Unload Tab")
-                .transition(.opacity)
+                .padding(.leading, tight ? 7 : 10)
+                .padding(.trailing, showClose ? (tight ? 4 : 6) : (tight ? 7 : 10))
             }
         }
-        .padding(.leading, 10)
-        .padding(.trailing, showClose ? 6 : 10)
         .overlay(alignment: .bottom) {
             if section != .tabs, tab.isAwayFromHome {
                 Capsule()
@@ -982,6 +1023,59 @@ struct StripTab: View {
         }
         .modifier(TabDropTarget(tab: tab, section: section, space: space, folder: folder, axis: .horizontal, cornerRadius: 9))
         .transition(.scale(scale: 0.85, anchor: .leading).combined(with: .opacity))
+    }
+
+    @ViewBuilder
+    private func iconOnlyBody(buttonSide: CGFloat) -> some View {
+        let iconSize: CGFloat = tabWidth < 34 ? 14 : 15
+        if selected, tabWidth >= 46 {
+            HStack(spacing: 2) {
+                TabIcon(tab: tab, size: 14)
+                    .allowsHitTesting(false)
+                Spacer(minLength: 0)
+                closeButton(size: buttonSide)
+            }
+            .padding(.horizontal, 5)
+        } else if selected, hovering {
+            closeButton(size: 18)
+                .frame(maxWidth: .infinity)
+        } else {
+            ZStack {
+                TabIcon(tab: tab, size: iconSize)
+                    .opacity(tab.isAwake || selected ? 1 : 0.7)
+                    .allowsHitTesting(false)
+                if tab.cameraInUse || tab.microphoneInUse {
+                    Circle()
+                        .fill(tab.captureMuted ? Color.primary.opacity(0.55) : Color.red)
+                        .frame(width: 5.5, height: 5.5)
+                        .offset(x: 6, y: -6)
+                        .allowsHitTesting(false)
+                } else if tab.isPlayingAudio || tab.isMuted {
+                    Image(systemName: tab.isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
+                        .font(.system(size: 7, weight: .bold))
+                        .foregroundStyle(.primary.opacity(0.8))
+                        .offset(x: 6, y: 6)
+                        .allowsHitTesting(false)
+                }
+            }
+            .frame(maxWidth: .infinity)
+        }
+    }
+
+    private func closeButton(size: CGFloat) -> some View {
+        Button {
+            state.close(tab)
+        } label: {
+            Image(systemName: section == .tabs ? "xmark" : "minus")
+                .font(.system(size: 8.5, weight: .bold))
+                .foregroundStyle(.primary.opacity(0.65))
+                .frame(width: size, height: size)
+                .background(RoundedRectangle(cornerRadius: 5, style: .continuous).fill(.primary.opacity(hovering ? 0.1 : 0)))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(SquishButtonStyle())
+        .help(section == .tabs ? MenuShortcuts.help("Close Tab", #selector(AppDelegate.closeTab(_:))) : "Unload Tab")
+        .transition(.opacity)
     }
 }
 
@@ -1288,6 +1382,7 @@ struct SidewaysStripFolder: View {
     let space: Space
     let selectedID: UUID?
     let tabWidth: CGFloat
+    var innerGap: CGFloat = Self.innerGap
     @State private var hovering = false
     /// Timestamp of a single click that toggled the folder, so a second click of a double-click
     /// restores its open/closed state while starting the rename.
@@ -1306,7 +1401,7 @@ struct SidewaysStripFolder: View {
         let visibleTabs = folder.tabs.filter { !$0.isHidden }
         let tint = folder.tintColor
         let groupLineColor: Color = tint ?? .primary.opacity(0.32)
-        HStack(spacing: Self.innerGap) {
+        HStack(spacing: innerGap) {
             headerPill(tint: tint)
             if folder.isOpen {
                 ForEach(visibleTabs) { tab in
@@ -1316,7 +1411,8 @@ struct SidewaysStripFolder: View {
                         selected: tab.id == selectedID,
                         space: space,
                         folder: folder,
-                        groupTint: tint
+                        groupTint: tint,
+                        tabWidth: tabWidth
                     )
                     .frame(width: tabWidth)
                     .id(tab.id)

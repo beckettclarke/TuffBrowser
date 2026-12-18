@@ -53,6 +53,14 @@ enum HorizontalFolderStyle: String, Codable, CaseIterable, Identifiable {
     var symbol: String { self == .dropdown ? "chevron.down.square" : "rectangle.leadinghalf.inset.filled" }
 }
 
+/// What happens when the horizontal tab strip fills up: keep tabs at a readable width and
+/// scroll sideways, or keep shrinking them so all stay visible (like Chrome).
+enum HorizontalTabOverflow: String, Codable, CaseIterable, Identifiable {
+    case scroll, shrink
+    var id: String { rawValue }
+    var label: String { self == .scroll ? "Scroll" : "Shrink" }
+}
+
 enum AppearanceMode: String, Codable, CaseIterable, Identifiable {
     case auto, light, dark
     var id: String { rawValue }
@@ -215,6 +223,8 @@ struct TabSettings: Codable, Equatable {
     var showBookmarksBar = false
     /// How folders open in the horizontal tab strip (dropdown menu vs sideways tab groups).
     var horizontalFolderStyle: HorizontalFolderStyle = .dropdown
+    /// What happens when the horizontal tab strip fills up (scroll sideways vs keep shrinking).
+    var horizontalTabOverflow: HorizontalTabOverflow = .scroll
     /// ⌘T opens an empty tab (Tuff's mark on it) whose address is typed in the address bar,
     /// rather than the command bar alone. Kept per layout: on where the address bar sits over
     /// the page (horizontal), off where ⌘T's floating bar is the address bar (vertical).
@@ -238,6 +248,7 @@ struct TabSettings: Codable, Equatable {
         autoPictureInPicture = try c.decodeIfPresent(Bool.self, forKey: .autoPictureInPicture) ?? d.autoPictureInPicture
         showBookmarksBar = try c.decodeIfPresent(Bool.self, forKey: .showBookmarksBar) ?? d.showBookmarksBar
         horizontalFolderStyle = (try? c.decodeIfPresent(HorizontalFolderStyle.self, forKey: .horizontalFolderStyle)) ?? d.horizontalFolderStyle
+        horizontalTabOverflow = (try? c.decodeIfPresent(HorizontalTabOverflow.self, forKey: .horizontalTabOverflow)) ?? d.horizontalTabOverflow
         newTabPageHorizontal = try c.decodeIfPresent(Bool.self, forKey: .newTabPageHorizontal) ?? d.newTabPageHorizontal
         newTabPageVertical = try c.decodeIfPresent(Bool.self, forKey: .newTabPageVertical) ?? d.newTabPageVertical
     }

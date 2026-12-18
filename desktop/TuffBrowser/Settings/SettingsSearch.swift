@@ -210,6 +210,8 @@ enum SettingsSearch {
         .row("Incognito", .layout, in: "Tabs", named: "Tab position in Incognito", "private vertical horizontal tabs layout"),
         .row("Folders open", .layout, in: "Horizontal tabs", named: "Horizontal folder style",
              "folders horizontal tabs dropdown sideways inline chrome tab groups menu expand"),
+        .row("When tabs fill the bar", .layout, in: "Horizontal tabs", named: "Horizontal tab overflow",
+             "when tabs fill bar overflow scroll shrink narrow compact chrome many horizontal tab strip"),
         .row("Show the bookmarks bar", .layout, in: "Bookmarks", named: "Bookmarks bar", "bookmarks bar favourites toolbar star saved pages"),
         .row("Position", .layout, in: "Sidebar", named: "Sidebar position", "left right side position sidebar"),
         .row("Width", .layout, in: "Sidebar", named: "Sidebar width", "size wide narrow"),

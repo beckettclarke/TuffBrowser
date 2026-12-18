@@ -928,6 +928,13 @@ struct LayoutPage: View {
                     TuffSegmented(selection: $settings.tabs.horizontalFolderStyle, options: HorizontalFolderStyle.allCases) { $0.label }
                 }
                 .disabled(settings.tabs.layout == .vertical && settings.tabs.incognitoLayout == .vertical)
+                SettingsRow(
+                    title: "When tabs fill the bar",
+                    detail: "Scroll keeps tabs wide enough to read and scrolls sideways. Shrink keeps narrowing tabs so they all stay in view, like Chrome."
+                ) {
+                    TuffSegmented(selection: $settings.tabs.horizontalTabOverflow, options: HorizontalTabOverflow.allCases) { $0.label }
+                }
+                .disabled(settings.tabs.layout == .vertical && settings.tabs.incognitoLayout == .vertical)
             }
 
             SettingsGroup(

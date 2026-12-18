@@ -146,4 +146,57 @@ final class TabStripTests: XCTestCase {
         XCTAssertEqual(controller.currentX, 0, accuracy: 1)
         XCTAssertFalse(controller.canScroll)
     }
+
+    func testHorizontalTabOverflowSettingsDecoding() throws {
+        let empty = try JSONDecoder().decode(TabSettings.self, from: Data("{}".utf8))
+        XCTAssertEqual(empty.horizontalTabOverflow, .scroll)
+
+        let shrink = try JSONDecoder().decode(TabSettings.self, from: Data(#"{"horizontalTabOverflow":"shrink"}"#.utf8))
+        XCTAssertEqual(shrink.horizontalTabOverflow, .shrink)
+
+        let unknown = try JSONDecoder().decode(TabSettings.self, from: Data(#"{"horizontalTabOverflow":"bogus"}"#.utf8))
+        XCTAssertEqual(unknown.horizontalTabOverflow, .scroll)
+    }
+
+    func testRegularLayoutScrollVsShrink() {
+        let viewport: CGFloat = 1000
+
+        // Few tabs: identical in both modes, capped at maxWidth.
+        let fewScroll = TabStrip.regularLayout(count: 3, viewportWidth: viewport, overflow: .scroll)
+        let fewShrink = TabStrip.regularLayout(count: 3, viewportWidth: viewport, overflow: .shrink)
+        XCTAssertEqual(fewScroll.tabWidth, TabStrip.maxWidth)
+        XCTAssertEqual(fewShrink.tabWidth, TabStrip.maxWidth)
+        XCTAssertFalse(fewScroll.overflows)
+        XCTAssertFalse(fewShrink.overflows)
+
+        // 15 tabs in 1000pt: scroll clamps at minWidth (96) and overflows; shrink narrows and fits.
+        let midScroll = TabStrip.regularLayout(count: 15, viewportWidth: viewport, overflow: .scroll)
+        let midShrink = TabStrip.regularLayout(count: 15, viewportWidth: viewport, overflow: .shrink)
+        XCTAssertEqual(midScroll.tabWidth, TabStrip.minWidth)
+        XCTAssertTrue(midScroll.overflows)
+        XCTAssertLessThan(midShrink.tabWidth, TabStrip.minWidth)
+        XCTAssertGreaterThan(midShrink.tabWidth, TabStrip.shrinkMinWidth)
+        XCTAssertFalse(midShrink.overflows)
+
+        // 30 tabs in 1000pt: shrink tightens the gap and fits all 30 as compact icon tiles.
+        let manyShrink = TabStrip.regularLayout(count: 30, viewportWidth: viewport, overflow: .shrink)
+        XCTAssertEqual(manyShrink.gap, TabStrip.compactGap)
+        XCTAssertFalse(manyShrink.overflows)
+        XCTAssertGreaterThanOrEqual(manyShrink.tabWidth, TabStrip.shrinkMinWidth)
+
+        // 50 tabs in 1000pt: hits shrinkMinWidth floor and falls back to scrolling rather than crushing to 0.
+        let extremeShrink = TabStrip.regularLayout(count: 50, viewportWidth: viewport, overflow: .shrink)
+        XCTAssertEqual(extremeShrink.tabWidth, TabStrip.shrinkMinWidth)
+        XCTAssertTrue(extremeShrink.overflows)
+    }
+
+    func testSettingsSearchFindsHorizontalTabOverflow() {
+        for query in ["shrink", "overflow", "when tabs fill", "chrome horizontal"] {
+            let results = SettingsSearch.results(for: query)
+            XCTAssertTrue(
+                results.contains { $0.tab == .layout && $0.anchor == "When tabs fill the bar" },
+                "Expected SettingsSearch(\"\(query)\") to find the horizontal tab overflow setting"
+            )
+        }
+    }
 }
