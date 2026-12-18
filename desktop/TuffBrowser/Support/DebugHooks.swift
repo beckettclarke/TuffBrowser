@@ -443,7 +443,7 @@ enum DebugHooks {
             }
         case "reopen":
             state.reopenClosedTab()
-        case "history":
+        case "tabhistory":
             let tab = state.selectedTab
             let list = tab?.webView?.backForwardList
             log("history url=\(tab?.url?.absoluteString ?? "-") back=\(list?.backList.map(\.url.absoluteString) ?? []) forward=\(list?.forwardList.map(\.url.absoluteString) ?? []) index=\(state.currentSpace.tabs.firstIndex { $0 === tab } ?? -1) notSecure=\(tab?.isNotSecure ?? false)")
