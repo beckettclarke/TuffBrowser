@@ -209,7 +209,8 @@ enum BackupCrypto {
 
 // MARK: - Zip
 
-private enum Zip {
+/// ditto's ZIP support, with a check of the archive first (also reads Safari's exports).
+enum Zip {
     static func run(_ arguments: [String]) throws {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/ditto")

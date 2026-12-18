@@ -581,7 +581,7 @@ private struct ImportChoice: View {
     var body: some View {
         let browsers = Onboarding.shared.browsers
         VStack(alignment: .leading, spacing: 14) {
-            Text("Bookmarks, history, sign-ins and spaces from the browser you use now. Tuff reads a copy and never changes it.")
+            Text("Bookmarks, history, passwords, sign-ins and spaces from the browser you use now. Tuff reads a copy and never changes it.")
                 .font(.system(size: 12.5))
                 .foregroundStyle(.primary.opacity(0.55))
                 .fixedSize(horizontal: false, vertical: true)
@@ -601,17 +601,21 @@ private struct ImportChoice: View {
                         }
                     }
                     HStack(spacing: 6) {
-                        ForEach(ImportKind.allCases.filter { source.kinds.contains($0) }) { kind in
-                            KindChip(title: chipTitle(kind), symbol: kind.symbol, on: kinds.contains(kind)) {
-                                if kinds.contains(kind) { kinds.remove(kind) } else { kinds.insert(kind) }
-                                outcomes[source.id] = nil
+                        // Chromium browsers and Zen offer five or six kinds: they wrap.
+                        ChipFlow(spacing: 6) {
+                            ForEach(ImportKind.allCases.filter { source.kinds.contains($0) }) { kind in
+                                KindChip(title: chipTitle(kind), symbol: kind.symbol, on: kinds.contains(kind)) {
+                                    if kinds.contains(kind) { kinds.remove(kind) } else { kinds.insert(kind) }
+                                    outcomes[source.id] = nil
+                                }
+                                .help(chipHelp(kind, source: source))
                             }
-                            .help(chipHelp(kind, source: source))
                         }
                         Spacer(minLength: 8)
                         importButton(source)
                     }
                     .padding(.horizontal, 10)
+                    .padding(.vertical, 8)
                     .frame(minHeight: 46)
                     if let outcome = outcomes[source.id] { outcomeRow(outcome, source: source) }
                 }
@@ -661,7 +665,9 @@ private struct ImportChoice: View {
         switch kind {
         case .history: "History"
         case .bookmarks: "Bookmarks"
+        case .passwords: "Passwords"
         case .cookies: "Sign-ins"
+        case .autofill: "Autofill"
         case .spaces: "Spaces"
         }
     }
@@ -670,14 +676,22 @@ private struct ImportChoice: View {
         switch kind {
         case .history: "The \(BrowserImporter.historyLimit.formatted()) most recent pages you visited."
         case .bookmarks: "Bookmarks and their folders. The bookmarks bar goes on Tuff’s bar."
+        case .passwords: source.engine == .firefox
+            ? "Saved passwords. If \(source.name) has a Primary Password, Tuff asks for it."
+            : "Saved passwords. macOS asks for your Mac’s login password once, to let Tuff unlock them."
         case .cookies: "Cookies, so you stay signed in to sites."
+        case .autofill: source.engine == .firefox ? "Saved addresses." : "Saved addresses and payment cards (never their security code)."
         case .spaces: "Each \(source.id == "arc" ? "space" : "workspace") with its pinned tabs and folders."
         }
     }
 
     private func footer(for source: BrowserSource) -> String? {
         if source.engine == .safari {
-            return "Safari keeps its data private: Tuff needs Full Disk Access (System Settings › Privacy & Security) to read it."
+            return "Safari keeps its data private: Tuff needs Full Disk Access (System Settings › Privacy & Security) to read it. "
+                + "For passwords and cards, choose File › Export Browsing Data… in Safari, then import the ZIP in Settings › Import."
+        }
+        if source.engine == .chromium, kinds.intersection(source.kinds).contains(where: \.needsChromiumKey) {
+            return "\(source.name) keeps passwords, cookies and cards encrypted with a key in your Keychain. When macOS asks for your login password, choose Allow."
         }
         return nil
     }
@@ -700,6 +714,47 @@ private struct ImportChoice: View {
                 outcomes[source.id] = outcome
                 importing = false
             }
+        }
+    }
+}
+
+/// Lays chips out in rows, starting a new row when the next one doesn't fit.
+private struct ChipFlow: Layout {
+    var spacing: CGFloat
+
+    private func rows(_ subviews: Subviews, width: CGFloat) -> [[(Int, CGSize)]] {
+        var rows: [[(Int, CGSize)]] = [[]]
+        var x: CGFloat = 0
+        for (i, view) in subviews.enumerated() {
+            let size = view.sizeThatFits(.unspecified)
+            if x > 0, x + size.width > width {
+                rows.append([])
+                x = 0
+            }
+            rows[rows.count - 1].append((i, size))
+            x += size.width + spacing
+        }
+        return rows
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let width = proposal.width ?? .infinity
+        let laid = rows(subviews, width: width)
+        let widest = laid.map { row in row.reduce(0) { $0 + $1.1.width } + spacing * CGFloat(max(0, row.count - 1)) }.max() ?? 0
+        let height = laid.map { $0.map(\.1.height).max() ?? 0 }.reduce(0, +) + spacing * CGFloat(max(0, laid.count - 1))
+        return CGSize(width: min(widest, width), height: height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        var y = bounds.minY
+        for row in rows(subviews, width: bounds.width) {
+            var x = bounds.minX
+            let height = row.map(\.1.height).max() ?? 0
+            for (i, size) in row {
+                subviews[i].place(at: CGPoint(x: x, y: y + (height - size.height) / 2), proposal: ProposedViewSize(size))
+                x += size.width + spacing
+            }
+            y += height + spacing
         }
     }
 }

@@ -438,24 +438,45 @@ final class PasswordStore {
     /// changed.
     @discardableResult
     func importCSV(_ text: String, profile: UUID) -> Int {
+        importLogins(Self.parseCSV(text), profile: profile)
+    }
+
+    /// The sign-ins in a passwords CSV, with their one-time code secrets when it has them
+    /// (Safari's "OTPAuth" column, 1Password's "otpauth").
+    static func parseCSV(_ text: String) -> [ImportedLogin] {
         let rows = CSV.parse(text)
-        guard let header = rows.first?.map({ $0.lowercased().trimmed }) else { return 0 }
+        guard let header = rows.first?.map({ $0.lowercased().trimmed }) else { return [] }
         func column(_ names: [String]) -> Int? { header.firstIndex { names.contains($0) } }
         guard let urlColumn = column(["url", "website", "login_uri", "web site", "origin"]),
               let userColumn = column(["username", "login", "login_username", "user name", "email"]),
-              let passwordColumn = column(["password", "login_password"]) else { return 0 }
+              let passwordColumn = column(["password", "login_password"]) else { return [] }
+        let totpColumn = column(["otpauth", "totp", "login_totp", "otp", "one-time password"])
+        return rows.dropFirst().compactMap { row in
+            guard row.count > max(urlColumn, userColumn, passwordColumn) else { return nil }
+            let totp = totpColumn.flatMap { row.indices.contains($0) ? row[$0].trimmed : nil }
+            return ImportedLogin(address: row[urlColumn].trimmed, username: row[userColumn].trimmed, password: row[passwordColumn],
+                                 totp: totp?.isEmpty == false ? totp : nil)
+        }
+    }
+
+    /// Adds sign-ins brought over from another browser or a CSV: a new one is added, the same
+    /// username on the same site takes the imported password. Returns how many were added or
+    /// changed.
+    @discardableResult
+    func importLogins(_ imported: [ImportedLogin], profile: UUID) -> Int {
         var count = 0
-        for row in rows.dropFirst() where row.count > max(urlColumn, userColumn, passwordColumn) {
-            let address = row[urlColumn].trimmed
+        for item in imported {
+            let address = item.address.trimmed
             let url = URL(string: address.contains("://") ? address : "https://" + address)
-            guard let origin = SitePermissions.origin(of: url), !row[passwordColumn].isEmpty else { continue }
-            let username = row[userColumn].trimmed
-            if let existing = logins.first(where: { $0.origin == origin && $0.username == username && $0.profile == profile }),
-               existing.password == row[passwordColumn] { continue }
+            guard let origin = SitePermissions.origin(of: url), !item.password.isEmpty else { continue }
+            let username = item.username.trimmed
             if let index = logins.firstIndex(where: { $0.origin == origin && $0.username == username && $0.profile == profile }) {
-                logins[index].password = row[passwordColumn]
+                let addsCode = item.totp != nil && logins[index].totpSecret == nil
+                guard logins[index].password != item.password || addsCode else { continue }
+                logins[index].password = item.password
+                if addsCode { logins[index].totpSecret = item.totp }
             } else {
-                logins.append(SavedLogin(origin: origin, username: username, password: row[passwordColumn], profile: profile))
+                logins.append(SavedLogin(origin: origin, username: username, password: item.password, profile: profile, totpSecret: item.totp))
             }
             count += 1
         }

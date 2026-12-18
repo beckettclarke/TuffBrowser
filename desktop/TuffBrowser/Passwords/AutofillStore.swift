@@ -551,6 +551,58 @@ final class AutofillStore {
         persist()
     }
 
+    // MARK: Import
+
+    /// Adds addresses brought over from another browser to `profile`, skipping ones it already
+    /// has (the same name and street, or the same contact details for an address with no street).
+    /// Returns how many were added.
+    @discardableResult
+    func importAddresses(_ imported: [SavedAddress], profile: UUID) -> Int {
+        guard canWrite else { return 0 }
+        func key(_ a: SavedAddress) -> String {
+            let parts = a.line1.trimmed.isEmpty ? [a.name, a.email, a.phone] : [a.name, a.line1, a.postalCode]
+            return parts.map { AutofillValues.normalized($0) }.joined(separator: "|")
+        }
+        var seen = Set(addresses.filter { $0.profile == profile }.map(key))
+        var added = 0
+        for var address in imported where !address.isEmpty {
+            guard seen.insert(key(address)).inserted else { continue }
+            address.id = UUID()
+            address.profile = profile
+            address.created = Date()
+            address.contactsLabel = nil
+            addresses.append(address)
+            added += 1
+        }
+        if added > 0 { persist() }
+        return added
+    }
+
+    /// Adds cards brought over from another browser to `profile`. A card it already has (the
+    /// same number) only takes a later expiry date. Returns how many were added or renewed.
+    @discardableResult
+    func importCards(_ imported: [SavedCard], profile: UUID) -> Int {
+        guard canWrite else { return 0 }
+        var changed = 0
+        for var card in imported where CardNumber.isValid(card.number) && (1...12).contains(card.expMonth) {
+            if let index = cards.firstIndex(where: { $0.profile == profile && $0.number == card.number }) {
+                let old = cards[index]
+                guard (card.expYear, card.expMonth) > (old.expYear, old.expMonth) else { continue }
+                cards[index].expYear = card.expYear
+                cards[index].expMonth = card.expMonth
+                changed += 1
+                continue
+            }
+            card.id = UUID()
+            card.profile = profile
+            card.created = Date()
+            cards.append(card)
+            changed += 1
+        }
+        if changed > 0 { persist() }
+        return changed
+    }
+
     func removeAll(for profile: UUID) {
         guard canWrite, addresses.contains(where: { $0.profile == profile }) || cards.contains(where: { $0.profile == profile }) else { return }
         addresses.removeAll { $0.profile == profile }

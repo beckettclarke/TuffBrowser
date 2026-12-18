@@ -3,32 +3,36 @@ import Compression
 import SQLite3
 import SwiftUI
 
-// Brings history, bookmarks, cookies and spaces over from other browsers on this Mac.
+// Brings history, bookmarks, passwords, cookies, addresses, cards and spaces over from other
+// browsers on this Mac.
 //
 // Everything is read from copies: a running browser holds its databases locked, and Tuff never
 // writes to another browser's files. Reading happens off the main thread (`BrowserImporter.read`);
 // what was read is then added to Tuff on the main thread (`BrowserImporter.apply`).
 //
-// Platform restrictions on macOS:
-// - Cookies: Firefox and Zen keep `cookies.sqlite` unencrypted and are imported directly. Chromium
-//   browsers encrypt `Cookies` with a Keychain key (`Chrome Safe Storage` etc.), and Safari keeps
-//   `Cookies.binarycookies` in a protected container, so those cannot be read silently without
-//   repeated Keychain prompts. Standard Netscape `cookies.txt` import is provided as a fallback.
-// - Passwords: Safari uses iCloud Keychain / macOS Passwords (no third-party read API); Chromium
-//   encrypts `Login Data` with its Keychain key; Firefox / Zen encrypt `logins.json` with NSS
-//   (`key4.db`). All of them export standard CSV, which Tuff imports via `PasswordStore.importCSV`.
+// What is encrypted, and how it is read (`ImportCrypto.swift`, `BrowserImportSecrets.swift`):
+// - Chromium browsers encrypt passwords, cookies and cards with a key in the login Keychain
+//   ("Chrome Safe Storage"); macOS asks the user once per import before handing it over.
+// - Firefox and its forks encrypt passwords with NSS (`key4.db`), unlocked with the Primary
+//   Password when there is one (Tuff asks for it). Their cookies and addresses aren't encrypted;
+//   their cards are locked to Firefox itself and stay behind.
+// - Safari's passwords and cards are in iCloud Keychain, which no other app can read: Safari's own
+//   export (File › Export Browsing Data…) brings them, through `readExport`. Its history,
+//   bookmarks and cookies are read directly with Full Disk Access.
 
 // MARK: - Sources
 
 enum ImportKind: String, CaseIterable, Identifiable {
-    case history, bookmarks, cookies, spaces
+    case history, bookmarks, passwords, cookies, autofill, spaces
     var id: String { rawValue }
 
     var title: String {
         switch self {
         case .history: "History"
         case .bookmarks: "Bookmarks"
+        case .passwords: "Passwords"
         case .cookies: "Cookies"
+        case .autofill: "Addresses & cards"
         case .spaces: "Spaces & pinned tabs"
         }
     }
@@ -37,10 +41,20 @@ enum ImportKind: String, CaseIterable, Identifiable {
         switch self {
         case .history: "clock.arrow.circlepath"
         case .bookmarks: "bookmark"
+        case .passwords: "key"
         case .cookies: "lock.open"
+        case .autofill: "creditcard"
         case .spaces: "square.stack.3d.up"
         }
     }
+
+    /// The title as one browser's import offers it (Firefox brings addresses but not cards).
+    func title(for source: BrowserSource) -> String {
+        self == .autofill && source.engine == .firefox ? "Addresses" : title
+    }
+
+    /// Kinds that are encrypted with a Chromium browser's Keychain key.
+    var needsChromiumKey: Bool { self == .passwords || self == .cookies || self == .autofill }
 }
 
 /// How an import went, in words for the person who asked for it.
@@ -62,6 +76,8 @@ struct BrowserSource: Identifiable, Hashable {
     let kinds: [ImportKind]
     /// Opera keeps its one profile in `root` itself.
     var singleProfile = false
+    /// A Chromium browser's Keychain item(s) holding its encryption password.
+    var keychainServices: [String] = []
 
     var appURL: URL? {
         bundleIDs.lazy.compactMap { NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0) }.first
@@ -77,6 +93,9 @@ struct BrowserSource: Identifiable, Hashable {
         switch id {
         case "chrome", "chrome-beta", "chrome-canary": "Chrome"
         case "edge": "Edge"
+        case "edge-beta": "Edge Beta"
+        case "edge-dev": "Edge Dev"
+        case "edge-canary": "Edge Canary"
         default: name
         }
     }
@@ -98,6 +117,10 @@ enum ImportProblem: Error {
     case noAccess
     case missing
     case unreadable(String)
+    /// The user didn't let Tuff read a Chromium browser's Keychain key.
+    case keychainDenied
+    /// A Firefox profile's Primary Password is set and wasn't given.
+    case locked
 
     init(_ error: Error) {
         let ns = error as NSError
@@ -197,6 +220,8 @@ struct ImportBundle {
     var history: [HistoryEntry]?
     var bookmarks: ImportedBookmarks?
     var cookies: [ImportedCookie]?
+    var logins: [ImportedLogin]?
+    var autofill: ImportedAutofill?
     var layout: ImportedLayout?
     var problems: [ImportKind: ImportProblem] = [:]
 
@@ -207,12 +232,17 @@ struct ImportBundle {
 struct ImportSummary {
     var pages = 0
     var bookmarks = 0
+    var passwords = 0
     var cookies = 0
+    var addresses = 0
+    var cards = 0
     var spaces = 0
     var pinnedTabs = 0
     var favorites = 0
 
-    var isEmpty: Bool { pages == 0 && bookmarks == 0 && cookies == 0 && spaces == 0 && favorites == 0 }
+    var isEmpty: Bool {
+        pages == 0 && bookmarks == 0 && passwords == 0 && cookies == 0 && addresses == 0 && cards == 0 && spaces == 0 && favorites == 0
+    }
 
     var text: String {
         func n(_ count: Int, _ one: String, _ many: String) -> String {
@@ -221,6 +251,9 @@ struct ImportSummary {
         var parts: [String] = []
         if pages > 0 { parts.append(n(pages, "page of history", "pages of history")) }
         if bookmarks > 0 { parts.append(n(bookmarks, "bookmark", "bookmarks")) }
+        if passwords > 0 { parts.append(n(passwords, "password", "passwords")) }
+        if addresses > 0 { parts.append(n(addresses, "address", "addresses")) }
+        if cards > 0 { parts.append(n(cards, "card", "cards")) }
         if cookies > 0 { parts.append(n(cookies, "cookie", "cookies")) }
         if spaces > 0 { parts.append(n(spaces, "space", "spaces") + " with " + n(pinnedTabs, "pinned tab", "pinned tabs")) }
         if favorites > 0 { parts.append(n(favorites, "favorite", "favorites")) }
@@ -241,26 +274,45 @@ enum BrowserImporter {
 
     static let known: [BrowserSource] = {
         func at(_ path: String) -> URL { support.appending(path: path, directoryHint: .isDirectory) }
-        let both: [ImportKind] = [.history, .bookmarks]
+        let chromium: [ImportKind] = [.history, .bookmarks, .passwords, .cookies, .autofill]
+        let firefox: [ImportKind] = [.history, .bookmarks, .passwords, .cookies, .autofill]
+        func blink(_ id: String, _ name: String, _ path: String, _ bundle: [String], keychain: [String], kinds: [ImportKind] = chromium, single: Bool = false) -> BrowserSource {
+            BrowserSource(id: id, name: name, engine: .chromium, root: at(path), bundleIDs: bundle, kinds: kinds, singleProfile: single, keychainServices: keychain)
+        }
+        func gecko(_ id: String, _ name: String, _ path: String, _ bundle: [String], kinds: [ImportKind] = firefox) -> BrowserSource {
+            BrowserSource(id: id, name: name, engine: .firefox, root: at(path), bundleIDs: bundle, kinds: kinds)
+        }
         return [
             BrowserSource(id: "safari", name: "Safari", engine: .safari, root: home.appending(path: "Library/Safari", directoryHint: .isDirectory),
-                          bundleIDs: ["com.apple.Safari"], kinds: both),
-            BrowserSource(id: "chrome", name: "Google Chrome", engine: .chromium, root: at("Google/Chrome"), bundleIDs: ["com.google.Chrome"], kinds: both),
-            BrowserSource(id: "arc", name: "Arc", engine: .chromium, root: at("Arc/User Data"),
-                          bundleIDs: ["company.thebrowser.Browser"], kinds: [.history, .spaces]),
-            BrowserSource(id: "zen", name: "Zen", engine: .firefox, root: at("zen"), bundleIDs: ["app.zen-browser.zen"], kinds: [.history, .bookmarks, .cookies, .spaces]),
-            BrowserSource(id: "firefox", name: "Firefox", engine: .firefox, root: at("Firefox"), bundleIDs: ["org.mozilla.firefox"], kinds: [.history, .bookmarks, .cookies]),
-            BrowserSource(id: "edge", name: "Microsoft Edge", engine: .chromium, root: at("Microsoft Edge"), bundleIDs: ["com.microsoft.edgemac"], kinds: both),
-            BrowserSource(id: "brave", name: "Brave", engine: .chromium, root: at("BraveSoftware/Brave-Browser"), bundleIDs: ["com.brave.Browser"], kinds: both),
-            BrowserSource(id: "dia", name: "Dia", engine: .chromium, root: at("Dia/User Data"), bundleIDs: ["company.thebrowser.dia"], kinds: both),
-            BrowserSource(id: "vivaldi", name: "Vivaldi", engine: .chromium, root: at("Vivaldi"), bundleIDs: ["com.vivaldi.Vivaldi"], kinds: both),
-            BrowserSource(id: "opera", name: "Opera", engine: .chromium, root: at("com.operasoftware.Opera"),
-                          bundleIDs: ["com.operasoftware.Opera"], kinds: both, singleProfile: true),
-            BrowserSource(id: "chromium", name: "Chromium", engine: .chromium, root: at("Chromium"), bundleIDs: ["org.chromium.Chromium"], kinds: both),
-            BrowserSource(id: "chrome-beta", name: "Chrome Beta", engine: .chromium, root: at("Google/Chrome Beta"),
-                          bundleIDs: ["com.google.Chrome.beta"], kinds: both),
-            BrowserSource(id: "chrome-canary", name: "Chrome Canary", engine: .chromium, root: at("Google/Chrome Canary"),
-                          bundleIDs: ["com.google.Chrome.canary"], kinds: both),
+                          bundleIDs: ["com.apple.Safari"], kinds: [.history, .bookmarks, .cookies]),
+            blink("chrome", "Google Chrome", "Google/Chrome", ["com.google.Chrome"], keychain: ["Chrome Safe Storage"]),
+            blink("arc", "Arc", "Arc/User Data", ["company.thebrowser.Browser"], keychain: ["Arc Safe Storage"],
+                  kinds: [.history, .passwords, .cookies, .autofill, .spaces]),
+            gecko("zen", "Zen", "zen", ["app.zen-browser.zen"], kinds: firefox + [.spaces]),
+            gecko("firefox", "Firefox", "Firefox", ["org.mozilla.firefox", "org.mozilla.firefoxdeveloperedition", "org.mozilla.nightly"]),
+            blink("edge", "Microsoft Edge", "Microsoft Edge", ["com.microsoft.edgemac"], keychain: ["Microsoft Edge Safe Storage"]),
+            blink("brave", "Brave", "BraveSoftware/Brave-Browser", ["com.brave.Browser"], keychain: ["Brave Safe Storage", "Brave Browser Safe Storage"]),
+            blink("dia", "Dia", "Dia/User Data", ["company.thebrowser.dia"], keychain: ["Dia Safe Storage"]),
+            blink("vivaldi", "Vivaldi", "Vivaldi", ["com.vivaldi.Vivaldi"], keychain: ["Vivaldi Safe Storage"]),
+            blink("opera", "Opera", "com.operasoftware.Opera", ["com.operasoftware.Opera"], keychain: ["Opera Safe Storage"], single: true),
+            blink("opera-gx", "Opera GX", "com.operasoftware.OperaGX", ["com.operasoftware.OperaGX"], keychain: ["Opera Safe Storage", "Opera GX Safe Storage"], single: true),
+            blink("comet", "Comet", "Comet", ["ai.perplexity.comet"], keychain: ["Comet Safe Storage"]),
+            blink("helium", "Helium", "net.imput.helium", ["net.imput.helium"], keychain: ["Helium Safe Storage", "Helium Storage Key"]),
+            blink("thorium", "Thorium", "Thorium", ["org.chromium.Thorium"], keychain: ["Thorium Safe Storage"]),
+            blink("sidekick", "Sidekick", "Sidekick", ["com.pushplaylabs.sidekick"], keychain: ["Sidekick Safe Storage"]),
+            // Yandex adds a layer of its own over its passwords and cards.
+            blink("yandex", "Yandex", "Yandex/YandexBrowser", ["ru.yandex.desktop.yandex-browser"], keychain: ["Yandex Safe Storage"],
+                  kinds: [.history, .bookmarks, .cookies]),
+            gecko("waterfox", "Waterfox", "Waterfox", ["net.waterfox.waterfox"]),
+            gecko("librewolf", "LibreWolf", "librewolf", ["org.mozilla.librewolf", "io.gitlab.librewolf-community.librewolf"]),
+            gecko("floorp", "Floorp", "Floorp", ["one.ablaze.floorp"]),
+            blink("chromium", "Chromium", "Chromium", ["org.chromium.Chromium"], keychain: ["Chromium Safe Storage"]),
+            blink("chrome-beta", "Chrome Beta", "Google/Chrome Beta", ["com.google.Chrome.beta"], keychain: ["Chrome Safe Storage"]),
+            blink("chrome-canary", "Chrome Canary", "Google/Chrome Canary", ["com.google.Chrome.canary"], keychain: ["Chrome Safe Storage"]),
+            blink("edge-beta", "Microsoft Edge Beta", "Microsoft Edge Beta", ["com.microsoft.edgemac.Beta"], keychain: ["Microsoft Edge Safe Storage"]),
+            blink("edge-dev", "Microsoft Edge Dev", "Microsoft Edge Dev", ["com.microsoft.edgemac.Dev"], keychain: ["Microsoft Edge Safe Storage"]),
+            blink("edge-canary", "Microsoft Edge Canary", "Microsoft Edge Canary", ["com.microsoft.edgemac.Canary"], keychain: ["Microsoft Edge Safe Storage"]),
+            blink("vivaldi-snapshot", "Vivaldi Snapshot", "Vivaldi Snapshot", ["com.vivaldi.Vivaldi.snapshot"], keychain: ["Vivaldi Safe Storage"]),
         ]
     }()
 
@@ -357,7 +409,9 @@ enum BrowserImporter {
     // MARK: Reading
 
     /// Reads the chosen kinds from a profile. Slow (copies databases); call off the main thread.
-    static func read(_ source: BrowserSource, profile: BrowserProfile, kinds: Set<ImportKind>) -> ImportBundle {
+    /// For Chromium passwords, cookies and cards it asks macOS for the browser's key, which asks
+    /// the user (and waits for them). `primaryPassword` unlocks a Firefox profile's passwords.
+    static func read(_ source: BrowserSource, profile: BrowserProfile, kinds: Set<ImportKind>, primaryPassword: String? = nil) -> ImportBundle {
         var bundle = ImportBundle()
         func attempt<T>(_ kind: ImportKind, _ body: () throws -> T) -> T? {
             do { return try body() } catch {
@@ -365,6 +419,13 @@ enum BrowserImporter {
                 return nil
             }
         }
+        // Asked for at most once, and only when something needs it.
+        var keyResult: Result<ChromiumKey?, Error>?
+        func chromiumKey() throws -> ChromiumKey? {
+            if keyResult == nil { keyResult = Result { try Self.chromiumKey(source) } }
+            return try keyResult!.get()
+        }
+        let wanted = kinds.intersection(source.kinds)
         if kinds.contains(.history) {
             bundle.history = attempt(.history) {
                 switch source.engine {
@@ -383,8 +444,32 @@ enum BrowserImporter {
                 }
             }
         }
-        if kinds.contains(.cookies), source.kinds.contains(.cookies), source.engine == .firefox {
-            bundle.cookies = attempt(.cookies) { try firefoxCookies(profile.dir) }
+        if wanted.contains(.passwords) {
+            bundle.logins = attempt(.passwords) {
+                switch source.engine {
+                case .chromium: try chromiumLogins(profile.dir, key: chromiumKey())
+                case .firefox: try firefoxLogins(profile.dir, primaryPassword: primaryPassword)
+                case .safari: []
+                }
+            }
+        }
+        if wanted.contains(.cookies) {
+            bundle.cookies = attempt(.cookies) {
+                switch source.engine {
+                case .chromium: try chromiumCookies(profile.dir, key: chromiumKey())
+                case .firefox: try firefoxCookies(profile.dir)
+                case .safari: try safariCookies()
+                }
+            }
+        }
+        if wanted.contains(.autofill) {
+            bundle.autofill = attempt(.autofill) {
+                switch source.engine {
+                case .chromium: try chromiumAutofill(profile.dir, key: chromiumKey())
+                case .firefox: try firefoxAutofill(profile.dir)
+                case .safari: ImportedAutofill()
+                }
+            }
         }
         if kinds.contains(.spaces), source.kinds.contains(.spaces) {
             bundle.layout = attempt(.spaces) {
@@ -838,10 +923,20 @@ enum BrowserImporter {
     /// Adds what was read to the browser: history to `HistoryStore`, bookmarks to `BookmarkStore`,
     /// spaces as spaces on the current profile, favourites to its favourites grid.
     @MainActor
-    static func apply(_ bundle: ImportBundle, from source: BrowserSource, to state: BrowserState) -> ImportSummary {
+    static func apply(_ bundle: ImportBundle, to state: BrowserState) -> ImportSummary {
         var summary = ImportSummary()
         if let history = bundle.history, !history.isEmpty {
             summary.pages = HistoryStore.shared.merge(history, profileID: state.currentProfile.id)
+        }
+        // Passwords and autofill go where the Passwords settings and the page autofill look
+        // (an Incognito window's are the main window's profile's).
+        let vaultProfile = state.bookmarksProfileID ?? state.currentProfile.id
+        if let logins = bundle.logins, !logins.isEmpty {
+            summary.passwords = PasswordStore.shared.importLogins(logins, profile: vaultProfile)
+        }
+        if let autofill = bundle.autofill {
+            summary.addresses = AutofillStore.shared.importAddresses(autofill.addresses, profile: vaultProfile)
+            summary.cards = AutofillStore.shared.importCards(autofill.cards, profile: vaultProfile)
         }
 
         let profile = state.currentProfile
@@ -911,15 +1006,75 @@ enum BrowserImporter {
     }
 
     /// Reads the chosen kinds (off the main thread), adds them to `state` and says how it went:
-    /// what Settings › Import and the welcome screen's Import step run.
+    /// what Settings › Import and the welcome screen's Import step run. A Firefox profile with a
+    /// Primary Password is asked for it on a card over `host`.
     @MainActor
-    static func run(_ source: BrowserSource, profile: BrowserProfile, kinds: Set<ImportKind>, into state: BrowserState) async -> ImportOutcome {
-        let bundle = await Task.detached(priority: .userInitiated) { read(source, profile: profile, kinds: kinds) }.value
-        var summary = apply(bundle, from: source, to: state)
+    static func run(_ source: BrowserSource, profile: BrowserProfile, kinds: Set<ImportKind>, into state: BrowserState,
+                    host: Prompt.Host = .browser) async -> ImportOutcome {
+        var bundle = await Task.detached(priority: .userInitiated) { read(source, profile: profile, kinds: kinds) }.value
+        var wrong = false
+        while case .locked? = bundle.problems[.passwords] {
+            guard let password = await askPrimaryPassword(source, host: host, browser: state, wrong: wrong) else { break }
+            let again = await Task.detached(priority: .userInitiated) {
+                read(source, profile: profile, kinds: [.passwords], primaryPassword: password)
+            }.value
+            bundle.logins = again.logins
+            bundle.problems[.passwords] = again.problems[.passwords]
+            wrong = true
+        }
+        return await finish(bundle, source: source, chosen: kinds, into: state)
+    }
+
+    /// Imports a file another browser exported (Safari's ZIP, a CSV, HTML or JSON).
+    @MainActor
+    static func runExport(_ file: URL, into state: BrowserState) async -> ImportOutcome {
+        let read = await Task.detached(priority: .userInitiated) { () -> Result<ImportBundle, ImportProblem> in
+            do { return .success(try readExport(file)) } catch { return .failure(ImportProblem(error)) }
+        }.value
+        switch read {
+        case .failure(.noAccess):
+            return .failed("macOS kept Tuff out of “\(file.lastPathComponent)”.", needsAccess: false)
+        case .failure(.unreadable(let why)):
+            return .failed(why, needsAccess: false)
+        case .failure:
+            return .failed("Couldn’t read “\(file.lastPathComponent)”.", needsAccess: false)
+        case .success(let bundle):
+            let found = bundle.history != nil || bundle.bookmarks != nil || bundle.logins != nil || bundle.autofill != nil || bundle.cookies != nil
+            guard found else {
+                return .failed("“\(file.lastPathComponent)” has nothing Tuff can import. Choose Safari’s export (a ZIP), a passwords CSV, or a bookmarks HTML file.", needsAccess: false)
+            }
+            return await finish(bundle, source: nil, chosen: [], into: state)
+        }
+    }
+
+    @MainActor
+    private static func finish(_ bundle: ImportBundle, source: BrowserSource?, chosen: Set<ImportKind>, into state: BrowserState) async -> ImportOutcome {
+        var summary = apply(bundle, to: state)
         if let cookies = bundle.cookies, !cookies.isEmpty {
             summary.cookies = await applyCookies(cookies, to: state.currentProfile)
         }
-        return outcome(of: bundle, summary: summary, source: source, chosen: kinds)
+        guard let source else { return .done(summary.text) }
+        return outcome(of: bundle, summary: summary, source: source, chosen: chosen)
+    }
+
+    @MainActor
+    private static func askPrimaryPassword(_ source: BrowserSource, host: Prompt.Host, browser: BrowserState, wrong: Bool) async -> String? {
+        var prompt = Prompt(
+            host: host,
+            icon: source.appURL != nil ? source.icon : nil,
+            symbol: "lock.fill",
+            title: wrong ? "That isn’t \(source.name)’s Primary Password" : "\(source.name) has a Primary Password",
+            message: wrong
+                ? "Try again, or skip passwords: everything else is imported either way."
+                : "Enter it to import your saved passwords. Tuff uses it only to read them, and doesn’t keep it.",
+            confirmTitle: "Unlock"
+        )
+        prompt.cancelTitle = "Skip Passwords"
+        prompt.fields = [Prompt.Field(placeholder: "Primary Password", secure: true)]
+        if host == .browser { prompt.browser = browser }
+        let result = await PromptPresenter.ask(prompt)
+        guard result.confirmed, let password = result.fields.first, !password.isEmpty else { return nil }
+        return password
     }
 
     static func outcome(of bundle: ImportBundle, summary: ImportSummary, source: BrowserSource, chosen: Set<ImportKind>) -> ImportOutcome {
@@ -930,22 +1085,27 @@ enum BrowserImporter {
                 : "macOS kept Tuff out of \(source.name)’s data. Allow it when asked, or turn on Tuff under Full Disk Access, then try again."
             return .failed(how, needsAccess: true)
         }
-        if !failed.isEmpty, summary.isEmpty {
-            let reasons = failed.compactMap { kind -> String? in
-                switch bundle.problems[kind] {
-                case .missing: "\(kind.title): \(source.name) hasn’t saved any yet in this profile."
-                case .unreadable(let why): "\(kind.title): \(why)"
-                case .noAccess: "\(kind.title): no access."
-                case nil: nil
-                }
+        let ordered = ImportKind.allCases.filter { failed.contains($0) }
+        // A refused Keychain key is one problem however many kinds needed it.
+        let denied = ordered.filter { if case .keychainDenied? = bundle.problems[$0] { true } else { false } }
+        var reasons: [String] = ordered.compactMap { kind -> String? in
+            switch bundle.problems[kind] {
+            case .missing: "\(kind.title): \(source.name) hasn’t saved any yet in this profile."
+            case .unreadable(let why): "\(kind.title): \(why)"
+            case .noAccess: "\(kind.title): no access."
+            case .locked: "Passwords skipped: \(source.name)’s Primary Password wasn’t entered."
+            case .keychainDenied, nil: nil
             }
+        }
+        if !denied.isEmpty {
+            let names = ListFormatter.localizedString(byJoining: denied.map { $0.title.lowercased() })
+            reasons.append("No \(names): macOS didn’t hand over \(source.name)’s key. Import again and choose Allow when macOS asks for your login password.")
+        }
+        if !failed.isEmpty, summary.isEmpty {
             return .failed(reasons.joined(separator: " "), needsAccess: false)
         }
         var text = summary.text
-        if !failed.isEmpty {
-            let names = failed.map { $0.title.lowercased() }.sorted().joined(separator: " and ")
-            text += " Couldn’t read \(names)."
-        }
+        if !reasons.isEmpty { text += " " + reasons.joined(separator: " ") }
         if source.engine == .chromium || source.engine == .firefox, NSRunningApplication.runningApplications(withBundleIdentifier: source.bundleIDs.first ?? "").isEmpty == false {
             text += " \(source.name) is open, so changes from the last few seconds may be missing."
         }
@@ -1063,6 +1223,11 @@ final class SQLiteCopy {
         }
         func int(_ column: Int32) -> Int { Int(sqlite3_column_int64(statement, column)) }
         func double(_ column: Int32) -> Double { sqlite3_column_double(statement, column) }
+        func blob(_ column: Int32) -> Data {
+            guard let bytes = sqlite3_column_blob(statement, column) else { return Data() }
+            return Data(bytes: bytes, count: Int(sqlite3_column_bytes(statement, column)))
+        }
+        func isNull(_ column: Int32) -> Bool { sqlite3_column_type(statement, column) == SQLITE_NULL }
     }
 
     private var db: OpaquePointer?
@@ -1108,6 +1273,13 @@ final class SQLiteCopy {
             if step == SQLITE_DONE { break }
             throw ImportProblem.unreadable(db.map { String(cString: sqlite3_errmsg($0)) } ?? "SQLite error")
         }
+    }
+
+    /// A table's column names (empty when there is no such table).
+    func columns(_ table: String) -> Set<String> {
+        var names = Set<String>()
+        try? query("PRAGMA table_info('\(table.replacingOccurrences(of: "'", with: "''"))')") { names.insert($0.text(1)) }
+        return names
     }
 
     func hasTable(_ name: String) -> Bool {

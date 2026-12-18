@@ -14,6 +14,8 @@ struct ImportPage: View {
     @State private var kinds: Set<ImportKind> = Set(ImportKind.allCases)
     @State private var phase: Phase = .idle
     @State private var fileImportStatus: String?
+    @State private var fileOutcome: ImportOutcome?
+    @State private var importingFile = false
     @State private var bookmarksStatus: String?
 
     private enum Phase: Equatable {
@@ -25,10 +27,10 @@ struct ImportPage: View {
     private let columns = [GridItem(.adaptive(minimum: 104, maximum: 140), spacing: 10)]
 
     var body: some View {
-        SettingsPage(title: "Import", subtitle: "Bring your history, bookmarks and spaces over from another browser.") {
+        SettingsPage(title: "Import", subtitle: "Bring your history, bookmarks, passwords and spaces over from another browser.") {
             SettingsGroup(title: "Browser") {
                 if sources.isEmpty {
-                    SettingsRow(title: "No other browsers found", detail: "Tuff looks for Safari, Chrome, Arc, Zen, Firefox, Edge, Brave, Dia, Vivaldi and Opera.", symbol: "magnifyingglass")
+                    SettingsRow(title: "No other browsers found", detail: "Tuff looks for Safari, Chrome, Arc, Zen, Firefox, Edge, Brave, Dia, Vivaldi, Opera, Comet, Helium, Waterfox, LibreWolf and more. You can still import a file below.", symbol: "magnifyingglass")
                 } else {
                     LazyVGrid(columns: columns, spacing: 10) {
                         ForEach(sources) { source in
@@ -51,7 +53,7 @@ struct ImportPage: View {
                     }
                     ForEach(ImportKind.allCases.filter { source.kinds.contains($0) }) { kind in
                         SwitchRow(
-                            title: kind.title,
+                            title: kind.title(for: source),
                             detail: detail(for: kind, source: source),
                             symbol: kind.symbol,
                             isOn: Binding(
@@ -64,6 +66,7 @@ struct ImportPage: View {
                         )
                     }
                     importRow(source)
+                    if source.engine == .safari { safariExportRow(source) }
                 }
             }
 
@@ -101,16 +104,20 @@ struct ImportPage: View {
             }
 
             SettingsGroup(
-                title: "Passwords & Cookies from File",
-                footer: "On macOS, Chrome, Safari, Brave, Edge and Firefox encrypt saved passwords and (for Chromium/Safari) cookies inside macOS Keychain or protected containers. Export a CSV of passwords from your other browser, or a Netscape cookies.txt file, to import them here."
+                title: "From a File",
+                footer: "Safari’s File › Export Browsing Data… saves a ZIP with its passwords, cards, history and bookmarks. Other browsers and password managers export passwords as a CSV file."
             ) {
                 SettingsRow(
-                    title: "Import passwords from CSV",
-                    detail: "Works with CSV exports from Chrome, Safari, Firefox, Edge, Brave, Arc, 1Password and Bitwarden.",
-                    symbol: "key.fill"
+                    title: "Import an exported file",
+                    detail: "Safari’s export (ZIP), passwords (CSV) from any browser, 1Password or Bitwarden, or history and cards (JSON).",
+                    symbol: "square.and.arrow.down"
                 ) {
-                    Button("Choose CSV…") { importPasswordsCSV() }
-                        .buttonStyle(TuffButtonStyle())
+                    if importingFile {
+                        ProgressView().controlSize(.small)
+                    } else {
+                        Button("Choose File…") { importExport() }
+                            .buttonStyle(TuffButtonStyle())
+                    }
                 }
                 SettingsRow(
                     title: "Import cookies from file",
@@ -120,8 +127,15 @@ struct ImportPage: View {
                     Button("Choose File…") { importCookiesFile() }
                         .buttonStyle(TuffButtonStyle())
                 }
-                if let fileImportStatus {
-                    SettingsRow(title: fileImportStatus, symbol: "checkmark.circle.fill")
+                switch fileOutcome {
+                case .done(let text)?:
+                    SettingsRow(title: text, symbol: "checkmark.circle.fill")
+                case .failed(let text, _)?:
+                    SettingsRow(title: "Couldn’t import", detail: text, symbol: "exclamationmark.triangle.fill")
+                case nil:
+                    if let fileImportStatus {
+                        SettingsRow(title: fileImportStatus, symbol: "checkmark.circle.fill")
+                    }
                 }
             }
         }
@@ -162,6 +176,23 @@ struct ImportPage: View {
         }
     }
 
+    /// Safari's passwords and cards only leave through its own export.
+    private func safariExportRow(_ source: BrowserSource) -> some View {
+        SettingsRow(
+            title: "Passwords & cards",
+            detail: "Safari keeps these in iCloud Keychain, out of other apps’ reach. In Safari, choose File › Export Browsing Data…, then choose the ZIP it saves.",
+            symbol: "key"
+        ) {
+            if let app = source.appURL {
+                Button("Open Safari") { NSWorkspace.shared.open(app) }
+                    .buttonStyle(TuffButtonStyle())
+            }
+            Button("Choose Export…") { importExport() }
+                .buttonStyle(TuffButtonStyle())
+                .disabled(importingFile)
+        }
+    }
+
     private func detail(for kind: ImportKind, source: BrowserSource) -> String {
         switch kind {
         case .history:
@@ -169,8 +200,17 @@ struct ImportPage: View {
             return "Up to the \(limit) most recent pages, for the History page\(MenuShortcuts.keys(#selector(AppDelegate.showHistory(_:))).map { " (\($0))" } ?? "") and command bar suggestions."
         case .bookmarks:
             return "Added to your bookmarks, folders and all: the bookmarks bar on Tuff’s bar, other bookmarks in folders at its end. Pages you’ve already bookmarked aren’t added twice."
+        case .passwords:
+            return source.engine == .firefox
+                ? "Saved sign-ins, decrypted on this Mac. If \(source.name) has a Primary Password, Tuff asks for it."
+                : "Saved sign-ins. macOS asks for your Mac’s login password once, to let Tuff unlock them."
         case .cookies:
-            return "Active sign-in and site cookies from \(source.name)’s profile, added to “\(state.currentProfile.name)”."
+            return "Cookies, so you stay signed in to sites, added to “\(state.currentProfile.name)”."
+                + (source.engine == .safari ? " Needs Full Disk Access, like the rest of Safari’s data." : "")
+        case .autofill:
+            return source.engine == .firefox
+                ? "Saved addresses. \(source.name) locks its cards to itself, so add those in Settings › Passwords."
+                : "Saved addresses and payment cards. Cards come without their security code: Tuff never keeps one."
         case .spaces:
             return source.id == "arc"
                 ? "Each Arc space becomes a space with its pinned tabs and folders. Favorites join your favorites grid."
@@ -183,14 +223,12 @@ struct ImportPage: View {
         if source.engine == .safari {
             lines.append("Safari keeps its data private: Tuff needs Full Disk Access (System Settings › Privacy & Security) to read it.")
         }
-        lines.append("Tuff reads copies and never changes \(source.name)’s data. Spaces and cookies are added to the “\(state.currentProfile.name)” profile.")
+        if source.engine == .chromium, source.kinds.contains(where: \.needsChromiumKey) {
+            lines.append("\(source.name) encrypts passwords, cookies and cards with a key in your Keychain. When macOS asks for your login password, choose Allow.")
+        }
+        lines.append("Tuff reads copies and never changes \(source.name)’s data. Everything goes into the “\(state.currentProfile.name)” profile.")
         if settings.privacy.clearHistoryOnQuit {
             lines.append("“Clear history when Tuff quits” is on, so imported history is removed when you quit.")
-        }
-        if source.engine == .firefox {
-            lines.append("Passwords are encrypted by \(source.name) and can be imported below from a CSV export.")
-        } else {
-            lines.append("Passwords and cookies are encrypted by \(source.name) on macOS; import passwords from a CSV export below.")
         }
         return lines.joined(separator: " ")
     }
@@ -223,13 +261,30 @@ struct ImportPage: View {
         guard !chosen.isEmpty else { return }
         withAnimation(Motion.snappy) { phase = .importing }
         Task { @MainActor in
-            let outcome = await BrowserImporter.run(source, profile: profile, kinds: chosen, into: state)
+            let outcome = await BrowserImporter.run(source, profile: profile, kinds: chosen, into: state, host: .settings)
             withAnimation(Motion.snappy) { phase = .finished(outcome) }
         }
     }
 
-    private func importPasswordsCSV() {
-        if let status = Self.importPasswordsCSV(into: state) { fileImportStatus = status }
+    /// Asks for an exported file (Safari's ZIP, a CSV, JSON or HTML) and imports what it holds.
+    private func importExport() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.zip, .commaSeparatedText, .json, .html, .folder]
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.message = "Choose Safari’s export (a ZIP), or a passwords CSV from another browser or password manager."
+        guard panel.runModal() == .OK, let url = panel.url, !importingFile else { return }
+        withAnimation(Motion.snappy) {
+            importingFile = true
+            fileOutcome = nil
+        }
+        Task { @MainActor in
+            let outcome = await BrowserImporter.runExport(url, into: state)
+            withAnimation(Motion.snappy) {
+                fileOutcome = outcome
+                importingFile = false
+            }
+        }
     }
 
     /// Asks for a CSV export of passwords and adds them to the current profile's. Says what it
@@ -255,12 +310,14 @@ struct ImportPage: View {
               let text = try? String(contentsOf: url, encoding: .utf8) else { return }
         let parsed = BrowserImporter.parseNetscapeCookies(text)
         guard !parsed.isEmpty else {
+            fileOutcome = nil
             fileImportStatus = "No active cookies found in \(url.lastPathComponent)."
             return
         }
         let targetProfile = state.currentProfile
         Task { @MainActor in
             let added = await BrowserImporter.applyCookies(parsed, to: targetProfile)
+            fileOutcome = nil
             fileImportStatus = "Imported \(added) \(added == 1 ? "cookie" : "cookies") into “\(targetProfile.name)”."
         }
     }

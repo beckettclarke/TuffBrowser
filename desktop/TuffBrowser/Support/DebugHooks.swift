@@ -182,16 +182,27 @@ enum DebugHooks {
                 state.bookmarkCurrentPage()
             }
         case "import":
-            // import <browser id> [history,bookmarks,spaces] — e.g. "import zen spaces"
+            // import <browser id> [history,bookmarks,passwords,cookies,autofill,spaces] — e.g. "import zen spaces";
+            // import file <path> — a Safari export ZIP, passwords CSV, bookmarks HTML or history JSON
             let words = argument.split(separator: " ").map(String.init)
-            if let source = BrowserImporter.known.first(where: { $0.id == words.first }),
+            if words.first == "file", words.count > 1 {
+                let path = words.dropFirst().joined(separator: " ")
+                do {
+                    let bundle = try BrowserImporter.readExport(URL(fileURLWithPath: path))
+                    let summary = MainActor.assumeIsolated { BrowserImporter.apply(bundle, to: state) }
+                    log("import file \(path) history=\(bundle.history?.count ?? 0) bookmarks=\(bundle.bookmarks?.count ?? 0) "
+                        + "logins=\(bundle.logins?.count ?? 0) cards=\(bundle.autofill?.cards.count ?? 0) — \(summary.text)")
+                } catch {
+                    log("import file: \(ImportProblem(error))")
+                }
+            } else if let source = BrowserImporter.known.first(where: { $0.id == words.first }),
                let profile = BrowserImporter.profiles(for: source).first {
                 let kinds = words.count > 1
                     ? Set(words[1].split(separator: ",").compactMap { ImportKind(rawValue: String($0)) })
                     : Set(source.kinds)
                 let started = Date()
                 let bundle = BrowserImporter.read(source, profile: profile, kinds: kinds)
-                let summary = MainActor.assumeIsolated { BrowserImporter.apply(bundle, from: source, to: state) }
+                let summary = MainActor.assumeIsolated { BrowserImporter.apply(bundle, to: state) }
                 log("import \(source.id) profile=\(profile.name) took=\(String(format: "%.2f", Date().timeIntervalSince(started)))s "
                     + "problems=\(bundle.problems) — \(summary.text)")
             } else {
