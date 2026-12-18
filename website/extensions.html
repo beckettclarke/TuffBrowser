@@ -60,7 +60,9 @@
         <p>Open an extension’s store page in Tuff and choose <strong>Add to Tuff</strong>. Review what it can access before you add it.</p>
         <details>
           <summary>Have a link or a local copy?</summary>
-          <p>In Settings → Extensions, paste a store link or a Chrome extension ID. If you’re building an extension, choose Load Unpacked and select its folder.</p>
+          <div>
+            <p>In Settings → Extensions, paste a store link or a Chrome extension ID. If you’re building an extension, choose Load Unpacked and select its folder.</p>
+          </div>
         </details>
       </div>
       <a class="shot permissions" href="assets/shots/extension-prompt.webp"><img loading="lazy" width="1640" height="920" src="assets/shots/extension-prompt.webp" alt="Tuff asking for permission to add the Dark Reader extension"></a>
@@ -74,15 +76,21 @@
       <div>
         <details>
           <summary>Switching spaces</summary>
-          <p>Extensions run everywhere by default. When you leave the spaces you chose, Tuff unloads the extension and keeps its saved data for next time.</p>
+          <div>
+            <p>Extensions run everywhere by default. When you leave the spaces you chose, Tuff unloads the extension and keeps its saved data for next time.</p>
+          </div>
         </details>
         <details>
           <summary>Side panels</summary>
-          <p>Extensions with a Chrome side panel or Firefox sidebar can open alongside the current page. Drag the divider to adjust the width.</p>
+          <div>
+            <p>Extensions with a Chrome side panel or Firefox sidebar can open alongside the current page. Drag the divider to adjust the width.</p>
+          </div>
         </details>
         <details>
           <summary>Desktop apps</summary>
-          <p>Some extensions can connect to their Mac apps. Each app decides which browsers it accepts. For 1Password, look under Settings → Browser → Add Browser in the Mac app.</p>
+          <div>
+            <p>Some extensions can connect to their Mac apps. Each app decides which browsers it accepts. For 1Password, look under Settings → Browser → Add Browser in the Mac app.</p>
+          </div>
         </details>
       </div>
     </section>
@@ -95,12 +103,16 @@
       <div>
         <details>
           <summary>Ad blockers</summary>
-          <p>WebKit reports requests to extensions after sending them. Blockers that depend on <code>webRequestBlocking</code>, including full uBlock Origin, can’t stop those requests in Tuff. Tuff has its own ad blocker.</p>
+          <div>
+            <p>WebKit reports requests to extensions after sending them. Blockers that depend on <code>webRequestBlocking</code>, including full uBlock Origin, can’t stop those requests in Tuff. Tuff has its own ad blocker.</p>
+          </div>
         </details>
         <details>
           <summary>Extension APIs</summary>
-          <p>Tuff adds support for features like downloads and keyboard shortcuts on top of WebKit’s WebExtensions API. Some events and developer tools have limited support.</p>
-          <a class="next" href="https://github.com/beckettclarke/TuffBrowser#extension-compatibility">Read compatibility notes <svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h16m-7-7 7 7-7 7"/></svg></a>
+          <div>
+            <p>Tuff adds support for features like downloads and keyboard shortcuts on top of WebKit’s WebExtensions API. Some events and developer tools have limited support.</p>
+            <a class="next" href="https://github.com/beckettclarke/TuffBrowser#extension-compatibility">Read compatibility notes <svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h16m-7-7 7 7-7 7"/></svg></a>
+          </div>
         </details>
         <a class="next" href="privacy.html">See Tuff’s privacy controls <svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h16m-7-7 7 7-7 7"/></svg></a>
       </div>

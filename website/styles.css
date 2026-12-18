@@ -251,9 +251,29 @@ details + details { margin-top: 20px }
 p + details { margin-top: 28px }
 summary { display: flex; align-items: center; justify-content: space-between; gap: 18px; min-height: 44px; list-style: none; cursor: pointer; font-size: clamp(18px,1.5vw,22px); font-weight: 550; letter-spacing: -.02em }
 summary::-webkit-details-marker { display: none }
-summary::after { content: "+"; font-size: 26px; color: var(--muted); font-weight: 400 }
-details[open] summary::after { content: "−" }
+summary::after {
+  content: "";
+  width: 16px;
+  height: 16px;
+  flex: none;
+  color: var(--muted);
+  background: linear-gradient(currentColor, currentColor) center / 100% 2px no-repeat,
+              linear-gradient(currentColor, currentColor) center / 2px 100% no-repeat;
+  transition: background-size .2s, color .2s;
+}
+details[open] summary::after { background-size: 100% 2px, 2px 0 }
 summary:hover::after { color: var(--ink) }
+/* Animate the whole answer as one row, including multi-paragraph answers. */
+@media (prefers-reduced-motion: no-preference) {
+  details::details-content {
+    display: grid;
+    grid-template-rows: 0fr;
+    opacity: 0;
+    transition: grid-template-rows .26s ease, opacity .2s, content-visibility .26s allow-discrete;
+  }
+  details[open]::details-content { grid-template-rows: 1fr; opacity: 1 }
+  details > div { min-height: 0; overflow: clip; display: flow-root }
+}
 .chapter details p { font-size: 17px; margin-top: 10px; line-height: 1.6 }
 code { font-size: .92em; overflow-wrap: anywhere }
 @media (max-width: 880px) {
