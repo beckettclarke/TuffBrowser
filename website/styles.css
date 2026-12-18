@@ -170,6 +170,7 @@ dialog :is(a,button):is(:hover,:focus-visible) { background: var(--line) }
 }
 .sidebar-detail img { width: 298%; max-width: none; margin: 0 0 0 2% }
 details { border-bottom: 1px solid var(--line); padding: 0 0 20px }
+details[id] { scroll-margin-top: 20vh }
 details + details { margin-top: 20px }
 p + details { margin-top: 28px }
 summary { display: flex; align-items: center; justify-content: space-between; gap: 18px; min-height: 44px; list-style: none; cursor: pointer; font-size: clamp(18px,1.5vw,22px); font-weight: 550; letter-spacing: -.02em }

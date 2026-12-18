@@ -123,6 +123,14 @@ document.querySelectorAll('a[href^="assets/shots/"]').forEach(link => {
   });
 });
 
+// A direct link to a feature should reveal its explanation immediately.
+function openLinkedDetails() {
+  const target = document.getElementById(location.hash.slice(1));
+  if (target instanceof HTMLDetailsElement) target.open = true;
+}
+openLinkedDetails();
+window.addEventListener('hashchange', openLinkedDetails);
+
 const tour = document.querySelector('.tour');
 if (tour) {
   const title = tour.querySelector('h1');
@@ -136,12 +144,15 @@ if (tour) {
     'reader-mode': ['Just the article.', 'Switch to Reader on a supported page to set aside the menus and sidebars and focus on the text.', 'An article about the solar system in dark Reader mode'],
     'hero-horizontal': ['Tabs on top.', 'Prefer a familiar tab strip? Move your tabs above the page and keep the bookmarks bar within reach.', 'Tuff with horizontal tabs above the address bar']
   };
+  function showPreview(button) {
+    const key = button.dataset.shot;
+    for (const item of controls) item.setAttribute('aria-pressed', String(item === button));
+    [title.textContent, lead.textContent, image.alt] = previews[key];
+    image.src = shot.href = 'assets/shots/' + key + '.webp';
+  }
+  const initialView = new URLSearchParams(location.search).get('view');
   for (const button of controls) {
-    button.addEventListener('click', () => {
-      const key = button.dataset.shot;
-      for (const item of controls) item.setAttribute('aria-pressed', String(item === button));
-      [title.textContent, lead.textContent, image.alt] = previews[key];
-      image.src = shot.href = 'assets/shots/' + key + '.webp';
-    });
+    if (button.dataset.shot === initialView) showPreview(button);
+    button.addEventListener('click', () => showPreview(button));
   }
 }

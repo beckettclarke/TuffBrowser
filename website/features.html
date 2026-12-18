@@ -75,7 +75,10 @@
         <details>
           <summary>What can Mods do?</summary>
           <p>Open Settings → Mods to add a music player to the sidebar, hide cookie banners or send links from a particular app straight to a space.</p>
-          <p>Turn on DuckDuckGo Bangs and try <code>!w solar system</code> in the command bar to search Wikipedia directly.</p>
+        </details>
+        <details id="bangs">
+          <summary>Search with DuckDuckGo Bangs</summary>
+          <p>Turn on DuckDuckGo Bangs in Settings → Mods. Type <code>!w solar system</code> in the command bar to search Wikipedia directly, or create a shortcut for a site you use often.</p>
         </details>
       </div>
       <a class="shot" href="assets/shots/settings-theme.webp"><img width="860" height="640" loading="lazy" src="assets/shots/settings-theme.webp" alt="Tuff theme settings for window style, texture and space colours"></a>
@@ -92,13 +95,21 @@
           <summary>Mark up a PDF</summary>
           <p>Highlight a paragraph, add a note or draw a signature. Save a copy and your marks travel with the file.</p>
         </details>
-        <details>
+        <details id="web-apps">
           <summary>Install a site as an app</summary>
-          <p>Choose File → Install Page as App to give a site its own window, Dock icon and notifications.</p>
+          <p>Choose File → Install Page as App to give a site its own window, Dock icon and notifications. You can install progressive web apps (PWAs) and ordinary websites this way.</p>
         </details>
-        <details>
-          <summary>Pick up a download later</summary>
-          <p>Pause a large file and resume it even after quitting Tuff when the server supports it. Tuff also opens torrent files and magnet links.</p>
+        <details id="downloads">
+          <summary>Manage large downloads</summary>
+          <p>Queue files and set a speed limit in Downloads. When the server supports it, Tuff uses several connections for one file and lets you resume a download after quitting.</p>
+        </details>
+        <details id="torrents">
+          <summary>Download torrents in Tuff</summary>
+          <p>Open a magnet link or a torrent file in a regular window. Tuff’s built-in BitTorrent client puts it alongside your other downloads. Seeding is off by default.</p>
+        </details>
+        <details id="file-viewers">
+          <summary>Read Markdown and JSON</summary>
+          <p>Open a Markdown file to see formatted headings, tables and code. Explore JSON as a collapsible tree, filter its contents or copy the path to a value.</p>
         </details>
         <details>
           <summary>Free up memory</summary>
