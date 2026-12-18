@@ -86,10 +86,8 @@ p { color: var(--muted); text-wrap: pretty }
 .window { display: block; width: min(94.5%, 1289px); margin: 30px auto 0; cursor: zoom-in }
 .window img { width: 100% }
 .directory { display: grid; grid-template-columns: 1fr 1fr; padding-block: clamp(72px, 8vw, 116px); gap: 24px }
-.directory a:has(h3) { display: grid; grid-template-columns: auto 32px; gap: 10px 24px; padding-block: 30px; border-bottom: 1px solid var(--line) }
+.directory a:not(.btn) { display: grid; grid-template-columns: auto 32px; gap: 10px 24px; padding-block: 30px; border-bottom: 1px solid var(--line) }
 .directory a:first-child { padding-top: 6px }
-.directory .next { margin-top: 12px; color: var(--muted) }
-.directory .next:hover { color: var(--ink) }
 .directory p { font-size: 18px; max-width: 28em }
 .directory h3 ~ svg { grid-column: 2; grid-row: 1 / 3; align-self: center; width: 26px; height: 26px }
 footer { border-top: 1px solid var(--line) }
@@ -252,4 +250,11 @@ code { font-size: .92em; overflow-wrap: anywhere }
     .nav nav { display: flex; justify-content: space-between; background: none; padding-block: 0; font-size: 14px }
     .hero { padding-top: 160px }
   }
+}
+.directory .app-icon { margin: 0 0 24px }
+.directory h2 + p { margin-top: 14px }
+.directory .btn { margin-top: 26px; background: var(--ink); color: var(--ground) }
+.directory .btn:hover { opacity: .9 }
+@media (max-width: 880px) {
+  .directory { gap: 56px }
 }
