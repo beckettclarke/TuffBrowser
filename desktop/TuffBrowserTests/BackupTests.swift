@@ -1,4 +1,5 @@
 import XCTest
+import WebKit
 @testable import Tuff
 
 /// Backup files: password protection, what a backup without open tabs keeps, cookies, and
@@ -93,6 +94,21 @@ final class BackupTests: XCTestCase {
         XCTAssertFalse(BackupSession.include("SessionHistory", items: [.spaces, .history]))
         XCTAssertTrue(BackupSession.include("SessionHistory", items: [.spaces, .tabs, .history]))
         XCTAssertThrowsError(try BackupSession.filtered(Data("bad".utf8), keepTabs: false))
+    }
+
+    @MainActor
+    func testCookieReplacementFinishesBeforeNavigationCanResume() async throws {
+        let profile = Profile(name: "Test", icon: "", privateStore: .nonPersistent())
+        let store = profile.dataStore.httpCookieStore
+        func cookie(_ name: String, _ value: String) throws -> HTTPCookie {
+            try XCTUnwrap(HTTPCookie(properties: [.name: name, .value: value, .domain: "example.com", .path: "/"]))
+        }
+        await store.setCookie(try cookie("account", "old"))
+        await store.setCookie(try cookie("oldOnly", "yes"))
+        let set = BackupCookieSet(profile: profile.id, shared: false, cookies: [BackupCookie(try cookie("account", "new"))])
+        await BackupRestore.replaceCookies([set], in: [profile])
+        let cookies = await store.allCookies()
+        XCTAssertEqual(cookies.map(\.value), ["new"])
     }
 
     func testCookieSurvivesRoundTrip() throws {

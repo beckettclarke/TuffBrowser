@@ -43,8 +43,9 @@ final class AppDelegate: NSObject {
     /// A web app's first page is up (its sign-in cookies are in).
     private var webAppStarted = false
     /// Set when another copy was already running; this one hands over and quits.
-    private var restoreFailure: Error?
     private var runningCopy: NSRunningApplication?
+    private var restoreFailure: Error?
+    private var restoringCookies: [BackupCookieSet]?
     /// Tells extensions (`runtime.onBrowserUpdateAvailable`) when an update of Tuff is ready to install.
     private var updateWatch: AnyCancellable?
 
@@ -56,6 +57,7 @@ final class AppDelegate: NSObject {
     // MARK: Windows
 
     func showMainWindow() {
+        guard restoringCookies == nil else { return }
         if windowController == nil {
             windowController = BrowserWindowController(state: mainState)
         }
@@ -442,6 +444,7 @@ extension AppDelegate: NSApplicationDelegate {
         // A restore from a backup waits for this moment, before anything has read the files it replaces.
         do {
             try BackupRestore.applyPendingFiles()
+            restoringCookies = try BackupRestore.pendingCookies()
         } catch {
             restoreFailure = error
             return
@@ -450,6 +453,14 @@ extension AppDelegate: NSApplicationDelegate {
         #if DEBUG
         LaunchClock.mark("backupChecked")
         #endif
+        if restoringCookies != nil {
+            mainState.prepareRestore()
+            return
+        }
+        startBrowser()
+    }
+
+    @MainActor private func startBrowser() {
         NSApp.mainMenu = MainMenu.build(target: self)
         #if DEBUG
         LaunchClock.mark("menu")
@@ -458,7 +469,9 @@ extension AppDelegate: NSApplicationDelegate {
         #if DEBUG
         LaunchClock.mark("extensions")
         #endif
-        mainState.restore()
+        if restoringCookies == nil { mainState.prepareRestore() }
+        restoringCookies = nil
+        mainState.finishRestore()
         #if DEBUG
         LaunchClock.mark("restored")
         #endif
@@ -469,6 +482,22 @@ extension AppDelegate: NSApplicationDelegate {
             // Quit without saving anything: this copy never loaded the profile.
             exit(0)
         }
+        if let sets = restoringCookies, restoreFailure == nil {
+            Task { @MainActor in
+                do {
+                    try await BackupRestore.applyPendingCookies(sets)
+                    startBrowser()
+                } catch {
+                    restoreFailure = error
+                }
+                finishLaunch()
+            }
+            return
+        }
+        finishLaunch()
+    }
+
+    @MainActor private func finishLaunch() {
         if let restoreFailure {
             // Host the card alone. Building a browser window would open the partial profile.
             let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 640, height: 540),
@@ -528,16 +557,6 @@ extension AppDelegate: NSApplicationDelegate {
             WebAppPasswords.start()
             // After a crash, say so once (and offer the report). Reads files off the main thread.
             CrashReports.checkAfterLaunch()
-        }
-        Task { @MainActor in
-            // Tabs already loading went out without the restored cookies (signed out, or with
-            // the old ones): load them again now that the cookies are in.
-            guard await BackupRestore.applyPendingCookies() else { return }
-            for tab in BrowserState.all.flatMap(\.allTabs) where tab.isAwake {
-                guard let scheme = tab.webView?.url?.scheme?.lowercased() ?? tab.url?.scheme?.lowercased(),
-                      scheme == "http" || scheme == "https" else { continue }
-                tab.reload()
-            }
         }
         #if DEBUG
         LaunchClock.mark("launched")
@@ -626,6 +645,7 @@ extension AppDelegate: NSApplicationDelegate {
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard restoreFailure == nil else { return .terminateNow }
+        guard restoringCookies == nil else { return .terminateCancel }
         if quitConfirmed { return pauseDownloadsThenQuit() }
         // PDFs with marks or a form filled in: Save, Don't Save or Cancel for each first (on its
         // tab), then the quit goes on as usual.

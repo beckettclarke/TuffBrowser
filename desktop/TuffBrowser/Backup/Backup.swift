@@ -728,13 +728,24 @@ enum BackupRestore {
         finishIfDone()
     }
 
-    /// Once profiles exist: puts the backed-up cookies into their profiles' stores. Returns
-    /// whether there were any to put back.
-    @MainActor @discardableResult
-    static func applyPendingCookies() async -> Bool {
-        let file = pending.appendingPathComponent("cookies.json")
-        guard let data = try? Data(contentsOf: file), let sets = try? JSONDecoder().decode([BackupCookieSet].self, from: data) else { return false }
-        let profiles = BrowserState.shared.profiles
+    private static var cookieFile: URL { pending.appendingPathComponent("cookies.json") }
+
+    static func pendingCookies() throws -> [BackupCookieSet]? {
+        guard FileManager.default.fileExists(atPath: cookieFile.path) else { return nil }
+        return try JSONDecoder().decode([BackupCookieSet].self, from: Data(contentsOf: cookieFile))
+    }
+
+    @MainActor
+    static func applyPendingCookies(_ sets: [BackupCookieSet]) async throws {
+        await replaceCookies(sets, in: BrowserState.shared.profiles)
+        // Checkpoint the new session cookies before discarding the restore marker.
+        await withCheckedContinuation { done in SessionCookies.save { done.resume() } }
+        try FileManager.default.removeItem(at: cookieFile)
+        finishIfDone()
+    }
+
+    @MainActor
+    static func replaceCookies(_ sets: [BackupCookieSet], in profiles: [Profile]) async {
         for set in sets {
             let store: WKWebsiteDataStore
             if let profile = profiles.first(where: { $0.id == set.profile }) {
@@ -750,9 +761,6 @@ enum BackupRestore {
             for cookie in restored { await cookieStore.setCookie(cookie) }
             NSLog("Tuff: restored \(restored.count) cookies into \(set.profile)")
         }
-        try? FileManager.default.removeItem(at: file)
-        finishIfDone()
-        return true
     }
 
     private static func finishIfDone(in pending: URL = pending) {

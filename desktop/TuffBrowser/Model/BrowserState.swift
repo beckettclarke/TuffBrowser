@@ -2763,7 +2763,9 @@ final class BrowserState {
         select(tab)
     }
 
-    func restore() {
+    /// Rebuild the session without allowing navigation. Incoming links stay in
+    /// pendingTabs until every profile's cookies are ready.
+    func prepareRestore() {
         guard !restored, !isPrivate, !WebAppMode.isActive else { return }
         let saved = readSession()
         restoreWindow(saved)
@@ -2871,14 +2873,13 @@ final class BrowserState {
             archivedTabs[i].profileID = owners[archivedTabs[i].spaceID]
         }
         if self === Self.shared { HistoryStore.shared.adoptLegacyEntries(profileID: profiles[0].id) }
-        restored = true
-        // Before the first tab wakes, so its page goes out still signed in.
-        if self === Self.shared {
-            SessionCookies.restore(into: profiles)
-        } else {
-            ext?.registerWindow(self)
-        }
+        if self === Self.shared { SessionCookies.restore(into: profiles) }
+    }
 
+    func finishRestore() {
+        guard !restored else { return }
+        restored = true
+        if self !== Self.shared { ext?.registerWindow(self) }
         allTabs.forEach { ext?.didOpen($0) }
         #if DEBUG
         LaunchClock.mark("tabsOpened")
@@ -2910,6 +2911,7 @@ final class BrowserState {
         for tab in visibleSleeping.prefix(24) {
             tab.preloadSessionStateIfNeeded()
         }
+        for (state, _) in restoredWindows { state.finishRestore() }
     }
 
     private func hydrateRestoredFaviconsInBatches() {
