@@ -199,4 +199,55 @@ final class TabStripTests: XCTestCase {
             )
         }
     }
+
+    func testScrollControllerUsesLayerMaskForEdgeFades() throws {
+        let scrollView = NSScrollView(frame: NSRect(x: 0, y: 0, width: 300, height: 36))
+        let doc = NSView(frame: NSRect(x: 0, y: 0, width: 800, height: 36))
+        scrollView.documentView = doc
+
+        let controller = TabStripScrollController()
+        controller.updateMetrics(contentWidth: 800, viewportWidth: 300, animationsEnabled: false)
+        controller.attach(scrollView: scrollView)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+
+        XCTAssertTrue(scrollView.layer?.mask is CAGradientLayer, "Overflowing tab strip should apply a CAGradientLayer mask directly on NSScrollView")
+
+        // Shrink below viewport: no edge fades, mask removed.
+        doc.frame.size.width = 200
+        controller.updateMetrics(contentWidth: 200, viewportWidth: 300, animationsEnabled: false)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        XCTAssertNil(scrollView.layer?.mask, "Non-overflowing tab strip should clear its layer mask")
+    }
+
+    func testWindowMoveLockRefCountsAndRechecks() {
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 300, height: 200),
+            styleMask: [.titled], backing: .buffered, defer: false
+        )
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        XCTAssertTrue(window.isMovable)
+
+        let tokenA = NSObject()
+        let tokenB = NSObject()
+        var bValid = true
+
+        WindowMoveLock.shared.acquire(token: tokenA, for: window)
+        XCTAssertFalse(window.isMovable)
+
+        WindowMoveLock.shared.acquire(token: tokenB, for: window) { bValid }
+        XCTAssertFalse(window.isMovable)
+
+        // Releasing A while B is still held keeps the window unmovable.
+        WindowMoveLock.shared.release(token: tokenA, for: window)
+        XCTAssertFalse(window.isMovable)
+
+        // Recheck while B is valid keeps it unmovable; once invalid, restores movability.
+        WindowMoveLock.shared.recheck()
+        XCTAssertFalse(window.isMovable)
+
+        bValid = false
+        WindowMoveLock.shared.recheck()
+        XCTAssertTrue(window.isMovable)
+    }
 }

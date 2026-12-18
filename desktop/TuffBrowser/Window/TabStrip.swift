@@ -1,4 +1,5 @@
 import Observation
+import QuartzCore
 import SwiftUI
 
 // MARK: - Horizontal layout chrome
@@ -360,13 +361,15 @@ private struct TabStripScrollView<Content: View>: View {
     @ViewBuilder let content: () -> Content
 
     @State private var controller = TabStripScrollController()
-    @State private var fadeLeft = false
-    @State private var fadeRight = false
 
     private var overflows: Bool { contentWidth > viewportWidth + 0.5 }
     private var visibleWidth: CGFloat { overflows ? viewportWidth : min(viewportWidth, contentWidth) }
 
     var body: some View {
+        // Edge fades are applied directly as a `CAGradientLayer` mask on the backing
+        // `NSScrollView` (in `TabStripScrollController`) rather than SwiftUI's `.mask`,
+        // because `.mask` on a `ScrollView` routes hit-testing to `NSHostingView` and
+        // breaks `.onDrag` for tabs inside the strip.
         ScrollView(.horizontal) {
             content()
                 .background(TabStripScrollAttach(controller: controller))
@@ -374,13 +377,6 @@ private struct TabStripScrollView<Content: View>: View {
         .scrollIndicators(.never)
         .scrollDisabled(!overflows)
         .frame(width: max(0, visibleWidth), height: height)
-        .mask {
-            if fadeLeft || fadeRight {
-                TabStripEdgeFade(left: fadeLeft, right: fadeRight)
-            } else {
-                Rectangle()
-            }
-        }
         .background(
             TabStripScrollCatcher(
                 controller: controller,
@@ -420,10 +416,6 @@ private struct TabStripScrollView<Content: View>: View {
     }
 
     private func configureController() {
-        controller.onFadeChange = { left, right in
-            if fadeLeft != left { fadeLeft = left }
-            if fadeRight != right { fadeRight = right }
-        }
         controller.onScrollBegan = { [weak hoverPreview] in
             hoverPreview?.dismiss()
         }
@@ -431,30 +423,11 @@ private struct TabStripScrollView<Content: View>: View {
     }
 }
 
-/// Fades the leading and/or trailing edge of the scrollable tab strip where tabs extend off-screen.
-private struct TabStripEdgeFade: View {
-    let left: Bool
-    let right: Bool
-    var width: CGFloat = 14
-
-    var body: some View {
-        HStack(spacing: 0) {
-            if left {
-                LinearGradient(colors: [.clear, .black], startPoint: .leading, endPoint: .trailing)
-                    .frame(width: width)
-            }
-            Rectangle().fill(.black)
-            if right {
-                LinearGradient(colors: [.black, .clear], startPoint: .leading, endPoint: .trailing)
-                    .frame(width: width)
-            }
-        }
-    }
-}
-
 /// Drives the `NSScrollView` backing SwiftUI's horizontal tab strip `ScrollView`.
 @MainActor
 final class TabStripScrollController {
+    private static let fadeWidth: CGFloat = 14
+
     weak var scrollView: NSScrollView?
     var contentWidth: CGFloat = 0
     var viewportWidth: CGFloat = 0
@@ -465,6 +438,8 @@ final class TabStripScrollController {
     private var fadeLeft = false
     private var fadeRight = false
     private var boundsObserver: NSObjectProtocol?
+    private var frameObserver: NSObjectProtocol?
+    private let fadeMaskLayer = CAGradientLayer()
 
     private enum GestureAxis { case horizontal, vertical }
     private var gestureAxis: GestureAxis?
@@ -490,6 +465,7 @@ final class TabStripScrollController {
     deinit {
         animTimer?.invalidate()
         if let boundsObserver { NotificationCenter.default.removeObserver(boundsObserver) }
+        if let frameObserver { NotificationCenter.default.removeObserver(frameObserver) }
     }
 
     func attach(scrollView: NSScrollView) {
@@ -498,17 +474,29 @@ final class TabStripScrollController {
             NotificationCenter.default.removeObserver(boundsObserver)
             self.boundsObserver = nil
         }
+        if let frameObserver {
+            NotificationCenter.default.removeObserver(frameObserver)
+            self.frameObserver = nil
+        }
         self.scrollView = scrollView
         scrollView.usesPredominantAxisScrolling = false
         scrollView.verticalScrollElasticity = .none
         scrollView.horizontalScrollElasticity = .none
         scrollView.contentView.postsBoundsChangedNotifications = true
+        scrollView.postsFrameChangedNotifications = true
         boundsObserver = NotificationCenter.default.addObserver(
             forName: NSView.boundsDidChangeNotification,
             object: scrollView.contentView,
             queue: .main
         ) { [weak self] _ in
             MainActor.assumeIsolated { self?.syncFades() }
+        }
+        frameObserver = NotificationCenter.default.addObserver(
+            forName: NSView.frameDidChangeNotification,
+            object: scrollView,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.updateFadeMask() }
         }
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
@@ -674,6 +662,43 @@ final class TabStripScrollController {
             fadeLeft = left
             fadeRight = right
             onFadeChange?(left, right)
+        }
+        updateFadeMask()
+    }
+
+    private func updateFadeMask() {
+        guard let scrollView else { return }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+
+        guard fadeLeft || fadeRight, scrollView.bounds.width > 1 else {
+            if scrollView.layer?.mask === fadeMaskLayer {
+                scrollView.layer?.mask = nil
+            }
+            return
+        }
+
+        scrollView.wantsLayer = true
+        let width = scrollView.bounds.width
+        let edge = min(0.45, Double(Self.fadeWidth / width))
+        let clear = NSColor.clear.cgColor
+        let solid = NSColor.black.cgColor
+        fadeMaskLayer.frame = scrollView.bounds
+        fadeMaskLayer.startPoint = CGPoint(x: 0, y: 0.5)
+        fadeMaskLayer.endPoint = CGPoint(x: 1, y: 0.5)
+        if fadeLeft && fadeRight {
+            fadeMaskLayer.colors = [clear, solid, solid, clear]
+            fadeMaskLayer.locations = [0, NSNumber(value: edge), NSNumber(value: 1 - edge), 1]
+        } else if fadeLeft {
+            fadeMaskLayer.colors = [clear, solid]
+            fadeMaskLayer.locations = [0, NSNumber(value: edge)]
+        } else {
+            fadeMaskLayer.colors = [solid, clear]
+            fadeMaskLayer.locations = [NSNumber(value: 1 - edge), 1]
+        }
+        if scrollView.layer?.mask !== fadeMaskLayer {
+            scrollView.layer?.mask = fadeMaskLayer
         }
     }
 
@@ -1016,6 +1041,7 @@ struct StripTab: View {
         .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
         .accessibilityAction { state.select(tab) }
         .tuffContextMenu { SidebarMenus.tab(tab, section: section, state: state) }
+        .preventWindowDrag()
         .onDrag {
             hoverPreview.dismiss()
             state.beginSidebarDrag(tab: tab)
@@ -1283,6 +1309,7 @@ struct CompactStripTab: View {
             .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
             .accessibilityAction { state.select(tab) }
             .tuffContextMenu { SidebarMenus.tab(tab, section: section, state: state) }
+            .preventWindowDrag()
             .onDrag {
                 state.beginSidebarDrag(tab: tab)
                 return NSItemProvider(object: tab.id.uuidString as NSString)
@@ -1355,6 +1382,7 @@ struct StripFolder: View {
             .onHover { hovering = $0 }
             .help(folder.name)
             .tuffContextMenu { SidebarMenus.folder(folder, in: space, state: state) }
+            .preventWindowDrag()
             .onDrag {
                 state.beginSidebarDrag(folder: folder)
                 return NSItemProvider(object: folder.id.uuidString as NSString)
@@ -1518,6 +1546,7 @@ struct SidewaysStripFolder: View {
         .accessibilityAddTraits(.isButton)
         .accessibilityAction { state.toggle(folder) }
         .tuffContextMenu { SidebarMenus.folder(folder, in: space, state: state) }
+        .preventWindowDrag()
         .onDrag {
             state.beginSidebarDrag(folder: folder)
             return NSItemProvider(object: folder.id.uuidString as NSString)

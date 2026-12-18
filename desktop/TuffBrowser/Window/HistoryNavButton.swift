@@ -234,19 +234,22 @@ final class HoldForMenuView: NSView {
 
     private var hovered = false
     private var tracking = false
-    /// The window made unmovable, and whether it was movable before.
-    private var pinned: (window: NSWindow, wasMovable: Bool)?
+    private let moveLockToken = NSObject()
+    private weak var pinnedWindow: NSWindow?
 
     private func pinWindow() {
-        guard pinned == nil, let window else { return }
-        pinned = (window, window.isMovable)
-        window.isMovable = false
+        guard let window else { return }
+        if let existing = pinnedWindow, existing !== window {
+            WindowMoveLock.shared.release(token: moveLockToken, for: existing)
+        }
+        pinnedWindow = window
+        WindowMoveLock.shared.acquire(token: moveLockToken, for: window)
     }
 
     private func unpinWindow() {
-        guard let pinned, !(tracking && window != nil), !hovered else { return }
-        pinned.window.isMovable = pinned.wasMovable
-        self.pinned = nil
+        guard let pinnedWindow, !(tracking && window != nil), !hovered else { return }
+        self.pinnedWindow = nil
+        WindowMoveLock.shared.release(token: moveLockToken, for: pinnedWindow)
     }
 
     override func mouseDown(with event: NSEvent) {

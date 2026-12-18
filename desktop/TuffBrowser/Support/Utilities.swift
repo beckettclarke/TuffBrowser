@@ -451,6 +451,166 @@ struct WindowDragArea: NSViewRepresentable {
     func updateNSView(_ nsView: DragView, context: Context) {}
 }
 
+/// Ref-counted lock that temporarily sets `window.isMovable = false` while the pointer is over
+/// an interactive view inside the title bar (such as a horizontal tab or hold-for-menu button),
+/// so WindowServer and AppKit don't steal drags to move the window. Restores the original
+/// `isMovable` state once every token for that window is released.
+@MainActor
+final class WindowMoveLock {
+    static let shared = WindowMoveLock()
+
+    @MainActor
+    private final class Entry {
+        weak var window: NSWindow?
+        let wasMovable: Bool
+        var tokens: [ObjectIdentifier: () -> Bool] = [:]
+
+        init(window: NSWindow) {
+            self.window = window
+            self.wasMovable = window.isMovable
+        }
+    }
+
+    private var entries: [ObjectIdentifier: Entry] = [:]
+
+    func acquire(token: AnyObject, for window: NSWindow, isValid: @escaping () -> Bool = { true }) {
+        let winID = ObjectIdentifier(window)
+        let entry: Entry
+        if let existing = entries[winID], existing.window === window {
+            entry = existing
+        } else {
+            entry = Entry(window: window)
+            entries[winID] = entry
+        }
+        let wasEmpty = entry.tokens.isEmpty
+        entry.tokens[ObjectIdentifier(token)] = isValid
+        if wasEmpty {
+            window.isMovable = false
+        }
+    }
+
+    func release(token: AnyObject, for window: NSWindow?) {
+        let tokenID = ObjectIdentifier(token)
+        if let window {
+            let winID = ObjectIdentifier(window)
+            guard let entry = entries[winID] else { return }
+            if entry.tokens.removeValue(forKey: tokenID) != nil, entry.tokens.isEmpty {
+                entries.removeValue(forKey: winID)
+                entry.window?.isMovable = entry.wasMovable
+            }
+            return
+        }
+        for (winID, entry) in Array(entries) {
+            if entry.tokens.removeValue(forKey: tokenID) != nil, entry.tokens.isEmpty {
+                entries.removeValue(forKey: winID)
+                entry.window?.isMovable = entry.wasMovable
+            }
+        }
+    }
+
+    /// Drops any tokens whose views are no longer under the pointer (e.g. if AppKit skipped
+    /// `mouseExited` when an `NSDraggingSession` finished elsewhere).
+    func recheck() {
+        for (winID, entry) in Array(entries) {
+            entry.tokens = entry.tokens.filter { $0.value() }
+            if entry.tokens.isEmpty {
+                entries.removeValue(forKey: winID)
+                entry.window?.isMovable = entry.wasMovable
+            }
+        }
+    }
+}
+
+extension View {
+    /// Stops WindowServer and AppKit from turning a drag over this view into a window move
+    /// when the view sits in the window's title bar region.
+    func preventWindowDrag() -> some View {
+        background(PreventWindowDragArea())
+    }
+}
+
+private struct PreventWindowDragArea: NSViewRepresentable {
+    final class TrackerView: NSView {
+        private let lockToken = NSObject()
+        private weak var pinnedWindow: NSWindow?
+
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        override func updateTrackingAreas() {
+            super.updateTrackingAreas()
+            for area in trackingAreas { removeTrackingArea(area) }
+            addTrackingArea(NSTrackingArea(
+                rect: .zero,
+                options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+                owner: self
+            ))
+            syncWithPointer()
+        }
+
+        override func mouseEntered(with event: NSEvent) {
+            pin()
+        }
+
+        override func mouseExited(with event: NSEvent) {
+            unpin()
+        }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if window !== pinnedWindow { unpin() }
+            if window != nil { syncWithPointer() }
+        }
+
+        deinit {
+            let token = lockToken
+            let win = pinnedWindow
+            if win != nil {
+                Task { @MainActor in WindowMoveLock.shared.release(token: token, for: win) }
+            }
+        }
+
+        private var isPointerInside: Bool {
+            guard let window else { return false }
+            let visible = bounds.intersection(visibleRect)
+            guard !visible.isEmpty else { return false }
+            return visible.contains(convert(window.mouseLocationOutsideOfEventStream, from: nil))
+        }
+
+        private func pin() {
+            guard let window else { return }
+            if let existing = pinnedWindow, existing !== window {
+                WindowMoveLock.shared.release(token: lockToken, for: existing)
+            }
+            pinnedWindow = window
+            WindowMoveLock.shared.acquire(token: lockToken, for: window) { [weak self] in
+                guard let self else { return false }
+                if !self.isPointerInside {
+                    self.pinnedWindow = nil
+                    return false
+                }
+                return true
+            }
+        }
+
+        private func unpin() {
+            guard let window = pinnedWindow else { return }
+            pinnedWindow = nil
+            WindowMoveLock.shared.release(token: lockToken, for: window)
+        }
+
+        private func syncWithPointer() {
+            if isPointerInside {
+                pin()
+            } else {
+                unpin()
+            }
+        }
+    }
+
+    func makeNSView(context: Context) -> TrackerView { TrackerView() }
+    func updateNSView(_ nsView: TrackerView, context: Context) {}
+}
+
 /// Small icon button with a soft hover plate and a press squish.
 struct IconButton: View {
     let symbol: String

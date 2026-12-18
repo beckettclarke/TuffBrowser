@@ -1339,6 +1339,7 @@ func endSidebarDrag(_ state: BrowserState) -> Bool {
         state.splitDropTargetID = nil
         state.folderDropTargetID = nil
     }
+    MainActor.assumeIsolated { WindowMoveLock.shared.recheck() }
     return true
 }
 
