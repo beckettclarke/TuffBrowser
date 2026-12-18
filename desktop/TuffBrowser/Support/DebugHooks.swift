@@ -1872,7 +1872,7 @@ enum DebugHooks {
             if let i = Int(argument), state.profiles.indices.contains(i) {
                 let profile = state.profiles[i]
                 log("delprofile \(profile.name) store=\(profile.dataStore.identifier?.uuidString ?? "shared")")
-                state.delete(profile)
+                Task { @MainActor in await state.delete(profile) }
             }
         case "profiles":
             for profile in state.profiles {

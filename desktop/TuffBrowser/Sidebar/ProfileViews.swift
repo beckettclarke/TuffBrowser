@@ -210,7 +210,7 @@ struct ProfileSettingsRow: View {
                 confirmTitle: "Delete Profile", destructive: true,
                 checkbox: "Move passwords, cards and addresses to \(fallback)"
             ))
-            if result.confirmed { state.delete(profile, movingAutofillTo: result.checked ? target.id : nil) }
+            if result.confirmed { await state.delete(profile, movingAutofillTo: result.checked ? target.id : nil) }
         }
     }
 }

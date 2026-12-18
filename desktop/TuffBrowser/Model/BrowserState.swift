@@ -1989,17 +1989,34 @@ final class BrowserState {
     }
 
     /// Deletes a profile: its spaces move to another profile and its favourites are closed.
-    func delete(_ profile: Profile, movingAutofillTo destination: UUID? = nil) {
-        guard profiles.contains(where: { $0 === profile }),
-              let fallback = profiles.first(where: { $0 !== profile }),
-              destination == nil || destination == fallback.id else { return }
+    @MainActor @discardableResult
+    func delete(_ profile: Profile, movingAutofillTo destination: UUID? = nil) async -> Bool {
+        guard let fallback = profiles.first(where: { $0 !== profile }),
+              destination == nil || destination == fallback.id else { return false }
+        // Each window owns its own favourites. Changing the data store can also
+        // rebuild an open PDF in a space that moves to the fallback profile.
+        while true {
+            guard profiles.contains(where: { $0 === profile }),
+                  profiles.first(where: { $0 !== profile }) === fallback else { return false }
+            var pending: (BrowserState, Tab)?
+            for state in isPrivate ? [self] : Self.normalWindows {
+                guard let local = state.profiles.first(where: { $0.id == profile.id }) else { continue }
+                let affected = local.favorites + state.spaces(in: local).flatMap { $0.allPinned + $0.tabs }
+                if let tab = affected.first(where: { $0.pdf?.hasUnsavedChanges == true }) {
+                    pending = (state, tab)
+                    break
+                }
+            }
+            guard let (state, tab) = pending else { break }
+            guard await state.keepPDFChanges(in: [tab], before: "delete the profile") else { return false }
+        }
         let containerInfo = isPrivate ? nil : ExtensionContainers.shared.info(profile)
         for state in isPrivate ? [self] : Self.normalWindows {
             guard let local = state.profiles.first(where: { $0.id == profile.id }) else { continue }
             state.removeProfile(local, fallback: fallback)
         }
         if !isPrivate {
-            MainActor.assumeIsolated { SyncManager.shared.profileDeleted(profile.id) }
+            SyncManager.shared.profileDeleted(profile.id)
             BookmarkStore.shared.moveAll(from: profile.id, to: fallback.id)
             if let destination {
                 PasswordStore.shared.moveAll(from: profile.id, to: destination)
@@ -2013,6 +2030,7 @@ final class BrowserState {
         if !profile.usesSharedStore, !profile.isPrivate { DataStores.removeStore(forProfile: profile.id) }
         ext?.profileDeleted(profile.id)
         if let containerInfo { ExtensionContainers.shared.profileRemoved(containerInfo) }
+        return true
     }
 
     private func removeProfile(_ profile: Profile, fallback: Profile) {

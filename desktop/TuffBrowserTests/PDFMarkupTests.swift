@@ -110,6 +110,30 @@ final class PDFMarkupTests: XCTestCase {
         XCTAssertTrue(resolved)
     }
 
+    @MainActor
+    func testCancellingFavouritePDFInAnotherWindowPreservesProfileEverywhere() async throws {
+        let first = BrowserState.makeWindow(from: .shared)
+        first.profiles = [Profile(name: "Work", icon: "star"), Profile(name: "Home", icon: "house")]
+        first.currentSpace.profileID = first.profiles[0].id
+        let second = BrowserState.makeWindow(from: first)
+        defer { first.tearDownAll(); second.tearDownAll() }
+        let url = try file()
+        let tab = Tab(url: url)
+        tab.browser = second
+        second.profiles[0].favorites = [tab]
+        second.currentSpace.selectedTabID = tab.id
+        let viewer = viewer(for: url)
+        tab.pdf = viewer
+        viewer.tab = tab
+        viewer.mark(try select("quick brown fox", in: viewer), style: .highlight, color: .yellow)
+        let removed = await first.delete(first.profiles[0])
+        XCTAssertFalse(removed)
+        XCTAssertEqual(first.profiles.count, 2)
+        XCTAssertEqual(second.profiles.count, 2)
+        XCTAssertTrue(second.profiles[0].favorites.first === tab)
+        XCTAssertTrue(viewer.hasUnsavedChanges)
+    }
+
     func testMarksAreWrittenAsAnnotationsAndReadBack() throws {
         let original = try file()
         let viewer = viewer(for: original)

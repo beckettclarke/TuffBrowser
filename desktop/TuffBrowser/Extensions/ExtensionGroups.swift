@@ -358,7 +358,9 @@ final class ExtensionContainers {
                   self.browser.profiles.first(where: { $0 !== profile }) === target else {
                 return fail(Failure("The profile was not removed."))
             }
-            self.browser.delete(profile, movingAutofillTo: result.checked ? target.id : nil)
+            guard await self.browser.delete(profile, movingAutofillTo: result.checked ? target.id : nil) else {
+                return fail(Failure("The profile was not removed."))
+            }
             finish(info)
         }
     }
