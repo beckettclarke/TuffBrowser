@@ -1,5 +1,64 @@
 import AppKit
 
+/// Zen has one layout per device. Combine the normal windows for the wire, but
+/// remember which window owns each space and favourite when applying a remote edit.
+struct WindowSidebars {
+    let windows: [BrowserState]
+    private(set) var snapshot = SidebarSnapshot()
+    private var spaceOwner: [UUID: Int] = [:]
+    private var favoriteOwner: [UUID: Int] = [:]
+
+    init(_ states: [BrowserState] = BrowserState.all) {
+        windows = states.filter { !$0.isPrivate && $0.restored }
+        var profiles: [UUID: Int] = [:]
+        for (index, window) in windows.enumerated() {
+            let local = window.sidebarSnapshot()
+            for profile in local.profiles {
+                for tab in profile.favorites { favoriteOwner[tab.id] = index }
+                if let i = profiles[profile.id] {
+                    snapshot.profiles[i].favorites += profile.favorites
+                } else {
+                    profiles[profile.id] = snapshot.profiles.count
+                    snapshot.profiles.append(profile)
+                }
+            }
+            for space in local.spaces { spaceOwner[space.id] = index }
+            snapshot.spaces += local.spaces
+        }
+    }
+
+    func sameLayout(as other: WindowSidebars) -> Bool {
+        windows.elementsEqual(other.windows, by: { $0 === $1 })
+            && spaceOwner == other.spaceOwner && favoriteOwner == other.favoriteOwner
+            && snapshot.sameLayout(as: other.snapshot)
+    }
+
+    /// New remote spaces and favourites start in the main window. Existing items
+    /// stay in their own windows even when the server reorders the combined layout.
+    func distribute(_ plan: SidebarSnapshot) -> [(BrowserState, SidebarSnapshot)] {
+        var plans = Array(repeating: SidebarSnapshot(), count: windows.count)
+        guard !plans.isEmpty else { return [] }
+        for space in plan.spaces { plans[spaceOwner[space.id] ?? 0].spaces.append(space) }
+        for profile in plan.profiles {
+            var empty = profile
+            empty.favorites = []
+            for index in plans.indices { plans[index].profiles.append(empty) }
+            let i = plans[0].profiles.count - 1
+            for tab in profile.favorites {
+                plans[favoriteOwner[tab.id] ?? 0].profiles[i].favorites.append(tab)
+            }
+        }
+        for index in plans.indices where plans[index].spaces.isEmpty {
+            // The server removed this window's last space. Leave a usable blank
+            // space instead of retaining the deleted one or copying another window.
+            let window = windows[index]
+            plans[index].spaces = [.init(id: UUID(), name: "Home", icon: "bookmark.fill",
+                                         colorHex: Space.palette[0], profile: window.currentProfile.id, pinned: [], tabs: [])]
+        }
+        return Array(zip(windows, plans))
+    }
+}
+
 /// Sidebar sync on the live window: reading its spaces, tabs and favourites, and making them
 /// match what the server has (`SidebarSync.plan`).
 extension BrowserState {

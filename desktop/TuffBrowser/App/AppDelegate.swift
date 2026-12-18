@@ -105,7 +105,7 @@ final class AppDelegate: NSObject {
             state.tearDownAll()
             self?.additionalControllers.removeAll { $0 === controller }
             if !state.isPrivate {
-                self?.mainState.scheduleSave(sidebar: false)
+                self?.mainState.scheduleSave()
             } else if self?.additionalControllers.contains(where: { $0.state.isPrivate }) != true {
                 SitePermissions.shared.forgetIncognito()
                 SiteSettings.shared.forgetIncognito()

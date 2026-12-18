@@ -378,7 +378,7 @@ final class SyncManager {
     private func sidebarSaved(dirty: Bool) {
         guard dirty, account != nil, !applying, isEnabled(.spaces), !skipped.contains(.spaces), let memory = state.sidebar,
               !memory.mirror.isEmpty, let profile = state.profileID else { return }
-        let snapshot = BrowserState.shared.sidebarSnapshot()
+        let snapshot = WindowSidebars().snapshot
         let options = SidebarSync.Options(syncProfile: profile, includeTabs: includesOpenTabs)
         let cached = sidebarCache
         let previous = memory.local
@@ -1377,26 +1377,31 @@ final class SyncManager {
         // applying it closes every tab it doesn't list. So the sidebar is looked at again right
         // before applying, with no wait in between: if the user changed it meanwhile, plan again.
         var prepared: SpacesWork
+        var plans: [(BrowserState, SidebarSnapshot)] = []
         var attempts = 0
         while true {
-            let current = browser.sidebarSnapshot()
-            let iconImages = browser.allTabs.reduce(into: [UUID: NSImage]()) { result, tab in
+            let current = WindowSidebars()
+            let iconImages = current.windows.flatMap(\.allTabs).reduce(into: [UUID: NSImage]()) { result, tab in
                 if let image = tab.favicon { result[tab.id] = image }
             }
             prepared = try await Self.prepareSpaces(
-                session, records: records, current: current, memory: savedMemory, options: options,
+                session, records: records, current: current.snapshot, memory: savedMemory, options: options,
                 lastSync: progress.lastSync, cached: sidebarCache, iconImages: iconImages
             )
             guard browser.restored, !browser.spaces.isEmpty else { return }
             try checkProfile(profile)
-            if browser.sidebarSnapshot().sameLayout(as: current) {
-                if let plan = prepared.plan, let tab = browser.editedPDFsAtRisk(in: plan, includeTabs: options.includeTabs).first {
-                    // Cancel leaves the server changes pending. Never advance the cursor
-                    // or upload a diff against a layout the user declined to apply.
-                    guard await browser.keepPDFChanges(in: [tab], before: "apply synced spaces") else { return }
+            if WindowSidebars().sameLayout(as: current) {
+                plans = prepared.plan.map(current.distribute) ?? []
+                // Preflight every window before changing any. Cancel keeps the
+                // incoming edits pending without advancing the collection cursor.
+                let pending = plans.lazy.compactMap { window, plan -> (BrowserState, Tab)? in
+                    guard let tab = window.editedPDFsAtRisk(in: plan, includeTabs: options.includeTabs).first else { return nil }
+                    return (window, tab)
+                }.first
+                if let (window, tab) = pending {
+                    guard await window.keepPDFChanges(in: [tab], before: "apply synced spaces") else { return }
                     try checkProfile(profile)
                     guard includesOpenTabs == options.includeTabs, isEnabled(.spaces) else { return }
-                    // The user could change the layout or edit another PDF during the prompt.
                     continue
                 }
                 break
@@ -1412,14 +1417,16 @@ final class SyncManager {
         var memory = prepared.memory
         let merge = prepared.merge
 
-        if let plan = prepared.plan {
+        if !plans.isEmpty {
             applying = true
-            browser.applySidebar(plan, includeTabs: options.includeTabs, icons: prepared.icons)
+            for (window, plan) in plans {
+                window.applySidebar(plan, includeTabs: options.includeTabs, icons: prepared.icons)
+            }
             applying = false
         }
         // Tuff's records as of the sync: changes made while uploading are left for the next one
         // (taken later, they'd count as synced without having been sent).
-        let after = browser.sidebarSnapshot()
+        let after = WindowSidebars().snapshot
         // The pairings are kept now, before uploading: the sidebar already uses them, and if the
         // upload fails the next sync would otherwise pair everything again under new IDs and
         // make every space, folder and tab twice. Only the IDs: what was sent isn't recorded

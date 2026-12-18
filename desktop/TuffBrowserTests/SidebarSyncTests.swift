@@ -7,6 +7,41 @@ final class SidebarSyncTests: XCTestCase {
     private let personal = UUID(), school = UUID()
     private var options: SidebarSync.Options { .init(syncProfile: personal, includeTabs: false) }
 
+    @MainActor
+    func testMultiWindowProjectionAndIncomingChangesKeepLocalOwnership() throws {
+        let first = BrowserState.makeWindow(from: .shared)
+        first.profiles = [Profile(id: personal, name: "Personal", icon: "person")]
+        first.currentSpace.profileID = personal
+        let second = BrowserState.makeWindow(from: first)
+        let incognito = BrowserState.makeIncognito()
+        let windows = [first, second, incognito]
+        defer { windows.forEach { $0.tearDownAll() } }
+        for (i, window) in windows.enumerated() {
+            window.profiles[0].favorites = [Tab(url: URL(string: "https://example.org/fav/\(i)"))]
+            window.currentSpace.pinnedItems = [.tab(Tab(url: URL(string: "https://example.org/pin/\(i)")))]
+        }
+        let combined = WindowSidebars(windows)
+        XCTAssertEqual(combined.snapshot.spaces.count, 2)
+        XCTAssertEqual(combined.snapshot.profiles.count, 1)
+        XCTAssertEqual(combined.snapshot.profiles.first?.favorites.count, 2)
+        let favorite = second.profiles[0].favorites[0]
+        let pin = second.currentSpace.pinned[0]
+        var remote = combined.snapshot
+        remote.spaces[1].name = "Renamed"
+        remote.spaces.reverse()
+        remote.profiles[0].favorites.reverse()
+        remote.spaces.append(.init(id: UUID(), name: "New", icon: "star", colorHex: "#123456", profile: personal, pinned: [], tabs: []))
+        for (window, plan) in combined.distribute(remote) {
+            window.applySidebar(plan, includeTabs: false, icons: [:])
+        }
+        XCTAssertEqual(first.spaces.count, 2)
+        XCTAssertEqual(second.spaces.map(\.name), ["Renamed"])
+        XCTAssertTrue(second.currentSpace.pinned.first === pin)
+        XCTAssertTrue(second.profiles[0].favorites.first === favorite)
+        XCTAssertEqual(first.profiles[0].favorites.count, 1)
+        XCTAssertFalse(WindowSidebars(windows).sameLayout(as: combined))
+    }
+
     private func record(_ id: String, _ kind: String, _ data: [String: Any]) -> Record { ["id": id, "kind": kind, "data": data] }
 
     private func zenTab(_ id: String, _ url: String, space: String?, folder: String? = nil, essential: Bool = false, pinned: Bool = true, container: String? = nil) -> Record {

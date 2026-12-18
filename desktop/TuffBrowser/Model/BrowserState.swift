@@ -2630,7 +2630,7 @@ final class BrowserState {
 
     func scheduleSave(sidebar: Bool = true) {
         guard restored, !isPrivate, !WebAppMode.isActive else { return }
-        guard self === Self.shared else { Self.shared.scheduleSave(sidebar: false); return }
+        guard self === Self.shared else { Self.shared.scheduleSave(sidebar: sidebar); return }
         if sidebar { sidebarDirty = true }
         titleSaver.cancel()
         saver.schedule { [weak self] in self?.saveNow() }
