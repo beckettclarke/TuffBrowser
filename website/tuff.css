@@ -215,3 +215,5 @@ code { font-size: .92em; overflow-wrap: anywhere }
 }
 .permissions { overflow: hidden; aspect-ratio: 1.8 }
 .permissions img { max-width: none; width: 250%; margin: -1% 0 0 -75% }
+.privacy .hero .next { margin-top: 22px }
+.privacy .hero .shot { margin-block: 28px }

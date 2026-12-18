@@ -1,249 +1,142 @@
 <!doctype html>
-<html lang="en" data-theme="dark">
+<html lang="en" data-type="software">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Privacy &amp; Sync — Tuff</title>
-  <meta name="description" content="Built-in ad and tracker blocking, private passwords, Firefox and Zen Sync, one-file encrypted backups, and exactly what Tuff sends and where.">
-  <link rel="icon" type="image/png" href="./assets/favicon.png">
-  <script>try{var t=localStorage.getItem('tuff.theme');if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t);}catch(e){}</script>
-  <link rel="stylesheet" href="./styles.css">
-  <script src="./site.js" defer></script>
+  <title>Privacy and Sync · Tuff Browser</title>
+  <meta name="description" content="See how Tuff blocks ads and trackers, keeps profile data separate and handles sync, backups and usage statistics.">
+  <meta name="theme-color" content="#101011">
+  <meta name="page-type" content="software">
+  <meta name="site-kind" content="software">
+  <link rel="canonical" href="https://tuffbrowser.beckettclarke.ca/privacy.html">
+  <link rel="icon" href="assets/favicon.png">
+  <meta property="og:title" content="Privacy and Sync · Tuff Browser">
+  <meta property="og:description" content="See how Tuff blocks ads and trackers, keeps profile data separate and handles sync, backups and usage statistics.">
+  <meta property="og:type" content="website">
+  <meta property="og:image" content="https://tuffbrowser.beckettclarke.ca/assets/shots/tuff-waves.webp">
+  <meta name="twitter:card" content="summary_large_image">
+  <link rel="stylesheet" href="tuff.css">
+  <script src="tuff.js" defer></script>
 </head>
-<body>
-  <header class="site-header">
-    <div class="container header-inner">
-      <a class="brand-link" href="./index.html" aria-label="Tuff home">
-        <span class="brand-tile" aria-hidden="true">
-          <svg viewBox="0 0 175 158" fill="none" xmlns="http://www.w3.org/2000/svg">
-            <path d="M174.69 41.6091C175.073 42.8919 174.113 44.1818 172.774 44.1818H113.122C112.394 44.1818 111.725 44.5766 111.372 45.2128L49.4915 156.938C48.6347 158.485 46.3393 158.24 45.8275 156.548L29.4942 102.522C29.3373 102.003 29.3978 101.443 29.6617 100.969L59.6587 47.1556C60.4018 45.8225 59.438 44.1818 57.9118 44.1818H13.7204C12.8315 44.1818 12.0492 43.5952 11.8003 42.7418L0.0806519 2.56C-0.292681 1.28 0.667318 0 2.00065 0H160.765C161.649 0 162.428 0.580327 162.681 1.42729L174.69 41.6091Z" fill="white"/>
-          </svg>
-        </span>
-        <span>Tuff</span>
-      </a>
-
-      <nav class="nav-links" aria-label="Main navigation">
-        <a class="nav-link" href="./index.html">Overview</a>
-        <a class="nav-link" href="./features.html">Features</a>
-        <a class="nav-link" href="./extensions.html">Extensions</a>
-        <a class="nav-link active" href="./privacy.html">Privacy</a>
-        <a class="nav-link" href="./download.html">Download</a>
+<body class="privacy">
+  <header class="nav">
+    <div class="wrap">
+      <a class="skip-link" href="#top">Skip to content</a>
+      <a class="brand" href="index.html" aria-label="Tuff home"><img src="assets/logo.svg" width="29" height="26" alt="">Tuff</a>
+      <nav id="pages" aria-label="Main">
+        <a href="index.html">Overview</a>
+        <a href="features.html">Features</a>
+        <a href="extensions.html">Extensions</a>
+        <a href="privacy.html" aria-current="page">Privacy</a>
       </nav>
-
-      <div class="header-actions">
-        <button class="icon-trigger cmd-trigger-desktop" type="button" data-open-cmd aria-label="Open command bar">
-          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
-          <span style="font-size:11.5px;color:var(--fg-faint);">⌘K</span>
-        </button>
-        <button class="icon-trigger" type="button" data-theme-toggle aria-label="Switch appearance"></button>
-        <a class="btn btn-sm btn-primary btn-has-hint" href="./downloaded.html?start=1">
-          <span>Download</span>
-          <span class="key-hint" aria-hidden="true">↓</span>
-        </a>
-        <button class="icon-trigger mobile-menu-btn" type="button" data-mobile-menu aria-expanded="false" aria-label="Menu">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
-        </button>
-      </div>
-    </div>
-
-    <div class="mobile-nav" data-mobile-nav>
-      <div class="mobile-nav-list">
-        <a class="nav-link" href="./index.html">Overview</a>
-        <a class="nav-link" href="./features.html">Features</a>
-        <a class="nav-link" href="./extensions.html">Extensions</a>
-        <a class="nav-link active" href="./privacy.html">Privacy</a>
-        <a class="nav-link" href="./download.html">Download</a>
+      <div class="actions">
+        <a class="github" href="https://github.com/beckettclarke/TuffBrowser" aria-label="Tuff on GitHub"><img src="assets/icons/github.svg" width="21" height="21" alt=""></a>
+        <a class="get" href="download.html">Download<svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 16v3a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-3"/></svg></a>
+        <button class="menu" aria-expanded="false" aria-label="Menu" aria-controls="pages"><span></span><span></span></button>
       </div>
     </div>
   </header>
 
-  <main>
-    <section class="page-header page-header-center">
-      <div class="container">
-        <h1 class="page-title">Privacy &amp; Sync</h1>
-        <p class="page-desc">
-          Built-in ad blocking, encrypted local passwords, end-to-end encrypted Firefox and Zen Sync, one-file backups, and exactly what Tuff sends and where.
-        </p>
+  <main id="top">
+    <section class="hero split" data-enter>
+      <div class="wrap">
+        <div>
+          <h1>Privacy in Tuff.</h1>
+          <p class="lead">Tuff blocks ads and trackers as you browse. Decide which sites can keep your data and what to share across devices.</p>
+          <a class="next" href="#usage-statistics">About usage statistics <svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h16m-7-7 7 7-7 7"/></svg></a>
+        </div>
+        <a class="shot" href="assets/shots/settings-privacy.webp"><img width="860" height="640" src="assets/shots/settings-privacy.webp" alt="Privacy and Security settings for history, website data and content blocking"></a>
       </div>
     </section>
 
-    <!-- 1. Ad Blocking & Privacy -->
-    <section class="section section-border">
-      <div class="container">
-        <div class="feature-split">
-          <div class="feature-copy">
-            <p class="feature-eyebrow">Built-in Protection</p>
-            <h2 class="feature-heading">Blocks ads and trackers without slowing pages down</h2>
-            <p class="feature-text">
-              Tuff ships with more than 250,000 ad and tracker rules updated twice a day — including YouTube ad blocking — running natively inside WebKit. Turn it off for a single site anytime from the page menu.
-            </p>
-            <ul class="feature-points">
-              <li><strong>Automatic HTTPS:</strong> upgrades sites to encrypted connections automatically, with an optional HTTPS-Only mode.</li>
-              <li><strong>Private by default:</strong> third-party cookies and unrequested pop-ups are blocked; camera, mic, and location are controlled per site.</li>
-              <li><strong>Autofill stays on your Mac:</strong> addresses and payment cards you save are encrypted on your Mac, like passwords, and a card’s security code is never kept. A site gets one only when you pick it under a form field (a card only on a secure page, after Touch ID or your Mac’s password), and Tuff fills only the fields you can see.</li>
-              <li><strong>On-device translation:</strong> translates pages locally with Apple Translation. Google Translate is used only if you choose it, and then the page’s text goes to Google. Incognito windows always ask first.</li>
-            </ul>
-          </div>
-          <div class="feature-media">
-            <div class="shot-stage">
-              <div class="shot-frame">
-                <img src="./assets/shots/settings-privacy.png" alt="Privacy and Security settings in Tuff">
-              </div>
-            </div>
-          </div>
-        </div>
+    <section class="chapter wrap">
+      <div>
+        <h2>See what’s blocked.</h2>
+        <p>Open the page menu to see how many requests Tuff stopped. If a site breaks, turn blocking off just for that site.</p>
+      </div>
+      <div>
+        <details>
+          <summary>How the blocker works</summary>
+          <p>Tuff turns lists like EasyList and EasyPrivacy into rules that WebKit checks as pages load, including in Incognito. It also uses uBlock Origin Lite rules to hide ads that slip through.</p>
+          <p>In Settings → Privacy &amp; Security, add regional lists or write your own rules using uBlock Origin or Adblock Plus syntax.</p>
+        </details>
+        <details>
+          <summary>Tracking preferences</summary>
+          <p>Turn on Global Privacy Control to ask sites to respect your preference against selling or sharing personal information. This signal is off by default.</p>
+          <p>Settings → Mods also lets you remove tracking parameters from links and hide cookie banners.</p>
+        </details>
+        <details>
+          <summary>Passwords and autofill</summary>
+          <p>Tuff encrypts saved passwords, addresses and payment cards on your Mac, separately for each profile. Confirm with Touch ID or your Mac password before filling a card. Tuff never saves the security code.</p>
+        </details>
+        <details>
+          <summary>Translation</summary>
+          <p>Tuff uses Apple’s Translation framework. You can choose to send page text to Google Translate. In Incognito, Tuff asks first.</p>
+        </details>
       </div>
     </section>
 
-    <!-- 2. Firefox & Zen Sync -->
-    <section class="section section-border">
-      <div class="container">
-        <div class="feature-split reverse">
-          <div class="feature-copy">
-            <p class="feature-eyebrow">Sync</p>
-            <h2 class="feature-heading">Sync with Firefox, Zen, and your other Macs</h2>
-            <p class="feature-text">
-              Sign in with a Mozilla account to sync bookmarks, history, passwords, open tabs, and Zen sidebar spaces. Everything is end-to-end encrypted with your account key.
-            </p>
-            <ul class="feature-points">
-              <li><strong>Send Tab:</strong> right-click any tab to send it straight to your phone or another computer.</li>
-              <li><strong>Switching from Chrome:</strong> bring over your bookmarks and history in one click with Import, and your passwords from a CSV export.</li>
-            </ul>
-          </div>
-          <div class="feature-media">
-            <div class="shot-stage">
-              <div class="shot-frame">
-                <img src="./assets/shots/settings-sync.png" alt="Sync settings in Tuff showing Firefox and Zen Sync">
-              </div>
-            </div>
-          </div>
-        </div>
+    <section class="chapter wrap">
+      <div>
+        <h2>Sync on your terms.</h2>
+        <p>Sign in with a Mozilla account to share bookmarks, history, passwords and open tabs with Firefox, Zen and other Macs running Tuff.</p>
+        <details>
+          <summary>What travels with a space?</summary>
+          <p>When you sync spaces with Zen or another copy of Tuff, your folders, favourites and pinned tabs come along. Extensions stay on your Mac.</p>
+        </details>
+        <details>
+          <summary>Backups on your Mac</summary>
+          <p>In Settings → Backup &amp; Restore, choose what goes into a backup file and whether to encrypt it with a password. Site storage, Sync sign-in and saved PDF signatures stay out of the backup.</p>
+        </details>
       </div>
+      <a class="shot" href="assets/shots/settings-sync.webp"><img width="860" height="640" loading="lazy" src="assets/shots/settings-sync.webp" alt="Sync settings with Mozilla sign-in and the option to import from Chrome"></a>
     </section>
 
-    <!-- 3. Backup & Restore -->
-    <section class="section section-border">
-      <div class="container">
-        <div class="feature-split">
-          <div class="feature-copy">
-            <p class="feature-eyebrow">Backup &amp; Restore</p>
-            <h2 class="feature-heading">Your entire browser in one file</h2>
-            <p class="feature-text">
-              Save your tabs, spaces, bookmarks, passwords, extensions, cookies, and settings into a single <code style="font-family:var(--font-mono);font-size:13.5px;">.tuffbackup</code> file — optionally locked with a password.
-            </p>
-            <ul class="feature-points">
-              <li><strong>Pick what to save:</strong> include all 10 categories or just the ones you want.</li>
-              <li><strong>Safe restore:</strong> restoring keeps a copy of your previous data automatically in case you want to roll back.</li>
-            </ul>
-          </div>
-          <div class="feature-media">
-            <div class="shot-stage">
-              <div class="shot-frame">
-                <img src="./assets/shots/settings-backup.png" alt="Backup and Restore settings in Tuff">
-              </div>
-            </div>
-          </div>
-        </div>
+    <section class="chapter wrap" id="usage-statistics">
+      <div>
+        <h2>Usage statistics.</h2>
+        <p>Sharing is <strong>on by default</strong> in downloaded copies of Tuff. Turn off “Share anonymous usage statistics” on the welcome screen or in Settings → Privacy &amp; Security → Analytics.</p>
+        <p>These counts help measure how many people use Tuff and which settings they choose. They exclude your browsing activity.</p>
       </div>
-    </section>
-    <!-- 4. Usage statistics -->
-    <section class="section section-border" id="usage-statistics">
-      <div class="container">
-        <div class="feature-split reverse">
-          <div class="feature-copy">
-            <p class="feature-eyebrow">Usage Statistics</p>
-            <h2 class="feature-heading">A few anonymous counts, and a switch to stop them</h2>
-            <p class="feature-text">
-              So we know how many people use Tuff and which versions and settings they use, Tuff sends a few anonymous counts to PostHog, an analytics service. It’s on by default in downloaded copies of Tuff. Turn it off in <strong>Settings → Privacy &amp; Security → Analytics</strong>, or on the welcome screen when you first open Tuff.
-            </p>
-            <ul class="feature-points">
-              <li><span><strong>When:</strong> each time Tuff opens, the first time it’s opened or brought to the front on a new day, and the first time it opens after an update.</span></li>
-              <li><span><strong>What:</strong> Tuff’s version, whether it’s a stable or nightly build, the update channel you follow and whether Tuff checks for updates by itself, and your macOS version (like 15.4). When Tuff opens and once a day, also how its main settings are set: switches and choices like tab layout, theme, search engine, ad blocking, HTTPS-Only, history, passwords and translation. Nothing you type in is sent: a custom search engine or user agent is just “custom”.</span></li>
-              <li><span><strong>A random ID:</strong> made on your Mac the first time a count is sent, so that one person opening Tuff five times in a day counts once. It isn’t made from your Mac, your name or any account.</span></li>
-              <li><span><strong>Never sent:</strong> the pages you visit, their addresses or titles, your searches, history, bookmarks, passwords, tabs, Sync account, or your Mac’s hardware or serial number.</span></li>
-              <li><span><strong>Where to:</strong> straight to PostHog’s US server (<code style="font-family:var(--font-mono);font-size:13.5px;">us.i.posthog.com</code>) over HTTPS, without PostHog’s own code and without cookies. Tuff asks PostHog not to build a profile of you and not to work out a location from your connection.</span></li>
-              <li><span><strong>Crash reports:</strong> when Tuff crashes, macOS keeps a report on your Mac. Tuff can show it to you (next time it opens, and in <strong>Settings → About</strong>) but never sends it. If you pick <strong>Report Issue</strong>, Tuff opens a GitHub issue page filled in with the report, with web addresses taken out, and nothing is sent unless you submit it.</span></li>
-              <li><span><strong>Turning it off:</strong> Tuff stops sending counts at once and deletes the random ID from your Mac. Turn it back on and a new ID is made. Counts already sent stay with PostHog.</span></li>
-            </ul>
-          </div>
-          <div class="feature-media">
-            <div class="settings-plate">
-              <div class="settings-row">
-                <span class="settings-row-title">Share anonymous usage statistics</span>
-                <span class="kbd-inline">On by default</span>
-              </div>
-              <div class="settings-row">
-                <span class="settings-row-title">Tuff opens</span>
-                <span class="kbd-inline">app_launched</span>
-              </div>
-              <div class="settings-row">
-                <span class="settings-row-title">First use each day</span>
-                <span class="kbd-inline">daily_active</span>
-              </div>
-              <div class="settings-row">
-                <span class="settings-row-title">First open after an update</span>
-                <span class="kbd-inline">app_updated</span>
-              </div>
-              <div class="settings-row">
-                <span class="settings-row-title">Pages, searches, history</span>
-                <span class="kbd-inline">Never</span>
-              </div>
-            </div>
-          </div>
-        </div>
-      </div>
-    </section>
-
-    <!-- 5. What else Tuff connects to -->
-    <section class="section-sm section-border">
-      <div class="container">
-        <h2 class="feature-heading" style="margin-bottom:20px;">What else Tuff connects to</h2>
-        <div class="grid-2">
-          <div class="quiet-note">
-            <strong>Ad-blocking lists</strong><br>
-            While ad blocking is on, Tuff downloads its lists from the people who make them every 12 hours: EasyList (<code style="font-family:var(--font-mono);font-size:13.5px;">easylist.to</code>), uBlock Origin’s lists and scripts (<code style="font-family:var(--font-mono);font-size:13.5px;">ublockorigin.github.io</code>, <code style="font-family:var(--font-mono);font-size:13.5px;">raw.githubusercontent.com</code>) and Peter Lowe’s list (<code style="font-family:var(--font-mono);font-size:13.5px;">pgl.yoyo.org</code>). The cookie-notice lists in Settings → Mods, and the lists for other languages in Settings → Privacy &amp; Security, are fetched only if you turn them on, each from the project that keeps it.
-          </div>
-          <div class="quiet-note">
-            <strong>Search suggestions</strong><br>
-            As you type in the command bar, Tuff asks your search engine for suggestions, without cookies. Never for anything that looks like an address or a file path, and never in Incognito windows. Turn them off in Settings → Search.
-          </div>
-          <div class="quiet-note">
-            <strong>Bangs</strong><br>
-            The list behind shortcuts like <code style="font-family:var(--font-mono);font-size:13.5px;">!yt</code> is downloaded from DuckDuckGo once a week, and looked up on your Mac. Turn bangs off in Settings → Mods.
-          </div>
-          <div class="quiet-note">
-            <strong>Fraudulent website warnings</strong><br>
-            These use the check built into macOS, the same one Safari uses. It may send a code worked out from a site’s address, not the address itself, to a safe browsing service such as Google’s. Turn it off in Settings → Privacy &amp; Security.
-          </div>
-          <div class="quiet-note">
-            <strong>Updates</strong><br>
-            Tuff checks GitHub for a new version shortly after it opens and then once a day (Settings → About Tuff). Every few hours it asks the Chrome Web Store or Firefox Add-ons whether extensions you installed from them have a new version, unless you turn that off in Settings → Extensions.
-          </div>
-          <div class="quiet-note">
-            <strong>Site icons, translation and Sync</strong><br>
-            Site icons come from the sites themselves, never from an icon service. Translation happens on your Mac unless you choose Google Translate. Sync talks to Mozilla’s servers only after you sign in, and what it stores there is end-to-end encrypted.
-          </div>
-        </div>
+      <div>
+        <details>
+          <summary>What gets sent and when?</summary>
+          <p>Tuff sends a count when it opens, the first time it opens or comes to the front each day, and after an update. This includes the Tuff and macOS versions, stable or nightly build, update channel and automatic update preference.</p>
+          <p>Launch and daily counts include settings such as tab layout, theme, search engine, ad blocking, HTTPS-Only, history, password and translation preferences. Custom search engines and user agents appear as “custom”.</p>
+        </details>
+        <details>
+          <summary>What stays out of these counts?</summary>
+          <p>Page addresses and titles, searches, history, bookmarks, passwords, tabs, typed text, Sync account information and your Mac’s hardware and serial number.</p>
+        </details>
+        <details>
+          <summary>Where do the counts go?</summary>
+          <p>Tuff sends counts directly to PostHog’s US server at <code>us.i.posthog.com</code> over HTTPS. It uses no analytics cookies or PostHog software on your Mac. Tuff asks PostHog to skip user profiles and location lookup.</p>
+        </details>
+        <details>
+          <summary>What happens when I turn sharing off?</summary>
+          <p>Tuff creates a random ID on your Mac so opening the app several times in one day counts as one person. It’s independent of your hardware and accounts.</p>
+          <p>Turning sharing off stops the counts and deletes the ID from your Mac. Previous counts stay with PostHog. Turning sharing back on creates a new ID.</p>
+        </details>
+        <details>
+          <summary>How are crash reports handled?</summary>
+          <p>macOS saves crash reports locally. You can review them in Settings → About. Report Issue opens a prefilled GitHub issue with web addresses removed. Review it before choosing whether to submit.</p>
+        </details>
       </div>
     </section>
   </main>
 
-  <footer class="site-footer">
-    <div class="container footer-inner">
-      <div class="footer-left">
-        <span class="brand-tile" style="width:22px;height:22px;border-radius:6px;" aria-hidden="true">
-          <svg viewBox="0 0 175 158" fill="none" xmlns="http://www.w3.org/2000/svg" style="width:12px;">
-            <path d="M174.69 41.6091C175.073 42.8919 174.113 44.1818 172.774 44.1818H113.122C112.394 44.1818 111.725 44.5766 111.372 45.2128L49.4915 156.938C48.6347 158.485 46.3393 158.24 45.8275 156.548L29.4942 102.522C29.3373 102.003 29.3978 101.443 29.6617 100.969L59.6587 47.1556C60.4018 45.8225 59.438 44.1818 57.9118 44.1818H13.7204C12.8315 44.1818 12.0492 43.5952 11.8003 42.7418L0.0806519 2.56C-0.292681 1.28 0.667318 0 2.00065 0H160.765C161.649 0 162.428 0.580327 162.681 1.42729L174.69 41.6091Z" fill="white"/>
-          </svg>
-        </span>
-        <span>Tuff · macOS 15.4+ · Apple Silicon</span>
-      </div>
-      <div class="footer-links">
-        <a href="./index.html">Overview</a>
-        <a href="./features.html">Features</a>
-        <a href="./extensions.html">Extensions</a>
-        <a href="./download.html">Download</a>
-        <a href="https://github.com/beckettclarke/TuffBrowser" target="_blank" rel="noopener">GitHub</a>
+  <footer>
+    <div class="wrap">
+      <a class="brand" href="index.html"><img src="assets/logo.svg" width="29" height="26" alt="">Tuff</a>
+      <nav aria-label="Footer">
+        <a href="download.html">Download</a>
+        <a href="https://github.com/beckettclarke/TuffBrowser/releases">Release notes</a>
+        <a href="privacy.html#usage-statistics">Usage statistics</a>
+        <a href="https://github.com/beckettclarke/TuffBrowser">GitHub ↗</a>
+      </nav>
+      <div class="tools">
+        <button class="search" aria-label="Search the site">Search <kbd>⌘ K</kbd></button>
+        <button class="theme" aria-label="Switch appearance" title="Switch appearance"><svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path fill="currentColor" d="M12 3a9 9 0 0 0 0 18Z"/></svg></button>
       </div>
     </div>
   </footer>
