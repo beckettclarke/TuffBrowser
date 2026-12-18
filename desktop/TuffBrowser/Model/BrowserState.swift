@@ -262,6 +262,7 @@ final class BrowserState {
 
     /// Closes every tab's web view when an additional window goes away.
     func tearDownAll() {
+        if draggingTab != nil { endSidebarDrag(self) }
         Self.additional.removeAll { $0.state === self }
         handoffActivity?.invalidate()
         MainActor.assumeIsolated { PromptPresenter.withdrawAll(for: self) }
@@ -584,7 +585,7 @@ final class BrowserState {
         scheduleSave()
     }
 
-    private func closeNow(_ tab: Tab, in section: TabSection, wasSelected: Bool, recordClosed: Bool = true) {
+    private func prepareForRemoval(_ tab: Tab) {
         // Pick what each affected space should show next, before the lists change. In a split,
         // the other side takes the whole page.
         for space in spaces where space.selectedTabID == tab.id {
@@ -604,7 +605,10 @@ final class BrowserState {
                 }
             }
         }
+    }
 
+    private func closeNow(_ tab: Tab, in section: TabSection, wasSelected: Bool, recordClosed: Bool = true) {
+        prepareForRemoval(tab)
         switch section {
         case .favorites, .pinned:
             // Pinned tabs never go away; closing one unloads it and sends it home.
@@ -1778,7 +1782,47 @@ final class BrowserState {
 
     // MARK: Sidebar drag & spring-loaded folders
 
+    var incomingTab: Tab? {
+        guard let tab = draggingTab, !tab.isDropPreview, let source = tab.browser, source !== self else { return nil }
+        return tab
+    }
+
+    // Share the drag only. Hovering or cancelling in a different window must leave ownership intact.
+    func receiveTabDrop(to section: TabSection, in space: Space, folder: Folder? = nil,
+                        at index: Int? = nil, selectOnDrop: Bool = true) -> Bool {
+        guard let tab = incomingTab, let source = tab.browser, !isPrivate, !source.isPrivate,
+              source.draggingTab === tab, spaces.contains(where: { $0 === space }),
+              folder == nil || space.folders.contains(where: { $0 === folder }),
+              source.section(of: tab) != nil else { return false }
+        let moving = source.multiSelectedTabs(including: tab)
+        let previous = source.selectedTab
+        for (offset, item) in moving.enumerated() {
+            guard let oldIndex = source.allTabs.firstIndex(where: { $0 === item }) else { continue }
+            source.prepareForRemoval(item)
+            source.profiles.forEach { $0.favorites.removeAll { $0 === item } }
+            source.spaces.forEach { $0.removePinned(item); $0.tabs.removeAll { $0 === item } }
+            item.successorTab = nil
+            item.browser = self
+            move(item, to: section, in: space, folder: folder, at: index.map { $0 + offset })
+            ext?.didMove(item, fromIndex: oldIndex, from: source)
+        }
+        source.multiSelectedTabIDs.removeAll()
+        if previous !== source.selectedTab {
+            source.activateSelection(previous: nil)
+            source.selectionDidChange(from: previous)
+            source.updateWindowTitle()
+        }
+        source.scheduleSave()
+        commandBar = nil
+        window?.makeKeyAndOrderFront(nil)
+        if selectOnDrop { select(tab) }
+        return true
+    }
+
     func beginSidebarDrag(tab: Tab) {
+        if !isPrivate, !tab.isDropPreview {
+            for other in Self.normalWindows where other !== self { other.draggingTab = tab }
+        }
         draggingTab = tab
         startDragCleanupWatch()
     }

@@ -1680,8 +1680,8 @@ final class ExtensionManager: NSObject {
     // MARK: Tab events (browser → extensions)
 
     func didOpen(_ tab: Tab) { controller.didOpenTab(tab) }
-    func didMove(_ tab: Tab, fromIndex: Int) {
-        controller.didMoveTab(tab, from: fromIndex)
+    func didMove(_ tab: Tab, fromIndex: Int, from source: BrowserState? = nil) {
+        controller.didMoveTab(tab, from: fromIndex, in: source.map { windowAdapter(for: $0) })
     }
     func didClose(_ tab: Tab, windowIsClosing: Bool = false) {
         controller.didCloseTab(tab, windowIsClosing: windowIsClosing)

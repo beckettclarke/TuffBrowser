@@ -311,7 +311,7 @@ private struct PageDropCatcher: NSViewRepresentable {
         let paneIndex = self.paneIndex
         let hovered = $hovered
         view.update = { point in
-            guard let point, let tab = state.draggingTab, state.canPlace(tab) else {
+            guard let point, let tab = state.draggingTab, state.incomingTab != nil || state.canPlace(tab) else {
                 if hovered.wrappedValue != nil { hovered.wrappedValue = nil }
                 return false
             }
@@ -322,6 +322,12 @@ private struct PageDropCatcher: NSViewRepresentable {
         view.drop = { point in
             hovered.wrappedValue = nil
             defer { endSidebarDrag(state) }
+            if state.incomingTab != nil {
+                let empty = state.selectedTab == nil
+                guard state.receiveTabDrop(to: .tabs, in: state.currentSpace, at: state.currentSpace.tabs.count,
+                                           selectOnDrop: empty) else { return false }
+                if empty { return true }
+            }
             guard let tab = state.draggingTab, state.canPlace(tab) else { return false }
             state.place(tab, paneIndex: paneIndex(point))
             return true
@@ -895,6 +901,7 @@ final class WebStackView: NSView {
     }
 
     private func detachOutgoing(_ view: NSView) {
+        guard view.superview === self else { return } // Another window may already own the page.
         if let webView = view as? WKWebView, ExtensionDebugger.shared.needsBackgroundHost(webView) {
             ExtensionDebugger.shared.hostInBackground(webView, viewportSize: bounds.size)
         } else {

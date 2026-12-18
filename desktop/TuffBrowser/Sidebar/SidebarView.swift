@@ -1291,6 +1291,10 @@ struct FolderDropDelegate: DropDelegate {
             // The files are still being read; the drop runs again once they're in.
             return true
         }
+        if state.incomingTab != nil {
+            defer { endSidebarDrag(state) }
+            return state.receiveTabDrop(to: .pinned, in: space, folder: folder)
+        }
         if let dragged = state.draggingTab, !folder.tabs.contains(where: { $0 === dragged }) {
             let moving = state.draggedTabs(including: dragged)
             for item in moving {
@@ -1308,6 +1312,12 @@ struct FolderDropDelegate: DropDelegate {
 /// were spring-opened during the drag.
 @discardableResult
 func endSidebarDrag(_ state: BrowserState) -> Bool {
+    if let tab = state.draggingTab, !tab.isDropPreview {
+        for other in BrowserState.all where other !== state && other.draggingTab === tab {
+            other.draggingTab = nil
+            endSidebarDrag(other)
+        }
+    }
     state.cancelSpringOpen()
     state.stopDragCleanupWatch()
     state.closeSpringOpenedFolders()
@@ -1825,6 +1835,13 @@ struct TabDropDelegate: DropDelegate {
             }
             dropEntered(info: info)
         }
+        if state.incomingTab != nil {
+            defer { endSidebarDrag(state) }
+            let after = zone(info) == .after
+            let anchor = after ? (pairedWith ?? target) : target
+            let index = anchor.flatMap { listIDs.firstIndex(of: $0.id) }.map { $0 + (after ? 1 : 0) } ?? listIDs.count
+            return state.receiveTabDrop(to: section, in: space, folder: folder, at: index)
+        }
         let dragged = state.draggingTab
         // Dropped files open first, so a split can show them.
         state.commitFileDrop()
@@ -1879,6 +1896,7 @@ struct TabDropDelegate: DropDelegate {
     }
 
     private func move(_ dragged: Tab, at index: Int) {
+        guard state.incomingTab == nil else { return }
         if dragged.isDropPreview {
             state.placeFileDrop(dragged, at: index, among: listIDs, to: section, in: space, folder: folder)
             return
