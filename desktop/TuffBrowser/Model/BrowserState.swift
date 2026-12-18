@@ -516,6 +516,11 @@ final class BrowserState {
         if tabLayout == .horizontal, let previous, previous !== tab {
             previous.capturePreviewSnapshot()
         }
+        if tabLayout == .horizontal, settings.tabs.horizontalFolderStyle == .sideways,
+           let folder = space.folder(containing: tab), !folder.isOpen {
+            animate { folder.isOpen = true }
+            if !isPrivate { ExtensionTabGroups.shared.folderChanged(folder) }
+        }
         animate(Motion.quick) {
             previous?.lastActive = Date()
             tab.lastActive = Date()

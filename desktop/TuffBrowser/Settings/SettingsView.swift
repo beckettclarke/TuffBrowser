@@ -920,6 +920,16 @@ struct LayoutPage: View {
                 }
             }
 
+            SettingsGroup(title: "Horizontal tabs") {
+                SettingsRow(
+                    title: "Folders open",
+                    detail: "Dropdown opens a menu beneath the folder. Sideways expands its tabs inline in the strip, like Chrome tab groups."
+                ) {
+                    TuffSegmented(selection: $settings.tabs.horizontalFolderStyle, options: HorizontalFolderStyle.allCases) { $0.label }
+                }
+                .disabled(settings.tabs.layout == .vertical && settings.tabs.incognitoLayout == .vertical)
+            }
+
             SettingsGroup(
                 title: "Bookmarks",
                 footer: (MenuShortcuts.keys(#selector(AppDelegate.bookmarkPage(_:))).map { "Bookmark a page with \($0)." } ?? "Bookmark a page from the Bookmarks menu.") + " The vertical layout keeps bookmarks out of sight: find them in the Bookmarks menu, or type part of a name in the command bar."

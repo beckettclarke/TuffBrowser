@@ -399,6 +399,19 @@ enum DebugHooks {
             // folder [name] — new folder holding the selected tab (if any), named at once.
             let folder = state.addFolder(with: state.selectedTab)
             if !argument.isEmpty { state.rename(folder, to: argument) }
+        case "folderstyle":
+            // folderstyle dropdown|sideways — horizontal tab strip folder style.
+            if let value = HorizontalFolderStyle(rawValue: argument) {
+                AppSettings.shared.tabs.horizontalFolderStyle = value
+            }
+        case "foldercolor":
+            // foldercolor <index> <color|none> — sets a folder's colour tint.
+            let parts = argument.split(separator: " ", maxSplits: 1).map(String.init)
+            let folders = state.currentSpace.folders
+            if let first = parts.first, let i = Int(first), folders.indices.contains(i) {
+                let raw = parts.count > 1 ? parts[1] : ""
+                state.setColor(raw == "none" || raw.isEmpty ? nil : raw, for: folders[i])
+            }
         case "foldertoggle":
             // foldertoggle <index>
             let folders = state.currentSpace.folders

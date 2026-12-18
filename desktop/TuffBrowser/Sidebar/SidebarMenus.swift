@@ -303,17 +303,18 @@ enum SidebarMenus {
             items: colorItems
         ))
 
+        let horizontal = state.tabLayout == .horizontal
         items.append(.separator())
         items.append(TuffMenuItem(
-            "Move Up",
-            symbol: "arrow.up",
+            horizontal ? "Move Left" : "Move Up",
+            symbol: horizontal ? "arrow.left" : "arrow.up",
             enabled: space.pinnedItems.first?.id != folder.id
         ) {
             state.move(folder, by: -1)
         })
         items.append(TuffMenuItem(
-            "Move Down",
-            symbol: "arrow.down",
+            horizontal ? "Move Right" : "Move Down",
+            symbol: horizontal ? "arrow.right" : "arrow.down",
             enabled: space.pinnedItems.last?.id != folder.id
         ) {
             state.move(folder, by: 1)

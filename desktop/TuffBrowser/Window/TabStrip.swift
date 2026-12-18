@@ -28,6 +28,7 @@ struct HorizontalChrome: View {
 /// each a separate rounded rectangle that shares out the width left.
 struct TabStrip: View {
     @Environment(BrowserState.self) private var state
+    @Environment(AppSettings.self) private var settings
 
     static let height: CGFloat = 30
     static let gap: CGFloat = 5
@@ -39,6 +40,7 @@ struct TabStrip: View {
         // Worked out once and handed down, as the sidebar does (see `SpacePage`).
         let selectedID = space?.selectedTabID
         let favorites = state.favorites
+        let sidewaysFolders = settings.tabs.horizontalFolderStyle == .sideways
         HStack(spacing: Self.gap) {
             // Room for the traffic lights, which the window controller centres in this row.
             Color.clear.frame(width: state.isFullscreen ? 2 : 70, height: 1)
@@ -47,21 +49,28 @@ struct TabStrip: View {
                 ForEach(favorites) { tab in
                     CompactStripTab(tab: tab, section: .favorites, selected: tab.id == selectedID, space: space)
                 }
-                if !favorites.isEmpty && !space.pinnedItems.isEmpty {
-                    StripSectionDivider()
-                }
-                ForEach(space.pinnedItems) { item in
-                    switch item {
-                    case .tab(let tab):
-                        CompactStripTab(tab: tab, section: .pinned, selected: tab.id == selectedID, space: space)
-                    case .folder(let folder):
-                        StripFolder(folder: folder, space: space, selectedID: selectedID)
+                if sidewaysFolders {
+                    if !favorites.isEmpty {
+                        StripSectionDivider()
                     }
+                    SidewaysStripTabs(space: space, selectedID: selectedID)
+                } else {
+                    if !favorites.isEmpty && !space.pinnedItems.isEmpty {
+                        StripSectionDivider()
+                    }
+                    ForEach(space.pinnedItems) { item in
+                        switch item {
+                        case .tab(let tab):
+                            CompactStripTab(tab: tab, section: .pinned, selected: tab.id == selectedID, space: space)
+                        case .folder(let folder):
+                            StripFolder(folder: folder, space: space, selectedID: selectedID)
+                        }
+                    }
+                    if !favorites.isEmpty || !space.pinnedItems.isEmpty {
+                        StripSectionDivider()
+                    }
+                    RegularStripTabs(space: space, selectedID: selectedID)
                 }
-                if !favorites.isEmpty || !space.pinnedItems.isEmpty {
-                    StripSectionDivider()
-                }
-                RegularStripTabs(space: space, selectedID: selectedID)
             }
         }
         .padding(.leading, 8)
@@ -70,7 +79,103 @@ struct TabStrip: View {
         .frame(maxHeight: .infinity)
         .animation(Motion.snappy, value: space?.tabs.map(\.id))
         .animation(Motion.snappy, value: space?.pinnedItems.map(\.id))
+        .animation(Motion.snappy, value: space?.folders.map(\.isOpen))
+        .animation(Motion.snappy, value: space?.folders.flatMap { $0.tabs.map(\.id) })
         .animation(Motion.snappy, value: favorites.map(\.id))
+        .animation(Motion.snappy, value: sidewaysFolders)
+    }
+}
+
+/// Horizontal strip in Chrome tab-group mode: loose pinned tabs, sideways-expanding folders,
+/// and regular tabs share the flexible width and scroll together when the strip fills up.
+private struct SidewaysStripTabs: View {
+    @Environment(BrowserState.self) private var state
+    let space: Space
+    let selectedID: UUID?
+
+    var body: some View {
+        GeometryReader { geo in
+            let pinnedItems = space.pinnedItems
+            let regularTabs = space.tabs.filter { !$0.isHidden }
+            let hasDivider = !pinnedItems.isEmpty && !regularTabs.isEmpty
+            let layout = measure(availableWidth: geo.size.width, pinnedItems: pinnedItems, regularTabs: regularTabs, hasDivider: hasDivider)
+
+            let row = HStack(spacing: TabStrip.gap) {
+                ForEach(pinnedItems) { item in
+                    switch item {
+                    case .tab(let tab):
+                        CompactStripTab(tab: tab, section: .pinned, selected: tab.id == selectedID, space: space)
+                            .id(tab.id)
+                    case .folder(let folder):
+                        SidewaysStripFolder(folder: folder, space: space, selectedID: selectedID, tabWidth: layout.tabWidth)
+                            .id(folder.id)
+                    }
+                }
+                if hasDivider {
+                    StripSectionDivider()
+                }
+                ForEach(regularTabs) { tab in
+                    StripTab(tab: tab, selected: tab.id == selectedID, space: space)
+                        .frame(width: layout.tabWidth)
+                        .id(tab.id)
+                }
+                NewStripTabButton()
+                // The rest of the row drops a tab at the end of the regular tab list.
+                Color.clear
+                    .frame(width: layout.overflows ? 8 : nil, height: TabStrip.height)
+                    .frame(maxWidth: layout.overflows ? nil : .infinity)
+                    .contentShape(Rectangle())
+                    .onDrop(of: tabDropTypes, delegate: TabDropDelegate(target: nil, section: .tabs, space: space, state: state))
+                    .allowsHitTesting(state.draggingTab != nil)
+            }
+            .frame(height: geo.size.height)
+
+            if layout.overflows {
+                ScrollViewReader { proxy in
+                    ScrollView(.horizontal, showsIndicators: false) { row }
+                        .onChange(of: selectedID) { _, id in
+                            guard let id else { return }
+                            withAnimation(Motion.snappy) { proxy.scrollTo(id) }
+                        }
+                        .onAppear { if let selectedID { proxy.scrollTo(selectedID) } }
+                }
+            } else {
+                row
+            }
+        }
+    }
+
+    private func measure(
+        availableWidth: CGFloat,
+        pinnedItems: [PinnedItem],
+        regularTabs: [Tab],
+        hasDivider: Bool
+    ) -> (tabWidth: CGFloat, overflows: Bool) {
+        let outerCount = pinnedItems.count + (hasDivider ? 1 : 0) + regularTabs.count + 1
+        // Reserve room for the outer gaps, the new-tab button, and a small trailing drop slot.
+        var fixedWidth: CGFloat = TabStrip.height + TabStrip.gap * CGFloat(outerCount) + 8 + (hasDivider ? 5.5 : 0)
+        var flexCount = regularTabs.count
+
+        for item in pinnedItems {
+            switch item {
+            case .tab:
+                fixedWidth += 36
+            case .folder(let folder):
+                fixedWidth += SidewaysStripFolder.headerWidth(for: folder, renaming: state.renamingFolderID == folder.id)
+                if folder.isOpen {
+                    let visibleCount = folder.tabs.filter { !$0.isHidden }.count
+                    flexCount += visibleCount
+                    fixedWidth += SidewaysStripFolder.innerGap * CGFloat(visibleCount)
+                }
+            }
+        }
+
+        if flexCount > 0 {
+            let fitted = (availableWidth - fixedWidth) / CGFloat(flexCount)
+            let width = min(TabStrip.maxWidth, max(TabStrip.minWidth, fitted.rounded(.down)))
+            return (width, fitted < TabStrip.minWidth)
+        }
+        return (TabStrip.maxWidth, fixedWidth > availableWidth)
     }
 }
 
@@ -137,33 +242,45 @@ private struct StripSectionDivider: View {
 private struct StripTile: ViewModifier {
     let selected: Bool
     let hovering: Bool
+    var groupTint: Color? = nil
 
     func body(content: Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: 9, style: .continuous)
+        let borderColor: Color = if selected, let groupTint {
+            groupTint.opacity(0.55)
+        } else {
+            .primary.opacity(selected ? 0.08 : 0)
+        }
         content
             .frame(height: TabStrip.height)
             .background {
                 let fill = shape.fill(.primary.opacity(selected ? 0.17 : (hovering ? 0.10 : 0.05)))
                 if selected { fill.shadow(color: .black.opacity(0.14), radius: 2.5, y: 1) } else { fill }
             }
-            .overlay(shape.strokeBorder(.primary.opacity(selected ? 0.08 : 0), lineWidth: 0.5))
+            .overlay(shape.strokeBorder(borderColor, lineWidth: selected && groupTint != nil ? 1 : 0.5))
             .contentShape(shape)
     }
 }
 
-/// A regular tab: icon, title, and a close button on hover (or always on the tab on screen).
+/// A regular tab (or a tab inside an expanded sideways folder): icon, title, and a close/unload
+/// button on hover (or always on the tab on screen for regular tabs).
 struct StripTab: View {
     @Environment(BrowserState.self) private var state
     @Environment(TabHoverPreviewController.self) private var hoverPreview
     @Environment(\.accent) private var accent
     let tab: Tab
+    var section: TabSection = .tabs
     let selected: Bool
     let space: Space
+    var folder: Folder? = nil
+    var groupTint: Color? = nil
     @State private var hovering = false
 
     var body: some View {
         let renaming = state.renamingTabID == tab.id
-        let showClose = hovering || selected || AppSettings.shared.tabs.alwaysShowCloseButton
+        let showClose = section == .tabs
+            ? (hovering || selected || AppSettings.shared.tabs.alwaysShowCloseButton)
+            : hovering
         let multiSelected = state.multiSelectedTabIDs.contains(tab.id) && !selected
         HStack(spacing: 7) {
             // The icon and title don't take clicks, so a press on them lands on the tile. The
@@ -213,7 +330,7 @@ struct StripTab: View {
                 Button {
                     state.close(tab)
                 } label: {
-                    Image(systemName: "xmark")
+                    Image(systemName: section == .tabs ? "xmark" : "minus")
                         .font(.system(size: 8.5, weight: .bold))
                         .foregroundStyle(.primary.opacity(0.65))
                         .frame(width: 18, height: 18)
@@ -221,13 +338,22 @@ struct StripTab: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(SquishButtonStyle())
-                .help(MenuShortcuts.help("Close Tab", #selector(AppDelegate.closeTab(_:))))
+                .help(section == .tabs ? MenuShortcuts.help("Close Tab", #selector(AppDelegate.closeTab(_:))) : "Unload Tab")
                 .transition(.opacity)
             }
         }
         .padding(.leading, 10)
         .padding(.trailing, showClose ? 6 : 10)
-        .modifier(StripTile(selected: selected, hovering: hovering))
+        .overlay(alignment: .bottom) {
+            if section != .tabs, tab.isAwayFromHome {
+                Capsule()
+                    .fill(.primary.opacity(0.45))
+                    .frame(width: 14, height: 2)
+                    .offset(y: -2.5)
+                    .allowsHitTesting(false)
+            }
+        }
+        .modifier(StripTile(selected: selected, hovering: hovering, groupTint: groupTint))
         .overlay(
             RoundedRectangle(cornerRadius: 9, style: .continuous)
                 .strokeBorder(multiSelected ? accent.opacity(0.6) : .clear, lineWidth: 1)
@@ -272,13 +398,13 @@ struct StripTab: View {
         .accessibilityLabel(Text(tab.accessibilityDescription))
         .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
         .accessibilityAction { state.select(tab) }
-        .tuffContextMenu { SidebarMenus.tab(tab, section: .tabs, state: state) }
+        .tuffContextMenu { SidebarMenus.tab(tab, section: section, state: state) }
         .onDrag {
             hoverPreview.dismiss()
             state.beginSidebarDrag(tab: tab)
             return NSItemProvider(object: tab.id.uuidString as NSString)
         }
-        .modifier(TabDropTarget(tab: tab, section: .tabs, space: space, axis: .horizontal, cornerRadius: 9))
+        .modifier(TabDropTarget(tab: tab, section: section, space: space, folder: folder, axis: .horizontal, cornerRadius: 9))
         .transition(.scale(scale: 0.85, anchor: .leading).combined(with: .opacity))
     }
 }
@@ -559,6 +685,10 @@ struct StripFolder: View {
             .onHover { hovering = $0 }
             .help(folder.name)
             .tuffContextMenu { SidebarMenus.folder(folder, in: space, state: state) }
+            .onDrag {
+                state.beginSidebarDrag(folder: folder)
+                return NSItemProvider(object: folder.id.uuidString as NSString)
+            }
             .onDrop(of: tabDropTypes, delegate: FolderDropDelegate(folder: folder, space: space, state: state, springOpen: false))
             .onDisappear { if dropdown.open == menuID { dropdown.open = nil } }
 
@@ -566,6 +696,161 @@ struct StripFolder: View {
                 CompactStripTab(tab: showing, section: .pinned, selected: true, space: space, folder: folder)
             }
         }
+    }
+}
+
+/// A folder in horizontal sideways mode (Chrome tab groups): a coloured group pill that expands
+/// its tabs inline beside it, tied together with a continuous coloured bar along the bottom.
+struct SidewaysStripFolder: View {
+    static let innerGap: CGFloat = 4
+    private static let pillHeight: CGFloat = 24
+    private static let maxLabelWidth: CGFloat = 100
+
+    @Environment(BrowserState.self) private var state
+    @Environment(\.accent) private var accent
+    let folder: Folder
+    let space: Space
+    let selectedID: UUID?
+    let tabWidth: CGFloat
+    @State private var hovering = false
+    /// Timestamp of a single click that toggled the folder, so a second click of a double-click
+    /// restores its open/closed state while starting the rename.
+    @State private var firstClickTime: TimeInterval = 0
+
+    static func headerWidth(for folder: Folder, renaming: Bool) -> CGFloat {
+        if renaming { return 110 }
+        let font = NSFont.systemFont(ofSize: 12, weight: .semibold)
+        let text = min(maxLabelWidth, ceil((folder.name as NSString).size(withAttributes: [.font: font]).width))
+        let icon: CGFloat = folder.tintColor == nil ? 18 : 0
+        let count: CGFloat = (!folder.isOpen && !folder.tabs.isEmpty) ? 18 : 0
+        return text + icon + count + 18
+    }
+
+    var body: some View {
+        let visibleTabs = folder.tabs.filter { !$0.isHidden }
+        let tint = folder.tintColor
+        let groupLineColor: Color = tint ?? .primary.opacity(0.32)
+        HStack(spacing: Self.innerGap) {
+            headerPill(tint: tint)
+            if folder.isOpen {
+                ForEach(visibleTabs) { tab in
+                    StripTab(
+                        tab: tab,
+                        section: .pinned,
+                        selected: tab.id == selectedID,
+                        space: space,
+                        folder: folder,
+                        groupTint: tint
+                    )
+                    .frame(width: tabWidth)
+                    .id(tab.id)
+                }
+            }
+        }
+        .overlay(alignment: .bottom) {
+            if folder.isOpen, !visibleTabs.isEmpty {
+                Capsule()
+                    .fill(groupLineColor)
+                    .frame(height: 2.5)
+                    .offset(y: 3)
+                    .allowsHitTesting(false)
+                    .transition(.opacity.combined(with: .scale(scale: 0.4, anchor: .leading)))
+            }
+        }
+    }
+
+    private func headerPill(tint: Color?) -> some View {
+        let renaming = state.renamingFolderID == folder.id
+        let dropTargeted = state.folderDropTargetID == folder.id
+        let collapsed = !folder.isOpen
+        let containsSelected = folder.tabs.contains { $0.id == selectedID }
+        let isLightTint = tint.map { NSColor($0).luminance > 0.60 } ?? false
+        let foreground: Color = tint != nil ? (isLightTint ? Color.black.opacity(0.84) : .white) : .primary.opacity(0.88)
+        let shape = RoundedRectangle(cornerRadius: 7.5, style: .continuous)
+
+        return HStack(spacing: 5) {
+            if tint == nil, !renaming {
+                FolderIcon(isOpen: folder.isOpen, size: 13)
+                    .allowsHitTesting(false)
+            }
+            if renaming {
+                InlineRenameField(
+                    initial: folder.name, placeholder: "Folder name", size: 12, weight: .semibold,
+                    commit: { state.rename(folder, to: $0) },
+                    cancel: { state.renamingFolderID = nil }
+                )
+                .frame(width: 90)
+            } else {
+                Text(folder.name)
+                    .font(.system(size: 12, weight: .semibold))
+                    .lineLimit(1)
+                    .frame(maxWidth: Self.maxLabelWidth, alignment: .leading)
+                    .allowsHitTesting(false)
+                if collapsed, !folder.tabs.isEmpty {
+                    Text("\(folder.tabs.count)")
+                        .font(.system(size: 10.5, weight: .semibold, design: .rounded))
+                        .opacity(0.72)
+                        .allowsHitTesting(false)
+                }
+            }
+        }
+        .foregroundStyle(foreground)
+        .padding(.horizontal, 9)
+        .frame(height: Self.pillHeight)
+        .background {
+            if let tint {
+                shape.fill(tint.opacity(hovering ? 1 : 0.88))
+            } else {
+                shape.fill(.primary.opacity(hovering ? 0.18 : (collapsed && containsSelected ? 0.18 : 0.12)))
+            }
+        }
+        .overlay {
+            if dropTargeted {
+                shape.strokeBorder(accent.opacity(0.9), lineWidth: 1.5)
+                    .allowsHitTesting(false)
+            } else if collapsed, containsSelected {
+                shape.strokeBorder(
+                    tint != nil ? (isLightTint ? Color.black.opacity(0.35) : Color.white.opacity(0.65)) : .primary.opacity(0.35),
+                    lineWidth: tint != nil ? 1.5 : 1
+                )
+                .allowsHitTesting(false)
+            } else if tint == nil {
+                shape.strokeBorder(.primary.opacity(0.1), lineWidth: 0.5)
+                    .allowsHitTesting(false)
+            }
+        }
+        .contentShape(shape)
+        .fixedSize()
+        .frame(height: TabStrip.height)
+        .contentShape(Rectangle())
+        .onTapGesture {
+            guard !renaming else { return }
+            let now = NSApp.currentEvent?.timestamp ?? ProcessInfo.processInfo.systemUptime
+            if (NSApp.currentEvent?.clickCount ?? 1) >= 2 {
+                if now - firstClickTime <= NSEvent.doubleClickInterval {
+                    firstClickTime = 0
+                    state.toggle(folder)
+                }
+                state.renamingFolderID = folder.id
+            } else {
+                firstClickTime = now
+                state.toggle(folder)
+            }
+        }
+        .onHover { hovering = $0 }
+        .animation(Motion.quick, value: hovering)
+        .animation(Motion.quick, value: dropTargeted)
+        .help(folder.isOpen ? "Collapse \(folder.name)" : "Expand \(folder.name)")
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(Text(folder.name))
+        .accessibilityAddTraits(.isButton)
+        .accessibilityAction { state.toggle(folder) }
+        .tuffContextMenu { SidebarMenus.folder(folder, in: space, state: state) }
+        .onDrag {
+            state.beginSidebarDrag(folder: folder)
+            return NSItemProvider(object: folder.id.uuidString as NSString)
+        }
+        .onDrop(of: tabDropTypes, delegate: FolderDropDelegate(folder: folder, space: space, state: state, springOpen: true))
     }
 }
 

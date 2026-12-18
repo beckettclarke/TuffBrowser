@@ -217,6 +217,16 @@ final class P3Tests: XCTestCase {
         let tabsJSON = Data(#"{"layout":"vertical","incognitoLayout":"vertical","newTabPosition":"top","afterClose":"below","foregroundLinks":false,"closeIdleAfterHours":0,"alwaysShowCloseButton":false,"compactRows":false,"autoPictureInPicture":true,"showBookmarksBar":false,"newTabPageHorizontal":true,"newTabPageVertical":false}"#.utf8)
         let decodedTabs = try JSONDecoder().decode(TabSettings.self, from: tabsJSON)
         XCTAssertEqual(decodedTabs.sidebarSide, .left)
+        XCTAssertEqual(decodedTabs.horizontalFolderStyle, .dropdown)
+
+        let sidewaysJSON = Data(#"{"horizontalFolderStyle":"sideways"}"#.utf8)
+        XCTAssertEqual(try JSONDecoder().decode(TabSettings.self, from: sidewaysJSON).horizontalFolderStyle, .sideways)
+        let unknownStyleJSON = Data(#"{"horizontalFolderStyle":"unknown"}"#.utf8)
+        XCTAssertEqual(try JSONDecoder().decode(TabSettings.self, from: unknownStyleJSON).horizontalFolderStyle, .dropdown)
+
+        let searchMatch = SettingsSearch.results(for: "chrome tab groups").first
+        XCTAssertEqual(searchMatch?.tab, .layout)
+        XCTAssertEqual(searchMatch?.anchor, "Folders open")
 
         let advJSON = Data(#"{"defaultZoom":1.0,"minimumFontSize":0,"userAgent":"safari","customUserAgent":"","swipeNavigation":true,"linkPreviews":true,"webInspector":true}"#.utf8)
         let decodedAdv = try JSONDecoder().decode(AdvancedSettings.self, from: advJSON)
@@ -230,6 +240,42 @@ final class P3Tests: XCTestCase {
         defer { SiteSettings.shared.forgetIncognito() }
         XCTAssertEqual(SiteSettings.shared.resolvedUserAgent(for: url, incognito: true), "CustomAgent/1.0")
         XCTAssertEqual(SiteSettings.shared.resolvedUserAgent(for: url, incognito: false), AppSettings.shared.advanced.resolvedUserAgent)
+    }
+
+    func testSelectingTabInCollapsedFolderExpandsOnlyInSidewaysHorizontalMode() {
+        let savedTabs = AppSettings.shared.tabs
+        defer { AppSettings.shared.tabs = savedTabs }
+
+        let browser = BrowserState.makeIncognito()
+        let space = browser.currentSpace
+        let groupedTab = Tab(url: URL(string: "https://group.example"), title: "Group Tab")
+        let regularTab = Tab(url: URL(string: "https://regular.example"), title: "Regular")
+        groupedTab.browser = browser
+        regularTab.browser = browser
+        let folder = Folder(name: "Work", isOpen: false, color: "blue")
+        folder.tabs = [groupedTab]
+        space.pinnedItems = [.folder(folder)]
+        space.tabs = [regularTab]
+        space.selectedTabID = regularTab.id
+
+        // Vertical layout leaves the collapsed folder closed.
+        AppSettings.shared.tabs.incognitoLayout = .vertical
+        AppSettings.shared.tabs.horizontalFolderStyle = .sideways
+        browser.select(groupedTab)
+        XCTAssertFalse(folder.isOpen)
+
+        // Horizontal dropdown mode also leaves it closed.
+        browser.select(regularTab)
+        AppSettings.shared.tabs.incognitoLayout = .horizontal
+        AppSettings.shared.tabs.horizontalFolderStyle = .dropdown
+        browser.select(groupedTab)
+        XCTAssertFalse(folder.isOpen)
+
+        // Horizontal sideways mode expands the group so the selected tab is visible in the strip.
+        browser.select(regularTab)
+        AppSettings.shared.tabs.horizontalFolderStyle = .sideways
+        browser.select(groupedTab)
+        XCTAssertTrue(folder.isOpen)
     }
 
     /// "Never unload" matches a site as its other settings do: the host without "www.", or a

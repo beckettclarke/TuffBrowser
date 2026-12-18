@@ -44,6 +44,15 @@ enum SidebarSide: String, Codable, CaseIterable, Identifiable {
     var symbol: String { self == .left ? "sidebar.left" : "sidebar.right" }
 }
 
+/// How folders open in the horizontal tab strip: downwards as a dropdown menu, or sideways
+/// inline in the strip like Chrome tab groups.
+enum HorizontalFolderStyle: String, Codable, CaseIterable, Identifiable {
+    case dropdown, sideways
+    var id: String { rawValue }
+    var label: String { self == .dropdown ? "Dropdown" : "Sideways" }
+    var symbol: String { self == .dropdown ? "chevron.down.square" : "rectangle.leadinghalf.inset.filled" }
+}
+
 enum AppearanceMode: String, Codable, CaseIterable, Identifiable {
     case auto, light, dark
     var id: String { rawValue }
@@ -204,6 +213,8 @@ struct TabSettings: Codable, Equatable {
     var autoPictureInPicture = true
     /// The bookmarks bar under the address bar (horizontal layout only; ⇧⌘B).
     var showBookmarksBar = false
+    /// How folders open in the horizontal tab strip (dropdown menu vs sideways tab groups).
+    var horizontalFolderStyle: HorizontalFolderStyle = .dropdown
     /// ⌘T opens an empty tab (Tuff's mark on it) whose address is typed in the address bar,
     /// rather than the command bar alone. Kept per layout: on where the address bar sits over
     /// the page (horizontal), off where ⌘T's floating bar is the address bar (vertical).
@@ -226,6 +237,7 @@ struct TabSettings: Codable, Equatable {
         compactRows = try c.decodeIfPresent(Bool.self, forKey: .compactRows) ?? d.compactRows
         autoPictureInPicture = try c.decodeIfPresent(Bool.self, forKey: .autoPictureInPicture) ?? d.autoPictureInPicture
         showBookmarksBar = try c.decodeIfPresent(Bool.self, forKey: .showBookmarksBar) ?? d.showBookmarksBar
+        horizontalFolderStyle = (try? c.decodeIfPresent(HorizontalFolderStyle.self, forKey: .horizontalFolderStyle)) ?? d.horizontalFolderStyle
         newTabPageHorizontal = try c.decodeIfPresent(Bool.self, forKey: .newTabPageHorizontal) ?? d.newTabPageHorizontal
         newTabPageVertical = try c.decodeIfPresent(Bool.self, forKey: .newTabPageVertical) ?? d.newTabPageVertical
     }

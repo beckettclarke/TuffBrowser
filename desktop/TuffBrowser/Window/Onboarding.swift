@@ -797,7 +797,7 @@ private struct TabsChoice: View {
 
     var body: some View {
         @Bindable var settings = settings
-        VStack(alignment: .leading, spacing: 16) {
+        VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 14) {
                 ForEach(TabLayout.allCases) { layout in
                     let selected = settings.tabs.layout == layout
@@ -805,17 +805,20 @@ private struct TabsChoice: View {
                         withAnimation(Motion.snappy) { settings.tabs.layout = layout }
                     } preview: {
                         LayoutPreview(layout: layout, running: selected)
-                            .frame(height: 176)
+                            .frame(height: 152)
                     }
                 }
             }
             SettingsGroup {
-                // What goes with the layout picked: which side the sidebar is on, or the bookmarks bar.
+                // What goes with the layout picked: which side the sidebar is on, or horizontal strip options.
                 if settings.tabs.layout == .vertical {
                     SettingsRow(title: "Sidebar on the", symbol: settings.tabs.sidebarSide.symbol) {
                         TuffSegmented(selection: $settings.tabs.sidebarSide, options: SidebarSide.allCases) { $0.label }
                     }
                 } else {
+                    SettingsRow(title: "Folders open", symbol: "folder") {
+                        TuffSegmented(selection: $settings.tabs.horizontalFolderStyle, options: HorizontalFolderStyle.allCases) { $0.label }
+                    }
                     SwitchRow(title: "Show the bookmarks bar", symbol: "bookmark", isOn: $settings.tabs.showBookmarksBar)
                 }
                 SettingsRow(title: "Close tabs I haven’t viewed in", symbol: "archivebox") {
@@ -906,61 +909,145 @@ private struct LayoutPreview: View {
     }
 
     private func horizontal(_ palette: MiniPalette) -> some View {
-        let tabWidth: CGFloat = 36, tabGap: CGFloat = 4
-        return VStack(spacing: 0) {
-            HStack(spacing: 8) {
-                MiniPalette.trafficLights(6)
-                ZStack(alignment: .leading) {
-                    RoundedRectangle(cornerRadius: 5, style: .continuous)
-                        .fill(palette.ink.opacity(0.16))
-                        .frame(width: tabWidth, height: 15)
-                        .offset(x: CGFloat(active) * (tabWidth + tabGap))
-                    HStack(spacing: tabGap) {
-                        ForEach(0..<Self.tabCount, id: \.self) { i in
-                            HStack(spacing: 4) {
-                                RoundedRectangle(cornerRadius: 1.5, style: .continuous)
-                                    .fill(MiniPalette.pages[i])
-                                    .frame(width: 6, height: 6)
-                                Capsule()
-                                    .fill(palette.ink.opacity(i == active ? 0.6 : 0.32))
-                                    .frame(height: 3)
+        let sideways = AppSettings.shared.tabs.horizontalFolderStyle == .sideways
+        let groupColor = Color(red: 0.25, green: 0.56, blue: 0.98)
+        let tabGap: CGFloat = 3
+        return ZStack(alignment: .topLeading) {
+            VStack(spacing: 0) {
+                HStack(spacing: 7) {
+                    MiniPalette.trafficLights(6)
+                    if sideways {
+                        // Chrome-style tab group: a coloured pill and two tabs linked by a bottom bar.
+                        HStack(spacing: 2) {
+                            RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                .fill(groupColor)
+                                .frame(width: 20, height: 12)
+                                .overlay {
+                                    Capsule().fill(.white.opacity(0.9)).frame(width: 11, height: 2.5)
+                                }
+                            ForEach(0..<2, id: \.self) { i in
+                                miniHorizontalTab(index: i, width: 31, palette: palette, groupColor: groupColor)
                             }
-                            .padding(.horizontal, 5)
-                            .frame(width: tabWidth, height: 15)
                         }
-                    }
-                }
-                Spacer(minLength: 0)
-            }
-            .padding(.horizontal, 9)
-            .frame(height: 26)
-            HStack(spacing: 5) {
-                ForEach(["chevron.left", "chevron.right"], id: \.self) { symbol in
-                    Image(systemName: symbol)
-                        .font(.system(size: 6, weight: .bold))
-                        .foregroundStyle(palette.ink.opacity(0.4))
-                }
-                Capsule().fill(palette.ink.opacity(0.13)).frame(height: 12)
-            }
-            .padding(.horizontal, 10)
-            .frame(height: 18)
-            if AppSettings.shared.tabs.showBookmarksBar {
-                HStack(spacing: 6) {
-                    ForEach([18, 26, 14, 22], id: \.self) { width in
-                        HStack(spacing: 3) {
-                            Image(systemName: "bookmark.fill").font(.system(size: 5))
-                            Capsule().frame(width: CGFloat(width), height: 3)
+                        .overlay(alignment: .bottom) {
+                            Capsule()
+                                .fill(groupColor)
+                                .frame(height: 2)
+                                .offset(y: 2.5)
                         }
-                        .foregroundStyle(palette.ink.opacity(0.35))
+                        ForEach(2..<Self.tabCount, id: \.self) { i in
+                            miniHorizontalTab(index: i, width: 31, palette: palette, groupColor: nil)
+                        }
+                    } else {
+                        // Dropdown folder tile followed by regular tabs.
+                        HStack(spacing: tabGap) {
+                            HStack(spacing: 2.5) {
+                                Image(systemName: "folder.fill")
+                                    .font(.system(size: 6.5, weight: .semibold))
+                                    .foregroundStyle(groupColor)
+                                Image(systemName: "chevron.down")
+                                    .font(.system(size: 5, weight: .bold))
+                                    .foregroundStyle(palette.ink.opacity(0.55))
+                            }
+                            .frame(width: 24, height: 15)
+                            .background(
+                                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                    .fill(palette.ink.opacity(active == 0 ? 0.16 : 0.08))
+                            )
+                            ForEach(1..<Self.tabCount, id: \.self) { i in
+                                miniHorizontalTab(index: i, width: 35, palette: palette, groupColor: nil)
+                            }
+                        }
                     }
                     Spacer(minLength: 0)
                 }
-                .padding(.horizontal, 12)
-                .frame(height: 12)
-                .transition(.opacity)
+                .padding(.horizontal, 9)
+                .frame(height: 26)
+                HStack(spacing: 5) {
+                    ForEach(["chevron.left", "chevron.right"], id: \.self) { symbol in
+                        Image(systemName: symbol)
+                            .font(.system(size: 6, weight: .bold))
+                            .foregroundStyle(palette.ink.opacity(0.4))
+                    }
+                    Capsule().fill(palette.ink.opacity(0.13)).frame(height: 12)
+                }
+                .padding(.horizontal, 10)
+                .frame(height: 18)
+                if AppSettings.shared.tabs.showBookmarksBar {
+                    HStack(spacing: 6) {
+                        ForEach([18, 26, 14, 22], id: \.self) { width in
+                            HStack(spacing: 3) {
+                                Image(systemName: "bookmark.fill").font(.system(size: 5))
+                                Capsule().frame(width: CGFloat(width), height: 3)
+                            }
+                            .foregroundStyle(palette.ink.opacity(0.35))
+                        }
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.horizontal, 12)
+                    .frame(height: 12)
+                    .transition(.opacity)
+                }
+                MiniPage(accent: MiniPalette.pages[active])
+                    .padding(6)
             }
-            MiniPage(accent: MiniPalette.pages[active])
-                .padding(6)
+
+            if !sideways, active == 0 {
+                // Miniature dropdown menu hanging from the folder tile.
+                VStack(alignment: .leading, spacing: 3) {
+                    ForEach(0..<2, id: \.self) { i in
+                        HStack(spacing: 4) {
+                            RoundedRectangle(cornerRadius: 1.5, style: .continuous)
+                                .fill(MiniPalette.pages[i])
+                                .frame(width: 5, height: 5)
+                            Capsule()
+                                .fill(palette.ink.opacity(i == 0 ? 0.7 : 0.35))
+                                .frame(width: i == 0 ? 32 : 24, height: 3)
+                        }
+                        .padding(.horizontal, 5)
+                        .frame(height: 11)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(
+                            RoundedRectangle(cornerRadius: 3.5, style: .continuous)
+                                .fill(i == 0 ? groupColor.opacity(0.28) : .clear)
+                        )
+                    }
+                }
+                .padding(4)
+                .frame(width: 58)
+                .background(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(palette.tint.opacity(0.95))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .strokeBorder(palette.ink.opacity(0.16), lineWidth: 0.5)
+                        )
+                )
+                .offset(x: 34, y: 24)
+                .transition(.scale(scale: 0.9, anchor: .top).combined(with: .opacity))
+            }
+        }
+        .animation(Motion.snappy, value: sideways)
+    }
+
+    private func miniHorizontalTab(index: Int, width: CGFloat, palette: MiniPalette, groupColor: Color?) -> some View {
+        let isActive = index == active
+        let shape = RoundedRectangle(cornerRadius: 5, style: .continuous)
+        return HStack(spacing: 3.5) {
+            RoundedRectangle(cornerRadius: 1.5, style: .continuous)
+                .fill(MiniPalette.pages[index])
+                .frame(width: 6, height: 6)
+            Capsule()
+                .fill(palette.ink.opacity(isActive ? 0.65 : 0.32))
+                .frame(height: 3)
+        }
+        .padding(.horizontal, 4.5)
+        .frame(width: width, height: 15)
+        .background(shape.fill(palette.ink.opacity(isActive ? 0.16 : 0.05)))
+        .overlay {
+            if isActive, let groupColor {
+                shape.strokeBorder(groupColor.opacity(0.6), lineWidth: 0.75)
+            }
         }
     }
 }
