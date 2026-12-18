@@ -407,19 +407,21 @@ final class ExtensionManager: NSObject {
     // MARK: Loading
 
     @MainActor
-    private func load(_ record: ExtensionRecord, reloaded: Bool = false) async {
-        guard record.enabled, contexts[record.id] == nil, !loading.contains(record.id) else { return }
-        if record.isStaticTheme {
-            let folder = directory(for: record)
-            if let manifest = try? Self.readManifest(in: folder),
-               let theme = manifest["theme"] as? [String: Any] {
-                try? ExtensionTheme.shared.update(theme, extensionID: record.id, resources: folder)
-            }
-            return
-        }
+    @discardableResult
+    private func load(_ record: ExtensionRecord, reloaded: Bool = false, firstInstall: Bool = false) async -> Error? {
+        guard record.enabled else { return nil }
+        guard contexts[record.id] == nil, !loading.contains(record.id) else { return InstallError.busy }
         loading.insert(record.id)
         defer { loading.remove(record.id) }
         do {
+            if record.isStaticTheme {
+                let folder = directory(for: record)
+                let manifest = try Self.readManifest(in: folder)
+                guard let theme = manifest["theme"] as? [String: Any] else { throw InstallError.noManifest }
+                try ExtensionTheme.shared.update(theme, extensionID: record.id, resources: folder)
+                update(record.id) { $0.lastError = nil }
+                return nil
+            }
             let resources: URL
             if record.path == nil {
                 resources = directory(for: record)
@@ -449,8 +451,14 @@ final class ExtensionManager: NSObject {
             Self.grantPermissions(to: context, webExtension: webExtension, record: record)
 
             // The space changed while the files were being read.
-            guard shouldRun(id: record.id) else { return }
+            if !firstInstall, !shouldRun(id: record.id) { return nil }
             try controller.load(context)
+            // Store pages and onboarding observe records directly. A new install
+            // becomes visible only after WebKit accepts its context.
+            if firstInstall {
+                records.append(record)
+                saveRecords()
+            }
             contexts[record.id] = context
             ExtensionCommands.shared.extensionLoaded(context, id: record.id)
             ExtensionTTS.shared.extensionLoaded(record.id, manifest: webExtension.manifest)
@@ -484,7 +492,9 @@ final class ExtensionManager: NSObject {
         } catch {
             NSLog("Tuff: failed to load extension \(record.name): \(error)")
             update(record.id) { $0.lastError = error.localizedDescription }
+            return error
         }
+        return nil
     }
 
     /// Like Chrome, permissions listed in the manifest are granted at install time (the user
@@ -864,11 +874,12 @@ final class ExtensionManager: NSObject {
 
     /// The installed extension a store page is about, if any.
     func record(store: String, id: String) -> ExtensionRecord? {
-        switch store {
-        case "chrome": records.first { $0.source == .chrome && ($0.storeID == id || $0.id == id) }
+        let installed = records.filter { $0.lastError == nil }
+        return switch store {
+        case "chrome": installed.first { $0.source == .chrome && ($0.storeID == id || $0.id == id) }
         // A Chromium extension's ID comes from its key, so the same one has the same ID in both stores.
-        case "edge": records.first { ($0.source == .edge || $0.source == .chrome) && $0.id == id }
-        case "firefox": records.first { $0.source == .firefox && $0.storeID == id }
+        case "edge": installed.first { ($0.source == .edge || $0.source == .chrome) && $0.id == id }
+        case "firefox": installed.first { $0.source == .firefox && $0.storeID == id }
         default: nil
         }
     }
@@ -939,7 +950,7 @@ final class ExtensionManager: NSObject {
     }
 
     @MainActor
-    private func performInstall(_ source: InstallSource, confirm: Bool) async throws {
+    func performInstall(_ source: InstallSource, confirm: Bool) async throws {
         let fm = FileManager.default
 
         if case .folder(let folder) = source {
@@ -1157,10 +1168,10 @@ final class ExtensionManager: NSObject {
             id: id, source: .firefox, storeID: nil, name: name,
             version: manifest["version"] as? String ?? "", enabled: true, path: nil, isTheme: true, geckoID: gecko
         )
+        try ExtensionTheme.shared.update(theme, extensionID: id, resources: destination)
         records.removeAll { $0.id == id }
         records.append(record)
         saveRecords()
-        try ExtensionTheme.shared.update(theme, extensionID: id, resources: destination)
         ExtensionEventPush.shared.emit("management.onInstalled", args: [ExtensionAPIBridge.shared.managementInfo(record)])
         return id
     }
@@ -1239,16 +1250,21 @@ final class ExtensionManager: NSObject {
         }
         let record = Self.preservingState(of: records.first { $0.id == id }, into: newRecord)
         iconCache[id] = nil
-        if isUpdate { ExtensionEventPush.shared.forgetSavedSubscriptions(id) }
-        records.removeAll { $0.id == id }
-        records.append(record)
-        saveRecords()
-        // Rebuild open extension pages too: otherwise they still message the old worker.
-        await load(record, reloaded: isUpdate)
-        guard let current = records.first(where: { $0.id == id }) else { throw InstallError.cancelled }
-        if let error = current.lastError {
-            throw NSError(domain: "Tuff.Extensions", code: 5, userInfo: [NSLocalizedDescriptionKey: error])
+        if isUpdate {
+            ExtensionEventPush.shared.forgetSavedSubscriptions(id)
+            records.removeAll { $0.id == id }
+            records.append(record)
+            saveRecords()
         }
+        // Disabled and unlinked updates may legitimately have no active context.
+        if let error = await load(record, reloaded: isUpdate, firstInstall: !isUpdate) {
+            if !isUpdate {
+                let copy = record.path == nil ? directory(for: record) : unpackedCopiesDirectory.appendingPathComponent(id)
+                try? FileManager.default.removeItem(at: copy)
+            }
+            throw error
+        }
+        guard records.contains(where: { $0.id == id }) else { throw InstallError.cancelled }
         // WebKit doesn't tell a newly added extension it was installed (it does say onStartup).
         var installed: [String: Any] = ["reason": isUpdate ? "update" : "install"]
         if isUpdate, let previous = existing?.version, !previous.isEmpty { installed["previousVersion"] = previous }

@@ -6,6 +6,27 @@ import XCTest
 
 final class ExtensionAPIExpansionTests: XCTestCase {
 
+    @MainActor
+    func testFailedUnpackedLoadDoesNotRegisterAnInstall() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let manager = ExtensionManager.shared
+        let id = ExtensionManager.generatedID(from: folder.path)
+        defer { manager.uninstall(id: id) }
+        // Valid JSON passes manifest reading, but WebKit cannot load this version.
+        try Data(#"{"manifest_version":999,"name":"Broken","version":"1"}"#.utf8)
+            .write(to: folder.appendingPathComponent("manifest.json"))
+        do {
+            try await manager.performInstall(.folder(folder), confirm: false)
+            XCTFail("Reported a failed load as installed")
+        } catch {
+            XCTAssertFalse(manager.records.contains { $0.id == id })
+            XCTAssertNil(manager.contexts[id])
+            XCTAssertTrue(FileManager.default.fileExists(atPath: folder.appendingPathComponent("manifest.json").path))
+        }
+    }
+
     // MARK: - chrome.readingList
 
     func testReadingListCRUDQueryAndPersistence() throws {

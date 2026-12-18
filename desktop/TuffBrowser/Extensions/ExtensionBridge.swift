@@ -681,7 +681,7 @@ extension StoreMessageHandler: WKScriptMessageHandlerWithReply {
         // Edge Add-ons marks the extensions it lists that are installed: the Chromium ones, whose
         // IDs are the same in either store.
         if action == "list", store == "edge", host == ExtensionStoreBridge.edgeHost {
-            let listed = manager.records.filter { $0.source == .edge || $0.source == .chrome }
+            let listed = manager.records.filter { $0.lastError == nil && ($0.source == .edge || $0.source == .chrome) }
             return (listed.map { ["id": $0.id, "enabled": $0.enabled] as [String: Any] }, nil)
         }
 
@@ -706,7 +706,9 @@ extension StoreMessageHandler: WKScriptMessageHandlerWithReply {
         case "state":
             break
         case "install":
-            if manager.record(store: store, id: id) == nil { await manager.installNow(source) }
+            if manager.record(store: store, id: id) == nil {
+                guard await manager.installNow(source) else { return ("absent", nil) }
+            }
         case "remove":
             if let record = manager.record(store: store, id: id) { _ = await manager.confirmUninstall(id: record.id) }
         case "enable" where store == "edge":
