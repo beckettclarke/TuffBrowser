@@ -1244,7 +1244,8 @@ struct SearchPage: View {
 
 struct PrivacyPage: View {
     @Environment(AppSettings.self) private var settings
-    @State private var historyCount = HistoryStore.shared.count
+    @Environment(BrowserState.self) private var state
+    @State private var historyCount = 0
     @State private var siteCount: Int?
 
     var body: some View {
@@ -1253,15 +1254,20 @@ struct PrivacyPage: View {
             SettingsGroup(title: "History") {
                 SwitchRow(title: "Save browsing history", detail: "Used for suggestions in the command bar.", isOn: $settings.privacy.saveHistory)
                 SwitchRow(title: "Clear history when Tuff quits", isOn: $settings.privacy.clearHistoryOnQuit)
-                SettingsRow(title: "History", detail: historyCount == 1 ? "1 page" : "\(historyCount.formatted()) pages") {
+                SettingsRow(title: "History in \(state.currentProfile.name)", detail: historyCount == 1 ? "1 page" : "\(historyCount.formatted()) pages") {
                     Button("Show History") { AppDelegate.shared?.showHistory(nil) }
                         .buttonStyle(TuffButtonStyle())
                     ConfirmButton(title: "Clear History") {
-                        HistoryStore.shared.clear()
-                        BrowserState.shared.forgetClosedTabs()
+                        let profileID = state.currentProfile.id
+                        HistoryStore.shared.clear(profileID: profileID)
+                        state.forgetClosedTabs(profileID: profileID)
                         historyCount = 0
                     }
                 }
+            }
+
+            .onChange(of: state.currentProfile.id, initial: true) { _, id in
+                historyCount = HistoryStore.shared.count(profileID: id)
             }
 
             SettingsGroup(title: "Website data", footer: "Removing website data signs you out of most sites, in every profile.") {

@@ -30,6 +30,8 @@ struct ClosedTab: Codable {
     var id: UUID?
     /// When the tab was closed, for `chrome.sessions` `lastModified`.
     var closedAt: Date?
+    /// Ownership survives moving or deleting the space.
+    var profileID: UUID?
 
     func loadSessionState() -> Data? {
         if let sessionState { return sessionState }
@@ -611,7 +613,7 @@ final class BrowserState {
                 closedTabs.append(ClosedTab(
                     url: url, title: tab.title, spaceID: space.id,
                     index: space.tabs.firstIndex { $0 === tab }, sessionState: tab.sessionState,
-                    id: closedID, closedAt: Date()
+                    id: closedID, closedAt: Date(), profileID: space.profileID
                 ))
                 if closedTabs.count > Self.closedTabLimit { closedTabs.removeFirst(closedTabs.count - Self.closedTabLimit) }
                 if !isPrivate {
@@ -842,11 +844,16 @@ final class BrowserState {
     /// Forgets recently closed tabs (with their history) and the archive, when history is cleared.
     func forgetClosedTabs(profileID: UUID? = nil) {
         for state in isPrivate ? [self] : Self.normalWindows {
-            // Clear the same profile in every window. A deleted space no longer tells
-            // us which profile it belonged to, so don't retain its history either.
-            let keep = Set(state.spaces.filter { profileID != nil && $0.profileID != profileID }.map(\.id))
-            state.closedTabs.removeAll { !keep.contains($0.spaceID) }
-            state.archivedTabs.removeAll { !keep.contains($0.spaceID) }
+            guard let profileID else {
+                state.closedTabs.removeAll()
+                state.archivedTabs.removeAll()
+                continue
+            }
+            // Legacy entries without a surviving space have no known owner. Only a
+            // global clear can safely remove them.
+            let owned = Set(state.spaces.filter { $0.profileID == profileID }.map(\.id))
+            state.closedTabs.removeAll { $0.profileID.map { $0 == profileID } ?? owned.contains($0.spaceID) }
+            state.archivedTabs.removeAll { $0.profileID.map { $0 == profileID } ?? owned.contains($0.spaceID) }
         }
         scheduleSave()
     }
@@ -2855,6 +2862,14 @@ final class BrowserState {
             currentSpaceIndex = 0
         }
         pagerPosition = Double(currentSpaceIndex)
+        // Record legacy ownership while the original space assignments are still available.
+        let owners = Dictionary(spaces.map { ($0.id, $0.profileID) }, uniquingKeysWith: { first, _ in first })
+        for i in closedTabs.indices where closedTabs[i].profileID == nil {
+            closedTabs[i].profileID = owners[closedTabs[i].spaceID]
+        }
+        for i in archivedTabs.indices where archivedTabs[i].profileID == nil {
+            archivedTabs[i].profileID = owners[archivedTabs[i].spaceID]
+        }
         if self === Self.shared { HistoryStore.shared.adoptLegacyEntries(profileID: profiles[0].id) }
         restored = true
         // Before the first tab wakes, so its page goes out still signed in.

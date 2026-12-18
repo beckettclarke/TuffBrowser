@@ -9,6 +9,7 @@ struct ArchivedTab: Codable, Identifiable {
     /// The space it was in, so restoring puts it back there.
     var spaceID: UUID
     var archivedAt: Date
+    var profileID: UUID?
 
     static let keptFor: TimeInterval = 30 * 24 * 3600
     /// Plenty for 30 days, and a bound on what the session file carries.
@@ -25,9 +26,9 @@ extension BrowserState {
     /// Keeps a tab that is being closed automatically.
     func archive(_ tab: Tab) {
         guard !isPrivate, let url = tab.url, let space = space(containing: tab) else { return }
-        archivedTabs.removeAll { $0.url == url && $0.spaceID == space.id }
+        archivedTabs.removeAll { $0.url == url && $0.spaceID == space.id && ($0.profileID ?? space.profileID) == space.profileID }
         archivedTabs.append(ArchivedTab(
-            id: UUID(), url: url, title: tab.displayTitle, spaceID: space.id, archivedAt: Date()
+            id: UUID(), url: url, title: tab.displayTitle, spaceID: space.id, archivedAt: Date(), profileID: space.profileID
         ))
         archivedTabs = ArchivedTab.pruned(archivedTabs)
         scheduleSave()
@@ -41,10 +42,10 @@ extension BrowserState {
             archivedTabs = pruned
             scheduleSave()
         }
-        let otherProfiles = Set(spaces.filter { $0.profileID != profileID }.map(\.id))
+        let owned = Set(spaces.filter { $0.profileID == profileID }.map(\.id))
         let words = query.lowercased().split(whereSeparator: \.isWhitespace).map(String.init)
         var result: [ArchivedTab] = []
-        for entry in archivedTabs.reversed() where !otherProfiles.contains(entry.spaceID) {
+        for entry in archivedTabs.reversed() where entry.profileID.map({ $0 == profileID }) ?? owned.contains(entry.spaceID) {
             if !words.isEmpty {
                 let haystack = entry.title.lowercased() + " " + entry.url.absoluteString.lowercased()
                 guard words.allSatisfy(haystack.contains) else { continue }
