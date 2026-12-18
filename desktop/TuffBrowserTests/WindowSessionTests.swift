@@ -100,4 +100,42 @@ final class WindowSessionTests: XCTestCase {
         XCTAssertEqual(moved.tabs.map(\.id), [workTab.id])
         XCTAssertEqual(moved.profileID, home.id)
     }
+
+    /// Clearing one profile's history takes its spaces out of a closed window and keeps the
+    /// rest; a window that only had that profile's spaces goes.
+    func testClearingProfileHistoryKeepsOtherProfilesClosedTabs() throws {
+        let owner = BrowserState.makeWindow(from: .shared)
+        let personal = Profile(name: "Personal", icon: "person.fill")
+        let work = Profile(name: "Work", icon: "briefcase")
+        owner.profiles = [personal, work]
+        owner.currentSpace.profileID = personal.id
+        let personalOnly = BrowserState.makeWindow(from: owner)
+        let mixed = BrowserState.makeWindow(from: owner)
+        defer { [owner, personalOnly, mixed].forEach { $0.tearDownAll() } }
+        personalOnly.currentSpace.profileID = personal.id
+        personalOnly.currentSpace.tabs = [Tab(url: URL(string: "https://personal.example"))]
+        owner.rememberWindow(personalOnly)
+        // The Personal space is the one showing when the window closes.
+        mixed.currentSpace.profileID = personal.id
+        let personalTab = Tab(url: URL(string: "https://personal.example/mail"))
+        mixed.currentSpace.tabs = [personalTab]
+        mixed.currentSpace.selectedTabID = personalTab.id
+        let workSpace = mixed.addSpace(select: false)
+        workSpace.profileID = work.id
+        let workTab = Tab(url: URL(string: "https://work.example/doc"))
+        workSpace.tabs = [workTab]
+        workSpace.selectedTabID = workTab.id
+        owner.rememberWindow(mixed)
+        XCTAssertEqual(owner.recentlyClosedWindows.count, 2)
+
+        owner.forgetClosedTabs(profileID: personal.id)
+        XCTAssertEqual(owner.recentlyClosedWindows.count, 1)
+        let id = try XCTUnwrap(owner.recentlyClosedWindows.first?.id)
+        let (restored, _) = try XCTUnwrap(owner.reopenWindow(id))
+        defer { restored.tearDownAll() }
+        XCTAssertEqual(restored.spaces.map(\.id), [workSpace.id])
+        XCTAssertEqual(restored.allTabs.map(\.id), [workTab.id])
+        XCTAssertEqual(restored.selectedTab?.id, workTab.id)
+        XCTAssertEqual(restored.currentProfile.id, work.id)
+    }
 }

@@ -868,7 +868,7 @@ final class BrowserState {
             // Legacy entries without a surviving space have no known owner. Only a
             // global clear can safely remove them.
             let owned = Set(state.spaces.filter { $0.profileID == profileID }.map(\.id))
-            state.closedWindows.removeAll { $0.includes(profileID) }
+            state.closedWindows = state.closedWindows.compactMap { $0.removing(profileID, spacesTo: nil) }
             state.closedTabs.removeAll { $0.profileID.map { $0 == profileID } ?? owned.contains($0.spaceID) }
             state.archivedTabs.removeAll { $0.profileID.map { $0 == profileID } ?? owned.contains($0.spaceID) }
         }
@@ -2663,17 +2663,31 @@ final class BrowserState {
                 || snapshot.archivedTabs?.contains { $0.profileID == id } == true
         }
 
-        /// This window after a profile is deleted: as with open windows, the profile's spaces
-        /// move to `fallback` and its favourites and closed tabs go. Nil when no page is left.
-        func removing(_ id: UUID, spacesTo fallback: UUID) -> ClosedWindow? {
-            guard includes(id) else { return self }
+        /// This window without one profile's part of it; nil when no page is left.
+        /// - `spacesTo`: the profile was deleted. As with open windows, its spaces move to
+        ///   `fallback`; its favourites and closed tabs go.
+        /// - nil: the profile's history was cleared. Its spaces go too, along with closed tabs
+        ///   from older sessions that name no profile but were closed in one of those spaces.
+        func removing(_ id: UUID, spacesTo fallback: UUID?) -> ClosedWindow? {
             var saved = snapshot
-            for index in saved.spaces.indices where saved.spaces[index].profile == id {
-                saved.spaces[index].profile = fallback
+            let owned = Set(saved.spaces.filter { $0.profile == id }.map(\.id))
+            guard includes(id) else { return self }
+            if let fallback {
+                for index in saved.spaces.indices where saved.spaces[index].profile == id {
+                    saved.spaces[index].profile = fallback
+                }
+                saved.closedTabs?.removeAll { $0.profileID == id }
+                saved.archivedTabs?.removeAll { $0.profileID == id }
+            } else {
+                let current = saved.spaces.indices.contains(saved.currentSpace) ? saved.spaces[saved.currentSpace].id : nil
+                saved.spaces.removeAll { owned.contains($0.id) }
+                saved.currentSpace = saved.spaces.firstIndex { $0.id == current } ?? 0
+                saved.closedTabs?.removeAll { $0.profileID.map { $0 == id } ?? owned.contains($0.spaceID) }
+                saved.archivedTabs?.removeAll { $0.profileID.map { $0 == id } ?? owned.contains($0.spaceID) }
             }
             saved.profiles?.removeAll { $0.id == id }
-            saved.closedTabs?.removeAll { $0.profileID == id }
-            saved.archivedTabs?.removeAll { $0.profileID == id }
+            // A window reopens into one of its spaces; with none left there is nothing to show.
+            guard !saved.spaces.isEmpty else { return nil }
             let tabs = saved.spaces.flatMap { $0.pinned + $0.tabs } + (saved.profiles ?? []).flatMap(\.favorites)
             guard tabs.contains(where: { $0.url != nil }) else { return nil }
             let kept = Set(tabs.map(\.id)).union((saved.closedTabs ?? []).compactMap(\.id))
