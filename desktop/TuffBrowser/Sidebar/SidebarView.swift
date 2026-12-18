@@ -17,6 +17,13 @@ struct SidebarView: View {
     @Environment(BrowserState.self) private var state
     @Environment(AppSettings.self) private var settings
 
+    /// The row can shrink during a drag (overflow, extension updates or sync).
+    /// Never use the old slot if the button that occupied it has disappeared.
+    static func dropIndices<ID: Equatable>(for id: ID, in ids: [ID], target: Int) -> (source: Int, destination: Int)? {
+        guard let source = ids.firstIndex(of: id) else { return nil }
+        return (source, max(0, min(ids.count - 1, target)))
+    }
+
     var body: some View {
         // Settings → Mods → Media Player → Glass: the media card floats over the bottom of the
         // tab list, which scrolls under it (the list ends in room enough to clear it).
@@ -379,15 +386,18 @@ struct ExtensionActionRow: View {
     /// Returns whether the gesture was a reorder (so the button shouldn't act on the click).
     private func handleDragEnded(id: String, translation: CGSize) -> Bool {
         guard draggingID == id else { return false }
+        var ids = shown.map(\.id)
+        guard let (source, destination) = SidebarView.dropIndices(for: id, in: ids, target: targetIndex) else {
+            draggingID = nil
+            dragTranslation = 0
+            return true
+        }
         let clamped = clampedTranslation(translation.width)
-        let source = shown.firstIndex(where: { $0.id == id }) ?? originIndex
-        let destination = max(0, min(shown.count - 1, targetIndex))
         let settleOffset = clamped - CGFloat(destination - source) * step
 
         if source != destination {
             // Save the new order without animation, keeping the dragged icon where it is on
             // screen, then spring what's left of the offset to zero.
-            var ids = shown.map(\.id)
             ids.insert(ids.remove(at: source), at: destination)
             extensions.reorderActions(ids)
             originIndex = destination
@@ -2151,10 +2161,13 @@ struct SpaceSwitcherBar: View {
             }
             return
         }
-        let count = state.spaces.count
-        let clamped = clampedTranslation(translation.width, count: count)
-        let currentSource = state.spaces.firstIndex(where: { $0.id == space.id }) ?? originIndex
-        let destination = max(0, min(count - 1, targetIndex))
+        let ids = state.spaces.map(\.id)
+        guard let (currentSource, destination) = SidebarView.dropIndices(for: space.id, in: ids, target: targetIndex) else {
+            draggingID = nil
+            dragTranslation = 0
+            return
+        }
+        let clamped = clampedTranslation(translation.width, count: ids.count)
         let settleOffset = clamped - CGFloat(destination - currentSource) * Self.step
 
         if currentSource != destination {

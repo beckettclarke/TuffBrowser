@@ -393,6 +393,14 @@ final class P3Tests: XCTestCase {
         XCTAssertTrue(addItems.contains { $0.title == "Settings…" })
     }
 
+    func testSidebarDropUsesTheButtonsStillPresentAtRelease() throws {
+        XCTAssertNil(SidebarView.dropIndices(for: "hidden", in: [], target: 2))
+        XCTAssertNil(SidebarView.dropIndices(for: "hidden", in: ["a", "b"], target: 0))
+        let drop = try XCTUnwrap(SidebarView.dropIndices(for: "b", in: ["b", "a"], target: 3))
+        XCTAssertEqual(drop.source, 0)
+        XCTAssertEqual(drop.destination, 1)
+    }
+
     func testMoveSpaceKeepsSelectedSpaceAndPagerPositionInSync() {
         let browser = BrowserState.makeIncognito()
         let s0 = browser.currentSpace
