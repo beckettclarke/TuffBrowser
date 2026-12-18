@@ -123,6 +123,42 @@ document.querySelectorAll('a[href^="assets/shots/"]').forEach(link => {
   });
 });
 
+const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
+document.querySelectorAll('details > summary').forEach(summary => {
+  const details = summary.parentElement;
+  const answer = summary.nextElementSibling;
+  if (!answer?.animate) return;
+
+  let animation;
+  summary.addEventListener('click', event => {
+    if (event.defaultPrevented || (!animation && reducedMotion.matches)) return;
+    event.preventDefault();
+    if (animation) {
+      details.classList.toggle('closing');
+      animation.reverse();
+      return;
+    }
+
+    // Native details hide the answer immediately. Keep it open until the last frame.
+    const closing = details.open;
+    details.classList.toggle('closing', closing);
+    details.open = true;
+    const collapsed = { height: '0px', opacity: 0 };
+    const expanded = { height: answer.getBoundingClientRect().height + 'px', opacity: 1 };
+    animation = answer.animate(closing ? [expanded, collapsed] : [collapsed, expanded], {
+      duration: 260, easing: 'ease-in-out', fill: 'both'
+    });
+    animation.finished.then(() => {
+      if (details.classList.contains('closing')) {
+        details.open = false;
+        details.classList.remove('closing');
+      }
+      animation.cancel();
+      animation = null;
+    });
+  });
+});
+
 // A direct link to a feature should reveal its explanation immediately.
 function openLinkedDetails() {
   const target = document.getElementById(location.hash.slice(1));
