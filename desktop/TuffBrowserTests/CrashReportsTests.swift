@@ -71,6 +71,20 @@ final class CrashReportsTests: XCTestCase {
         XCTAssertEqual(reports.map(\.id), ["\(process)-2026-12-16-054411.ips"])
     }
 
+    func testOversizedIssueLinksShrinkEvenWithOneLongLine() throws {
+        let reason = "Exception: " + String(repeating: "🛑", count: 1_000)
+        for lines in [0, 12, 14] {
+            let report = CrashReports.Report(id: "test", file: URL(fileURLWithPath: "/tmp/report.ips"),
+                                             date: Date(), summary: reason,
+                                             text: reason + String(repeating: "\nFrame", count: lines))
+            let url = try XCTUnwrap(CrashReports.issueURL(for: report))
+            XCTAssertLessThanOrEqual(url.absoluteString.utf8.count, 7_000)
+            let body = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "body" }?.value
+            XCTAssertTrue(body?.contains("Exception: 🛑") == true)
+            XCTAssertTrue(body?.contains("…") == true)
+        }
+    }
+
     func testIssueLinkFitsAndCarriesTheReport() throws {
         let report = try XCTUnwrap(CrashReports.parse(ips(bundleID: bundleID), file: URL(fileURLWithPath: "/tmp/Tuff-1.ips"), bundleID: bundleID))
         let long = CrashReports.Report(id: report.id, file: report.file, date: report.date, summary: report.summary,

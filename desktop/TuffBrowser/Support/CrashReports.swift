@@ -227,7 +227,7 @@ enum CrashReports {
     }
 
     static func issueURL(for report: Report) -> URL? {
-        let title = "Crash: " + String(report.summary.prefix(90))
+        let title = "Crash: " + String(report.summary.unicodeScalars.prefix(90))
         func body(_ text: String) -> String {
             """
             **What I was doing:**
@@ -240,16 +240,19 @@ enum CrashReports {
             ```
             """
         }
-        // GitHub turns away very long addresses: shorten the report to fit.
-        var lines = report.text.components(separatedBy: "\n")
+        // Measure the encoded address. Shorten by scalars so even one long line
+        // shrinks, and keep the ellipsis out of the part we're shortening.
+        let limit = 7_000
+        var excerpt = report.text.unicodeScalars.prefix(limit)
         while true {
+            let suffix = excerpt.endIndex == report.text.endIndex ? "" : "\n…"
             var components = URLComponents(string: issuesURL)
             components?.queryItems = [URLQueryItem(name: "title", value: title),
-                                      URLQueryItem(name: "body", value: body(lines.joined(separator: "\n")))]
+                                      URLQueryItem(name: "body", value: body(String(excerpt) + suffix))]
             guard let url = components?.url else { return nil }
-            if url.absoluteString.count <= 7_000 || lines.count <= 12 { return url }
-            lines.removeLast(max(1, lines.count / 8))
-            if lines.last != "…" { lines.append("…") }
+            if url.absoluteString.utf8.count <= limit { return url }
+            guard !excerpt.isEmpty else { return nil }
+            excerpt = excerpt.dropLast(max(1, excerpt.count / 8))
         }
     }
 }
