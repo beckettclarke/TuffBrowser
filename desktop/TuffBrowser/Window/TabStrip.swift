@@ -98,62 +98,76 @@ private struct SidewaysStripTabs: View {
             let pinnedItems = space.pinnedItems
             let regularTabs = space.tabs.filter { !$0.isHidden }
             let hasDivider = !pinnedItems.isEmpty && !regularTabs.isEmpty
-            let layout = measure(availableWidth: geo.size.width, pinnedItems: pinnedItems, regularTabs: regularTabs, hasDivider: hasDivider)
+            let plusSlot = TabStrip.height + TabStrip.gap
+            let viewportWidth = max(0, geo.size.width - plusSlot)
+            let layout = measure(
+                viewportWidth: viewportWidth,
+                pinnedItems: pinnedItems,
+                regularTabs: regularTabs,
+                hasDivider: hasDivider
+            )
 
-            let row = HStack(spacing: TabStrip.gap) {
-                ForEach(pinnedItems) { item in
-                    switch item {
-                    case .tab(let tab):
-                        CompactStripTab(tab: tab, section: .pinned, selected: tab.id == selectedID, space: space)
-                            .id(tab.id)
-                    case .folder(let folder):
-                        SidewaysStripFolder(folder: folder, space: space, selectedID: selectedID, tabWidth: layout.tabWidth)
-                            .id(folder.id)
+            HStack(spacing: 0) {
+                TabStripScrollView(
+                    viewportWidth: viewportWidth,
+                    contentWidth: layout.contentWidth,
+                    height: geo.size.height,
+                    selectedRange: layout.selectedRange,
+                    revealKey: selectedID,
+                    spaceID: space.id
+                ) {
+                    HStack(spacing: TabStrip.gap) {
+                        ForEach(pinnedItems) { item in
+                            switch item {
+                            case .tab(let tab):
+                                CompactStripTab(tab: tab, section: .pinned, selected: tab.id == selectedID, space: space)
+                                    .id(tab.id)
+                            case .folder(let folder):
+                                SidewaysStripFolder(folder: folder, space: space, selectedID: selectedID, tabWidth: layout.tabWidth)
+                                    .id(folder.id)
+                            }
+                        }
+                        if hasDivider {
+                            StripSectionDivider()
+                        }
+                        ForEach(regularTabs) { tab in
+                            StripTab(tab: tab, selected: tab.id == selectedID, space: space)
+                                .frame(width: layout.tabWidth)
+                                .id(tab.id)
+                        }
                     }
+                    .frame(height: geo.size.height)
                 }
-                if hasDivider {
-                    StripSectionDivider()
+
+                if layout.contentWidth > 0 {
+                    Color.clear.frame(width: TabStrip.gap, height: 1)
                 }
-                ForEach(regularTabs) { tab in
-                    StripTab(tab: tab, selected: tab.id == selectedID, space: space)
-                        .frame(width: layout.tabWidth)
-                        .id(tab.id)
-                }
+
                 NewStripTabButton()
-                // The rest of the row drops a tab at the end of the regular tab list.
-                Color.clear
-                    .frame(width: layout.overflows ? 8 : nil, height: TabStrip.height)
-                    .frame(maxWidth: layout.overflows ? nil : .infinity)
-                    .contentShape(Rectangle())
                     .onDrop(of: tabDropTypes, delegate: TabDropDelegate(target: nil, section: .tabs, space: space, state: state))
-                    .allowsHitTesting(state.draggingTab != nil)
+
+                // The rest of the row drops a tab at the end of the regular tab list.
+                if !layout.overflows {
+                    Color.clear
+                        .frame(maxWidth: .infinity)
+                        .frame(height: TabStrip.height)
+                        .contentShape(Rectangle())
+                        .onDrop(of: tabDropTypes, delegate: TabDropDelegate(target: nil, section: .tabs, space: space, state: state))
+                        .allowsHitTesting(state.draggingTab != nil)
+                }
             }
             .frame(height: geo.size.height)
-
-            if layout.overflows {
-                ScrollViewReader { proxy in
-                    ScrollView(.horizontal, showsIndicators: false) { row }
-                        .onChange(of: selectedID) { _, id in
-                            guard let id else { return }
-                            withAnimation(Motion.snappy) { proxy.scrollTo(id) }
-                        }
-                        .onAppear { if let selectedID { proxy.scrollTo(selectedID) } }
-                }
-            } else {
-                row
-            }
         }
     }
 
     private func measure(
-        availableWidth: CGFloat,
+        viewportWidth: CGFloat,
         pinnedItems: [PinnedItem],
         regularTabs: [Tab],
         hasDivider: Bool
-    ) -> (tabWidth: CGFloat, overflows: Bool) {
-        let outerCount = pinnedItems.count + (hasDivider ? 1 : 0) + regularTabs.count + 1
-        // Reserve room for the outer gaps, the new-tab button, and a small trailing drop slot.
-        var fixedWidth: CGFloat = TabStrip.height + TabStrip.gap * CGFloat(outerCount) + 8 + (hasDivider ? 5.5 : 0)
+    ) -> (tabWidth: CGFloat, contentWidth: CGFloat, overflows: Bool, selectedRange: ClosedRange<CGFloat>?) {
+        let outerCount = pinnedItems.count + (hasDivider ? 1 : 0) + regularTabs.count
+        var fixedWidth: CGFloat = TabStrip.gap * CGFloat(max(0, outerCount - 1)) + (hasDivider ? 5.5 : 0)
         var flexCount = regularTabs.count
 
         for item in pinnedItems {
@@ -170,12 +184,54 @@ private struct SidewaysStripTabs: View {
             }
         }
 
+        let tabWidth: CGFloat
         if flexCount > 0 {
-            let fitted = (availableWidth - fixedWidth) / CGFloat(flexCount)
-            let width = min(TabStrip.maxWidth, max(TabStrip.minWidth, fitted.rounded(.down)))
-            return (width, fitted < TabStrip.minWidth)
+            let fitted = (viewportWidth - fixedWidth) / CGFloat(flexCount)
+            tabWidth = min(TabStrip.maxWidth, max(TabStrip.minWidth, fitted.rounded(.down)))
+        } else {
+            tabWidth = TabStrip.maxWidth
         }
-        return (TabStrip.maxWidth, fixedWidth > availableWidth)
+
+        var cursor: CGFloat = 0
+        var selectedRange: ClosedRange<CGFloat>?
+        var added = false
+        func advanceGap() {
+            if added { cursor += TabStrip.gap }
+            added = true
+        }
+
+        for item in pinnedItems {
+            advanceGap()
+            switch item {
+            case .tab(let tab):
+                if tab.id == selectedID { selectedRange = cursor...(cursor + 36) }
+                cursor += 36
+            case .folder(let folder):
+                let headerWidth = SidewaysStripFolder.headerWidth(for: folder, renaming: state.renamingFolderID == folder.id)
+                let start = cursor
+                cursor += headerWidth
+                if folder.isOpen {
+                    for tab in folder.tabs where !tab.isHidden {
+                        cursor += SidewaysStripFolder.innerGap
+                        if tab.id == selectedID { selectedRange = cursor...(cursor + tabWidth) }
+                        cursor += tabWidth
+                    }
+                } else if folder.tabs.contains(where: { $0.id == selectedID }) {
+                    selectedRange = start...cursor
+                }
+            }
+        }
+        if hasDivider {
+            advanceGap()
+            cursor += 5.5
+        }
+        for tab in regularTabs {
+            advanceGap()
+            if tab.id == selectedID { selectedRange = cursor...(cursor + tabWidth) }
+            cursor += tabWidth
+        }
+
+        return (tabWidth, cursor, cursor > viewportWidth + 0.5, selectedRange)
     }
 }
 
@@ -189,41 +245,561 @@ private struct RegularStripTabs: View {
     var body: some View {
         GeometryReader { geo in
             let tabs = space.tabs.filter { !$0.isHidden }
-            let plus = TabStrip.height + TabStrip.gap
-            let room = geo.size.width - plus
-            let count = CGFloat(max(tabs.count, 1))
-            let fitted = (room - TabStrip.gap * (count - 1)) / count
-            let width = min(TabStrip.maxWidth, max(TabStrip.minWidth, fitted.rounded(.down)))
-            let overflows = fitted < TabStrip.minWidth
+            let plusSlot = TabStrip.height + TabStrip.gap
+            let viewportWidth = max(0, geo.size.width - plusSlot)
+            let count = tabs.count
+            let width: CGFloat = {
+                guard count > 0 else { return TabStrip.maxWidth }
+                let fitted = (viewportWidth - TabStrip.gap * CGFloat(count - 1)) / CGFloat(count)
+                return min(TabStrip.maxWidth, max(TabStrip.minWidth, fitted.rounded(.down)))
+            }()
+            let contentWidth = count > 0 ? width * CGFloat(count) + TabStrip.gap * CGFloat(count - 1) : 0
+            let overflows = contentWidth > viewportWidth + 0.5
+            let selectedRange: ClosedRange<CGFloat>? = tabs.firstIndex(where: { $0.id == selectedID }).map { index in
+                let start = CGFloat(index) * (width + TabStrip.gap)
+                return start...(start + width)
+            }
 
-            let row = HStack(spacing: TabStrip.gap) {
-                ForEach(tabs) { tab in
-                    StripTab(tab: tab, selected: tab.id == selectedID, space: space)
-                        .frame(width: width)
-                        .id(tab.id)
+            HStack(spacing: 0) {
+                TabStripScrollView(
+                    viewportWidth: viewportWidth,
+                    contentWidth: contentWidth,
+                    height: geo.size.height,
+                    selectedRange: selectedRange,
+                    revealKey: selectedID,
+                    spaceID: space.id
+                ) {
+                    HStack(spacing: TabStrip.gap) {
+                        ForEach(tabs) { tab in
+                            StripTab(tab: tab, selected: tab.id == selectedID, space: space)
+                                .frame(width: width)
+                                .id(tab.id)
+                        }
+                    }
+                    .frame(height: geo.size.height)
                 }
+
+                if count > 0 {
+                    Color.clear.frame(width: TabStrip.gap, height: 1)
+                }
+
                 NewStripTabButton()
-                // The rest of the row drops a tab at the end of the list.
-                Color.clear
-                    .frame(width: overflows ? 8 : max(0, room - (width + TabStrip.gap) * CGFloat(tabs.count)), height: TabStrip.height)
-                    .contentShape(Rectangle())
                     .onDrop(of: tabDropTypes, delegate: TabDropDelegate(target: nil, section: .tabs, space: space, state: state))
-                    .allowsHitTesting(state.draggingTab != nil)
+
+                // The rest of the row drops a tab at the end of the list.
+                if !overflows {
+                    Color.clear
+                        .frame(maxWidth: .infinity)
+                        .frame(height: TabStrip.height)
+                        .contentShape(Rectangle())
+                        .onDrop(of: tabDropTypes, delegate: TabDropDelegate(target: nil, section: .tabs, space: space, state: state))
+                        .allowsHitTesting(state.draggingTab != nil)
+                }
             }
             .frame(height: geo.size.height)
+        }
+    }
+}
 
-            if overflows {
-                ScrollViewReader { proxy in
-                    ScrollView(.horizontal, showsIndicators: false) { row }
-                        .onChange(of: selectedID) { _, id in
-                            guard let id else { return }
-                            withAnimation(Motion.snappy) { proxy.scrollTo(id) }
-                        }
-                        .onAppear { if let selectedID { proxy.scrollTo(selectedID) } }
-                }
+/// Horizontal scroll container for the tab strip. Keeps a single `ScrollView` mounted across
+/// overflow transitions, converts vertical/diagonal scroll gestures and mouse wheel ticks into
+/// smooth horizontal scrolling across the full strip height, shows edge fades where tabs extend
+/// off-screen, and reveals the selected tab only when it is out of view.
+private struct TabStripScrollView<Content: View>: View {
+    @Environment(BrowserState.self) private var state
+    @Environment(AppSettings.self) private var settings
+    @Environment(StripDropdownController.self) private var dropdown
+    @Environment(TabHoverPreviewController.self) private var hoverPreview
+
+    let viewportWidth: CGFloat
+    let contentWidth: CGFloat
+    let height: CGFloat
+    let selectedRange: ClosedRange<CGFloat>?
+    let revealKey: UUID?
+    let spaceID: UUID
+    @ViewBuilder let content: () -> Content
+
+    @State private var controller = TabStripScrollController()
+    @State private var fadeLeft = false
+    @State private var fadeRight = false
+
+    private var overflows: Bool { contentWidth > viewportWidth + 0.5 }
+    private var visibleWidth: CGFloat { overflows ? viewportWidth : min(viewportWidth, contentWidth) }
+
+    var body: some View {
+        ScrollView(.horizontal) {
+            content()
+                .background(TabStripScrollAttach(controller: controller))
+        }
+        .scrollIndicators(.never)
+        .scrollDisabled(!overflows)
+        .frame(width: max(0, visibleWidth), height: height)
+        .mask {
+            if fadeLeft || fadeRight {
+                TabStripEdgeFade(left: fadeLeft, right: fadeRight)
             } else {
-                row
+                Rectangle()
             }
+        }
+        .background(
+            TabStripScrollCatcher(
+                controller: controller,
+                canHandle: { [weak state, weak dropdown] in
+                    guard let state else { return false }
+                    return state.commandBar == nil
+                        && state.prompt == nil
+                        && state.pageContextMenu == nil
+                        && state.screenshot == nil
+                        && dropdown?.open == nil
+                }
+            )
+        )
+        .onAppear {
+            configureController()
+            if let range = selectedRange {
+                controller.reveal(range, animated: false)
+            }
+        }
+        .onChange(of: contentWidth) { _, _ in
+            controller.updateMetrics(contentWidth: contentWidth, viewportWidth: viewportWidth, animationsEnabled: settings.animationsEnabled)
+        }
+        .onChange(of: viewportWidth) { _, _ in
+            controller.updateMetrics(contentWidth: contentWidth, viewportWidth: viewportWidth, animationsEnabled: settings.animationsEnabled)
+        }
+        .onChange(of: revealKey) { _, _ in
+            guard let range = selectedRange else { return }
+            controller.reveal(range, animated: true)
+        }
+        .onChange(of: spaceID) { _, _ in
+            guard let range = selectedRange else { return }
+            controller.reveal(range, animated: false)
+        }
+        .onChange(of: settings.animationsEnabled) { _, enabled in
+            controller.animationsEnabled = enabled
+        }
+    }
+
+    private func configureController() {
+        controller.onFadeChange = { left, right in
+            if fadeLeft != left { fadeLeft = left }
+            if fadeRight != right { fadeRight = right }
+        }
+        controller.onScrollBegan = { [weak hoverPreview] in
+            hoverPreview?.dismiss()
+        }
+        controller.updateMetrics(contentWidth: contentWidth, viewportWidth: viewportWidth, animationsEnabled: settings.animationsEnabled)
+    }
+}
+
+/// Fades the leading and/or trailing edge of the scrollable tab strip where tabs extend off-screen.
+private struct TabStripEdgeFade: View {
+    let left: Bool
+    let right: Bool
+    var width: CGFloat = 14
+
+    var body: some View {
+        HStack(spacing: 0) {
+            if left {
+                LinearGradient(colors: [.clear, .black], startPoint: .leading, endPoint: .trailing)
+                    .frame(width: width)
+            }
+            Rectangle().fill(.black)
+            if right {
+                LinearGradient(colors: [.black, .clear], startPoint: .leading, endPoint: .trailing)
+                    .frame(width: width)
+            }
+        }
+    }
+}
+
+/// Drives the `NSScrollView` backing SwiftUI's horizontal tab strip `ScrollView`.
+@MainActor
+final class TabStripScrollController {
+    weak var scrollView: NSScrollView?
+    var contentWidth: CGFloat = 0
+    var viewportWidth: CGFloat = 0
+    var animationsEnabled: Bool = true
+    var onFadeChange: ((Bool, Bool) -> Void)?
+    var onScrollBegan: (() -> Void)?
+
+    private var fadeLeft = false
+    private var fadeRight = false
+    private var boundsObserver: NSObjectProtocol?
+
+    private enum GestureAxis { case horizontal, vertical }
+    private var gestureAxis: GestureAxis?
+    private var gestureAccumulated: CGPoint = .zero
+
+    private var targetX: CGFloat?
+    private var animTimer: Timer?
+    private var pendingReveal: (range: ClosedRange<CGFloat>, animated: Bool)?
+
+    var canScroll: Bool { maxOffset > 0.5 }
+
+    var maxOffset: CGFloat {
+        let docWidth = max(contentWidth, scrollView?.documentView?.bounds.width ?? 0)
+        let visWidth = scrollView.map { $0.contentView.bounds.width } ?? viewportWidth
+        let effectiveViewport = visWidth > 1 ? visWidth : viewportWidth
+        return max(0, docWidth - effectiveViewport)
+    }
+
+    var currentX: CGFloat {
+        scrollView?.contentView.bounds.origin.x ?? 0
+    }
+
+    deinit {
+        animTimer?.invalidate()
+        if let boundsObserver { NotificationCenter.default.removeObserver(boundsObserver) }
+    }
+
+    func attach(scrollView: NSScrollView) {
+        guard self.scrollView !== scrollView else { return }
+        if let boundsObserver {
+            NotificationCenter.default.removeObserver(boundsObserver)
+            self.boundsObserver = nil
+        }
+        self.scrollView = scrollView
+        scrollView.usesPredominantAxisScrolling = false
+        scrollView.verticalScrollElasticity = .none
+        scrollView.horizontalScrollElasticity = .none
+        scrollView.contentView.postsBoundsChangedNotifications = true
+        boundsObserver = NotificationCenter.default.addObserver(
+            forName: NSView.boundsDidChangeNotification,
+            object: scrollView.contentView,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.syncFades() }
+        }
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.clampOrigin()
+            if let pending = self.pendingReveal {
+                self.pendingReveal = nil
+                self.performReveal(pending.range, animated: pending.animated)
+            }
+        }
+    }
+
+    func updateMetrics(contentWidth: CGFloat, viewportWidth: CGFloat, animationsEnabled: Bool) {
+        self.contentWidth = contentWidth
+        self.viewportWidth = viewportWidth
+        self.animationsEnabled = animationsEnabled
+        DispatchQueue.main.async { [weak self] in
+            self?.clampOrigin()
+        }
+    }
+
+    func reveal(_ range: ClosedRange<CGFloat>, animated: Bool) {
+        guard scrollView != nil else {
+            pendingReveal = (range, animated)
+            return
+        }
+        // Defer one turn so SwiftUI commits the updated documentView width before we scroll.
+        DispatchQueue.main.async { [weak self] in
+            self?.performReveal(range, animated: animated)
+        }
+    }
+
+    private func performReveal(_ range: ClosedRange<CGFloat>, animated: Bool) {
+        guard maxOffset > 0.5 else {
+            stopAnimation()
+            setOriginX(0)
+            return
+        }
+        let current = targetX ?? currentX
+        let visWidth = scrollView.map { $0.contentView.bounds.width } ?? viewportWidth
+        let effectiveViewport = visWidth > 1 ? visWidth : viewportWidth
+        let pad: CGFloat = 12
+        let destination: CGFloat
+        if range.lowerBound < current {
+            destination = max(0, range.lowerBound - pad)
+        } else if range.upperBound > current + effectiveViewport {
+            destination = min(maxOffset, range.upperBound - effectiveViewport + pad)
+        } else {
+            return
+        }
+        if animated && animationsEnabled {
+            animateTo(destination)
+        } else {
+            stopAnimation()
+            setOriginX(destination)
+        }
+    }
+
+    /// Consumes a scroll-wheel event over the tab strip, mapping horizontal, vertical, and
+    /// diagonal trackpad gestures as well as discrete mouse wheel notches to horizontal scroll.
+    func handleScroll(_ event: NSEvent) -> Bool {
+        guard scrollView != nil, maxOffset > 0.5 else { return false }
+
+        if event.hasPreciseScrollingDeltas {
+            if event.phase == .mayBegin || event.phase == .began {
+                stopAnimation()
+                gestureAxis = nil
+                gestureAccumulated = .zero
+                if event.phase == .mayBegin { return true }
+            }
+            if event.phase == .ended || event.phase == .cancelled {
+                // Keep `gestureAxis` locked for any momentum events that follow.
+                return true
+            }
+            if event.momentumPhase == .ended || event.momentumPhase == .cancelled {
+                gestureAxis = nil
+                gestureAccumulated = .zero
+                return true
+            }
+
+            let dx = event.scrollingDeltaX
+            let dy = event.scrollingDeltaY
+            if dx == 0 && dy == 0 { return true }
+
+            let delta: CGFloat
+            if event.phase == [] && event.momentumPhase == [] {
+                stopAnimation()
+                delta = abs(dx) >= abs(dy) ? dx : dy
+            } else {
+                if event.phase == .changed { stopAnimation() }
+                if gestureAxis == nil {
+                    gestureAccumulated.x += dx
+                    gestureAccumulated.y += dy
+                    if max(abs(gestureAccumulated.x), abs(gestureAccumulated.y)) >= 2 {
+                        gestureAxis = abs(gestureAccumulated.x) >= abs(gestureAccumulated.y) ? .horizontal : .vertical
+                    }
+                }
+                if let axis = gestureAxis {
+                    delta = axis == .horizontal ? dx : dy
+                } else {
+                    delta = abs(dx) >= abs(dy) ? dx : dy
+                }
+            }
+
+            if abs(delta) > 0.01 {
+                onScrollBegan?()
+                setOriginX(currentX - delta)
+            }
+            return true
+        }
+
+        // Discrete mouse wheel (or tilt wheel): accumulate notches and ease smoothly.
+        let dx = event.scrollingDeltaX
+        let dy = event.scrollingDeltaY
+        let raw = abs(dx) >= abs(dy) ? dx : dy
+        guard raw != 0 else { return true }
+
+        onScrollBegan?()
+        let base = targetX ?? currentX
+        let destination = max(0, min(maxOffset, base - raw * 40))
+        if animationsEnabled {
+            animateTo(destination)
+        } else {
+            stopAnimation()
+            setOriginX(destination)
+        }
+        return true
+    }
+
+    private func clampOrigin() {
+        let limit = maxOffset
+        if limit <= 0.5 {
+            stopAnimation()
+            setOriginX(0)
+        } else {
+            if let target = targetX, target > limit {
+                targetX = limit
+            }
+            if currentX > limit {
+                setOriginX(limit)
+            } else {
+                syncFades()
+            }
+        }
+    }
+
+    private func setOriginX(_ x: CGFloat) {
+        guard let scrollView else { return }
+        let clamped = max(0, min(x, maxOffset))
+        let clip = scrollView.contentView
+        if abs(clip.bounds.origin.x - clamped) > 0.01 {
+            clip.setBoundsOrigin(NSPoint(x: clamped, y: clip.bounds.origin.y))
+            scrollView.reflectScrolledClipView(clip)
+        }
+        syncFades(for: clamped)
+    }
+
+    private func syncFades(for x: CGFloat? = nil) {
+        let limit = maxOffset
+        let originX = x ?? currentX
+        let left = limit > 0.5 && originX > 1
+        let right = limit > 0.5 && originX < limit - 1
+        if left != fadeLeft || right != fadeRight {
+            fadeLeft = left
+            fadeRight = right
+            onFadeChange?(left, right)
+        }
+    }
+
+    private func animateTo(_ destination: CGFloat) {
+        targetX = max(0, min(destination, maxOffset))
+        guard animTimer == nil else { return }
+        let timer = Timer(timeInterval: 1.0 / 120.0, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.stepAnimation() }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        animTimer = timer
+    }
+
+    private func stepAnimation() {
+        guard let target = targetX else {
+            stopAnimation()
+            return
+        }
+        let clampedTarget = max(0, min(target, maxOffset))
+        let current = currentX
+        let diff = clampedTarget - current
+        if abs(diff) < 0.5 {
+            setOriginX(clampedTarget)
+            stopAnimation()
+        } else {
+            setOriginX(current + diff * 0.24)
+        }
+    }
+
+    private func stopAnimation() {
+        animTimer?.invalidate()
+        animTimer = nil
+        targetX = nil
+    }
+}
+
+/// Finds the `NSScrollView` backing SwiftUI's `ScrollView(.horizontal)` and attaches the controller.
+private struct TabStripScrollAttach: NSViewRepresentable {
+    let controller: TabStripScrollController
+
+    final class FinderView: NSView {
+        weak var controller: TabStripScrollController?
+
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        override func viewDidMoveToSuperview() {
+            super.viewDidMoveToSuperview()
+            attachIfFound()
+        }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            attachIfFound()
+        }
+
+        func attachIfFound() {
+            guard let scrollView = enclosingScrollView else { return }
+            MainActor.assumeIsolated {
+                controller?.attach(scrollView: scrollView)
+            }
+        }
+    }
+
+    func makeNSView(context: Context) -> FinderView {
+        let view = FinderView()
+        view.controller = controller
+        return view
+    }
+
+    func updateNSView(_ view: FinderView, context: Context) {
+        view.controller = controller
+        view.attachIfFound()
+    }
+}
+
+/// Intercepts scroll-wheel events over the horizontal tab strip (including gaps and top padding)
+/// and routes them through `TabStripScrollController`.
+private struct TabStripScrollCatcher: NSViewRepresentable {
+    let controller: TabStripScrollController
+    let canHandle: () -> Bool
+
+    func makeNSView(context: Context) -> CatcherView {
+        let view = CatcherView()
+        view.controller = controller
+        view.canHandle = canHandle
+        return view
+    }
+
+    func updateNSView(_ view: CatcherView, context: Context) {
+        view.controller = controller
+        view.canHandle = canHandle
+    }
+
+    final class CatcherView: NSView {
+        weak var controller: TabStripScrollController?
+        var canHandle: (() -> Bool)?
+        private var monitor: Any?
+        private var trackingGesture = false
+
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if window == nil {
+                removeMonitor()
+            } else if monitor == nil {
+                monitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self] event in
+                    self?.process(event) ?? event
+                }
+            }
+        }
+
+        deinit {
+            removeMonitor()
+        }
+
+        private func removeMonitor() {
+            if let monitor {
+                NSEvent.removeMonitor(monitor)
+                self.monitor = nil
+            }
+            trackingGesture = false
+        }
+
+        private func isOverStrip(_ event: NSEvent) -> Bool {
+            let point = convert(event.locationInWindow, from: nil)
+            // Cover the full 40pt tab strip height (including top padding above tabs and gaps).
+            let topPad: CGFloat = 8
+            let bottomPad: CGFloat = 2
+            let expanded = CGRect(
+                x: bounds.minX,
+                y: isFlipped ? bounds.minY - topPad : bounds.minY - bottomPad,
+                width: bounds.width,
+                height: bounds.height + topPad + bottomPad
+            )
+            return expanded.contains(point)
+        }
+
+        private func process(_ event: NSEvent) -> NSEvent? {
+            guard event.window === window, let controller, controller.canScroll else {
+                trackingGesture = false
+                return event
+            }
+            guard canHandle?() ?? true else {
+                trackingGesture = false
+                return event
+            }
+
+            let isPhased = event.phase != [] || event.momentumPhase != []
+            if isPhased {
+                if event.phase == .mayBegin || event.phase == .began {
+                    trackingGesture = isOverStrip(event)
+                }
+                guard trackingGesture else { return event }
+                let handled = MainActor.assumeIsolated { controller.handleScroll(event) }
+                if event.momentumPhase == .ended || event.momentumPhase == .cancelled {
+                    trackingGesture = false
+                }
+                return handled ? nil : event
+            }
+
+            // Discrete mouse wheel or non-phased precise scroll.
+            trackingGesture = false
+            guard isOverStrip(event) else { return event }
+            let handled = MainActor.assumeIsolated { controller.handleScroll(event) }
+            return handled ? nil : event
         }
     }
 }
