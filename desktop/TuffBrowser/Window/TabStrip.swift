@@ -154,13 +154,12 @@ private struct StripTile: ViewModifier {
 /// A regular tab: icon, title, and a close button on hover (or always on the tab on screen).
 struct StripTab: View {
     @Environment(BrowserState.self) private var state
+    @Environment(TabHoverPreviewController.self) private var hoverPreview
     @Environment(\.accent) private var accent
     let tab: Tab
     let selected: Bool
     let space: Space
     @State private var hovering = false
-    @State private var showPreview = false
-    @State private var previewTask: Task<Void, Never>?
 
     var body: some View {
         let renaming = state.renamingTabID == tab.id
@@ -223,7 +222,7 @@ struct StripTab: View {
                 }
                 .buttonStyle(SquishButtonStyle())
                 .help(MenuShortcuts.help("Close Tab", #selector(AppDelegate.closeTab(_:))))
-                .transition(.scale(scale: 0.6).combined(with: .opacity))
+                .transition(.opacity)
             }
         }
         .padding(.leading, 10)
@@ -235,8 +234,7 @@ struct StripTab: View {
                 .allowsHitTesting(false)
         )
         .onTapGesture {
-            showPreview = false
-            previewTask?.cancel()
+            hoverPreview.dismiss()
             guard !renaming else { return }
             let flags = NSApp.currentEvent?.modifierFlags ?? []
             if !flags.intersection([.command, .shift]).isEmpty {
@@ -247,28 +245,25 @@ struct StripTab: View {
                 state.select(tab)
             }
         }
+        .anchorPreference(key: TabHoverPreviewAnchorKey.self, value: .bounds) { [tab.id: $0] }
         .onHover { over in
             hovering = over
             if over { tab.preloadSessionStateIfNeeded() }
-            previewTask?.cancel()
             if over, !selected, !renaming {
-                previewTask = Task { @MainActor in
-                    try? await Task.sleep(for: .milliseconds(400))
-                    guard !Task.isCancelled, hovering, !selected else { return }
-                    showPreview = true
-                }
+                hoverPreview.enter(tab)
+            } else if over {
+                hoverPreview.dismiss()
             } else {
-                showPreview = false
+                hoverPreview.exit(tab)
             }
         }
         .onDisappear {
-            previewTask?.cancel()
-            showPreview = false
+            hoverPreview.exit(tab)
         }
-        .popover(isPresented: $showPreview, arrowEdge: .bottom) {
-            TabHoverPreviewCard(tab: tab)
+        .onMiddleClick {
+            hoverPreview.dismiss()
+            state.close(tab)
         }
-        .onMiddleClick { state.close(tab) }
         .animation(Motion.quick, value: hovering)
         .animation(Motion.quick, value: selected)
         .animation(Motion.snappy, value: tab.isPlayingAudio)
@@ -279,6 +274,7 @@ struct StripTab: View {
         .accessibilityAction { state.select(tab) }
         .tuffContextMenu { SidebarMenus.tab(tab, section: .tabs, state: state) }
         .onDrag {
+            hoverPreview.dismiss()
             state.beginSidebarDrag(tab: tab)
             return NSItemProvider(object: tab.id.uuidString as NSString)
         }
@@ -344,6 +340,117 @@ private struct TabHoverPreviewCard: View {
         }
         .padding(10)
         .frame(width: 244)
+    }
+}
+
+/// Drives the fade-only tab hover preview card in the horizontal strip (replacing `NSPopover`,
+/// whose system pop/scale transition is distracting while scanning tabs).
+@Observable
+final class TabHoverPreviewController {
+    var tab: Tab?
+    private var pendingTabID: UUID?
+    private var showTask: Task<Void, Never>?
+    private var hideTask: Task<Void, Never>?
+
+    func enter(_ tab: Tab) {
+        hideTask?.cancel()
+        hideTask = nil
+        pendingTabID = tab.id
+        showTask?.cancel()
+        if self.tab != nil {
+            self.tab = tab
+            return
+        }
+        let targetID = tab.id
+        showTask = Task { @MainActor [weak self, weak tab] in
+            try? await Task.sleep(for: .milliseconds(400))
+            guard let self, let tab, !Task.isCancelled, self.pendingTabID == targetID else { return }
+            self.tab = tab
+        }
+    }
+
+    func exit(_ tab: Tab) {
+        if pendingTabID == tab.id {
+            pendingTabID = nil
+            showTask?.cancel()
+            showTask = nil
+        }
+        guard self.tab?.id == tab.id else { return }
+        hideTask?.cancel()
+        let targetID = tab.id
+        hideTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(90))
+            guard let self, !Task.isCancelled, self.tab?.id == targetID else { return }
+            self.tab = nil
+        }
+    }
+
+    func dismiss() {
+        pendingTabID = nil
+        showTask?.cancel()
+        showTask = nil
+        hideTask?.cancel()
+        hideTask = nil
+        tab = nil
+    }
+}
+
+struct TabHoverPreviewAnchorKey: PreferenceKey {
+    static var defaultValue: [UUID: Anchor<CGRect>] = [:]
+
+    static func reduce(value: inout [UUID: Anchor<CGRect>], nextValue: () -> [UUID: Anchor<CGRect>]) {
+        value.merge(nextValue()) { $1 }
+    }
+}
+
+struct TabHoverPreviewLayer: View {
+    @Environment(BrowserState.self) private var state
+    @Environment(AppSettings.self) private var settings
+    let controller: TabHoverPreviewController
+    let dropdownOpen: Bool
+    let anchors: [UUID: Anchor<CGRect>]
+
+    private static let cardWidth: CGFloat = 244
+
+    var body: some View {
+        let selectedID = state.spaces.isEmpty ? nil : state.currentSpace.selectedTabID
+        let activeTab: Tab? = {
+            guard let tab = controller.tab,
+                  !dropdownOpen,
+                  state.draggingTab == nil,
+                  state.commandBar == nil,
+                  state.prompt == nil,
+                  state.renamingTabID != tab.id,
+                  selectedID != tab.id,
+                  anchors[tab.id] != nil
+            else { return nil }
+            return tab
+        }()
+
+        GeometryReader { geo in
+            if let tab = activeTab, let anchor = anchors[tab.id] {
+                let rect = geo[anchor]
+                let x = max(8, min(rect.midX - Self.cardWidth / 2, geo.size.width - Self.cardWidth - 8))
+                let top = rect.maxY + 6
+                let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+                TabHoverPreviewCard(tab: tab)
+                    .background(shape.fill(.regularMaterial))
+                    .overlay(shape.strokeBorder(.primary.opacity(0.14), lineWidth: 0.5))
+                    .clipShape(shape)
+                    .modifier(CardShadow(cornerRadius: 12, opacity: 0.32, radius: 16, y: 6, hollow: true))
+                    .offset(x: x, y: top)
+                    .transition(.opacity)
+            }
+        }
+        .allowsHitTesting(false)
+        .animation(settings.animationsEnabled ? Motion.quick : nil, value: activeTab?.id)
+        .onChange(of: selectedID) { _, _ in controller.dismiss() }
+        .onChange(of: state.draggingTab != nil) { _, dragging in if dragging { controller.dismiss() } }
+        .onChange(of: dropdownOpen) { _, open in if open { controller.dismiss() } }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in
+            controller.dismiss()
+        }
+        .onDisappear { controller.dismiss() }
     }
 }
 

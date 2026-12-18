@@ -8,6 +8,7 @@ struct RootView: View {
     /// Where the horizontal toolbar's address bar is (see `URLPillFrameKey`).
     @State private var pillFrame: CGRect = .zero
     @State private var stripDropdown = StripDropdownController()
+    @State private var tabHoverPreview = TabHoverPreviewController()
 
     /// The coordinate space the address bar's frame is measured in.
     static let space = "tuff.root"
@@ -121,6 +122,12 @@ struct RootView: View {
             }
         }
         .coordinateSpace(name: Self.space)
+        .overlayPreferenceValue(TabHoverPreviewAnchorKey.self) { anchors in
+            if horizontal {
+                TabHoverPreviewLayer(controller: tabHoverPreview, dropdownOpen: stripDropdown.open != nil, anchors: anchors)
+                    .zIndex(8.5)
+            }
+        }
         .overlayPreferenceValue(StripDropdownAnchorKey.self) { anchors in
             // Both layouts: the history lists hang from Back / Forward in the sidebar too.
             StripDropdownLayer(controller: stripDropdown, anchors: anchors)
@@ -129,6 +136,7 @@ struct RootView: View {
         .overlay { PageContextMenuLayer() }
         .onPreferenceChange(URLPillFrameKey.self) { pillFrame = $0 }
         .environment(stripDropdown)
+        .environment(tabHoverPreview)
         .environment(\.accent, Color(nsColor: state.settledTint.derivedAccent))
         .animation(settings.animationsEnabled ? Motion.snappy : nil, value: horizontal)
         .animation(settings.animationsEnabled ? Motion.snappy : nil, value: state.bookmarksBarShowing)
