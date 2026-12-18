@@ -12,14 +12,24 @@ enum ExceptionLog {
 
     static func install() {
         NSSetUncaughtExceptionHandler { exception in
-            let text = """
-            \(Date())
-            \(exception.name.rawValue): \(exception.reason ?? "(no reason)")
-            \(exception.userInfo.map { "\($0)" } ?? "")
+            ExceptionLog.write(exception, to: ExceptionLog.file)
+        }
+    }
 
-            \(exception.callStackSymbols.joined(separator: "\n"))
-            """
-            try? text.write(to: ExceptionLog.file, atomically: true, encoding: .utf8)
+    static func write(_ exception: NSException, to file: URL) {
+        // userInfo can contain arbitrary application data. Keep just the
+        // diagnostic fields, with the same redaction as the crash report.
+        let text = CrashReports.scrub("""
+        \(Date())
+        \(exception.name.rawValue): \(exception.reason ?? "(no reason)")
+
+        \(exception.callStackSymbols.joined(separator: "\n"))
+        """)
+        do {
+            try text.write(to: file, atomically: true, encoding: .utf8)
+            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+        } catch {
+            // Already handling a fatal exception. Don't log the original data again.
         }
     }
 }

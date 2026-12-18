@@ -7,7 +7,7 @@ import SwiftUI
 /// readable without any permission. (MetricKit's crash diagnostics need no file reading, but come a
 /// day late at best and only on the next launch macOS feels like, so the file is what Tuff uses.)
 ///
-/// Nothing is ever sent. After a crash the next launch says so once, in a toast; the report can be
+/// Nothing is sent automatically. After a crash the next launch says so once, in a toast; the report can be
 /// read, copied, or turned into a GitHub issue that opens in a tab for the user to read and submit.
 /// Settings → About lists the recent ones. What Tuff shows and shares is `Report.text`, not the file:
 /// the app, the OS, the exception and the stack of the thread that crashed, with anything that looks
@@ -71,8 +71,8 @@ enum CrashReports {
         let type = [exception?["type"] as? String, (exception?["signal"] as? String).map { "(\($0))" }]
             .compactMap { $0 }.joined(separator: " ")
         let termination = (body["termination"] as? [String: Any])?["indicator"] as? String
-        let reason = ((body["exceptionReason"] as? [String: Any])?["composed_message"] as? String).map(scrub)
-        let asi = (body["asi"] as? [String: [String]])?.values.flatMap { $0 }.map(scrub) ?? []
+        let reason = (body["exceptionReason"] as? [String: Any])?["composed_message"] as? String
+        let asi = (body["asi"] as? [String: [String]])?.values.flatMap { $0 } ?? []
         let images = (body["usedImages"] as? [[String: Any]]) ?? []
         let mainImage = images.first
 
@@ -96,13 +96,14 @@ enum CrashReports {
            let frames = threads[index]["frames"] as? [[String: Any]] {
             lines.append("")
             let queue = threads[index]["queue"] as? String ?? threads[index]["name"] as? String
-            lines.append("Crashed thread \(index)" + (queue.map { " (\(scrub($0)))" } ?? "") + ":")
+            lines.append("Crashed thread \(index)" + (queue.map { " (\($0))" } ?? "") + ":")
             lines += describe(frames, images: images)
         }
 
         let summary = reason ?? asi.first ?? termination ?? (type.isEmpty ? "Tuff quit unexpectedly" : type)
-        return Report(id: file.lastPathComponent, file: file, date: date, summary: summary,
-                      text: lines.joined(separator: "\n"))
+        // Redact the finished report so new fields and the issue title are covered too.
+        return Report(id: file.lastPathComponent, file: file, date: date, summary: scrub(summary),
+                      text: scrub(lines.joined(separator: "\n")))
     }
 
     private static func describe(_ frames: [[String: Any]], images: [[String: Any]], limit: Int = 40) -> [String] {
@@ -112,7 +113,7 @@ enum CrashReports {
             let column = image.padding(toLength: max(image.count, 26), withPad: " ", startingAt: 0)
             let place: String
             if let symbol = frame["symbol"] as? String {
-                place = scrub(symbol) + " + \(frame["symbolLocation"] as? Int ?? 0)"
+                place = symbol + " + \(frame["symbolLocation"] as? Int ?? 0)"
             } else {
                 place = String(format: "0x%llx", (frame["imageOffset"] as? Int).map(Int64.init) ?? 0)
             }
@@ -197,7 +198,7 @@ enum CrashReports {
                 symbolColor: .systemOrange,
                 title: "Tuff quit unexpectedly",
                 subtitle: report.date.formatted(date: .abbreviated, time: .shortened),
-                message: "This is what Tuff was doing when it stopped. It stays on this Mac: Tuff doesn’t send it anywhere. Report Issue opens a GitHub issue with it, which you can read and change before you submit it.",
+                message: "Check the report for private details. Report Issue sends the report to GitHub to fill in a draft. You can edit the draft before posting it.",
                 confirmTitle: "Report Issue",
                 cancelTitle: "Close",
                 alternateTitle: "Copy Report",
@@ -216,7 +217,7 @@ enum CrashReports {
         NSPasteboard.general.setString(report.text, forType: .string)
     }
 
-    /// A new-issue page with the report filled in, in a tab. Nothing is sent until the user submits.
+    /// Opening the draft sends the report in the request URL. Only the user can post it.
     @MainActor
     static func openIssue(for report: Report) {
         guard let url = issueURL(for: report) else { return }
@@ -282,7 +283,7 @@ struct CrashReportsGroup: View {
 
     var body: some View {
         SettingsGroup(title: "Crash reports",
-                      footer: "Crash reports come from macOS and stay on this Mac. Tuff never sends them; you can copy one or open a GitHub issue with it.") {
+                      footer: "Crash reports come from macOS and stay on this Mac unless you share them. Report Issue opens a draft on GitHub with the report filled in.") {
             if let reports {
                 if reports.isEmpty {
                     SettingsRow(title: "No crashes", detail: "macOS hasn’t kept a report of Tuff crashing.") { EmptyView() }
