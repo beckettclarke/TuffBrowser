@@ -297,7 +297,17 @@ final class PasswordStore {
     @discardableResult
     func save(origin: String, username: String, password: String, profile: UUID, totpSecret: String? = nil) -> SavedLogin {
         let cleanTOTP = totpSecret?.trimmed.isEmpty == false ? totpSecret?.trimmed : nil
-        if let index = logins.firstIndex(where: { $0.origin == origin && $0.username == username && $0.profile == profile }) {
+        // A profile move can leave two different credentials for one account. Prefer
+        // the exact password, then the most recent entry shown by the update prompt.
+        let matches = logins.indices.filter {
+            logins[$0].origin == origin && logins[$0].username == username && logins[$0].profile == profile
+        }
+        let index = matches.max { a, b in
+            let x = logins[a], y = logins[b]
+            if (x.password == password) != (y.password == password) { return y.password == password }
+            return (x.lastUsed ?? x.created) < (y.lastUsed ?? y.created)
+        }
+        if let index {
             logins[index].password = password
             if let cleanTOTP { logins[index].totpSecret = cleanTOTP }
             logins[index].lastUsed = Date()
@@ -382,8 +392,9 @@ final class PasswordStore {
     }
 
     /// Transfer only when the user explicitly chooses the destination.
-    /// A login the other profile already has for the same site and username keeps that one.
+    /// Keep distinct passwords and verification codes. Last use cannot establish which is valid.
     func moveAll(from old: UUID, to new: UUID) {
+        guard old != new, canWrite else { return }
         if never.contains(where: { $0.profile == old }) {
             let kept = Set(never.filter { $0.applies(to: new) }.map(\.origin))
             never.removeAll { $0.profile == old && kept.contains($0.origin) }
@@ -391,8 +402,18 @@ final class PasswordStore {
             persist()
         }
         guard logins.contains(where: { $0.profile == old }) else { return }
-        let kept = Set(logins.filter { $0.profile == new }.map { "\($0.origin)|\($0.username)" })
-        logins.removeAll { $0.profile == old && kept.contains("\($0.origin)|\($0.username)") }
+        struct Credential: Hashable {
+            let origin, username, password: String
+            let code: String?
+            init(_ login: SavedLogin) {
+                origin = login.origin
+                username = login.username
+                password = login.password
+                code = login.totpSecret
+            }
+        }
+        let kept = Set(logins.filter { $0.profile == new }.map(Credential.init))
+        logins.removeAll { $0.profile == old && kept.contains(Credential($0)) }
         for index in logins.indices where logins[index].profile == old { logins[index].profile = new }
         persist()
     }

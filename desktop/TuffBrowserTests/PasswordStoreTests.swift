@@ -66,15 +66,34 @@ final class PasswordStoreTests: XCTestCase {
         XCTAssertEqual(again.logins.first?.password, "pa,ss\"word")
     }
 
-    func testMoveAllKeepsTheOtherProfilesLogin() {
+    func testMoveAllKeepsBothConflictingPasswords() {
         let store = PasswordStore(folder: folder)
         let other = UUID()
         store.save(origin: "https://example.com", username: "me", password: "old", profile: profile)
         store.save(origin: "https://example.org", username: "me", password: "moved", profile: profile)
         store.save(origin: "https://example.com", username: "me", password: "kept", profile: other)
         store.moveAll(from: profile, to: other)
-        XCTAssertEqual(Set(store.logins.map(\.password)), ["kept", "moved"])
+        XCTAssertEqual(Set(store.logins.map(\.password)), ["old", "kept", "moved"])
         XCTAssertTrue(store.logins.allSatisfy { $0.profile == other })
+    }
+
+    func testMovePreservesNewerPasswordAndDistinctCodesAcrossRelaunch() {
+        let other = UUID(), site = "https://example.org"
+        let store = PasswordStore(folder: folder)
+        let old = store.save(origin: site, username: "me", password: "old", profile: other)
+        let recent = store.save(origin: site, username: "me", password: "new", profile: profile)
+        for id in [profile, other] {
+            store.save(origin: site, username: "same", password: "same", profile: id)
+            store.save(origin: site, username: "otp", password: "same", profile: id, totpSecret: id.uuidString)
+        }
+        store.moveAll(from: profile, to: other)
+        store.flush()
+        let reopened = PasswordStore(folder: folder)
+        XCTAssertEqual(reopened.logins.filter { $0.username == "same" }.count, 1)
+        XCTAssertEqual(Set(reopened.logins.compactMap(\.totpSecret)), [profile.uuidString, other.uuidString])
+        XCTAssertEqual(reopened.login(withID: recent.id)?.profile, other)
+        XCTAssertEqual(reopened.save(origin: site, username: "me", password: "changed", profile: other).id, recent.id)
+        XCTAssertEqual(reopened.login(withID: old.id)?.password, "old")
     }
 
     func testSharedHostingTenantsAreSeparateSites() {
