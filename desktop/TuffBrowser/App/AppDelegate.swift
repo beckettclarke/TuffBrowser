@@ -504,15 +504,25 @@ extension AppDelegate: NSApplicationDelegate {
                                   styleMask: [.titled], backing: .buffered, defer: false)
             window.center()
             mainState.window = window
-            let prompt = Prompt(browser: mainState, symbol: "exclamationmark.triangle.fill",
-                                symbolColor: .systemOrange, title: "Restore paused",
-                                message: "\(restoreFailure.localizedDescription) Tuff kept the restore files. Reopen Tuff to retry.",
-                                confirmTitle: "Quit", cancelTitle: nil)
-            window.contentView = NSHostingView(rootView: PromptOverlay(prompt: prompt).environment(mainState))
             Task { @MainActor in
-                await PromptPresenter.present(prompt)
-                window.orderOut(nil)
-                exit(1)
+                var reason = restoreFailure.localizedDescription
+                while true {
+                    let prompt = Prompt(browser: mainState, symbol: "exclamationmark.triangle.fill",
+                                        symbolColor: .systemOrange, title: "Restore paused",
+                                        message: reason + " Quit to retry next time, or cancel the restore and restart Tuff.",
+                                        note: "Cancelling keeps the backup files and puts back originals where the recovery plan allows. Settings and cookies already applied stay changed.",
+                                        confirmTitle: "Cancel Restore & Restart", cancelTitle: "Quit", destructive: true)
+                    window.contentView = NSHostingView(rootView: PromptOverlay(prompt: prompt).environment(mainState))
+                    guard await PromptPresenter.present(prompt) else { exit(1) }
+                    do {
+                        try BackupRestore.setAside()
+                        window.orderOut(nil)
+                        BackupRestore.relaunch()
+                        return
+                    } catch {
+                        reason = "Tuff couldn’t set the restore aside. " + error.localizedDescription
+                    }
+                }
             }
             return
         }

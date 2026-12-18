@@ -649,6 +649,46 @@ enum BackupRestore {
         return true
     }
 
+    /// Cancel a failed restore without destroying the evidence or the user's files.
+    /// A marker makes rollback itself resumable if the disk becomes unavailable.
+    @discardableResult
+    static func setAside(in root: URL = Paths.appSupport) throws -> URL {
+        let fm = FileManager.default
+        let pending = root.appendingPathComponent("PendingRestore")
+        let before = root.appendingPathComponent("Before Restore")
+        let planFile = pending.appendingPathComponent("plan.json")
+        let marker = pending.appendingPathComponent("cancelling")
+        if !fm.fileExists(atPath: marker.path) { try Data().write(to: marker, options: .atomic) }
+        let plan = try? JSONDecoder().decode(Plan.self, from: Data(contentsOf: planFile))
+        if let plan, plan.started {
+            let known = Set(BackupItem.allCases.flatMap(\.paths))
+            for path in plan.replace.reversed() where known.contains(path) {
+                let original = before.appendingPathComponent(path)
+                let current = root.appendingPathComponent(path)
+                let staged = pending.appendingPathComponent("files/" + path)
+                // Undo each rename in reverse order. Once the staged copy is back,
+                // a retry cannot mistake the restored original for the replacement.
+                if plan.present.contains(path), !fm.fileExists(atPath: staged.path),
+                   fm.fileExists(atPath: current.path),
+                   plan.completed.contains(path) || fm.fileExists(atPath: original.path) {
+                    try fm.createDirectory(at: staged.deletingLastPathComponent(), withIntermediateDirectories: true)
+                    try fm.moveItem(at: current, to: staged)
+                }
+                if fm.fileExists(atPath: original.path), !fm.fileExists(atPath: current.path) {
+                    try fm.moveItem(at: original, to: current)
+                }
+            }
+        }
+        // An unreadable plan cannot safely direct file moves. Leave both sets of
+        // files intact and force fresh merges rather than uploading any gaps.
+        if plan?.started != false {
+            SyncManager.resetForRestore(Set(plan?.items ?? BackupItem.allCases), folder: root.appendingPathComponent("Sync"))
+        }
+        let saved = root.appendingPathComponent("Cancelled Restore " + UUID().uuidString)
+        try fm.moveItem(at: pending, to: saved)
+        return saved
+    }
+
     /// Stop at the first failure. No store may open or save a partially replaced profile.
     static func applyPendingFiles(in root: URL = Paths.appSupport) throws {
         let fm = FileManager.default
@@ -657,6 +697,10 @@ enum BackupRestore {
         let planFile = pending.appendingPathComponent("plan.json")
         guard fm.fileExists(atPath: pending.path) else { return }
         let contents = try fm.contentsOfDirectory(atPath: pending.path)
+        if contents.contains("cancelling") {
+            try setAside(in: root)
+            return
+        }
         guard contents.contains("plan.json") else {
             // Staging never committed. Do not apply loose settings or cookies.
             try fm.removeItem(at: pending)

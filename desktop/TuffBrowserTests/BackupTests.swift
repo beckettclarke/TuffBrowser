@@ -16,6 +16,33 @@ final class BackupTests: XCTestCase {
         try? FileManager.default.removeItem(at: folder)
     }
 
+    func testSetAsideDamagedPlanAllowsNextLaunch() throws {
+        let pending = folder.appendingPathComponent("PendingRestore")
+        try FileManager.default.createDirectory(at: pending, withIntermediateDirectories: true)
+        let damaged = Data("unreadable".utf8)
+        try damaged.write(to: pending.appendingPathComponent("plan.json"))
+        XCTAssertThrowsError(try BackupRestore.applyPendingFiles(in: folder))
+        let saved = try BackupRestore.setAside(in: folder)
+        XCTAssertEqual(try Data(contentsOf: saved.appendingPathComponent("plan.json")), damaged)
+        try BackupRestore.applyPendingFiles(in: folder)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: pending.path))
+    }
+
+    func testCancelInterruptedRestorePutsBackOriginalFiles() throws {
+        let fm = FileManager.default
+        let pending = folder.appendingPathComponent("PendingRestore")
+        let before = folder.appendingPathComponent("Before Restore")
+        for dir in [pending, before] { try fm.createDirectory(at: dir, withIntermediateDirectories: true) }
+        let plan = #"{"items":["history"],"replace":["history.json"],"started":true,"completed":["history.json"],"present":["history.json"]}"#
+        try Data(plan.utf8).write(to: pending.appendingPathComponent("plan.json"))
+        try Data("old".utf8).write(to: before.appendingPathComponent("history.json"))
+        try Data("new".utf8).write(to: folder.appendingPathComponent("history.json"))
+        let saved = try BackupRestore.setAside(in: folder)
+        XCTAssertEqual(try Data(contentsOf: folder.appendingPathComponent("history.json")), Data("old".utf8))
+        XCTAssertEqual(try Data(contentsOf: saved.appendingPathComponent("files/history.json")), Data("new".utf8))
+        try BackupRestore.applyPendingFiles(in: folder)
+    }
+
     func testFailedSettingsImportRetainsInputAndPlan() throws {
         let settings = folder.appendingPathComponent("settings.json")
         let plan = folder.appendingPathComponent("plan.json")
