@@ -551,7 +551,14 @@ final class AutofillStore {
         persist()
     }
 
-    /// A deleted profile's addresses and cards go to the profile that takes its place.
+    func removeAll(for profile: UUID) {
+        guard canWrite, addresses.contains(where: { $0.profile == profile }) || cards.contains(where: { $0.profile == profile }) else { return }
+        addresses.removeAll { $0.profile == profile }
+        cards.removeAll { $0.profile == profile }
+        persist()
+    }
+
+    /// Transfer only when the user explicitly chooses the destination.
     func moveAll(from old: UUID, to new: UUID) {
         guard canWrite, addresses.contains(where: { $0.profile == old }) || cards.contains(where: { $0.profile == old }) else { return }
         for i in addresses.indices where addresses[i].profile == old { addresses[i].profile = new }

@@ -1987,8 +1987,10 @@ final class BrowserState {
     }
 
     /// Deletes a profile: its spaces move to another profile and its favourites are closed.
-    func delete(_ profile: Profile) {
-        guard profiles.count > 1, let fallback = profiles.first(where: { $0 !== profile }) else { return }
+    func delete(_ profile: Profile, movingAutofillTo destination: UUID? = nil) {
+        guard profiles.contains(where: { $0 === profile }),
+              let fallback = profiles.first(where: { $0 !== profile }),
+              destination == nil || destination == fallback.id else { return }
         let containerInfo = isPrivate ? nil : ExtensionContainers.shared.info(profile)
         for state in isPrivate ? [self] : Self.normalWindows {
             guard let local = state.profiles.first(where: { $0.id == profile.id }) else { continue }
@@ -1997,8 +1999,13 @@ final class BrowserState {
         if !isPrivate {
             MainActor.assumeIsolated { SyncManager.shared.profileDeleted(profile.id) }
             BookmarkStore.shared.moveAll(from: profile.id, to: fallback.id)
-            PasswordStore.shared.moveAll(from: profile.id, to: fallback.id)
-            AutofillStore.shared.moveAll(from: profile.id, to: fallback.id)
+            if let destination {
+                PasswordStore.shared.moveAll(from: profile.id, to: destination)
+                AutofillStore.shared.moveAll(from: profile.id, to: destination)
+            } else {
+                PasswordStore.shared.removeAll(for: profile.id)
+                AutofillStore.shared.removeAll(for: profile.id)
+            }
             HistoryStore.shared.moveAll(from: profile.id, to: fallback.id)
         }
         if !profile.usesSharedStore, !profile.isPrivate { DataStores.removeStore(forProfile: profile.id) }

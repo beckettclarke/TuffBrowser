@@ -37,6 +37,28 @@ final class AutofillTests: XCTestCase {
 
     // MARK: Store
 
+    func testRemovingProfileDataNeverTransfersIt() {
+        let other = UUID()
+        let passwords = PasswordStore(folder: folder)
+        let autofill = AutofillStore(folder: folder)
+        for id in [profile, other] {
+            passwords.save(origin: "https://example.com", username: "me", password: id.uuidString, profile: id)
+            passwords.neverSave("https://other.example", profile: id)
+            autofill.save(SavedAddress(profile: id, name: "Test", line1: "1 Example Road"))
+            XCTAssertTrue(autofill.save(SavedCard(profile: id, number: "4242424242424242", name: "Test", expMonth: 1, expYear: 2030)))
+        }
+        passwords.removeAll(for: profile)
+        autofill.removeAll(for: profile)
+        passwords.flush()
+        autofill.flush()
+        let saved = PasswordStore(folder: folder)
+        XCTAssertEqual(saved.logins.map(\.password), [other.uuidString])
+        XCTAssertFalse(saved.isNever("https://other.example", profile: profile))
+        let reopened = AutofillStore(folder: folder)
+        XCTAssertEqual(reopened.cards.map(\.profile), [other])
+        XCTAssertEqual(reopened.addresses.map(\.profile), [other])
+    }
+
     func testAddressesSealedPerProfileAndReadBack() throws {
         let store = AutofillStore(folder: folder)
         store.save(sample)

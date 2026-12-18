@@ -192,7 +192,8 @@ struct ProfileSettingsRow: View {
 
     /// Deleting signs out of every site on the profile, so it asks first.
     private func confirmDelete() {
-        let fallback = state.profiles.first { $0 !== profile }?.name ?? "another profile"
+        guard let target = state.profiles.first(where: { $0 !== profile }) else { return }
+        let fallback = target.name
         let spaces = state.spaces(in: profile).map(\.name)
         var message = "Its favourites are closed, and its cookies and site data are deleted, which signs you out of every site on it."
         if !spaces.isEmpty { message += " \(spaces.joined(separator: ", ")) will move to \(fallback)." }
@@ -200,14 +201,16 @@ struct ProfileSettingsRow: View {
             message = "Its favourites are closed. Its sign-ins stay, since this profile uses Tuff’s original website data."
                 + (spaces.isEmpty ? "" : " \(spaces.joined(separator: ", ")) will move to \(fallback).")
         }
+        message += " Bookmarks and history move to \(fallback). Saved passwords, cards and addresses are deleted from this Mac unless you move them too."
         let profile = profile
         Task { @MainActor in
-            let confirmed = await PromptPresenter.present(Prompt(
+            let result = await PromptPresenter.ask(Prompt(
                 host: .settings, symbol: "trash.fill", symbolColor: .systemRed,
                 title: "Delete “\(profile.name)”?", message: message,
-                confirmTitle: "Delete Profile", destructive: true
+                confirmTitle: "Delete Profile", destructive: true,
+                checkbox: "Move passwords, cards and addresses to \(fallback)"
             ))
-            if confirmed { state.delete(profile) }
+            if result.confirmed { state.delete(profile, movingAutofillTo: result.checked ? target.id : nil) }
         }
     }
 }

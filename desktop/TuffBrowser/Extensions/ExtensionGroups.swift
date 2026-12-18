@@ -342,19 +342,23 @@ final class ExtensionContainers {
     func remove(_ args: [String: Any], extensionName: String, finish: @escaping (Any?) -> Void, fail: @escaping (Error) -> Void) {
         let profile: Profile
         do { profile = try require(args["cookieStoreId"]) } catch { return fail(error) }
-        guard browser.profiles.count > 1 else { return fail(Failure("The last profile can’t be removed.")) }
+        guard let target = browser.profiles.first(where: { $0 !== profile }) else { return fail(Failure("The last profile can’t be removed.")) }
         let info = info(profile)
         Task { @MainActor in
-            let confirmed = await PromptPresenter.present(Prompt(
+            let result = await PromptPresenter.ask(Prompt(
                 symbol: "trash.fill", symbolColor: .systemRed,
                 title: "Delete the profile “\(profile.name)”?",
-                message: "“\(extensionName)” wants to remove it. Its favourites are closed and its cookies and site data are deleted; its spaces move to another profile.",
-                confirmTitle: "Delete Profile", destructive: true
+                message: "“\(extensionName)” wants to remove it. Favourites close and spaces, bookmarks and history move to \(target.name). "
+                    + (profile.usesSharedStore ? "Shared site data stays. " : "Cookies and site data are deleted. ")
+                    + "Saved passwords, cards and addresses are deleted from this Mac unless you move them too.",
+                confirmTitle: "Delete Profile", destructive: true,
+                checkbox: "Move passwords, cards and addresses to \(target.name)"
             ))
-            guard confirmed, self.browser.profiles.contains(where: { $0 === profile }) else {
-                return fail(Failure("The user declined to remove the profile."))
+            guard result.confirmed, self.browser.profiles.contains(where: { $0 === profile }),
+                  self.browser.profiles.first(where: { $0 !== profile }) === target else {
+                return fail(Failure("The profile was not removed."))
             }
-            self.browser.delete(profile)
+            self.browser.delete(profile, movingAutofillTo: result.checked ? target.id : nil)
             finish(info)
         }
     }

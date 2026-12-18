@@ -29,8 +29,7 @@ import Foundation
 ///   inbox folder only once it is empty and the app is gone; while the app is installed its
 ///   folder and key stay, so an entry is never sealed with a key that is about to go.
 /// - **Profiles.** Entries carry the profile the app was installed from (`WebAppConfig.profileID`;
-///   apps made before it was recorded use Tuff's first profile). A profile deleted since goes to
-///   Tuff's first profile, as Tuff moves a deleted profile's passwords.
+///   apps made before it was recorded use Tuff's first profile). Entries for missing profiles stay in the app inbox.
 /// - **Tuff's vault unreadable.** While `PasswordStore.unavailable` (a read error that may pass),
 ///   nothing is taken in and the entries wait.
 /// - **Apps made before this.** They kept their own vault in their data folder
@@ -179,7 +178,10 @@ enum WebAppPasswords {
         let known = profiles ?? BrowserState.shared.profiles.map(\.id)
         guard let fallback = known.first else { return }
         let installed = installedApps(hostDataDir: hostDataDir)
-        func profile(_ id: UUID?) -> UUID { id.flatMap { known.contains($0) ? $0 : nil } ?? fallback }
+        func profile(_ id: UUID?) -> UUID? {
+            guard let id else { return fallback }
+            return known.contains(id) ? id : nil
+        }
 
         let fm = FileManager.default
         let root = inboxRoot(hostDataDir: hostDataDir)
@@ -193,7 +195,8 @@ enum WebAppPasswords {
                     try? fm.moveItem(at: file, to: file.appendingPathExtension("unreadable"))
                     continue
                 }
-                guard apply(entry, profile: profile(entry.profile), to: store) else { waiting = true; break }
+                guard let owner = profile(entry.profile) else { continue }
+                guard apply(entry, profile: owner, to: store) else { waiting = true; break }
                 taken.append(file)
             }
             // Only once Tuff's vault is on disk with them.
@@ -217,7 +220,7 @@ enum WebAppPasswords {
             let config = installed[folder.lastPathComponent]
             if let config, isRunning(config.bundleIdentifier) { continue }
             guard case let .opened(old, _, _) = PasswordStore.open(file: vault, keyFile: key) else { continue }
-            let owner = profile(config?.profileID.flatMap(UUID.init(uuidString:)))
+            guard let owner = profile(config?.profileID.flatMap(UUID.init(uuidString:))) else { continue }
             for login in old.logins {
                 // The same login in Tuff, used since: its password is the newer one.
                 if let mine = store.logins.first(where: { $0.origin == login.origin && $0.username == login.username && $0.profile == owner }),

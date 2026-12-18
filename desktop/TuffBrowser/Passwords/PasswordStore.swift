@@ -374,7 +374,14 @@ final class PasswordStore {
         persist()
     }
 
-    /// A deleted profile's passwords go to the profile that takes its place, as its bookmarks do.
+    func removeAll(for profile: UUID) {
+        guard canWrite, logins.contains(where: { $0.profile == profile }) || never.contains(where: { $0.profile == profile }) else { return }
+        logins.removeAll { $0.profile == profile }
+        never.removeAll { $0.profile == profile }
+        persist()
+    }
+
+    /// Transfer only when the user explicitly chooses the destination.
     /// A login the other profile already has for the same site and username keeps that one.
     func moveAll(from old: UUID, to new: UUID) {
         if never.contains(where: { $0.profile == old }) {

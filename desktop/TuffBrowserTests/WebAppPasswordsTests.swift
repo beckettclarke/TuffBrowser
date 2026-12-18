@@ -72,7 +72,7 @@ final class WebAppPasswordsTests: XCTestCase {
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: host.path), ["passwords.sealed"])
     }
 
-    func testTuffTakesInEntriesAndMapsDeletedProfiles() throws {
+    func testTuffNeverReassignsEntriesFromDeletedProfiles() throws {
         let gone = UUID()
         try WebAppPasswords.write(.init(kind: .save, origin: "https://mail.example.com", username: "a", password: "p1", profile: profile), to: inbox())
         try WebAppPasswords.write(.init(kind: .save, origin: "https://mail.example.com", username: "b", password: "p2", profile: gone), to: inbox())
@@ -82,11 +82,9 @@ final class WebAppPasswordsTests: XCTestCase {
         WebAppPasswords.takeIn(store: tuff, hostDataDir: host, profiles: [other, profile], isRunning: { _ in false })
 
         XCTAssertEqual(tuff.logins.first { $0.username == "a" }?.profile, profile)
-        // A profile that no longer exists: Tuff's first.
-        XCTAssertEqual(tuff.logins.first { $0.username == "b" }?.profile, other)
+        XCTAssertNil(tuff.logins.first { $0.username == "b" })
         XCTAssertTrue(tuff.isNever("https://ads.example.com", profile: profile))
-        // Taken in, and the app (not installed, no data folder) is gone: so is its inbox.
-        XCTAssertFalse(FileManager.default.fileExists(atPath: inbox().path))
+        XCTAssertEqual(WebAppPasswords.entries(in: inbox()).compactMap { $0.entry?.profile }, [gone])
 
         // Taking in again changes nothing.
         let count = tuff.logins.count
