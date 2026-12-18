@@ -226,6 +226,21 @@ Examples:
   (`TranslationHost` in `WebCard`), or Google's keyless endpoint when the user picks it. Never send a
   page to Google without the user's choice (Settings or the card); Incognito always asks.
 
+## Import
+
+- `Model/BrowserImport.swift` (sources, history, bookmarks, spaces) + `BrowserImportSecrets.swift` (passwords, cookies,
+  addresses, cards, exported files) + `ImportCrypto.swift` (decryption). Settings → Import and the welcome screen share
+  `BrowserImporter.run`. Debug: `import <browser id> [kinds]`, `import file <path>`.
+- Chromium browsers: passwords, cookies and cards are AES-128-CBC under a key from their "<Name> Safe Storage" Keychain
+  item (`BrowserSource.keychainServices`, else found by name). Reading it makes macOS ask for the login password, once per
+  import; Deny is reported, never retried silently. Cookie values from DB version 24 start with the host's SHA-256.
+- Firefox family: `logins.json` decrypted with `key4.db` (PBES2/AES or old SHA-1/3DES; logins 3DES or AES-256). A Primary
+  Password is asked for on a `Prompt`. Firefox's cards are locked to Firefox (OS keystore) and aren't imported.
+- Safari: history / bookmarks / `Cookies.binarycookies` need Full Disk Access; its passwords and cards only leave through
+  File → Export Browsing Data (a ZIP, read by `readExport`, which also takes CSV / HTML / JSON).
+- `BrowserImportTests` builds each browser's files and reads them back; CommonCrypto doesn't check PKCS#7 padding, so
+  `ImportCrypto.decryptCBC` does.
+
 ## Sync
 
 - `Sync/`: Firefox Sync with a Mozilla account, so Tuff syncs with Firefox, Zen and other Tuffs
