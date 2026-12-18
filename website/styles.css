@@ -88,14 +88,25 @@ p { color: var(--muted); text-wrap: pretty }
 
 /* Feature links sit below the window, clear of the wallpaper. */
 .feature-chips {
-  width: min(95%, 1000px);
-  margin: 24px auto 0;
-  justify-content: center;
-  flex-wrap: wrap;
-  gap: 12px;
+  --chip-gap: 12px;
+  display: block;
+  position: relative;
+  max-width: 1280px;
+  margin: 12px auto 0;
   font-size: 14px;
 }
-.feature-chips a {
+.chip-window {
+  display: flex;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: var(--chip-gap);
+  width: min(95%, 1000px);
+  margin: auto;
+  padding-block: 12px;
+}
+.chip-row { display: contents }
+.chip-toggle, .chip-row a[aria-hidden] { display: none }
+.feature-chips a, .chip-toggle {
   padding: 0 15px;
   gap: 8px;
   border-radius: 99px;
@@ -104,10 +115,49 @@ p { color: var(--muted); text-wrap: pretty }
   box-shadow: 0 4px 14px #0002, inset 0 1px #ffffff0d;
 }
 .feature-chips svg { width: 18px; height: 18px }
-.feature-chips a:is(:hover, :focus-visible) { background-color: color-mix(in srgb, var(--panel), var(--ink) 9%); transform: translateY(-3px) }
+.feature-chips :is(a, button):is(:hover, :focus-visible) { background-color: color-mix(in srgb, var(--panel), var(--ink) 9%); transform: translateY(-3px) }
 .feature-chips a:active { transform: scale(.97) }
+/* Keep all links visible without JS, with reduced motion or during keyboard navigation. */
+@media (prefers-reduced-motion: no-preference) {
+  .scrolling .chip-toggle {
+    display: grid;
+    place-items: center;
+    position: absolute;
+    right: 12px;
+    top: calc(50% - 22px);
+    width: 44px;
+    height: 44px;
+    padding: 0;
+  }
+  .scrolling:not(.paused) .chip-toggle svg:last-child,
+  .paused .chip-toggle svg:first-child { display: none }
+  .scrolling .chip-window { width: auto; margin-inline: 64px }
+  .scrolling .chip-window:where(:not(:has(a:focus-visible))) {
+    display: grid;
+    grid-template-columns: 100%;
+    overflow: clip;
+    mask-image: linear-gradient(to right, transparent, black 8%, black 92%, transparent);
+  }
+  .scrolling .chip-window:where(:not(:has(a:focus-visible))) .chip-row {
+    display: flex;
+    gap: var(--chip-gap);
+    width: max-content;
+    padding-right: var(--chip-gap);
+    animation: scroll-chips 38s linear infinite;
+  }
+  .scrolling .chip-window:where(:not(:has(a:focus-visible))) a[aria-hidden] { display: inline-flex }
+  .scrolling .chip-window .chip-row:last-child { animation-direction: reverse; animation-delay: -8s }
+  .scrolling.paused .chip-window .chip-row { animation-play-state: paused }
+  @keyframes scroll-chips { to { transform: translateX(-50%) } }
+}
+@media (hover: hover) {
+  .scrolling .chip-window .chip-row:hover { animation-play-state: paused }
+}
 @media (max-width: 620px) {
-  .feature-chips { gap: 8px; font-size: 13px }
+  .feature-chips { --chip-gap: 8px; font-size: 13px }
+  @media (prefers-reduced-motion: no-preference) {
+    .scrolling .chip-window { margin-left: 12px }
+  }
   .feature-chips a { padding: 0 11px; gap: 6px }
   .feature-chips svg { width: 16px; height: 16px }
 }

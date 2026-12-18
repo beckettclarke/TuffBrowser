@@ -131,6 +131,25 @@ function openLinkedDetails() {
 openLinkedDetails();
 window.addEventListener('hashchange', openLinkedDetails);
 
+const chips = document.querySelector('.feature-chips');
+if (chips) {
+  // Each half has the same trailing gap, so the loop joins between links.
+  for (const row of chips.querySelectorAll('.chip-row')) {
+    for (const link of [...row.children]) {
+      const copy = link.cloneNode(true);
+      copy.tabIndex = -1;
+      copy.setAttribute('aria-hidden', 'true');
+      row.append(copy);
+    }
+  }
+  const toggle = chips.querySelector('.chip-toggle');
+  toggle.addEventListener('click', () => {
+    const paused = chips.classList.toggle('paused');
+    toggle.setAttribute('aria-label', paused ? 'Resume feature scrolling' : 'Pause feature scrolling');
+  });
+  chips.classList.add('scrolling');
+}
+
 const tour = document.querySelector('.tour');
 if (tour) {
   const title = tour.querySelector('h1');
