@@ -25,7 +25,7 @@ final class SyncStorage {
     private struct Token {
         let id: String
         let key: String
-        let endpoint: String
+        let endpoint: URL
         let expires: Date
     }
 
@@ -75,8 +75,11 @@ final class SyncStorage {
                   let endpoint = object["api_endpoint"] as? String else {
                 throw SyncError.server(response.statusCode, Self.message(object))
             }
+            guard let url = Self.storageEndpoint(endpoint) else {
+                throw SyncError.network("The sync server returned an invalid storage address.")
+            }
             let duration = (object["duration"] as? Double) ?? 3600
-            let token = Token(id: id, key: key, endpoint: endpoint, expires: Date().addingTimeInterval(duration - 60))
+            let token = Token(id: id, key: key, endpoint: url, expires: Date().addingTimeInterval(duration - 60))
             self.token = token
             return token
         }
@@ -85,13 +88,37 @@ final class SyncStorage {
 
     // MARK: Requests
 
+    /// Validate the server's base address before caching it or signing any requests.
+    static func storageEndpoint(_ address: String) -> URL? {
+        guard let parts = URLComponents(string: address, encodingInvalidCharacters: false),
+              let host = parts.host, !host.isEmpty, (1...65535).contains(parts.port ?? 443),
+              parts.user == nil, parts.password == nil, parts.query == nil, parts.fragment == nil,
+              let url = parts.url else { return nil }
+        if parts.scheme?.lowercased() == "https" { return url }
+        #if DEBUG
+        // The local fake sync server also serves the token endpoint.
+        if parts.scheme == "http", let server = MozillaAccount.debugServer, let debug = URL(string: server),
+           debug.scheme == "http", debug.host == host, debug.port == parts.port { return url }
+        #endif
+        return nil
+    }
+
+    /// Keep the clock correction in the range of actual dates, so both the
+    /// conversion to whole seconds and the subsequent skew arithmetic fit.
+    static func serverTime(_ header: String?) -> Int? {
+        guard let header, let seconds = Double(header), seconds >= 0,
+              seconds <= Date.distantFuture.timeIntervalSince1970 else { return nil }
+        return Int(seconds)
+    }
+
     /// A signed request to `endpoint/path`. 404 comes back to the caller; 412 is `.conflict`.
     private func send(
         _ method: String, _ path: String, query: [URLQueryItem] = [], body: Data? = nil, headers: [String: String] = [:]
     ) async throws -> (Data, HTTPURLResponse) {
         for attempt in 0..<2 {
             let token = try await currentToken()
-            var parts = URLComponents(string: token.endpoint + "/" + path)!
+            let target = token.endpoint.appending(path: path, directoryHint: .notDirectory)
+            guard var parts = URLComponents(url: target, resolvingAgainstBaseURL: false) else { throw SyncError.badRecord }
             if !query.isEmpty { parts.queryItems = query }
             guard let url = parts.url else { throw SyncError.badRecord }
             var request = URLRequest(url: url)
@@ -111,8 +138,8 @@ final class SyncStorage {
                 return (data, response)
             case 401 where attempt == 0:
                 // A clock that's off, or a token that ran out: correct the one, drop the other.
-                if let server = response.value(forHTTPHeaderField: "X-Weave-Timestamp").flatMap(Double.init) {
-                    skew = Int(server) - Int(Date().timeIntervalSince1970)
+                if let server = Self.serverTime(response.value(forHTTPHeaderField: "X-Weave-Timestamp")) {
+                    skew = server - Int(Date().timeIntervalSince1970)
                 }
                 self.token = nil
                 continue

@@ -5,6 +5,20 @@ import XCTest
 /// Firefox Sync: the cryptography (checked against published vectors where there are some) and
 /// the bookmark merge.
 final class SyncTests: XCTestCase {
+    func testStorageAddressAndClockAreValidatedBeforeRetrying() throws {
+        let endpoint = try XCTUnwrap(SyncStorage.storageEndpoint("https://sync.example:8443/1.5/user"))
+        XCTAssertEqual(endpoint.appending(path: "storage/tabs", directoryHint: .notDirectory).absoluteString,
+                       "https://sync.example:8443/1.5/user/storage/tabs")
+        for address in ["https://[", "/sync", "https:///missing-host", "http://sync.example/",
+                        "https://sync.example:65536/", "https://sync.example/path?old=1"] {
+            XCTAssertNil(SyncStorage.storageEndpoint(address), address)
+        }
+        XCTAssertEqual(SyncStorage.serverTime("1780000000.82"), 1_780_000_000)
+        for header in ["nan", "inf", "-1", "1e250", "bad date"] {
+            XCTAssertNil(SyncStorage.serverTime(header), header)
+        }
+    }
+
     @MainActor
     func testTabsSyncCombinesNormalWindowsWithinOneProfile() {
         let windows = [BrowserState.makeWindow(from: .shared), BrowserState.makeWindow(from: .shared), BrowserState.makeIncognito()]
