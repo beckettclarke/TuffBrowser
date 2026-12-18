@@ -135,6 +135,36 @@ final class PDFMarkupTests: XCTestCase {
     }
 
     @MainActor
+    func testMovingSpaceToAnotherProfileAsksAboutEditedPDF() async throws {
+        let window = BrowserState.makeWindow(from: .shared)
+        defer { window.tearDownAll() }
+        window.profiles = [Profile(name: "Work", icon: "star"), Profile(name: "Home", icon: "house")]
+        let (work, home) = (window.profiles[0], window.profiles[1])
+        let space = window.currentSpace
+        space.profileID = work.id
+        let url = try file()
+        let tab = Tab(url: url)
+        tab.browser = window
+        space.tabs = [tab]
+        space.selectedTabID = tab.id
+        let viewer = viewer(for: url)
+        tab.pdf = viewer
+        viewer.tab = tab
+        viewer.mark(try select("quick brown fox", in: viewer), style: .highlight, color: .yellow)
+        // A card without a host window is answered as Cancel: the space stays put.
+        window.setProfile(home, for: space)
+        for _ in 0..<20 { await Task.yield() }
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(space.profileID, work.id)
+        XCTAssertTrue(tab.pdf === viewer)
+        XCTAssertTrue(viewer.hasUnsavedChanges)
+        // Nothing unsaved: it moves straight away.
+        viewer.forgetChanges()
+        window.setProfile(home, for: space)
+        XCTAssertEqual(space.profileID, home.id)
+    }
+
+    @MainActor
     func testSpacesSyncProtectsEditedPDFsOnlyWhenAtRisk() throws {
         let window = BrowserState.makeWindow(from: .shared)
         defer { window.tearDownAll() }

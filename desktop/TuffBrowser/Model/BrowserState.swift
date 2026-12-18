@@ -2017,8 +2017,23 @@ final class BrowserState {
 
     /// Moves a space to another profile. Its favourites change with it; if the tab it was
     /// showing was one of the old profile's favourites, it shows its first tab instead.
+    /// Changing the data store rebuilds an open PDF, so one with unsaved changes asks first.
     func setProfile(_ profile: Profile, for space: Space) {
         guard space.profileID != profile.id else { return }
+        func unsaved() -> Tab? { (space.allPinned + space.tabs).first { $0.pdf?.hasUnsavedChanges == true } }
+        guard unsaved() != nil else { return applyProfile(profile, to: space) }
+        Task { @MainActor in
+            while let tab = unsaved() {
+                guard await keepPDFChanges(in: [tab], before: "move the space to another profile") else { return }
+            }
+            // The space or the profile may have gone while the card was up.
+            guard spaces.contains(where: { $0 === space }), profiles.contains(where: { $0 === profile }),
+                  space.profileID != profile.id else { return }
+            applyProfile(profile, to: space)
+        }
+    }
+
+    private func applyProfile(_ profile: Profile, to space: Space) {
         let wasCurrent = space === currentSpace
         let previous = wasCurrent ? selectedTab : nil
         animate { space.profileID = profile.id }
