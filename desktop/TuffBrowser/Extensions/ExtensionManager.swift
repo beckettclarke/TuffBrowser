@@ -410,7 +410,7 @@ final class ExtensionManager: NSObject {
 
     @MainActor
     @discardableResult
-    private func load(_ record: ExtensionRecord, reloaded: Bool = false, firstInstall: Bool = false) async -> Error? {
+    private func load(_ record: ExtensionRecord, reloaded: Bool = false, firstInstall: Bool = false, checkingUpdate: Bool = false) async -> Error? {
         guard !recoveryMode else { return InstallError.busy }
         guard record.enabled else { return nil }
         guard contexts[record.id] == nil, !loading.contains(record.id) else { return InstallError.busy }
@@ -456,6 +456,7 @@ final class ExtensionManager: NSObject {
             // The space changed while the files were being read.
             if !firstInstall, !shouldRun(id: record.id) { return nil }
             try controller.load(context)
+            if checkingUpdate { ExtensionEventPush.shared.forgetSavedSubscriptions(record.id) }
             // Store pages and onboarding observe records directly. A new install
             // becomes visible only after WebKit accepts its context.
             if firstInstall {
@@ -484,7 +485,10 @@ final class ExtensionManager: NSObject {
                 if tab.awaitingExtension || tab.webView?.url == nil || reloaded { tab.rebuildForExtension() }
             }
             if webExtension.hasBackgroundContent {
-                if firstPageFinished || reloaded {
+                if checkingUpdate {
+                    // A context can load successfully even when its worker cannot start.
+                    try await ExtensionReplacement.checkBackground(context)
+                } else if firstPageFinished || reloaded {
                     loadBackgroundContentIfNeeded(record.id)
                 } else {
                     deferredBackgroundIDs.insert(record.id)
@@ -775,9 +779,12 @@ final class ExtensionManager: NSObject {
     }
 
     enum InstallError: LocalizedError {
-        case badResponse, badSignature, badArchive, noManifest, theme, busy, cancelled
+        case badResponse, badSignature, badArchive, noManifest, theme, busy, cancelled, recovery
+        case rolledBack(String, String)
         var errorDescription: String? {
             switch self {
+            case .recovery: "Restart Tuff outside Recovery Mode to install extensions."
+            case .rolledBack(let version, let reason): "The update failed. Tuff restored version \(version). \(reason)"
             case .badResponse: "The store didn’t return an extension package."
             case .badSignature: "The extension package wasn’t signed by its developer, so it may have been changed on the way. Try again on another network."
             case .badArchive: "The extension package couldn’t be unpacked."
@@ -863,6 +870,13 @@ final class ExtensionManager: NSObject {
         do {
             try await performInstall(source, confirm: confirm)
             return true
+        } catch InstallError.rolledBack(let version, let reason) {
+            await PromptPresenter.present(Prompt(
+                symbol: "arrow.uturn.backward.circle", title: "Extension update rolled back",
+                message: InstallError.rolledBack(version, reason).localizedDescription,
+                confirmTitle: "OK", cancelTitle: nil
+            ))
+            return false
         } catch InstallError.cancelled {
             return false
         } catch {
@@ -954,6 +968,7 @@ final class ExtensionManager: NSObject {
 
     @MainActor
     func performInstall(_ source: InstallSource, confirm: Bool) async throws {
+        guard !recoveryMode else { throw InstallError.recovery }
         let fm = FileManager.default
 
         if case .folder(let folder) = source {
@@ -1235,39 +1250,74 @@ final class ExtensionManager: NSObject {
         let isUpdate = existing != nil
         // Keep space changes and concurrent installs from starting another load during teardown.
         guard loading.insert(id).inserted else { throw InstallError.busy }
+        var replacement: ExtensionReplacement?
+        var fileWasInstalled = false
+        var stopped = false
+        let subscriptions = ExtensionEventPush.shared.savedEvents(for: id)
+        let record: ExtensionRecord
         do {
-            defer { loading.remove(id) }
-            if isUpdate {
+            if let existing {
+                // Disabled extensions won't reach load(). Still check the new package.
+                if !existing.enabled, let folder { _ = try await WKWebExtension(resourceBaseURL: folder) }
                 try await stopForUpdate(id)
+                stopped = true
                 guard records.contains(where: { $0.id == id }) else { throw InstallError.cancelled }
             }
             if let folder {
                 let destination = extensionsDirectory.appendingPathComponent(id, isDirectory: true)
                 let fm = FileManager.default
                 if fm.fileExists(atPath: destination.path) {
-                    _ = try fm.replaceItemAt(destination, withItemAt: folder)
+                    replacement = try ExtensionReplacement(destination: destination, candidate: folder)
                 } else {
                     try fm.moveItem(at: folder, to: destination)
+                    fileWasInstalled = true
                 }
             }
-        }
-        let record = Self.preservingState(of: records.first { $0.id == id }, into: newRecord)
-        iconCache[id] = nil
-        if isUpdate {
-            ExtensionEventPush.shared.forgetSavedSubscriptions(id)
-            records.removeAll { $0.id == id }
-            records.append(record)
-            saveRecords()
-        }
-        // Disabled and unlinked updates may legitimately have no active context.
-        if let error = await load(record, reloaded: isUpdate, firstInstall: !isUpdate) {
-            if !isUpdate {
-                let copy = record.path == nil ? directory(for: record) : unpackedCopiesDirectory.appendingPathComponent(id)
-                try? FileManager.default.removeItem(at: copy)
+            record = Self.preservingState(of: records.first { $0.id == id }, into: newRecord)
+            iconCache[id] = nil
+            if let index = records.firstIndex(where: { $0.id == id }) {
+                records[index] = record
+                saveRecords()
             }
+            loading.remove(id)
+            if let error = await load(record, reloaded: isUpdate, firstInstall: !isUpdate, checkingUpdate: isUpdate) { throw error }
+            guard records.contains(where: { $0.id == id }) else { throw InstallError.cancelled }
+            replacement?.commit()
+        } catch {
+            defer { loading.remove(id) }
+            guard let existing else {
+                if let replacement { try replacement.rollBack() }
+                else if folder == nil { try? FileManager.default.removeItem(at: unpackedCopiesDirectory.appendingPathComponent(id)) }
+                else if fileWasInstalled { try? FileManager.default.removeItem(at: directory(for: newRecord)) }
+                throw error
+            }
+            guard stopped else { throw error }
+            loading.insert(id)
+            var workerStopped = true
+            if contexts[id] != nil {
+                do { try await stopForUpdate(id) }
+                catch { workerStopped = false }
+            }
+            // If the user uninstalled during load, never resurrect it.
+            guard let index = records.firstIndex(where: { $0.id == id }) else {
+                replacement?.commit()
+                throw InstallError.cancelled
+            }
+            try replacement?.rollBack()
+            ExtensionEventPush.shared.restoreSavedEvents(subscriptions, for: id)
+            let previous = Self.preservingState(of: records[index], into: existing)
+            records[index] = previous
+            saveRecords()
+            iconCache[id] = nil
+            // Never attach another worker over one still exiting under the same origin.
+            guard workerStopped else { throw InstallError.busy }
+            loading.remove(id)
+            if let loadError = await load(previous, reloaded: true) {
+                throw loadError
+            }
+            if replacement != nil { throw InstallError.rolledBack(previous.shownVersion, error.localizedDescription) }
             throw error
         }
-        guard records.contains(where: { $0.id == id }) else { throw InstallError.cancelled }
         // WebKit doesn't tell a newly added extension it was installed (it does say onStartup).
         var installed: [String: Any] = ["reason": isUpdate ? "update" : "install"]
         if isUpdate, let previous = existing?.version, !previous.isEmpty { installed["previousVersion"] = previous }

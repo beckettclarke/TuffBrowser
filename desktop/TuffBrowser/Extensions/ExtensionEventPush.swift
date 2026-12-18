@@ -30,6 +30,13 @@ final class ExtensionEventPush {
         }
     }
 
+    func savedEvents(for id: String) -> Set<String>? { savedSubscriptions[id] }
+
+    func restoreSavedEvents(_ events: Set<String>?, for id: String) {
+        savedSubscriptions[id] = events
+        persistSubscriptions()
+    }
+
     /// Drops what an extension subscribed to in earlier runs: it was uninstalled, or updated and
     /// its new worker says again what it listens for when it starts (as on a first install).
     /// Otherwise a listener an update took out would wake the worker for that event forever.
