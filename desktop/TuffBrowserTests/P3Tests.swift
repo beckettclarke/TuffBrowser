@@ -1,4 +1,5 @@
 import AppKit
+import WebKit
 import XCTest
 @testable import Tuff
 
@@ -505,5 +506,46 @@ final class P3Tests: XCTestCase {
         XCTAssertTrue(browser.springOpenedFolderIDs.isEmpty)
         XCTAssertNil(browser.draggingTab)
         XCTAssertNil(browser.folderDropTargetID)
+    }
+
+    @MainActor
+    func testPictureInPictureReturnToInlineReattachesTabSynchronously() {
+        let browser = BrowserState.makeIncognito()
+        let space = browser.currentSpace
+        let videoTab = Tab(url: URL(string: "https://video.example"), title: "Video")
+        let otherTab = Tab(url: URL(string: "https://other.example"), title: "Other")
+        videoTab.browser = browser
+        otherTab.browser = browser
+        space.tabs = [videoTab, otherTab]
+        space.selectedTabID = otherTab.id
+
+        let webView = WKWebView(frame: NSRect(x: 0, y: 0, width: 400, height: 300))
+        let otherWebView = WKWebView(frame: NSRect(x: 0, y: 0, width: 400, height: 300))
+        let host = WebStackView(frame: NSRect(x: 0, y: 0, width: 400, height: 300))
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 400, height: 300),
+            styleMask: [.titled], backing: .buffered, defer: false
+        )
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        browser.window = window
+        defer {
+            browser.window = nil
+            window.close()
+        }
+
+        host.show(otherWebView, animated: false)
+        XCTAssertNil(webView.window)
+        XCTAssertTrue(videoTab.responds(to: NSSelectorFromString("_webViewFullscreenMayReturnToInline:")))
+
+        videoTab.isInPictureInPicture = true
+        videoTab.enteredPictureInPictureAutomatically = true
+
+        videoTab.webViewFullscreenMayReturnToInline(webView)
+
+        XCTAssertEqual(browser.selectedTab?.id, videoTab.id)
+        XCTAssertFalse(videoTab.enteredPictureInPictureAutomatically)
+        XCTAssertTrue(webView.window === window, "WebKit requires the web view to be back in its window synchronously")
+        XCTAssertEqual(webView.alphaValue, 1)
     }
 }

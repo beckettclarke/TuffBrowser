@@ -810,6 +810,22 @@ final class WebStackView: NSView {
         return nil
     }
 
+    /// Synchronously attaches `webView` to `window`'s host at full opacity, for callbacks like
+    /// WebKit's `_webViewFullscreenMayReturnToInline:` that inspect `webView.window` immediately
+    /// before SwiftUI's next layout pass.
+    static func showImmediately(_ webView: WKWebView, in window: NSWindow?) {
+        guard let window else { return }
+        if let host = webView.superview as? WebStackView, host.window === window {
+            host.current = webView
+            webView.isHidden = false
+            webView.alphaValue = 1
+            for sub in host.subviews where sub !== webView { host.detachOutgoing(sub) }
+            return
+        }
+        guard let host = all.allObjects.first(where: { $0.window === window }) else { return }
+        host.show(webView, animated: false)
+    }
+
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         wantsLayer = true

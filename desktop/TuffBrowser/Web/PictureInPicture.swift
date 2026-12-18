@@ -236,6 +236,25 @@ extension Tab {
         attempt(0)
     }
 
+    /// Called synchronously from WebKit's `_webViewFullscreenMayReturnToInline:` when the user
+    /// clicks the Picture in Picture window's "Back to Tab" button. Brings this tab and its
+    /// window onto screen immediately so WebKit has an attached web view to return the video to.
+    func returnFromPictureInPicture(webView: WKWebView) {
+        enteredPictureInPictureAutomatically = false
+        guard let browser else { return }
+        if browser.commandBar != nil { browser.closeCommandBar() }
+        if !browser.isOnScreen(self) {
+            browser.select(self)
+        }
+        if let window = browser.window {
+            if window.isMiniaturized { window.deminiaturize(nil) }
+            NSApp.activate()
+            window.makeKeyAndOrderFront(nil)
+            window.contentView?.layoutSubtreeIfNeeded()
+            WebStackView.showImmediately(webView, in: window)
+        }
+    }
+
     func pictureInPictureDidChange(active: Bool, playing: Bool, frame: WKFrameInfo) {
         if active { pictureInPictureFrame = frame }
         guard active != isInPictureInPicture else { return }

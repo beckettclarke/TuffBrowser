@@ -849,6 +849,14 @@ extension Tab: WKUIDelegate {
         printFrame(frame, in: webView, then: {})
     }
 
+    /// Called by WebKit when the user clicks the Picture in Picture window's "Back to Tab"
+    /// button. WebKit requires the web view to be back in its window synchronously before this
+    /// returns so it can animate the video back inline.
+    @objc(_webViewFullscreenMayReturnToInline:)
+    func webViewFullscreenMayReturnToInline(_ webView: WKWebView) {
+        returnFromPictureInPicture(webView: webView)
+    }
+
     private func printFrame(_ frame: AnyObject, in webView: WKWebView, then done: @escaping () -> Void) {
         guard let browser, browser.selectedTab === self, let window = webView.window else { done(); return }
         let info = NSPrintInfo.shared.copy() as? NSPrintInfo ?? NSPrintInfo.shared
