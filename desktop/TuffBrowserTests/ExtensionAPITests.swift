@@ -8,15 +8,20 @@ final class ExtensionAPIExpansionTests: XCTestCase {
 
     @MainActor
     func testFailedUnpackedLoadDoesNotRegisterAnInstall() async throws {
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }
         let manager = ExtensionManager.shared
         let id = ExtensionManager.generatedID(from: folder.path)
         defer { manager.uninstall(id: id) }
-        // Valid JSON passes manifest reading, but WebKit cannot load this version.
-        try Data(#"{"manifest_version":999,"name":"Broken","version":"1"}"#.utf8)
+        // Reserve the same origin on a separate context. WebKit must reject the
+        // second load even though the manifest and resources are valid.
+        try Data(#"{"manifest_version":3,"name":"Already loaded","version":"1.0"}"#.utf8)
             .write(to: folder.appendingPathComponent("manifest.json"))
+        let existing = WKWebExtensionContext(for: try await WKWebExtension(resourceBaseURL: folder))
+        existing.baseURL = try XCTUnwrap(URL(string: "chrome-extension://\(id)/"))
+        try manager.controller.load(existing)
+        defer { try? manager.controller.unload(existing) }
         do {
             try await manager.performInstall(.folder(folder), confirm: false)
             XCTFail("Reported a failed load as installed")
