@@ -27,9 +27,9 @@ enum BackupItem: String, CaseIterable, Identifiable, Codable {
         switch self {
         case .settings: "Every setting, the theme and the layout."
         case .spaces: "Spaces, profiles, favourites, folders and pinned tabs."
-        case .tabs: "Each space’s open tabs, their back / forward history and recently closed tabs."
+        case .tabs: "Each space’s open tabs. Include History to keep back and forward pages, closed tabs and the archive."
         case .bookmarks: "Every profile’s bookmarks and folders."
-        case .history: "Every profile’s browsing history."
+        case .history: "Every profile’s browsing history. Tab history also requires Open tabs."
         case .passwords: "Saved logins, addresses and cards, with the keys that unlock them."
         case .cookies: "Cookies of every profile, so you stay signed in to sites."
         case .extensions: "Installed extensions and their settings, not what they store inside pages."
@@ -359,6 +359,7 @@ enum BackupBuilder {
 
         for item in BackupItem.allCases where items.contains(item) {
             for path in item.paths {
+                guard BackupSession.include(path, items: items) else { continue }
                 let source = Paths.appSupport.appendingPathComponent(path)
                 guard fm.fileExists(atPath: source.path) else { continue }
                 let target = files.appendingPathComponent(path)
@@ -367,13 +368,7 @@ enum BackupBuilder {
             }
         }
 
-        // The session file holds spaces and open tabs together; without the tabs, they come out.
-        if items.contains(.spaces), !items.contains(.tabs) {
-            let file = files.appendingPathComponent("session.json")
-            if let data = try? Data(contentsOf: file), let stripped = BackupSession.withoutOpenTabs(data) {
-                try stripped.write(to: file, options: .atomic)
-            }
-        }
+        try BackupSession.filter(in: files, items: items)
 
         if items.contains(.settings), let data = AppSettings.shared.exportData() {
             try data.write(to: staging.appendingPathComponent("settings.json"))
@@ -437,15 +432,49 @@ enum BackupBuilder {
 }
 
 enum BackupSession {
-    /// The saved session without any space's open tabs and without recently closed tabs.
-    static func withoutOpenTabs(_ data: Data) -> Data? {
-        guard var root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return nil }
-        if var spaces = root["spaces"] as? [[String: Any]] {
-            for index in spaces.indices { spaces[index]["tabs"] = [Any]() }
-            root["spaces"] = spaces
+    // Both choices are required for any tab history, including external WebKit state.
+    static func include(_ path: String, items: Set<BackupItem>) -> Bool {
+        path != "SessionHistory" || items.isSuperset(of: [.tabs, .history])
+    }
+
+    /// Apply the same exclusions when creating a backup and when restoring a subset.
+    /// Never fall back to an unfiltered file if reading or parsing it fails.
+    static func filter(in files: URL, items: Set<BackupItem>) throws {
+        guard items.contains(.spaces), !include("SessionHistory", items: items) else { return }
+        let file = files.appendingPathComponent("session.json")
+        guard FileManager.default.fileExists(atPath: file.path) else { return }
+        let data = try filtered(Data(contentsOf: file), keepTabs: items.contains(.tabs))
+        try data.write(to: file, options: .atomic)
+    }
+
+    static func filtered(_ data: Data, keepTabs: Bool) throws -> Data {
+        typealias Object = [String: Any]
+        func scrub(_ value: Any) -> Any {
+            if let list = value as? [Any] { return list.map(scrub) }
+            guard var object = value as? Object else { return value }
+            for key in ["closedTabs", "archivedTabs", "history", "historyStored", "sessionState", "homeLanding"] {
+                object[key] = nil
+            }
+            if !keepTabs {
+                if var spaces = object["spaces"] as? [Object] {
+                    for i in spaces.indices {
+                        spaces[i]["tabs"] = [Any]()
+                        spaces[i]["selected"] = nil
+                        spaces[i]["split"] = nil
+                    }
+                    object["spaces"] = spaces
+                }
+                // A pinned tab may currently be browsing away from its saved address.
+                if let home = object["homeURL"] as? String, object["url"] as? String != home {
+                    object["url"] = home
+                    object["title"] = ""
+                }
+            }
+            return object.mapValues(scrub)
         }
-        root.removeValue(forKey: "closedTabs")
-        return try? JSONSerialization.data(withJSONObject: root)
+        guard let root = try JSONSerialization.jsonObject(with: data) as? Object,
+              root["spaces"] is [Object] else { throw BackupError.notABackup }
+        return try JSONSerialization.data(withJSONObject: scrub(root))
     }
 }
 
@@ -584,6 +613,7 @@ enum BackupRestore {
         for item in BackupItem.allCases where items.contains(item) {
             for path in item.paths {
                 replace.append(path)
+                guard BackupSession.include(path, items: items) else { continue }
                 let source = backup.folder.appendingPathComponent("files/" + path)
                 guard fm.fileExists(atPath: source.path) else { continue }
                 let target = files.appendingPathComponent(path)
@@ -592,13 +622,7 @@ enum BackupRestore {
                 present.insert(path)
             }
         }
-        // Open tabs left out of a backup that holds them.
-        if items.contains(.spaces), !items.contains(.tabs) {
-            let file = files.appendingPathComponent("session.json")
-            if let data = try? Data(contentsOf: file), let stripped = BackupSession.withoutOpenTabs(data) {
-                try stripped.write(to: file, options: .atomic)
-            }
-        }
+        try BackupSession.filter(in: files, items: items)
 
         func carry(_ name: String) throws {
             let source = backup.folder.appendingPathComponent(name)

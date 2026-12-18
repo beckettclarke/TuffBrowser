@@ -62,7 +62,7 @@ final class BackupTests: XCTestCase {
         {"spaces":[{"id":"A","name":"Home","pinned":[{"id":"P"}],"tabs":[{"id":"T1"},{"id":"T2"}],"selected":"T1"}],
          "profiles":[{"id":"X","name":"Personal"}],"currentSpace":0,"sidebarVisible":true,"closedTabs":[{"url":"https://a.example"}]}
         """
-        let stripped = try XCTUnwrap(BackupSession.withoutOpenTabs(Data(session.utf8)))
+        let stripped = try BackupSession.filtered(Data(session.utf8), keepTabs: false)
         let root = try XCTUnwrap(try JSONSerialization.jsonObject(with: stripped) as? [String: Any])
         let space = try XCTUnwrap((root["spaces"] as? [[String: Any]])?.first)
         XCTAssertEqual((space["tabs"] as? [Any])?.count, 0)
@@ -70,6 +70,29 @@ final class BackupTests: XCTestCase {
         XCTAssertEqual(space["name"] as? String, "Home")
         XCTAssertNil(root["closedTabs"])
         XCTAssertEqual((root["profiles"] as? [Any])?.count, 1)
+    }
+
+    func testHistoryExclusionsCoverEveryWindowAndPinnedFolder() throws {
+        let session = """
+        {"spaces":[{"tabs":[{"url":"open","historyStored":true}],
+        "pinnedItems":[{"folder":{"tabs":[{"url":"pin","history":"secret"}]}}]}],
+        "profiles":[{"favorites":[{"historyStored":true,"history":"secret"}]}],
+        "archivedTabs":[{"url":"secret"}],"windows":[{"spaces":[{"tabs":[{"url":"other"}]}],
+        "closedTabs":[{"sessionState":"secret"}],"archivedTabs":[{"url":"secret"}]}]}
+        """
+        for keepTabs in [true, false] {
+            let data = try BackupSession.filtered(Data(session.utf8), keepTabs: keepTabs)
+            let text = String(decoding: data, as: UTF8.self)
+            XCTAssertFalse(text.contains("secret"))
+            XCTAssertFalse(text.contains("historyStored"))
+            XCTAssertTrue(text.contains("pin"))
+            XCTAssertEqual(text.contains("other"), keepTabs)
+            XCTAssertEqual(text.contains("open"), keepTabs)
+        }
+        XCTAssertFalse(BackupSession.include("SessionHistory", items: [.spaces, .tabs]))
+        XCTAssertFalse(BackupSession.include("SessionHistory", items: [.spaces, .history]))
+        XCTAssertTrue(BackupSession.include("SessionHistory", items: [.spaces, .tabs, .history]))
+        XCTAssertThrowsError(try BackupSession.filtered(Data("bad".utf8), keepTabs: false))
     }
 
     func testCookieSurvivesRoundTrip() throws {
