@@ -955,9 +955,15 @@ enum DebugHooks {
                 log("shortcuts reserved \(MenuShortcuts.reserved.map(\.text).sorted().joined(separator: " "))")
             }
         case "settings":
-            // settings <page> [origin] — with an origin, Websites opens on that site.
+            // settings <page> [origin|mod] — Websites opens on that site, Mods on that mod.
             let words = argument.split(separator: " ", maxSplits: 1).map(String.init)
-            AppDelegate.shared?.showSettings(tab: SettingsTab(rawValue: words.first ?? "") ?? .general, site: words.count > 1 ? words[1] : nil)
+            let tab = SettingsTab(rawValue: words.first ?? "") ?? .general
+            let detail = words.count > 1 ? words[1] : nil
+            AppDelegate.shared?.showSettings(
+                tab: tab,
+                site: tab == .mods ? nil : detail,
+                mod: tab == .mods ? detail.flatMap(ModSection.init(rawValue:)) : nil
+            )
         case "settingsquery", "settingsfind":
             // settingsquery <words> types into the Settings search field; settingsfind also
             // presses Return (opens the best result and scrolls to it).

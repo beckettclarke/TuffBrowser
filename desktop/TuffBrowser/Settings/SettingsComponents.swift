@@ -106,6 +106,7 @@ struct SettingsGroup<Content: View>: View {
                 }
             }
             .background(RoundedRectangle(cornerRadius: 13, style: .continuous).fill(.primary.opacity(0.055)))
+            .clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: 13, style: .continuous).strokeBorder(.primary.opacity(0.07), lineWidth: 0.5))
             .settingsAnchor("group:" + (title ?? ""), radius: 13, inset: 0)
             if let footer {

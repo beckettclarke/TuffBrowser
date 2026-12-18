@@ -149,14 +149,14 @@ final class SettingsWindowController: NSObject, @unchecked Sendable {
     /// Debug scripts: type `query` into the sidebar's search field, and with `open`, press Return.
     func debugSearch(_ query: String, open: Bool) {
         router.query = query
-        if open, let best = SettingsSearch.best(for: query) { router.go(best.tab, anchor: best.anchor) }
+        if open, let best = SettingsSearch.best(for: query) { router.go(best.tab, anchor: best.anchor, mod: best.mod) }
     }
     #endif
 
     /// Shows `tab`, or with nil, the page that was showing last (⌘, works like Safari's).
-    /// With `site`, Websites opens on that site's settings.
-    func show(_ tab: SettingsTab?, anchor: String? = nil, site: String? = nil) {
-        if let tab { router.go(tab, anchor: anchor, site: site) }
+    /// With `site`, Websites opens on that site's settings; with `mod`, Mods opens on that mod.
+    func show(_ tab: SettingsTab?, anchor: String? = nil, site: String? = nil, mod: ModSection? = nil) {
+        if let tab { router.go(tab, anchor: anchor, site: site, mod: mod) }
         let wasVisible = window.isVisible
         window.makeKeyAndOrderFront(nil)
         applyTheme()
@@ -209,7 +209,7 @@ struct SettingsView: View {
 
             ZStack {
                 page(router.tab)
-                    .id("\(router.tab.rawValue)|\(router.site ?? "")")
+                    .id("\(router.tab.rawValue)|\(router.site ?? "")|\(router.mod?.rawValue ?? "")")
                     .transition(.opacity.combined(with: .offset(y: 6)))
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -225,6 +225,7 @@ struct SettingsView: View {
             .padding([.top, .bottom, .trailing], inset)
             .animation(settings.animationsEnabled ? Motion.quick : nil, value: router.tab)
             .animation(settings.animationsEnabled ? Motion.quick : nil, value: router.site)
+            .animation(settings.animationsEnabled ? Motion.quick : nil, value: router.mod)
         }
         .background(WindowBackground(tint: Color(nsColor: tint)))
         .overlay {
@@ -257,7 +258,8 @@ struct SettingsView: View {
             if let site = router.site { SiteDetailPage(origin: site) } else { WebsitesPage() }
         case .downloads: DownloadsPage()
         case .extensions: ExtensionsPage()
-        case .mods: ModsPage()
+        case .mods:
+            if let mod = router.mod { ModDetailPage(mod: mod) } else { ModsPage() }
         case .shortcuts: ShortcutsPage()
         case .advanced: AdvancedPage()
         case .about: AboutPage()
@@ -371,11 +373,11 @@ struct SettingsSidebar: View {
     }
 
     private func open(_ entry: SettingsSearchEntry) {
-        router.go(entry.tab, anchor: entry.anchor)
+        router.go(entry.tab, anchor: entry.anchor, mod: entry.mod)
     }
 
     private func openFirstResult() {
-        if let best = SettingsSearch.best(for: query) { router.go(best.tab, anchor: best.anchor) }
+        if let best = SettingsSearch.best(for: query) { router.go(best.tab, anchor: best.anchor, mod: best.mod) }
     }
 }
 
@@ -1233,7 +1235,7 @@ struct SearchPage: View {
                     detail: settings.mods.bangs ? "On. Type !yt, !w, !gh… to search that site directly." : "Off. Turn on to search sites directly with !yt, !w, !gh…",
                     symbol: "exclamationmark"
                 ) {
-                    SettingsLink(title: "Mods", tab: .mods, anchor: "DuckDuckGo Bangs")
+                    SettingsLink(title: "Mods", tab: .mods, mod: .bangs)
                 }
             }
         }

@@ -99,7 +99,7 @@ enum CommandActions {
             result.append(CommandAction(
                 id: "setting:" + entry.id, title: entry.title, subtitle: "Settings › " + entry.location,
                 symbol: entry.tab.symbol, shortcut: nil,
-                run: { AppDelegate.shared?.showSettings(tab: entry.tab, anchor: entry.anchor) }
+                run: { AppDelegate.shared?.showSettings(tab: entry.tab, anchor: entry.anchor, mod: entry.mod) }
             ))
         }
         return Array(result.prefix(limit))

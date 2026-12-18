@@ -38,6 +38,8 @@ final class SettingsRouter {
     /// The site whose settings Websites shows (an origin, `https://example.com`), or nil for
     /// the list of sites.
     var site: String?
+    /// The mod whose settings Mods shows, or nil for the list of mods.
+    var mod: ModSection?
     /// What's typed in the sidebar's search field.
     var query = ""
 
@@ -46,8 +48,9 @@ final class SettingsRouter {
     }
 
     /// Shows a page, optionally scrolling to one setting on it and lighting it up.
-    func go(_ tab: SettingsTab, anchor: String? = nil, site: String? = nil) {
+    func go(_ tab: SettingsTab, anchor: String? = nil, site: String? = nil, mod: ModSection? = nil) {
         self.site = site
+        self.mod = mod
         // Set the target first: the page being left ignores it (it's for another page), and the
         // page coming in finds it when it appears.
         target = anchor.map { SettingsTarget(tab: tab, anchor: $0) }
@@ -127,6 +130,8 @@ struct SettingsSearchEntry: Identifiable {
     let group: String?
     /// Where to scroll: a row title, `group:` + a group title, or nil for the top of the page.
     let anchor: String?
+    /// When set, opens that mod's own section inside Mods.
+    var mod: ModSection? = nil
     /// Other words people might type for it.
     let terms: String
 
@@ -134,8 +139,13 @@ struct SettingsSearchEntry: Identifiable {
     var location: String { [tab.label, group].compactMap { $0 }.joined(separator: " › ") }
 
     /// A row: found by its own title unless `named` gives it a clearer one.
-    static func row(_ rowTitle: String, _ tab: SettingsTab, in group: String?, named: String? = nil, _ terms: String = "") -> Self {
-        Self(title: named ?? rowTitle, tab: tab, group: group, anchor: rowTitle, terms: terms)
+    static func row(_ rowTitle: String, _ tab: SettingsTab, in group: String?, named: String? = nil, mod: ModSection? = nil, _ terms: String = "") -> Self {
+        Self(title: named ?? rowTitle, tab: tab, group: group, anchor: rowTitle, mod: mod, terms: terms)
+    }
+
+    /// One mod's own section inside Mods.
+    static func mod(_ mod: ModSection, named: String? = nil, _ terms: String = "") -> Self {
+        Self(title: named ?? mod.listTitle, tab: .mods, group: nil, anchor: nil, mod: mod, terms: terms)
     }
 
     /// A whole group, for things that aren't a single titled row (a grid, a list).
@@ -295,20 +305,20 @@ enum SettingsSearch {
         .group("Installed", .extensions, named: "Installed extensions", "remove disable options update"),
 
         // Mods
-        .row("DuckDuckGo Bangs", .mods, in: nil, "bangs ! !yt !w search shortcuts"),
-        .row("Look up a bang", .mods, in: nil, "bangs search"),
-        .row("Bang list", .mods, in: nil, named: "Update bang list", "bangs download"),
-        .row("Your bangs", .mods, in: nil, "custom bangs add keyword"),
-        .row("Strip Tracking Parameters", .mods, in: nil, "utm fbclid gclid clean link tracking"),
-        .row("Hide Cookie Banners", .mods, in: nil, "cookies consent annoyances ubo hide banners"),
-        .row("Media Player", .mods, in: nil, "now playing music spotify song artist album cover mini player sidebar card"),
-        .row("Show music on its own tab", .mods, in: nil, "media player now playing spotify active tab"),
-        .row("Album colours", .mods, in: nil, "media player tint colors cover artwork background gradient palette"),
-        .row("Glass", .mods, in: nil, named: "Media player glass", "media player frosted translucent blur see-through float tabs"),
-        .row("Visualizer", .mods, in: nil, "media player bars animation equalizer"),
-        .row("Progress line", .mods, in: nil, "media player song position time"),
-        .row("Per-Site Mods", .mods, in: nil, "css js boosts zap element custom styles"),
-        .row("Link Routing", .mods, in: nil, "air traffic control slack figma space route links"),
+        .mod(.bangs, "bangs ! !yt !w search shortcuts"),
+        .row("Look up a bang", .mods, in: "DuckDuckGo Bangs", mod: .bangs, "bangs search"),
+        .row("Bang list", .mods, in: "DuckDuckGo Bangs", named: "Update bang list", mod: .bangs, "bangs download"),
+        .row("Your bangs", .mods, in: "DuckDuckGo Bangs", mod: .bangs, "custom bangs add keyword"),
+        .mod(.trackingParams, "utm fbclid gclid clean link tracking"),
+        .mod(.cookieBanners, "cookies consent annoyances ubo hide banners"),
+        .mod(.mediaPlayer, "now playing music spotify song artist album cover mini player sidebar card"),
+        .row("Show music on its own tab", .mods, in: "Media Player", mod: .mediaPlayer, "media player now playing spotify active tab"),
+        .row("Album colours", .mods, in: "Media Player", mod: .mediaPlayer, "media player tint colors cover artwork background gradient palette"),
+        .row("Glass", .mods, in: "Media Player", named: "Media player glass", mod: .mediaPlayer, "media player frosted translucent blur see-through float tabs"),
+        .row("Visualizer", .mods, in: "Media Player", mod: .mediaPlayer, "media player bars animation equalizer"),
+        .row("Progress line", .mods, in: "Media Player", mod: .mediaPlayer, "media player song position time"),
+        .mod(.siteMods, "css js boosts zap element custom styles"),
+        .mod(.linkRouting, "air traffic control slack figma space route links"),
 
         // Shortcuts & Gestures
         .page(.shortcuts, named: "Keyboard shortcuts", "keys hotkeys keyboard"),
@@ -362,12 +372,12 @@ enum SettingsSearch {
 
     /// Where Return in the search field goes: a page the query names, otherwise the best setting,
     /// otherwise a page that matched on one of its other names.
-    static func best(for query: String) -> (tab: SettingsTab, anchor: String?)? {
+    static func best(for query: String) -> (tab: SettingsTab, anchor: String?, mod: ModSection?)? {
         let pages = pages(for: query)
         let whole = normalize(query.trimmed)
-        if let named = pages.first(where: { normalize($0.label).contains(whole) }) { return (named, nil) }
-        if let entry = results(for: query).first { return (entry.tab, entry.anchor) }
-        return pages.first.map { ($0, nil) }
+        if let named = pages.first(where: { normalize($0.label).contains(whole) }) { return (named, nil, nil) }
+        if let entry = results(for: query).first { return (entry.tab, entry.anchor, entry.mod) }
+        return pages.first.map { ($0, nil, nil) }
     }
 
     /// Pages whose name (or a few synonyms) match every word of the query.
@@ -426,11 +436,12 @@ struct SettingsLink: View {
     let title: String
     let tab: SettingsTab
     var anchor: String?
+    var mod: ModSection?
     @Environment(SettingsRouter.self) private var router: SettingsRouter?
 
     var body: some View {
         Button {
-            router?.go(tab, anchor: anchor)
+            router?.go(tab, anchor: anchor, mod: mod)
         } label: {
             HStack(spacing: 4) {
                 Text(title)
