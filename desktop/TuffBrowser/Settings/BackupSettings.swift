@@ -275,7 +275,7 @@ struct BackupPage: View {
             )
             guard await PromptPresenter.present(prompt) else { return }
             do {
-                try BackupRestore.stage(backup, items: items)
+                guard try await BackupRestore.stage(backup, items: items) else { return }
                 backup.discard()
                 opened = nil
                 BackupRestore.relaunch()

@@ -1140,8 +1140,8 @@ enum DebugHooks {
                 do {
                     let backup = try await BackupReader.open(URL(fileURLWithPath: path), password: password)
                     log("restore opened \(backup.manifest.items.map(\.rawValue)) \(backup.manifest.summaries)")
-                    try BackupRestore.stage(backup, items: Set(backup.manifest.items))
-                    backup.discard()
+                    defer { backup.discard() }
+                    guard try await BackupRestore.stage(backup, items: Set(backup.manifest.items)) else { return }
                     AppDelegate.shared?.quitWithoutAsking()
                 } catch {
                     log("restore failed \(error.localizedDescription)")

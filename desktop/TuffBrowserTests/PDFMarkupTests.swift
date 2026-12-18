@@ -88,6 +88,28 @@ final class PDFMarkupTests: XCTestCase {
         XCTAssertEqual(a.blueComponent, b.blueComponent, accuracy: 0.02, file: file, line: line)
     }
 
+    @MainActor
+    func testRestoreCannotRestartWithoutResolvingPDFChangesInAnotherWindow() async throws {
+        let state = BrowserState.makeWindow(from: .shared)
+        defer { state.tearDownAll() }
+        let url = try file()
+        let tab = Tab(url: url)
+        tab.browser = state
+        state.currentSpace.tabs = [tab]
+        state.currentSpace.selectedTabID = tab.id
+        let viewer = viewer(for: url)
+        tab.pdf = viewer
+        viewer.tab = tab
+        viewer.mark(try select("quick brown fox", in: viewer), style: .highlight, color: .yellow)
+        // A card without a host window is answered as Cancel.
+        let allowed = await BackupRestore.canRestart()
+        XCTAssertFalse(allowed)
+        XCTAssertTrue(viewer.hasUnsavedChanges)
+        viewer.forgetChanges()
+        let resolved = await BackupRestore.canRestart()
+        XCTAssertTrue(resolved)
+    }
+
     func testMarksAreWrittenAsAnnotationsAndReadBack() throws {
         let original = try file()
         let viewer = viewer(for: original)

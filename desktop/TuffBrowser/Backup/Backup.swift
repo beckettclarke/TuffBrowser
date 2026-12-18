@@ -596,8 +596,11 @@ enum BackupRestore {
         return backup.manifest.profiles.filter { !known.contains($0.id) }.map(\.name)
     }
 
-    /// Stages `items` from `backup` for the next launch.
-    static func stage(_ backup: OpenedBackup, items requested: Set<BackupItem>) throws {
+    /// Ask before creating a plan or scheduling a relaunch. A cancelled save leaves
+    /// the backup open and the next launch untouched.
+    @MainActor
+    static func stage(_ backup: OpenedBackup, items requested: Set<BackupItem>) async throws -> Bool {
+        guard await canRestart() else { return false }
         var items = requested.intersection(backup.manifest.items)
         if !items.contains(.spaces) { items.remove(.tabs) }
         let fm = FileManager.default
@@ -634,6 +637,16 @@ enum BackupRestore {
 
         try JSONEncoder().encode(Plan(items: BackupItem.allCases.filter(items.contains), replace: replace, present: present))
             .write(to: pending.appendingPathComponent("plan.json"), options: .atomic)
+        return true
+    }
+
+    @MainActor
+    static func canRestart() async -> Bool {
+        // Recheck all windows after each prompt. Another document may have changed.
+        while let browser = BrowserState.all.first(where: { $0.allTabs.contains { $0.pdf?.hasUnsavedChanges == true } }) {
+            guard await browser.keepPDFChanges(in: browser.allTabs, before: "restore the backup") else { return false }
+        }
+        return true
     }
 
     /// Stop at the first failure. No store may open or save a partially replaced profile.
