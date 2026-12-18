@@ -872,11 +872,11 @@ final class ExtensionAPIBridge {
                   context.hasAccess(to: requestURL, in: tab) else {
                 throw APIError("Missing host permission for the request’s site.")
             }
-            finish(ExtensionSecurityInfo.shared.securityInfo(
+            ExtensionSecurityInfo.shared.securityInfo(
                 for: requestURL,
                 tab: tab,
                 options: args["options"] as? [String: Any] ?? [:]
-            ))
+            ) { finish($0) }
         case ("webRequest", "registerBlockingAuth"):
             ExtensionWebRequestBlocking.shared.registerAuth(
                 extensionID: context.uniqueIdentifier,

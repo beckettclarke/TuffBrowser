@@ -1363,23 +1363,36 @@ final class ExtensionAPIExpansionTests: XCTestCase {
 
     // MARK: - webRequest.getSecurityInfo
 
+    /// A self-signed P-256 certificate made for this test ("CN=Tuff Test Root, O=Tuff Tests",
+    /// valid to 2126). Reading the system's anchors instead hits the trust store on the main
+    /// thread, which the Security framework warns about once per certificate.
+    private static let testCertificateDER = Data(base64Encoded: """
+        MIICQjCCAegCCQCslZn8A3PMnTAKBggqhkjOPQQDAjAuMRcwFQYDVQQDDA5UdWZmIFRlc3QgUm9v
+        dDETMBEGA1UECgwKVHVmZiBUZXN0czAgFw0yNjEyMTgyMDExMzlaGA8yMTI2MTEyNDIwMTEzOVow
+        LjEXMBUGA1UEAwwOVHVmZiBUZXN0IFJvb3QxEzARBgNVBAoMClR1ZmYgVGVzdHMwggFLMIIBAwYH
+        KoZIzj0CATCB9wIBATAsBgcqhkjOPQEBAiEA/////wAAAAEAAAAAAAAAAAAAAAD/////////////
+        //8wWwQg/////wAAAAEAAAAAAAAAAAAAAAD///////////////wEIFrGNdiqOpPns+u9VXaYhrxl
+        HQawzFOw9jvOPD4n0mBLAxUAxJ02CIbnBJNqZnjhE50mt4GffpAEQQRrF9Hy4SxCR/i85uVjpEDy
+        dwN9gS3rM6D0oTlF2JjClk/jQuL+Gn+bjufrSnwPnhYrzjNXazFezsu2QGg3v1H1AiEA/////wAA
+        AAD//////////7zm+q2nF56E87nKwvxjJVECAQEDQgAE0tZZ7pLegRb8cesxG60jbFSukDtfE28o
+        vhH+0DDrYch5I/sIoktoURM6vl9HHEeJJmXVyociyZpcFETdDT2psDAKBggqhkjOPQQDAgNIADBF
+        AiAErSIR1MJzJ/0His+8viCR0XQq1ME/4bCMRb5fdGEENQIhAI2utREiWXWh+NXjGu4NWl94b0ac
+        Y2Kjgs/8al4sVs7q
+        """, options: .ignoreUnknownCharacters)!
+
     func testWebRequestGetSecurityInfoHTTPAndSecCertificateExtraction() throws {
         let sec = ExtensionSecurityInfo.shared
 
         // Plain HTTP returns insecure with empty certificates.
-        let httpInfo = sec.securityInfo(for: URL(string: "http://example.com/"), tab: nil, options: [:])
+        var httpInfo: [String: Any] = [:]
+        sec.securityInfo(for: URL(string: "http://example.com/"), tab: nil, options: [:]) { httpInfo = $0 }
         XCTAssertEqual(httpInfo["state"] as? String, "insecure")
         XCTAssertEqual((httpInfo["certificates"] as? [[String: Any]])?.count, 0)
 
-        // Extract real X.509 CertificateInfo & SecurityInfo from a macOS system anchor certificate.
-        var anchorsRef: CFArray?
-        let status = SecTrustCopyAnchorCertificates(&anchorsRef)
-        XCTAssertEqual(status, errSecSuccess)
-        let anchors = try XCTUnwrap(anchorsRef as? [SecCertificate])
-        let sampleCert = try XCTUnwrap(anchors.first)
+        let sampleCert = try XCTUnwrap(SecCertificateCreateWithData(nil, Self.testCertificateDER as CFData))
 
         let certInfo = ExtensionSecurityInfo.certificateInfo(from: sampleCert, isBuiltInRoot: true, includeRawDER: true)
-        XCTAssertFalse((certInfo["subject"] as? String ?? "").isEmpty)
+        XCTAssertTrue((certInfo["subject"] as? String ?? "").contains("Tuff Test Root"))
         XCTAssertFalse((certInfo["issuer"] as? String ?? "").isEmpty)
         let fp = try XCTUnwrap(certInfo["fingerprint"] as? [String: String])
         XCTAssertEqual(fp["sha256"]?.split(separator: ":").count, 32)
@@ -1390,13 +1403,22 @@ final class ExtensionAPIExpansionTests: XCTestCase {
         XCTAssertGreaterThan(validity["end"] ?? 0, validity["start"] ?? 0)
         XCTAssertEqual(certInfo["isBuiltInRoot"] as? Bool, true)
         let rawDER = try XCTUnwrap(certInfo["rawDER"] as? [Int])
-        XCTAssertEqual(rawDER.count, (SecCertificateCopyData(sampleCert) as Data).count)
+        XCTAssertEqual(rawDER.count, Self.testCertificateDER.count)
 
         var trust: SecTrust?
         XCTAssertEqual(SecTrustCreateWithCertificates([sampleCert] as CFArray, SecPolicyCreateBasicX509(), &trust), errSecSuccess)
         let unwrappedTrust = try XCTUnwrap(trust)
-        let info = ExtensionSecurityInfo.securityInfo(from: unwrappedTrust, includeChain: true, includeRawDER: false)
+        // Reading an unevaluated trust evaluates it, which blocks: as in the app, off the main thread.
+        let done = expectation(description: "security info")
+        var info: [String: Any] = [:]
+        DispatchQueue.global(qos: .userInitiated).async {
+            info = ExtensionSecurityInfo.securityInfo(from: unwrappedTrust, includeChain: true, includeRawDER: false)
+            done.fulfill()
+        }
+        wait(for: [done], timeout: 10)
         XCTAssertEqual(info["protocolVersion"] as? String, "TLSv1.3")
+        // Nothing vouches for a self-signed certificate the Mac has never seen.
+        XCTAssertEqual(info["isUntrusted"] as? Bool, true)
         let certs = try XCTUnwrap(info["certificates"] as? [[String: Any]])
         XCTAssertEqual(certs.count, 1)
         XCTAssertNil(certs[0]["rawDER"])

@@ -11,7 +11,6 @@ final class ExtensionSecurityInfo {
 
     struct TrustSnapshot {
         let trust: SecTrust
-        let isUntrusted: Bool
         let isException: Bool
         let recordedAt: Date
     }
@@ -19,35 +18,29 @@ final class ExtensionSecurityInfo {
     private var cache: [String: TrustSnapshot] = [:]
     private var order: [String] = []
     private let maxEntries = 256
+    /// Reading a trust's chain evaluates it first if nothing has yet (the trust WebKit hands a
+    /// challenge was evaluated in the network process, not here), which can wait on OCSP / CRL
+    /// requests. So it never happens on the main thread.
+    private static let queue = DispatchQueue(label: "ExtensionSecurityInfo", qos: .userInitiated)
 
     private static func cacheKey(host: String, port: Int) -> String {
         "\(host.lowercased()):\(port > 0 ? port : 443)"
     }
 
-    /// Reads the trust status without blocking the calling thread (`SecTrustEvaluateWithError`
-    /// can perform synchronous OCSP/CRL network I/O on the main thread).
-    private static func isUntrustedNonBlocking(_ trust: SecTrust) -> Bool {
+    /// Whether the system rejects `trust`, evaluating it if that hasn't happened yet. Blocks.
+    private static func isUntrusted(_ trust: SecTrust) -> Bool {
         var result: SecTrustResultType = .invalid
-        guard SecTrustGetTrustResult(trust, &result) == errSecSuccess else { return false }
-        switch result {
-        case .deny, .fatalTrustFailure, .recoverableTrustFailure:
-            return true
-        default:
-            return false
+        if SecTrustGetTrustResult(trust, &result) == errSecSuccess, result != .invalid {
+            return result == .deny || result == .fatalTrustFailure || result == .recoverableTrustFailure
         }
+        return !SecTrustEvaluateWithError(trust, nil)
     }
 
     /// Records the server trust observed for `(host, port)`. Called from `Tab+Web` on
     /// `NSURLAuthenticationMethodServerTrust` challenges.
     func record(trust: SecTrust, host: String, port: Int, isException: Bool) {
         let key = Self.cacheKey(host: host, port: port)
-        let untrusted = isException || Self.isUntrustedNonBlocking(trust)
-        let snapshot = TrustSnapshot(
-            trust: trust,
-            isUntrusted: untrusted,
-            isException: isException,
-            recordedAt: Date()
-        )
+        let snapshot = TrustSnapshot(trust: trust, isException: isException, recordedAt: Date())
         if cache[key] == nil {
             order.append(key)
             if order.count > maxEntries {
@@ -58,14 +51,17 @@ final class ExtensionSecurityInfo {
     }
 
     /// Builds a Firefox `webRequest.SecurityInfo` dictionary for `url` (and optional `tab`).
-    func securityInfo(for url: URL?, tab: Tab?, options: [String: Any]) -> [String: Any] {
+    /// Call on the main thread; `completion` runs there, after the certificates are read on
+    /// a queue of their own.
+    func securityInfo(for url: URL?, tab: Tab?, options: [String: Any],
+                      completion: @escaping ([String: Any]) -> Void) {
         guard let url, let scheme = url.scheme?.lowercased(),
               scheme == "https" || scheme == "wss" else {
-            return [
+            return completion([
                 "state": "insecure",
                 "isUntrusted": false,
                 "certificates": [[String: Any]](),
-            ]
+            ])
         }
 
         let host = url.host(percentEncoded: false)?.lowercased() ?? ""
@@ -84,24 +80,30 @@ final class ExtensionSecurityInfo {
         }
 
         guard let trust else {
-            return [
+            return completion([
                 "state": "secure",
                 "isUntrusted": false,
                 "protocolVersion": "unknown",
                 "certificates": [[String: Any]](),
-            ]
+            ])
         }
 
-        return Self.securityInfo(
-            from: trust,
-            isUntrustedOverride: snapshot?.isUntrusted,
-            isException: snapshot?.isException ?? false,
-            includeChain: includeChain,
-            includeRawDER: includeRawDER
-        )
+        // A certificate the user let through is untrusted by definition.
+        let isException = snapshot?.isException ?? false
+        Self.queue.async {
+            let info = Self.securityInfo(
+                from: trust,
+                isUntrustedOverride: isException ? true : nil,
+                isException: isException,
+                includeChain: includeChain,
+                includeRawDER: includeRawDER
+            )
+            DispatchQueue.main.async { completion(info) }
+        }
     }
 
-    /// Extracts a Firefox `SecurityInfo` dictionary directly from a `SecTrust`.
+    /// Extracts a Firefox `SecurityInfo` dictionary directly from a `SecTrust`. This can
+    /// evaluate the trust, which blocks: never call it on the main thread.
     static func securityInfo(
         from trust: SecTrust,
         isUntrustedOverride: Bool? = nil,
@@ -109,12 +111,7 @@ final class ExtensionSecurityInfo {
         includeChain: Bool = false,
         includeRawDER: Bool = false
     ) -> [String: Any] {
-        let untrusted: Bool
-        if let isUntrustedOverride {
-            untrusted = isUntrustedOverride
-        } else {
-            untrusted = Self.isUntrustedNonBlocking(trust)
-        }
+        let untrusted = isUntrustedOverride ?? Self.isUntrusted(trust)
 
         let chain = (SecTrustCopyCertificateChain(trust) as? [SecCertificate]) ?? []
         let selected = includeChain ? chain : Array(chain.prefix(1))
