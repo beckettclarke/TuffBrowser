@@ -45,6 +45,18 @@ final class SessionHistoryTests: XCTestCase {
         XCTAssertEqual(tab.sessionState, data)
     }
 
+    func testClosedTabPositionsFitTheDestinationAfterRestore() throws {
+        var closed = ClosedTab(url: try XCTUnwrap(URL(string: "https://example.com")), title: "Example", spaceID: UUID())
+        XCTAssertEqual(closed.insertionIndex(tabCount: 3, defaultPosition: .bottom), 3)
+        XCTAssertEqual(closed.insertionIndex(tabCount: 3, defaultPosition: .top), 0)
+        for (index, expected) in [(Int.min, 0), (-1, 0), (2, 2), (Int.max, 3)] {
+            closed.index = index
+            let saved = try JSONDecoder().decode(ClosedTab.self, from: JSONEncoder().encode(closed))
+            XCTAssertEqual(saved.insertionIndex(tabCount: 3, defaultPosition: .bottom), expected)
+            XCTAssertEqual(saved.insertionIndex(tabCount: 0, defaultPosition: .top), 0)
+        }
+    }
+
     func testClosedTabLoadsItsExternalHistory() throws {
         let id = UUID(), data = Data("closed history".utf8)
         defer { SessionHistory.sweep(keeping: []) }

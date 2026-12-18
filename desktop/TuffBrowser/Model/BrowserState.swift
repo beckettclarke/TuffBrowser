@@ -33,6 +33,13 @@ struct ClosedTab: Codable {
     /// Ownership survives moving or deleting the space.
     var profileID: UUID?
 
+    /// An old session may omit the position, or have a damaged index. The
+    /// destination can also have fewer tabs than it did when this one closed.
+    func insertionIndex(tabCount: Int, defaultPosition: NewTabPosition) -> Int {
+        guard let index else { return defaultPosition == .top ? 0 : tabCount }
+        return min(max(0, index), tabCount)
+    }
+
     func loadSessionState() -> Data? {
         if let sessionState { return sessionState }
         guard historyStored == true, let id else { return nil }
@@ -923,7 +930,7 @@ final class BrowserState {
                     "sessionId": id.uuidString,
                     "url": closed.url.absoluteString,
                     "title": closed.title,
-                    "index": closed.index ?? 0,
+                    "index": max(0, closed.index ?? 0),
                 ],
             ]
         }
@@ -963,7 +970,7 @@ final class BrowserState {
         let tab = Tab(url: closed.url, title: closed.title, sessionState: closed.loadSessionState())
         tab.browser = self
         if !isPrivate, let closedID = closed.id { ExtensionSessionValues.shared.tabReopened(closedID, as: tab.id) }
-        let atIndex = min(closed.index ?? (settings.tabs.newTabPosition == .top ? 0 : space.tabs.count), space.tabs.count)
+        let atIndex = closed.insertionIndex(tabCount: space.tabs.count, defaultPosition: settings.tabs.newTabPosition)
         animate { space.tabs.insert(tab, at: atIndex) }
         tab.wake()
         ext?.didOpen(tab)
