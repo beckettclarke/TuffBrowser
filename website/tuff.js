@@ -117,3 +117,26 @@ document.querySelectorAll('a[href^="assets/shots/"]').forEach(link => {
     viewer.showModal();
   });
 });
+
+const tour = document.querySelector('.tour');
+if (tour) {
+  const title = tour.querySelector('h1');
+  const lead = tour.querySelector('.lead');
+  const shot = tour.querySelector('.shot');
+  const image = shot.querySelector('img');
+  const controls = tour.querySelectorAll('[data-shot]');
+  const previews = {
+    'split-view': [title.textContent, lead.textContent, image.alt],
+    'command-bar': ['One place to search.', 'Start typing to find a tab you closed, jump to an open page or run a command like “New Space”.', 'The command bar showing results from history and search suggestions'],
+    'reader-mode': ['Just the article.', 'Switch to Reader on a supported page to set aside the menus and sidebars and focus on the text.', 'An article about the solar system in dark Reader mode'],
+    'hero-horizontal': ['Tabs on top.', 'Prefer a familiar tab strip? Move your tabs above the page and keep the bookmarks bar within reach.', 'Tuff with horizontal tabs above the address bar']
+  };
+  for (const button of controls) {
+    button.addEventListener('click', () => {
+      const key = button.dataset.shot;
+      for (const item of controls) item.setAttribute('aria-pressed', String(item === button));
+      [title.textContent, lead.textContent, image.alt] = previews[key];
+      image.src = shot.href = 'assets/shots/' + key + '.webp';
+    });
+  }
+}

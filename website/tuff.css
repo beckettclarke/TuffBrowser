@@ -146,3 +146,48 @@ dialog :is(a,button):is(:hover,:focus-visible) { background: var(--line) }
 .viewer img { max-height: 94svh; object-fit: contain; cursor: zoom-out }
 .viewer button { position: absolute; right: 10px; top: 10px; width: 44px; height: 44px; padding: 0; align-items: center; justify-content: center; background: #151516dc; color: #fff; font-size: 24px; border-radius: 50% }
 .viewer button:hover { background: #333 }
+
+/* Product tours and technical details */
+.tour .lead { max-width: 32em; min-height: 2.76em }
+.switcher { margin: 32px auto 0; display: flex; padding: 5px; width: fit-content; background: #0b0b0caa; border: 1px solid #ffffff36; border-radius: 32px; backdrop-filter: blur(18px) }
+.switcher button { padding: 0 19px; min-height: 44px; font-size: 15px; font-weight: 500; color: #ddd; border-radius: 32px }
+.switcher button:hover { color: white; background: #ffffff17 }
+.switcher button[aria-pressed=true] { color: #151515; background: white }
+.shot { display: block; cursor: zoom-in; box-shadow: 0 22px 60px #0003; border-radius: 16px }
+.shot img { width: 100% }
+.tour .shot { margin: 46px auto 64px; max-width: 1040px; box-shadow: 0 18px 48px #0008 }
+.chapter { display: grid; grid-template-columns: 5fr 6fr; align-items: center; gap: 8%; padding-block: clamp(68px, 8vw, 116px); scroll-margin-top: 20px }
+.chapter + .chapter { border-top: 1px solid var(--line) }
+.chapter > h2 { align-self: start }
+.chapter p { font-size: clamp(18px, 1.48vw, 21px); margin-top: 20px; line-height: 1.55 }
+.chapter .next { margin-top: 24px }
+.sidebar-detail {
+
+  aspect-ratio: 1.16;
+  overflow: hidden;
+  border-radius: 26px;
+  background: linear-gradient(125deg,#677baf,#19294a);
+}
+.sidebar-detail img { width: 298%; max-width: none; margin: 0 0 0 2% }
+details { border-bottom: 1px solid var(--line); padding: 0 0 20px }
+details + details { margin-top: 20px }
+p + details { margin-top: 28px }
+summary { display: flex; align-items: center; justify-content: space-between; gap: 18px; min-height: 44px; list-style: none; cursor: pointer; font-size: clamp(18px,1.5vw,22px); font-weight: 550; letter-spacing: -.02em }
+summary::-webkit-details-marker { display: none }
+summary::after { content: "+"; font-size: 26px; color: var(--muted); font-weight: 400 }
+details[open] summary::after { content: "−" }
+summary:hover::after { color: var(--ink) }
+.chapter details p { font-size: 17px; margin-top: 10px; line-height: 1.6 }
+code { font-size: .92em; overflow-wrap: anywhere }
+@media (max-width: 880px) {
+  .chapter { grid-template-columns: 1fr; gap: 40px }
+  .sidebar-detail img { width: 270% }
+}
+@media (max-width: 620px) {
+  .switcher { display: grid; grid-template-columns: 1fr 1fr; width: 100%; border-radius: 24px }
+  .switcher button { padding: 0 3px; font-size: 14px }
+  .tour h1 { min-height: 2.12em; display: grid; align-items: center }
+  .tour .lead { min-height: 5.52em }
+  .tour .shot { margin-block: 36px 46px }
+  .sidebar-detail img { width: 304% }
+}
