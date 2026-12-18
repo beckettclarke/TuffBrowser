@@ -5,6 +5,25 @@ import XCTest
 /// Firefox Sync: the cryptography (checked against published vectors where there are some) and
 /// the bookmark merge.
 final class SyncTests: XCTestCase {
+    @MainActor
+    func testTabsSyncCombinesNormalWindowsWithinOneProfile() {
+        let windows = [BrowserState.makeWindow(from: .shared), BrowserState.makeWindow(from: .shared), BrowserState.makeIncognito()]
+        defer { windows.forEach { $0.tearDownAll() } }
+        let profile = UUID()
+        for (i, state) in windows.enumerated() {
+            state.profiles = [Profile(id: profile, name: "Sync", icon: "star")]
+            state.currentSpace.profileID = profile
+            let tab = Tab(url: URL(string: "https://example.org/\(i)"))
+            tab.lastActive = Date(timeIntervalSince1970: Double(i))
+            state.currentSpace.tabs = [tab, Tab(url: URL(string: "tuff://history"))]
+        }
+        let other = windows[1].addSpace(select: false)
+        other.profileID = UUID()
+        other.tabs = [Tab(url: URL(string: "https://other.example.org/"))]
+        let records = SyncManager.openTabs(in: windows, profile: profile)
+        XCTAssertEqual(records.compactMap { ($0["urlHistory"] as? [String])?.first }, ["https://example.org/1", "https://example.org/0"])
+    }
+
     func testDeletedSyncProfileRequiresExplicitReplacement() throws {
         let old = UUID(), remaining = UUID()
         var state = SyncState()

@@ -1070,6 +1070,29 @@ final class SyncManager {
 
     // MARK: Tabs
 
+    /// Firefox stores one tabs record per device. Apply the recency limit across
+    /// all restored normal windows, including their own favourites.
+    static func openTabs(in windows: [BrowserState], profile: UUID) -> [[String: Any]] {
+        var open: [Tab] = []
+        for window in windows where window.restored && !window.isPrivate {
+            guard let owner = window.profiles.first(where: { $0.id == profile && !$0.isPrivate }) else { continue }
+            open += owner.favorites
+            for space in window.spaces where space.profileID == profile { open += space.allPinned + space.tabs }
+        }
+        return open
+            .filter { $0.url.map { ["http", "https"].contains($0.scheme?.lowercased() ?? "") } == true }
+            .sorted { $0.lastActive > $1.lastActive }
+            .prefix(250)
+            .map { tab in
+                [
+                    "title": String(tab.displayTitle.prefix(512)),
+                    "urlHistory": [tab.url!.absoluteString],
+                    "icon": "",
+                    "lastUsed": Int(tab.lastActive.timeIntervalSince1970),
+                ]
+            }
+    }
+
     private func syncTabs(_ session: Session, profile: UUID, clients: [String: SyncDevice]) async throws {
         let (records, _) = try await session.storage.records("tabs", newer: nil)
         let objects = await session.decrypted(records, "tabs")
@@ -1089,27 +1112,13 @@ final class SyncManager {
         }
         devices = found.sorted { ($0.tabs.first?.lastUsed ?? .distantPast) > ($1.tabs.first?.lastUsed ?? .distantPast) }
 
-        // This browser's tabs: every space on the synced profile, most recently used first.
-        let browser = BrowserState.shared
-        var open: [Tab] = browser.profiles.first { $0.id == profile }?.favorites ?? []
-        for space in browser.spaces where space.profileID == profile { open += space.allPinned + space.tabs }
-        let tabs: [[String: Any]] = open
-            .filter { $0.url.map { ["http", "https"].contains($0.scheme?.lowercased() ?? "") } == true }
-            .sorted { $0.lastActive > $1.lastActive }
-            .prefix(250)
-            .map { tab in
-                [
-                    "title": String(tab.displayTitle.prefix(512)),
-                    "urlHistory": [tab.url!.absoluteString],
-                    "icon": "",
-                    "lastUsed": Int(tab.lastActive.timeIntervalSince1970),
-                ]
-            }
+        let tabs = Self.openTabs(in: BrowserState.all, profile: profile)
         // Sent again at least weekly, well before the record expires.
         let hash = Self.hash([tabs, Int(Date().timeIntervalSince1970 / (7 * 24 * 3600))])
         guard hash != state.tabsHash else { return }
         let record: [String: Any] = ["id": state.clientID, "clientName": MozillaAccount.deviceName, "tabs": tabs]
         let upload = SyncUpload(id: state.clientID, payload: try await session.encrypted(record, "tabs"), ttl: Self.recordTTL)
+        try checkProfile(profile)
         // Only this browser writes its own tabs record, so no precondition on the collection.
         try await session.storage.put("tabs", upload)
         state.tabsHash = hash
