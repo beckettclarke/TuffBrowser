@@ -44,6 +44,7 @@ final class AppDelegate: NSObject {
     private var webAppStarted = false
     /// Set when another copy was already running; this one hands over and quits.
     private var runningCopy: NSRunningApplication?
+    private lazy var startup = StartupRecovery(directory: Paths.testDataDirectory ?? Paths.caches)
     private var restoreFailure: Error?
     private var restoringCookies: [BackupCookieSet]?
     /// Tells extensions (`runtime.onBrowserUpdateAvailable`) when an update of Tuff is ready to install.
@@ -459,6 +460,11 @@ extension AppDelegate: NSApplicationDelegate {
             SessionCookies.restore(into: mainState.profiles)
             return
         }
+        startup.begin()
+        if startup.shouldRecover, FileManager.default.fileExists(atPath: Paths.appSupport.appendingPathComponent("PendingRestore").path) {
+            restoreFailure = BackupError.failed("Tuff stopped repeatedly while restoring a backup.")
+            return
+        }
         // A restore from a backup waits for this moment, before anything has read the files it replaces.
         do {
             try BackupRestore.applyPendingFiles()
@@ -472,7 +478,7 @@ extension AppDelegate: NSApplicationDelegate {
         LaunchClock.mark("backupChecked")
         #endif
         if restoringCookies != nil {
-            mainState.prepareRestore()
+            mainState.prepareRestore(recovery: startup)
             return
         }
         startBrowser()
@@ -483,11 +489,11 @@ extension AppDelegate: NSApplicationDelegate {
         #if DEBUG
         LaunchClock.mark("menu")
         #endif
-        ExtensionManager.shared.start()
+        if restoringCookies == nil { mainState.prepareRestore(recovery: startup) }
+        ExtensionManager.shared.start(recovery: mainState.recoveryReason != nil)
         #if DEBUG
         LaunchClock.mark("extensions")
         #endif
-        if restoringCookies == nil { mainState.prepareRestore() }
         restoringCookies = nil
         mainState.finishRestore()
         #if DEBUG
@@ -526,14 +532,15 @@ extension AppDelegate: NSApplicationDelegate {
                 var reason = restoreFailure.localizedDescription
                 while true {
                     let prompt = Prompt(browser: mainState, symbol: "exclamationmark.triangle.fill",
-                                        symbolColor: .systemOrange, title: "Restore paused",
-                                        message: reason + " Quit to retry next time, or cancel the restore and restart Tuff.",
+                                        symbolColor: .systemOrange, title: "Recovery Mode — Restore Paused",
+                                        message: reason + " Quit to retry next time, or cancel the restore and restart in Recovery Mode.",
                                         note: "Cancelling keeps the backup files and puts back originals where the recovery plan allows. Settings and cookies already applied stay changed.",
                                         confirmTitle: "Cancel Restore & Restart", cancelTitle: "Quit", destructive: true)
                     window.contentView = NSHostingView(rootView: PromptOverlay(prompt: prompt).environment(mainState))
-                    guard await PromptPresenter.present(prompt) else { exit(1) }
+                    guard await PromptPresenter.present(prompt) else { startup.finish(); exit(1) }
                     do {
                         try BackupRestore.setAside()
+                        startup.recoverOnRestart()
                         window.orderOut(nil)
                         BackupRestore.relaunch()
                         return
@@ -576,8 +583,19 @@ extension AppDelegate: NSApplicationDelegate {
             CATransaction.setCompletionBlock { LaunchClock.mark("firstFrame") }
         }
         #endif
-        Onboarding.shared.showIfNeeded()
-        SyncManager.shared.start()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 30) { [weak self] in self?.startup.finish() }
+        if let reason = mainState.recoveryReason {
+            Task { @MainActor in
+                let prompt = Prompt(browser: mainState, symbol: "lifepreserver.fill", title: "Recovery Mode",
+                                    message: reason + " Extensions and sync are paused until you restart Tuff.",
+                                    note: "You can review extensions in Settings or restore a backup.",
+                                    confirmTitle: "Continue", cancelTitle: "Backup & Restore")
+                if !(await PromptPresenter.present(prompt)) { showSettings(tab: .backup) }
+            }
+        } else {
+            Onboarding.shared.showIfNeeded()
+            SyncManager.shared.start()
+        }
         // Web apps made by an older Tuff are made again from this one.
         DispatchQueue.main.asyncAfter(deadline: .now() + 5) {
             WebAppInstaller.refreshAll()
@@ -797,6 +815,7 @@ extension AppDelegate: NSApplicationDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         guard restoreFailure == nil else { return }
+        if !WebAppMode.isActive, runningCopy == nil { startup.finish() }
         ExtensionManager.shared.beginSuspendAll()
         mainState.saveNow(synchronously: true)
         AppSettings.shared.saveNow()

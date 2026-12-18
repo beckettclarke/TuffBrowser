@@ -2779,6 +2779,7 @@ final class BrowserState {
         guard self === Self.shared else { Self.shared.saveNow(synchronously: synchronously); return }
         saver.cancel()
         titleSaver.cancel()
+        guard !protectSession else { return }
         let states = Self.normalWindows
         if synchronously { states.flatMap(\.allTabs).forEach { $0.refreshSessionState() } }
         let syncSidebar = sidebarDirty
@@ -2879,7 +2880,8 @@ final class BrowserState {
         }
         let files = FileManager.default
         guard files.fileExists(atPath: sessionFile.path) else { return nil }
-        if let snapshot = decode(sessionFile) {
+        if let snapshot = decode(sessionFile), !snapshot.spaces.isEmpty {
+            if recoveryReason != nil { return snapshot }
             let source = sessionFile, backup = sessionBackupFile
             Self.sessionWriter.async {
                 try? files.removeItem(at: backup)
@@ -2888,13 +2890,11 @@ final class BrowserState {
             return snapshot
         }
         DataFile.setAside(sessionFile, keepingOriginal: true)
-        let backup = decode(sessionBackupFile)
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
-            self?.show(Toast(
-                symbol: "exclamationmark.triangle",
-                text: backup == nil ? "Couldn’t read your last session" : "Restored your session from an earlier copy"
-            ))
-        }
+        let backup = decode(sessionBackupFile).flatMap { $0.spaces.isEmpty ? nil : $0 }
+        protectSession = backup == nil
+        recoveryReason = backup == nil
+            ? "Your saved session couldn’t be read. This window is temporary and won’t overwrite your session."
+            : "Tuff recovered an earlier copy of your session. Select a tab to load it."
         return backup
     }
 
@@ -2928,9 +2928,18 @@ final class BrowserState {
 
     /// Rebuild the session without allowing navigation. Incoming links stay in
     /// pendingTabs until every profile's cookies are ready.
-    func prepareRestore() {
+    @ObservationIgnored private(set) var recoveryReason: String?
+    @ObservationIgnored private var protectSession = false
+
+    func prepareRestore(recovery: StartupRecovery? = nil) {
         guard !restored, !isPrivate, !WebAppMode.isActive else { return }
-        let saved = readSession()
+        if recovery?.shouldRecover == true {
+            protectSession = recovery?.bypassSession == true
+            recoveryReason = protectSession
+                ? "Tuff couldn’t start with your session. Changes to tabs and spaces in this temporary window won’t be saved."
+                : "Tuff paused startup after an interrupted launch or restore. Select a tab to load it."
+        }
+        let saved = protectSession ? nil : readSession()
         restoreWindow(saved)
         if !settings.privacy.clearHistoryOnQuit {
             closedWindows = (saved?.closedWindows ?? []).prefix(Self.closedWindowLimit).map { ClosedWindow($0) }
@@ -2939,6 +2948,7 @@ final class BrowserState {
         for snapshot in saved?.windows ?? [] where !snapshot.spaces.isEmpty {
             let state = BrowserState()
             Self.additional.append(Weak(state))
+            state.recoveryReason = recoveryReason
             state.restoreWindow(snapshot)
             restoredWindows.append((state, snapshot.frame))
         }
@@ -3013,7 +3023,7 @@ final class BrowserState {
                     space.pinnedItems = s.pinned.map { .tab(make($0)) }
                 }
                 space.tabs = keepOpenTabs ? s.tabs.map(make) : []
-                space.selectedTabID = s.selected
+                space.selectedTabID = recoveryReason == nil ? s.selected : nil
                 if let id = s.selected, tab(withID: id, in: space) == nil { space.selectedTabID = nil }
                 space.split = s.split
                 return space
@@ -3042,6 +3052,7 @@ final class BrowserState {
         for i in archivedTabs.indices where archivedTabs[i].profileID == nil {
             archivedTabs[i].profileID = owners[archivedTabs[i].spaceID]
         }
+        guard !protectSession else { return }
         if self === Self.shared { HistoryStore.shared.adoptLegacyEntries(profileID: profiles[0].id) }
         if self === Self.shared { SessionCookies.restore(into: profiles) }
     }

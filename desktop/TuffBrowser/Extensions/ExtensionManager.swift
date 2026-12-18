@@ -153,17 +153,19 @@ final class ExtensionManager: NSObject {
 
     // MARK: Startup
 
-    func start() {
+    @ObservationIgnored private var recoveryMode = false
+
+    func start(recovery: Bool = false) {
         guard !started else { return }
         started = true
+        recoveryMode = recovery
         // One record that can't be read costs only that extension; a damaged file is set aside.
         if let list = DataFile.loadList(ExtensionRecord.self, from: recordsFile).value {
             records = list
         }
         controller.didOpenWindow(windowAdapter)
         controller.didFocusWindow(windowAdapter)
-        // Before the session is restored there is no space yet, so only extensions that run
-        // everywhere start here; `applyLinks()` starts the rest once it is.
+        guard !recovery else { return }
         for record in records where shouldRun(record) {
             Task { @MainActor in await self.load(record) }
         }
@@ -222,7 +224,7 @@ final class ExtensionManager: NSObject {
     }
 
     private func shouldRun(_ record: ExtensionRecord) -> Bool {
-        guard record.enabled else { return false }
+        guard !recoveryMode, record.enabled else { return false }
         return isLinked(record, to: browser.spaces.isEmpty ? nil : browser.currentSpace)
     }
 
@@ -409,6 +411,7 @@ final class ExtensionManager: NSObject {
     @MainActor
     @discardableResult
     private func load(_ record: ExtensionRecord, reloaded: Bool = false, firstInstall: Bool = false) async -> Error? {
+        guard !recoveryMode else { return InstallError.busy }
         guard record.enabled else { return nil }
         guard contexts[record.id] == nil, !loading.contains(record.id) else { return InstallError.busy }
         loading.insert(record.id)
