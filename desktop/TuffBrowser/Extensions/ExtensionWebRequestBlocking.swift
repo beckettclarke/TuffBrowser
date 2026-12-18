@@ -415,8 +415,13 @@ final class ExtensionWebRequestBlocking: NSObject {
                 let updatedDict = Self.headerDictionary(from: workingHeaders)
                 if !Self.headersEqual(currentHeaders, updatedDict) {
                     var copy = request
+                    // Foundation merges allHTTPHeaderFields with existing fields.
+                    // Remove omitted fields explicitly and match the actual retry.
+                    for name in currentHeaders.keys where updatedDict[name.lowercased()] == nil {
+                        copy.setValue(nil, forHTTPHeaderField: name)
+                    }
                     copy.allHTTPHeaderFields = updatedDict
-                    recordReissuedRequest(url: url.absoluteString, headers: updatedDict)
+                    recordReissuedRequest(url: url.absoluteString, headers: copy.allHTTPHeaderFields ?? [:])
                     if let webView {
                         activeNavigationRequests[ObjectIdentifier(webView)] = (reqID, url.absoluteString)
                     }
@@ -1184,7 +1189,9 @@ final class ExtensionWebRequestBlocking: NSObject {
         var out: [String: String] = [:]
         for item in list {
             guard let name = item["name"], !name.isEmpty else { continue }
-            out[name] = item["value"] ?? ""
+            // URLRequest has one value per field. Let the last edit win even if
+            // an extension used different capitalization from the original.
+            out[name.lowercased()] = item["value"] ?? ""
         }
         return out
     }
@@ -1195,9 +1202,13 @@ final class ExtensionWebRequestBlocking: NSObject {
 
     static func headersEqual(_ a: [String: String], _ b: [String: String]) -> Bool {
         guard a.count == b.count else { return false }
-        let normA = Dictionary(uniqueKeysWithValues: a.map { ($0.key.lowercased(), $0.value) })
-        let normB = Dictionary(uniqueKeysWithValues: b.map { ($0.key.lowercased(), $0.value) })
-        return normA == normB
+        // Incoming requests can already contain case variants. Preserve all
+        // their values without relying on dictionary iteration order.
+        func grouped(_ fields: [String: String]) -> [String: [String]] {
+            Dictionary(grouping: fields, by: { $0.key.lowercased() })
+                .mapValues { $0.map(\.value).sorted() }
+        }
+        return grouped(a) == grouped(b)
     }
 
     static func parseContentType(_ header: String?, fallbackMime: String, fallbackEncoding: String) -> (mime: String, encoding: String) {
