@@ -17,7 +17,7 @@ final class BrowserWindow: NSWindow {
     }
 }
 
-/// Owns the single browser window: transparent chrome, background blur, traffic-light
+/// Owns a browser window: transparent chrome, background blur, traffic-light
 /// placement, and the event monitors that drive space swiping and sidebar peeking.
 final class BrowserWindowController: NSObject, @unchecked Sendable {
     let window: BrowserWindow
@@ -97,9 +97,7 @@ final class BrowserWindowController: NSObject, @unchecked Sendable {
         LaunchClock.mark("contentView")
         #endif
 
-        if state.isPrivate {
-            // Opens over the main window, a step down and to the right, and never remembers
-            // where it was.
+        if state !== BrowserState.shared {
             // Over the browser window in front, a step down and to the right of it.
             let front = BrowserState.all.compactMap(\.window).filter(\.isVisible)
                 .min { ($0.orderedIndex) < ($1.orderedIndex) }
@@ -113,7 +111,7 @@ final class BrowserWindowController: NSObject, @unchecked Sendable {
             } else {
                 window.center()
             }
-            window.title = "Incognito"
+            if state.isPrivate { window.title = "Incognito" }
         } else if let app = WebAppMode.current {
             window.setContentSize(NSSize(width: 1180, height: 820))
             window.center()
@@ -473,19 +471,18 @@ extension BrowserWindowController: NSWindowDelegate {
     /// `windows.onBoundsChanged` (WebKit has no such event), sent once the window settles.
     private func boundsChanged() {
         guard !state.isPrivate else { return }
+        if state !== BrowserState.shared { state.scheduleSave(sidebar: false) }
         boundsDebouncer.schedule { ExtensionEventPush.shared.emitWindowEvent("windows.onBoundsChanged") }
     }
     func windowDidBecomeKey(_ notification: Notification) { layoutTrafficLights() }
     func windowDidBecomeMain(_ notification: Notification) {
         layoutTrafficLights()
-        if !state.isPrivate {
-            ExtensionManager.shared.controller.didFocusWindow(ExtensionManager.shared.windowAdapter)
-        }
+        state.ext?.controller.didFocusWindow(ExtensionManager.shared.windowAdapter(for: state))
     }
 
-    /// An Incognito window's tabs go with it, so PDFs with changes ask to keep them first.
+    /// An additional window's tabs go with it, so PDFs with changes ask to keep them first.
     func windowShouldClose(_ sender: NSWindow) -> Bool {
-        guard state.isPrivate, state.allTabs.contains(where: { $0.pdf?.hasUnsavedChanges == true }) else { return true }
+        guard onClose != nil, state.allTabs.contains(where: { $0.pdf?.hasUnsavedChanges == true }) else { return true }
         Task { @MainActor [weak self] in
             guard let self, await self.state.keepPDFChanges(in: self.state.allTabs, before: "close the window") else { return }
             self.window.close()
@@ -494,8 +491,7 @@ extension BrowserWindowController: NSWindowDelegate {
     }
 
     func windowWillClose(_ notification: Notification) {
-        guard state.isPrivate else { return }
-        // Let go of the window's pages, and with them its in-memory cookies and storage.
+        guard onClose != nil else { return }
         DispatchQueue.main.async { [weak self] in
             self?.onClose?()
             self?.onClose = nil

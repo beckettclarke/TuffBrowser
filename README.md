@@ -64,7 +64,8 @@ and open it in Xcode if you prefer.
 | Address autofill | Settings → Passwords → Addresses: save addresses (encrypted, per profile), and optionally use your Contacts Me card. Picking one under a form field fills name, company, address lines, city, state, postal code, country, phone and email, text boxes and drop-downs alike, in the section (shipping / billing) you're in. Only fields you can see are filled: never hidden, see-through, clipped or off-page ones |
 | Card autofill | Settings → Passwords → Payment cards: save cards (encrypted, per profile; the number is checked, the security code is never kept). In a checkout's card fields, including a payment provider's frames (one per field, as Stripe and Braintree use), Tuff lists them by brand and last four digits, names the site that would get the card, and fills after Touch ID or your Mac's password. Only on secure (https) pages; never the security code |
 | Web apps | File → Install Page as App… makes the page an app with its own window and Dock icon. It offers the saved passwords of the profile it was installed from for its own site, and a password saved in it goes into Tuff's, which syncs and backs it up |
-| Dock menu | Right-click Tuff's Dock icon for New Tab, New Incognito Window, the spaces (pick one to switch to it) and recently closed tabs, even with no window open |
+| Windows | File → New Window opens an independent set of tabs, spaces and favourites on the current profile. Normal windows share cookies, bookmarks and history. With Reopen tabs enabled, open windows come back on launch. Closing an extra window discards its tabs and spaces. The main window keeps its session and reopens from the Dock. |
+| Dock menu | Right-click Tuff's Dock icon for New Tab, New Window, New Incognito Window, the spaces (pick one to switch to it) and recently closed tabs, even with no window open |
 | Crash reports | After a crash, Tuff says so once the next time it opens; read or copy the report, or open a GitHub issue filled in with it. Recent ones are in Settings → About. Nothing is sent by itself |
 | Keyboard shortcuts | Settings → Shortcuts & Gestures lists every menu command by menu, searchable, and records a new shortcut for any of Tuff's own, clears one or restores it (one at a time or all). A combination another command has is offered to move; ones macOS or typing needs (⌘C, ⌘Q, ⌘Tab, a letter without ⌘ / ⌃) and extensions' shortcuts are refused. Menus, tooltips, the command bar and Help → Keyboard Shortcuts show the current ones |
 | Updates | Built in (Flint, `desktop/Vendor/Flint`): release builds check GitHub Releases shortly after launch and then daily, on the stable or nightly channel, and install in place. Settings → About Tuff has the channel, the daily check and "Check Now" |
@@ -202,16 +203,9 @@ branding/        shared logo SVG, app icons, and favicon
 
 ## Known limitations
 
-- **One normal browser window**, plus any number of Incognito windows. Spaces take the place of
-  extra windows. For extensions this means:
-  - `windows.getAll` / `getCurrent` / `getLastFocused` return that window (and Incognito windows,
-    for extensions allowed in Incognito). Every normal tab, in every space, is in window 1.
-  - `windows.create` with URLs opens them as tabs in the main window, side by side, and brings the
-    first forward; `type: "popup"` does the same (no popup windows). `incognito: true` opens an
-    Incognito window. The new window's size, position and state (`left`, `top`, `width`,
-    `height`, `state`) are ignored: they belong to the user's window.
-  - `windows.update` acts on the one window (focus, move, resize, minimise, full screen), and
-    `windows.remove` closes it without losing any tabs: it comes back from the Dock.
+- **Extension windows.** Extensions can list, create, focus, resize and close normal windows.
+  Popup requests open normal windows. Moving existing tabs between windows is unsupported.
+  Side panels, extension links, index-based compatibility APIs and Zen sidebar sync use the main window.
 - **No Widevine.** WebKit only has Apple's FairPlay DRM. Streaming sites that support Safari
   (Netflix, Disney+, Spotify, Apple TV, Prime Video, YouTube) play protected video through it, since
   Tuff presents as Safari. Sites or extensions that require Widevine (some smaller streaming

@@ -36,6 +36,10 @@ final class Profile: Identifiable {
         self.privateStore = privateStore
     }
 
+    func forNewWindow() -> Profile {
+        Profile(id: id, name: name, icon: icon, usesSharedStore: usesSharedStore)
+    }
+
     var isPrivate: Bool { privateStore != nil }
 
     /// Where this profile's cookies, logins and site storage live.

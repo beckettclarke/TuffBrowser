@@ -223,19 +223,18 @@ extension BrowserWindowAdapter: WKWebExtensionWindow {
     }
 
     func setFrame(_ frame: CGRect, for context: WKWebExtensionContext, completionHandler: @escaping ((any Error)?) -> Void) {
-        guard let window = browser.window, !frame.isNull, frame.width > 0, frame.height > 0 else {
-            completionHandler(nil)
-            return
+        if let window = browser.window, !frame.isNull {
+            var result = window.frame
+            if frame.origin.x.isFinite { result.origin.x = frame.origin.x }
+            if frame.origin.y.isFinite { result.origin.y = frame.origin.y }
+            if frame.width.isFinite && frame.width > 0 { result.size.width = max(window.minSize.width, frame.width) }
+            if frame.height.isFinite && frame.height > 0 { result.size.height = max(window.minSize.height, frame.height) }
+            if result != window.frame { window.setFrame(window.constrainFrameRect(result, to: nil), display: true) }
         }
-        // Same screen-coordinate convention as frame(for:) above, so a get/set round-trips.
-        window.setFrame(frame, display: true)
         completionHandler(nil)
     }
 
     func close(for context: WKWebExtensionContext, completionHandler: @escaping ((any Error)?) -> Void) {
-        // Tuff has a single window: closing it closes the browser window. The session is kept and
-        // the window returns from the Dock (the app doesn't quit on last-window-close), so no tabs
-        // are destroyed.
         browser.window?.performClose(nil)
         completionHandler(nil)
     }

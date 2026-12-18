@@ -182,7 +182,7 @@ enum PromptPresenter {
         // the card, rather than falling back to a native alert. An Incognito window that has
         // gone away can't come back, so its question is answered "no" — the safe answer.
         var window = host
-        if window == nil, !state.isPrivate {
+        if window == nil, state === BrowserState.shared {
             AppDelegate.shared?.showMainWindow()
             window = state.window
         }

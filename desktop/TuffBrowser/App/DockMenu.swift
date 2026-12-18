@@ -24,6 +24,7 @@ final class DockMenu: NSObject {
         }
 
         menu.addItem(item("New Tab", #selector(newTab(_:)), "plus"))
+        menu.addItem(item("New Window", #selector(newWindow(_:)), "macwindow.badge.plus"))
         menu.addItem(item("New Incognito Window", #selector(newIncognitoWindow(_:)), "eyeglasses"))
 
         if !state.spaces.isEmpty {
@@ -68,6 +69,10 @@ final class DockMenu: NSObject {
 
     @objc private func newTab(_ sender: NSMenuItem) {
         MainActor.assumeIsolated { mainWindow()?.openNewTab() }
+    }
+
+    @objc private func newWindow(_ sender: NSMenuItem) {
+        MainActor.assumeIsolated { AppDelegate.shared?.newWindow(sender) }
     }
 
     @objc private func newIncognitoWindow(_ sender: NSMenuItem) {

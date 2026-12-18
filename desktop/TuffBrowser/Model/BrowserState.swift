@@ -181,7 +181,6 @@ final class BrowserState {
     /// lives only in memory, and extensions don't see it.
     let isPrivate: Bool
 
-    /// Extensions are told about the main window's tabs only.
     /// Normal windows always report tab lifecycle to extensions; Incognito windows only do so
     /// when the user explicitly approved at least one extension for Incognito (`allowIncognito`),
     /// and WebKit delivers those events exclusively to contexts with `hasAccessToPrivateData`.
@@ -195,23 +194,37 @@ final class BrowserState {
 
     private init() { isPrivate = false }
 
-    /// A fresh Incognito state with one space and empty, in-memory website data.
+    /// Extra windows own their tabs (including favourites). Normal ones use the same
+    /// profile IDs and stores, and contribute to the main window's one session write.
+    private struct Weak { weak var state: BrowserState?; init(_ s: BrowserState) { state = s } }
+    private static var additional: [Weak] = []
+
     static func makeIncognito() -> BrowserState {
         let state = BrowserState(incognito: ())
-        incognito.append(Weak(state))
+        additional.append(Weak(state))
         return state
     }
 
-    private struct Weak { weak var state: BrowserState?; init(_ s: BrowserState) { state = s } }
-    private static var incognito: [Weak] = []
-
-    /// The main window's state and every open Incognito window's.
-    static var all: [BrowserState] {
-        incognito.removeAll { $0.state == nil }
-        return [shared] + incognito.compactMap(\.state)
+    static func makeWindow(from source: BrowserState) -> BrowserState {
+        let state = BrowserState()
+        let owner = source.isPrivate ? shared : source
+        state.profiles = owner.profiles.map { $0.forNewWindow() }
+        let space = owner.currentSpace
+        state.spaces = [Space(name: space.name, icon: space.icon, colorHex: space.colorHex, profileID: owner.currentProfile.id)]
+        state.restored = true
+        state.startSleepTimer()
+        additional.append(Weak(state))
+        return state
     }
 
-    /// The state of the browser window in front: an Incognito one if that is key, else the main one.
+    static var all: [BrowserState] {
+        additional.removeAll { $0.state == nil }
+        return [shared] + additional.compactMap(\.state)
+    }
+
+    private static var normalWindows: [BrowserState] { all.filter { !$0.isPrivate } }
+
+    /// The browser window in front, falling back to the main one.
     static var active: BrowserState {
         let front = NSApp.keyWindow ?? NSApp.mainWindow
         return all.first { $0.window != nil && $0.window === front } ?? shared
@@ -243,8 +256,10 @@ final class BrowserState {
     /// Whether the downloads button is on screen (the sidebar's, or the horizontal toolbar's).
     var downloadsButtonShowing: Bool { tabLayout == .horizontal || sidebarVisible || sidebarPeeking }
 
-    /// Closes every tab's web view, for an Incognito window that is going away.
+    /// Closes every tab's web view when an additional window goes away.
     func tearDownAll() {
+        Self.additional.removeAll { $0.state === self }
+        handoffActivity?.invalidate()
         MainActor.assumeIsolated { PromptPresenter.withdrawAll(for: self) }
         sleepTimer?.invalidate()
         sleepTimer = nil
@@ -825,9 +840,14 @@ final class BrowserState {
     var hasClosedTabs: Bool { restored && !closedTabs.isEmpty }
 
     /// Forgets recently closed tabs (with their history) and the archive, when history is cleared.
-    func forgetClosedTabs() {
-        closedTabs.removeAll()
-        archivedTabs.removeAll()
+    func forgetClosedTabs(profileID: UUID? = nil) {
+        for state in isPrivate ? [self] : Self.normalWindows {
+            // Clear the same profile in every window. A deleted space no longer tells
+            // us which profile it belonged to, so don't retain its history either.
+            let keep = Set(state.spaces.filter { profileID != nil && $0.profileID != profileID }.map(\.id))
+            state.closedTabs.removeAll { !keep.contains($0.spaceID) }
+            state.archivedTabs.removeAll { !keep.contains($0.spaceID) }
+        }
         scheduleSave()
     }
 
@@ -1913,15 +1933,30 @@ final class BrowserState {
         let used = Set(profiles.map(\.icon))
         let icon = icon ?? Profile.icons.first { !used.contains($0) } ?? "person.fill"
         let profile = isPrivate ? Profile(name: name, icon: icon, privateStore: .nonPersistent()) : Profile(name: name, icon: icon)
-        animate { profiles.append(profile) }
-        if !isPrivate { ExtensionContainers.shared.profileCreated(profile) }
+        registerProfile(profile)
         scheduleSave()
         return profile
     }
 
+    func registerProfile(_ profile: Profile) {
+        animate { profiles.append(profile) }
+        guard !isPrivate else { return }
+        for other in Self.normalWindows where other !== self {
+            other.profiles.append(profile.forNewWindow())
+        }
+        ExtensionContainers.shared.profileCreated(profile)
+    }
+
     /// The user renamed a profile or changed its icon.
     func profileDidChange(_ profile: Profile) {
-        if !isPrivate { ExtensionContainers.shared.profileChanged(profile) }
+        if !isPrivate {
+            for other in Self.normalWindows where other !== self {
+                let copy = other.profiles.first { $0.id == profile.id }
+                copy?.name = profile.name
+                copy?.icon = profile.icon
+            }
+            ExtensionContainers.shared.profileChanged(profile)
+        }
         scheduleSave()
     }
 
@@ -1948,6 +1983,22 @@ final class BrowserState {
     func delete(_ profile: Profile) {
         guard profiles.count > 1, let fallback = profiles.first(where: { $0 !== profile }) else { return }
         let containerInfo = isPrivate ? nil : ExtensionContainers.shared.info(profile)
+        for state in isPrivate ? [self] : Self.normalWindows {
+            guard let local = state.profiles.first(where: { $0.id == profile.id }) else { continue }
+            state.removeProfile(local, fallback: fallback)
+        }
+        if !isPrivate {
+            BookmarkStore.shared.moveAll(from: profile.id, to: fallback.id)
+            PasswordStore.shared.moveAll(from: profile.id, to: fallback.id)
+            AutofillStore.shared.moveAll(from: profile.id, to: fallback.id)
+            HistoryStore.shared.moveAll(from: profile.id, to: fallback.id)
+        }
+        if !profile.usesSharedStore, !profile.isPrivate { DataStores.removeStore(forProfile: profile.id) }
+        ext?.profileDeleted(profile.id)
+        if let containerInfo { ExtensionContainers.shared.profileRemoved(containerInfo) }
+    }
+
+    private func removeProfile(_ profile: Profile, fallback: Profile) {
         let previous = selectedTab
         for space in spaces(in: profile) { space.profileID = fallback.id }
         for tab in profile.favorites {
@@ -1960,15 +2011,6 @@ final class BrowserState {
             for tab in space.allPinned + space.tabs { tab.moveToDataStore(fallback.dataStore) }
         }
         animate { profiles.removeAll { $0 === profile } }
-        if !isPrivate {
-            BookmarkStore.shared.moveAll(from: profile.id, to: fallback.id)
-            PasswordStore.shared.moveAll(from: profile.id, to: fallback.id)
-            AutofillStore.shared.moveAll(from: profile.id, to: fallback.id)
-            HistoryStore.shared.moveAll(from: profile.id, to: fallback.id)
-        }
-        if !profile.usesSharedStore, !profile.isPrivate { DataStores.removeStore(forProfile: profile.id) }
-        ext?.profileDeleted(profile.id)
-        if let containerInfo { ExtensionContainers.shared.profileRemoved(containerInfo) }
         spaceDidChange(previous: previous)
     }
 
@@ -2477,57 +2519,24 @@ final class BrowserState {
         var closedTabs: [ClosedTab]?
         /// Tabs closed automatically, oldest first (`archivedTabs`).
         var archivedTabs: [ArchivedTab]?
+        var windows: [SessionSnapshot]?
+        var frame: CGRect?
     }
 
-    func scheduleSave(sidebar: Bool = true) {
-        guard restored, !isPrivate, !WebAppMode.isActive else { return }
-        if sidebar { sidebarDirty = true }
-        titleSaver.cancel()
-        saver.schedule { [weak self] in self?.saveNow() }
+    private func markClosedHistorySaved(_ ids: Set<UUID>) {
+        for index in closedTabs.indices {
+            if let id = closedTabs[index].id, ids.contains(id) {
+                closedTabs[index].sessionState = nil
+                closedTabs[index].historyStored = true
+            }
+        }
     }
 
-    private func scheduleTitleSave() {
-        guard restored, !isPrivate, !WebAppMode.isActive else { return }
-        titleSaver.schedule { [weak self] in self?.saveNow() }
-    }
-
-    /// Writes the session. Only tabs with dirty navigation state read `interactionState`;
-    /// encoding and the potentially large write happen off the main thread.
-    func saveNow(synchronously: Bool = false) {
-        guard restored, !isPrivate, !WebAppMode.isActive else { return }
-        saver.cancel()
-        titleSaver.cancel()
-        if synchronously { allTabs.forEach { $0.refreshSessionState() } }
-        let syncSidebar = sidebarDirty
-        if !synchronously { sidebarDirty = false }
-        // With "Clear history when Tuff quits" on, tabs' history and closed tabs stay off disk.
-        let keepHistory = !settings.privacy.clearHistoryOnQuit
+    private func sessionSnapshot(keepHistory: Bool, snap: (Tab) -> TabSnapshot,
+                                 historyWrites: inout [UUID: Data], closedHistoryIDs: inout Set<UUID>) -> SessionSnapshot {
         if !keepHistory {
             allTabs.forEach { $0.sessionHistoryFilesRemoved() }
             for index in closedTabs.indices { closedTabs[index].historyStored = nil }
-        }
-        var historyWrites: [UUID: Data] = [:]
-        var referencedHistory: Set<UUID> = []
-        var tabHistorySaves: [(tab: Tab, state: Tab.SessionStateSave)] = []
-        var closedHistoryIDs: Set<UUID> = []
-        var snapshots: [ObjectIdentifier: TabSnapshot] = [:]
-        func snap(_ t: Tab) -> TabSnapshot {
-            if let saved = snapshots[ObjectIdentifier(t)] { return saved }
-            var history: Tab.SessionStateSave?
-            if keepHistory {
-                let state = t.sessionStateForSave()
-                history = state
-                tabHistorySaves.append((t, state))
-                if let data = state.data { historyWrites[t.id] = data }
-                if state.stored { referencedHistory.insert(t.id) }
-            }
-            let saved = TabSnapshot(
-                id: t.id, url: t.url, title: t.title, homeURL: t.homeURL, lastActive: t.lastActive,
-                history: nil, historyStored: history?.stored == true ? true : nil, customTitle: t.customTitle,
-                homeLanding: t.homeLandingURL
-            )
-            snapshots[ObjectIdentifier(t)] = saved
-            return saved
         }
         for index in closedTabs.indices {
             if closedTabs[index].id == nil { closedTabs[index].id = UUID() }
@@ -2540,13 +2549,12 @@ final class BrowserState {
                 if let data = closed.sessionState { historyWrites[id] = data }
                 if closed.sessionState != nil || closed.historyStored == true {
                     copy.historyStored = true
-                    referencedHistory.insert(id)
                     closedHistoryIDs.insert(id)
                 }
             }
             return copy
         } : nil
-        let snapshot = SessionSnapshot(
+        return SessionSnapshot(
             spaces: spaces.map { s in
                 SpaceSnapshot(
                     id: s.id, name: s.name, icon: s.icon, colorHex: s.colorHex, profile: s.profileID,
@@ -2577,16 +2585,75 @@ final class BrowserState {
             currentSpace: currentSpaceIndex,
             sidebarVisible: sidebarVisible,
             closedTabs: closedSnapshots,
-            archivedTabs: keepHistory ? archivedTabs : nil
+            archivedTabs: keepHistory ? archivedTabs : nil,
+            frame: self === Self.shared ? nil : window?.frame
         )
+    }
+
+    func scheduleSave(sidebar: Bool = true) {
+        guard restored, !isPrivate, !WebAppMode.isActive else { return }
+        guard self === Self.shared else { Self.shared.scheduleSave(sidebar: false); return }
+        if sidebar { sidebarDirty = true }
+        titleSaver.cancel()
+        saver.schedule { [weak self] in self?.saveNow() }
+    }
+
+    private func scheduleTitleSave() {
+        guard restored, !isPrivate, !WebAppMode.isActive else { return }
+        guard self === Self.shared else { Self.shared.scheduleTitleSave(); return }
+        titleSaver.schedule { [weak self] in self?.saveNow() }
+    }
+
+    /// Writes the session. Only tabs with dirty navigation state read `interactionState`;
+    /// encoding and the potentially large write happen off the main thread.
+    func saveNow(synchronously: Bool = false) {
+        guard restored, !isPrivate, !WebAppMode.isActive else { return }
+        guard self === Self.shared else { Self.shared.saveNow(synchronously: synchronously); return }
+        saver.cancel()
+        titleSaver.cancel()
+        let states = Self.normalWindows
+        if synchronously { states.flatMap(\.allTabs).forEach { $0.refreshSessionState() } }
+        let syncSidebar = sidebarDirty
+        if !synchronously { sidebarDirty = false }
+        // With "Clear history when Tuff quits" on, tabs' history and closed tabs stay off disk.
+        let keepHistory = !settings.privacy.clearHistoryOnQuit
+        var historyWrites: [UUID: Data] = [:]
+        var closedWrites: [UUID: Data] = [:]
+        var referencedHistory: Set<UUID> = []
+        var tabHistorySaves: [(tab: Tab, state: Tab.SessionStateSave)] = []
+        var closedHistoryIDs: Set<UUID> = []
+        var snapshots: [ObjectIdentifier: TabSnapshot] = [:]
+        func snap(_ t: Tab) -> TabSnapshot {
+            if let saved = snapshots[ObjectIdentifier(t)] { return saved }
+            var history: Tab.SessionStateSave?
+            if keepHistory {
+                let state = t.sessionStateForSave()
+                history = state
+                tabHistorySaves.append((t, state))
+                if let data = state.data { historyWrites[t.id] = data }
+                if state.stored { referencedHistory.insert(t.id) }
+            }
+            let saved = TabSnapshot(
+                id: t.id, url: t.url, title: t.title, homeURL: t.homeURL, lastActive: t.lastActive,
+                history: nil, historyStored: history?.stored == true ? true : nil, customTitle: t.customTitle,
+                homeLanding: t.homeLandingURL
+            )
+            snapshots[ObjectIdentifier(t)] = saved
+            return saved
+        }
+        var snapshot = sessionSnapshot(keepHistory: keepHistory, snap: snap, historyWrites: &closedWrites,
+                                       closedHistoryIDs: &closedHistoryIDs)
+        snapshot.windows = states.dropFirst().map {
+            $0.sessionSnapshot(keepHistory: keepHistory, snap: snap, historyWrites: &closedWrites,
+                               closedHistoryIDs: &closedHistoryIDs)
+        }
+        referencedHistory.formUnion(closedHistoryIDs)
+        historyWrites.merge(closedWrites) { live, _ in live }
         let file = sessionFile
         let persist = {
             for (tab, state) in tabHistorySaves { tab.didPersistSessionState(state) }
-            for index in self.closedTabs.indices {
-                if let id = self.closedTabs[index].id, closedHistoryIDs.contains(id) {
-                    self.closedTabs[index].sessionState = nil
-                    self.closedTabs[index].historyStored = true
-                }
+            for state in states {
+                state.markClosedHistorySaved(closedHistoryIDs)
             }
         }
         // Blobs go first; the small JSON never references a file that wasn't written.
@@ -2690,6 +2757,20 @@ final class BrowserState {
 
     func restore() {
         guard !restored, !isPrivate, !WebAppMode.isActive else { return }
+        let saved = readSession()
+        restoreWindow(saved)
+        guard settings.general.restoreSession else { return }
+        for snapshot in saved?.windows ?? [] where !snapshot.spaces.isEmpty {
+            let state = BrowserState()
+            Self.additional.append(Weak(state))
+            state.restoreWindow(snapshot)
+            restoredWindows.append((state, snapshot.frame))
+        }
+    }
+
+    @ObservationIgnored var restoredWindows: [(BrowserState, CGRect?)] = []
+
+    private func restoreWindow(_ saved: SessionSnapshot?) {
         // With "Restore session" off, only the open tabs go: spaces, folders, pinned tabs,
         // favourites and profiles (and their cookies) are part of the browser's setup, not the
         // session. Pinned tabs and favourites start again on the page they were pinned on.
@@ -2710,7 +2791,6 @@ final class BrowserState {
             return tab
         }
 
-        let saved = readSession()
         #if DEBUG
         LaunchClock.mark("sessionRead")
         #endif
@@ -2774,10 +2854,14 @@ final class BrowserState {
             currentSpaceIndex = 0
         }
         pagerPosition = Double(currentSpaceIndex)
-        HistoryStore.shared.adoptLegacyEntries(profileID: profiles[0].id)
+        if self === Self.shared { HistoryStore.shared.adoptLegacyEntries(profileID: profiles[0].id) }
         restored = true
         // Before the first tab wakes, so its page goes out still signed in.
-        SessionCookies.restore(into: profiles)
+        if self === Self.shared {
+            SessionCookies.restore(into: profiles)
+        } else {
+            ext?.registerWindow(self)
+        }
 
         allTabs.forEach { ext?.didOpen($0) }
         #if DEBUG

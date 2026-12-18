@@ -75,6 +75,12 @@ enum DebugHooks {
         var delay = 0.05
 
         switch name {
+        case "newwindow":
+            target = AppDelegate.shared?.openWindow(urls: URL(string: argument).map { [$0] } ?? [])
+        case "windows":
+            for (index, browser) in BrowserState.all.enumerated() {
+                log("window \(index) private=\(browser.isPrivate) visible=\(browser.window?.isVisible == true) tabs=\(browser.allTabs.compactMap { $0.url?.absoluteString })")
+            }
         case "incognito":
             // incognito [url] — opens an Incognito window; later commands act on it.
             target = AppDelegate.shared?.openIncognitoWindow(url: URL(string: argument))

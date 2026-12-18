@@ -107,7 +107,7 @@ struct RootView: View {
                     .zIndex(11.5)
             }
 
-            if !state.isPrivate, !webApp, Onboarding.shared.isShowing {
+            if state === BrowserState.shared, !webApp, Onboarding.shared.isShowing {
                 OnboardingOverlay()
                     .transition(.opacity)
                     .zIndex(11.8)
@@ -146,7 +146,7 @@ private struct PageArea: View {
     var body: some View {
         let panels = SidePanelManager.shared
         // Extension side panels belong to the main window; Incognito windows have no extensions.
-        let panel = state.isPrivate ? nil : panels.openID.flatMap { id in panels.host.map { (id, $0) } }
+        let panel = state !== BrowserState.shared ? nil : panels.openID.flatMap { id in panels.host.map { (id, $0) } }
         let selected = state.selectedTab
         let split = state.visibleSplit
         let panes: [Tab] = split != nil ? state.splitTabs : (selected.map { [$0] } ?? [])

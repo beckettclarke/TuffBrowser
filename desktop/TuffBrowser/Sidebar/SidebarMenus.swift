@@ -390,6 +390,9 @@ enum SidebarMenus {
         items.append(TuffMenuItem("New Tab", symbol: "plus", keyEquivalent: "t", modifiers: [.command]) {
             state.openNewTab()
         })
+        items.append(TuffMenuItem("New Window", symbol: "macwindow.badge.plus") {
+            AppDelegate.shared?.newWindow(nil)
+        })
         items.append(TuffMenuItem("New Incognito Window", symbol: "eyeglasses", keyEquivalent: "n", modifiers: [.shift, .command]) {
             AppDelegate.shared?.openIncognitoWindow()
         })

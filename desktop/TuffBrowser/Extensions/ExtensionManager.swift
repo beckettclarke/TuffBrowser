@@ -107,8 +107,8 @@ final class ExtensionManager: NSObject {
 
     @ObservationIgnored let controller: WKWebExtensionController
     @ObservationIgnored let windowAdapter = BrowserWindowAdapter()
-    /// Adapters for open Incognito windows, visible only to extensions with `allowIncognito == true`.
-    @ObservationIgnored private var privateWindowAdapters: [ObjectIdentifier: BrowserWindowAdapter] = [:]
+    /// Each additional window needs its own stable WebKit identity.
+    @ObservationIgnored private var additionalWindowAdapters: [ObjectIdentifier: BrowserWindowAdapter] = [:]
     @ObservationIgnored private(set) var contexts: [String: WKWebExtensionContext] = [:]
     @ObservationIgnored private let anchors = NSMapTable<NSString, NSView>.strongToWeakObjects()
     @ObservationIgnored private var nativePorts: [ObjectIdentifier: (extensionID: String, host: NativeMessagingHost)] = [:]
@@ -466,7 +466,8 @@ final class ExtensionManager: NSObject {
                 $0.lastError = nil
             }
             // Tabs restored on this extension's pages woke up before it was available.
-            for tab in browser.allTabs where tab.isAwake && self.context(forPage: tab.url) === context {
+            let visibleWindows = BrowserState.all.filter { !$0.isPrivate || context.hasAccessToPrivateData }
+            for tab in visibleWindows.flatMap(\.allTabs) where tab.isAwake && self.context(forPage: tab.url) === context {
                 // After Reload, pages already open (options, popup, new tab) still run the old
                 // code against the old context, so they are rebuilt too.
                 if tab.awaitingExtension || tab.webView?.url == nil || reloaded { tab.rebuildForExtension() }
@@ -674,8 +675,8 @@ final class ExtensionManager: NSObject {
         if ExtensionDebugger.shared.isDebugging(extensionID: id) { return false }
         if ExtensionCapture.shared.hasActiveCapture(extensionID: id) { return false }
         if ExtensionWebAuthn.shared.hasPendingRequest(extensionID: id) { return false }
-        if browser.allTabs.contains(where: {
-            $0.isAwake && browser.isOnScreen($0) && context(forPage: $0.url)?.uniqueIdentifier == id
+        if BrowserState.all.flatMap(\.allTabs).contains(where: {
+            $0.isAwake && $0.browser?.isOnScreen($0) == true && context(forPage: $0.url)?.uniqueIdentifier == id
         }) {
             return false
         }
@@ -1425,32 +1426,26 @@ final class ExtensionManager: NSObject {
 
     /// All live Incognito windows registered with the extension controller.
     var privateBrowsers: [BrowserState] {
-        privateWindowAdapters.values.compactMap(\.browserRef)
+        additionalWindowAdapters.values.compactMap(\.browserRef).filter(\.isPrivate)
     }
 
-    /// Returns the window adapter representing `state` (its private adapter if Incognito).
+    /// Returns the window adapter representing `state`.
     func windowAdapter(for state: BrowserState?) -> BrowserWindowAdapter {
-        guard let state, state.isPrivate else { return windowAdapter }
+        guard let state, state !== browser else { return windowAdapter }
         let key = ObjectIdentifier(state)
-        if let existing = privateWindowAdapters[key] { return existing }
+        if let existing = additionalWindowAdapters[key] { return existing }
         let created = BrowserWindowAdapter(browser: state)
-        privateWindowAdapters[key] = created
+        additionalWindowAdapters[key] = created
         return created
     }
 
-    /// Registers an Incognito window with the extension controller (WebKit exposes it ONLY to
-    /// extension contexts where `hasAccessToPrivateData == true`).
-    func registerPrivateWindow(_ state: BrowserState) {
-        guard state.isPrivate else { return }
-        let adapter = windowAdapter(for: state)
-        controller.didOpenWindow(adapter)
-        controller.didFocusWindow(adapter)
+    func registerWindow(_ state: BrowserState) {
+        controller.didOpenWindow(windowAdapter(for: state))
     }
 
-    /// Unregisters a closing Incognito window from the extension controller.
-    func unregisterPrivateWindow(_ state: BrowserState) {
-        guard state.isPrivate else { return }
-        if let adapter = privateWindowAdapters.removeValue(forKey: ObjectIdentifier(state)) {
+    func unregisterWindow(_ state: BrowserState) {
+        for tab in state.allTabs { didClose(tab, windowIsClosing: true) }
+        if let adapter = additionalWindowAdapters.removeValue(forKey: ObjectIdentifier(state)) {
             controller.didCloseWindow(adapter)
         }
     }
@@ -1464,7 +1459,7 @@ final class ExtensionManager: NSObject {
             guard record.enabled, let context = contexts[record.id] else { return nil }
             if isPrivate && record.allowIncognito != true { return nil }
             let manifest = context.webExtension.manifest
-            let hasPanel = panels.hasPanel(record.id)
+            let hasPanel = (tab?.browser ?? BrowserState.active) === browser && panels.hasPanel(record.id)
             // A Firefox extension whose only button is its sidebar still gets one here.
             guard hasPanel || manifest["action"] != nil || manifest["browser_action"] != nil || manifest["page_action"] != nil else { return nil }
             let action = context.action(for: tab)
@@ -1547,7 +1542,7 @@ final class ExtensionManager: NSObject {
         if let record = records.first(where: { $0.id == id }) {
             ExtensionClickAccess.shared.invoked(context, record: record, in: activeState.selectedTab)
         }
-        if !activeState.isPrivate, SidePanelManager.shared.actionTogglesPanel(id) {
+        if activeState === browser, SidePanelManager.shared.actionTogglesPanel(id) {
             trace("performAction \(id) toggles side panel")
             SidePanelManager.shared.toggle(id)
             return
@@ -1599,17 +1594,17 @@ final class ExtensionManager: NSObject {
             // MV2 page actions are toolbar actions in Tuff, so `_execute_page_action` works like
             // the other two.
             let isAction = ["_execute_action", "_execute_browser_action", "_execute_page_action"].contains(command.id)
-            if isAction, panels.actionTogglesPanel(id) {
+            if isAction, BrowserState.active === browser, panels.actionTogglesPanel(id) {
                 panels.toggle(id)
                 return true
             }
-            if command.id == "_execute_sidebar_action", panels.hasPanel(id) {
+            if command.id == "_execute_sidebar_action", BrowserState.active === browser, panels.hasPanel(id) {
                 panels.toggle(id)
                 return true
             }
             if isAction, command.id == "_execute_page_action" {
                 // WebKit may not know this MV2 name; run the action the same way a click does.
-                context.performAction(for: browser.selectedTab)
+                context.performAction(for: BrowserState.active.selectedTab)
                 return true
             }
             context.performCommand(command)
@@ -1624,8 +1619,8 @@ final class ExtensionManager: NSObject {
     func didMove(_ tab: Tab, fromIndex: Int) {
         controller.didMoveTab(tab, from: fromIndex)
     }
-    func didClose(_ tab: Tab) {
-        controller.didCloseTab(tab, windowIsClosing: false)
+    func didClose(_ tab: Tab, windowIsClosing: Bool = false) {
+        controller.didCloseTab(tab, windowIsClosing: windowIsClosing)
         ExtensionClickAccess.shared.tabClosed(tab)
         guard tab.browser?.isPrivate != true else { return }
         SidePanelManager.shared.tabClosed(tab)
@@ -1636,7 +1631,7 @@ final class ExtensionManager: NSObject {
     }
     func didActivate(_ tab: Tab, previous: Tab?) {
         controller.didActivateTab(tab, previousActiveTab: previous)
-        if tab.browser?.isPrivate != true {
+        if tab.browser === browser {
             SidePanelManager.shared.selectedTabChanged()
         }
     }
@@ -1768,15 +1763,16 @@ extension ExtensionManager: WKWebExtensionControllerDelegate {
     func webExtensionController(
         _ controller: WKWebExtensionController, openWindowsFor extensionContext: WKWebExtensionContext
     ) -> [any WKWebExtensionWindow] {
-        guard extensionContext.hasAccessToPrivateData else { return [windowAdapter] }
-        let livePrivate = privateWindowAdapters.values.filter { $0.browserRef != nil }
-        return [windowAdapter] + livePrivate
+        [windowAdapter] + additionalWindowAdapters.values.filter { adapter in
+            guard let state = adapter.browserRef else { return false }
+            return !state.isPrivate || extensionContext.hasAccessToPrivateData
+        }
     }
 
     func webExtensionController(
         _ controller: WKWebExtensionController, focusedWindowFor extensionContext: WKWebExtensionContext
     ) -> (any WKWebExtensionWindow)? {
-        if extensionContext.hasAccessToPrivateData, BrowserState.active.isPrivate {
+        if !BrowserState.active.isPrivate || extensionContext.hasAccessToPrivateData {
             return windowAdapter(for: BrowserState.active)
         }
         return windowAdapter
@@ -1802,13 +1798,8 @@ extension ExtensionManager: WKWebExtensionControllerDelegate {
         let parent = configuration.parentTab as? Tab
         let index = configuration.index == NSNotFound ? nil : configuration.index
         let targetBrowser: BrowserState = {
-            if extensionContext.hasAccessToPrivateData,
-               let win = configuration.window as? BrowserWindowAdapter, win.browser.isPrivate {
-                return win.browser
-            }
-            if extensionContext.hasAccessToPrivateData, let p = parent?.browser, p.isPrivate {
-                return p
-            }
+            let state = (configuration.window as? BrowserWindowAdapter)?.browser ?? parent?.browser ?? BrowserState.active
+            if !state.isPrivate || extensionContext.hasAccessToPrivateData { return state }
             return browser
         }()
         let tab = targetBrowser.newTab(
@@ -1836,24 +1827,20 @@ extension ExtensionManager: WKWebExtensionControllerDelegate {
             completionHandler(nil, nil)
             return
         }
-        // Tuff has one window, so a new "window" is the main one showing what it was made for:
-        // its new tabs open side by side, and tabs it was asked to move there stay where they are
-        // and the first is brought forward. A popup window opens as a tab too, and the window
-        // keeps its size and state (they belong to the user's window, not the extension's).
-        let focused = configuration.shouldBeFocused
-        var first: Tab?
-        var previous: Tab?
-        for url in configuration.tabURLs {
-            let tab = browser.newTab(url: url, select: false, after: previous)
-            if first == nil { first = tab }
-            previous = tab
+        guard configuration.tabs.isEmpty else {
+            completionHandler(nil, NSError(domain: "Tuff.Extensions", code: 1, userInfo: [
+                NSLocalizedDescriptionKey: "Moving existing tabs between windows isn’t supported."
+            ]))
+            return
         }
-        if first == nil { first = configuration.tabs.compactMap { $0 as? Tab }.first }
-        if focused {
-            if let first { first.browser?.select(first) }
-            browser.window?.makeKeyAndOrderFront(nil)
+        guard let state = AppDelegate.shared?.openWindow(urls: configuration.tabURLs, focused: configuration.shouldBeFocused) else {
+            completionHandler(nil, nil)
+            return
         }
-        completionHandler(windowAdapter, nil)
+        let adapter = windowAdapter(for: state)
+        adapter.setFrame(configuration.frame, for: extensionContext) { _ in }
+        adapter.setWindowState(configuration.windowState, for: extensionContext) { _ in }
+        completionHandler(adapter, nil)
     }
 
     func webExtensionController(

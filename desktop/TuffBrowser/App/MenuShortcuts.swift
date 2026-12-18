@@ -176,7 +176,7 @@ struct ShortcutSettings: Codable, Equatable {
 /// The menu commands and their shortcuts, defaults and the user's changes, without the menus
 /// themselves (so it can be tested).
 struct ShortcutTable {
-    /// Each command's shortcuts as the menu was built (some have two: ⌘T and ⌘N for New Tab).
+    /// Each command's shortcuts as the menu was built (some have two, like Next Tab).
     var defaults: [String: [KeyCombo]] = [:]
     var overrides: [String: KeyCombo] = [:]
 
@@ -249,7 +249,7 @@ enum MenuShortcuts {
     /// close, reopen, new window / space / folder, next / previous tab, quit. Whatever
     /// combination the user gives them.
     static let reservedIDs: Set<String> = [
-        "newTab:", "openLocation:", "closeTab:", "reopenClosedTab:", "newIncognitoWindow:",
+        "newTab:", "newWindow:", "openLocation:", "closeTab:", "reopenClosedTab:", "newIncognitoWindow:",
         "newSpace:", "newFolder:", "nextTab:", "previousTab:", "terminate:",
     ]
 
@@ -291,7 +291,7 @@ enum MenuShortcuts {
     }
 
     /// Puts the shortcuts on the menu items. Changed commands lose their other shortcut and the
-    /// extra items that carried it (the second "Next Tab", the hidden ⌘N).
+    /// extra items that carried it (the second "Next Tab").
     static func apply(_ overrides: [String: KeyCombo]) {
         // Only Tuff's own commands, and never a combination macOS, typing or a fixed command
         // needs (Settings refuses those; an imported settings file might not).

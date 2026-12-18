@@ -18,14 +18,14 @@ final class AppDelegate: NSObject {
     /// The state menu commands act on: the browser window in front, Incognito or not.
     var state: BrowserState { BrowserState.active }
     private var windowController: BrowserWindowController?
-    /// Open Incognito windows. Each has its own state, dropped when it closes.
-    private var incognitoControllers: [BrowserWindowController] = []
+    /// Additional normal and Incognito windows.
+    private var additionalControllers: [BrowserWindowController] = []
     private var settingsWindow: SettingsWindowController?
     private var taskManagerWindow: TaskManagerWindowController?
 
-    /// All open browser states (the main window plus any open Incognito windows).
+    /// All open browser states (the main window and all additional windows).
     var allBrowserStates: [BrowserState] {
-        [mainState] + incognitoControllers.map(\.state)
+        [mainState] + additionalControllers.map(\.state)
     }
     /// The quit card on screen, if any.
     private var quitPromptID: UUID?
@@ -71,15 +71,39 @@ final class AppDelegate: NSObject {
     /// Opens a new Incognito window, with the command bar up to type where to go.
     @discardableResult
     func openIncognitoWindow(url: URL? = nil) -> BrowserState {
-        let incognito = BrowserState.makeIncognito()
-        let controller = BrowserWindowController(state: incognito)
-        ExtensionManager.shared.registerPrivateWindow(incognito)
+        let state = BrowserState.makeIncognito()
+        ExtensionManager.shared.registerWindow(state)
+        showAdditionalWindow(state)
+        if let url { state.newTab(url: url) } else { state.openNewTab() }
+        return state
+    }
+
+    @discardableResult
+    func openWindow(urls: [URL] = [], focused: Bool = true) -> BrowserState {
+        let state = BrowserState.makeWindow(from: self.state)
+        ExtensionManager.shared.registerWindow(state)
+        showAdditionalWindow(state, focused: focused)
+        var previous: Tab?
+        for url in urls {
+            previous = state.newTab(url: url, select: previous == nil, after: previous)
+        }
+        if urls.isEmpty { state.openNewTab() }
+        state.scheduleSave()
+        return state
+    }
+
+    private func showAdditionalWindow(_ state: BrowserState, frame: CGRect? = nil, focused: Bool = true) {
+        let controller = BrowserWindowController(state: state)
+        if let frame, NSScreen.screens.contains(where: { $0.visibleFrame.intersects(frame) }) {
+            controller.window.setFrame(controller.window.constrainFrameRect(frame, to: nil), display: false)
+        }
         controller.onClose = { [weak self, weak controller] in
-            ExtensionManager.shared.unregisterPrivateWindow(incognito)
-            incognito.tearDownAll()
-            self?.incognitoControllers.removeAll { $0 === controller }
-            // Site permissions answered in Incognito last only while some Incognito window is open.
-            if self?.incognitoControllers.isEmpty ?? true {
+            ExtensionManager.shared.unregisterWindow(state)
+            state.tearDownAll()
+            self?.additionalControllers.removeAll { $0 === controller }
+            if !state.isPrivate {
+                self?.mainState.scheduleSave(sidebar: false)
+            } else if self?.additionalControllers.contains(where: { $0.state.isPrivate }) != true {
                 SitePermissions.shared.forgetIncognito()
                 SiteSettings.shared.forgetIncognito()
                 ExternalAppLinks.forgetIncognito()
@@ -89,15 +113,14 @@ final class AppDelegate: NSObject {
                 DownloadManager.shared.forgetPrivateItems()
             }
         }
-        incognitoControllers.append(controller)
-        controller.show()
-        NSApp.activate(ignoringOtherApps: true)
-        if let url {
-            incognito.newTab(url: url)
+        additionalControllers.append(controller)
+        if focused {
+            controller.show()
+            NSApp.activate(ignoringOtherApps: true)
         } else {
-            incognito.openNewTab()
+            controller.window.orderBack(nil)
+            state.updateWindowTitle()
         }
-        return incognito
     }
 
     /// Brings a browser window forward if none is: the main one.
@@ -142,6 +165,7 @@ final class AppDelegate: NSObject {
         state.openNewTab()
     }
 
+    @objc func newWindow(_ sender: Any?) { openWindow() }
     @objc func newIncognitoWindow(_ sender: Any?) { openIncognitoWindow() }
 
     @objc func openLocation(_ sender: Any?) {
@@ -459,6 +483,10 @@ extension AppDelegate: NSApplicationDelegate {
         LaunchClock.mark("beforeWindow")
         #endif
         showMainWindow()
+        for (state, frame) in mainState.restoredWindows {
+            showAdditionalWindow(state, frame: frame, focused: false)
+        }
+        mainState.restoredWindows.removeAll()
         #if DEBUG
         LaunchClock.mark("windowShown")
         // The first frame is on screen once the first Core Animation transaction has gone out.

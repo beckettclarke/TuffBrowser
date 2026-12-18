@@ -402,6 +402,9 @@ private struct ToolbarMenuRows: View {
             StripMenuRow(title: "New Tab", symbol: "plus", shortcut: MenuShortcuts.keys(#selector(AppDelegate.newTab(_:)))) {
                 close { state.openNewTab() }
             }
+            StripMenuRow(title: "New Window", symbol: "macwindow.badge.plus", shortcut: MenuShortcuts.keys(#selector(AppDelegate.newWindow(_:)))) {
+                close { AppDelegate.shared?.newWindow(nil) }
+            }
             StripMenuRow(title: "New Incognito Window", symbol: "eyeglasses", shortcut: MenuShortcuts.keys(#selector(AppDelegate.newIncognitoWindow(_:)))) {
                 close { AppDelegate.shared?.openIncognitoWindow() }
             }

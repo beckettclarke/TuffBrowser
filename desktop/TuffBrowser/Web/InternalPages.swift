@@ -370,7 +370,7 @@ final class InternalPageHandler: NSObject, WKURLSchemeHandler, WKScriptMessageHa
                 destructive: true
             )) {
                 HistoryStore.shared.clear(profileID: profileID)
-                BrowserState.shared.forgetClosedTabs()
+                (browser ?? BrowserState.shared).forgetClosedTabs(profileID: profileID)
             }
 
         case "import":

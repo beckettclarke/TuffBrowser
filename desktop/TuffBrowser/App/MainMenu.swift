@@ -38,11 +38,6 @@ enum MainMenu {
             return holder
         }
 
-        /// ⌘N opens a new tab too (there is one browser window), without a second menu line.
-        let newTabOnCommandN = item("New Tab", #selector(AppDelegate.newTab(_:)), "n")
-        newTabOnCommandN.isHidden = true
-        newTabOnCommandN.allowsKeyEquivalentWhenHidden = true
-
         /// ⌘+ zooms in too: on keyboards where + is a key of its own (German, Nordic…), ⌘= is
         /// a different key altogether.
         let zoomInOnCommandPlus = item("Zoom In", #selector(AppDelegate.zoomIn(_:)), "+")
@@ -183,10 +178,10 @@ enum MainMenu {
         // File
         _ = submenu("File", [
             item("New Tab", #selector(AppDelegate.newTab(_:)), "t"),
+            item("New Window", #selector(AppDelegate.newWindow(_:)), "n"),
             item("New Incognito Window", #selector(AppDelegate.newIncognitoWindow(_:)), "n", [.command, .shift]),
             item("New Space", #selector(AppDelegate.newSpace(_:)), "n", [.command, .control]),
             item("New Folder", #selector(AppDelegate.newFolder(_:)), "n", [.command, .option]),
-            newTabOnCommandN,
             item("Open Location…", #selector(AppDelegate.openLocation(_:)), "l"),
             item("Open File…", #selector(AppDelegate.openFile(_:)), "o"),
             sep(),

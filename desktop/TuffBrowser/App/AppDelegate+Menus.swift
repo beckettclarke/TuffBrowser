@@ -103,7 +103,9 @@ extension AppDelegate {
     /// History → Clear History…: this profile's History and recently closed tabs. Cookies and
     /// website data stay (Settings → Privacy clears those).
     @objc func clearHistory(_ sender: Any?) {
-        let pages = HistoryStore.shared.count(profileID: state.currentProfile.id)
+        let state = self.state
+        let profileID = state.currentProfile.id
+        let pages = HistoryStore.shared.count(profileID: profileID)
         let prompt = Prompt(
             symbol: "clock.arrow.circlepath",
             title: "Clear all history?",
@@ -116,8 +118,8 @@ extension AppDelegate {
         Task { @MainActor in
             let result = await PromptPresenter.ask(prompt)
             guard result.confirmed else { return }
-            HistoryStore.shared.clear(profileID: state.currentProfile.id)
-            state.forgetClosedTabs()
+            HistoryStore.shared.clear(profileID: profileID)
+            state.forgetClosedTabs(profileID: profileID)
             if result.checked { DownloadManager.shared.clearFinished() }
             state.show(Toast(symbol: "checkmark", text: "History cleared"))
         }

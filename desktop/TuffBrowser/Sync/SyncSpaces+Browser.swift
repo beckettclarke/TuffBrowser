@@ -131,8 +131,7 @@ extension BrowserState {
             } else {
                 let profile = Profile(id: p.id, name: p.name, icon: p.icon)
                 profileByID[p.id] = profile
-                profiles.append(profile)
-                ExtensionContainers.shared.profileCreated(profile)
+                registerProfile(profile)
             }
             let profile = profileByID[p.id]!
             profile.favorites = keeping(p.favorites.map { make($0, pinned: true) }, from: profile.favorites, pinned: true)

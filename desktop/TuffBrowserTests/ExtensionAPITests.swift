@@ -3138,11 +3138,13 @@ final class ExtensionAPIExpansionTests: XCTestCase {
         var nativeOnUpdated = [];
         var extraCalls = [];
         var mockTabs = [
-          { id: 10, index: 0, url: 'https://discord.com/channels/1', incognito: false },
-          { id: 11, index: 1, url: 'https://homeassistant.local:8123/', incognito: false },
-          { id: 12, index: 0, url: 'https://secret.example/', incognito: true },
+          { id: 10, windowId: 5, index: 0, url: 'https://discord.com/channels/1', incognito: false },
+          { id: 11, windowId: 5, index: 1, url: 'https://homeassistant.local:8123/', incognito: false },
+          { id: 12, windowId: 6, index: 0, url: 'https://secret.example/', incognito: true },
+          { id: 13, windowId: 7, index: 0, url: 'https://other.example/', incognito: false },
         ];
         var chrome = {
+          windows: { getAll: () => Promise.resolve([{ id: 7 }, { id: 6, incognito: true }, { id: 5 }]) },
           runtime: {
             id: 'ext-fav',
             getManifest: () => ({ permissions: ['tabs'] }),
@@ -3200,6 +3202,7 @@ final class ExtensionAPIExpansionTests: XCTestCase {
         XCTAssertNil(exception)
         XCTAssertEqual(js.evaluateScript("queryResult && queryResult[0].favIconUrl")?.toString(), "https://discord.com/assets/123.ico")
         XCTAssertEqual(js.evaluateScript("queryResult && queryResult[1].favIconUrl")?.toString(), "data:image/png;base64,AAAA")
+        XCTAssertTrue(js.evaluateScript("queryResult[3].favIconUrl === undefined")?.toBool() == true)
         XCTAssertEqual(js.evaluateScript("queryResult && queryResult[2].favIconUrl")?.toString(), "https://secret.example/priv.ico")
         XCTAssertEqual(js.evaluateScript("getResult && getResult.favIconUrl")?.toString(), "data:image/png;base64,AAAA")
 
@@ -3212,6 +3215,7 @@ final class ExtensionAPIExpansionTests: XCTestCase {
 
         // Pushed tabs.onFavIconUpdated delivers (tabId, { favIconUrl }, tab) to tabs.onUpdated listeners.
         js.evaluateScript("""
+        mockTabs.reverse(); // the other window now supplies index 0 first
         runtimeListeners.forEach((fn) => fn({
           __tuffEvent: 'tabs.onFavIconUpdated',
           __tuffDelivery: 'd:1',
