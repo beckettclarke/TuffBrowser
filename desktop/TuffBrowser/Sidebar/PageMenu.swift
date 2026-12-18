@@ -56,7 +56,7 @@ struct PageMenu: View {
             }
 
             if kind != .toolbar, !state.isPrivate || extensions.hasIncognitoExtensions {
-                PageMenuExtensions(close: closeThen)
+                PageMenuExtensions(tileWidth: (width - 24 - 6 * 5) / 6, close: closeThen)
             }
 
             if kind != .extensions {
@@ -244,10 +244,11 @@ private struct PageMenuTile: View {
 private struct PageMenuExtensions: View {
     @Environment(BrowserState.self) private var state
     @Environment(ExtensionManager.self) private var extensions
+    let tileWidth: CGFloat
     let close: (@escaping () -> Void) -> Void
 
-    /// Six to a row, the same size as the tiles in the top row.
-    private let columns = Array(repeating: GridItem(.flexible(), spacing: 6), count: 6)
+    /// Six square tiles to a row.
+    private var columns: [GridItem] { Array(repeating: GridItem(.fixed(tileWidth), spacing: 6), count: 6) }
 
     var body: some View {
         let _ = extensions.revision
@@ -257,11 +258,11 @@ private struct PageMenuExtensions: View {
             PageMenuHeading("Extensions")
             LazyVGrid(columns: columns, spacing: 6) {
                 ForEach(unpinned) { action in
-                    PageMenuExtensionTile(action: action) {
+                    PageMenuExtensionTile(action: action, size: tileWidth) {
                         close { extensions.performAction(id: action.id, anchoredTo: PageMenu.anchor) }
                     }
                 }
-                PageMenuAddTile {
+                PageMenuAddTile(size: tileWidth) {
                     close { AppDelegate.shared?.showSettings(tab: .extensions) }
                 }
             }
@@ -285,6 +286,7 @@ private struct PageMenuExtensionTile: View {
     @Environment(ExtensionManager.self) private var extensions
     @Environment(\.accent) private var accent
     let action: ExtensionActionInfo
+    let size: CGFloat
     let perform: () -> Void
     @State private var hovering = false
 
@@ -305,8 +307,7 @@ private struct PageMenuExtensionTile: View {
                     }
                 }
                 .opacity(action.enabled ? 1 : 0.4)
-                .frame(maxWidth: .infinity)
-                .aspectRatio(1, contentMode: .fit)
+                .frame(width: size, height: size)
 
                 if !action.badge.isEmpty {
                     Text(action.badge)
@@ -365,6 +366,7 @@ private struct PageMenuExtensionTile: View {
 }
 
 private struct PageMenuAddTile: View {
+    let size: CGFloat
     let action: () -> Void
     @State private var hovering = false
 
@@ -374,8 +376,7 @@ private struct PageMenuAddTile: View {
             Image(systemName: "plus")
                 .font(.system(size: 12.5, weight: .medium))
                 .foregroundStyle(.primary.opacity(hovering ? 0.85 : 0.6))
-                .frame(maxWidth: .infinity)
-                .aspectRatio(1, contentMode: .fit)
+                .frame(width: size, height: size)
                 .background(shape.fill(.primary.opacity(hovering ? 0.15 : 0.08)))
                 .overlay(shape.strokeBorder(.primary.opacity(0.06), lineWidth: 0.5))
                 .contentShape(shape)
