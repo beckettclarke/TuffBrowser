@@ -67,6 +67,40 @@ extension BrowserState {
         return "data:image/png;base64," + png.base64EncodedString()
     }
 
+    /// Tabs outside the sync model survive only if their containing space, folder
+    /// or profile survives. A change of profile can also tear down a PDF's web view.
+    func editedPDFsAtRisk(in plan: SidebarSnapshot, includeTabs: Bool) -> [Tab] {
+        let edited = allTabs.filter { $0.pdf?.hasUnsavedChanges == true }
+        guard !edited.isEmpty else { return [] }
+        var owners: [UUID: UUID] = [:]
+        var folders: [UUID: UUID] = [:]
+        for profile in plan.profiles {
+            for tab in profile.favorites { owners[tab.id] = profile.id }
+        }
+        for space in plan.spaces {
+            for item in space.pinned {
+                switch item {
+                case .tab(let tab): owners[tab.id] = space.profile
+                case .folder(let folder):
+                    folders[folder.id] = space.profile
+                    for tab in folder.tabs { owners[tab.id] = space.profile }
+                }
+            }
+            if includeTabs { for tab in space.tabs { owners[tab.id] = space.profile } }
+        }
+        return edited.filter { tab in
+            guard let owner = profile(containing: tab)?.id else { return true }
+            if let next = owners[tab.id] { return next != owner }
+            guard let space = space(containing: tab) else {
+                return syncTab(tab, pinned: true) != nil || !plan.profiles.contains { $0.id == owner }
+            }
+            let open = space.tabs.contains { $0 === tab }
+            if (!open || includeTabs) && syncTab(tab, pinned: !open) != nil { return true }
+            if let folder = space.folder(containing: tab) { return folders[folder.id] != owner }
+            return !plan.spaces.contains { $0.id == space.id && $0.profile == owner }
+        }
+    }
+
     /// Makes the sidebar `plan`. Tabs that stay keep their pages and web views; tabs that sync
     /// can't carry (Tuff's own pages, blank tabs) stay where they were. `icons` are data: URLs
     /// for new tabs' icons.

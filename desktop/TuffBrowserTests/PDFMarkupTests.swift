@@ -134,6 +134,35 @@ final class PDFMarkupTests: XCTestCase {
         XCTAssertTrue(viewer.hasUnsavedChanges)
     }
 
+    @MainActor
+    func testSpacesSyncProtectsEditedPDFsOnlyWhenAtRisk() throws {
+        let window = BrowserState.makeWindow(from: .shared)
+        defer { window.tearDownAll() }
+        let profile = Profile(name: "Work", icon: "star")
+        window.profiles = [profile]
+        let space = window.currentSpace
+        space.profileID = profile.id
+        let url = try file()
+        let tab = Tab(url: url)
+        tab.browser = window
+        space.tabs = [tab]
+        let viewer = viewer(for: url)
+        tab.pdf = viewer
+        viewer.tab = tab
+        viewer.mark(try select("quick brown fox", in: viewer), style: .highlight, color: .yellow)
+        var plan = window.sidebarSnapshot()
+        XCTAssertTrue(window.editedPDFsAtRisk(in: plan, includeTabs: true).isEmpty)
+        plan.spaces.removeAll()
+        XCTAssertTrue(window.editedPDFsAtRisk(in: plan, includeTabs: false).first === tab)
+        tab.url = URL(string: "https://example.com/text.pdf")
+        plan = window.sidebarSnapshot()
+        plan.spaces[0].tabs = []
+        XCTAssertTrue(window.editedPDFsAtRisk(in: plan, includeTabs: false).isEmpty)
+        XCTAssertTrue(window.editedPDFsAtRisk(in: plan, includeTabs: true).first === tab)
+        plan.spaces[0].profile = UUID()
+        XCTAssertTrue(window.editedPDFsAtRisk(in: plan, includeTabs: false).first === tab)
+    }
+
     func testMarksAreWrittenAsAnnotationsAndReadBack() throws {
         let original = try file()
         let viewer = viewer(for: original)

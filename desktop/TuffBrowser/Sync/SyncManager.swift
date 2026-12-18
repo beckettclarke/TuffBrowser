@@ -1389,7 +1389,18 @@ final class SyncManager {
             )
             guard browser.restored, !browser.spaces.isEmpty else { return }
             try checkProfile(profile)
-            if browser.sidebarSnapshot().sameLayout(as: current) { break }
+            if browser.sidebarSnapshot().sameLayout(as: current) {
+                if let plan = prepared.plan, let tab = browser.editedPDFsAtRisk(in: plan, includeTabs: options.includeTabs).first {
+                    // Cancel leaves the server changes pending. Never advance the cursor
+                    // or upload a diff against a layout the user declined to apply.
+                    guard await browser.keepPDFChanges(in: [tab], before: "apply synced spaces") else { return }
+                    try checkProfile(profile)
+                    guard includesOpenTabs == options.includeTabs, isEnabled(.spaces) else { return }
+                    // The user could change the layout or edit another PDF during the prompt.
+                    continue
+                }
+                break
+            }
             attempts += 1
             if attempts >= 3 {
                 // Still changing: leave Spaces for a moment rather than apply an old picture.
