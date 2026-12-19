@@ -666,6 +666,31 @@ enum BackupRestore {
         return map
     }
 
+    /// The other way round, for a restore of the spaces and profiles without some per-profile
+    /// data: the bookmarks, history and passwords kept from this Tuff are keyed to its profiles,
+    /// and those the backup doesn't have are gone after the restore. Each one's data goes to the
+    /// backup's profile of the same name, else its first.
+    static func keptProfileMap(for manifest: BackupManifest, restoring items: Set<BackupItem>, from current: [(id: UUID, name: String)]) -> [UUID: UUID] {
+        guard items.contains(.spaces), !movable.subtracting(items).isEmpty, let first = manifest.profiles.first else { return [:] }
+        let restored = Set(manifest.profiles.map(\.id))
+        var map: [UUID: UUID] = [:]
+        for profile in current where !restored.contains(profile.id) {
+            let named = manifest.profiles.first { $0.name.localizedCaseInsensitiveCompare(profile.name) == .orderedSame }
+            map[profile.id] = (named ?? first).id
+        }
+        return map
+    }
+
+    /// Per-profile data that can move from one profile to another at launch.
+    private static let movable: Set<BackupItem> = [.bookmarks, .history, .passwords]
+
+    /// What `keptProfileMap` decided, waiting for the next launch.
+    struct KeptProfiles: Codable {
+        /// The kinds of data kept from this Tuff (not restored), which are the ones that move.
+        var items: [BackupItem]
+        var map: [String: String]
+    }
+
     @MainActor private static var currentProfiles: [(id: UUID, name: String)] {
         BrowserState.shared.profiles.filter { !$0.isPrivate }.map { ($0.id, $0.name) }
     }
@@ -721,6 +746,12 @@ enum BackupRestore {
         if !map.isEmpty {
             let pairs = Dictionary(uniqueKeysWithValues: map.map { ($0.key.uuidString, $0.value.uuidString) })
             try JSONEncoder().encode(pairs).write(to: pending.appendingPathComponent(profilesFileName))
+        }
+        let kept = keptProfileMap(for: backup.manifest, restoring: items, from: currentProfiles)
+        if !kept.isEmpty {
+            let pairs = Dictionary(uniqueKeysWithValues: kept.map { ($0.key.uuidString, $0.value.uuidString) })
+            let record = KeptProfiles(items: BackupItem.allCases.filter { movable.contains($0) && !items.contains($0) }, map: pairs)
+            try JSONEncoder().encode(record).write(to: pending.appendingPathComponent(keptProfilesFileName))
         }
 
         try JSONEncoder().encode(Plan(items: BackupItem.allCases.filter(items.contains), replace: replace, present: present))
@@ -783,27 +814,47 @@ enum BackupRestore {
     }
 
     private static let profilesFileName = "profiles.json"
+    private static let keptProfilesFileName = "kept-profiles.json"
 
     /// After a restore without spaces and profiles: hands the data of the backup's profiles that
-    /// this Tuff doesn't have to the ones `profileMap` chose when the restore was staged.
+    /// this Tuff doesn't have to the ones `profileMap` chose when the restore was staged. After a
+    /// restore of the spaces and profiles without some of their data: hands the data kept from
+    /// this Tuff to the restored profiles `keptProfileMap` chose.
     @MainActor
     static func applyPendingProfiles(in pending: URL = pending) throws {
+        let fm = FileManager.default
         let file = pending.appendingPathComponent(profilesFileName)
-        guard FileManager.default.fileExists(atPath: file.path) else { return }
-        let pairs = try JSONDecoder().decode([String: String].self, from: Data(contentsOf: file))
+        if fm.fileExists(atPath: file.path) {
+            let pairs = try JSONDecoder().decode([String: String].self, from: Data(contentsOf: file))
+            moveProfiles(pairs, items: movable)
+            try fm.removeItem(at: file)
+        }
+        let keptFile = pending.appendingPathComponent(keptProfilesFileName)
+        if fm.fileExists(atPath: keptFile.path) {
+            let kept = try JSONDecoder().decode(KeptProfiles.self, from: Data(contentsOf: keptFile))
+            moveProfiles(kept.map, items: Set(kept.items))
+            try fm.removeItem(at: keptFile)
+        }
+        finishIfDone(in: pending)
+    }
+
+    @MainActor
+    private static func moveProfiles(_ pairs: [String: String], items: Set<BackupItem>) {
         for (old, new) in pairs {
             guard let old = UUID(uuidString: old), let new = UUID(uuidString: new), old != new else { continue }
-            BookmarkStore.shared.moveAll(from: old, to: new)
-            HistoryStore.shared.moveAll(from: old, to: new)
-            PasswordStore.shared.moveAll(from: old, to: new)
-            AutofillStore.shared.moveAll(from: old, to: new)
+            if items.contains(.bookmarks) { BookmarkStore.shared.moveAll(from: old, to: new) }
+            if items.contains(.history) { HistoryStore.shared.moveAll(from: old, to: new) }
+            if items.contains(.passwords) {
+                PasswordStore.shared.moveAll(from: old, to: new)
+                AutofillStore.shared.moveAll(from: old, to: new)
+            }
         }
-        BookmarkStore.shared.saveNow(synchronously: true)
-        HistoryStore.shared.saveNow(synchronously: true)
-        PasswordStore.shared.flush()
-        AutofillStore.shared.flush()
-        try FileManager.default.removeItem(at: file)
-        finishIfDone(in: pending)
+        if items.contains(.bookmarks) { BookmarkStore.shared.saveNow(synchronously: true) }
+        if items.contains(.history) { HistoryStore.shared.saveNow(synchronously: true) }
+        if items.contains(.passwords) {
+            PasswordStore.shared.flush()
+            AutofillStore.shared.flush()
+        }
     }
 
     @MainActor

@@ -355,6 +355,20 @@ final class BackupTests: XCTestCase {
         XCTAssertEqual(sets.map(\.cookies.count), [3, 1], "sets for one profile are merged, not replaced by the last")
     }
 
+    func testRestoringOnlySpacesGivesKeptDataARestoredProfile() {
+        let personal = UUID(), school = UUID(), oldPersonal = UUID(), oldWork = UUID()
+        let manifest = BackupManifest(appVersion: "1.0", created: Date(), items: [.spaces, .bookmarks], summaries: [:], profiles: [
+            .init(id: oldPersonal, name: "Personal"), .init(id: oldWork, name: "Work"),
+        ])
+        let current = [(id: personal, name: "personal"), (id: school, name: "School"), (id: oldWork, name: "Work")]
+        XCTAssertEqual(BackupRestore.keptProfileMap(for: manifest, restoring: [.spaces], from: current),
+                       [personal: oldPersonal, school: oldPersonal], "a profile the backup has keeps its data")
+        XCTAssertTrue(BackupRestore.keptProfileMap(for: manifest, restoring: [.spaces, .bookmarks, .history, .passwords], from: current).isEmpty,
+                      "nothing of this Tuff's is kept")
+        XCTAssertTrue(BackupRestore.keptProfileMap(for: manifest, restoring: [.bookmarks], from: current).isEmpty,
+                      "the profiles stay as they are")
+    }
+
     func testSessionWithoutOpenTabsKeepsUnifiedPins() throws {
         let session = """
         {"spaces":[{"id":"A","name":"Home","pinned":[],"tabs":[{"id":"P","homeURL":"https://p.example"},{"id":"T"},{"id":"F1"}],
