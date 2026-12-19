@@ -155,8 +155,8 @@ final class SettingsWindowController: NSObject, @unchecked Sendable {
 
     /// Shows `tab`, or with nil, the page that was showing last (⌘, works like Safari's).
     /// With `site`, Websites opens on that site's settings; with `mod`, Mods opens on that mod.
-    func show(_ tab: SettingsTab?, anchor: String? = nil, site: String? = nil, mod: ModSection? = nil) {
-        if let tab { router.go(tab, anchor: anchor, site: site, mod: mod) }
+    func show(_ tab: SettingsTab?, anchor: String? = nil, site: String? = nil, profileID: UUID? = nil, mod: ModSection? = nil) {
+        if let tab { router.go(tab, anchor: anchor, site: site, profileID: profileID, mod: mod) }
         let wasVisible = window.isVisible
         window.makeKeyAndOrderFront(nil)
         applyTheme()

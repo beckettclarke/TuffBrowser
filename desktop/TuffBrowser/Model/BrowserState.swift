@@ -2232,6 +2232,7 @@ final class BrowserState {
                 AutofillStore.shared.removeAll(for: profile.id)
             }
             HistoryStore.shared.moveAll(from: profile.id, to: fallback.id)
+            SitePermissions.shared.removeAll(for: profile.id)
         }
         if !profile.usesSharedStore, !profile.isPrivate { DataStores.removeStore(forProfile: profile.id) }
         ext?.profileDeleted(profile.id)
@@ -3291,6 +3292,7 @@ final class BrowserState {
         }
         guard !protectSession else { return }
         if self === Self.shared { HistoryStore.shared.adoptLegacyEntries(profileID: profiles[0].id) }
+        if self === Self.shared { SitePermissions.shared.adoptLegacyEntries(profileID: profiles[0].id) }
         if self === Self.shared { SessionCookies.restore(into: profiles) }
     }
 

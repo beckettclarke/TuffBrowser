@@ -141,9 +141,9 @@ final class AppDelegate: NSObject {
     /// Opens Settings at `tab`, or with nil, at the page you last had open. `site` opens
     /// Websites on one site's settings; `mod` opens Mods on one mod; `anchor` scrolls to one
     /// setting (see `SettingsTarget`).
-    func showSettings(tab: SettingsTab? = nil, anchor: String? = nil, site: String? = nil, mod: ModSection? = nil) {
+    func showSettings(tab: SettingsTab? = nil, anchor: String? = nil, site: String? = nil, profileID: UUID? = nil, mod: ModSection? = nil) {
         if settingsWindow == nil { settingsWindow = SettingsWindowController(state: mainState) }
-        settingsWindow?.show(tab, anchor: anchor, site: site, mod: mod)
+        settingsWindow?.show(tab, anchor: anchor, site: site, profileID: profileID, mod: mod)
         NSApp.activate(ignoringOtherApps: true)
     }
 

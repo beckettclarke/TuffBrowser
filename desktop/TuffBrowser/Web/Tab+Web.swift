@@ -1041,7 +1041,8 @@ extension Tab: WKUIDelegate {
             ? ExtensionManager.shared.displayName(forPage: URL(string: key)) ?? origin.host
             : origin.host
         let incognito = browser?.isPrivate ?? false
-        if kind.isRemembered, let remembered = SitePermissions.shared.decision(origin: key, kind: kind, incognito: incognito) {
+        let profileID = incognito ? browser?.bookmarksProfileID : (browser?.profile(containing: self)?.id ?? browser?.currentProfile.id)
+        if kind.isRemembered, let remembered = SitePermissions.shared.decision(origin: key, kind: kind, profileID: profileID, incognito: incognito) {
             decide(remembered)
             return
         }
@@ -1056,7 +1057,7 @@ extension Tab: WKUIDelegate {
         let request = PermissionRequest(host: host, kind: kind, pageOrigin: pageOrigin) { granted, remember in
             guard let granted else { decide(nil); return }
             if kind.isRemembered {
-                SitePermissions.shared.record(origin: key, kind: kind, granted: granted, remember: remember, incognito: incognito)
+                SitePermissions.shared.record(origin: key, kind: kind, granted: granted, remember: remember, profileID: profileID, incognito: incognito)
             }
             decide(granted)
         }

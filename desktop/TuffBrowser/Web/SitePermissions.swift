@@ -97,7 +97,7 @@ struct PermissionRequest: Identifiable {
 }
 
 /// Camera, microphone, location and notification answers, per origin (scheme, host and port:
-/// allowing https://example.com doesn't allow http://example.com or another port).
+/// allowing https://example.com doesn't allow http://example.com or another port) and per profile.
 /// Remembered ones are saved; the rest last until Tuff quits.
 ///
 /// Incognito keeps its own answers in memory only, dropped when the last Incognito window
@@ -110,12 +110,19 @@ final class SitePermissions {
         var origin: String
         var kind: SitePermissionKind
         var granted: Bool
-        var id: String { "\(origin)|\(kind.rawValue)" }
+        /// The profile this answer belongs to, or nil for global / extension-set / pre-profile entries.
+        var profileID: UUID? = nil
+        var id: String { Self.key(origin: origin, kind: kind, profileID: profileID) }
 
         /// The host alone for an https origin on the default port, else the whole origin.
         var displayName: String { SitePermissions.displayName(origin) }
 
-        enum CodingKeys: String, CodingKey { case origin = "host", kind, granted }
+        static func key(origin: String, kind: SitePermissionKind, profileID: UUID?) -> String {
+            if let profileID { return "\(profileID.uuidString)|\(origin)|\(kind.rawValue)" }
+            return "\(origin)|\(kind.rawValue)"
+        }
+
+        enum CodingKeys: String, CodingKey { case origin = "host", kind, granted, profileID }
     }
 
     static let shared = SitePermissions()
@@ -124,9 +131,10 @@ final class SitePermissions {
     /// Answers given without "Remember", until Tuff quits. Observed, so a site's settings show them.
     private var session: [String: Bool] = [:]
     private var incognitoSession: [String: Bool] = [:]
-    @ObservationIgnored private let file = Paths.appSupport.appendingPathComponent("site-permissions.json")
+    @ObservationIgnored private let file: URL
 
-    private init() {
+    init(file: URL = Paths.appSupport.appendingPathComponent("site-permissions.json")) {
+        self.file = file
         guard var list = DataFile.loadList(Entry.self, from: file).value else { return }
         // Bare hosts first, so an old camera + microphone answer is compared with answers of the
         // same site below, whichever form they were saved in.
@@ -139,15 +147,37 @@ final class SitePermissions {
             if entry.kind == .cameraAndMicrophone {
                 migrated = true
                 for part in entry.kind.parts
-                where !list.contains(where: { $0.origin == entry.origin && $0.kind == part })
-                    && !saved.contains(where: { $0.origin == entry.origin && $0.kind == part }) {
-                    saved.append(Entry(origin: entry.origin, kind: part, granted: entry.granted))
+                where !list.contains(where: { $0.origin == entry.origin && $0.kind == part && $0.profileID == entry.profileID })
+                    && !saved.contains(where: { $0.origin == entry.origin && $0.kind == part && $0.profileID == entry.profileID }) {
+                    saved.append(Entry(origin: entry.origin, kind: part, granted: entry.granted, profileID: entry.profileID))
                 }
                 continue
             }
             saved.append(entry)
         }
         if migrated {
+            sort()
+            save()
+        }
+    }
+
+    /// Permissions saved before per-profile storage belong to the original profile.
+    /// Wildcard rules (set by extensions via `contentSettings`) stay global.
+    func adoptLegacyEntries(profileID: UUID) {
+        var changed = false
+        var updated: [Entry] = []
+        updated.reserveCapacity(saved.count)
+        let ownedKeys = Set(saved.filter { $0.profileID == profileID }.map(\.id))
+        for var entry in saved {
+            if entry.profileID == nil, !entry.origin.contains("*") {
+                entry.profileID = profileID
+                changed = true
+                if ownedKeys.contains(entry.id) || updated.contains(where: { $0.id == entry.id }) { continue }
+            }
+            updated.append(entry)
+        }
+        if changed {
+            saved = updated
             sort()
             save()
         }
@@ -176,19 +206,31 @@ final class SitePermissions {
         return "\(scheme)://\(host)\(port)"
     }
 
+    private static func parseSessionKey(_ key: String) -> (profileID: UUID?, origin: String, kind: SitePermissionKind)? {
+        let parts = key.split(separator: "|", omittingEmptySubsequences: false)
+        if parts.count == 3, let profileID = UUID(uuidString: String(parts[0])),
+           let kind = SitePermissionKind(rawValue: String(parts[2])) {
+            return (profileID, String(parts[1]), kind)
+        }
+        if parts.count == 2, let kind = SitePermissionKind(rawValue: String(parts[1])) {
+            return (nil, String(parts[0]), kind)
+        }
+        return nil
+    }
+
     private func wildcardDecision(
-        saved: [Entry], session: [String: Bool], origin: String, kind: SitePermissionKind
+        saved: [Entry], session: [String: Bool], origin: String, kind: SitePermissionKind, profileID: UUID?
     ) -> Bool? {
         var candidates: [(pattern: ContentSettingPattern, granted: Bool, session: Bool)] = []
-        for entry in saved where entry.kind == kind {
+        for entry in saved where entry.kind == kind && entry.profileID == profileID {
             guard let pattern = ContentSettingPattern(pattern: entry.origin),
                   (entry.origin.contains("*") || URL(string: entry.origin)?.port != nil), pattern.matches(origin: origin) else { continue }
             candidates.append((pattern, entry.granted, false))
         }
-        for (key, granted) in session where key.hasSuffix("|\(kind.rawValue)") {
-            let patternKey = String(key.dropLast(kind.rawValue.count + 1))
-            guard let pattern = ContentSettingPattern(pattern: patternKey),
-                  (patternKey.contains("*") || URL(string: patternKey)?.port != nil), pattern.matches(origin: origin) else { continue }
+        for (key, granted) in session {
+            guard let parsed = Self.parseSessionKey(key), parsed.kind == kind, parsed.profileID == profileID,
+                  let pattern = ContentSettingPattern(pattern: parsed.origin),
+                  (parsed.origin.contains("*") || URL(string: parsed.origin)?.port != nil), pattern.matches(origin: origin) else { continue }
             candidates.append((pattern, granted, true))
         }
         return candidates.max {
@@ -196,37 +238,52 @@ final class SitePermissions {
         }?.granted
     }
 
-    func decision(origin: String, kind: SitePermissionKind, incognito: Bool) -> Bool? {
-        let key = "\(origin)|\(kind.rawValue)"
-        if incognito {
-            if let answer = incognitoSession[key] { return answer }
-            if let answer = wildcardDecision(saved: [], session: incognitoSession, origin: origin, kind: kind) { return answer }
+    private func normalDecision(origin: String, kind: SitePermissionKind, profileID: UUID?) -> Bool? {
+        let scopes: [UUID?] = profileID == nil ? [nil] : [profileID, nil]
+        for scope in scopes {
+            let key = Entry.key(origin: origin, kind: kind, profileID: scope)
+            if let answer = session[key] ?? saved.first(where: { $0.id == key })?.granted { return answer }
+            if let answer = wildcardDecision(saved: saved, session: session, origin: origin, kind: kind, profileID: scope) {
+                return answer
+            }
         }
-        var answer = session[key] ?? saved.first(where: { $0.id == key })?.granted
-        if answer == nil { answer = wildcardDecision(saved: saved, session: session, origin: origin, kind: kind) }
+        return nil
+    }
+
+    func decision(origin: String, kind: SitePermissionKind, profileID: UUID? = nil, incognito: Bool) -> Bool? {
+        if incognito {
+            let incognitoKey = Entry.key(origin: origin, kind: kind, profileID: nil)
+            if let answer = incognitoSession[incognitoKey] { return answer }
+            if let answer = wildcardDecision(saved: [], session: incognitoSession, origin: origin, kind: kind, profileID: nil) {
+                return answer
+            }
+        }
+        var answer = normalDecision(origin: origin, kind: kind, profileID: profileID)
         // A normal window's "Allow" doesn't carry into Incognito; its "Don't Allow" does.
         if incognito, answer == true { answer = nil }
         if let answer { return answer }
         // Camera + microphone: denied if either is, allowed if both are, else the site asks.
         if kind == .cameraAndMicrophone {
-            let answers = kind.parts.map { decision(origin: origin, kind: $0, incognito: incognito) }
+            let answers = kind.parts.map { decision(origin: origin, kind: $0, profileID: profileID, incognito: incognito) }
             if answers.contains(false) { return false }
             if answers.allSatisfy({ $0 == true }) { return true }
         }
         return nil
     }
 
-    func record(origin: String, kind: SitePermissionKind, granted: Bool, remember: Bool, incognito: Bool) {
+    func record(origin: String, kind: SitePermissionKind, granted: Bool, remember: Bool, profileID: UUID? = nil, incognito: Bool) {
         guard kind != .cameraAndMicrophone else {
-            for part in kind.parts { record(origin: origin, kind: part, granted: granted, remember: remember, incognito: incognito) }
+            for part in kind.parts {
+                record(origin: origin, kind: part, granted: granted, remember: remember, profileID: profileID, incognito: incognito)
+            }
             return
         }
-        let entry = Entry(origin: origin, kind: kind, granted: granted)
         if incognito {
             // Nothing from Incognito reaches the disk; "remember" lasts while Incognito is open.
-            if remember { incognitoSession[entry.id] = granted }
+            if remember { incognitoSession[Entry.key(origin: origin, kind: kind, profileID: nil)] = granted }
             return
         }
+        let entry = Entry(origin: origin, kind: kind, granted: granted, profileID: profileID)
         if remember {
             // A remembered answer replaces one given for this session only.
             session[entry.id] = nil
@@ -247,49 +304,81 @@ final class SitePermissions {
     /// What a site's settings show for one permission: the answer kept for exactly this origin
     /// (remembered, or given until Tuff quits), else Ask. Incognito shows its own answers and
     /// the "Deny"s it inherits from normal windows.
-    func setting(origin: String, kind: SitePermissionKind, incognito: Bool) -> PermissionSetting {
-        let key = "\(origin)|\(kind.rawValue)"
+    func setting(origin: String, kind: SitePermissionKind, profileID: UUID? = nil, incognito: Bool) -> PermissionSetting {
+        let key = Entry.key(origin: origin, kind: kind, profileID: profileID)
         let normal = session[key] ?? saved.first(where: { $0.id == key })?.granted
         guard incognito else { return PermissionSetting(normal) }
-        if let answer = incognitoSession[key] { return PermissionSetting(answer) }
+        let incognitoKey = Entry.key(origin: origin, kind: kind, profileID: nil)
+        if let answer = incognitoSession[incognitoKey] { return PermissionSetting(answer) }
         return normal == false ? .deny : .ask
     }
 
     /// Sets one permission for a site, from its settings. Ask forgets the answer, so the site
     /// asks again next time. Denying the camera or microphone stops a page of that site
     /// already using it.
-    func set(_ setting: PermissionSetting, origin: String, kind: SitePermissionKind, incognito: Bool) {
+    func set(_ setting: PermissionSetting, origin: String, kind: SitePermissionKind, profileID: UUID? = nil, incognito: Bool) {
         for part in kind.parts {
             switch setting {
             case .ask:
-                for granted in [true, false] { remove(Entry(origin: origin, kind: part, granted: granted), incognito: incognito) }
+                for granted in [true, false] {
+                    remove(Entry(origin: origin, kind: part, granted: granted, profileID: profileID), incognito: incognito)
+                }
             case .allow, .deny:
-                record(origin: origin, kind: part, granted: setting == .allow, remember: true, incognito: incognito)
+                record(origin: origin, kind: part, granted: setting == .allow, remember: true, profileID: profileID, incognito: incognito)
             }
         }
         if setting == .deny, kind != .location, kind != .notifications {
-            Self.stopCapture(kind, origin: origin, incognito: incognito)
+            Self.stopCapture(kind, origin: origin, profileID: profileID, incognito: incognito)
         }
     }
 
-    /// Every origin with a remembered answer, sorted.
-    var origins: [String] {
+    /// Every origin with a remembered answer for `profileID` (or any profile when nil), sorted.
+    func origins(for profileID: UUID? = nil) -> [String] {
         var seen = Set<String>()
-        return saved.map(\.origin).filter { seen.insert($0).inserted }
+        return saved
+            .filter { profileID == nil || $0.profileID == profileID || $0.profileID == nil }
+            .map(\.origin)
+            .filter { seen.insert($0).inserted }
     }
 
-    /// Forgets every answer for one site.
-    func removeAll(origin: String) {
-        saved.removeAll { $0.origin == origin }
-        session = session.filter { !$0.key.hasPrefix(origin + "|") }
+    /// Every origin with a remembered answer, sorted.
+    var origins: [String] { origins(for: nil) }
+
+    /// Forgets every answer for one site, in `profileID` (or across all profiles when nil).
+    func removeAll(origin: String, profileID: UUID? = nil) {
+        if let profileID {
+            saved.removeAll { $0.origin == origin && $0.profileID == profileID }
+            session = session.filter { key, _ in
+                guard let parsed = Self.parseSessionKey(key) else { return true }
+                return !(parsed.origin == origin && parsed.profileID == profileID)
+            }
+        } else {
+            saved.removeAll { $0.origin == origin }
+            session = session.filter { key, _ in
+                guard let parsed = Self.parseSessionKey(key) else { return true }
+                return parsed.origin != origin
+            }
+        }
+        save()
+        WebNotifications.permissionsDidChange()
+    }
+
+    /// Forgets every answer belonging to one profile.
+    func removeAll(for profileID: UUID) {
+        let hadSaved = saved.contains { $0.profileID == profileID }
+        let hadSession = session.keys.contains { Self.parseSessionKey($0)?.profileID == profileID }
+        guard hadSaved || hadSession else { return }
+        saved.removeAll { $0.profileID == profileID }
+        session = session.filter { Self.parseSessionKey($0.key)?.profileID != profileID }
         save()
         WebNotifications.permissionsDidChange()
     }
 
     /// Turns off the camera or microphone in open tabs showing `origin`.
-    private static func stopCapture(_ kind: SitePermissionKind, origin: String, incognito: Bool) {
+    private static func stopCapture(_ kind: SitePermissionKind, origin: String, profileID: UUID?, incognito: Bool) {
         for state in BrowserState.all where state.isPrivate == incognito {
             for tab in state.allTabs where Self.origin(of: tab.url) == origin {
+                if !incognito, let profileID, state.profile(containing: tab)?.id != profileID { continue }
                 guard let webView = tab.webView else { continue }
                 if kind != .microphone { webView.setCameraCaptureState(.none) }
                 if kind != .camera { webView.setMicrophoneCaptureState(.none) }
@@ -304,7 +393,7 @@ final class SitePermissions {
 
     func remove(_ entry: Entry, incognito: Bool = false) {
         if incognito {
-            incognitoSession[entry.id] = nil
+            incognitoSession[Entry.key(origin: entry.origin, kind: entry.kind, profileID: nil)] = nil
             return
         }
         saved.removeAll { $0.id == entry.id }
@@ -321,7 +410,7 @@ final class SitePermissions {
     }
 
     private func sort() {
-        saved.sort { ($0.origin, $0.kind.rawValue) < ($1.origin, $1.kind.rawValue) }
+        saved.sort { ($0.origin, $0.kind.rawValue, $0.profileID?.uuidString ?? "") < ($1.origin, $1.kind.rawValue, $1.profileID?.uuidString ?? "") }
     }
 
     private func save() {

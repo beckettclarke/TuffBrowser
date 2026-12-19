@@ -749,6 +749,7 @@ struct SiteSettingsPanel: View {
         let tab = state.selectedTab
         let url = tab?.url
         let incognito = state.isPrivate
+        let profileID = incognito ? state.bookmarksProfileID : (tab.flatMap { state.profile(containing: $0)?.id } ?? state.currentProfile.id)
         // In Incognito, "Default" is whatever normal windows use for the site.
         let normal = store.entry(for: url, incognito: false)
         let entry = incognito ? store.incognitoOverrides(for: url) : normal
@@ -769,7 +770,7 @@ struct SiteSettingsPanel: View {
                 VStack(spacing: 4) {
                     // Incognito windows never get notifications.
                     ForEach(SitePermissionKind.perSite.filter { !incognito || $0 != .notifications }, id: \.self) { kind in
-                        permissionRow(kind, origin: origin, incognito: incognito)
+                        permissionRow(kind, origin: origin, profileID: profileID, incognito: incognito)
                     }
                 }
             }
@@ -805,7 +806,7 @@ struct SiteSettingsPanel: View {
                 Button {
                     state.pageMenuVisible = false
                     state.toolbarMenuVisible = false
-                    AppDelegate.shared?.showSettings(tab: .websites, site: origin)
+                    AppDelegate.shared?.showSettings(tab: .websites, site: origin, profileID: profileID)
                 } label: {
                     Label("All Site Settings…", systemImage: "gearshape")
                         .font(.system(size: 12, weight: .medium))
@@ -866,12 +867,12 @@ struct SiteSettingsPanel: View {
         tab?.reload()
     }
 
-    private func permissionRow(_ kind: SitePermissionKind, origin: String, incognito: Bool) -> some View {
-        let current = permissions.setting(origin: origin, kind: kind, incognito: incognito)
+    private func permissionRow(_ kind: SitePermissionKind, origin: String, profileID: UUID?, incognito: Bool) -> some View {
+        let current = permissions.setting(origin: origin, kind: kind, profileID: profileID, incognito: incognito)
         return SiteSettingRow(title: kind.label, symbol: kind.symbols.first ?? "questionmark") {
             Menu {
                 ForEach(PermissionSetting.allCases) { setting in
-                    Button(setting.label) { permissions.set(setting, origin: origin, kind: kind, incognito: incognito) }
+                    Button(setting.label) { permissions.set(setting, origin: origin, kind: kind, profileID: profileID, incognito: incognito) }
                 }
             } label: {
                 Text(current.label)

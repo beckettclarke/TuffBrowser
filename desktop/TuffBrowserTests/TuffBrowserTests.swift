@@ -962,6 +962,68 @@ final class SitePermissionDecisionTests: XCTestCase {
         XCTAssertEqual(SitePermissions.origin(of: URL(string: "https://example.com:443/")), "https://example.com")
         XCTAssertNil(SitePermissions.origin(of: URL(string: "about:blank")))
     }
+
+    func testPerProfilePermissionIsolationAndLegacyAdoption() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("tuff-perms-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let file = dir.appendingPathComponent("site-permissions.json")
+
+        let work = UUID()
+        let personal = UUID()
+        let origin = "https://meet.example.com"
+
+        // Pre-profile entries on disk are adopted into the primary profile, while wildcards stay global.
+        let legacyJSON = """
+        [
+            {"host": "https://legacy.example.com", "kind": "camera", "granted": true},
+            {"host": "https://*.global.example.com:*", "kind": "location", "granted": false}
+        ]
+        """
+        try Data(legacyJSON.utf8).write(to: file)
+
+        let permissions = SitePermissions(file: file)
+        permissions.adoptLegacyEntries(profileID: personal)
+        XCTAssertEqual(permissions.decision(origin: "https://legacy.example.com", kind: .camera, profileID: personal, incognito: false), true)
+        XCTAssertNil(permissions.decision(origin: "https://legacy.example.com", kind: .camera, profileID: work, incognito: false))
+        XCTAssertEqual(permissions.decision(origin: "https://sub.global.example.com", kind: .location, profileID: work, incognito: false), false)
+
+        // Camera, microphone and location permissions never carry between normal profiles.
+        permissions.record(origin: origin, kind: .camera, granted: true, remember: true, profileID: work, incognito: false)
+        permissions.record(origin: origin, kind: .microphone, granted: true, remember: false, profileID: work, incognito: false)
+        permissions.record(origin: origin, kind: .location, granted: false, remember: true, profileID: work, incognito: false)
+
+        XCTAssertEqual(permissions.decision(origin: origin, kind: .camera, profileID: work, incognito: false), true)
+        XCTAssertEqual(permissions.decision(origin: origin, kind: .microphone, profileID: work, incognito: false), true)
+        XCTAssertEqual(permissions.decision(origin: origin, kind: .cameraAndMicrophone, profileID: work, incognito: false), true)
+        XCTAssertEqual(permissions.decision(origin: origin, kind: .location, profileID: work, incognito: false), false)
+
+        XCTAssertNil(permissions.decision(origin: origin, kind: .camera, profileID: personal, incognito: false))
+        XCTAssertNil(permissions.decision(origin: origin, kind: .microphone, profileID: personal, incognito: false))
+        XCTAssertNil(permissions.decision(origin: origin, kind: .cameraAndMicrophone, profileID: personal, incognito: false))
+        XCTAssertNil(permissions.decision(origin: origin, kind: .location, profileID: personal, incognito: false))
+
+        // Settings and origins list reflect only the requested profile.
+        XCTAssertEqual(permissions.setting(origin: origin, kind: .camera, profileID: work, incognito: false), .allow)
+        XCTAssertEqual(permissions.setting(origin: origin, kind: .camera, profileID: personal, incognito: false), .ask)
+        XCTAssertTrue(permissions.origins(for: work).contains(origin))
+        XCTAssertFalse(permissions.origins(for: personal).contains(origin))
+
+        // Incognito inherits Deny from the given profile, never Allow.
+        XCTAssertEqual(permissions.decision(origin: origin, kind: .location, profileID: work, incognito: true), false)
+        XCTAssertNil(permissions.decision(origin: origin, kind: .camera, profileID: work, incognito: true))
+        XCTAssertNil(permissions.decision(origin: origin, kind: .location, profileID: personal, incognito: true))
+
+        // Reload from disk preserves profile ownership.
+        let reloaded = SitePermissions(file: file)
+        XCTAssertEqual(reloaded.decision(origin: origin, kind: .camera, profileID: work, incognito: false), true)
+        XCTAssertNil(reloaded.decision(origin: origin, kind: .camera, profileID: personal, incognito: false))
+
+        // Deleting a profile removes only its permissions.
+        reloaded.removeAll(for: work)
+        XCTAssertNil(reloaded.decision(origin: origin, kind: .camera, profileID: work, incognito: false))
+        XCTAssertEqual(reloaded.decision(origin: "https://legacy.example.com", kind: .camera, profileID: personal, incognito: false), true)
+    }
 }
 
 private final class PageWaiter: NSObject, WKNavigationDelegate {

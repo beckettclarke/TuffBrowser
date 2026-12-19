@@ -112,7 +112,8 @@ final class WebNotifications: NSObject {
         MainActor.assumeIsolated {
             // Like Safari and Chrome, Incognito windows don't get notifications.
             if tab.browser?.isPrivate == true { return "denied" }
-            switch SitePermissions.shared.decision(origin: SitePermissions.origin(of: frame.securityOrigin), kind: .notifications, incognito: false) {
+            let profileID = tab.browser?.profile(containing: tab)?.id ?? tab.browser?.currentProfile.id
+            switch SitePermissions.shared.decision(origin: SitePermissions.origin(of: frame.securityOrigin), kind: .notifications, profileID: profileID, incognito: false) {
             case true?: return "granted"
             case false?: return "denied"
             case nil: return "default"

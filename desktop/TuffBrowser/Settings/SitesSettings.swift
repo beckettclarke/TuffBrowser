@@ -8,8 +8,8 @@ import SwiftUI
 /// in `SitePermissions` (by origin) plus sites with their own JavaScript, pop-ups, autoplay
 /// (`SiteSettings`) or zoom (`SiteZoom`), both kept by host without "www.".
 enum SiteList {
-    static func origins() -> [String] {
-        var origins = SitePermissions.shared.origins
+    static func origins(for profileID: UUID? = nil) -> [String] {
+        var origins = SitePermissions.shared.origins(for: profileID)
         var hosts = Set(origins.compactMap { SiteSettings.key(for: URL(string: $0)) })
         let keys = SiteSettings.shared.sites.keys.sorted() + SiteZoom.shared.saved.keys.sorted()
         for key in keys {
@@ -39,10 +39,10 @@ enum SiteList {
     }
 
     /// "Camera allowed · Location denied · JavaScript off · Zoom 125%".
-    static func summary(for origin: String) -> String {
+    static func summary(for origin: String, profileID: UUID? = nil) -> String {
         var parts: [String] = []
         for kind in SitePermissionKind.perSite {
-            switch SitePermissions.shared.setting(origin: origin, kind: kind, incognito: false) {
+            switch SitePermissions.shared.setting(origin: origin, kind: kind, profileID: profileID, incognito: false) {
             case .allow: parts.append("\(kind.label) allowed")
             case .deny: parts.append("\(kind.label) denied")
             case .ask: break
@@ -65,17 +65,34 @@ enum SiteList {
 
 /// Every site with its own settings; clicking one opens its page.
 struct SiteListGroup: View {
+    @Environment(BrowserState.self) private var state
     @Environment(SettingsRouter.self) private var router: SettingsRouter?
     @State private var query = ""
     private var permissions = SitePermissions.shared
     private var siteSettings = SiteSettings.shared
     private var siteZoom = SiteZoom.shared
 
+    private var activeProfileID: UUID? {
+        if let id = router?.siteProfileID, state.profiles.contains(where: { $0.id == id }) { return id }
+        return state.bookmarksProfileID ?? state.profiles.first?.id
+    }
+
     var body: some View {
-        let all = SiteList.origins()
+        let profiles = state.profiles
+        let profile = activeProfileID
+        let all = SiteList.origins(for: profile)
         let q = query.trimmed.lowercased()
         let shown = q.isEmpty ? all : all.filter { $0.lowercased().contains(q) }
         SettingsGroup(title: "Sites", footer: "Click a site to set each permission to Ask, Allow or Deny, and to give it its own JavaScript, pop-up, autoplay and zoom settings.") {
+            if profiles.count > 1, let profile {
+                SettingsRow(title: "Profile", detail: "Camera, microphone, location and notification permissions are kept per profile.") {
+                    TuffMenu(
+                        selection: Binding(get: { profile }, set: { router?.siteProfileID = $0 }),
+                        options: profiles.map(\.id),
+                        label: { id in profiles.first { $0.id == id }?.name ?? "Profile" }
+                    )
+                }
+            }
             if all.count > 8 {
                 TuffTextField(placeholder: "Search sites", text: $query, width: nil)
                     .padding(.horizontal, 14)
@@ -87,14 +104,17 @@ struct SiteListGroup: View {
                 SettingsRow(title: "No sites match")
             }
             ForEach(shown, id: \.self) { origin in
-                SiteListRow(origin: origin) { router?.site = origin }
+                SiteListRow(origin: origin, profileID: profile) {
+                    router?.siteProfileID = profile
+                    router?.site = origin
+                }
             }
             SettingsRow(title: "Add a site", detail: "Choose a site’s permissions before it asks.") {
                 Button("Add Site…", action: addSite).buttonStyle(TuffButtonStyle())
                 if !all.isEmpty {
                     ConfirmButton(title: "Reset All", confirmTitle: "Reset all sites?") {
                         withAnimation(Motion.snappy) {
-                            permissions.removeAll()
+                            if let profile { permissions.removeAll(for: profile) } else { permissions.removeAll() }
                             siteSettings.removeSites()
                             siteZoom.removeAll()
                         }
@@ -105,6 +125,7 @@ struct SiteListGroup: View {
     }
 
     private func addSite() {
+        let profile = activeProfileID
         Task { @MainActor in
             let result = await PromptPresenter.ask(Prompt(
                 host: .settings, symbol: "globe",
@@ -116,6 +137,7 @@ struct SiteListGroup: View {
             guard result.confirmed, var text = result.fields.first?.trimmed.lowercased(), !text.isEmpty else { return }
             if !text.contains("://") { text = "https://" + text }
             guard let origin = SitePermissions.origin(of: URL(string: text)) else { return }
+            router?.siteProfileID = profile
             router?.site = origin
         }
     }
@@ -123,11 +145,12 @@ struct SiteListGroup: View {
 
 private struct SiteListRow: View {
     let origin: String
+    let profileID: UUID?
     let open: () -> Void
     @State private var hovering = false
 
     var body: some View {
-        let summary = SiteList.summary(for: origin)
+        let summary = SiteList.summary(for: origin, profileID: profileID)
         Button(action: open) {
             HStack(spacing: 12) {
                 SiteIcon(origin: origin, side: 22)
@@ -184,6 +207,7 @@ private struct SiteIcon: View {
 
 struct SiteDetailPage: View {
     let origin: String
+    @Environment(BrowserState.self) private var state
     @Environment(AppSettings.self) private var settings
     @Environment(SettingsRouter.self) private var router: SettingsRouter?
     private var permissions = SitePermissions.shared
@@ -194,15 +218,31 @@ struct SiteDetailPage: View {
 
     private static let zoomOptions: [Double?] = [nil, 0.5, 0.67, 0.75, 0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2]
 
+    private var activeProfileID: UUID? {
+        if let id = router?.siteProfileID, state.profiles.contains(where: { $0.id == id }) { return id }
+        return state.bookmarksProfileID ?? state.profiles.first?.id
+    }
+
     var body: some View {
         let name = SitePermissions.displayName(origin)
         let key = SiteList.settingsKey(for: origin)
         let privacy = settings.privacy
+        let profiles = state.profiles
+        let profile = activeProfileID
         SettingsPage(title: name, subtitle: name == origin ? nil : origin, back: SettingsBack(title: "Websites") { router?.site = nil }) {
             SettingsGroup(title: "Permissions", footer: "Ask: the site asks you each time it wants one. Changes apply the next time the site asks.") {
+                if profiles.count > 1, let profile {
+                    SettingsRow(title: "Profile", detail: "Permissions apply only to this profile.", symbol: "person.crop.circle") {
+                        TuffMenu(
+                            selection: Binding(get: { profile }, set: { router?.siteProfileID = $0 }),
+                            options: profiles.map(\.id),
+                            label: { id in profiles.first { $0.id == id }?.name ?? "Profile" }
+                        )
+                    }
+                }
                 ForEach(SitePermissionKind.perSite, id: \.self) { kind in
                     SettingsRow(title: kind.label, symbol: kind.symbols.first) {
-                        TuffMenu(selection: permissionBinding(kind), options: PermissionSetting.allCases) { $0.label }
+                        TuffMenu(selection: permissionBinding(kind, profileID: profile), options: PermissionSetting.allCases) { $0.label }
                     }
                 }
             }
@@ -264,10 +304,10 @@ struct SiteDetailPage: View {
         value.map { $0 ? "Allow" : "Block" } ?? "Default (\(fallback ? "Allow" : "Block"))"
     }
 
-    private func permissionBinding(_ kind: SitePermissionKind) -> Binding<PermissionSetting> {
+    private func permissionBinding(_ kind: SitePermissionKind, profileID: UUID?) -> Binding<PermissionSetting> {
         Binding(
-            get: { permissions.setting(origin: origin, kind: kind, incognito: false) },
-            set: { value in withAnimation(Motion.snappy) { permissions.set(value, origin: origin, kind: kind, incognito: false) } }
+            get: { permissions.setting(origin: origin, kind: kind, profileID: profileID, incognito: false) },
+            set: { value in withAnimation(Motion.snappy) { permissions.set(value, origin: origin, kind: kind, profileID: profileID, incognito: false) } }
         )
     }
 
@@ -299,7 +339,7 @@ struct SiteDetailPage: View {
             ))
             guard confirmed else { return }
             withAnimation(Motion.snappy) {
-                permissions.removeAll(origin: origin)
+                permissions.removeAll(origin: origin, profileID: activeProfileID)
                 if let key = SiteList.settingsKey(for: origin) { siteSettings.remove(site: key) }
                 if let key = SiteZoom.key(for: URL(string: origin)), siteZoom.saved[key] != nil { siteZoom.remove(key) }
             }

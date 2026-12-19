@@ -1005,7 +1005,8 @@ enum DebugHooks {
                     tab.permissionRequest = PermissionRequest(host: argument, kind: .cameraAndMicrophone) { granted, remember in
                         log("permreq answered granted=\(String(describing: granted)) remember=\(remember)")
                         if let granted {
-                            SitePermissions.shared.record(origin: "https://" + argument, kind: .cameraAndMicrophone, granted: granted, remember: remember, incognito: state.isPrivate)
+                            let profileID = state.isPrivate ? state.bookmarksProfileID : state.currentProfile.id
+                            SitePermissions.shared.record(origin: "https://" + argument, kind: .cameraAndMicrophone, granted: granted, remember: remember, profileID: profileID, incognito: state.isPrivate)
                         }
                     }
                 }
@@ -1707,7 +1708,8 @@ enum DebugHooks {
             // sitepermission <origin> <kind> ask|allow|deny — as the site's settings would set it.
             let words = argument.split(separator: " ").map(String.init)
             if words.count == 3, let kind = SitePermissionKind(rawValue: words[1]), let setting = PermissionSetting(rawValue: words[2]) {
-                SitePermissions.shared.set(setting, origin: words[0], kind: kind, incognito: state.isPrivate)
+                let profileID = state.isPrivate ? state.bookmarksProfileID : state.currentProfile.id
+                SitePermissions.shared.set(setting, origin: words[0], kind: kind, profileID: profileID, incognito: state.isPrivate)
             } else {
                 log("sitepermission: <origin> <kind> ask|allow|deny")
             }

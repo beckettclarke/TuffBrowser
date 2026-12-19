@@ -38,6 +38,8 @@ final class SettingsRouter {
     /// The site whose settings Websites shows (an origin, `https://example.com`), or nil for
     /// the list of sites.
     var site: String?
+    /// The profile whose per-site permissions Websites shows, or nil for the active profile.
+    var siteProfileID: UUID?
     /// The mod whose settings Mods shows, or nil for the list of mods.
     var mod: ModSection?
     /// What's typed in the sidebar's search field.
@@ -48,8 +50,9 @@ final class SettingsRouter {
     }
 
     /// Shows a page, optionally scrolling to one setting on it and lighting it up.
-    func go(_ tab: SettingsTab, anchor: String? = nil, site: String? = nil, mod: ModSection? = nil) {
+    func go(_ tab: SettingsTab, anchor: String? = nil, site: String? = nil, profileID: UUID? = nil, mod: ModSection? = nil) {
         self.site = site
+        if let profileID { self.siteProfileID = profileID }
         self.mod = mod
         // Set the target first: the page being left ignores it (it's for another page), and the
         // page coming in finds it when it appears.
