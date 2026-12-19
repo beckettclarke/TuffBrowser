@@ -74,6 +74,7 @@ struct SiteListGroup: View {
 
     private var activeProfileID: UUID? {
         if let id = router?.siteProfileID, state.profiles.contains(where: { $0.id == id }) { return id }
+        if let id = router?.activeProfileID, state.profiles.contains(where: { $0.id == id }) { return id }
         return state.bookmarksProfileID ?? state.profiles.first?.id
     }
 
@@ -220,6 +221,7 @@ struct SiteDetailPage: View {
 
     private var activeProfileID: UUID? {
         if let id = router?.siteProfileID, state.profiles.contains(where: { $0.id == id }) { return id }
+        if let id = router?.activeProfileID, state.profiles.contains(where: { $0.id == id }) { return id }
         return state.bookmarksProfileID ?? state.profiles.first?.id
     }
 

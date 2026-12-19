@@ -22,7 +22,9 @@ struct ExtensionLinkMenuItems: View {
             }
         }
         Section("Spaces") {
-            ForEach(state.spaces) { space in
+            let windows = BrowserState.normalWindows.isEmpty ? [state] : BrowserState.normalWindows
+            let allSpaces = windows.flatMap(\.spaces)
+            ForEach(allSpaces) { space in
                 Toggle(isOn: Binding(get: { links.contains(space.id) }, set: { _ in extensions.toggleLink(space.id, id: id) })) {
                     Label(space.name, systemImage: space.icon)
                 }
@@ -130,8 +132,15 @@ struct ProfileSettingsRow: View {
 
     private let iconColumns = Array(repeating: GridItem(.fixed(30), spacing: 6), count: 6)
 
+    private var allNormalWindows: [BrowserState] {
+        let windows = BrowserState.normalWindows
+        return windows.isEmpty ? [state] : windows
+    }
+
     var body: some View {
-        let spaceCount = state.spaces(in: profile).count
+        let windows = allNormalWindows
+        let spaceCount = windows.reduce(0) { $0 + $1.spaces(in: profile).count }
+        let isShowing = windows.contains { $0.currentProfile.id == profile.id }
         HStack(spacing: 12) {
             Button { editingIcon = true } label: {
                 Image(systemName: profile.icon)
@@ -164,7 +173,7 @@ struct ProfileSettingsRow: View {
 
             TuffTextField(placeholder: "Profile name", text: $profile.name, width: 200)
 
-            if state.currentProfile === profile {
+            if isShowing {
                 Text("Showing")
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(.primary.opacity(0.5))
@@ -186,15 +195,15 @@ struct ProfileSettingsRow: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
-        .onChange(of: profile.name) { _, _ in state.scheduleSave() }
-        .onChange(of: profile.icon) { _, _ in state.scheduleSave() }
+        .onChange(of: profile.name) { _, _ in state.profileDidChange(profile) }
+        .onChange(of: profile.icon) { _, _ in state.profileDidChange(profile) }
     }
 
     /// Deleting signs out of every site on the profile, so it asks first.
     private func confirmDelete() {
         guard let target = state.profiles.first(where: { $0 !== profile }) else { return }
         let fallback = target.name
-        let spaces = state.spaces(in: profile).map(\.name)
+        let spaces = allNormalWindows.flatMap { $0.spaces(in: profile).map(\.name) }
         var message = "Its favourites are closed, and its cookies and site data are deleted, which signs you out of every site on it."
         if !spaces.isEmpty { message += " \(spaces.joined(separator: ", ")) will move to \(fallback)." }
         if profile.usesSharedStore {

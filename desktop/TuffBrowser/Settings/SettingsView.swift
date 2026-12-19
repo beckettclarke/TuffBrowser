@@ -155,7 +155,15 @@ final class SettingsWindowController: NSObject, @unchecked Sendable {
 
     /// Shows `tab`, or with nil, the page that was showing last (⌘, works like Safari's).
     /// With `site`, Websites opens on that site's settings; with `mod`, Mods opens on that mod.
-    func show(_ tab: SettingsTab?, anchor: String? = nil, site: String? = nil, profileID: UUID? = nil, mod: ModSection? = nil) {
+    func show(
+        _ tab: SettingsTab?, anchor: String? = nil, site: String? = nil,
+        profileID: UUID? = nil, sourceWindow: BrowserState? = nil, mod: ModSection? = nil
+    ) {
+        if let sourceWindow { router.sourceWindow = sourceWindow }
+        if let profileID {
+            router.activeProfileID = profileID
+            if site != nil || router.siteProfileID == nil { router.siteProfileID = profileID }
+        }
         if let tab { router.go(tab, anchor: anchor, site: site, profileID: profileID, mod: mod) }
         let wasVisible = window.isVisible
         window.makeKeyAndOrderFront(nil)
@@ -1104,18 +1112,41 @@ struct TabsPage: View {
 
 struct SpacesPage: View {
     @Environment(BrowserState.self) private var state
+    @Environment(SettingsRouter.self) private var router: SettingsRouter?
+
+    private var normalWindows: [BrowserState] {
+        let windows = BrowserState.normalWindows
+        return windows.isEmpty ? [state] : windows
+    }
 
     var body: some View {
+        let windows = normalWindows
+        let targetWindow = router?.preferredWindow ?? state
         SettingsPage(title: "Spaces & Profiles", subtitle: "Separate sets of tabs, each with its own colour, and who they’re signed in as.") {
-            SettingsGroup(title: "Spaces", footer: MenuShortcuts.numberedText(#selector(AppDelegate.selectSpaceByNumber(_:))).isEmpty ? "Switch spaces by swiping sideways with two fingers on the sidebar." : "Switch spaces with \(MenuShortcuts.numberedText(#selector(AppDelegate.selectSpaceByNumber(_:)))), or swipe sideways with two fingers on the sidebar.") {
-                ForEach(Array(state.spaces.enumerated()), id: \.element.id) { index, space in
-                    SpaceSettingsRow(space: space, index: index)
+            if windows.count == 1 {
+                SettingsGroup(title: "Spaces", footer: MenuShortcuts.numberedText(#selector(AppDelegate.selectSpaceByNumber(_:))).isEmpty ? "Switch spaces by swiping sideways with two fingers on the sidebar." : "Switch spaces with \(MenuShortcuts.numberedText(#selector(AppDelegate.selectSpaceByNumber(_:)))), or swipe sideways with two fingers on the sidebar.") {
+                    ForEach(Array(windows[0].spaces.enumerated()), id: \.element.id) { index, space in
+                        SpaceSettingsRow(owner: windows[0], space: space, index: index)
+                    }
+                }
+            } else {
+                ForEach(Array(windows.enumerated()), id: \.element.sessionWindowID) { winIndex, window in
+                    SettingsGroup(
+                        title: "Spaces · Window \(winIndex + 1)",
+                        footer: winIndex == windows.count - 1
+                            ? (MenuShortcuts.numberedText(#selector(AppDelegate.selectSpaceByNumber(_:))).isEmpty ? "Switch spaces by swiping sideways with two fingers on the sidebar." : "Switch spaces with \(MenuShortcuts.numberedText(#selector(AppDelegate.selectSpaceByNumber(_:)))), or swipe sideways with two fingers on the sidebar.")
+                            : nil
+                    ) {
+                        ForEach(Array(window.spaces.enumerated()), id: \.element.id) { index, space in
+                            SpaceSettingsRow(owner: window, space: space, index: index)
+                        }
+                    }
                 }
             }
             HStack {
                 Spacer()
                 Button {
-                    state.addSpace(select: false)
+                    targetWindow.addSpace(select: false)
                 } label: {
                     Label("New Space", systemImage: "plus")
                 }
@@ -1143,7 +1174,7 @@ struct SpacesPage: View {
 }
 
 private struct SpaceSettingsRow: View {
-    @Environment(BrowserState.self) private var state
+    let owner: BrowserState
     @Bindable var space: Space
     let index: Int
     @State private var editingLook = false
@@ -1151,7 +1182,7 @@ private struct SpaceSettingsRow: View {
     private let iconColumns = Array(repeating: GridItem(.fixed(30), spacing: 6), count: 8)
 
     var body: some View {
-        let current = state.currentSpace === space
+        let current = owner.currentSpace === space
         HStack(spacing: 12) {
             Button { editingLook = true } label: {
                 Image(systemName: space.icon)
@@ -1186,30 +1217,30 @@ private struct SpaceSettingsRow: View {
             TuffMenu(
                 selection: Binding(
                     get: { space.profileID },
-                    set: { id in if let p = state.profiles.first(where: { $0.id == id }) { state.setProfile(p, for: space) } }
+                    set: { id in if let p = owner.profiles.first(where: { $0.id == id }) { owner.setProfile(p, for: space) } }
                 ),
-                options: state.profiles.map(\.id),
-                label: { id in state.profiles.first { $0.id == id }?.name ?? "—" }
+                options: owner.profiles.map(\.id),
+                label: { id in owner.profiles.first { $0.id == id }?.name ?? "—" }
             )
             .help("Profile")
 
             HStack(spacing: 0) {
                 IconButton(symbol: "chevron.up", size: 11, side: 24, help: "Move Up", disabled: index == 0) {
-                    state.moveSpace(from: index, to: index - 1)
+                    owner.moveSpace(from: index, to: index - 1)
                 }
-                IconButton(symbol: "chevron.down", size: 11, side: 24, help: "Move Down", disabled: index == state.spaces.count - 1) {
-                    state.moveSpace(from: index, to: index + 1)
+                IconButton(symbol: "chevron.down", size: 11, side: 24, help: "Move Down", disabled: index == owner.spaces.count - 1) {
+                    owner.moveSpace(from: index, to: index + 1)
                 }
-                IconButton(symbol: "trash", size: 11, side: 24, help: "Delete Space and Its Tabs", disabled: state.spaces.count < 2) {
-                    state.confirmDelete(space, from: .settings)
+                IconButton(symbol: "trash", size: 11, side: 24, help: "Delete Space and Its Tabs", disabled: owner.spaces.count < 2) {
+                    owner.confirmDelete(space, from: .settings)
                 }
             }
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
-        .onChange(of: space.name) { _, _ in state.scheduleSave() }
-        .onChange(of: space.icon) { _, _ in state.scheduleSave() }
-        .onChange(of: space.colorHex) { _, _ in state.scheduleSave() }
+        .onChange(of: space.name) { _, _ in owner.scheduleSave() }
+        .onChange(of: space.icon) { _, _ in owner.scheduleSave() }
+        .onChange(of: space.colorHex) { _, _ in owner.scheduleSave() }
     }
 
     private var lookEditor: some View {

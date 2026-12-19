@@ -450,8 +450,8 @@ extension BrowserState {
     /// thread, says on a card where its bookmarks will go and how many, then adds them. Returns
     /// what happened, or nil when nothing was chosen or the card was cancelled.
     @MainActor
-    func importBookmarksFile(host: Prompt.Host = .browser, file chosen: URL? = nil) async -> String? {
-        guard let profileID = bookmarksProfileID else { return nil }
+    func importBookmarksFile(host: Prompt.Host = .browser, profileID explicitProfileID: UUID? = nil, file chosen: URL? = nil) async -> String? {
+        guard let profileID = explicitProfileID ?? bookmarksProfileID else { return nil }
         let owner = isPrivate ? BrowserState.shared : self
         let profileName = owner.profiles.first { $0.id == profileID }?.name ?? owner.currentProfile.name
         let file: URL
@@ -528,8 +528,8 @@ extension BrowserState {
     /// Bookmarks → Export Bookmarks… and Settings › Import: saves the profile's bookmarks as an
     /// HTML file other browsers can import. Returns what happened, or nil when cancelled.
     @MainActor
-    func exportBookmarksFile(to chosen: URL? = nil) async -> String? {
-        guard let profileID = bookmarksProfileID else { return nil }
+    func exportBookmarksFile(profileID explicitProfileID: UUID? = nil, to chosen: URL? = nil) async -> String? {
+        guard let profileID = explicitProfileID ?? bookmarksProfileID else { return nil }
         let list = BookmarkStore.shared.items(for: profileID)
         let file: URL
         if let chosen {

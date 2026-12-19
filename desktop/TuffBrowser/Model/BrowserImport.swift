@@ -943,10 +943,17 @@ enum BrowserImporter {
         /// Where open tabs go.
         let space: Space
 
-        @MainActor init(_ state: BrowserState) {
-            profile = state.currentProfile
-            vaultProfileID = state.bookmarksProfileID ?? state.currentProfile.id
-            space = state.currentSpace
+        @MainActor init(_ state: BrowserState, profile chosenProfile: Profile? = nil) {
+            let resolved = chosenProfile ?? state.currentProfile
+            profile = resolved
+            vaultProfileID = chosenProfile?.id ?? state.bookmarksProfileID ?? resolved.id
+            if let chosenProfile {
+                space = state.currentSpace.profileID == chosenProfile.id
+                    ? state.currentSpace
+                    : (state.spaces.first { $0.profileID == chosenProfile.id } ?? state.currentSpace)
+            } else {
+                space = state.currentSpace
+            }
         }
     }
 
@@ -1114,8 +1121,8 @@ enum BrowserImporter {
     /// Primary Password is asked for it on a card over `host`.
     @MainActor
     static func run(_ source: BrowserSource, profile: BrowserProfile, kinds: Set<ImportKind>, into state: BrowserState,
-                    host: Prompt.Host = .browser) async -> ImportOutcome {
-        let target = Target(state)
+                    target chosenTarget: Target? = nil, host: Prompt.Host = .browser) async -> ImportOutcome {
+        let target = chosenTarget ?? Target(state)
         var bundle = await Task.detached(priority: .userInitiated) { read(source, profile: profile, kinds: kinds) }.value
         var wrong = false
         while case .locked? = bundle.problems[.passwords] {
@@ -1132,8 +1139,8 @@ enum BrowserImporter {
 
     /// Imports a file another browser exported (Safari's ZIP, a CSV, HTML or JSON).
     @MainActor
-    static func runExport(_ file: URL, into state: BrowserState) async -> ImportOutcome {
-        let target = Target(state)
+    static func runExport(_ file: URL, into state: BrowserState, target chosenTarget: Target? = nil) async -> ImportOutcome {
+        let target = chosenTarget ?? Target(state)
         let read = await Task.detached(priority: .userInitiated) { () -> Result<ImportBundle, ImportProblem> in
             do { return .success(try readExport(file)) } catch { return .failure(ImportProblem(error)) }
         }.value

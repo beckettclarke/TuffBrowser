@@ -10,6 +10,7 @@ import UniformTypeIdentifiers
 struct PasswordsPage: View {
     @Environment(BrowserState.self) private var state
     @Environment(AppSettings.self) private var settings
+    @Environment(SettingsRouter.self) private var router: SettingsRouter?
     @State private var store = PasswordStore.shared
     @State private var autofill = AutofillStore.shared
     @State private var query = ""
@@ -24,7 +25,8 @@ struct PasswordsPage: View {
     var body: some View {
         @Bindable var settings = settings
         let profiles = state.profiles
-        let profile = profileID ?? state.bookmarksProfileID ?? profiles.first?.id
+        let preferred = profileID ?? router?.activeProfileID ?? state.bookmarksProfileID ?? profiles.first?.id
+        let profile = preferred.flatMap { id in profiles.contains(where: { $0.id == id }) ? id : nil } ?? profiles.first?.id
         SettingsPage(title: "Passwords", subtitle: "Sign-ins Tuff saves and fills in for you.") {
             SettingsGroup(footer: "Turn this off if a password manager extension such as 1Password saves and fills your passwords.") {
                 SwitchRow(
@@ -35,7 +37,7 @@ struct PasswordsPage: View {
                 if profiles.count > 1, let profile {
                     SettingsRow(title: "Profile", detail: "Each profile keeps its own passwords.") {
                         TuffMenu(
-                            selection: Binding(get: { profile }, set: { profileID = $0; revealed = [] }),
+                            selection: Binding(get: { profile }, set: { profileID = $0; router?.activeProfileID = $0; revealed = [] }),
                             options: profiles.map(\.id),
                             label: { id in profiles.first { $0.id == id }?.name ?? "Profile" }
                         )
@@ -51,6 +53,12 @@ struct PasswordsPage: View {
                 savedGroup(profile: profile)
                 neverGroup(profile: profile)
                 transferGroup(profile: profile)
+            }
+        }
+        .onChange(of: router?.activeProfileID) { _, newValue in
+            if let newValue, newValue != profileID {
+                profileID = newValue
+                revealed = []
             }
         }
     }

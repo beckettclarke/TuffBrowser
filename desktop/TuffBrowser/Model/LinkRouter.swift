@@ -121,6 +121,27 @@ final class LinkRouter {
         matchingRule(for: url, sourceAppBundleID: sourceAppBundleID, sourceAppName: sourceAppName)?.spaceID
     }
 
+    /// Resolves which open normal browser window and space an external link should open in.
+    /// Searches all normal windows so rules targeting spaces in secondary windows route there;
+    /// otherwise falls back to `fallback`.
+    @MainActor
+    func routeDestination(
+        for url: URL,
+        sourceAppBundleID: String?,
+        sourceAppName: String?,
+        windows: [BrowserState],
+        fallback: BrowserState
+    ) -> (browser: BrowserState, space: Space?) {
+        if let spaceID = matchingSpaceID(for: url, sourceAppBundleID: sourceAppBundleID, sourceAppName: sourceAppName) {
+            for window in windows where !window.isPrivate {
+                if let space = window.spaces.first(where: { $0.id == spaceID }) {
+                    return (window, space)
+                }
+            }
+        }
+        return (fallback, nil)
+    }
+
     static func matchesApp(pattern: String, bundleID: String?, name: String?) -> Bool {
         let needle = pattern.lowercased()
         if let b = bundleID?.lowercased(), b == needle || b.contains(needle) { return true }

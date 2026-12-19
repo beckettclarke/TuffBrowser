@@ -145,7 +145,10 @@ final class AppDelegate: NSObject {
     /// setting (see `SettingsTarget`).
     func showSettings(tab: SettingsTab? = nil, anchor: String? = nil, site: String? = nil, profileID: UUID? = nil, mod: ModSection? = nil) {
         if settingsWindow == nil { settingsWindow = SettingsWindowController(state: mainState) }
-        settingsWindow?.show(tab, anchor: anchor, site: site, profileID: profileID, mod: mod)
+        let active = BrowserState.active
+        let source = active.isPrivate ? mainState : active
+        let resolvedProfile = profileID ?? source.bookmarksProfileID ?? source.currentProfile.id
+        settingsWindow?.show(tab, anchor: anchor, site: site, profileID: resolvedProfile, sourceWindow: source, mod: mod)
         NSApp.activate(ignoringOtherApps: true)
     }
 
@@ -651,16 +654,32 @@ extension AppDelegate: NSApplicationDelegate {
         }
         // Magnet links and .torrent files go to the torrent client's add sheet.
         let sender = LinkRouter.currentEventSender()
+        let normalWindows = BrowserState.normalWindows.isEmpty ? [mainState] : BrowserState.normalWindows
+        let active = BrowserState.active
+        let fallback = (!active.isPrivate && normalWindows.contains(where: { $0 === active })) ? active : mainState
+        var targetWindow: BrowserState?
         for url in urls where !TorrentBridge.open(url) {
             let targetURL = AppSettings.shared.mods.stripTrackingParams ? TrackingParameters.cleaned(url) : url
-            if let spaceID = LinkRouter.shared.matchingSpaceID(for: targetURL, sourceAppBundleID: sender.bundleID, sourceAppName: sender.name),
-               let space = mainState.spaces.first(where: { $0.id == spaceID }) {
-                mainState.newTab(url: targetURL, select: true, in: space)
+            let destination = LinkRouter.shared.routeDestination(
+                for: targetURL,
+                sourceAppBundleID: sender.bundleID,
+                sourceAppName: sender.name,
+                windows: normalWindows,
+                fallback: fallback
+            )
+            if let space = destination.space {
+                destination.browser.newTab(url: targetURL, select: true, in: space)
             } else {
-                mainState.newTab(url: targetURL)
+                destination.browser.newTab(url: targetURL)
             }
+            targetWindow = destination.browser
         }
-        if windowController != nil { showMainWindow() }
+        if let targetWindow, targetWindow !== mainState, let window = targetWindow.window {
+            window.makeKeyAndOrderFront(nil)
+            NSApp.activate(ignoringOtherApps: true)
+        } else if windowController != nil {
+            showMainWindow()
+        }
     }
 
     /// A web app's launch: the window, the ad blocker, its sign-in cookies, then its page. No

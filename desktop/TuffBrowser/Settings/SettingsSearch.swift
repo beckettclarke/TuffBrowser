@@ -40,6 +40,10 @@ final class SettingsRouter {
     var site: String?
     /// The profile whose per-site permissions Websites shows, or nil for the active profile.
     var siteProfileID: UUID?
+    /// The normal browser window Settings was most recently opened from.
+    @ObservationIgnored weak var sourceWindow: BrowserState?
+    /// The profile of the window Settings was most recently opened from (or chosen in Settings).
+    var activeProfileID: UUID?
     /// The mod whose settings Mods shows, or nil for the list of mods.
     var mod: ModSection?
     /// What's typed in the sidebar's search field.
@@ -49,10 +53,21 @@ final class SettingsRouter {
         tab = UserDefaults.standard.string(forKey: Self.lastTabKey).flatMap(SettingsTab.init(rawValue:)) ?? .general
     }
 
+    /// Resolves the browser window Settings should prefer (the one it was opened from, if still open).
+    var preferredWindow: BrowserState {
+        if let sourceWindow, BrowserState.normalWindows.contains(where: { $0 === sourceWindow }) {
+            return sourceWindow
+        }
+        return BrowserState.shared
+    }
+
     /// Shows a page, optionally scrolling to one setting on it and lighting it up.
     func go(_ tab: SettingsTab, anchor: String? = nil, site: String? = nil, profileID: UUID? = nil, mod: ModSection? = nil) {
         self.site = site
-        if let profileID { self.siteProfileID = profileID }
+        if let profileID {
+            self.activeProfileID = profileID
+            self.siteProfileID = profileID
+        }
         self.mod = mod
         // Set the target first: the page being left ignores it (it's for another page), and the
         // page coming in finds it when it appears.

@@ -344,6 +344,68 @@ final class P2Tests: XCTestCase {
         XCTAssertEqual(router.rules[0].hostPattern, "figma.com")
     }
 
+    @MainActor
+    func testLinkRouterRoutesToSpaceInSecondaryWindowAndFallsBackToActiveWindow() {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("tuff-routes-multiwin-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: file) }
+        let router = LinkRouter(file: file)
+
+        let mainWin = BrowserState.makeWindow(from: .shared)
+        let secondWin = BrowserState.makeWindow(from: mainWin)
+        let incognitoWin = BrowserState.makeIncognito()
+        defer {
+            mainWin.tearDownAll()
+            secondWin.tearDownAll()
+            incognitoWin.tearDownAll()
+        }
+
+        let workSpace = secondWin.addSpace(select: true)
+        router.add(LinkRouteRule(sourceApp: "", hostPattern: "figma.com", spaceID: workSpace.id))
+
+        // Matching rule targeting a space in a secondary window routes to that window and space.
+        let figmaURL = URL(string: "https://www.figma.com/file/abc")!
+        let routed = router.routeDestination(
+            for: figmaURL, sourceAppBundleID: nil, sourceAppName: "Slack",
+            windows: [mainWin, secondWin, incognitoWin], fallback: mainWin
+        )
+        XCTAssertTrue(routed.browser === secondWin)
+        XCTAssertTrue(routed.space === workSpace)
+
+        // Unmatched links fall back to the preferred normal window (e.g. active window).
+        let otherURL = URL(string: "https://example.org/")!
+        let fallback = router.routeDestination(
+            for: otherURL, sourceAppBundleID: nil, sourceAppName: "Mail",
+            windows: [mainWin, secondWin], fallback: secondWin
+        )
+        XCTAssertTrue(fallback.browser === secondWin)
+        XCTAssertNil(fallback.space)
+
+        // Incognito windows are never matched even if passed in the window list.
+        let incSpace = incognitoWin.currentSpace
+        router.add(LinkRouteRule(sourceApp: "", hostPattern: "secret.example", spaceID: incSpace.id))
+        let incRoute = router.routeDestination(
+            for: URL(string: "https://secret.example/")!, sourceAppBundleID: nil, sourceAppName: nil,
+            windows: [incognitoWin, mainWin], fallback: mainWin
+        )
+        XCTAssertTrue(incRoute.browser === mainWin)
+        XCTAssertNil(incRoute.space)
+    }
+
+    @MainActor
+    func testImportTargetHonorsExplicitProfileAcrossSpaces() {
+        let win = BrowserState.makeWindow(from: .shared)
+        defer { win.tearDownAll() }
+        let workProfile = win.addProfile()
+        workProfile.name = "Work"
+        let workSpace = win.addSpace(select: false)
+        win.setProfile(workProfile, for: workSpace)
+
+        let target = BrowserImporter.Target(win, profile: workProfile)
+        XCTAssertEqual(target.profile.id, workProfile.id)
+        XCTAssertEqual(target.vaultProfileID, workProfile.id)
+        XCTAssertEqual(target.space.id, workSpace.id)
+    }
+
     // MARK: - Site Mods
 
     func testSiteModsBuildsCSSJSAndZappedSelectors() {

@@ -5,18 +5,39 @@ import UniformTypeIdentifiers
 struct ImportPage: View {
     @Environment(BrowserState.self) private var state
     @Environment(AppSettings.self) private var settings
+    @Environment(SettingsRouter.self) private var router: SettingsRouter?
     @Environment(\.accent) private var accent
 
     @State private var sources: [BrowserSource] = []
     @State private var selected: BrowserSource?
     @State private var profiles: [BrowserProfile] = []
     @State private var profile: BrowserProfile?
+    @State private var targetProfileID: UUID?
     @State private var kinds: Set<ImportKind> = Set(ImportKind.allCases)
     @State private var phase: Phase = .idle
     @State private var fileImportStatus: String?
     @State private var fileOutcome: ImportOutcome?
     @State private var importingFile = false
     @State private var bookmarksStatus: String?
+
+    private var targetWindow: BrowserState {
+        router?.preferredWindow ?? state
+    }
+
+    private var targetProfile: Profile {
+        let window = targetWindow
+        let preferred = targetProfileID ?? router?.activeProfileID ?? window.currentProfile.id
+        return window.profiles.first(where: { $0.id == preferred })
+            ?? state.profiles.first(where: { $0.id == preferred })
+            ?? window.currentProfile
+    }
+
+    private var targetSpace: Space {
+        let window = targetWindow
+        let profile = targetProfile
+        if window.currentSpace.profileID == profile.id { return window.currentSpace }
+        return window.spaces.first(where: { $0.profileID == profile.id }) ?? window.currentSpace
+    }
 
     private enum Phase: Equatable {
         case idle
@@ -27,7 +48,23 @@ struct ImportPage: View {
     private let columns = [GridItem(.adaptive(minimum: 104, maximum: 140), spacing: 10)]
 
     var body: some View {
+        let destinationProfile = targetProfile
         SettingsPage(title: "Import", subtitle: "Bring your history, bookmarks, passwords and spaces over from another browser.") {
+            if state.profiles.count > 1 {
+                SettingsGroup {
+                    SettingsRow(title: "Destination profile", detail: "Imported history, bookmarks, passwords, cookies and spaces go into this profile.", symbol: "person.crop.circle") {
+                        TuffMenu(
+                            selection: Binding(
+                                get: { destinationProfile.id },
+                                set: { targetProfileID = $0; router?.activeProfileID = $0; phase = .idle }
+                            ),
+                            options: state.profiles.map(\.id),
+                            label: { id in state.profiles.first { $0.id == id }?.name ?? "Profile" }
+                        )
+                    }
+                }
+            }
+
             SettingsGroup(title: "Browser") {
                 if sources.isEmpty {
                     SettingsRow(title: "No other browsers found", detail: "Tuff looks for Safari, Chrome, Arc, Zen, Firefox, Edge, Brave, Dia, Vivaldi, Opera, Comet, Helium, Waterfox, LibreWolf and more. You can still import a file below.", symbol: "magnifyingglass")
@@ -80,20 +117,24 @@ struct ImportPage: View {
                     symbol: "bookmark"
                 ) {
                     Button("Choose File…") {
+                        let profileID = destinationProfile.id
+                        let window = targetWindow
                         Task { @MainActor in
-                            if let done = await state.importBookmarksFile(host: .settings) { bookmarksStatus = done }
+                            if let done = await window.importBookmarksFile(host: .settings, profileID: profileID) { bookmarksStatus = done }
                         }
                     }
                     .buttonStyle(TuffButtonStyle())
                 }
                 SettingsRow(
                     title: "Export bookmarks as HTML",
-                    detail: "Saves the “\(state.currentProfile.name)” profile’s bookmarks for another browser.",
+                    detail: "Saves the “\(destinationProfile.name)” profile’s bookmarks for another browser.",
                     symbol: "square.and.arrow.up"
                 ) {
                     Button("Export…") {
+                        let profileID = destinationProfile.id
+                        let window = targetWindow
                         Task { @MainActor in
-                            if let done = await state.exportBookmarksFile() { bookmarksStatus = done }
+                            if let done = await window.exportBookmarksFile(profileID: profileID) { bookmarksStatus = done }
                         }
                     }
                     .buttonStyle(TuffButtonStyle())
@@ -121,7 +162,7 @@ struct ImportPage: View {
                 }
                 SettingsRow(
                     title: "Import cookies from file",
-                    detail: "Imports a Netscape cookies.txt file into the “\(state.currentProfile.name)” profile.",
+                    detail: "Imports a Netscape cookies.txt file into the “\(destinationProfile.name)” profile.",
                     symbol: "lock.open"
                 ) {
                     Button("Choose File…") { importCookiesFile() }
@@ -140,6 +181,11 @@ struct ImportPage: View {
             }
         }
         .onAppear(perform: refresh)
+        .onChange(of: router?.activeProfileID) { _, newValue in
+            if let newValue, newValue != targetProfileID {
+                targetProfileID = newValue
+            }
+        }
     }
 
     // MARK: Rows
@@ -205,14 +251,14 @@ struct ImportPage: View {
                 ? "Saved sign-ins, decrypted on this Mac. If \(source.name) has a Primary Password, Tuff asks for it."
                 : "Saved sign-ins. macOS asks for your Mac’s login password once, to let Tuff unlock them."
         case .cookies:
-            return "Cookies, so you stay signed in to sites, added to “\(state.currentProfile.name)”."
+            return "Cookies, so you stay signed in to sites, added to “\(targetProfile.name)”."
                 + (source.engine == .safari ? " Needs Full Disk Access, like the rest of Safari’s data." : "")
         case .autofill:
             return source.engine == .firefox
                 ? "Saved addresses. \(source.name) locks its cards to itself, so add those in Settings › Passwords."
                 : "Saved addresses and payment cards. Cards come without their security code: Tuff never keeps one."
         case .tabs:
-            return "The tabs open in \(source.name) now, or when it last closed, in the “\(state.currentSpace.name)” space: each tab group becomes a folder, pinned tabs stay pinned, and the rest join your tabs. Pages already open aren’t added twice."
+            return "The tabs open in \(source.name) now, or when it last closed, in the “\(targetSpace.name)” space: each tab group becomes a folder, pinned tabs stay pinned, and the rest join your tabs. Pages already open aren’t added twice."
         case .spaces:
             return source.id == "arc"
                 ? "Each Arc space becomes a space with its pinned tabs and folders. Favorites join your favorites grid."
@@ -228,7 +274,7 @@ struct ImportPage: View {
         if source.engine == .chromium, source.kinds.contains(where: \.needsChromiumKey) {
             lines.append("\(source.name) encrypts passwords, cookies and cards with a key in your Keychain. When macOS asks for your login password, choose Allow.")
         }
-        lines.append("Tuff reads copies and never changes \(source.name)’s data. Everything goes into the “\(state.currentProfile.name)” profile.")
+        lines.append("Tuff reads copies and never changes \(source.name)’s data. Everything goes into the “\(targetProfile.name)” profile.")
         if settings.privacy.clearHistoryOnQuit {
             lines.append("“Clear history when Tuff quits” is on, so imported history is removed when you quit.")
         }
@@ -261,9 +307,11 @@ struct ImportPage: View {
         guard let profile, phase != .importing else { return }
         let chosen = kinds.intersection(source.kinds)
         guard !chosen.isEmpty else { return }
+        let window = targetWindow
+        let importTarget = BrowserImporter.Target(window, profile: targetProfile)
         withAnimation(Motion.snappy) { phase = .importing }
         Task { @MainActor in
-            let outcome = await BrowserImporter.run(source, profile: profile, kinds: chosen, into: state, host: .settings)
+            let outcome = await BrowserImporter.run(source, profile: profile, kinds: chosen, into: window, target: importTarget, host: .settings)
             withAnimation(Motion.snappy) { phase = .finished(outcome) }
         }
     }
@@ -276,12 +324,14 @@ struct ImportPage: View {
         panel.allowsMultipleSelection = false
         panel.message = "Choose Safari’s export (a ZIP), or a passwords CSV from another browser or password manager."
         guard panel.runModal() == .OK, let url = panel.url, !importingFile else { return }
+        let window = targetWindow
+        let importTarget = BrowserImporter.Target(window, profile: targetProfile)
         withAnimation(Motion.snappy) {
             importingFile = true
             fileOutcome = nil
         }
         Task { @MainActor in
-            let outcome = await BrowserImporter.runExport(url, into: state)
+            let outcome = await BrowserImporter.runExport(url, into: window, target: importTarget)
             withAnimation(Motion.snappy) {
                 fileOutcome = outcome
                 importingFile = false
@@ -316,11 +366,11 @@ struct ImportPage: View {
             fileImportStatus = "No active cookies found in \(url.lastPathComponent)."
             return
         }
-        let targetProfile = state.currentProfile
+        let destination = targetProfile
         Task { @MainActor in
-            let added = await BrowserImporter.applyCookies(parsed, to: targetProfile)
+            let added = await BrowserImporter.applyCookies(parsed, to: destination)
             fileOutcome = nil
-            fileImportStatus = "Imported \(added) \(added == 1 ? "cookie" : "cookies") into “\(targetProfile.name)”."
+            fileImportStatus = "Imported \(added) \(added == 1 ? "cookie" : "cookies") into “\(destination.name)”."
         }
     }
 }

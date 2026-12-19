@@ -461,8 +461,8 @@ private struct SiteModsDetail: View {
 // MARK: Link routing
 
 private struct LinkRoutingDetail: View {
+    @Environment(SettingsRouter.self) private var settingsRouter: SettingsRouter?
     private let router = LinkRouter.shared
-    private let browser = BrowserState.shared
 
     @State private var apps: [RoutableApp] = []
     @State private var newApp = ""
@@ -473,9 +473,20 @@ private struct LinkRoutingDetail: View {
     @State private var testApp = ""
     @State private var testURL = ""
 
+    private var allSpaces: [Space] {
+        var seen = Set<UUID>()
+        let windows = BrowserState.normalWindows.isEmpty ? [BrowserState.shared] : BrowserState.normalWindows
+        return windows.flatMap(\.spaces).filter { seen.insert($0.id).inserted }
+    }
+
+    private var preferredWindow: BrowserState {
+        settingsRouter?.preferredWindow ?? BrowserState.shared
+    }
+
     private var effectiveNewSpaceID: UUID? {
-        if let newSpaceID, browser.spaces.contains(where: { $0.id == newSpaceID }) { return newSpaceID }
-        return browser.spaces.first(where: { $0.id == browser.currentSpace.id })?.id ?? browser.spaces.first?.id
+        let spaces = allSpaces
+        if let newSpaceID, spaces.contains(where: { $0.id == newSpaceID }) { return newSpaceID }
+        return spaces.first(where: { $0.id == preferredWindow.currentSpace.id })?.id ?? spaces.first?.id
     }
 
     private var canAdd: Bool {
@@ -500,7 +511,7 @@ private struct LinkRoutingDetail: View {
                             get: { effectiveNewSpaceID },
                             set: { newSpaceID = $0 }
                         ),
-                        spaces: browser.spaces
+                        spaces: allSpaces
                     )
                     Button("Add Rule", action: addRule)
                         .buttonStyle(TuffButtonStyle(kind: .prominent))
@@ -509,7 +520,7 @@ private struct LinkRoutingDetail: View {
             }
         }
         .onAppear {
-            if newSpaceID == nil { newSpaceID = browser.currentSpace.id }
+            if newSpaceID == nil { newSpaceID = preferredWindow.currentSpace.id }
         }
         .task {
             if apps.isEmpty {
@@ -544,7 +555,7 @@ private struct LinkRoutingDetail: View {
                         rule: rule,
                         index: index,
                         count: router.rules.count,
-                        spaces: browser.spaces,
+                        spaces: allSpaces,
                         apps: apps,
                         isEditing: editingID == rule.id,
                         onToggleEdit: {
@@ -600,7 +611,7 @@ private struct LinkRoutingDetail: View {
                             Image(systemName: "arrow.right")
                                 .font(.system(size: 9.5, weight: .bold))
                                 .foregroundStyle(.primary.opacity(0.35))
-                            SpacePill(space: browser.spaces.first { $0.id == matched.spaceID })
+                            SpacePill(space: allSpaces.first { $0.id == matched.spaceID })
                         } else {
                             Image(systemName: "minus.circle")
                                 .font(.system(size: 13))
