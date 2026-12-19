@@ -812,7 +812,9 @@ enum BackupRestore {
         let plan = try? JSONDecoder().decode(Plan.self, from: Data(contentsOf: planFile))
         if let plan, plan.started {
             let known = Set(BackupItem.allCases.flatMap(\.paths))
-            for path in plan.replace.reversed() where known.contains(path) {
+            // A vault key kept from the Keychain goes back beside its vault even if the backup had no key file.
+            let keys = vaultKeys.filter { plan.replace.contains($0.sealed) && !plan.replace.contains($0.key) }.map(\.key)
+            for path in (plan.replace + keys).reversed() where known.contains(path) {
                 let original = before.appendingPathComponent(path)
                 let current = root.appendingPathComponent(path)
                 let staged = pending.appendingPathComponent("files/" + path)
@@ -842,7 +844,9 @@ enum BackupRestore {
     /// Stop at the first failure. No store may open or save a partially replaced profile.
     /// Returns the items a finished restore brought back (none when nothing was waiting).
     @discardableResult
-    static func applyPendingFiles(in root: URL = Paths.appSupport) throws -> Set<BackupItem> {
+    static func applyPendingFiles(
+        in root: URL = Paths.appSupport, keychain: (URL) -> VaultKeyBackend? = VaultKeyStorage.defaultBackend(for:)
+    ) throws -> Set<BackupItem> {
         let fm = FileManager.default
         let pending = root.appendingPathComponent("PendingRestore")
         let beforeRestore = root.appendingPathComponent("Before Restore")
@@ -870,6 +874,8 @@ enum BackupRestore {
             }
             if fm.fileExists(atPath: beforeRestore.path) { try fm.removeItem(at: beforeRestore) }
             try fm.createDirectory(at: beforeRestore, withIntermediateDirectories: true)
+            try keepVaultKeys(of: root, in: beforeRestore, replacing: plan.replace,
+                              keychain: keychain(root))
             plan.started = true
             try persistPlan()
         }
@@ -918,6 +924,36 @@ enum BackupRestore {
         // Retain the completed plan until settings and cookies have also been consumed.
         finishIfDone(in: pending)
         return Set(plan.items)
+    }
+
+    /// The sealed vaults and the key files that open them.
+    static let vaultKeys: [(sealed: String, key: String, kind: VaultKeyKind)] = [
+        ("passwords.sealed", "passwords.key", .passwords),
+        (AutofillStore.fileName, AutofillStore.keyName, .autofill),
+    ]
+
+    /// Signed builds keep a vault's key in the Keychain, not beside the vault, and opening a
+    /// restored vault puts its own key there in place of the old one. So before a restore replaces
+    /// a vault, its current key is written into `Before Restore` next to it: a rolled-back restore
+    /// (or the user, from `Before Restore`) can still open the vault the restore replaced.
+    static func keepVaultKeys(of root: URL, in before: URL, replacing replace: [String], keychain: VaultKeyBackend?) throws {
+        guard let keychain else { return }
+        let fm = FileManager.default
+        for pair in vaultKeys where replace.contains(pair.sealed) {
+            guard fm.fileExists(atPath: root.appendingPathComponent(pair.sealed).path),
+                  !fm.fileExists(atPath: root.appendingPathComponent(pair.key).path) else { continue }
+            switch keychain.read(kind: pair.kind) {
+            case .found(let data):
+                let target = before.appendingPathComponent(pair.key)
+                try data.write(to: target, options: .atomic)
+                try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: target.path)
+            case .missing:
+                continue
+            case .unavailable:
+                // Restoring now would lose the only key to the vault it replaces.
+                throw BackupError.failed("The Keychain couldn’t be read, so the passwords this restore replaces couldn’t be kept. Unlock your Mac and open Tuff again.")
+            }
+        }
     }
 
     /// Before the session is restored: puts the backed-up settings in.

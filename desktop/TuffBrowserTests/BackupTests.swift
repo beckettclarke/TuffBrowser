@@ -2,6 +2,13 @@ import XCTest
 import WebKit
 @testable import Tuff
 
+private extension PasswordStore.Opened {
+    var logins: [String] {
+        if case let .opened(vault, _, _) = self { return vault.logins.map(\.password) }
+        return []
+    }
+}
+
 /// Backup files: password protection, what a backup without open tabs keeps, cookies, and
 /// refusing files that aren't backups.
 final class BackupTests: XCTestCase {
@@ -90,6 +97,54 @@ final class BackupTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: kept.appendingPathComponent("a")), Data("original".utf8))
         XCTAssertEqual(try Data(contentsOf: folder.appendingPathComponent("a")), Data("first".utf8))
         XCTAssertFalse(fm.fileExists(atPath: pending.path))
+    }
+
+    func testRestoringPasswordsKeepsTheKeychainKeyOfTheVaultItReplaces() throws {
+        let fm = FileManager.default
+        let profile = UUID()
+        let keychain = MockVaultKeyBackend()
+        let current = PasswordStore(folder: folder, keychain: keychain)
+        current.save(origin: "https://old.example", username: "me", password: "old", profile: profile)
+        current.flush()
+        XCTAssertFalse(fm.fileExists(atPath: folder.appendingPathComponent("passwords.key").path))
+
+        // A backup's vault, sealed under a key of its own, waiting to replace this one; the restore
+        // stops at a later file.
+        let pending = folder.appendingPathComponent("PendingRestore")
+        let files = pending.appendingPathComponent("files")
+        let other = folder.appendingPathComponent("other")
+        try fm.createDirectory(at: files, withIntermediateDirectories: true)
+        try fm.createDirectory(at: other, withIntermediateDirectories: true)
+        let backedUp = PasswordStore(folder: other, keychain: nil)
+        backedUp.save(origin: "https://new.example", username: "me", password: "new", profile: profile)
+        backedUp.flush()
+        for name in ["passwords.sealed", "passwords.key"] {
+            try fm.copyItem(at: other.appendingPathComponent(name), to: files.appendingPathComponent(name))
+        }
+        try fm.createDirectory(at: files.appendingPathComponent("blocked"), withIntermediateDirectories: true)
+        try Data("x".utf8).write(to: files.appendingPathComponent("blocked/b"))
+        try Data().write(to: folder.appendingPathComponent("blocked"))
+        let replace = #"["passwords.sealed","passwords.key","blocked/b"]"#
+        try Data(#"{"items":["passwords"],"replace":\#(replace),"present":\#(replace)}"#.utf8).write(to: pending.appendingPathComponent("plan.json"))
+
+        keychain.unavailableStatus = errSecInteractionNotAllowed
+        XCTAssertThrowsError(try BackupRestore.applyPendingFiles(in: folder, keychain: { _ in keychain }),
+                             "a locked Keychain stops the restore before it replaces anything")
+        XCTAssertFalse(fm.fileExists(atPath: folder.appendingPathComponent("Before Restore/passwords.sealed").path))
+        keychain.unavailableStatus = nil
+        XCTAssertEqual(PasswordStore(folder: folder, keychain: keychain).logins.map(\.password), ["old"])
+
+        XCTAssertThrowsError(try BackupRestore.applyPendingFiles(in: folder, keychain: { _ in keychain }))
+        let before = folder.appendingPathComponent("Before Restore")
+        XCTAssertEqual(PasswordStore.open(file: before.appendingPathComponent("passwords.sealed"),
+                                          keyFile: before.appendingPathComponent("passwords.key")).logins, ["old"],
+                       "the replaced vault opens with the key kept beside it")
+        // Opening the restored vault puts its key in the Keychain in place of the old one.
+        XCTAssertEqual(PasswordStore(folder: folder, keychain: keychain).logins.map(\.password), ["new"])
+
+        try BackupRestore.setAside(in: folder)
+        XCTAssertEqual(PasswordStore(folder: folder, keychain: keychain).logins.map(\.password), ["old"],
+                       "rolling back brings back a vault that still opens")
     }
 
     func testPasswordProtectionRoundTrip() throws {

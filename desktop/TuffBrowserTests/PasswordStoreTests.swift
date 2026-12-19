@@ -221,7 +221,8 @@ final class PasswordStoreTests: XCTestCase {
     }
 }
 
-private final class MockVaultKeyBackend: VaultKeyBackend {
+/// An in-memory Keychain for vault keys.
+final class MockVaultKeyBackend: VaultKeyBackend {
     var store: [VaultKeyKind: Data] = [:]
     var unavailableStatus: OSStatus?
 
