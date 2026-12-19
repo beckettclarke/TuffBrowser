@@ -355,6 +355,23 @@ final class BackupTests: XCTestCase {
         XCTAssertEqual(sets.map(\.cookies.count), [3, 1], "sets for one profile are merged, not replaced by the last")
     }
 
+    func testSessionWithoutOpenTabsKeepsUnifiedPins() throws {
+        let session = """
+        {"spaces":[{"id":"A","name":"Home","pinned":[],"tabs":[{"id":"P","homeURL":"https://p.example"},{"id":"T"},{"id":"F1"}],
+          "tabItems":[{"tab":{"id":"P","url":"https://p.example/away","homeURL":"https://p.example"}},{"tab":{"id":"T","url":"https://t.example"}},
+                      {"folder":{"id":"F","name":"Work","open":true,"tabs":[{"id":"F1","url":"https://f.example","homeURL":"https://f.example"}]}}]}],
+         "currentSpace":0,"sidebarVisible":true}
+        """
+        let stripped = try BackupSession.filtered(Data(session.utf8), keepTabs: false)
+        let root = try XCTUnwrap(try JSONSerialization.jsonObject(with: stripped) as? [String: Any])
+        let space = try XCTUnwrap((root["spaces"] as? [[String: Any]])?.first)
+        let items = try XCTUnwrap(space["tabItems"] as? [[String: Any]])
+        XCTAssertEqual(items.count, 2, "the pinned tab and the folder stay, the open tab goes")
+        XCTAssertEqual((items[0]["tab"] as? [String: Any])?["url"] as? String, "https://p.example", "a pin goes back to its home")
+        XCTAssertNotNil(items[1]["folder"])
+        XCTAssertEqual((space["tabs"] as? [[String: Any]])?.compactMap { $0["id"] as? String }, ["P", "F1"])
+    }
+
     @MainActor
     func testRestoredOpenTabsComeBackWithReopenTabsOff() throws {
         let saved = AppSettings.shared.general

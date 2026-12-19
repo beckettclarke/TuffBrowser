@@ -512,8 +512,16 @@ enum BackupSession {
             if !keepTabs {
                 if var spaces = object["spaces"] as? [Object] {
                     for i in spaces.indices {
-                        spaces[i]["tabs"] = [Any]()
-                        spaces[i]["tabItems"] = nil
+                        // In the unified tab area, folders and pinned tabs (those with a home
+                        // address) sit among the open tabs: they are setup, not open tabs, and stay.
+                        let pins = (spaces[i]["tabItems"] as? [Object])?.filter { item in
+                            item["folder"] is Object || (item["tab"] as? Object)?["homeURL"] is String
+                        }
+                        spaces[i]["tabs"] = (pins ?? []).flatMap { item -> [Any] in
+                            if let tab = item["tab"] { return [tab] }
+                            return ((item["folder"] as? Object)?["tabs"] as? [Any]) ?? []
+                        }
+                        spaces[i]["tabItems"] = pins
                         spaces[i]["selected"] = nil
                         spaces[i]["split"] = nil
                     }
