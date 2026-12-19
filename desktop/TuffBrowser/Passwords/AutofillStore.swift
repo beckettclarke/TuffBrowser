@@ -402,8 +402,10 @@ struct PhoneNumber {
 // MARK: - Store
 
 /// Addresses and payment cards, per profile (Incognito windows use the main window's, as for
-/// passwords). Sealed as passwords are (`PasswordStore`): AES-GCM in `autofill.sealed`, the key
-/// in `autofill.key` beside it, both readable by this user only. Nothing here syncs.
+/// Saved addresses and payment cards, per profile (Incognito windows use the main window's, as for
+/// passwords). Sealed as passwords are (`PasswordStore`): AES-GCM in `autofill.sealed`, with the
+/// key stored in the macOS login Keychain on Developer ID-signed builds (`VaultKeyStorage`) or in
+/// `autofill.key` (0600) beside it on ad-hoc builds. Nothing here syncs.
 ///
 /// In a web app the store reads Tuff's file read-only (refreshed when Tuff writes it) and never
 /// writes it: an app fills from the addresses and cards saved in Tuff and saves nothing.
@@ -419,6 +421,7 @@ final class AutofillStore {
 
     @ObservationIgnored private let file: URL
     @ObservationIgnored private let keyFile: URL
+    @ObservationIgnored private let keychain: VaultKeyBackend?
     @ObservationIgnored private var key: SymmetricKey?
     @ObservationIgnored private let queue = DispatchQueue(label: "tuff.autofill-save")
     @ObservationIgnored private let readOnly: Bool
@@ -442,9 +445,14 @@ final class AutofillStore {
         }
     }
 
-    init(folder: URL = Paths.appSupport) {
+    convenience init(folder: URL = Paths.appSupport) {
+        self.init(folder: folder, keychain: VaultKeyStorage.defaultBackend(for: folder))
+    }
+
+    init(folder: URL, keychain: VaultKeyBackend?) {
         file = folder.appendingPathComponent(Self.fileName)
         keyFile = folder.appendingPathComponent(Self.keyName)
+        self.keychain = keychain
         readOnly = false
         load()
     }
@@ -454,13 +462,14 @@ final class AutofillStore {
         let host = URL(fileURLWithPath: app.hostDataDir, isDirectory: true)
         file = host.appendingPathComponent(Self.fileName)
         keyFile = host.appendingPathComponent(Self.keyName)
+        keychain = nil
         readOnly = true
         load()
     }
 
     private func load() {
         stamp = (try? file.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
-        switch PasswordStore.openSealed(file: file, keyFile: keyFile, as: Vault.self) {
+        switch PasswordStore.openSealed(file: file, keyFile: keyFile, keychain: keychain, kind: .autofill, as: Vault.self) {
         case .missing:
             if readOnly { addresses = []; cards = [] }
         case let .opened(vault, key, dropped):
@@ -487,7 +496,12 @@ final class AutofillStore {
         DataFile.setAside(file, keepingOriginal: keepingOriginal, stamp: stamp)
         if FileManager.default.fileExists(atPath: keyFile.path) {
             DataFile.setAside(keyFile, keepingOriginal: keepingOriginal, stamp: stamp)
+        } else if let keychain, case .found(let data) = keychain.read(kind: .autofill) {
+            let asideKey = keyFile.deletingLastPathComponent().appendingPathComponent("autofill-unreadable-\(stamp).key")
+            try? data.write(to: asideKey, options: .atomic)
+            try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: asideKey.path)
         }
+        if !keepingOriginal { keychain?.delete(kind: .autofill) }
         NSLog("Tuff: autofill.sealed couldn’t be read in full; set aside")
     }
 
@@ -636,17 +650,45 @@ final class AutofillStore {
         }
     }
 
+    /// The raw 32-byte encryption key for backups, if the vault has one.
+    func exportKeyData() -> Data? {
+        if let key { return key.withUnsafeBytes { Data($0) } }
+        guard FileManager.default.fileExists(atPath: file.path) else { return nil }
+        if let keychain, case .found(let data) = keychain.read(kind: .autofill), data.count == 32 { return data }
+        if let data = try? Data(contentsOf: keyFile), data.count == 32 { return data }
+        return nil
+    }
+
     /// Waits for writes already queued (quitting, making a backup).
     func flush() { queue.sync {} }
 
     private func makeKey() -> SymmetricKey? {
-        if let data = try? Data(contentsOf: keyFile), data.count == 32 { return SymmetricKey(data: data) }
+        if let keychain {
+            switch keychain.read(kind: .autofill) {
+            case .found(let data) where data.count == 32:
+                return SymmetricKey(data: data)
+            case .unavailable:
+                return nil
+            case .found, .missing:
+                break
+            }
+        }
+        if let data = try? Data(contentsOf: keyFile), data.count == 32 {
+            if let keychain, keychain.save(data, kind: .autofill) {
+                try? FileManager.default.removeItem(at: keyFile)
+            }
+            return SymmetricKey(data: data)
+        }
         // A sealed file without its key can't be read again; never replace that key.
         if FileManager.default.fileExists(atPath: file.path) { return nil }
         let key = SymmetricKey(size: .bits256)
+        let data = key.withUnsafeBytes { Data($0) }
+        if let keychain, keychain.save(data, kind: .autofill) {
+            return key
+        }
         do {
             try FileManager.default.createDirectory(at: keyFile.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try key.withUnsafeBytes { Data($0) }.write(to: keyFile, options: .atomic)
+            try data.write(to: keyFile, options: .atomic)
             try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: keyFile.path)
         } catch {
             NSLog("Tuff: couldn't save the autofill key: \(error.localizedDescription)")

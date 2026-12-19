@@ -52,6 +52,57 @@ enum WebAppPasswords {
 
     static let inboxFolderName = "Password Inbox"
     static let keyFileName = "inbox.key"
+    static let hostSnapshotFileName = "host-passwords.sealed"
+    static let hostSnapshotKeyName = "host-passwords.key"
+
+    static func hostSnapshotFile(for app: WebAppConfig) -> URL {
+        dataDir(of: app.id, hostDataDir: URL(fileURLWithPath: app.hostDataDir, isDirectory: true))
+            .appendingPathComponent(hostSnapshotFileName)
+    }
+
+    static func hostSnapshotKeyFile(for app: WebAppConfig) -> URL {
+        dataDir(of: app.id, hostDataDir: URL(fileURLWithPath: app.hostDataDir, isDirectory: true))
+            .appendingPathComponent(hostSnapshotKeyName)
+    }
+
+    /// Writes a site-scoped snapshot of `logins` and `never` for each installed web app so ad-hoc
+    /// web app bundles can still fill their own site's passwords while Tuff's master vault key
+    /// stays in the Keychain and off disk.
+    static func syncHostSnapshots(logins: [SavedLogin], never: [NeverSave], hostDataDir: URL = Paths.appSupport) {
+        guard !WebAppMode.isActive else { return }
+        let apps = installedApps(hostDataDir: hostDataDir)
+        guard !apps.isEmpty else { return }
+        let fm = FileManager.default
+        for app in apps.values {
+            let folder = dataDir(of: app.id, hostDataDir: hostDataDir)
+            let siteLogins = logins.filter { belongs($0.origin, to: app) }
+            let siteNever = never.filter { belongs($0.origin, to: app) }
+            let file = folder.appendingPathComponent(hostSnapshotFileName)
+            let keyFile = folder.appendingPathComponent(hostSnapshotKeyName)
+            if siteLogins.isEmpty && siteNever.isEmpty {
+                try? fm.removeItem(at: file)
+                continue
+            }
+            do {
+                try fm.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+                let key: SymmetricKey
+                if let existing = try? Data(contentsOf: keyFile), existing.count == 32 {
+                    key = SymmetricKey(data: existing)
+                } else {
+                    let made = SymmetricKey(size: .bits256)
+                    try made.withUnsafeBytes { Data($0) }.write(to: keyFile, options: .atomic)
+                    try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: keyFile.path)
+                    key = made
+                }
+                let data = try JSONEncoder().encode(PasswordStore.Vault(logins: siteLogins, never: siteNever))
+                guard let sealed = try AES.GCM.seal(data, using: key).combined else { continue }
+                try sealed.write(to: file, options: .atomic)
+                try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+            } catch {
+                NSLog("Tuff: couldn’t update web app passwords for \(app.name): \(error.localizedDescription)")
+            }
+        }
+    }
 
     /// `<host folder>/Password Inbox`.
     static func inboxRoot(hostDataDir: URL) -> URL {
@@ -167,6 +218,13 @@ enum WebAppPasswords {
             MainActor.assumeIsolated { takeIn() }
         }
         takeIn()
+        if PasswordStore.shared.usesKeychain {
+            let logins = PasswordStore.shared.logins
+            let never = PasswordStore.shared.never
+            DispatchQueue.global(qos: .utility).async {
+                syncHostSnapshots(logins: logins, never: never)
+            }
+        }
     }
 
     /// Applies every app's waiting entries to Tuff's vault, and brings over the vaults apps

@@ -32,12 +32,12 @@ struct NeverSave: Codable, Hashable {
 
 /// Saved passwords, per profile (Incognito windows use the main window's, as for bookmarks).
 ///
-/// They are kept encrypted (AES-GCM) in `passwords.sealed`, with the key in `passwords.key`
-/// beside it, readable by this user only. That is Firefox's arrangement without a primary
-/// password. The keychain would protect the key better, but Tuff is signed ad hoc, so the
-/// keychain treats every update as a new app and would ask for the login password after each
-/// one. Showing or exporting passwords in Settings asks for Touch ID or the Mac's password
-/// (`PasswordsPage`).
+/// They are kept encrypted (AES-GCM) in `passwords.sealed`. On Developer ID-signed builds the
+/// encryption key lives in the macOS login Keychain (`VaultKeyStorage`), keeping it off disk and
+/// out of reach of other apps while surviving signed updates without prompts. Ad-hoc builds (local
+/// Debug builds, tests) fall back to `passwords.key` (0600) beside the vault so rebuilds never
+/// trigger login-password prompts. Showing or exporting passwords in Settings asks for Touch ID or
+/// the Mac's password (`PasswordsPage`).
 ///
 /// In a web app the store is Tuff's vault, read-only and cut down to the app's site, and changes
 /// go to Tuff through an inbox (`WebAppPasswords` explains how).
@@ -51,7 +51,8 @@ final class PasswordStore {
 
     @ObservationIgnored private let file: URL
     @ObservationIgnored private let keyFile: URL
-    @ObservationIgnored private lazy var key: SymmetricKey? = loadKey()
+    @ObservationIgnored private let keychain: VaultKeyBackend?
+    @ObservationIgnored private var key: SymmetricKey?
     @ObservationIgnored private let queue = DispatchQueue(label: "tuff.passwords-save")
     /// Set in a web app: the store reads Tuff's vault and never writes it.
     @ObservationIgnored private var webApp: WebAppConfig?
@@ -96,10 +97,15 @@ final class PasswordStore {
         case unreadable
     }
 
-    init(folder: URL = Paths.appSupport) {
+    convenience init(folder: URL = Paths.appSupport) {
+        self.init(folder: folder, keychain: VaultKeyStorage.defaultBackend(for: folder))
+    }
+
+    init(folder: URL, keychain: VaultKeyBackend?) {
         file = folder.appendingPathComponent("passwords.sealed")
         keyFile = folder.appendingPathComponent("passwords.key")
-        switch Self.open(file: file, keyFile: keyFile) {
+        self.keychain = keychain
+        switch Self.open(file: file, keyFile: keyFile, keychain: keychain) {
         case .missing:
             break
         case let .opened(vault, key, dropped):
@@ -124,8 +130,8 @@ final class PasswordStore {
         }
     }
 
-    static func open(file: URL, keyFile: URL) -> Opened {
-        switch openSealed(file: file, keyFile: keyFile, as: Vault.self) {
+    static func open(file: URL, keyFile: URL, keychain: VaultKeyBackend? = nil) -> Opened {
+        switch openSealed(file: file, keyFile: keyFile, keychain: keychain, kind: .passwords, as: Vault.self) {
         case .missing: .missing
         case let .opened(vault, key, dropped): .opened(vault, key, dropped: dropped)
         case .unavailable: .unavailable
@@ -140,10 +146,13 @@ final class PasswordStore {
         case unreadable
     }
 
-    /// Opens a file sealed with the key file beside it, telling a read error that may pass
-    /// (`unavailable`: leave it alone) from one that won't (`unreadable`: no key, the wrong key,
-    /// or damaged). Also used for `AutofillStore`'s file.
-    static func openSealed<Contents: Decodable>(file: URL, keyFile: URL, as type: Contents.Type) -> OpenedFile<Contents> {
+    /// Opens a sealed vault using either its Keychain key (Developer ID builds) or the key file
+    /// beside it, migrating a disk key into the Keychain once it opens the vault. Tells a read
+    /// error that may pass (`unavailable`: leave it alone) from one that won't (`unreadable`: no
+    /// key, the wrong key, or damaged). Also used for `AutofillStore`'s file.
+    static func openSealed<Contents: Decodable>(
+        file: URL, keyFile: URL, keychain: VaultKeyBackend? = nil, kind: VaultKeyKind? = nil, as type: Contents.Type
+    ) -> OpenedFile<Contents> {
         let files = FileManager.default
         let name = file.lastPathComponent
         guard files.fileExists(atPath: file.path) else { return .missing }
@@ -152,29 +161,70 @@ final class PasswordStore {
             NSLog("Tuff: couldn’t read \(name): \(error.localizedDescription)")
             return .unavailable
         }
-        guard files.fileExists(atPath: keyFile.path) else {
+        guard let box = try? AES.GCM.SealedBox(combined: sealed) else {
+            NSLog("Tuff: \(name) is not a valid sealed box")
+            return .unreadable
+        }
+
+        func decode(_ data: Data, key: SymmetricKey) -> OpenedFile<Contents> {
+            let counter = DropCounter()
+            let decoder = JSONDecoder()
+            decoder.userInfo[DropCounter.key] = counter
+            guard let contents = try? decoder.decode(Contents.self, from: data) else {
+                NSLog("Tuff: \(name) opened but couldn’t be read")
+                return .unreadable
+            }
+            return .opened(contents, key, dropped: counter.count)
+        }
+
+        let hasDiskKey = files.fileExists(atPath: keyFile.path)
+        var diskKeyFailed = false
+        if hasDiskKey {
+            let keyData: Data
+            do { keyData = try Data(contentsOf: keyFile) } catch {
+                NSLog("Tuff: couldn’t read \(keyFile.lastPathComponent): \(error.localizedDescription)")
+                return .unavailable
+            }
+            if keyData.count == 32 {
+                let key = SymmetricKey(data: keyData)
+                if let plain = try? AES.GCM.open(box, using: key) {
+                    let result = decode(plain, key: key)
+                    if case .opened = result, let keychain, let kind {
+                        // Migrate the disk key into the Keychain and remove the plaintext key file.
+                        if keychain.save(keyData, kind: kind) {
+                            try? files.removeItem(at: keyFile)
+                        }
+                    }
+                    return result
+                }
+            }
+            diskKeyFailed = true
+        }
+
+        if let keychain, let kind {
+            switch keychain.read(kind: kind) {
+            case .unavailable:
+                return .unavailable
+            case .found(let keyData) where keyData.count == 32:
+                let key = SymmetricKey(data: keyData)
+                if let plain = try? AES.GCM.open(box, using: key) {
+                    let result = decode(plain, key: key)
+                    if case .opened = result, diskKeyFailed {
+                        try? files.removeItem(at: keyFile)
+                    }
+                    return result
+                }
+            case .found, .missing:
+                break
+            }
+        }
+
+        if !hasDiskKey && keychain == nil {
             NSLog("Tuff: \(name) has no \(keyFile.lastPathComponent) beside it")
-            return .unreadable
-        }
-        let keyData: Data
-        do { keyData = try Data(contentsOf: keyFile) } catch {
-            NSLog("Tuff: couldn’t read \(keyFile.lastPathComponent): \(error.localizedDescription)")
-            return .unavailable
-        }
-        guard keyData.count == 32 else { return .unreadable }
-        let key = SymmetricKey(data: keyData)
-        guard let box = try? AES.GCM.SealedBox(combined: sealed), let data = try? AES.GCM.open(box, using: key) else {
+        } else {
             NSLog("Tuff: \(name) doesn’t open with its key")
-            return .unreadable
         }
-        let counter = DropCounter()
-        let decoder = JSONDecoder()
-        decoder.userInfo[DropCounter.key] = counter
-        guard let contents = try? decoder.decode(Contents.self, from: data) else {
-            NSLog("Tuff: \(name) opened but couldn’t be read")
-            return .unreadable
-        }
-        return .opened(contents, key, dropped: counter.count)
+        return .unreadable
     }
 
     /// A web app's view of Tuff's vault (`WebAppPasswords`): read-only, only the app's site.
@@ -182,6 +232,7 @@ final class PasswordStore {
         let host = URL(fileURLWithPath: app.hostDataDir, isDirectory: true)
         file = host.appendingPathComponent("passwords.sealed")
         keyFile = host.appendingPathComponent("passwords.key")
+        keychain = nil
         webApp = app
         readHostVault()
     }
@@ -190,8 +241,23 @@ final class PasswordStore {
     /// site, and lays the app's own changes Tuff hasn't taken in yet over it.
     private func readHostVault() {
         guard let app = webApp else { return }
-        hostStamp = (try? file.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
-        if case let .opened(vault, _, _) = Self.open(file: file, keyFile: keyFile) {
+        let snapshotFile = WebAppPasswords.hostSnapshotFile(for: app)
+        let snapshotKey = WebAppPasswords.hostSnapshotKeyFile(for: app)
+        let opened: Opened
+        let watchedFile: URL
+        if FileManager.default.fileExists(atPath: keyFile.path),
+           case let .opened(vault, key, dropped) = Self.open(file: file, keyFile: keyFile) {
+            opened = .opened(vault, key, dropped: dropped)
+            watchedFile = file
+        } else if case let .opened(vault, key, dropped) = Self.open(file: snapshotFile, keyFile: snapshotKey) {
+            opened = .opened(vault, key, dropped: dropped)
+            watchedFile = snapshotFile
+        } else {
+            opened = .missing
+            watchedFile = FileManager.default.fileExists(atPath: snapshotFile.path) ? snapshotFile : file
+        }
+        hostStamp = (try? watchedFile.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
+        if case let .opened(vault, _, _) = opened {
             logins = vault.logins.filter { WebAppPasswords.belongs($0.origin, to: app) }
             never = vault.never.filter { WebAppPasswords.belongs($0.origin, to: app) }
         } else {
@@ -223,8 +289,9 @@ final class PasswordStore {
     /// In a web app, reads Tuff's vault again if Tuff has written it since. Before each lookup
     /// (a sign-in field getting focus): one look at the file's date.
     private func refreshFromHost() {
-        guard webApp != nil else { return }
-        let stamp = (try? file.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
+        guard let app = webApp else { return }
+        let watchedFile = FileManager.default.fileExists(atPath: keyFile.path) ? file : WebAppPasswords.hostSnapshotFile(for: app)
+        let stamp = (try? watchedFile.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
         if stamp != hostStamp { readHostVault() }
     }
 
@@ -236,13 +303,18 @@ final class PasswordStore {
         DataFile.setAside(file, keepingOriginal: keepingOriginal, stamp: stamp)
         if FileManager.default.fileExists(atPath: keyFile.path) {
             DataFile.setAside(keyFile, keepingOriginal: keepingOriginal, stamp: stamp)
+        } else if let keychain, case .found(let data) = keychain.read(kind: .passwords) {
+            let asideKey = keyFile.deletingLastPathComponent().appendingPathComponent("passwords-unreadable-\(stamp).key")
+            try? data.write(to: asideKey, options: .atomic)
+            try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: asideKey.path)
         }
+        if !keepingOriginal { keychain?.delete(kind: .passwords) }
     }
 
     /// While `unavailable`: opens the file if it can be read now, keeping the changes made since.
     private func reopenIfPossible() -> Bool {
         guard unavailable else { return true }
-        switch Self.open(file: file, keyFile: keyFile) {
+        switch Self.open(file: file, keyFile: keyFile, keychain: keychain) {
         case .unavailable:
             return false
         case let .opened(vault, key, _):
@@ -495,6 +567,17 @@ final class PasswordStore {
 
     // MARK: Disk
 
+    /// The raw 32-byte encryption key for backups, if the vault has one.
+    func exportKeyData() -> Data? {
+        if let key { return key.withUnsafeBytes { Data($0) } }
+        guard FileManager.default.fileExists(atPath: file.path) else { return nil }
+        if let keychain, case .found(let data) = keychain.read(kind: .passwords), data.count == 32 { return data }
+        if let data = try? Data(contentsOf: keyFile), data.count == 32 { return data }
+        return nil
+    }
+
+    var usesKeychain: Bool { keychain != nil }
+
     private func persist() {
         NotificationCenter.default.post(name: Self.didChange, object: self)
         // A web app never writes Tuff's vault; its changes went to the inbox (`forward`).
@@ -503,15 +586,22 @@ final class PasswordStore {
             NSLog("Tuff: passwords.sealed still can’t be read; not saving over it")
             return
         }
-        guard let key, let data = try? JSONEncoder().encode(Vault(logins: logins, never: never)),
+        if key == nil { key = loadKey() }
+        let snapshotLogins = logins
+        let snapshotNever = never
+        guard let key, let data = try? JSONEncoder().encode(Vault(logins: snapshotLogins, never: snapshotNever)),
               let sealed = try? AES.GCM.seal(data, using: key).combined else { return }
         let file = file
+        let syncWebApps = keychain != nil
         queue.async {
             do {
                 try sealed.write(to: file, options: .atomic)
                 try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
             } catch {
                 NSLog("Tuff: couldn't save passwords: \(error.localizedDescription)")
+            }
+            if syncWebApps {
+                WebAppPasswords.syncHostSnapshots(logins: snapshotLogins, never: snapshotNever, hostDataDir: file.deletingLastPathComponent())
             }
         }
     }
@@ -521,11 +611,29 @@ final class PasswordStore {
     func flush() { queue.sync {} }
 
     private func loadKey() -> SymmetricKey? {
-        if let data = try? Data(contentsOf: keyFile), data.count == 32 { return SymmetricKey(data: data) }
+        if let keychain {
+            switch keychain.read(kind: .passwords) {
+            case .found(let data) where data.count == 32:
+                return SymmetricKey(data: data)
+            case .unavailable:
+                return nil
+            case .found, .missing:
+                break
+            }
+        }
+        if let data = try? Data(contentsOf: keyFile), data.count == 32 {
+            if let keychain, keychain.save(data, kind: .passwords) {
+                try? FileManager.default.removeItem(at: keyFile)
+            }
+            return SymmetricKey(data: data)
+        }
         // A sealed file without its key can't be read again; never replace that key.
         if FileManager.default.fileExists(atPath: file.path) { return nil }
         let key = SymmetricKey(size: .bits256)
         let data = key.withUnsafeBytes { Data($0) }
+        if let keychain, keychain.save(data, kind: .passwords) {
+            return key
+        }
         do {
             try data.write(to: keyFile, options: .atomic)
             try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: keyFile.path)

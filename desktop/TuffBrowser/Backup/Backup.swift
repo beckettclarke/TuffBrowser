@@ -378,6 +378,22 @@ enum BackupBuilder {
             }
         }
 
+        // On Developer ID-signed builds the vault keys live in the Keychain instead of on disk;
+        // export them into the backup so restoring on another Mac can open the sealed vaults.
+        if items.contains(.passwords) {
+            let keyPairs: [(sealed: String, key: String, data: Data?)] = [
+                ("passwords.sealed", "passwords.key", PasswordStore.shared.exportKeyData()),
+                (AutofillStore.fileName, AutofillStore.keyName, AutofillStore.shared.exportKeyData()),
+            ]
+            for pair in keyPairs where copied.contains(pair.sealed) && !copied.contains(pair.key) {
+                guard let keyData = pair.data else { continue }
+                let target = files.appendingPathComponent(pair.key)
+                try keyData.write(to: target, options: .atomic)
+                try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: target.path)
+                copied.append(pair.key)
+            }
+        }
+
         try BackupSession.filter(in: files, items: items)
 
         if items.contains(.settings), let data = AppSettings.shared.exportData() {

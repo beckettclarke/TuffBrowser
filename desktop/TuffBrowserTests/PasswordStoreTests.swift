@@ -149,4 +149,94 @@ final class PasswordStoreTests: XCTestCase {
         XCTAssertTrue(PublicSuffix.sameSite("a.example.com", "b.example.com"))
         XCTAssertEqual(ExtensionCookies.registrableDomain(of: "a.b.example.com.au"), "example.com.au")
     }
+
+    func testKeychainBackedVaultKeepsKeysOffDiskAndMigratesLegacyFiles() throws {
+        let keychain = MockVaultKeyBackend()
+
+        // Fresh password and autofill vaults store their keys in Keychain, never on disk.
+        let passwords = PasswordStore(folder: folder, keychain: keychain)
+        passwords.save(origin: "https://bank.example", username: "ada", password: "s3cret", profile: profile)
+        passwords.flush()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: folder.appendingPathComponent("passwords.key").path))
+        XCTAssertEqual(passwords.exportKeyData()?.count, 32)
+
+        let autofill = AutofillStore(folder: folder, keychain: keychain)
+        autofill.save(SavedAddress(profile: profile, name: "Ada", line1: "1 Main St"))
+        autofill.flush()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: folder.appendingPathComponent(AutofillStore.keyName).path))
+        XCTAssertEqual(autofill.exportKeyData()?.count, 32)
+
+        // Reopening reads both vaults using Keychain alone.
+        let reopenedPasswords = PasswordStore(folder: folder, keychain: keychain)
+        XCTAssertEqual(reopenedPasswords.logins.map(\.password), ["s3cret"])
+        let reopenedAutofill = AutofillStore(folder: folder, keychain: keychain)
+        XCTAssertEqual(reopenedAutofill.addresses.map(\.line1), ["1 Main St"])
+
+        // When Keychain is temporarily unavailable (locked), the vault is left intact, never set aside.
+        keychain.unavailableStatus = errSecInteractionNotAllowed
+        let lockedPasswords = PasswordStore(folder: folder, keychain: keychain)
+        XCTAssertTrue(lockedPasswords.unavailable)
+        XCTAssertFalse(lockedPasswords.loadDamaged)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: folder.appendingPathComponent("passwords.sealed").path))
+        let lockedAutofill = AutofillStore(folder: folder, keychain: keychain)
+        XCTAssertTrue(lockedAutofill.unavailable)
+        keychain.unavailableStatus = nil
+
+        // Existing file-key vaults (or a restored backup) migrate their keys into Keychain and delete the key file.
+        let legacyDir = folder.appendingPathComponent("legacy", isDirectory: true)
+        try FileManager.default.createDirectory(at: legacyDir, withIntermediateDirectories: true)
+        let legacyPasswords = PasswordStore(folder: legacyDir, keychain: nil)
+        legacyPasswords.save(origin: "https://legacy.example", username: "bob", password: "old", profile: profile)
+        legacyPasswords.flush()
+        XCTAssertTrue(FileManager.default.fileExists(atPath: legacyDir.appendingPathComponent("passwords.key").path))
+
+        let legacyAutofill = AutofillStore(folder: legacyDir, keychain: nil)
+        legacyAutofill.save(SavedAddress(profile: profile, name: "Bob", line1: "2 Oak Ave"))
+        legacyAutofill.flush()
+        XCTAssertTrue(FileManager.default.fileExists(atPath: legacyDir.appendingPathComponent(AutofillStore.keyName).path))
+
+        let migratedKC = MockVaultKeyBackend()
+        let migratedPasswords = PasswordStore(folder: legacyDir, keychain: migratedKC)
+        XCTAssertEqual(migratedPasswords.logins.map(\.password), ["old"])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: legacyDir.appendingPathComponent("passwords.key").path))
+        let migratedAutofill = AutofillStore(folder: legacyDir, keychain: migratedKC)
+        XCTAssertEqual(migratedAutofill.addresses.map(\.line1), ["2 Oak Ave"])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: legacyDir.appendingPathComponent(AutofillStore.keyName).path))
+
+        // Restoring a backup with a different disk key overrides the old Keychain key and cleans up the disk key.
+        let restoredKey = SymmetricKey(size: .bits256)
+        let restoredKeyData = restoredKey.withUnsafeBytes { Data($0) }
+        try restoredKeyData.write(to: legacyDir.appendingPathComponent("passwords.key"))
+        let restoredVault = PasswordStore.Vault(
+            logins: [SavedLogin(origin: "https://restored.example", username: "carol", password: "new", profile: profile)],
+            never: []
+        )
+        let sealedRestored = try AES.GCM.seal(JSONEncoder().encode(restoredVault), using: restoredKey).combined!
+        try sealedRestored.write(to: legacyDir.appendingPathComponent("passwords.sealed"))
+
+        let afterRestore = PasswordStore(folder: legacyDir, keychain: migratedKC)
+        XCTAssertEqual(afterRestore.logins.map(\.password), ["new"])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: legacyDir.appendingPathComponent("passwords.key").path))
+        XCTAssertEqual(migratedKC.read(kind: .passwords), .found(restoredKeyData))
+    }
+}
+
+private final class MockVaultKeyBackend: VaultKeyBackend {
+    var store: [VaultKeyKind: Data] = [:]
+    var unavailableStatus: OSStatus?
+
+    func read(kind: VaultKeyKind) -> VaultKeyReadResult {
+        if let status = unavailableStatus { return .unavailable(status) }
+        return store[kind].map { .found($0) } ?? .missing
+    }
+
+    func save(_ data: Data, kind: VaultKeyKind) -> Bool {
+        if unavailableStatus != nil { return false }
+        store[kind] = data
+        return true
+    }
+
+    func delete(kind: VaultKeyKind) {
+        store.removeValue(forKey: kind)
+    }
 }
