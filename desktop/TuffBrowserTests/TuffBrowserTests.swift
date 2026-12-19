@@ -402,6 +402,24 @@ final class ExtensionResourceTests: XCTestCase {
         XCTAssertEqual(DownloadManager.persistenceFields(url: web, retryable: true).url, web)
     }
 
+    /// "Clear Finished" leaves downloads that are only waiting (and their part files) alone.
+    func testOnlyFinishedAndFailedDownloadsAreCleared() {
+        func item(_ state: DownloadItem.State) -> DownloadItem {
+            let item = DownloadItem(filename: "file")
+            item.state = state
+            return item
+        }
+        XCTAssertTrue(item(.finished).isClearable)
+        XCTAssertTrue(item(.failed("Server failed")).isClearable)
+        XCTAssertFalse(item(.running).isClearable)
+        XCTAssertFalse(item(.failed(DownloadItem.pausedReason)).isClearable)
+        XCTAssertFalse(item(.failed("Paused when Tuff quit")).isClearable)
+        XCTAssertFalse(item(.failed(DownloadItem.queuedReason)).isClearable)
+        let starting = item(.failed("Server failed"))
+        starting.startPending = true
+        XCTAssertFalse(starting.isClearable)
+    }
+
     /// Clearing a failed download that was replacing a file deletes only its temporary file,
     /// never the user's file at the destination, including after a relaunch from an older list.
     func testClearingFailedOverwriteKeepsOriginalFile() throws {

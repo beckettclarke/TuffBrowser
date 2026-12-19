@@ -1695,11 +1695,12 @@ final class DownloadManager: NSObject {
         }
     }
 
-    /// Takes everything that isn't running off the list: one kind of window's downloads, or
-    /// (nil) all of them; with `since`, only those started since then.
+    /// Takes finished and failed downloads off the list: one kind of window's downloads, or
+    /// (nil) all of them; with `since`, only those started since then. Running, paused and
+    /// queued downloads stay, with their part files: they aren't finished, only waiting.
     func clearFinished(isPrivate: Bool? = nil, since: Date? = nil) {
         let gone = items.filter {
-            $0.state != .running && (isPrivate == nil || $0.isPrivate == isPrivate) && (since == nil || $0.startedAt >= since!)
+            $0.isClearable && (isPrivate == nil || $0.isPrivate == isPrivate) && (since == nil || $0.startedAt >= since!)
         }
         gone.forEach(Self.discardIncompleteFile)
         items.removeAll { item in gone.contains { $0 === item } }

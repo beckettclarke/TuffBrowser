@@ -46,6 +46,8 @@ extension DownloadItem {
 
     var isPaused: Bool { if case .failed(let r) = state { return r == Self.pausedReason || r == "Paused when Tuff quit" }; return false }
     var isQueued: Bool { if case .failed(let r) = state { return r == Self.queuedReason }; return false }
+    /// Finished or failed, and not waiting to carry on: what "Clear Finished" takes away.
+    var isClearable: Bool { state != .running && !isPaused && !isQueued && !startPending && transfer == nil }
 
     /// What sort of file it is, for the downloads page's filters and icons.
     var category: String {
