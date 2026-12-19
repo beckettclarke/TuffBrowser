@@ -138,4 +138,43 @@ final class WindowSessionTests: XCTestCase {
         XCTAssertEqual(restored.selectedTab?.id, workTab.id)
         XCTAssertEqual(restored.currentProfile.id, work.id)
     }
+
+    /// Recovery Mode reads last launch's copy of the session: clearing a profile's history takes
+    /// that profile's closed tabs, archived tabs and closed windows out of it too.
+    func testClearingHistoryScrubsTheRecoveryCopyOfTheSession() throws {
+        let personal = UUID(), work = UUID(), personalSpace = UUID(), workSpace = UUID()
+        func space(_ id: UUID, _ profile: UUID, _ url: String) -> String {
+            #"{"id":"\#(id)","name":"S","icon":"star","colorHex":"red","profile":"\#(profile)","pinned":[],"tabs":[{"id":"\#(UUID())","url":"\#(url)","title":"T"}]}"#
+        }
+        func closed(_ url: String, _ space: UUID, _ profile: UUID?) -> String {
+            let owner = profile.map { #","profileID":"\#($0)""# } ?? ""
+            return #"{"url":"\#(url)","title":"T","spaceID":"\#(space)"\#(owner)}"#
+        }
+        let window = #"{"spaces":[\#(space(UUID(), personal, "https://closed-window.example"))],"currentSpace":0,"sidebarVisible":true}"#
+        let json = #"""
+        {"spaces":[\#(space(personalSpace, personal, "https://open.example")),\#(space(workSpace, work, "https://work.example"))],
+         "currentSpace":0,"sidebarVisible":true,
+         "closedTabs":[\#(closed("https://cleared.example", personalSpace, personal)),\#(closed("https://legacy.example", personalSpace, nil)),\#(closed("https://kept.example", workSpace, work))],
+         "archivedTabs":[{"id":"\#(UUID())","url":"https://archived.example","title":"A","spaceID":"\#(personalSpace)","archivedAt":0,"profileID":"\#(personal)"}],
+         "closedWindows":[\#(window)]}
+        """#
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("session-copy-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: file) }
+        try Data(json.utf8).write(to: file)
+
+        BrowserState.forgetClosedTabs(inSessionCopy: file, profileID: personal)
+        let scrubbed = try JSONDecoder().decode(BrowserState.SessionSnapshot.self, from: Data(contentsOf: file))
+        XCTAssertEqual(scrubbed.closedTabs?.map(\.url.host), ["kept.example"])
+        XCTAssertEqual(scrubbed.archivedTabs?.count, 0)
+        XCTAssertEqual(scrubbed.closedWindows?.count, 0)
+        XCTAssertEqual(scrubbed.spaces.count, 2, "open spaces and tabs stay")
+
+        BrowserState.forgetClosedTabs(inSessionCopy: file, profileID: nil)
+        let cleared = try JSONDecoder().decode(BrowserState.SessionSnapshot.self, from: Data(contentsOf: file))
+        XCTAssertEqual(cleared.closedTabs?.count, 0)
+
+        try Data("{damaged".utf8).write(to: file)
+        BrowserState.forgetClosedTabs(inSessionCopy: file, profileID: personal)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file.path), "a copy that can't be checked goes")
+    }
 }

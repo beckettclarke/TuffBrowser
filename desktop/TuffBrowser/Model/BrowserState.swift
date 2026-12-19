@@ -929,6 +929,41 @@ final class BrowserState {
             state.archivedTabs.removeAll { $0.profileID.map { $0 == profileID } ?? owned.contains($0.spaceID) }
         }
         scheduleSave()
+        guard !isPrivate, !WebAppMode.isActive else { return }
+        let copy = sessionBackupFile
+        Self.sessionWriter.async { Self.forgetClosedTabs(inSessionCopy: copy, profileID: profileID) }
+    }
+
+    /// The copy of last launch's session that Recovery Mode falls back on (`session.backup.json`)
+    /// holds that launch's closed tabs, closed windows and archived tabs. Clearing history takes the
+    /// same ones out of it, or a later recovery would bring cleared pages back. A copy that can't
+    /// be read can't be checked, so it goes.
+    static func forgetClosedTabs(inSessionCopy file: URL, profileID: UUID?) {
+        let fm = FileManager.default
+        guard let data = fm.contents(atPath: file.path) else { return }
+        guard let snapshot = try? JSONDecoder().decode(SessionSnapshot.self, from: data),
+              let scrubbed = try? JSONEncoder().encode(forgettingClosedTabs(in: snapshot, profileID: profileID)) else {
+            try? fm.removeItem(at: file)
+            return
+        }
+        if (try? scrubbed.write(to: file, options: .atomic)) == nil { try? fm.removeItem(at: file) }
+    }
+
+    /// `forgetClosedTabs` applied to a saved session and the windows in it.
+    static func forgettingClosedTabs(in snapshot: SessionSnapshot, profileID: UUID?) -> SessionSnapshot {
+        var saved = snapshot
+        if let profileID {
+            let owned = Set(saved.spaces.filter { $0.profile == profileID }.map(\.id))
+            saved.closedWindows = saved.closedWindows?.compactMap { ClosedWindow($0).removing(profileID, spacesTo: nil)?.snapshot }
+            saved.closedTabs?.removeAll { $0.profileID.map { $0 == profileID } ?? owned.contains($0.spaceID) }
+            saved.archivedTabs?.removeAll { $0.profileID.map { $0 == profileID } ?? owned.contains($0.spaceID) }
+        } else {
+            saved.closedWindows = saved.closedWindows.map { _ in [] }
+            saved.closedTabs = saved.closedTabs.map { _ in [] }
+            saved.archivedTabs = saved.archivedTabs.map { _ in [] }
+        }
+        saved.windows = saved.windows?.map { forgettingClosedTabs(in: $0, profileID: profileID) }
+        return saved
     }
 
     /// Opens the History page in a new tab, or goes to the tab already showing it in this space.
