@@ -946,16 +946,13 @@ struct LayoutPage: View {
             }
             .settingsAnchor("Tab layout", radius: 14, inset: 0)
 
+            TabAreaPicker()
+                .settingsAnchor("Tab area", radius: 14, inset: 0)
+
             SettingsGroup {
                 SettingsRow(title: "Incognito windows", symbol: "eyeglasses") {
                     TuffSegmented(selection: $settings.tabs.incognitoLayout, options: TabLayout.allCases) { $0.label }
                 }
-                SwitchRow(
-                    title: "Unified tab area",
-                    detail: "No separate pinned section.",
-                    symbol: "rectangle.stack",
-                    isOn: $settings.tabs.unifiedTabArea
-                )
                 SwitchRow(
                     title: "Always show close buttons",
                     detail: "Otherwise they appear on hover.",

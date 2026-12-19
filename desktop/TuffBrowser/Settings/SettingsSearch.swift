@@ -226,8 +226,8 @@ enum SettingsSearch {
         // Layout
         .row("Tab layout", .layout, in: nil, named: "Tab position", "vertical horizontal tabs sidebar top tab bar layout main browsing"),
         .row("Incognito windows", .layout, in: nil, named: "Tab position in Incognito", "private vertical horizontal tabs layout incognito"),
-        .row("Unified tab area", .layout, in: nil,
-             "disable pinned tabs hide pinned section unified tab area chrome folders today tabs"),
+        .row("Tab area", .layout, in: nil, named: "Unified or sectioned tabs",
+             "unified sectioned tab area disable pinned tabs hide pinned section favourites favorites pins chrome firefox arc zen folders today tabs"),
         .row("Always show close buttons", .layout, in: nil, "x tabs close button hover"),
         .row("Side", .layout, in: "Sidebar", named: "Sidebar position", "left right side position sidebar"),
         .row("Width", .layout, in: "Sidebar", named: "Sidebar width", "size wide narrow"),

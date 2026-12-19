@@ -806,17 +806,12 @@ private struct TabsChoice: View {
                         withAnimation(Motion.snappy) { settings.tabs.layout = layout }
                     } preview: {
                         LayoutPreview(layout: layout, running: selected)
-                            .frame(height: 132)
+                            .frame(height: 112)
                     }
                 }
             }
+            TabAreaPicker()
             SettingsGroup {
-                SwitchRow(
-                    title: "Unified tab area",
-                    detail: "No separate pinned section — mix folders and tabs together.",
-                    symbol: "rectangle.stack",
-                    isOn: $settings.tabs.unifiedTabArea
-                )
                 // What goes with the layout picked: which side the sidebar is on, or horizontal strip options.
                 if settings.tabs.layout == .vertical {
                     SettingsRow(title: "Sidebar on the", symbol: settings.tabs.sidebarSide.symbol) {
@@ -833,6 +828,197 @@ private struct TabsChoice: View {
                 }
             }
         }
+    }
+}
+
+/// The two ways a space's tabs can be arranged (`unifiedTabArea`): favourites, a pinned
+/// section and today's tabs, as in Arc and Zen, or one list of tabs and folders, as in
+/// Chrome and Firefox.
+enum TabAreaStyle: CaseIterable, Identifiable {
+    case sectioned, unified
+    var id: Self { self }
+    var isUnified: Bool { self == .unified }
+    var label: String { isUnified ? "Unified" : "Sectioned" }
+    var detail: String { isUnified ? "Pins and Tabs" : "Pins, Favourites and Tabs" }
+    var symbol: String { isUnified ? "rectangle.stack" : "rectangle.split.1x2" }
+    /// Browsers that work this way, as `BrowserSource` ids, with the names shown.
+    var browsers: [(id: String, name: String)] {
+        isUnified ? [("chrome", "Chrome"), ("firefox", "Firefox")] : [("arc", "Arc"), ("zen", "Zen")]
+    }
+}
+
+/// Unified or sectioned tabs as two tiles, each with a drawing of the sidebar and the
+/// browsers it's like. Used by onboarding and Settings → Layout.
+struct TabAreaPicker: View {
+    @Environment(AppSettings.self) private var settings
+
+    var body: some View {
+        HStack(spacing: 14) {
+            ForEach(TabAreaStyle.allCases) { style in
+                TabAreaTile(style: style, selected: settings.tabs.unifiedTabArea == style.isUnified) {
+                    withAnimation(Motion.snappy) { settings.tabs.unifiedTabArea = style.isUnified }
+                }
+            }
+        }
+    }
+}
+
+private struct TabAreaTile: View {
+    @Environment(\.accent) private var accent
+    let style: TabAreaStyle
+    let selected: Bool
+    let action: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
+        Button(action: action) {
+            HStack(spacing: 10) {
+                TabAreaPreview(style: style)
+                    .frame(width: 64, height: 70)
+                    .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 6) {
+                        Image(systemName: style.symbol).font(.system(size: 11.5, weight: .semibold))
+                        Text(style.label).font(.system(size: 13, weight: selected ? .semibold : .medium))
+                    }
+                    .foregroundStyle(.primary.opacity(selected ? 0.95 : 0.65))
+                    Text(style.detail)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.primary.opacity(0.55))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
+                    HStack(spacing: 4) {
+                        Text("Like")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.primary.opacity(0.45))
+                        ForEach(style.browsers, id: \.id) { browser in
+                            BrowserBadge(id: browser.id, name: browser.name)
+                                .fixedSize()
+                        }
+                    }
+                    .padding(.top, 2)
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(8)
+            .background(shape.fill(.primary.opacity(selected ? 0.08 : (hovering ? 0.06 : 0.035))))
+            .overlay(shape.strokeBorder(selected ? accent : .primary.opacity(0.08), lineWidth: selected ? 2 : 0.5))
+            .contentShape(shape)
+        }
+        .buttonStyle(SquishButtonStyle(scale: 0.98))
+        .onHover { hovering = $0 }
+        .animation(Motion.quick, value: hovering)
+        .animation(Motion.snappy, value: selected)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("\(style.label): \(style.detail), like \(style.browsers.map(\.name).joined(separator: " and "))")
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+}
+
+/// A browser's name in a capsule, with its app icon when it's installed.
+private struct BrowserBadge: View {
+    let id: String
+    let name: String
+
+    /// Looked up once: finding an app by bundle ID asks Launch Services.
+    @MainActor private static let icons: [String: NSImage] = {
+        var icons: [String: NSImage] = [:]
+        for source in BrowserImporter.known where ["chrome", "firefox", "arc", "zen"].contains(source.id) {
+            if source.appURL != nil { icons[source.id] = source.icon }
+        }
+        return icons
+    }()
+
+    var body: some View {
+        HStack(spacing: 3) {
+            if let icon = Self.icons[id] {
+                Image(nsImage: icon).resizable().interpolation(.high).frame(width: 13, height: 13)
+            }
+            Text(name).font(.system(size: 11, weight: .medium))
+        }
+        .foregroundStyle(.primary.opacity(0.8))
+        .padding(.leading, Self.icons[id] == nil ? 7 : 3)
+        .padding(.trailing, 7)
+        .frame(height: 18)
+        .background(Capsule().fill(.primary.opacity(0.07)))
+    }
+}
+
+/// A sidebar drawn small: favourites, then either a pinned section above a divider and
+/// today's tabs, or one list of tabs and folders.
+private struct TabAreaPreview: View {
+    @Environment(BrowserState.self) private var state
+    let style: TabAreaStyle
+
+    private static let folderBlue = Color(red: 0.25, green: 0.56, blue: 0.98)
+
+    var body: some View {
+        let palette = MiniPalette(state.baseTint)
+        ZStack(alignment: .topLeading) {
+            palette.tint
+            LinearGradient(colors: [.white.opacity(0.07), .clear], startPoint: .top, endPoint: .bottom)
+            VStack(alignment: .leading, spacing: 4) {
+                // Favourites: a row of icon tiles.
+                HStack(spacing: 3) {
+                    ForEach(0..<3, id: \.self) { i in
+                        RoundedRectangle(cornerRadius: 3, style: .continuous)
+                            .fill(palette.ink.opacity(0.1))
+                            .frame(height: 12)
+                            .overlay {
+                                RoundedRectangle(cornerRadius: 1.5, style: .continuous)
+                                    .fill(MiniPalette.pages[i + 1])
+                                    .frame(width: 5, height: 5)
+                            }
+                    }
+                }
+                VStack(alignment: .leading, spacing: 2.5) {
+                    if style.isUnified {
+                        row(0, palette, width: 30, selected: true)
+                        row(1, palette, width: 22, folder: true)
+                        row(2, palette, width: 34)
+                        row(3, palette, width: 20)
+                    } else {
+                        row(0, palette, width: 30)
+                        row(1, palette, width: 22)
+                        Rectangle()
+                            .fill(palette.ink.opacity(0.2))
+                            .frame(height: 1)
+                            .padding(.horizontal, 2)
+                            .padding(.vertical, 1)
+                        row(2, palette, width: 34, selected: true)
+                        row(3, palette, width: 20)
+                    }
+                }
+            }
+            .padding(.horizontal, 6)
+            .padding(.top, 6)
+        }
+    }
+
+    private func row(_ i: Int, _ palette: MiniPalette, width: CGFloat, selected: Bool = false, folder: Bool = false) -> some View {
+        HStack(spacing: 4) {
+            if folder {
+                Image(systemName: "folder.fill")
+                    .font(.system(size: 6.5, weight: .semibold))
+                    .foregroundStyle(Self.folderBlue)
+                    .frame(width: 7, height: 7)
+            } else {
+                RoundedRectangle(cornerRadius: 1.5, style: .continuous)
+                    .fill(MiniPalette.pages[i])
+                    .frame(width: 7, height: 7)
+            }
+            Capsule()
+                .fill(palette.ink.opacity(selected ? 0.6 : 0.32))
+                .frame(width: min(width, 26), height: 3)
+        }
+        .padding(.horizontal, 4)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(height: 10)
+        .background(
+            RoundedRectangle(cornerRadius: 3.5, style: .continuous)
+                .fill(palette.ink.opacity(selected ? 0.16 : 0))
+        )
     }
 }
 
