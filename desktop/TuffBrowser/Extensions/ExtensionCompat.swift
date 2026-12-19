@@ -35,8 +35,9 @@ enum ExtensionCompat {
     /// Records which revision of `patch` an installed extension has had applied. Bump `level`
     /// whenever `patch` learns to hook the shim in somewhere new, so extensions installed by
     /// an older build are brought up to date the next time they load.
+    /// 7: web-accessible paths written `./main.js` are rewritten as `main.js`.
     private static let markerName = "__tuff_compat.level"
-    private static let level = "6"
+    private static let level = "7"
 
     /// The hidden page that opens WebSockets for an extension's service worker (see the shim).
     static let socketRelayPage = "__tuff_socket.html"
@@ -152,6 +153,14 @@ enum ExtensionCompat {
         return resolved
     }
 
+    /// A manifest path as WebKit matches it against a request: no leading `/`, no `.` segments.
+    /// Chrome takes `./main.js` in `content_scripts` as `main.js`, but WebKit compares
+    /// `web_accessible_resources` with the request's path as written, so `./main.js` there never
+    /// matches the `main.js` a page asks for.
+    static func packagePath(_ path: String) -> String {
+        path.split(separator: "/", omittingEmptySubsequences: true).filter { $0 != "." }.joined(separator: "/")
+    }
+
     static func patch(extensionAt root: URL) {
         #if DEBUG
         if ProcessInfo.processInfo.environment["TUFF_NO_COMPAT"] != nil { return }
@@ -232,8 +241,8 @@ enum ExtensionCompat {
                 }
                 let matches = entries[index]["matches"] as? [String] ?? []
                 let userScripts = rawScripts.filter { !$0.hasSuffix(shimName) && !$0.hasSuffix(contentScriptShimName) }
-                let normalizedJS = userScripts.map { $0.hasPrefix("/") ? String($0.dropFirst()) : $0 }
-                let normalizedCSS = rawStyles.map { $0.hasPrefix("/") ? String($0.dropFirst()) : $0 }
+                let normalizedJS = userScripts.map(packagePath)
+                let normalizedCSS = rawStyles.map(packagePath)
                 let allUserFiles = normalizedJS + normalizedCSS
                 var payloadBytes = 0
                 var allFilesExist = !allUserFiles.isEmpty && !matches.isEmpty
@@ -275,6 +284,21 @@ enum ExtensionCompat {
                 }
             }
             manifest["content_scripts"] = entries
+        }
+
+        // Web-accessible paths with `.` segments never match (see `packagePath`). Earlier builds
+        // wrote the lazy loader's own entries that way, so this also repairs those.
+        func dotted(_ path: String) -> Bool { path.split(separator: "/").contains(".") }
+        if var war = manifest["web_accessible_resources"] as? [[String: Any]] {
+            for index in war.indices {
+                guard let resources = war[index]["resources"] as? [String], resources.contains(where: dotted) else { continue }
+                war[index]["resources"] = resources.map { dotted($0) ? packagePath($0) : $0 }
+                changed = true
+            }
+            manifest["web_accessible_resources"] = war
+        } else if let war = manifest["web_accessible_resources"] as? [String], war.contains(where: dotted) {
+            manifest["web_accessible_resources"] = war.map { dotted($0) ? packagePath($0) : $0 }
+            changed = true
         }
 
         if !lazyWebAccessible.isEmpty {

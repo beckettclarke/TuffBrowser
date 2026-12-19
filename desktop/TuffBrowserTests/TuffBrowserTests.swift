@@ -2369,6 +2369,47 @@ final class ExtensionStartupShimTests: XCTestCase {
         XCTAssertEqual(war, ["existing.png", ExtensionCompat.contentScriptShimName, "js/big.js"])
     }
 
+    /// Material Icons for GitHub lists `./main.js`: WebKit never matched that against `main.js`,
+    /// so the lazy loader's request for it failed and the extension did nothing.
+    func testPatchLazyLoaderDropsDotSegmentsFromWebAccessiblePaths() throws {
+        let largeJS = String(repeating: "var z = 3;\n", count: 4000)
+        let directory = try makeDirectory([
+            "manifest.json": #"""
+            {
+              "manifest_version": 3,
+              "content_scripts": [
+                { "matches": ["*://github.com/*"], "js": ["./main.js"], "css": ["./styles.css"] }
+              ],
+              "web_accessible_resources": [
+                { "resources": ["./icons/*.svg"], "matches": ["*://github.com/*"] }
+              ]
+            }
+            """#,
+            "main.js": largeJS,
+            "styles.css": "a {}\n",
+        ])
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        ExtensionCompat.patch(extensionAt: directory)
+        let manifestURL = directory.appendingPathComponent("manifest.json")
+        func resources() throws -> [[String]] {
+            let manifest = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: manifestURL)) as? [String: Any])
+            let war = try XCTUnwrap(manifest["web_accessible_resources"] as? [[String: Any]])
+            return war.map { $0["resources"] as? [String] ?? [] }
+        }
+        XCTAssertEqual(try resources(), [["icons/*.svg"], [ExtensionCompat.contentScriptShimName, "main.js", "styles.css"]])
+
+        // An install patched by an older build (loader in place, `./` paths left in) is repaired.
+        var manifest = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: manifestURL)) as? [String: Any])
+        manifest["web_accessible_resources"] = [
+            ["resources": [ExtensionCompat.contentScriptShimName, "./main.js", "./styles.css"], "matches": ["*://github.com/*"]],
+        ]
+        try JSONSerialization.data(withJSONObject: manifest).write(to: manifestURL)
+        try "6".write(to: directory.appendingPathComponent("__tuff_compat.level"), atomically: true, encoding: .utf8)
+        ExtensionCompat.refresh(extensionAt: directory)
+        XCTAssertEqual(try resources(), [[ExtensionCompat.contentScriptShimName, "main.js", "styles.css"]])
+    }
+
     func testContentScriptShimMatchesFullShimsNonPrivilegedFixes() throws {
         func observed(_ shim: String) throws -> [String: Any] {
             let context = try XCTUnwrap(JSContext())
