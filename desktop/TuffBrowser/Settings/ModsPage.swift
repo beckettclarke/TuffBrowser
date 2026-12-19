@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 // MARK: - Mods
 
@@ -463,58 +464,604 @@ private struct LinkRoutingDetail: View {
     private let router = LinkRouter.shared
     private let browser = BrowserState.shared
 
+    @State private var apps: [RoutableApp] = []
+    @State private var newApp = ""
+    @State private var newHost = ""
+    @State private var newSpaceID: UUID?
+    @State private var editingID: UUID?
+
+    @State private var testApp = ""
+    @State private var testURL = ""
+
+    private var effectiveNewSpaceID: UUID? {
+        if let newSpaceID, browser.spaces.contains(where: { $0.id == newSpaceID }) { return newSpaceID }
+        return browser.spaces.first(where: { $0.id == browser.currentSpace.id })?.id ?? browser.spaces.first?.id
+    }
+
+    private var canAdd: Bool {
+        (!newApp.trimmed.isEmpty || !newHost.trimmed.isEmpty) && effectiveNewSpaceID != nil
+    }
+
     var body: some View {
         SettingsGroup(
-            footer: "Route external links from other apps (like Slack or Mail) or matching hosts (like *.figma.com) into a specific space automatically."
+            title: "New rule",
+            footer: "Match by app, by website, or both. Domains like figma.com match subdomains too; add a path like github.com/org/* to narrow further."
         ) {
-            SettingsRow(
-                title: "Routing rules",
-                detail: router.rules.isEmpty ? "No rules yet. Add a rule for any space." : "\(router.rules.count) \(router.rules.count == 1 ? "rule" : "rules") active."
-            ) {
-                Menu("Add Rule…") {
-                    ForEach(browser.spaces) { space in
-                        Button {
-                            addRule(for: space)
-                        } label: {
-                            Label("Open in \(space.name)", systemImage: space.icon)
-                        }
-                    }
-                }
-                .menuStyle(.borderlessButton)
-                .fixedSize()
-                .disabled(browser.spaces.isEmpty)
+            SettingsRow(title: "From app", detail: "Which app the link is opened from.") {
+                AppPickerMenu(selection: $newApp, apps: apps, onPickedExternalApp: registerApp)
             }
+            SettingsRow(title: "Link matches", detail: "Host or path — leave blank for any link.") {
+                TuffTextField(placeholder: "figma.com or github.com/org/*", text: $newHost, width: 250, monospaced: true, onSubmit: addRule)
+            }
+            SettingsRow(title: "Open in space") {
+                HStack(spacing: 8) {
+                    SpacePickerMenu(
+                        selection: Binding(
+                            get: { effectiveNewSpaceID },
+                            set: { newSpaceID = $0 }
+                        ),
+                        spaces: browser.spaces
+                    )
+                    Button("Add Rule", action: addRule)
+                        .buttonStyle(TuffButtonStyle(kind: .prominent))
+                        .disabled(!canAdd)
+                }
+            }
+        }
+        .onAppear {
+            if newSpaceID == nil { newSpaceID = browser.currentSpace.id }
+        }
+        .task {
+            if apps.isEmpty {
+                apps = await Task.detached(priority: .userInitiated) { LinkRouter.discoverApps() }.value
+            }
+        }
 
-            ForEach(router.rules) { rule in
-                let spaceName = browser.spaces.first(where: { $0.id == rule.spaceID })?.name ?? "Deleted Space"
-                SettingsRow(title: "\(rule.summary) → \(spaceName)", detail: rule.enabled ? "Active" : "Paused") {
-                    HStack(spacing: 6) {
-                        Button(rule.enabled ? "Pause" : "Enable") { router.toggle(id: rule.id) }
-                            .buttonStyle(TuffButtonStyle())
-                        Button("Remove") { router.remove(id: rule.id) }
-                            .buttonStyle(TuffButtonStyle(kind: .destructive))
+        SettingsGroup(
+            title: "Rules",
+            footer: router.rules.isEmpty ? nil : "Checked from top to bottom — the first matching enabled rule wins. Click a rule to edit it."
+        ) {
+            if router.rules.isEmpty {
+                VStack(spacing: 6) {
+                    Image(systemName: "arrow.triangle.branch")
+                        .font(.system(size: 20, weight: .medium))
+                        .foregroundStyle(.primary.opacity(0.28))
+                    Text("No routing rules yet")
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundStyle(.primary.opacity(0.55))
+                    Text("Add a rule above to send links from apps like Slack or Mail, or sites like figma.com, straight to a space.")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.primary.opacity(0.4))
+                        .multilineTextAlignment(.center)
+                        .frame(maxWidth: 360)
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 22)
+                .padding(.horizontal, 16)
+            } else {
+                ForEach(Array(router.rules.enumerated()), id: \.element.id) { index, rule in
+                    LinkRuleRow(
+                        rule: rule,
+                        index: index,
+                        count: router.rules.count,
+                        spaces: browser.spaces,
+                        apps: apps,
+                        isEditing: editingID == rule.id,
+                        onToggleEdit: {
+                            withAnimation(Motion.snappy) {
+                                editingID = editingID == rule.id ? nil : rule.id
+                            }
+                        },
+                        onToggleEnabled: {
+                            withAnimation(Motion.snappy) { router.toggle(id: rule.id) }
+                        },
+                        onMoveUp: {
+                            withAnimation(Motion.snappy) { router.move(from: index, to: index - 1) }
+                        },
+                        onMoveDown: {
+                            withAnimation(Motion.snappy) { router.move(from: index, to: index + 1) }
+                        },
+                        onSave: { updated in
+                            withAnimation(Motion.snappy) {
+                                router.update(updated)
+                                editingID = nil
+                            }
+                        },
+                        onDelete: {
+                            withAnimation(Motion.snappy) {
+                                if editingID == rule.id { editingID = nil }
+                                router.remove(id: rule.id)
+                            }
+                        },
+                        onPickedExternalApp: registerApp
+                    )
+                }
+            }
+        }
+
+        if !router.rules.isEmpty {
+            SettingsGroup(title: "Test a link") {
+                HStack(spacing: 8) {
+                    AppPickerMenu(selection: $testApp, apps: apps, allowCustom: false, onPickedExternalApp: registerApp)
+                    TuffTextField(placeholder: "https://figma.com/file/123", text: $testURL, width: nil, monospaced: true)
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+
+                if let testOutcome = evaluateTest() {
+                    HStack(spacing: 8) {
+                        if let matched = testOutcome.rule {
+                            Image(systemName: "checkmark.circle.fill")
+                                .font(.system(size: 13))
+                                .foregroundStyle(.green)
+                            Text("Matches rule #\(testOutcome.ruleIndex + 1)")
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(.primary.opacity(0.75))
+                            Image(systemName: "arrow.right")
+                                .font(.system(size: 9.5, weight: .bold))
+                                .foregroundStyle(.primary.opacity(0.35))
+                            SpacePill(space: browser.spaces.first { $0.id == matched.spaceID })
+                        } else {
+                            Image(systemName: "minus.circle")
+                                .font(.system(size: 13))
+                                .foregroundStyle(.primary.opacity(0.4))
+                            Text("No rule matches — opens in your current space.")
+                                .font(.system(size: 12))
+                                .foregroundStyle(.primary.opacity(0.5))
+                        }
+                        Spacer(minLength: 0)
                     }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 9)
                 }
             }
         }
     }
 
-    private func addRule(for space: Space) {
-        Task { @MainActor in
-            let prompt = Prompt(
-                host: .settings,
-                symbol: "arrow.triangle.branch",
-                title: "Route links to \(space.name)",
-                message: "Fill in a sending app, a host pattern, or both.",
-                confirmTitle: "Add Rule",
-                fields: [
-                    Prompt.Field(placeholder: "Sending app (optional, e.g. Slack)", text: ""),
-                    Prompt.Field(placeholder: "Host pattern (optional, e.g. *.figma.com)", text: ""),
-                ]
-            )
-            let result = await PromptPresenter.ask(prompt)
-            guard result.confirmed, result.fields.count >= 2 else { return }
-            router.add(LinkRouteRule(sourceApp: result.fields[0].trimmed, hostPattern: result.fields[1].trimmed, spaceID: space.id))
+    private func addRule() {
+        guard canAdd, let spaceID = effectiveNewSpaceID else { return }
+        withAnimation(Motion.snappy) {
+            router.add(LinkRouteRule(sourceApp: newApp, hostPattern: newHost, spaceID: spaceID))
+            newApp = ""
+            newHost = ""
+        }
+    }
+
+    private func registerApp(_ app: RoutableApp) {
+        if !apps.contains(where: { $0.id == app.id }) {
+            apps.append(app)
+            apps.sort { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+        }
+    }
+
+    private func evaluateTest() -> (rule: LinkRouteRule?, ruleIndex: Int)? {
+        let rawURL = testURL.trimmed
+        let rawApp = testApp.trimmed
+        guard !rawURL.isEmpty || !rawApp.isEmpty else { return nil }
+        let candidate = rawURL.isEmpty ? "https://example.com/" : (rawURL.contains("://") ? rawURL : "https://" + rawURL)
+        guard let url = URL(string: candidate) else { return (nil, 0) }
+        let matchedApp = apps.first { $0.name.caseInsensitiveCompare(rawApp) == .orderedSame || $0.bundleID.caseInsensitiveCompare(rawApp) == .orderedSame }
+        let rule = router.matchingRule(
+            for: url,
+            sourceAppBundleID: matchedApp?.bundleID,
+            sourceAppName: rawApp.isEmpty ? nil : rawApp
+        )
+        let idx = rule.flatMap { r in router.rules.firstIndex(where: { $0.id == r.id }) } ?? 0
+        return (rule, idx)
+    }
+}
+
+private struct LinkRuleRow: View {
+    let rule: LinkRouteRule
+    let index: Int
+    let count: Int
+    let spaces: [Space]
+    let apps: [RoutableApp]
+    let isEditing: Bool
+    let onToggleEdit: () -> Void
+    let onToggleEnabled: () -> Void
+    let onMoveUp: () -> Void
+    let onMoveDown: () -> Void
+    let onSave: (LinkRouteRule) -> Void
+    let onDelete: () -> Void
+    let onPickedExternalApp: (RoutableApp) -> Void
+
+    @State private var hovering = false
+    @State private var draftApp = ""
+    @State private var draftHost = ""
+    @State private var draftSpaceID: UUID?
+
+    private var destinationSpace: Space? {
+        spaces.first { $0.id == rule.spaceID }
+    }
+
+    private var canSave: Bool {
+        (!draftApp.trimmed.isEmpty || !draftHost.trimmed.isEmpty) && draftSpaceID != nil
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 12) {
+                RuleSourceIcon(sourceApp: rule.sourceApp, apps: apps, enabled: rule.enabled)
+
+                VStack(alignment: .leading, spacing: 4) {
+                    conditionLine
+                    HStack(spacing: 6) {
+                        Image(systemName: "arrow.right")
+                            .font(.system(size: 9, weight: .bold))
+                            .foregroundStyle(.primary.opacity(0.35))
+                        SpacePill(space: destinationSpace)
+                        if !rule.enabled {
+                            Text("Paused")
+                                .font(.system(size: 10.5, weight: .medium))
+                                .foregroundStyle(.primary.opacity(0.4))
+                        }
+                    }
+                }
+                .opacity(rule.enabled ? 1 : 0.55)
+
+                Spacer(minLength: 8)
+
+                if count > 1 {
+                    HStack(spacing: 0) {
+                        IconButton(symbol: "chevron.up", size: 10, side: 22, help: "Move Up", disabled: index == 0, action: onMoveUp)
+                        IconButton(symbol: "chevron.down", size: 10, side: 22, help: "Move Down", disabled: index == count - 1, action: onMoveDown)
+                    }
+                }
+
+                TuffSwitch(isOn: Binding(get: { rule.enabled }, set: { _ in onToggleEnabled() }))
+
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 10, weight: .bold))
+                    .foregroundStyle(.primary.opacity(hovering || isEditing ? 0.65 : 0.35))
+                    .rotationEffect(.degrees(isEditing ? 180 : 0))
+                    .frame(width: 14)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+            .background(Rectangle().fill(.primary.opacity(hovering && !isEditing ? 0.05 : 0)))
+            .contentShape(Rectangle())
+            .onTapGesture {
+                loadDraft()
+                onToggleEdit()
+            }
+            .onHover { hovering = $0 }
+            .animation(Motion.quick, value: hovering)
+
+            if isEditing {
+                VStack(spacing: 10) {
+                    Rectangle().fill(.primary.opacity(0.07)).frame(height: 0.5)
+
+                    HStack(spacing: 10) {
+                        Text("From app")
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(.primary.opacity(0.6))
+                            .frame(width: 86, alignment: .leading)
+                        AppPickerMenu(selection: $draftApp, apps: apps, onPickedExternalApp: onPickedExternalApp)
+                        Spacer(minLength: 0)
+                    }
+
+                    HStack(spacing: 10) {
+                        Text("Link matches")
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(.primary.opacity(0.6))
+                            .frame(width: 86, alignment: .leading)
+                        TuffTextField(placeholder: "Any URL (e.g. figma.com)", text: $draftHost, width: nil, monospaced: true, onSubmit: commit)
+                    }
+
+                    HStack(spacing: 10) {
+                        Text("Open in")
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(.primary.opacity(0.6))
+                            .frame(width: 86, alignment: .leading)
+                        SpacePickerMenu(selection: $draftSpaceID, spaces: spaces)
+                        Spacer(minLength: 0)
+                    }
+
+                    HStack(spacing: 8) {
+                        Button("Delete", action: onDelete)
+                            .buttonStyle(TuffButtonStyle(kind: .destructive))
+                        Spacer()
+                        Button("Cancel", action: onToggleEdit)
+                            .buttonStyle(TuffButtonStyle())
+                        Button("Save", action: commit)
+                            .buttonStyle(TuffButtonStyle(kind: .prominent))
+                            .disabled(!canSave)
+                    }
+                    .padding(.top, 2)
+                }
+                .padding(.horizontal, 14)
+                .padding(.bottom, 12)
+                .background(.primary.opacity(0.025))
+                .transition(.opacity)
+            }
+        }
+        .onChange(of: isEditing) { _, editing in
+            if editing { loadDraft() }
+        }
+    }
+
+    @ViewBuilder
+    private var conditionLine: some View {
+        let app = rule.sourceApp.trimmed
+        let host = rule.hostPattern.trimmed
+        HStack(spacing: 6) {
+            if !app.isEmpty {
+                Text(app)
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(.primary.opacity(0.92))
+                    .lineLimit(1)
+            }
+            if !app.isEmpty && !host.isEmpty {
+                Text("·")
+                    .font(.system(size: 12, weight: .bold))
+                    .foregroundStyle(.primary.opacity(0.35))
+            }
+            if !host.isEmpty {
+                Text(host)
+                    .font(.system(size: 12.5, weight: app.isEmpty ? .semibold : .medium, design: .monospaced))
+                    .foregroundStyle(.primary.opacity(app.isEmpty ? 0.92 : 0.72))
+                    .lineLimit(1)
+            } else if !app.isEmpty {
+                Text("any link")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(.primary.opacity(0.42))
+            }
+        }
+    }
+
+    private func loadDraft() {
+        draftApp = rule.sourceApp
+        draftHost = rule.hostPattern
+        draftSpaceID = spaces.contains(where: { $0.id == rule.spaceID }) ? rule.spaceID : spaces.first?.id
+    }
+
+    private func commit() {
+        guard canSave, let spaceID = draftSpaceID else { return }
+        var updated = rule
+        updated.sourceApp = draftApp
+        updated.hostPattern = draftHost
+        updated.spaceID = spaceID
+        onSave(updated)
+    }
+}
+
+private struct RuleSourceIcon: View {
+    let sourceApp: String
+    let apps: [RoutableApp]
+    let enabled: Bool
+    @Environment(\.accent) private var accent
+
+    var body: some View {
+        Group {
+            if let icon = LinkRouter.appIcon(for: sourceApp, in: apps, side: 24) {
+                Image(nsImage: icon)
+                    .resizable()
+                    .interpolation(.high)
+                    .aspectRatio(contentMode: .fit)
+                    .frame(width: 24, height: 24)
+            } else {
+                Image(systemName: sourceApp.trimmed.isEmpty ? "globe" : "app.dashed")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(accent)
+            }
+        }
+        .frame(width: 32, height: 32)
+        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(.primary.opacity(0.06)))
+        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(.primary.opacity(0.07), lineWidth: 0.5))
+        .saturation(enabled ? 1 : 0)
+        .opacity(enabled ? 1 : 0.55)
+    }
+}
+
+private struct AppPickerMenu: View {
+    @Binding var selection: String
+    let apps: [RoutableApp]
+    var allowCustom = true
+    let onPickedExternalApp: (RoutableApp) -> Void
+
+    @State private var hovering = false
+    @State private var customMode = false
+
+    private var runningApps: [RoutableApp] { apps.filter(\.isRunning) }
+
+    var body: some View {
+        if customMode {
+            HStack(spacing: 6) {
+                TuffTextField(placeholder: "App name or bundle ID", text: $selection, width: 175)
+                IconButton(symbol: "list.bullet", size: 11, side: 26, help: "Choose from installed apps") {
+                    customMode = false
+                }
+            }
+        } else {
+            Menu {
+                Button {
+                    selection = ""
+                } label: {
+                    Label("Any app", systemImage: "app.dashed")
+                }
+
+                if !runningApps.isEmpty {
+                    Divider()
+                    Section("Running") {
+                        ForEach(runningApps) { app in
+                            Button {
+                                selection = app.name
+                            } label: {
+                                Label {
+                                    Text(app.name)
+                                } icon: {
+                                    Image(nsImage: app.menuIcon)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if !apps.isEmpty {
+                    Divider()
+                    Menu("Applications") {
+                        ForEach(apps) { app in
+                            Button {
+                                selection = app.name
+                            } label: {
+                                Label {
+                                    Text(app.name)
+                                } icon: {
+                                    Image(nsImage: app.menuIcon)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Divider()
+                Button("Choose App…", action: browseForApp)
+                if allowCustom {
+                    Button("Type App Name…") { customMode = true }
+                }
+            } label: {
+                HStack(spacing: 6) {
+                    if let icon = LinkRouter.appIcon(for: selection, in: apps, side: 16) {
+                        Image(nsImage: icon)
+                            .resizable()
+                            .interpolation(.high)
+                            .frame(width: 16, height: 16)
+                    } else {
+                        Image(systemName: selection.trimmed.isEmpty ? "app.dashed" : "app.fill")
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(.primary.opacity(selection.trimmed.isEmpty ? 0.45 : 0.75))
+                            .frame(width: 16, height: 16)
+                    }
+                    Text(selection.trimmed.isEmpty ? "Any app" : selection.trimmed)
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundStyle(.primary.opacity(selection.trimmed.isEmpty ? 0.65 : 0.9))
+                        .lineLimit(1)
+                    Image(systemName: "chevron.up.chevron.down")
+                        .font(.system(size: 8.5, weight: .bold))
+                        .foregroundStyle(.primary.opacity(0.45))
+                }
+                .padding(.leading, 8)
+                .padding(.trailing, 8)
+                .frame(height: 28)
+                .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(.primary.opacity(hovering ? 0.13 : 0.08)))
+                .contentShape(Rectangle())
+            }
+            .menuStyle(.button)
+            .buttonStyle(.plain)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .onHover { hovering = $0 }
+            .animation(Motion.quick, value: hovering)
+        }
+    }
+
+    private func browseForApp() {
+        let panel = NSOpenPanel()
+        panel.directoryURL = URL(fileURLWithPath: "/Applications")
+        panel.allowedContentTypes = [.application]
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        panel.message = "Choose the app links are opened from."
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        let bundle = Bundle(url: url)
+        let bundleID = bundle?.bundleIdentifier ?? ""
+        let name = (bundle?.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String)
+            ?? (bundle?.object(forInfoDictionaryKey: "CFBundleName") as? String)
+            ?? url.deletingPathExtension().lastPathComponent
+        onPickedExternalApp(RoutableApp(name: name, bundleID: bundleID, path: url.path, isRunning: false))
+        selection = name
+    }
+}
+
+private struct SpacePickerMenu: View {
+    @Binding var selection: UUID?
+    let spaces: [Space]
+    @State private var hovering = false
+
+    private var selectedSpace: Space? {
+        spaces.first { $0.id == selection }
+    }
+
+    var body: some View {
+        Menu {
+            ForEach(spaces) { space in
+                Button {
+                    selection = space.id
+                } label: {
+                    Label(space.name, systemImage: space.icon)
+                }
+            }
+        } label: {
+            HStack(spacing: 6) {
+                if let space = selectedSpace {
+                    SpaceColorBadge(space: space, side: 16)
+                    Text(space.name)
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundStyle(.primary.opacity(0.9))
+                        .lineLimit(1)
+                } else {
+                    Text(spaces.isEmpty ? "No spaces" : "Choose space")
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundStyle(.primary.opacity(0.55))
+                }
+                Image(systemName: "chevron.up.chevron.down")
+                    .font(.system(size: 8.5, weight: .bold))
+                    .foregroundStyle(.primary.opacity(0.45))
+            }
+            .padding(.leading, 8)
+            .padding(.trailing, 8)
+            .frame(height: 28)
+            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(.primary.opacity(hovering ? 0.13 : 0.08)))
+            .contentShape(Rectangle())
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .disabled(spaces.isEmpty)
+        .onHover { hovering = $0 }
+        .animation(Motion.quick, value: hovering)
+    }
+}
+
+private struct SpaceColorBadge: View {
+    let space: Space
+    var side: CGFloat = 15
+
+    var body: some View {
+        Image(systemName: space.icon)
+            .font(.system(size: side * 0.56, weight: .semibold))
+            .foregroundStyle(space.color.luminance > 0.55 ? Color.black.opacity(0.75) : .white)
+            .frame(width: side, height: side)
+            .background(RoundedRectangle(cornerRadius: side * 0.28, style: .continuous).fill(Color(nsColor: space.color)))
+    }
+}
+
+private struct SpacePill: View {
+    let space: Space?
+
+    var body: some View {
+        if let space {
+            HStack(spacing: 5) {
+                SpaceColorBadge(space: space, side: 14)
+                Text(space.name)
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(.primary.opacity(0.78))
+                    .lineLimit(1)
+            }
+            .padding(.leading, 3)
+            .padding(.trailing, 7)
+            .frame(height: 20)
+            .background(Capsule().fill(.primary.opacity(0.07)))
+        } else {
+            Text("Deleted space")
+                .font(.system(size: 11.5, weight: .medium))
+                .foregroundStyle(.red.opacity(0.85))
+                .padding(.horizontal, 7)
+                .frame(height: 20)
+                .background(Capsule().fill(Color.red.opacity(0.14)))
         }
     }
 }

@@ -306,6 +306,44 @@ final class P2Tests: XCTestCase {
         XCTAssertNil(router.matchingSpaceID(for: unmatched, sourceAppBundleID: "com.apple.mail", sourceAppName: "Mail"))
     }
 
+    func testLinkRouterEditReorderAndPathPrefixMatching() {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("tuff-routes-edit-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: file) }
+        let router = LinkRouter(file: file)
+        let workSpace = UUID()
+        let personalSpace = UUID()
+
+        router.add(LinkRouteRule(sourceApp: "  Slack ", hostPattern: "", spaceID: workSpace))
+        router.add(LinkRouteRule(sourceApp: "", hostPattern: "github.com/myorg", spaceID: personalSpace))
+        XCTAssertEqual(router.rules[0].sourceApp, "Slack")
+
+        // Path prefix without glob matches subpaths, not sibling prefixes.
+        let orgRepo = URL(string: "https://github.com/myorg/tuff")!
+        let otherOrg = URL(string: "https://github.com/myorg2/tuff")!
+        XCTAssertEqual(router.matchingSpaceID(for: orgRepo, sourceAppBundleID: nil, sourceAppName: "Mail"), personalSpace)
+        XCTAssertNil(router.matchingSpaceID(for: otherOrg, sourceAppBundleID: nil, sourceAppName: "Mail"))
+
+        // Reordering changes which rule wins when both match.
+        XCTAssertEqual(router.matchingSpaceID(for: orgRepo, sourceAppBundleID: nil, sourceAppName: "Slack"), workSpace)
+        router.move(from: 1, to: 0)
+        XCTAssertEqual(router.matchingSpaceID(for: orgRepo, sourceAppBundleID: nil, sourceAppName: "Slack"), personalSpace)
+        XCTAssertEqual(router.matchingRule(for: orgRepo, sourceAppBundleID: nil, sourceAppName: "Slack")?.id, router.rules[0].id)
+
+        // Updating trims and persists; blank updates are rejected.
+        var edited = router.rules[0]
+        edited.hostPattern = "  figma.com "
+        edited.spaceID = workSpace
+        router.update(edited)
+        XCTAssertEqual(router.rules[0].hostPattern, "figma.com")
+        XCTAssertEqual(router.rules[0].spaceID, workSpace)
+
+        var invalid = router.rules[0]
+        invalid.sourceApp = "   "
+        invalid.hostPattern = ""
+        router.update(invalid)
+        XCTAssertEqual(router.rules[0].hostPattern, "figma.com")
+    }
+
     // MARK: - Site Mods
 
     func testSiteModsBuildsCSSJSAndZappedSelectors() {

@@ -21,6 +21,27 @@ struct LinkRouteRule: Codable, Identifiable, Equatable {
     }
 }
 
+/// An app installed or running on this Mac that can be picked as a link-routing source.
+struct RoutableApp: Identifiable, Hashable {
+    let name: String
+    let bundleID: String
+    let path: String
+    let isRunning: Bool
+
+    var id: String { bundleID.isEmpty ? path : bundleID }
+
+    /// A 16×16 copy of the app's icon for macOS menus (mutating `NSWorkspace`'s shared image would resize it globally).
+    var menuIcon: NSImage {
+        Self.sizedIcon(forFile: path, side: 16)
+    }
+
+    static func sizedIcon(forFile path: String, side: CGFloat) -> NSImage {
+        let copy = (NSWorkspace.shared.icon(forFile: path).copy() as? NSImage) ?? NSImage()
+        copy.size = NSSize(width: side, height: side)
+        return copy
+    }
+}
+
 /// Manages link-routing rules persisted in `link-routes.json`.
 @Observable
 final class LinkRouter {
@@ -37,14 +58,21 @@ final class LinkRouter {
     }
 
     func add(_ rule: LinkRouteRule) {
-        guard !rule.sourceApp.trimmed.isEmpty || !rule.hostPattern.trimmed.isEmpty else { return }
-        rules.append(rule)
+        var cleaned = rule
+        cleaned.sourceApp = rule.sourceApp.trimmed
+        cleaned.hostPattern = rule.hostPattern.trimmed
+        guard !cleaned.sourceApp.isEmpty || !cleaned.hostPattern.isEmpty else { return }
+        rules.append(cleaned)
         save()
     }
 
     func update(_ rule: LinkRouteRule) {
+        var cleaned = rule
+        cleaned.sourceApp = rule.sourceApp.trimmed
+        cleaned.hostPattern = rule.hostPattern.trimmed
+        guard !cleaned.sourceApp.isEmpty || !cleaned.hostPattern.isEmpty else { return }
         guard let idx = rules.firstIndex(where: { $0.id == rule.id }) else { return }
-        rules[idx] = rule
+        rules[idx] = cleaned
         save()
     }
 
@@ -59,13 +87,20 @@ final class LinkRouter {
         save()
     }
 
+    func move(from source: Int, to destination: Int) {
+        guard rules.indices.contains(source), rules.indices.contains(destination), source != destination else { return }
+        let rule = rules.remove(at: source)
+        rules.insert(rule, at: destination)
+        save()
+    }
+
     private func save() {
         guard let data = try? JSONEncoder().encode(rules) else { return }
         try? data.write(to: file, options: .atomic)
     }
 
-    /// Returns the destination space ID of the first enabled rule matching `url` and the sending app.
-    func matchingSpaceID(for url: URL, sourceAppBundleID: String?, sourceAppName: String?) -> UUID? {
+    /// Returns the first enabled rule matching `url` and the sending app.
+    func matchingRule(for url: URL, sourceAppBundleID: String?, sourceAppName: String?) -> LinkRouteRule? {
         for rule in rules where rule.enabled {
             let app = rule.sourceApp.trimmed
             let host = rule.hostPattern.trimmed
@@ -76,9 +111,14 @@ final class LinkRouter {
             if !host.isEmpty && !Self.matchesURL(pattern: host, url: url) {
                 continue
             }
-            return rule.spaceID
+            return rule
         }
         return nil
+    }
+
+    /// Returns the destination space ID of the first enabled rule matching `url` and the sending app.
+    func matchingSpaceID(for url: URL, sourceAppBundleID: String?, sourceAppName: String?) -> UUID? {
+        matchingRule(for: url, sourceAppBundleID: sourceAppBundleID, sourceAppName: sourceAppName)?.spaceID
     }
 
     static func matchesApp(pattern: String, bundleID: String?, name: String?) -> Bool {
@@ -89,7 +129,7 @@ final class LinkRouter {
     }
 
     static func matchesURL(pattern rawPattern: String, url: URL) -> Bool {
-        var pattern = rawPattern.lowercased()
+        var pattern = rawPattern.trimmed.lowercased()
         if let range = pattern.range(of: "://") {
             pattern = String(pattern[range.upperBound...])
         }
@@ -110,7 +150,11 @@ final class LinkRouter {
         guard hostMatched else { return false }
         if let pathPat, !pathPat.isEmpty, pathPat != "/*" && pathPat != "/" {
             let path = url.path.lowercased()
-            return globMatch(pattern: pathPat, text: path)
+            if pathPat.contains("*") || pathPat.contains("?") {
+                return globMatch(pattern: pathPat, text: path)
+            }
+            let normalized = pathPat.hasSuffix("/") ? String(pathPat.dropLast()) : pathPat
+            return path == normalized || path.hasPrefix(normalized + "/")
         }
         return true
     }
@@ -134,5 +178,59 @@ final class LinkRouter {
             }
         }
         return (nil, nil)
+    }
+
+    /// Lists running and installed GUI apps on this Mac (excluding Tuff itself) for the rule picker.
+    static func discoverApps() -> [RoutableApp] {
+        let ownBundleID = Bundle.main.bundleIdentifier?.lowercased()
+        var byKey: [String: RoutableApp] = [:]
+
+        for app in NSWorkspace.shared.runningApplications where app.activationPolicy == .regular {
+            guard let url = app.bundleURL else { continue }
+            let bundleID = app.bundleIdentifier ?? ""
+            if let ownBundleID, bundleID.lowercased() == ownBundleID { continue }
+            let name = app.localizedName ?? url.deletingPathExtension().lastPathComponent
+            let key = (bundleID.isEmpty ? name : bundleID).lowercased()
+            byKey[key] = RoutableApp(name: name, bundleID: bundleID, path: url.path, isRunning: true)
+        }
+
+        let fm = FileManager.default
+        let roots = [
+            URL(fileURLWithPath: "/Applications"),
+            URL(fileURLWithPath: "/System/Applications"),
+            fm.homeDirectoryForCurrentUser.appendingPathComponent("Applications"),
+        ]
+        for root in roots {
+            guard let items = try? fm.contentsOfDirectory(at: root, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]) else { continue }
+            for url in items where url.pathExtension.lowercased() == "app" {
+                let bundle = Bundle(url: url)
+                let bundleID = bundle?.bundleIdentifier ?? ""
+                if let ownBundleID, bundleID.lowercased() == ownBundleID { continue }
+                let name = (bundle?.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String)
+                    ?? (bundle?.object(forInfoDictionaryKey: "CFBundleName") as? String)
+                    ?? url.deletingPathExtension().lastPathComponent
+                let key = (bundleID.isEmpty ? name : bundleID).lowercased()
+                if byKey[key] == nil {
+                    byKey[key] = RoutableApp(name: name, bundleID: bundleID, path: url.path, isRunning: false)
+                }
+            }
+        }
+
+        return byKey.values.sorted {
+            $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending
+        }
+    }
+
+    /// Resolves an app's icon for a stored `sourceApp` name or bundle ID.
+    static func appIcon(for sourceApp: String, in apps: [RoutableApp], side: CGFloat = 20) -> NSImage? {
+        let needle = sourceApp.trimmed.lowercased()
+        guard !needle.isEmpty else { return nil }
+        if let match = apps.first(where: { $0.name.lowercased() == needle || $0.bundleID.lowercased() == needle }) {
+            return RoutableApp.sizedIcon(forFile: match.path, side: side)
+        }
+        if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: sourceApp.trimmed) {
+            return RoutableApp.sizedIcon(forFile: url.path, side: side)
+        }
+        return nil
     }
 }
