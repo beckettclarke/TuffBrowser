@@ -4,7 +4,7 @@ import WebKit
 /// The downloads list survives relaunches, and a stopped or failed download can be retried —
 /// resumed from where it stopped when WebKit kept the data to do so.
 extension DownloadManager {
-    private struct Saved: Codable {
+    struct Saved: Codable {
         var filename: String
         var destination: URL?
         var url: URL?

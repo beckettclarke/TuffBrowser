@@ -829,7 +829,7 @@ final class AppSettings {
 
     // MARK: Export / import
 
-    private struct Bundle: Codable {
+    struct Bundle: Codable {
         var theme: Theme
         var general: GeneralSettings
         var behavior: BehaviorSettings?

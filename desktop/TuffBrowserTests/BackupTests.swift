@@ -306,7 +306,7 @@ final class BackupTests: XCTestCase {
     }
 
     func testABackupMissingAFileItListsIsRefused() throws {
-        let backup = try openedBackup(files: ["reading-list.json": "[]"], listed: ["bookmarks.json", "reading-list.json"])
+        let backup = try openedBackup(files: ["reading-list.json": "{}"], listed: ["bookmarks.json", "reading-list.json"])
         let staged = folder.appendingPathComponent("staged")
         XCTAssertThrowsError(try BackupRestore.stageFiles(of: backup, items: [.bookmarks], into: staged))
     }
@@ -318,7 +318,7 @@ final class BackupTests: XCTestCase {
     }
 
     func testAnOlderBackupLeavesWhatItDoesntCarry() throws {
-        let backup = try openedBackup(files: ["reading-list.json": "[]"], listed: nil)
+        let backup = try openedBackup(files: ["reading-list.json": "{}"], listed: nil)
         let staged = folder.appendingPathComponent("staged")
         let result = try BackupRestore.stageFiles(of: backup, items: [.bookmarks], into: staged)
         XCTAssertEqual(result.replace, ["reading-list.json"], "bookmarks.json isn't in the backup, so it isn't emptied")
@@ -326,11 +326,62 @@ final class BackupTests: XCTestCase {
     }
 
     func testABackupMadeWithNoBookmarksRestoresThat() throws {
-        let backup = try openedBackup(files: ["bookmarks.json": "[]"], listed: ["bookmarks.json"])
+        let backup = try openedBackup(files: ["bookmarks.json": "{}"], listed: ["bookmarks.json"])
         let staged = folder.appendingPathComponent("staged")
         let result = try BackupRestore.stageFiles(of: backup, items: [.bookmarks], into: staged)
         XCTAssertEqual(result.replace, ["bookmarks.json", "reading-list.json"])
         XCTAssertEqual(result.present, ["bookmarks.json"])
+    }
+
+    func testRestoreRequiresTheBookmarkModelIncludingNestedEntries() throws {
+        let id = UUID()
+        for content in ["[]", "null", #"{"bad-id":[]}"#,
+                        #"{"\#(id)":[{"title":"Folder","children":[false]}]}"#] {
+            let backup = try openedBackup(files: ["bookmarks.json": content], listed: ["bookmarks.json"])
+            XCTAssertThrowsError(try BackupRestore.stageFiles(of: backup, items: [.bookmarks],
+                into: folder.appendingPathComponent(UUID().uuidString)), content)
+        }
+    }
+
+    func testSelectedTopLevelPayloadsAreRequiredBeforeRestore() throws {
+        let backup = try openedBackup(files: [:], listed: [])
+        for (item, name) in [(BackupItem.settings, "settings.json"), (.cookies, "cookies.json"), (.sites, "external-app-links.json")] {
+            let file = backup.folder.appendingPathComponent(name)
+            for bytes in [nil, Data("true".utf8)] {
+                try bytes?.write(to: file)
+                XCTAssertThrowsError(try BackupRestore.stageFiles(of: backup, items: [item],
+                    into: folder.appendingPathComponent(UUID().uuidString)))
+            }
+        }
+        // An unselected category never prevents recovery of the others.
+        XCTAssertNoThrow(try BackupRestore.stageFiles(of: backup, items: [.bookmarks],
+            into: folder.appendingPathComponent(UUID().uuidString)))
+    }
+
+    func testRestoreNeedsPortableVaultPairsThatOpen() throws {
+        let backup = try openedBackup(files: [:], listed: nil)
+        let files = backup.folder.appendingPathComponent("files")
+        try FileManager.default.createDirectory(at: files, withIntermediateDirectories: true)
+        let passwords = PasswordStore(folder: files, keychain: nil)
+        passwords.save(origin: "https://fixture.example", username: "user", password: "fixture", profile: UUID())
+        passwords.flush()
+        let autofill = AutofillStore(folder: files, keychain: nil)
+        autofill.save(SavedAddress(profile: UUID(), name: "Test", line1: "1 Test"))
+        autofill.flush()
+        func stage() throws {
+            _ = try BackupRestore.stageFiles(of: backup, items: [.passwords], into: folder.appendingPathComponent(UUID().uuidString))
+        }
+        try stage()
+        for pair in BackupRestore.vaultKeys {
+            let key = files.appendingPathComponent(pair.key)
+            let original = try Data(contentsOf: key)
+            try FileManager.default.removeItem(at: key)
+            XCTAssertThrowsError(try stage())
+            try Data(repeating: 0, count: 32).write(to: key)
+            XCTAssertThrowsError(try stage())
+            try original.write(to: key)
+            try stage()
+        }
     }
 
     func testAPartialRestoreGivesUnknownProfilesDataAHome() throws {

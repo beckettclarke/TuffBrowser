@@ -29,7 +29,7 @@ final class ExtensionSettings {
 
     /// Saved across launches: who controls what, what to put back, and the values Tuff keeps
     /// only for extensions (proxy, fonts).
-    private struct Saved: Codable {
+    struct Saved: Codable {
         var controllers: [String: String] = [:]
         var originals: [String: String] = [:]
         var values: [String: String] = [:]

@@ -170,7 +170,7 @@ final class SiteSettings {
         return merged
     }
 
-    private struct Saved: Codable {
+    struct Saved: Codable {
         var sites: [String: Entry]
         var storageAccess: [String: Bool]?
         var defaultSound: Bool?

@@ -48,7 +48,7 @@ final class ExtensionPKCS11 {
         }
     }
 
-    private struct InstalledRecord: Codable, Equatable {
+    struct InstalledRecord: Codable, Equatable {
         let name: String
         let path: String
         let flags: Int

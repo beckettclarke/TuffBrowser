@@ -21,7 +21,7 @@ final class ExtensionContentSettings {
     }
 
     /// One change an extension made, to undo on `clear`.
-    private struct Change: Codable, Hashable {
+    struct Change: Codable, Hashable {
         var type: String
         /// The host (site settings), origin (permissions), or "*" for the global setting.
         var key: String

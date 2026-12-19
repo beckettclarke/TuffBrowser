@@ -15,7 +15,7 @@ final class ExtensionCommands {
     }
 
     /// What an extension changed about one command; nil fields are as the manifest says.
-    private struct Change: Codable {
+    struct Change: Codable {
         /// Set when the shortcut was changed; "" for none.
         var key: String?
         var modifiers: UInt?

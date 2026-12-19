@@ -98,8 +98,8 @@ struct BackupManifest: Codable {
     /// A short line per item ("142 bookmarks") for the restore list.
     var summaries: [String: String]
     var profiles: [ProfileInfo]
-    /// The Application Support paths the backup holds (`BackupItem.paths`). A path an item owns
-    /// that isn't listed didn't exist when the backup was made. Missing in older backups.
+    /// Application Support paths and top-level payloads. Older backups recorded only
+    /// Application Support paths or had no inventory at all.
     var files: [String]? = nil
 }
 
@@ -410,7 +410,9 @@ enum BackupBuilder {
                 (AutofillStore.fileName, AutofillStore.keyName, AutofillStore.shared.exportKeyData()),
             ]
             for pair in keyPairs where copied.contains(pair.sealed) && !copied.contains(pair.key) {
-                guard let keyData = pair.data else { continue }
+                guard let keyData = pair.data else {
+                    throw BackupError.failed("Tuff couldn’t access a vault key. Unlock your Mac and try the backup again.")
+                }
                 let target = files.appendingPathComponent(pair.key)
                 try keyData.write(to: target, options: .atomic)
                 try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: target.path)
@@ -420,12 +422,17 @@ enum BackupBuilder {
 
         try BackupSession.filter(in: files, items: items)
 
-        if items.contains(.settings), let data = AppSettings.shared.exportData() {
+        if items.contains(.settings) {
+            guard let data = AppSettings.shared.exportData() else {
+                throw BackupError.failed("Tuff couldn’t save your settings for this backup.")
+            }
             try data.write(to: staging.appendingPathComponent("settings.json"))
+            copied.append("settings.json")
         }
         if items.contains(.sites) {
             let answers = UserDefaults.standard.stringArray(forKey: ExternalAppLinks.defaultsKey) ?? []
             try JSONEncoder().encode(answers).write(to: staging.appendingPathComponent("external-app-links.json"))
+            copied.append("external-app-links.json")
         }
 
         let profiles = state.profiles.filter { !$0.isPrivate }
@@ -436,6 +443,7 @@ enum BackupBuilder {
                 sets.append(BackupCookieSet(profile: profile.id, shared: profile.usesSharedStore, cookies: cookies.map(BackupCookie.init)))
             }
             try JSONEncoder().encode(sets).write(to: staging.appendingPathComponent("cookies.json"))
+            copied.append("cookies.json")
             summaries[BackupItem.cookies.rawValue] = plural(sets.reduce(0) { $0 + $1.cookies.count }, "cookie")
         }
 
@@ -471,6 +479,7 @@ enum BackupBuilder {
         try encoder.encode(manifest).write(to: staging.appendingPathComponent("manifest.json"))
 
         try await Task.detached(priority: .userInitiated) {
+            try BackupValidation.validate(items: Set(manifest.items), files: files, root: staging)
             let zip = fm.temporaryDirectory.appendingPathComponent("tuff-backup-\(UUID().uuidString).zip")
             defer { try? fm.removeItem(at: zip) }
             try Zip.compress(staging, to: zip)
@@ -789,15 +798,13 @@ enum BackupRestore {
                 guard exists || listed != nil || !included else { continue }
                 replace.append(path)
                 guard included, exists else { continue }
-                if path.hasSuffix(".json"), (try? JSONSerialization.jsonObject(with: Data(contentsOf: source), options: [.fragmentsAllowed])) == nil {
-                    throw BackupError.failed("This backup is damaged: part of “\(item.title)” can’t be read. Nothing was restored.")
-                }
                 let target = files.appendingPathComponent(path)
                 try fm.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
                 try fm.copyItem(at: source, to: target)
                 present.insert(path)
             }
         }
+        try BackupValidation.validate(items: items, files: files, root: backup.folder)
         try BackupSession.filter(in: files, items: items)
         return (replace, present)
     }
