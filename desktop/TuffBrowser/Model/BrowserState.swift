@@ -3036,42 +3036,41 @@ final class BrowserState {
             }
         }
         // Blobs go first; the small JSON never references a file that wasn't written.
-        let write = { () -> Bool in
+        let write = { () -> Error? in
             do {
                 for (id, data) in historyWrites { try SessionHistory.write(data, for: id) }
                 try JSONEncoder().encode(snapshot).write(to: file, options: .atomic)
                 SessionHistory.sweep(keeping: referencedHistory)
-                return true
+                return nil
             } catch {
                 NSLog("Tuff: couldn’t save the session: \(error.localizedDescription)")
-                return false
+                return error
             }
         }
         if synchronously {
-            let saved = Self.sessionWriter.sync(execute: write)
-            if saved { persist() }
+            if let error = Self.sessionWriter.sync(execute: write) {
+                DataFile.reportSaveFailure(.spaces, error: error, retry: { [weak self] in self?.saveNow() })
+            } else {
+                persist()
+                DataFile.reportSaveSuccess(.spaces)
+            }
             return
         }
         Self.sessionWriter.async { [weak self] in
-            let saved = write()
+            let error = write()
             DispatchQueue.main.async {
                 guard let self else { return }
-                if saved {
-                    persist()
-                    self.saveFailureShown = false
-                    NotificationCenter.default.post(name: Self.didSave, object: self, userInfo: ["sidebar": syncSidebar])
-                } else {
+                if let error {
                     self.sidebarDirty = self.sidebarDirty || syncSidebar
-                }
-                if !saved, !self.saveFailureShown {
-                    // Once until a save works again, not on every change.
-                    self.saveFailureShown = true
-                    self.show(Toast(symbol: "exclamationmark.triangle", text: "Couldn’t save your tabs and spaces"))
+                    DataFile.reportSaveFailure(.spaces, error: error, retry: { [weak self] in self?.saveNow() })
+                } else {
+                    persist()
+                    DataFile.reportSaveSuccess(.spaces)
+                    NotificationCenter.default.post(name: Self.didSave, object: self, userInfo: ["sidebar": syncSidebar])
                 }
             }
         }
     }
-    @ObservationIgnored private var saveFailureShown = false
 
     /// The session was saved: spaces, tabs or favourites may have changed (sidebar sync looks).
     static let didSave = Notification.Name("BrowserState.didSave")

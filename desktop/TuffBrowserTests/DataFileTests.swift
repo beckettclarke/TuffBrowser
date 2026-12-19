@@ -193,4 +193,47 @@ final class DataFileTests: XCTestCase {
         store.clear(synchronously: true)
         XCTAssertFalse(FileManager.default.fileExists(atPath: copy.path))
     }
+
+    func testSaveGuidanceAndFailureTrackerBatchingAndRecovery() throws {
+        let outOfSpace = NSError(domain: NSCocoaErrorDomain, code: NSFileWriteOutOfSpaceError)
+        XCTAssertTrue(DataFile.saveGuidance(for: outOfSpace).localizedCaseInsensitiveContains("disk space"))
+
+        let noPermission = NSError(domain: NSCocoaErrorDomain, code: NSFileWriteNoPermissionError)
+        XCTAssertTrue(DataFile.saveGuidance(for: noPermission).localizedCaseInsensitiveContains("permission"))
+
+        let posixReadOnly = NSError(domain: NSPOSIXErrorDomain, code: Int(EROFS))
+        XCTAssertTrue(DataFile.saveGuidance(for: posixReadOnly).localizedCaseInsensitiveContains("permission"))
+
+        var tracker = SaveFailureTracker()
+        var retried = false
+        XCTAssertTrue(tracker.recordFailure(.bookmarks, error: outOfSpace, retry: { retried = true }))
+        // Repeated failure for the same item does not re-notify until it recovers or is retried.
+        XCTAssertFalse(tracker.recordFailure(.bookmarks, error: outOfSpace, retry: { retried = true }))
+        // A different item failing batches into the pending notification.
+        XCTAssertTrue(tracker.recordFailure(.passwords, error: noPermission, retry: nil))
+
+        let batch = tracker.drainPending()
+        XCTAssertEqual(batch.map(\.item), [.bookmarks, .passwords])
+        XCTAssertTrue(tracker.drainPending().isEmpty)
+
+        // Preparing a retry allows a subsequent failure to notify again.
+        tracker.prepareRetry(for: [.bookmarks])
+        XCTAssertTrue(tracker.recordFailure(.bookmarks, error: outOfSpace, retry: { retried = true }))
+        XCTAssertEqual(tracker.drainPending().map(\.item), [.bookmarks])
+
+        // Recovery is only announced once every previously failing item succeeds.
+        XCTAssertFalse(tracker.recordSuccess(.bookmarks))
+        XCTAssertTrue(tracker.recordSuccess(.passwords))
+        XCTAssertTrue(tracker.active.isEmpty)
+
+        // DataFile.write succeeds on a valid file with permissions and fails cleanly on an unwritable path.
+        let target = folder.appendingPathComponent("saved.json")
+        XCTAssertTrue(DataFile.write(Data("{}".utf8), to: target, item: .sites, permissions: 0o600))
+        let attrs = try FileManager.default.attributesOfItem(atPath: target.path)
+        XCTAssertEqual((attrs[.posixPermissions] as? NSNumber)?.intValue, 0o600)
+
+        let missingDir = folder.appendingPathComponent("does-not-exist/file.json")
+        XCTAssertFalse(DataFile.write(Data("{}".utf8), to: missingDir, item: .sites))
+        XCTAssertFalse(retried)
+    }
 }

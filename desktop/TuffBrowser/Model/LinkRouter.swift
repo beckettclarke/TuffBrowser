@@ -96,7 +96,7 @@ final class LinkRouter {
 
     private func save() {
         guard let data = try? JSONEncoder().encode(rules) else { return }
-        try? data.write(to: file, options: .atomic)
+        DataFile.write(data, to: file, item: .spaces, retry: { [weak self] in self?.save() })
     }
 
     /// Returns the first enabled rule matching `url` and the sending app.

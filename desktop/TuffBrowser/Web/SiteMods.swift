@@ -112,7 +112,7 @@ final class SiteMods {
 
     private func saveAndRebuild() {
         if let data = try? JSONEncoder().encode(mods) {
-            try? data.write(to: file, options: .atomic)
+            DataFile.write(data, to: file, item: .sites, retry: { [weak self] in self?.saveAndRebuild() })
         }
         rebuildScripts()
     }

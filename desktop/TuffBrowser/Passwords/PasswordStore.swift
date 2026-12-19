@@ -593,13 +593,8 @@ final class PasswordStore {
               let sealed = try? AES.GCM.seal(data, using: key).combined else { return }
         let file = file
         let syncWebApps = keychain != nil
-        queue.async {
-            do {
-                try sealed.write(to: file, options: .atomic)
-                try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
-            } catch {
-                NSLog("Tuff: couldn't save passwords: \(error.localizedDescription)")
-            }
+        queue.async { [weak self] in
+            DataFile.write(sealed, to: file, item: .passwords, permissions: 0o600, retry: { [weak self] in self?.persist() })
             if syncWebApps {
                 WebAppPasswords.syncHostSnapshots(logins: snapshotLogins, never: snapshotNever, hostDataDir: file.deletingLastPathComponent())
             }
@@ -639,6 +634,7 @@ final class PasswordStore {
             try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: keyFile.path)
         } catch {
             NSLog("Tuff: couldn't save the passwords key: \(error.localizedDescription)")
+            DataFile.reportSaveFailure(.passwords, error: error, retry: { [weak self] in self?.persist() })
             return nil
         }
         return key

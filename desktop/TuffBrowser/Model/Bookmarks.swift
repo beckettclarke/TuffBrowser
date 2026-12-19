@@ -406,6 +406,7 @@ final class BookmarkStore {
     private func saved(error: Error?) {
         guard let error else {
             failedSaves = 0
+            DataFile.reportSaveSuccess(.bookmarks)
             return
         }
         NSLog("Tuff: couldn’t save bookmarks: \(error.localizedDescription)")
@@ -413,7 +414,7 @@ final class BookmarkStore {
         failedSaves += 1
         if failedSaves == 1 {
             // Once until a save works again, not on every retry.
-            BrowserState.shared.show(Toast(symbol: "exclamationmark.triangle", text: "Couldn’t save your bookmarks. Tuff will keep trying."))
+            DataFile.reportSaveFailure(.bookmarks, error: error, retry: { [weak self] in self?.saveNow() })
         }
         let delay = min(60, 2 * pow(2, Double(min(failedSaves - 1, 5))))
         let item = DispatchWorkItem { [weak self] in self?.saveNow() }

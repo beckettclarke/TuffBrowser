@@ -695,7 +695,7 @@ final class SiteSettings {
             defaultClipboard: defaultClipboard, defaultAutoVerify: defaultAutoVerify
         )
         guard let data = try? JSONEncoder().encode(payload) else { return }
-        try? data.write(to: file, options: .atomic)
+        DataFile.write(data, to: file, item: .sites, retry: { [weak self] in self?.save() })
     }
 
     // MARK: Applying

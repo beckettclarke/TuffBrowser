@@ -57,9 +57,11 @@ final class UserFilters {
             }
         } catch {
             NSLog("Tuff: couldn’t save my-filters.txt: \(error.localizedDescription)")
+            DataFile.reportSaveFailure(.settings, error: error)
             return false
         }
         text = newText
+        DataFile.reportSaveSuccess(.settings)
         return true
     }
 

@@ -696,7 +696,10 @@ final class HistoryStore {
         }
         let snapshot = Array(entries.values)
         let file = self.file
-        let write = { if let data = try? JSONEncoder().encode(snapshot) { try? data.write(to: file, options: .atomic) } }
+        let write = { [weak self] in
+            guard let data = try? JSONEncoder().encode(snapshot) else { return }
+            DataFile.write(data, to: file, item: .history, retry: { [weak self] in self?.saveNow() })
+        }
         writer.write(synchronously: synchronously, write)
     }
 

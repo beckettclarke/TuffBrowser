@@ -640,13 +640,8 @@ final class AutofillStore {
         guard let key, let data = try? JSONEncoder().encode(Vault(addresses: addresses, cards: cards)),
               let sealed = try? AES.GCM.seal(data, using: key).combined else { return }
         let file = file
-        queue.async {
-            do {
-                try sealed.write(to: file, options: .atomic)
-                try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
-            } catch {
-                NSLog("Tuff: couldn't save autofill.sealed: \(error.localizedDescription)")
-            }
+        queue.async { [weak self] in
+            DataFile.write(sealed, to: file, item: .passwords, permissions: 0o600, retry: { [weak self] in self?.persist() })
         }
     }
 
@@ -692,6 +687,7 @@ final class AutofillStore {
             try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: keyFile.path)
         } catch {
             NSLog("Tuff: couldn't save the autofill key: \(error.localizedDescription)")
+            DataFile.reportSaveFailure(.passwords, error: error, retry: { [weak self] in self?.persist() })
             return nil
         }
         return key
