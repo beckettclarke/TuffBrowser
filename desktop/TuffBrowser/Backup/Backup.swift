@@ -152,6 +152,7 @@ enum BackupError: LocalizedError {
     case notABackup
     case newerFormat
     case wrongPassword
+    case unencryptedSensitiveRequiresConfirmation
     case failed(String)
 
     var errorDescription: String? {
@@ -159,6 +160,8 @@ enum BackupError: LocalizedError {
         case .notABackup: "That file isn’t a Tuff backup."
         case .newerFormat: "This backup was made by a newer Tuff. Update Tuff to open it."
         case .wrongPassword: "That password is wrong."
+        case .unencryptedSensitiveRequiresConfirmation:
+            "Confirm creating an unencrypted backup before including passwords or cookies without a password."
         case .failed(let reason): reason
         }
     }
@@ -333,11 +336,24 @@ enum Zip {
 // MARK: - Creating
 
 enum BackupBuilder {
+    /// Whether `items` include credentials (passwords, cards or cookies) with no encryption password.
+    static func requiresUnencryptedConfirmation(items: Set<BackupItem>, password: String?) -> Bool {
+        items.contains(where: \.isSensitive) && (password?.isEmpty ?? true)
+    }
+
     /// Writes a backup of `items` to `destination`; with a `password`, the file is encrypted.
+    /// Creating an unencrypted backup that contains sensitive items (passwords, cards or cookies)
+    /// requires passing `allowUnencryptedSensitive: true` after explicit user confirmation.
     @MainActor
-    static func create(items requested: Set<BackupItem>, to destination: URL, password: String?) async throws {
+    static func create(
+        items requested: Set<BackupItem>, to destination: URL, password: String?,
+        allowUnencryptedSensitive: Bool = false
+    ) async throws {
         var items = requested
         if items.contains(.tabs) { items.insert(.spaces) }
+        if requiresUnencryptedConfirmation(items: items, password: password), !allowUnencryptedSensitive {
+            throw BackupError.unencryptedSensitiveRequiresConfirmation
+        }
         let fm = FileManager.default
         let staging = fm.temporaryDirectory.appendingPathComponent("tuff-backup-\(UUID().uuidString)", isDirectory: true)
         try fm.createDirectory(at: staging, withIntermediateDirectories: true)

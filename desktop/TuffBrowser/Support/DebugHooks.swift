@@ -1173,7 +1173,10 @@ enum DebugHooks {
             let password = words.dropFirst().first
             Task { @MainActor in
                 do {
-                    try await BackupBuilder.create(items: Set(BackupItem.allCases), to: URL(fileURLWithPath: path), password: password)
+                    try await BackupBuilder.create(
+                        items: Set(BackupItem.allCases), to: URL(fileURLWithPath: path),
+                        password: password, allowUnencryptedSensitive: true
+                    )
                     log("backup written \(path)")
                 } catch {
                     log("backup failed \(error.localizedDescription)")

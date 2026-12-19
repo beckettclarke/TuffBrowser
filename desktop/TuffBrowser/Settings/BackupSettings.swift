@@ -127,18 +127,55 @@ struct BackupPage: View {
         let protect = protect
         Task { @MainActor in
             var password: String?
+            var allowUnencryptedSensitive = false
             if protect {
                 guard let chosen = await askNewPassword() else { return }
                 password = chosen
+            } else if BackupBuilder.requiresUnencryptedConfirmation(items: items, password: nil) {
+                switch await confirmUnencryptedSensitive(items: items) {
+                case .cancel:
+                    return
+                case .setPassword:
+                    self.protect = true
+                    guard let chosen = await askNewPassword() else { return }
+                    password = chosen
+                case .proceedUnencrypted:
+                    allowUnencryptedSensitive = true
+                }
             }
             withAnimation(Motion.smooth) { phase = .working }
             do {
-                try await BackupBuilder.create(items: items, to: url, password: password)
+                try await BackupBuilder.create(
+                    items: items, to: url, password: password,
+                    allowUnencryptedSensitive: allowUnencryptedSensitive
+                )
                 withAnimation(Motion.smooth) { phase = .done(url) }
             } catch {
                 withAnimation(Motion.smooth) { phase = .failed(error.localizedDescription) }
             }
         }
+    }
+
+    private enum UnencryptedChoice { case cancel, setPassword, proceedUnencrypted }
+
+    private func confirmUnencryptedSensitive(items: Set<BackupItem>) async -> UnencryptedChoice {
+        let sensitive = BackupItem.allCases.filter { items.contains($0) && $0.isSensitive }
+        let result = await PromptPresenter.ask(Prompt(
+            host: .settings,
+            symbol: "lock.open.fill",
+            symbolColor: .systemOrange,
+            title: "Create an unencrypted backup?",
+            message: "Anyone who gets this file can read the credentials below and sign in to your accounts.",
+            itemsHeading: "Included without encryption",
+            items: sensitive.map { .init(symbol: $0.symbol, text: $0.title) },
+            note: "Protecting the backup with a password encrypts the entire file with AES-256.",
+            confirmTitle: "Set Password…",
+            cancelTitle: "Cancel",
+            alternateTitle: "Back Up Unencrypted"
+        ))
+        if result.confirmed { return .setPassword }
+        if result.alternate { return .proceedUnencrypted }
+        return .cancel
     }
 
     private func askNewPassword() async -> String? {

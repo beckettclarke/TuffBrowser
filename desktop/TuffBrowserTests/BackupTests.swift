@@ -330,4 +330,20 @@ final class BackupTests: XCTestCase {
         XCTAssertEqual(try BackupRestore.applyPendingFiles(in: folder), [.spaces, .tabs])
         XCTAssertEqual(try BackupRestore.applyPendingFiles(in: folder), [], "nothing waits a second time")
     }
+
+    @MainActor
+    func testUnencryptedBackupWithCredentialsRequiresConfirmation() async throws {
+        XCTAssertTrue(BackupBuilder.requiresUnencryptedConfirmation(items: [.passwords], password: nil))
+        XCTAssertTrue(BackupBuilder.requiresUnencryptedConfirmation(items: [.cookies], password: ""))
+        XCTAssertFalse(BackupBuilder.requiresUnencryptedConfirmation(items: [.passwords, .cookies], password: "secret"))
+        XCTAssertFalse(BackupBuilder.requiresUnencryptedConfirmation(items: [.bookmarks, .settings], password: nil))
+
+        let out = folder.appendingPathComponent("unconfirmed.tuffbackup")
+        do {
+            try await BackupBuilder.create(items: [.passwords], to: out, password: nil)
+            XCTFail("expected unencrypted credential backup without confirmation to throw")
+        } catch BackupError.unencryptedSensitiveRequiresConfirmation {
+            XCTAssertFalse(FileManager.default.fileExists(atPath: out.path))
+        }
+    }
 }
