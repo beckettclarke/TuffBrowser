@@ -21,6 +21,13 @@ enum SearchSuggestions {
         "tuff", "chrome", "magnet", "http", "https", "ftp", "ws", "wss", "facetime", "x-apple.systempreferences",
     ]
 
+    /// Top-level domains reserved for local networks, intranets and testing: never sent to a remote
+    /// search engine even without a scheme or path (`printer.local`, `intranet.corp`, `router.lan`).
+    private static let localTLDs: Set<String> = [
+        "local", "localhost", "internal", "lan", "home", "corp", "intranet",
+        "localdomain", "arpa", "private", "test", "example", "invalid",
+    ]
+
     private static func looksLikeAddress(_ word: String) -> Bool {
         let lower = word.lowercased()
         if lower.contains("://") { return true }
@@ -32,18 +39,33 @@ enum SearchSuggestions {
         }
         // user@host (a handle like @name has nothing before the @).
         if let at = lower.firstIndex(of: "@"), at != lower.startIndex, lower.index(after: at) != lower.endIndex { return true }
-        // An IPv6 address in brackets.
+        // An IPv6 address in brackets, or bare (e.g. ::1, fe80::1 — `std::vector` has non-hex letters).
         if lower.hasPrefix("[") && lower.contains("]") { return true }
-        let host = String(lower.prefix { !"/?#:".contains($0) })
-        let rest = lower.dropFirst(host.count)
+        if lower.filter({ $0 == ":" }).count >= 2,
+           lower.contains(where: \.isHexDigit),
+           lower.allSatisfy({ $0.isHexDigit || $0 == ":" || $0 == "." || $0 == "%" }) {
+            return true
+        }
+        let rawHost = String(lower.prefix { !"/?#:".contains($0) })
+        let rest = lower.dropFirst(rawHost.count)
+        let host = rawHost.hasSuffix(".") ? String(rawHost.dropLast()) : rawHost
         if host == "localhost" || host.hasSuffix(".localhost") { return true }
+        let labels = host.split(separator: ".", omittingEmptySubsequences: false)
+        let isValidHost = !host.isEmpty && !labels.contains(where: \.isEmpty)
+            && host.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "." || $0 == "-" })
+        // Local / internal network hostnames (`printer.local`, `intranet.corp`, `router.home.arpa`).
+        if isValidHost, labels.count >= 2, let tld = labels.last.map(String.init), localTLDs.contains(tld) {
+            return true
+        }
+        // Single-label local host with a lone trailing slash (`nas/`, `router/`), not `and/or`.
+        if isValidHost, labels.count == 1, rest == "/", host.contains(where: \.isLetter) {
+            return true
+        }
         // An IPv4 address.
-        let octets = host.split(separator: ".", omittingEmptySubsequences: false)
-        if octets.count == 4, octets.allSatisfy({ !$0.isEmpty && $0.count <= 3 && $0.allSatisfy(\.isNumber) }) { return true }
+        if labels.count == 4, labels.allSatisfy({ !$0.isEmpty && $0.count <= 3 && $0.allSatisfy(\.isNumber) }) { return true }
         // A dotted host followed by a path, query or fragment: example.com/…, docs.foo.io?…
-        if !rest.isEmpty, "/?#".contains(rest.first!), host.contains("."),
-           let last = host.split(separator: ".").last, last.count >= 2, !last.allSatisfy(\.isNumber),
-           host.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "." || $0 == "-" }) {
+        if !rest.isEmpty, "/?#".contains(rest.first!), isValidHost, labels.count >= 2,
+           let last = labels.last, last.count >= 2, !last.allSatisfy(\.isNumber) {
             return true
         }
         return false
