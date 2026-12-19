@@ -88,6 +88,17 @@ enum DataFile {
         return aside
     }
 
+    /// The copies of `url` that `setAside` kept, newest first.
+    static func setAsideCopies(of url: URL) -> [URL] {
+        let folder = url.deletingLastPathComponent()
+        let ext = url.pathExtension
+        let prefix = url.deletingPathExtension().lastPathComponent + "-unreadable-"
+        return ((try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? [])
+            .filter { $0.hasPrefix(prefix) && (ext.isEmpty || $0.hasSuffix(".\(ext)")) }
+            .sorted(by: >)
+            .map { folder.appendingPathComponent($0) }
+    }
+
     /// Date and time for a set-aside file's name; sorts in time order.
     static func stamp(_ date: Date = Date()) -> String {
         let formatter = DateFormatter()

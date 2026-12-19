@@ -163,4 +163,34 @@ final class DataFileTests: XCTestCase {
         XCTAssertTrue(names().contains { $0.hasPrefix("passwords-unreadable-") && $0.hasSuffix(".sealed") })
         XCTAssertTrue(FileManager.default.fileExists(atPath: sealedFile.path), "still opens with its key")
     }
+
+    func testClearedHistoryLeavesTheRecoveryCopiesAndReachesSync() throws {
+        let personal = UUID(), work = UUID()
+        let file = folder.appendingPathComponent("history.json")
+        let mail = URL(string: "https://mail.example/")!, docs = URL(string: "https://docs.example/")!
+        let copy = folder.appendingPathComponent("history-unreadable-2026-01-01T000000.json")
+        try JSONEncoder().encode([
+            HistoryEntry(url: mail, title: "Mail", lastVisit: Date(), visits: 1, visitDates: [Date()], profileID: personal),
+            HistoryEntry(url: docs, title: "Docs", lastVisit: Date(), visits: 1, visitDates: [Date()], profileID: work),
+        ]).write(to: copy)
+        let broken = folder.appendingPathComponent("history-unreadable-2025-01-01T000000.json")
+        try Data(#"[{"url":"https://mail.example/","ti"#.utf8).write(to: broken)
+
+        let store = HistoryStore(file: file, loadInBackground: false)
+        store.record(url: mail, title: "Mail", profileID: personal)
+        var told: [URL] = []
+        let watcher = NotificationCenter.default.addObserver(forName: HistoryStore.pagesRemoved, object: nil, queue: nil) { note in
+            if note.userInfo?["profileID"] as? UUID == personal { told += note.userInfo?["urls"] as? [URL] ?? [] }
+        }
+        defer { NotificationCenter.default.removeObserver(watcher) }
+        store.clear(profileID: personal, synchronously: true)
+
+        XCTAssertEqual(told, [mail], "other devices are told to delete it too")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: broken.path), "a copy that can't be checked goes")
+        let kept = try JSONDecoder().decode([HistoryEntry].self, from: Data(contentsOf: copy))
+        XCTAssertEqual(kept.map(\.url), [docs], "the other profile's pages stay recoverable")
+
+        store.clear(synchronously: true)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: copy.path))
+    }
 }

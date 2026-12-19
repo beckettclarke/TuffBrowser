@@ -504,6 +504,8 @@ final class HistoryStore {
         }
         topSitesCache.removeValue(forKey: profileID)
         deletionSaver.schedule { [weak self] in self?.saveNow() }
+        let gone = Set(keys)
+        scrubRecoveryCopies { gone.contains($0.storageKey) ? nil : $0 }
         ExtensionEventPush.shared.emit("history.onVisitRemoved", args: [["allHistory": false, "urls": urls.map(\.absoluteString)]])
         Self.postRemoved(urls, profileID: profileID)
     }
@@ -532,6 +534,12 @@ final class HistoryStore {
         }
         topSitesCache.removeValue(forKey: profileID)
         deletionSaver.schedule { [weak self] in self?.saveNow() }
+        scrubRecoveryCopies { copy in
+            guard copy.storageKey == key else { return copy }
+            var copy = copy
+            copy.visitDates.removeAll { abs($0.timeIntervalSince(date)) < 0.001 }
+            return copy.visitDates.isEmpty ? nil : copy
+        }
     }
 
     /// The site to complete a partly typed address to, inline in the command bar: the most
@@ -596,7 +604,7 @@ final class HistoryStore {
     }
 
     /// Posted when pages are deleted (one by one, or every visit of theirs in a stretch of
-    /// time; not when all history is cleared), so sync can delete them on other devices too.
+    /// time, or all of a profile's history), so sync can delete them on other devices too.
     /// `userInfo`: "urls", "profileID".
     static let pagesRemoved = Notification.Name("TuffHistoryPagesRemoved")
     /// Some of a page's visits were deleted but the page stays (`urls`, `profileID`), so Sync
@@ -613,19 +621,58 @@ final class HistoryStore {
 
     func clear(profileID: UUID, synchronously: Bool = false) {
         ensureLoaded()
+        let urls = entries.values.filter { $0.profileID == profileID }.map(\.url)
         entries = entries.filter { $0.value.profileID != profileID }
         rebuildIndexes()
         saveNow(synchronously: synchronously)
+        scrubRecoveryCopies(synchronously: synchronously) { $0.profileID == profileID ? nil : $0 }
+        // Other devices delete them too; otherwise the next sync brings them back.
+        if !urls.isEmpty { Self.postRemoved(urls, profileID: profileID) }
         ExtensionEventPush.shared.emit("history.onVisitRemoved", args: [["allHistory": true, "urls": [String]()]])
     }
 
     func clear(synchronously: Bool = false) {
-        // Whatever is still on disk is about to go anyway.
-        loaded = true
+        // What sync knows of is on disk: read it, so other devices are told what went.
+        ensureLoaded()
+        var gone: [UUID: [URL]] = [:]
+        for entry in entries.values {
+            if let owner = entry.profileID { gone[owner, default: []].append(entry.url) }
+        }
         entries.removeAll()
         rebuildIndexes()
         saveNow(synchronously: synchronously)
+        scrubRecoveryCopies(synchronously: synchronously) { _ in nil }
+        for (owner, urls) in gone { Self.postRemoved(urls, profileID: owner) }
         ExtensionEventPush.shared.emit("history.onVisitRemoved", args: [["allHistory": true, "urls": [String]()]])
+    }
+
+    /// The copies of a damaged history file that `DataFile` set aside hold pages too: what is
+    /// deleted from history goes from them as well (`keep` returns the entry as it stays, or nil).
+    /// A copy that can't be read can't be checked, so it goes whole.
+    private func scrubRecoveryCopies(synchronously: Bool = false, keep: @escaping (HistoryEntry) -> HistoryEntry?) {
+        let file = self.file
+        writer.write(synchronously: synchronously) {
+            for copy in DataFile.setAsideCopies(of: file) {
+                let counter = DropCounter()
+                let decoder = JSONDecoder()
+                decoder.userInfo[DropCounter.key] = counter
+                guard let data = try? Data(contentsOf: copy),
+                      let list = try? decoder.decode(LossyList<HistoryEntry>.self, from: data) else {
+                    try? FileManager.default.removeItem(at: copy)
+                    continue
+                }
+                let kept = list.items.compactMap(keep)
+                if kept.isEmpty {
+                    try? FileManager.default.removeItem(at: copy)
+                } else if counter.count > 0 || kept.count != list.items.count || kept.map(\.visitDates) != list.items.map(\.visitDates) {
+                    // Entries this Tuff can't read could be ones just deleted: they don't stay either.
+                    // Written whole and readable now; if that fails, the old copy mustn't stay.
+                    if (try? JSONEncoder().encode(kept).write(to: copy, options: .atomic)) == nil {
+                        try? FileManager.default.removeItem(at: copy)
+                    }
+                }
+            }
+        }
     }
 
     func saveNow(synchronously: Bool = false) {
@@ -732,6 +779,8 @@ final class HistoryStore {
             topSitesCache.removeValue(forKey: profileID)
         }
         deletionSaver.schedule { [weak self] in self?.saveNow() }
+        let key = HistoryEntry.storageKey(url: url, profileID: profileID)
+        scrubRecoveryCopies { $0.storageKey == key ? nil : $0 }
         ExtensionEventPush.shared.emit("history.onVisitRemoved", args: [["allHistory": false, "urls": [url.absoluteString]]])
         Self.postRemoved([url], profileID: profileID)
     }
@@ -769,6 +818,12 @@ final class HistoryStore {
         guard changed else { return }
         if let profileID { topSitesCache.removeValue(forKey: profileID) } else { topSitesCache.removeAll() }
         deletionSaver.schedule { [weak self] in self?.saveNow() }
+        scrubRecoveryCopies { copy in
+            guard profileID == nil || copy.profileID == profileID else { return copy }
+            var copy = copy
+            copy.visitDates.removeAll { $0 >= start && $0 <= end }
+            return copy.visitDates.isEmpty ? nil : copy
+        }
         if !removed.isEmpty {
             ExtensionEventPush.shared.emit("history.onVisitRemoved", args: [["allHistory": false, "urls": removed]])
         }
