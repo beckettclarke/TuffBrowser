@@ -512,16 +512,23 @@ enum BackupSession {
             if !keepTabs {
                 if var spaces = object["spaces"] as? [Object] {
                     for i in spaces.indices {
-                        // In the unified tab area, folders and pinned tabs (those with a home
-                        // address) sit among the open tabs: they are setup, not open tabs, and stay.
-                        let pins = (spaces[i]["tabItems"] as? [Object])?.filter { item in
-                            item["folder"] is Object || (item["tab"] as? Object)?["homeURL"] is String
+                        // In the unified tab area, pinned tabs (those with a home address) and
+                        // folders of them sit among the open tabs: they are setup, not open tabs,
+                        // and stay. Open tabs inside a folder go; so does a folder left empty.
+                        func isPin(_ tab: Any) -> Bool { (tab as? Object)?["homeURL"] is String }
+                        let pins = ((spaces[i]["tabItems"] as? [Object]) ?? []).compactMap { item -> Object? in
+                            if let tab = item["tab"] { return isPin(tab) ? item : nil }
+                            guard var folder = item["folder"] as? Object else { return nil }
+                            let kept = ((folder["tabs"] as? [Any]) ?? []).filter(isPin)
+                            guard !kept.isEmpty else { return nil }
+                            folder["tabs"] = kept
+                            return ["folder": folder]
                         }
-                        spaces[i]["tabs"] = (pins ?? []).flatMap { item -> [Any] in
+                        spaces[i]["tabs"] = pins.flatMap { item -> [Any] in
                             if let tab = item["tab"] { return [tab] }
                             return ((item["folder"] as? Object)?["tabs"] as? [Any]) ?? []
                         }
-                        spaces[i]["tabItems"] = pins
+                        spaces[i]["tabItems"] = pins.isEmpty ? nil : pins
                         spaces[i]["selected"] = nil
                         spaces[i]["split"] = nil
                     }
