@@ -87,8 +87,22 @@ struct BrowserSource: Identifiable, Hashable {
 
     var icon: NSImage {
         if let appURL { return NSWorkspace.shared.icon(forFile: appURL.path) }
-        return NSImage(systemSymbolName: "globe", accessibilityDescription: name) ?? NSImage()
+        return bundledIcon ?? NSImage(systemSymbolName: "globe", accessibilityDescription: name) ?? NSImage()
     }
+
+    /// The browser this is a channel of ("chrome" for Chrome Canary), or its own id.
+    var familyID: String {
+        switch id {
+        case "chrome-beta", "chrome-canary": "chrome"
+        case "edge-beta", "edge-dev", "edge-canary": "edge"
+        case "vivaldi-snapshot": "vivaldi"
+        default: id
+        }
+    }
+
+    /// The copy of its app icon Tuff ships (`Browser-<family>` in Assets.xcassets), so it shows
+    /// when the browser isn't installed. Sidekick has none: it was discontinued.
+    var bundledIcon: NSImage? { NSImage(named: "Browser-\(familyID)") }
 
     /// The name used for things made from the import ("Chrome Bookmarks").
     var shortName: String {

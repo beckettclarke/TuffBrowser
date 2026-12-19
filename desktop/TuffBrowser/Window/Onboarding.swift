@@ -875,7 +875,7 @@ private struct TabAreaTile: View {
         Button(action: action) {
             HStack(spacing: 10) {
                 TabAreaPreview(style: style)
-                    .frame(width: 64, height: 70)
+                    .frame(width: 60, height: 70)
                     .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 6) {
@@ -888,10 +888,11 @@ private struct TabAreaTile: View {
                         .foregroundStyle(.primary.opacity(0.55))
                         .lineLimit(1)
                         .minimumScaleFactor(0.85)
-                    HStack(spacing: 4) {
+                    HStack(spacing: 3) {
                         Text("Like")
                             .font(.system(size: 11))
                             .foregroundStyle(.primary.opacity(0.45))
+                            .fixedSize()
                         ForEach(style.browsers, id: \.id) { browser in
                             BrowserBadge(id: browser.id, name: browser.name)
                                 .fixedSize()
@@ -916,30 +917,21 @@ private struct TabAreaTile: View {
     }
 }
 
-/// A browser's name in a capsule, with its app icon when it's installed.
+/// A browser's name in a capsule, with its app icon.
 private struct BrowserBadge: View {
     let id: String
     let name: String
 
-    /// Looked up once: finding an app by bundle ID asks Launch Services.
-    @MainActor private static let icons: [String: NSImage] = {
-        var icons: [String: NSImage] = [:]
-        for source in BrowserImporter.known where ["chrome", "firefox", "arc", "zen"].contains(source.id) {
-            if source.appURL != nil { icons[source.id] = source.icon }
-        }
-        return icons
-    }()
-
     var body: some View {
         HStack(spacing: 3) {
-            if let icon = Self.icons[id] {
-                Image(nsImage: icon).resizable().interpolation(.high).frame(width: 13, height: 13)
+            if let icon = NSImage(named: "Browser-\(id)") {
+                Image(nsImage: icon).resizable().interpolation(.high).frame(width: 14, height: 14)
             }
             Text(name).font(.system(size: 11, weight: .medium))
         }
         .foregroundStyle(.primary.opacity(0.8))
-        .padding(.leading, Self.icons[id] == nil ? 7 : 3)
-        .padding(.trailing, 7)
+        .padding(.leading, 3)
+        .padding(.trailing, 6)
         .frame(height: 18)
         .background(Capsule().fill(.primary.opacity(0.07)))
     }
