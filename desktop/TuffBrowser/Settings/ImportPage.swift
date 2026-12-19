@@ -366,11 +366,15 @@ struct ImportPage: View {
             fileImportStatus = "No active cookies found in \(url.lastPathComponent)."
             return
         }
-        let destination = targetProfile
+        let window = targetWindow
+        let destination = BrowserImporter.Target(window, profile: targetProfile)
         Task { @MainActor in
-            let added = await BrowserImporter.applyCookies(parsed, to: destination)
             fileOutcome = nil
-            fileImportStatus = "Imported \(added) \(added == 1 ? "cookie" : "cookies") into “\(destination.name)”."
+            guard let added = await BrowserImporter.applyCookies(parsed, to: destination, in: window) else {
+                fileImportStatus = BrowserImporter.destinationGone
+                return
+            }
+            fileImportStatus = "Imported \(added) \(added == 1 ? "cookie" : "cookies") into “\(destination.profile.name)”."
         }
     }
 }

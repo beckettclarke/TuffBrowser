@@ -517,6 +517,7 @@ extension BrowserState {
         prompt.subtitle = fileName
         prompt.browser = self
         guard await PromptPresenter.present(prompt) else { return nil }
+        guard owner.profiles.contains(where: { $0.id == profileID }) else { return BrowserImporter.destinationGone }
         // Bookmarks changed while the card was up: work it out again on what's there now.
         let now = store.items(for: profileID)
         if now != snapshot { plan = BookmarksHTML.plan(parsed, into: now, folderName: folderName) }

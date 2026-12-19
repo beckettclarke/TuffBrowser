@@ -469,6 +469,29 @@ final class BrowserImportTests: XCTestCase {
     }
 
     @MainActor
+    func testDeletingDestinationStopsEntireImportBeforeWriting() async throws {
+        let window = BrowserState.makeWindow(from: .shared)
+        defer { window.tearDownAll() }
+        let home = Profile(name: "Personal", icon: "person")
+        let work = Profile(name: "Work", icon: "briefcase")
+        window.profiles = [home, work]
+        window.currentSpace.profileID = home.id
+        let target = BrowserImporter.Target(window, profile: work)
+        // A replacement with the same name must not inherit the pending import.
+        window.profiles = [home, Profile(name: "Work", icon: "briefcase")]
+        let csv = folder.appendingPathComponent("logins.csv")
+        try "url,username,password\nhttps://work.example/,tester,fixture"
+            .write(to: csv, atomically: true, encoding: .utf8)
+        let outcome = await BrowserImporter.runExport(csv, into: window, target: target)
+        XCTAssertEqual(outcome, .failed(BrowserImporter.destinationGone, needsAccess: false))
+        let tabs = ImportedOpenTabs(tabs: [.init(title: "Work", url: URL(string: "https://work.example/")!)])
+        XCTAssertNil(BrowserImporter.apply(ImportBundle(openTabs: tabs), to: window, target: target))
+        XCTAssertTrue(window.allTabs.isEmpty)
+        let added = await BrowserImporter.applyCookies([], to: target, in: window)
+        XCTAssertNil(added)
+    }
+
+    @MainActor
     func testOpenTabsForAProfileWithNoSpaceGetASpaceOfItsOwn() {
         let window = BrowserState.makeWindow(from: .shared)
         defer { window.tearDownAll() }

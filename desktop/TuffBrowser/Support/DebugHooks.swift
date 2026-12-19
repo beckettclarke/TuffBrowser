@@ -189,9 +189,9 @@ enum DebugHooks {
                 let path = words.dropFirst().joined(separator: " ")
                 do {
                     let bundle = try BrowserImporter.readExport(URL(fileURLWithPath: path))
-                    let summary = MainActor.assumeIsolated { BrowserImporter.apply(bundle, to: state) }
+                    let summary = MainActor.assumeIsolated { BrowserImporter.apply(bundle, to: state, target: .init(state)) }
                     log("import file \(path) history=\(bundle.history?.count ?? 0) bookmarks=\(bundle.bookmarks?.count ?? 0) "
-                        + "logins=\(bundle.logins?.count ?? 0) cards=\(bundle.autofill?.cards.count ?? 0) — \(summary.text)")
+                        + "logins=\(bundle.logins?.count ?? 0) cards=\(bundle.autofill?.cards.count ?? 0) — \(summary?.text ?? BrowserImporter.destinationGone)")
                 } catch {
                     log("import file: \(ImportProblem(error))")
                 }
@@ -202,9 +202,9 @@ enum DebugHooks {
                     : Set(source.kinds)
                 let started = Date()
                 let bundle = BrowserImporter.read(source, profile: profile, kinds: kinds)
-                let summary = MainActor.assumeIsolated { BrowserImporter.apply(bundle, to: state) }
+                let summary = MainActor.assumeIsolated { BrowserImporter.apply(bundle, to: state, target: .init(state)) }
                 log("import \(source.id) profile=\(profile.name) took=\(String(format: "%.2f", Date().timeIntervalSince(started)))s "
-                    + "problems=\(bundle.problems) — \(summary.text)")
+                    + "problems=\(bundle.problems) — \(summary?.text ?? BrowserImporter.destinationGone)")
             } else {
                 log("import: unknown browser \(argument)")
             }

@@ -952,15 +952,23 @@ enum BrowserImporter {
                 ? state.currentSpace
                 : state.spaces.first { $0.profileID == resolved.id }
         }
+
+        @MainActor func isAvailable(in state: BrowserState) -> Bool {
+            guard BrowserState.all.contains(where: { $0 === state }),
+                  state.profiles.contains(where: { $0 === profile }) else { return false }
+            return vaultProfileID == profile.id || BrowserState.shared.profiles.contains { $0.id == vaultProfileID }
+        }
     }
+
+    static let destinationGone = "Import stopped because the destination profile or window is no longer available. Choose a destination and try again."
 
     /// Adds what was read to the browser: history to `HistoryStore`, bookmarks to `BookmarkStore`,
     /// spaces as spaces on the target's profile (the current one if none is given), favourites
     /// to its favourites grid.
     @MainActor
-    static func apply(_ bundle: ImportBundle, to state: BrowserState, target: Target? = nil) -> ImportSummary {
-        // A profile deleted while the import ran has nowhere to show what was read.
-        let target = target.flatMap { t in state.profiles.contains { $0 === t.profile } ? t : nil } ?? Target(state)
+    static func apply(_ bundle: ImportBundle, to state: BrowserState, target: Target) -> ImportSummary? {
+        // Validate before changing any store. Never substitute the active profile.
+        guard target.isAvailable(in: state) else { return nil }
         var summary = ImportSummary()
         let profile = target.profile
         if let history = bundle.history, !history.isEmpty {
@@ -1159,9 +1167,14 @@ enum BrowserImporter {
 
     @MainActor
     private static func finish(_ bundle: ImportBundle, source: BrowserSource?, chosen: Set<ImportKind>, into state: BrowserState, target: Target) async -> ImportOutcome {
-        var summary = apply(bundle, to: state, target: target)
+        guard var summary = apply(bundle, to: state, target: target) else {
+            return .failed(destinationGone, needsAccess: false)
+        }
         if let cookies = bundle.cookies, !cookies.isEmpty {
-            summary.cookies = await applyCookies(cookies, to: target.profile)
+            guard let added = await applyCookies(cookies, to: target, in: state) else {
+                return .failed(destinationGone, needsAccess: false)
+            }
+            summary.cookies = added
         }
         guard let source else { return .done(summary.text) }
         return outcome(of: bundle, summary: summary, source: source, chosen: chosen)
@@ -1307,14 +1320,16 @@ enum BrowserImporter {
         return out
     }
 
-    /// Writes imported cookies into `profile`'s `WKHTTPCookieStore`.
+    /// WebKit yields on each write. Stop if the destination goes away between cookies.
     @MainActor
-    static func applyCookies(_ cookies: [ImportedCookie], to profile: Profile) async -> Int {
-        let store = profile.dataStore.httpCookieStore
+    static func applyCookies(_ cookies: [ImportedCookie], to target: Target, in state: BrowserState) async -> Int? {
+        guard target.isAvailable(in: state) else { return nil }
+        let store = target.profile.dataStore.httpCookieStore
         var added = 0
         for item in cookies {
             guard let cookie = item.httpCookie else { continue }
             await store.setCookie(cookie)
+            guard target.isAvailable(in: state) else { return nil }
             added += 1
         }
         return added
