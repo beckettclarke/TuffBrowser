@@ -158,6 +158,8 @@ enum WebAppInstaller {
         if let existing, existing.bundle != destination {
             try? FileManager.default.trashItem(at: existing.bundle, resultingItemURL: nil)
         }
+        // Its saved passwords and addresses, before it first opens.
+        WebAppPasswords.refreshSnapshots(synchronously: true)
         state.show(Toast(symbol: "checkmark.circle.fill", text: "Installed \(config.name) in Applications"))
         open(Installed(config: config, bundle: destination), url: nil)
     }

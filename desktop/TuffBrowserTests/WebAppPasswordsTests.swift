@@ -91,6 +91,21 @@ final class WebAppPasswordsTests: XCTestCase {
         XCTAssertEqual(PasswordStore(webApp: config()).logins.map(\.password), ["mine"])
     }
 
+    func testAppFillsAddressesFromItsSnapshotOnceTuffsKeyIsInTheKeychain() throws {
+        let keychain = MockVaultKeyBackend()
+        let tuff = AutofillStore(folder: host, keychain: keychain)
+        tuff.save(SavedAddress(profile: profile, name: "Ada", line1: "1 Main St"))
+        tuff.save(SavedAddress(profile: UUID(), name: "Bob", line1: "2 Oak Ave"))
+        tuff.flush()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: host.appendingPathComponent(AutofillStore.keyName).path))
+        XCTAssertTrue(AutofillStore(webApp: config()).addresses.isEmpty, "no snapshot yet")
+
+        WebAppPasswords.syncAutofillSnapshots(addresses: tuff.addresses, cards: tuff.cards, hostDataDir: host, apps: [config()])
+        let app = AutofillStore(webApp: config())
+        XCTAssertEqual(app.addresses(for: profile).map(\.line1), ["1 Main St"])
+        XCTAssertEqual(app.addresses.count, 1, "only the profile it was installed from")
+    }
+
     func testDamagedVaultIsLeftAloneByTheApp() throws {
         let vault = host.appendingPathComponent("passwords.sealed")
         try Data("not a vault".utf8).write(to: vault)

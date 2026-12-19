@@ -425,6 +425,8 @@ final class AutofillStore {
     @ObservationIgnored private var key: SymmetricKey?
     @ObservationIgnored private let queue = DispatchQueue(label: "tuff.autofill-save")
     @ObservationIgnored private let readOnly: Bool
+    /// Set in a web app: whose addresses and cards it shows, and where its snapshot of them is.
+    @ObservationIgnored private var webApp: WebAppConfig?
     @ObservationIgnored private var stamp: Date?
     /// The file is there but couldn't be read just now: nothing is written over it.
     @ObservationIgnored private(set) var unavailable = false
@@ -464,15 +466,30 @@ final class AutofillStore {
         keyFile = host.appendingPathComponent(Self.keyName)
         keychain = nil
         readOnly = true
+        webApp = app
         load()
     }
 
+    /// The file a web app reads: Tuff's own while its key is on disk beside it (ad-hoc builds),
+    /// else the snapshot Tuff writes for the app (`WebAppPasswords.syncAutofillSnapshots`).
+    private var readSource: (file: URL, keyFile: URL) {
+        guard let webApp, !FileManager.default.fileExists(atPath: keyFile.path) else { return (file, keyFile) }
+        return (WebAppPasswords.hostAutofillFile(for: webApp), WebAppPasswords.hostAutofillKeyFile(for: webApp))
+    }
+
     private func load() {
+        let (file, keyFile) = readSource
         stamp = (try? file.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
         switch PasswordStore.openSealed(file: file, keyFile: keyFile, keychain: keychain, kind: .autofill, as: Vault.self) {
         case .missing:
             if readOnly { addresses = []; cards = [] }
         case let .opened(vault, key, dropped):
+            if let webApp {
+                let profile = WebAppPasswords.hostProfile(of: webApp)
+                addresses = vault.addresses.filter { $0.profile == profile }
+                cards = vault.cards.filter { $0.profile == profile }
+                return
+            }
             self.key = key
             addresses = vault.addresses
             cards = vault.cards
@@ -487,7 +504,7 @@ final class AutofillStore {
     /// In a web app, reads Tuff's file again if Tuff has written it since (one look at its date).
     private func refreshIfReadOnly() {
         guard readOnly else { return }
-        let now = (try? file.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
+        let now = (try? readSource.file.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
         if now != stamp { load() }
     }
 
@@ -637,13 +654,21 @@ final class AutofillStore {
     private func persist() {
         guard !readOnly, !unavailable else { return }
         if key == nil { key = makeKey() }
+        let (addresses, cards) = (addresses, cards)
         guard let key, let data = try? JSONEncoder().encode(Vault(addresses: addresses, cards: cards)),
               let sealed = try? AES.GCM.seal(data, using: key).combined else { return }
         let file = file
+        let syncWebApps = keychain != nil
         queue.async { [weak self] in
             DataFile.write(sealed, to: file, item: .passwords, permissions: 0o600, retry: { [weak self] in self?.persist() })
+            // Web apps can't read the Keychain's key: they read a copy of their profile's.
+            if syncWebApps {
+                WebAppPasswords.syncAutofillSnapshots(addresses: addresses, cards: cards, hostDataDir: file.deletingLastPathComponent())
+            }
         }
     }
+
+    var usesKeychain: Bool { keychain != nil }
 
     /// The raw 32-byte encryption key for backups, if the vault has one.
     func exportKeyData() -> Data? {

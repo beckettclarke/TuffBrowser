@@ -65,7 +65,20 @@ enum WebAppPasswords {
             .appendingPathComponent(hostSnapshotKeyName)
     }
 
-    /// The host profile an app's passwords come from: the one it was installed from,
+    static let hostAutofillFileName = "host-autofill.sealed"
+    static let hostAutofillKeyName = "host-autofill.key"
+
+    static func hostAutofillFile(for app: WebAppConfig) -> URL {
+        dataDir(of: app.id, hostDataDir: URL(fileURLWithPath: app.hostDataDir, isDirectory: true))
+            .appendingPathComponent(hostAutofillFileName)
+    }
+
+    static func hostAutofillKeyFile(for app: WebAppConfig) -> URL {
+        dataDir(of: app.id, hostDataDir: URL(fileURLWithPath: app.hostDataDir, isDirectory: true))
+            .appendingPathComponent(hostAutofillKeyName)
+    }
+
+    /// The host profile an app's passwords and autofill come from: the one it was installed from,
     /// or for apps made before that was recorded, Tuff's first.
     static func hostProfile(of app: WebAppConfig) -> UUID? {
         app.profileID.flatMap(UUID.init(uuidString:))
@@ -85,6 +98,20 @@ enum WebAppPasswords {
             let vault = siteLogins.isEmpty && siteNever.isEmpty ? nil : PasswordStore.Vault(logins: siteLogins, never: siteNever)
             writeSnapshot(vault, file: folder.appendingPathComponent(hostSnapshotFileName),
                           keyFile: folder.appendingPathComponent(hostSnapshotKeyName), folder: folder, app: app)
+        }
+    }
+
+    /// The same for addresses and cards: each installed app gets those of the profile it was
+    /// installed from, which it reads (`AutofillStore(webApp:)`) when Tuff's key isn't on disk.
+    static func syncAutofillSnapshots(addresses: [SavedAddress], cards: [SavedCard], hostDataDir: URL = Paths.appSupport, apps: [WebAppConfig]? = nil) {
+        guard !WebAppMode.isActive else { return }
+        for app in apps ?? Array(installedApps(hostDataDir: hostDataDir).values) {
+            let folder = dataDir(of: app.id, hostDataDir: hostDataDir)
+            let profile = hostProfile(of: app)
+            let mine = AutofillStore.Vault(addresses: addresses.filter { $0.profile == profile }, cards: cards.filter { $0.profile == profile })
+            let vault = mine.addresses.isEmpty && mine.cards.isEmpty ? nil : mine
+            writeSnapshot(vault, file: folder.appendingPathComponent(hostAutofillFileName),
+                          keyFile: folder.appendingPathComponent(hostAutofillKeyName), folder: folder, app: app)
         }
     }
 
@@ -114,6 +141,22 @@ enum WebAppPasswords {
         } catch {
             NSLog("Tuff: couldn’t update \(file.lastPathComponent) for \(app.name): \(error.localizedDescription)")
         }
+    }
+
+    /// Writes every app's password and autofill snapshots from Tuff's vaults, when their keys are
+    /// in the Keychain (otherwise apps read the vaults themselves). At launch and after an install.
+    @MainActor
+    static func refreshSnapshots(synchronously: Bool = false) {
+        guard !WebAppMode.isActive else { return }
+        let passwords = PasswordStore.shared, autofill = AutofillStore.shared
+        let logins = passwords.logins, never = passwords.never
+        let addresses = autofill.addresses, cards = autofill.cards
+        let (withPasswords, withAutofill) = (passwords.usesKeychain, autofill.usesKeychain)
+        let write: @Sendable () -> Void = {
+            if withPasswords { syncHostSnapshots(logins: logins, never: never) }
+            if withAutofill { syncAutofillSnapshots(addresses: addresses, cards: cards) }
+        }
+        if synchronously { write() } else { DispatchQueue.global(qos: .utility).async(execute: write) }
     }
 
     /// `<host folder>/Password Inbox`.
@@ -226,13 +269,7 @@ enum WebAppPasswords {
             MainActor.assumeIsolated { takeIn() }
         }
         takeIn()
-        if PasswordStore.shared.usesKeychain {
-            let logins = PasswordStore.shared.logins
-            let never = PasswordStore.shared.never
-            DispatchQueue.global(qos: .utility).async {
-                syncHostSnapshots(logins: logins, never: never)
-            }
-        }
+        refreshSnapshots()
     }
 
     /// Applies every app's waiting entries to Tuff's vault, and brings over the vaults apps
