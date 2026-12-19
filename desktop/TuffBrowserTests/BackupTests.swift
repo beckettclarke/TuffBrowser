@@ -299,4 +299,35 @@ final class BackupTests: XCTestCase {
         XCTAssertEqual(sets.map(\.profile), [personal, work])
         XCTAssertEqual(sets.map(\.cookies.count), [3, 1], "sets for one profile are merged, not replaced by the last")
     }
+
+    @MainActor
+    func testRestoredOpenTabsComeBackWithReopenTabsOff() throws {
+        let saved = AppSettings.shared.general
+        defer { AppSettings.shared.general = saved }
+        AppSettings.shared.general.restoreSession = false
+        let json = Data(#"""
+        {"spaces": [{"id": "00000000-0000-0000-0000-000000000001", "name": "Home", "icon": "bookmark.fill", "colorHex": "#111827",
+          "pinned": [], "tabs": [{"id": "00000000-0000-0000-0000-000000000002", "url": "https://docs.example", "title": "Docs"}]}],
+         "currentSpace": 0, "sidebarVisible": true}
+        """#.utf8)
+        let snapshot = try JSONDecoder().decode(BrowserState.SessionSnapshot.self, from: json)
+
+        let usual = BrowserState.makeWindow(from: .shared)
+        defer { usual.tearDownAll() }
+        usual.restoreWindow(snapshot)
+        XCTAssertTrue(usual.currentSpace.tabs.isEmpty)
+
+        let restored = BrowserState.makeWindow(from: .shared)
+        defer { restored.tearDownAll() }
+        restored.restoreWindow(snapshot, keepOpenTabs: true)
+        XCTAssertEqual(restored.currentSpace.tabs.map(\.title), ["Docs"])
+    }
+
+    func testApplyingARestoreSaysWhatItBroughtBack() throws {
+        let pending = folder.appendingPathComponent("PendingRestore")
+        try FileManager.default.createDirectory(at: pending.appendingPathComponent("files"), withIntermediateDirectories: true)
+        try Data(#"{"items":["spaces","tabs"],"replace":[]}"#.utf8).write(to: pending.appendingPathComponent("plan.json"))
+        XCTAssertEqual(try BackupRestore.applyPendingFiles(in: folder), [.spaces, .tabs])
+        XCTAssertEqual(try BackupRestore.applyPendingFiles(in: folder), [], "nothing waits a second time")
+    }
 }

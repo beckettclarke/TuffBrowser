@@ -808,21 +808,23 @@ enum BackupRestore {
     }
 
     /// Stop at the first failure. No store may open or save a partially replaced profile.
-    static func applyPendingFiles(in root: URL = Paths.appSupport) throws {
+    /// Returns the items a finished restore brought back (none when nothing was waiting).
+    @discardableResult
+    static func applyPendingFiles(in root: URL = Paths.appSupport) throws -> Set<BackupItem> {
         let fm = FileManager.default
         let pending = root.appendingPathComponent("PendingRestore")
         let beforeRestore = root.appendingPathComponent("Before Restore")
         let planFile = pending.appendingPathComponent("plan.json")
-        guard fm.fileExists(atPath: pending.path) else { return }
+        guard fm.fileExists(atPath: pending.path) else { return [] }
         let contents = try fm.contentsOfDirectory(atPath: pending.path)
         if contents.contains("cancelling") {
             try setAside(in: root)
-            return
+            return []
         }
         guard contents.contains("plan.json") else {
             // Staging never committed. Do not apply loose settings or cookies.
             try fm.removeItem(at: pending)
-            return
+            return []
         }
         var plan = try JSONDecoder().decode(Plan.self, from: Data(contentsOf: planFile))
         func persistPlan() throws {
@@ -883,6 +885,7 @@ enum BackupRestore {
         if fm.fileExists(atPath: files.path) { try fm.removeItem(at: files) }
         // Retain the completed plan until settings and cookies have also been consumed.
         finishIfDone(in: pending)
+        return Set(plan.items)
     }
 
     /// Before the session is restored: puts the backed-up settings in.

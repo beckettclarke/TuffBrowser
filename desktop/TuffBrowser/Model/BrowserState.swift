@@ -3138,7 +3138,9 @@ final class BrowserState {
     @ObservationIgnored private(set) var recoveryReason: String?
     @ObservationIgnored private var protectSession = false
 
-    func prepareRestore(recovery: StartupRecovery? = nil) {
+    /// `keepOpenTabs`: bring the open tabs back even with "Reopen tabs" off (a backup restored
+    /// them on purpose).
+    func prepareRestore(recovery: StartupRecovery? = nil, keepOpenTabs: Bool = false) {
         guard !restored, !isPrivate, !WebAppMode.isActive else { return }
         if recovery?.shouldRecover == true {
             protectSession = recovery?.bypassSession == true
@@ -3147,7 +3149,7 @@ final class BrowserState {
                 : "Tuff paused startup after an interrupted launch or restore. Select a tab to load it."
         }
         let saved = protectSession ? nil : readSession()
-        restoreWindow(saved)
+        restoreWindow(saved, keepOpenTabs: keepOpenTabs)
         if !settings.privacy.clearHistoryOnQuit {
             closedWindows = (saved?.closedWindows ?? []).prefix(Self.closedWindowLimit).map { ClosedWindow($0) }
         }
@@ -3155,11 +3157,11 @@ final class BrowserState {
             let state = BrowserState()
             Self.additional.append(Weak(state))
             state.recoveryReason = recoveryReason
-            state.restoreWindow(snapshot)
+            state.restoreWindow(snapshot, keepOpenTabs: keepOpenTabs)
             // With "Reopen tabs" off, a window still comes back for its setup (pinned tabs,
             // folders, favourites, spaces), which the next save would otherwise drop. One that
             // only had open tabs would come back empty, so it doesn't.
-            if !settings.general.restoreSession, state.allTabs.isEmpty, state.spaces.count < 2 {
+            if !keepOpenTabs, !settings.general.restoreSession, state.allTabs.isEmpty, state.spaces.count < 2 {
                 Self.additional.removeAll { $0.state === state }
                 continue
             }
@@ -3169,12 +3171,12 @@ final class BrowserState {
 
     @ObservationIgnored var restoredWindows: [(BrowserState, CGRect?)] = []
 
-    func restoreWindow(_ saved: SessionSnapshot?, reopening: Bool = false, pending: [UUID: Data] = [:]) {
+    func restoreWindow(_ saved: SessionSnapshot?, reopening: Bool = false, keepOpenTabs forced: Bool = false, pending: [UUID: Data] = [:]) {
         if let id = saved?.windowID { sessionWindowID = id }
         // With "Restore session" off, only the open tabs go: spaces, folders, pinned tabs,
         // favourites and profiles (and their cookies) are part of the browser's setup, not the
         // session. Pinned tabs and favourites start again on the page they were pinned on.
-        let keepOpenTabs = reopening || settings.general.restoreSession
+        let keepOpenTabs = reopening || forced || settings.general.restoreSession
         func make(_ s: TabSnapshot, allowHomeReset: Bool = true) -> Tab {
             let reset = allowHomeReset && !keepOpenTabs && s.homeURL != nil
             let url = reset ? s.homeURL : s.url

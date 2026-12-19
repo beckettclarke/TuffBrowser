@@ -47,6 +47,8 @@ final class AppDelegate: NSObject {
     private lazy var startup = StartupRecovery(directory: Paths.testDataDirectory ?? Paths.caches)
     private var restoreFailure: Error?
     private var restoringCookies: [BackupCookieSet]?
+    /// A backup restored this launch brought open tabs back: they come back even with "Reopen tabs" off.
+    private var restoredOpenTabs = false
     /// Tells extensions (`runtime.onBrowserUpdateAvailable`) when an update of Tuff is ready to install.
     private var updateWatch: AnyCancellable?
 
@@ -476,7 +478,7 @@ extension AppDelegate: NSApplicationDelegate {
         }
         // A restore from a backup waits for this moment, before anything has read the files it replaces.
         do {
-            try BackupRestore.applyPendingFiles()
+            restoredOpenTabs = try BackupRestore.applyPendingFiles().contains(.tabs)
             try BackupRestore.applyPendingProfiles()
             restoringCookies = try BackupRestore.pendingCookies()
             try BackupRestore.applyPendingSettings()
@@ -488,7 +490,7 @@ extension AppDelegate: NSApplicationDelegate {
         LaunchClock.mark("backupChecked")
         #endif
         if restoringCookies != nil {
-            mainState.prepareRestore(recovery: startup)
+            mainState.prepareRestore(recovery: startup, keepOpenTabs: restoredOpenTabs)
             return
         }
         startBrowser()
@@ -499,7 +501,7 @@ extension AppDelegate: NSApplicationDelegate {
         #if DEBUG
         LaunchClock.mark("menu")
         #endif
-        if restoringCookies == nil { mainState.prepareRestore(recovery: startup) }
+        if restoringCookies == nil { mainState.prepareRestore(recovery: startup, keepOpenTabs: restoredOpenTabs) }
         ExtensionManager.shared.start(recovery: mainState.recoveryReason != nil)
         #if DEBUG
         LaunchClock.mark("extensions")
