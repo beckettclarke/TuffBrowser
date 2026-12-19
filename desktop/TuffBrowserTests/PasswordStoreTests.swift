@@ -1,4 +1,5 @@
 import CryptoKit
+import WebKit
 import XCTest
 @testable import Tuff
 
@@ -236,6 +237,139 @@ extension PasswordStoreTests {
         XCTAssertFalse(FileManager.default.fileExists(atPath: folder.appendingPathComponent(AutofillStore.keyName).path))
         XCTAssertNotNil(keychain.store[.passwords])
         XCTAssertNotNil(keychain.store[.autofill])
+    }
+
+    // MARK: PasswordAutofill script
+
+    private final class ScriptSpy: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
+        var messages: [[String: Any]] = []
+        var onLoad: (() -> Void)?
+
+        func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+            if let body = message.body as? [String: Any] { messages.append(body) }
+        }
+
+        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            onLoad?()
+        }
+    }
+
+    private func runPasswordScript(
+        url: String,
+        body: String,
+        setup: String? = nil,
+        action: String
+    ) -> [[String: Any]] {
+        let config = WKWebViewConfiguration()
+        config.websiteDataStore = .nonPersistent()
+        config.userContentController.addUserScript(WKUserScript(
+            source: PasswordAutofill.script, injectionTime: .atDocumentEnd, forMainFrameOnly: false, in: WebEngine.scriptWorld
+        ))
+        let spy = ScriptSpy()
+        config.userContentController.add(spy, contentWorld: WebEngine.scriptWorld, name: PasswordAutofill.handlerName)
+        let view = WKWebView(frame: NSRect(x: 0, y: 0, width: 800, height: 600), configuration: config)
+        let window = NSWindow(contentRect: NSRect(x: 40, y: 40, width: 800, height: 600), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = view
+        window.orderFrontRegardless()
+        defer { window.close() }
+
+        let loaded = expectation(description: "loaded")
+        spy.onLoad = { loaded.fulfill() }
+        view.navigationDelegate = spy
+        view.loadHTMLString("<!doctype html><meta charset=utf-8><body style='margin:8px'>\(body)</body>", baseURL: URL(string: url)!)
+        wait(for: [loaded], timeout: 10)
+
+        if let setup {
+            let setUp = expectation(description: "setup")
+            view.evaluateJavaScript(setup) { _, _ in setUp.fulfill() }
+            wait(for: [setUp], timeout: 10)
+            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+            spy.messages.removeAll()
+        }
+
+        let acted = expectation(description: "acted")
+        view.evaluateJavaScript(action) { _, _ in acted.fulfill() }
+        wait(for: [acted], timeout: 10)
+        // Allow queued script messages to be delivered on the main run loop.
+        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+        return spy.messages
+    }
+
+    func testTwoStepSignInEmailFieldSuggestsUsername() {
+        let messages = runPasswordScript(
+            url: "https://secure.backblaze.com/user_signin.htm",
+            body: """
+            <form>
+              <input id="email" type="email" name="email" placeholder="Email Address">
+              <button type="submit">Next</button>
+            </form>
+            """,
+            action: "document.getElementById('email').focus();"
+        )
+        let fields = messages.filter { ($0["type"] as? String) == "focus" }.compactMap { $0["field"] as? String }
+        XCTAssertEqual(fields, ["username"])
+    }
+
+    func testHiddenPasswordFieldInFormSuggestsUsername() {
+        let messages = runPasswordScript(
+            url: "https://app.example.com/",
+            body: """
+            <form>
+              <input id="email" type="email" name="email">
+              <input id="pw" type="password" style="display:none">
+              <button type="submit">Continue</button>
+            </form>
+            """,
+            action: "document.getElementById('email').focus();"
+        )
+        let fields = messages.filter { ($0["type"] as? String) == "focus" }.compactMap { $0["field"] as? String }
+        XCTAssertEqual(fields, ["username"])
+    }
+
+    func testClickingAlreadyFocusedSignInFieldTriggersSuggestions() {
+        let messages = runPasswordScript(
+            url: "https://secure.backblaze.com/user_signin.htm",
+            body: """
+            <form>
+              <input id="email" type="email" name="email" autofocus>
+              <button type="submit">Sign In</button>
+            </form>
+            """,
+            setup: "document.getElementById('email').focus();",
+            action: "document.getElementById('email').dispatchEvent(new MouseEvent('mousedown', { bubbles: true, composed: true }));"
+        )
+        let fields = messages.filter { ($0["type"] as? String) == "focus" }.compactMap { $0["field"] as? String }
+        XCTAssertEqual(fields, ["username"], "mousedown on already-focused input should trigger focus suggestion")
+    }
+
+    func testShadowDOMSignInFieldTriggersSuggestions() {
+        let messages = runPasswordScript(
+            url: "https://secure.example.com/login",
+            body: "<div id='host'></div>",
+            setup: """
+            const root = document.getElementById('host').attachShadow({ mode: 'open' });
+            root.innerHTML = '<form><input id="u" type="email"><input id="p" type="password"></form>';
+            """,
+            action: "document.getElementById('host').shadowRoot.getElementById('u').focus();"
+        )
+        let fields = messages.filter { ($0["type"] as? String) == "focus" }.compactMap { $0["field"] as? String }
+        XCTAssertEqual(fields, ["username"])
+    }
+
+    func testNewsletterEmailDoesNotTriggerPasswordSuggestions() {
+        let messages = runPasswordScript(
+            url: "https://blog.example.com/post",
+            body: """
+            <form>
+              <input id="email" type="email" name="email" placeholder="Email">
+              <button type="submit">Subscribe</button>
+            </form>
+            """,
+            action: "document.getElementById('email').focus();"
+        )
+        let fields = messages.filter { ($0["type"] as? String) == "focus" }
+        XCTAssertTrue(fields.isEmpty, "newsletter form must not trigger password suggestions")
     }
 }
 

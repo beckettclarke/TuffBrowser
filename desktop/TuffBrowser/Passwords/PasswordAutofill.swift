@@ -137,6 +137,7 @@ enum PasswordAutofill {
                     return abs(oldRect.origin.x - newRect.origin.x) > 2 || abs(oldRect.origin.y - newRect.origin.y) > 2
                 }()
                 let interactiveAt = moved ? Date().addingTimeInterval(0.4) : (previous?.interactiveAt ?? Date().addingTimeInterval(0.4))
+                tab.contactSuggestions = nil
                 tab.passwordSuggestions = PasswordSuggestions(
                     frame: message.frameInfo,
                     origin: origin,
@@ -166,7 +167,7 @@ enum PasswordAutofill {
 
     // MARK: Script
 
-    private static let script = #"""
+    static let script = #"""
     (function () {
       if (window.__tuffPasswords) return;
       var bridge = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.tuffPasswords;
@@ -174,6 +175,12 @@ enum PasswordAutofill {
       var post = function (m) { try { bridge.postMessage(m); } catch (e) {} };
       var textTypes = ['text', 'email', 'tel', ''];
 
+      function targetOf(e) { return (e && e.composedPath && e.composedPath()[0]) || (e && e.target); }
+      function activeElementDeep() {
+        var el = document.activeElement;
+        while (el && el.shadowRoot && el.shadowRoot.activeElement) el = el.shadowRoot.activeElement;
+        return el;
+      }
       function isInput(el) { return el instanceof HTMLInputElement; }
       function isPassword(el) { return isInput(el) && el.type === 'password'; }
       function visible(el) {
@@ -183,14 +190,27 @@ enum PasswordAutofill {
         var s = getComputedStyle(el);
         return s.visibility !== 'hidden' && s.display !== 'none' && Number(s.opacity) > 0.05;
       }
-      function scopeOf(el) { return (el && (el.form || el.closest('form'))) || document; }
+      function scopeOf(el) {
+        if (el) {
+          var form = el.form || (el.closest && el.closest('form'));
+          if (form) return form;
+          var root = el.getRootNode && el.getRootNode();
+          if (root && root.querySelectorAll) return root;
+        }
+        return document;
+      }
       function inputs(scope) { return Array.prototype.slice.call(scope.querySelectorAll('input')); }
+      function allPasswords(scope) { return inputs(scope).filter(isPassword); }
       function passwords(scope) { return inputs(scope).filter(function (i) { return isPassword(i) && visible(i); }); }
+      function labelTextFor(el) {
+        if (!el || !el.labels || !el.labels.length) return '';
+        return Array.prototype.map.call(el.labels, function (l) { return l.textContent || ''; }).join(' ');
+      }
       function isUsernameLike(el) {
         if (!isInput(el) || textTypes.indexOf(el.type) < 0) return false;
         var ac = (el.getAttribute('autocomplete') || '').toLowerCase();
         if (ac.indexOf('username') >= 0 || ac.indexOf('email') >= 0 || ac.indexOf('webauthn') >= 0) return true;
-        var hint = ((el.name || '') + ' ' + (el.id || '') + ' ' + (el.placeholder || '') + ' ' + (el.getAttribute('aria-label') || '')).toLowerCase();
+        var hint = ((el.name || '') + ' ' + (el.id || '') + ' ' + (el.placeholder || '') + ' ' + (el.getAttribute('aria-label') || '') + ' ' + labelTextFor(el)).toLowerCase();
         return el.type === 'email' || /user|login|email|e-mail|account|identifier|phone/.test(hint);
       }
       // The text field a password belongs to: the last visible one before it in its form.
@@ -219,6 +239,26 @@ enum PasswordAutofill {
         var hint = ((el.name || '') + ' ' + (el.id || '') + ' ' + (el.placeholder || '') + ' ' + (el.getAttribute('aria-label') || '')).toLowerCase();
         return /\b(totp|otp|2fa|mfa|one[-_ ]?time|auth.*code|verification.*code|security.*code)\b/.test(hint);
       }
+      // Two-step sign-in pages (Backblaze, Google, etc.) show only the email/username field on
+      // step 1, with no password input visible yet and often without `autocomplete="username"`.
+      function isSignInContext(scope) {
+        var visibleTexts = inputs(scope).filter(function (i) { return textTypes.indexOf(i.type) >= 0 && visible(i); });
+        if (visibleTexts.length > 2) return false;
+        var signInRe = /sign[-_ ]?in|log[-_ ]?in|\bauth\b|\bsso\b/;
+        var signUpRe = /sign[-_ ]?up|register|create[-_ ]?account/;
+        if (scope && scope !== document && scope.getAttribute) {
+          var formHint = ((scope.getAttribute('action') || '') + ' ' + (scope.id || '') + ' ' + (scope.getAttribute('name') || '') + ' ' + (scope.className || '')).toLowerCase();
+          if (signInRe.test(formHint) && !signUpRe.test(formHint)) return true;
+        }
+        var path = ((location.pathname || '') + ' ' + (location.search || '') + ' ' + (location.hash || '')).toLowerCase();
+        if (signInRe.test(path) && !signUpRe.test(path)) return true;
+        var controls = scope.querySelectorAll('button, input[type=submit], [role=button]');
+        for (var i = 0; i < controls.length; i++) {
+          var label = (controls[i].value || controls[i].textContent || '').trim().toLowerCase();
+          if (/^(sign\s*in|log\s*in|login)$/.test(label)) return true;
+        }
+        return false;
+      }
       // A field that is part of a sign-in: a password, a one-time code, or a username-like field
       // in a form that has (or is about to show) a password.
       function fieldKind(el) {
@@ -226,9 +266,13 @@ enum PasswordAutofill {
         if (isOneTimeCode(el)) return 'one-time-code';
         if (!isUsernameLike(el)) return null;
         var scope = scopeOf(el);
-        if (passwords(scope).length) return passwords(scope).every(isNewPassword) ? null : 'username';
+        var visiblePws = passwords(scope);
+        if (visiblePws.length) return visiblePws.every(isNewPassword) ? null : 'username';
+        var hiddenPws = allPasswords(scope);
+        if (hiddenPws.length && !hiddenPws.every(isNewPassword)) return 'username';
         var ac = (el.getAttribute('autocomplete') || '').toLowerCase();
-        return ac.indexOf('username') >= 0 || ac.indexOf('webauthn') >= 0 ? 'username' : null;
+        if (ac.indexOf('username') >= 0 || ac.indexOf('webauthn') >= 0) return 'username';
+        return isSignInContext(scope) ? 'username' : null;
       }
 
       // The listeners for every click, key press and scroll are added only once a sign-in
@@ -243,10 +287,11 @@ enum PasswordAutofill {
         armed = true;
         document.removeEventListener('input', armOnInput, true);
         document.addEventListener('keydown', onKeyDown, true);
+        document.addEventListener('mousedown', onMouseDown, true);
         document.addEventListener('click', onClick, true);
         window.addEventListener('scroll', onScroll, true);
       }
-      function armOnInput(e) { if (isSignInField(e.target)) arm(); }
+      function armOnInput(e) { if (isSignInField(targetOf(e))) arm(); }
       document.addEventListener('input', armOnInput, true);
 
       function focusVisible(el) {
@@ -258,10 +303,8 @@ enum PasswordAutofill {
         return Number(s.opacity) >= 0.5;
       }
       var focused = null, filling = false;
-      document.addEventListener('focusin', function (e) {
-        if (filling) return;
-        var el = e.target;
-        if (!isSignInField(el)) return;
+      function notifyFocus(el) {
+        if (filling || !isSignInField(el)) return;
         arm();
         if (!focusVisible(el)) return;
         var kind = fieldKind(el);
@@ -269,11 +312,18 @@ enum PasswordAutofill {
         focused = el;
         var r = el.getBoundingClientRect();
         post({ type: 'focus', field: kind, rect: [r.left, r.top, r.width, r.height] });
-      }, true);
-      document.addEventListener('focusout', function (e) { if (e.target === focused) post({ type: 'blur' }); }, true);
+      }
+      document.addEventListener('focusin', function (e) { notifyFocus(targetOf(e)); }, true);
+      // Clicking an already-focused field (such as an autofocused email/password input) does not
+      // fire `focusin`; notify on `mousedown` so suggestions still open when the user clicks in.
+      function onMouseDown(e) {
+        var el = targetOf(e);
+        if (isSignInField(el) && activeElementDeep() === el) notifyFocus(el);
+      }
+      document.addEventListener('focusout', function (e) { if (targetOf(e) === focused) post({ type: 'blur' }); }, true);
       function onScroll() { if (focused) post({ type: 'blur' }); }
       // A field that took the keyboard before this script ran (autofocus).
-      if (isSignInField(document.activeElement)) arm();
+      if (isSignInField(activeElementDeep())) arm();
 
       // What was typed when a form with a password is sent. A form with several passwords
       // (sign-up, change password) sends the one typed twice: the new one.
@@ -303,11 +353,17 @@ enum PasswordAutofill {
       }
       document.addEventListener('submit', function (e) { rememberUsername(e.target); capture(e.target); }, true);
       function onKeyDown(e) {
-        if (e.key !== 'Enter' || !isInput(e.target)) return;
-        rememberUsername(scopeOf(e.target)); capture(scopeOf(e.target));
+        var el = targetOf(e);
+        if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && isSignInField(el) && activeElementDeep() === el) {
+          notifyFocus(el);
+          return;
+        }
+        if (e.key !== 'Enter' || !isInput(el)) return;
+        rememberUsername(scopeOf(el)); capture(scopeOf(el));
       }
       function onClick(e) {
-        var b = e.target && e.target.closest && e.target.closest('button, input[type=submit], input[type=button], [role=button], a');
+        var el = targetOf(e);
+        var b = el && el.closest && el.closest('button, input[type=submit], input[type=button], [role=button], a');
         if (!b) return;
         var scope = scopeOf(b);
         rememberUsername(scope);
@@ -327,14 +383,14 @@ enum PasswordAutofill {
       window.__tuffPasswords = {
         fill: function (origin, username, password, isNew) {
           if (location.origin !== origin) return false;
-          var el = focused && document.contains(focused) ? focused : document.activeElement;
+          var el = focused && focused.isConnected ? focused : activeElementDeep();
           if (!isInput(el)) return false;
           filling = true;
           try { return fillInto(el, username, password, isNew); } finally { filling = false; }
         },
         fillCode: function (origin, code) {
           if (location.origin !== origin) return false;
-          var el = focused && document.contains(focused) ? focused : document.activeElement;
+          var el = focused && focused.isConnected ? focused : activeElementDeep();
           if (!isInput(el)) return false;
           filling = true;
           try { setValue(el, code); return true; } finally { filling = false; }
