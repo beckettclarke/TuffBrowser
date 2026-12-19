@@ -277,16 +277,18 @@ final class BrowserState {
         }
     }
 
+    /// Runs in the caller's transaction, never an animation of its own: the setting has already
+    /// changed, and a second transaction makes SwiftUI redraw the strip in the middle of the move
+    /// (on the next space's `willSet`). The unified strip drawn then never hears about the
+    /// pinned items arriving, so it showed none of them until the setting was flipped back.
     func applyUnifiedTabArea(_ unified: Bool) {
         var changed = false
-        animate {
-            for space in spaces {
-                let beforePinned = space.pinnedItems.map(\.id)
-                let beforeTabs = space.tabItems.map(\.id)
-                space.applyUnifiedTabArea(unified)
-                if space.pinnedItems.map(\.id) != beforePinned || space.tabItems.map(\.id) != beforeTabs {
-                    changed = true
-                }
+        for space in spaces {
+            let beforePinned = space.pinnedItems.map(\.id)
+            let beforeTabs = space.tabItems.map(\.id)
+            space.applyUnifiedTabArea(unified)
+            if space.pinnedItems.map(\.id) != beforePinned || space.tabItems.map(\.id) != beforeTabs {
+                changed = true
             }
         }
         if changed { scheduleSave() }
