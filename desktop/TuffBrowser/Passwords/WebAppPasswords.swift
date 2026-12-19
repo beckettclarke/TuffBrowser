@@ -65,42 +65,54 @@ enum WebAppPasswords {
             .appendingPathComponent(hostSnapshotKeyName)
     }
 
-    /// Writes a site-scoped snapshot of `logins` and `never` for each installed web app so ad-hoc
-    /// web app bundles can still fill their own site's passwords while Tuff's master vault key
-    /// stays in the Keychain and off disk.
-    static func syncHostSnapshots(logins: [SavedLogin], never: [NeverSave], hostDataDir: URL = Paths.appSupport) {
+    /// The host profile an app's passwords come from: the one it was installed from,
+    /// or for apps made before that was recorded, Tuff's first.
+    static func hostProfile(of app: WebAppConfig) -> UUID? {
+        app.profileID.flatMap(UUID.init(uuidString:))
+            ?? firstProfile(hostDataDir: URL(fileURLWithPath: app.hostDataDir, isDirectory: true))
+    }
+
+    /// Writes a snapshot of `logins` and `never` for each installed web app, cut down to the app's
+    /// site and the profile it was installed from, so ad-hoc web app bundles can still fill their
+    /// own site's passwords while Tuff's vault key stays in the Keychain and off disk.
+    static func syncHostSnapshots(logins: [SavedLogin], never: [NeverSave], hostDataDir: URL = Paths.appSupport, apps: [WebAppConfig]? = nil) {
         guard !WebAppMode.isActive else { return }
-        let apps = installedApps(hostDataDir: hostDataDir)
-        guard !apps.isEmpty else { return }
-        let fm = FileManager.default
-        for app in apps.values {
+        for app in apps ?? Array(installedApps(hostDataDir: hostDataDir).values) {
             let folder = dataDir(of: app.id, hostDataDir: hostDataDir)
-            let siteLogins = logins.filter { belongs($0.origin, to: app) }
-            let siteNever = never.filter { belongs($0.origin, to: app) }
-            let file = folder.appendingPathComponent(hostSnapshotFileName)
-            let keyFile = folder.appendingPathComponent(hostSnapshotKeyName)
-            if siteLogins.isEmpty && siteNever.isEmpty {
-                try? fm.removeItem(at: file)
-                continue
+            let profile = hostProfile(of: app)
+            let siteLogins = logins.filter { $0.profile == profile && belongs($0.origin, to: app) }
+            let siteNever = never.filter { $0.applies(to: profile) && belongs($0.origin, to: app) }
+            let vault = siteLogins.isEmpty && siteNever.isEmpty ? nil : PasswordStore.Vault(logins: siteLogins, never: siteNever)
+            writeSnapshot(vault, file: folder.appendingPathComponent(hostSnapshotFileName),
+                          keyFile: folder.appendingPathComponent(hostSnapshotKeyName), folder: folder, app: app)
+        }
+    }
+
+    /// Seals `contents` into an app's snapshot file under the snapshot's own key (made if needed);
+    /// with nothing to hold, the file goes.
+    private static func writeSnapshot<Contents: Encodable>(_ contents: Contents?, file: URL, keyFile: URL, folder: URL, app: WebAppConfig) {
+        let fm = FileManager.default
+        guard let contents else {
+            try? fm.removeItem(at: file)
+            return
+        }
+        do {
+            try fm.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            let key: SymmetricKey
+            if let existing = try? Data(contentsOf: keyFile), existing.count == 32 {
+                key = SymmetricKey(data: existing)
+            } else {
+                let made = SymmetricKey(size: .bits256)
+                try made.withUnsafeBytes { Data($0) }.write(to: keyFile, options: .atomic)
+                try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: keyFile.path)
+                key = made
             }
-            do {
-                try fm.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-                let key: SymmetricKey
-                if let existing = try? Data(contentsOf: keyFile), existing.count == 32 {
-                    key = SymmetricKey(data: existing)
-                } else {
-                    let made = SymmetricKey(size: .bits256)
-                    try made.withUnsafeBytes { Data($0) }.write(to: keyFile, options: .atomic)
-                    try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: keyFile.path)
-                    key = made
-                }
-                let data = try JSONEncoder().encode(PasswordStore.Vault(logins: siteLogins, never: siteNever))
-                guard let sealed = try AES.GCM.seal(data, using: key).combined else { continue }
-                try sealed.write(to: file, options: .atomic)
-                try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
-            } catch {
-                NSLog("Tuff: couldn’t update web app passwords for \(app.name): \(error.localizedDescription)")
-            }
+            let data = try JSONEncoder().encode(contents)
+            guard let sealed = try AES.GCM.seal(data, using: key).combined else { return }
+            try sealed.write(to: file, options: .atomic)
+            try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+        } catch {
+            NSLog("Tuff: couldn’t update \(file.lastPathComponent) for \(app.name): \(error.localizedDescription)")
         }
     }
 
@@ -118,11 +130,7 @@ enum WebAppPasswords {
 
     /// The host profile whose passwords this app uses: the one it was installed from, or for apps
     /// made before that was recorded, Tuff's first.
-    static let profileID: UUID? = {
-        guard let app = WebAppMode.current else { return nil }
-        if let id = app.profileID.flatMap(UUID.init(uuidString:)) { return id }
-        return firstProfile(hostDataDir: URL(fileURLWithPath: app.hostDataDir, isDirectory: true))
-    }()
+    static let profileID: UUID? = WebAppMode.current.flatMap(hostProfile(of:))
 
     /// Tuff's first profile, read from its session file (read-only).
     static func firstProfile(hostDataDir: URL) -> UUID? {

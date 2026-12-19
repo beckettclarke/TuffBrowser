@@ -1,6 +1,13 @@
 import XCTest
 @testable import Tuff
 
+private extension PasswordStore.Opened {
+    var vault: PasswordStore.Vault? {
+        if case let .opened(vault, _, _) = self { return vault }
+        return nil
+    }
+}
+
 /// Saved passwords in web apps (`Passwords/WebAppPasswords.swift`): the app's read-only view of
 /// Tuff's vault and the inbox Tuff takes its changes in from.
 @MainActor
@@ -61,6 +68,27 @@ final class WebAppPasswordsTests: XCTestCase {
 
         // The app opened again before Tuff took it in still has it.
         XCTAssertTrue(PasswordStore(webApp: config()).logins.contains { $0.username == "new" && $0.password == "three" })
+    }
+
+    func testAppSeesOnlyTheProfileItWasInstalledFrom() throws {
+        let other = UUID()
+        let tuff = PasswordStore(folder: host, keychain: nil)
+        tuff.save(origin: "https://accounts.example.com", username: "me", password: "mine", profile: profile)
+        tuff.save(origin: "https://accounts.example.com", username: "them", password: "theirs", profile: other)
+        tuff.neverSave("https://mail.example.com", profile: other)
+        tuff.flush()
+        let app = PasswordStore(webApp: config())
+        XCTAssertEqual(app.logins.map(\.password), ["mine"])
+        XCTAssertFalse(app.isNever("https://mail.example.com", profile: profile))
+
+        // With Tuff's key in the Keychain, the app reads a snapshot: it holds no other profile's logins either.
+        WebAppPasswords.syncHostSnapshots(logins: tuff.logins, never: tuff.never, hostDataDir: host, apps: [config()])
+        let snapshot = try XCTUnwrap(PasswordStore.open(file: WebAppPasswords.hostSnapshotFile(for: config()),
+                                                         keyFile: WebAppPasswords.hostSnapshotKeyFile(for: config())).vault)
+        XCTAssertEqual(snapshot.logins.map(\.password), ["mine"])
+        XCTAssertTrue(snapshot.never.isEmpty)
+        try FileManager.default.removeItem(at: host.appendingPathComponent("passwords.key"))
+        XCTAssertEqual(PasswordStore(webApp: config()).logins.map(\.password), ["mine"])
     }
 
     func testDamagedVaultIsLeftAloneByTheApp() throws {

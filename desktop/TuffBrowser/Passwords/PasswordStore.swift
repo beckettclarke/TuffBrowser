@@ -258,8 +258,10 @@ final class PasswordStore {
         }
         hostStamp = (try? watchedFile.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
         if case let .opened(vault, _, _) = opened {
-            logins = vault.logins.filter { WebAppPasswords.belongs($0.origin, to: app) }
-            never = vault.never.filter { WebAppPasswords.belongs($0.origin, to: app) }
+            // Only the app's site, and only the profile it was installed from.
+            let profile = WebAppPasswords.hostProfile(of: app)
+            logins = vault.logins.filter { $0.profile == profile && WebAppPasswords.belongs($0.origin, to: app) }
+            never = vault.never.filter { $0.applies(to: profile) && WebAppPasswords.belongs($0.origin, to: app) }
         } else {
             logins = []
             never = []
