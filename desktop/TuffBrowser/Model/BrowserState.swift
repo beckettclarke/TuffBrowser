@@ -2696,7 +2696,7 @@ final class BrowserState {
 
     // MARK: Persistence
 
-    private struct TabSnapshot: Codable {
+    struct TabSnapshot: Codable {
         var id: UUID
         var url: URL?
         var title: String
@@ -2723,7 +2723,7 @@ final class BrowserState {
         }
     }
 
-    private struct FolderSnapshot: Codable {
+    struct FolderSnapshot: Codable {
         var id: UUID
         var name: String
         var open: Bool
@@ -2732,12 +2732,12 @@ final class BrowserState {
     }
 
     /// One entry of a space's pinned section: a tab or a folder.
-    private struct PinnedItemSnapshot: Codable {
+    struct PinnedItemSnapshot: Codable {
         var tab: TabSnapshot?
         var folder: FolderSnapshot?
     }
 
-    private struct SpaceSnapshot: Codable {
+    struct SpaceSnapshot: Codable {
         var id: UUID
         var name: String
         var icon: String
@@ -2756,7 +2756,7 @@ final class BrowserState {
         var split: SplitPair?
     }
 
-    private struct ProfileSnapshot: Codable {
+    struct ProfileSnapshot: Codable {
         var id: UUID
         var name: String
         var icon: String
@@ -2765,7 +2765,7 @@ final class BrowserState {
         var sharedStore: Bool?
     }
 
-    private struct SessionSnapshot: Codable {
+    struct SessionSnapshot: Codable {
         var spaces: [SpaceSnapshot]
         var profiles: [ProfileSnapshot]?
         /// Favourites from before profiles existed; read once, then carried by a profile.
@@ -3150,19 +3150,25 @@ final class BrowserState {
         if !settings.privacy.clearHistoryOnQuit {
             closedWindows = (saved?.closedWindows ?? []).prefix(Self.closedWindowLimit).map { ClosedWindow($0) }
         }
-        guard settings.general.restoreSession else { return }
         for snapshot in saved?.windows ?? [] where !snapshot.spaces.isEmpty {
             let state = BrowserState()
             Self.additional.append(Weak(state))
             state.recoveryReason = recoveryReason
             state.restoreWindow(snapshot)
+            // With "Reopen tabs" off, a window still comes back for its setup (pinned tabs,
+            // folders, favourites, spaces), which the next save would otherwise drop. One that
+            // only had open tabs would come back empty, so it doesn't.
+            if !settings.general.restoreSession, state.allTabs.isEmpty, state.spaces.count < 2 {
+                Self.additional.removeAll { $0.state === state }
+                continue
+            }
             restoredWindows.append((state, snapshot.frame))
         }
     }
 
     @ObservationIgnored var restoredWindows: [(BrowserState, CGRect?)] = []
 
-    private func restoreWindow(_ saved: SessionSnapshot?, reopening: Bool = false, pending: [UUID: Data] = [:]) {
+    func restoreWindow(_ saved: SessionSnapshot?, reopening: Bool = false, pending: [UUID: Data] = [:]) {
         if let id = saved?.windowID { sessionWindowID = id }
         // With "Restore session" off, only the open tabs go: spaces, folders, pinned tabs,
         // favourites and profiles (and their cookies) are part of the browser's setup, not the
@@ -3239,6 +3245,16 @@ final class BrowserState {
                         }
                     } else {
                         space.tabItems = s.tabs.map { .tab(make($0, allowHomeReset: false)) }
+                    }
+                } else if let items = s.tabItems {
+                    // In the unified tab area, folders and pinned tabs (those with a `homeURL`) sit
+                    // among the open tabs; they are setup, so they stay. Only the open tabs go.
+                    space.tabItems = items.compactMap { item in
+                        if let t = item.tab { return t.homeURL == nil ? nil : .tab(make(t, allowHomeReset: true)) }
+                        guard let f = item.folder else { return nil }
+                        let folder = Folder(id: f.id, name: f.name, isOpen: f.open, color: f.color)
+                        folder.tabs = f.tabs.map { make($0, allowHomeReset: true) }
+                        return .folder(folder)
                     }
                 } else {
                     space.tabItems = []

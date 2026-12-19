@@ -236,4 +236,39 @@ final class UnifiedTabAreaTests: XCTestCase {
         XCTAssertEqual(space.tabItems.map(\.id), [pinned.id, folder.id, regular.id])
         XCTAssertEqual(pinned.homeURL, URL(string: "https://slack.example"))
     }
+
+    func testPinsAndFoldersInTheUnifiedAreaSurviveWithoutReopeningTabs() throws {
+        let savedTabs = AppSettings.shared.tabs, savedGeneral = AppSettings.shared.general
+        defer {
+            AppSettings.shared.tabs = savedTabs
+            AppSettings.shared.general = savedGeneral
+        }
+        AppSettings.shared.tabs.unifiedTabArea = true
+        AppSettings.shared.general.restoreSession = false
+        let json = Data(#"""
+        {
+          "spaces": [{
+            "id": "00000000-0000-0000-0000-000000000001", "name": "Home", "icon": "bookmark.fill", "colorHex": "#111827",
+            "pinned": [], "pinnedItems": [], "tabs": [],
+            "tabItems": [
+              {"tab": {"id": "00000000-0000-0000-0000-000000000002", "url": "https://slack.example/room", "title": "Slack", "homeURL": "https://slack.example"}},
+              {"folder": {"id": "00000000-0000-0000-0000-000000000003", "name": "Work", "open": true, "tabs": [
+                {"id": "00000000-0000-0000-0000-000000000004", "url": "https://jira.example", "title": "Jira"}]}},
+              {"tab": {"id": "00000000-0000-0000-0000-000000000005", "url": "https://github.example", "title": "GitHub"}}
+            ]
+          }],
+          "currentSpace": 0,
+          "sidebarVisible": true
+        }
+        """#.utf8)
+        let snapshot = try JSONDecoder().decode(BrowserState.SessionSnapshot.self, from: json)
+        let window = BrowserState.makeWindow(from: .shared)
+        defer { window.tearDownAll() }
+        window.restoreWindow(snapshot)
+
+        let space = try XCTUnwrap(window.spaces.first)
+        XCTAssertEqual(space.tabItems.map(\.id.uuidString), ["00000000-0000-0000-0000-000000000002", "00000000-0000-0000-0000-000000000003"])
+        XCTAssertEqual(space.tabItems.first?.tab?.url, URL(string: "https://slack.example"), "a pinned tab starts again on its pinned page")
+        XCTAssertEqual(space.tabFolders.first?.tabs.count, 1)
+    }
 }
