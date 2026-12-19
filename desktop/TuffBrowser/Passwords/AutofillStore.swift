@@ -658,27 +658,36 @@ final class AutofillStore {
     func flush() { queue.sync {} }
 
     private func makeKey() -> SymmetricKey? {
+        var keychainLocked = false
         if let keychain {
             switch keychain.read(kind: .autofill) {
             case .found(let data) where data.count == 32:
                 return SymmetricKey(data: data)
             case .unavailable:
-                return nil
+                keychainLocked = true
             case .found, .missing:
                 break
             }
         }
         if let data = try? Data(contentsOf: keyFile), data.count == 32 {
-            if let keychain, keychain.save(data, kind: .autofill) {
+            if let keychain, !keychainLocked, keychain.save(data, kind: .autofill) {
                 try? FileManager.default.removeItem(at: keyFile)
             }
             return SymmetricKey(data: data)
         }
         // A sealed file without its key can't be read again; never replace that key.
-        if FileManager.default.fileExists(atPath: file.path) { return nil }
+        if FileManager.default.fileExists(atPath: file.path) {
+            if keychainLocked {
+                DataFile.reportSaveFailure(.passwords, file: file.lastPathComponent, error: VaultKeyError.keychainUnavailable,
+                                           retry: { [weak self] in self?.persist() })
+            }
+            return nil
+        }
         let key = SymmetricKey(size: .bits256)
         let data = key.withUnsafeBytes { Data($0) }
-        if let keychain, keychain.save(data, kind: .autofill) {
+        // With the Keychain locked, the first key waits beside the vault; opening the vault once
+        // the Keychain can be read moves it in (`openSealed`).
+        if let keychain, !keychainLocked, keychain.save(data, kind: .autofill) {
             return key
         }
         do {

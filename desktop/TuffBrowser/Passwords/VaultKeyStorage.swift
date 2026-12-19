@@ -25,6 +25,16 @@ enum VaultKeyReadResult: Equatable {
     case unavailable(OSStatus)
 }
 
+enum VaultKeyError: LocalizedError {
+    case keychainUnavailable
+
+    var errorDescription: String? {
+        switch self {
+        case .keychainUnavailable: "The Keychain couldn’t be read, so the key that encrypts this data isn’t available."
+        }
+    }
+}
+
 /// Storage backend for vault encryption keys. Implemented by `KeychainVaultKeyBackend` in production
 /// and by an in-memory mock in unit tests.
 protocol VaultKeyBackend {

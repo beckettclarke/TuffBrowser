@@ -221,6 +221,32 @@ final class PasswordStoreTests: XCTestCase {
     }
 }
 
+extension PasswordStoreTests {
+    /// The first login and address saved while the Keychain can't be read still reach the disk,
+    /// and their key moves into the Keychain once it can.
+    func testFirstSaveWithTheKeychainLockedIsKept() {
+        let keychain = MockVaultKeyBackend()
+        keychain.unavailableStatus = errSecInteractionNotAllowed
+        let passwords = PasswordStore(folder: folder, keychain: keychain)
+        passwords.save(origin: "https://bank.example", username: "ada", password: "s3cret", profile: profile)
+        passwords.flush()
+        let autofill = AutofillStore(folder: folder, keychain: keychain)
+        autofill.save(SavedAddress(profile: profile, name: "Ada", line1: "1 Main St"))
+        autofill.flush()
+
+        XCTAssertEqual(PasswordStore(folder: folder, keychain: keychain).logins.map(\.password), ["s3cret"], "still locked")
+        XCTAssertEqual(AutofillStore(folder: folder, keychain: keychain).addresses.map(\.line1), ["1 Main St"])
+
+        keychain.unavailableStatus = nil
+        XCTAssertEqual(PasswordStore(folder: folder, keychain: keychain).logins.map(\.password), ["s3cret"])
+        XCTAssertEqual(AutofillStore(folder: folder, keychain: keychain).addresses.map(\.line1), ["1 Main St"])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: folder.appendingPathComponent("passwords.key").path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: folder.appendingPathComponent(AutofillStore.keyName).path))
+        XCTAssertNotNil(keychain.store[.passwords])
+        XCTAssertNotNil(keychain.store[.autofill])
+    }
+}
+
 /// An in-memory Keychain for vault keys.
 final class MockVaultKeyBackend: VaultKeyBackend {
     var store: [VaultKeyKind: Data] = [:]
