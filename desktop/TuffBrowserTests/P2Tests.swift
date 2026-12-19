@@ -403,7 +403,7 @@ final class P2Tests: XCTestCase {
         let target = BrowserImporter.Target(win, profile: workProfile)
         XCTAssertEqual(target.profile.id, workProfile.id)
         XCTAssertEqual(target.vaultProfileID, workProfile.id)
-        XCTAssertEqual(target.space.id, workSpace.id)
+        XCTAssertEqual(target.space?.id, workSpace.id)
     }
 
     // MARK: - Site Mods

@@ -940,20 +940,17 @@ enum BrowserImporter {
         /// Passwords and autofill go where the Passwords settings and the page autofill look
         /// (an Incognito window's are the main window's profile's).
         let vaultProfileID: UUID
-        /// Where open tabs go.
-        let space: Space
+        /// Where open tabs go; nil when the profile has no space in the window (the import makes one).
+        let space: Space?
 
         @MainActor init(_ state: BrowserState, profile chosenProfile: Profile? = nil) {
             let resolved = chosenProfile ?? state.currentProfile
             profile = resolved
             vaultProfileID = chosenProfile?.id ?? state.bookmarksProfileID ?? resolved.id
-            if let chosenProfile {
-                space = state.currentSpace.profileID == chosenProfile.id
-                    ? state.currentSpace
-                    : (state.spaces.first { $0.profileID == chosenProfile.id } ?? state.currentSpace)
-            } else {
-                space = state.currentSpace
-            }
+            // Never another profile's space: its tabs would open signed in as someone else.
+            space = state.currentSpace.profileID == resolved.id
+                ? state.currentSpace
+                : state.spaces.first { $0.profileID == resolved.id }
         }
     }
 
@@ -1041,7 +1038,7 @@ enum BrowserImporter {
 
         if let open = bundle.openTabs, !open.isEmpty {
             // The space the import started in, or (if it has gone since) one on the same profile.
-            let space = state.spaces.first { $0 === target.space }
+            let space = state.spaces.first { $0 === target.space && $0.profileID == profile.id }
                 ?? state.spaces.first { $0.profileID == profile.id }
                 ?? newSpaces.first
                 ?? makeSpace(name: uniqueName(profile.name), icon: nil, color: nil)
