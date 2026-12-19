@@ -543,12 +543,13 @@ private struct MiniPalette {
 /// A web page in miniature: a coloured header and lines of text.
 private struct MiniPage: View {
     let accent: Color
+    var heroHeight: CGFloat = 34
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             RoundedRectangle(cornerRadius: 3, style: .continuous)
                 .fill(accent.gradient)
-                .frame(height: 34)
+                .frame(height: heroHeight)
             Capsule().fill(Color(white: 0.55)).frame(width: 70, height: 5)
             ForEach(0..<4, id: \.self) { i in
                 Capsule().fill(Color(white: 0.82)).frame(width: i == 3 ? 60 : nil, height: 3.5)
@@ -556,7 +557,7 @@ private struct MiniPage: View {
             Spacer(minLength: 0)
         }
         .padding(8)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .frame(maxWidth: .infinity, minHeight: 0, maxHeight: .infinity, alignment: .topLeading)
         .background(Color(white: 0.98))
         .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
     }
@@ -797,7 +798,7 @@ private struct TabsChoice: View {
 
     var body: some View {
         @Bindable var settings = settings
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 14) {
                 ForEach(TabLayout.allCases) { layout in
                     let selected = settings.tabs.layout == layout
@@ -805,11 +806,17 @@ private struct TabsChoice: View {
                         withAnimation(Motion.snappy) { settings.tabs.layout = layout }
                     } preview: {
                         LayoutPreview(layout: layout, running: selected)
-                            .frame(height: 152)
+                            .frame(height: 132)
                     }
                 }
             }
             SettingsGroup {
+                SwitchRow(
+                    title: "Unified tab area",
+                    detail: "No separate pinned section — mix folders and tabs together.",
+                    symbol: "rectangle.stack",
+                    isOn: $settings.tabs.unifiedTabArea
+                )
                 // What goes with the layout picked: which side the sidebar is on, or horizontal strip options.
                 if settings.tabs.layout == .vertical {
                     SettingsRow(title: "Sidebar on the", symbol: settings.tabs.sidebarSide.symbol) {
@@ -872,31 +879,48 @@ private struct LayoutPreview: View {
     }
 
     private func sidebar(_ palette: MiniPalette) -> some View {
-        let rowHeight: CGFloat = 17, rowGap: CGFloat = 5
+        let unified = AppSettings.shared.tabs.unifiedTabArea
+        let rowHeight: CGFloat = 15, rowGap: CGFloat = 4
+        let dividerExtra: CGFloat = unified ? 0 : 6
         let widths: [CGFloat] = [34, 26, 38, 22]
-        return VStack(alignment: .leading, spacing: 8) {
+        let highlightOffset = CGFloat(active) * (rowHeight + rowGap) + (active > 0 ? dividerExtra : 0)
+        return VStack(alignment: .leading, spacing: 7) {
             // On the right the window's buttons stay at the top left, over the page.
             MiniPalette.trafficLights(6)
                 .padding(.top, 2)
                 .opacity(AppSettings.shared.tabs.sidebarSide == .right ? 0 : 1)
-            Capsule().fill(palette.ink.opacity(0.13)).frame(height: 13)
+            Capsule().fill(palette.ink.opacity(0.13)).frame(height: 12)
             ZStack(alignment: .topLeading) {
-                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                RoundedRectangle(cornerRadius: 4.5, style: .continuous)
                     .fill(palette.ink.opacity(0.16))
                     .frame(height: rowHeight)
-                    .offset(y: CGFloat(active) * (rowHeight + rowGap))
+                    .offset(y: highlightOffset)
                 VStack(alignment: .leading, spacing: rowGap) {
                     ForEach(0..<Self.tabCount, id: \.self) { i in
                         HStack(spacing: 5) {
-                            RoundedRectangle(cornerRadius: 2, style: .continuous)
-                                .fill(MiniPalette.pages[i])
-                                .frame(width: 8, height: 8)
+                            if unified, i == 1 {
+                                Image(systemName: "folder.fill")
+                                    .font(.system(size: 7.5, weight: .semibold))
+                                    .foregroundStyle(Color(red: 0.25, green: 0.56, blue: 0.98))
+                                    .frame(width: 8, height: 8)
+                            } else {
+                                RoundedRectangle(cornerRadius: 2, style: .continuous)
+                                    .fill(MiniPalette.pages[i])
+                                    .frame(width: 8, height: 8)
+                            }
                             Capsule()
                                 .fill(palette.ink.opacity(i == active ? 0.6 : 0.32))
                                 .frame(width: widths[i], height: 3.5)
                         }
                         .padding(.horizontal, 5)
                         .frame(height: rowHeight)
+                        if !unified, i == 0 {
+                            Rectangle()
+                                .fill(palette.ink.opacity(0.16))
+                                .frame(height: 1)
+                                .padding(.horizontal, 4)
+                                .padding(.vertical, 0.5)
+                        }
                     }
                 }
             }
@@ -904,43 +928,74 @@ private struct LayoutPreview: View {
         }
         .padding(.leading, 9)
         .padding(.trailing, 5)
-        .padding(.top, 8)
+        .padding(.top, 7)
         .frame(width: 78)
+        .animation(Motion.snappy, value: unified)
     }
 
     private func horizontal(_ palette: MiniPalette) -> some View {
         let sideways = AppSettings.shared.tabs.horizontalFolderStyle == .sideways
+        let unified = AppSettings.shared.tabs.unifiedTabArea
         let groupColor = Color(red: 0.25, green: 0.56, blue: 0.98)
         let tabGap: CGFloat = 3
         return ZStack(alignment: .topLeading) {
             VStack(spacing: 0) {
-                HStack(spacing: 7) {
+                HStack(spacing: 6) {
                     MiniPalette.trafficLights(6)
                     if sideways {
-                        // Chrome-style tab group: a coloured pill and two tabs linked by a bottom bar.
-                        HStack(spacing: 2) {
-                            RoundedRectangle(cornerRadius: 4, style: .continuous)
-                                .fill(groupColor)
-                                .frame(width: 20, height: 12)
-                                .overlay {
-                                    Capsule().fill(.white.opacity(0.9)).frame(width: 11, height: 2.5)
+                        if unified {
+                            // Unified Chrome-style strip: regular tab, then inline group, then regular tab.
+                            miniHorizontalTab(index: 0, width: 31, palette: palette, groupColor: nil)
+                            HStack(spacing: 2) {
+                                RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                    .fill(groupColor)
+                                    .frame(width: 20, height: 12)
+                                    .overlay {
+                                        Capsule().fill(.white.opacity(0.9)).frame(width: 11, height: 2.5)
+                                    }
+                                ForEach(1..<3, id: \.self) { i in
+                                    miniHorizontalTab(index: i, width: 31, palette: palette, groupColor: groupColor)
                                 }
-                            ForEach(0..<2, id: \.self) { i in
-                                miniHorizontalTab(index: i, width: 31, palette: palette, groupColor: groupColor)
+                            }
+                            .overlay(alignment: .bottom) {
+                                Capsule()
+                                    .fill(groupColor)
+                                    .frame(height: 2)
+                                    .offset(y: 2.5)
+                            }
+                            miniHorizontalTab(index: 3, width: 31, palette: palette, groupColor: nil)
+                        } else {
+                            // Pinned group on the left, divider, then regular tabs.
+                            HStack(spacing: 2) {
+                                RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                    .fill(groupColor)
+                                    .frame(width: 20, height: 12)
+                                    .overlay {
+                                        Capsule().fill(.white.opacity(0.9)).frame(width: 11, height: 2.5)
+                                    }
+                                ForEach(0..<2, id: \.self) { i in
+                                    miniHorizontalTab(index: i, width: 30, palette: palette, groupColor: groupColor)
+                                }
+                            }
+                            .overlay(alignment: .bottom) {
+                                Capsule()
+                                    .fill(groupColor)
+                                    .frame(height: 2)
+                                    .offset(y: 2.5)
+                            }
+                            Capsule()
+                                .fill(palette.ink.opacity(0.2))
+                                .frame(width: 1, height: 10)
+                            ForEach(2..<Self.tabCount, id: \.self) { i in
+                                miniHorizontalTab(index: i, width: 30, palette: palette, groupColor: nil)
                             }
                         }
-                        .overlay(alignment: .bottom) {
-                            Capsule()
-                                .fill(groupColor)
-                                .frame(height: 2)
-                                .offset(y: 2.5)
-                        }
-                        ForEach(2..<Self.tabCount, id: \.self) { i in
-                            miniHorizontalTab(index: i, width: 31, palette: palette, groupColor: nil)
-                        }
                     } else {
-                        // Dropdown folder tile followed by regular tabs.
+                        // Dropdown folder tile with regular tabs (mixed inline when unified, separated when pinned).
                         HStack(spacing: tabGap) {
+                            if unified {
+                                miniHorizontalTab(index: 1, width: 34, palette: palette, groupColor: nil)
+                            }
                             HStack(spacing: 2.5) {
                                 Image(systemName: "folder.fill")
                                     .font(.system(size: 6.5, weight: .semibold))
@@ -954,8 +1009,15 @@ private struct LayoutPreview: View {
                                 RoundedRectangle(cornerRadius: 5, style: .continuous)
                                     .fill(palette.ink.opacity(active == 0 ? 0.16 : 0.08))
                             )
-                            ForEach(1..<Self.tabCount, id: \.self) { i in
-                                miniHorizontalTab(index: i, width: 35, palette: palette, groupColor: nil)
+                            if !unified {
+                                Capsule()
+                                    .fill(palette.ink.opacity(0.2))
+                                    .frame(width: 1, height: 10)
+                                    .padding(.horizontal, 1)
+                                miniHorizontalTab(index: 1, width: 34, palette: palette, groupColor: nil)
+                            }
+                            ForEach(2..<Self.tabCount, id: \.self) { i in
+                                miniHorizontalTab(index: i, width: 34, palette: palette, groupColor: nil)
                             }
                         }
                     }
@@ -988,7 +1050,7 @@ private struct LayoutPreview: View {
                     .frame(height: 12)
                     .transition(.opacity)
                 }
-                MiniPage(accent: MiniPalette.pages[active])
+                MiniPage(accent: MiniPalette.pages[active], heroHeight: 22)
                     .padding(6)
             }
 
@@ -1023,11 +1085,12 @@ private struct LayoutPreview: View {
                                 .strokeBorder(palette.ink.opacity(0.16), lineWidth: 0.5)
                         )
                 )
-                .offset(x: 34, y: 24)
+                .offset(x: unified ? 71 : 34, y: 24)
                 .transition(.scale(scale: 0.9, anchor: .top).combined(with: .opacity))
             }
         }
         .animation(Motion.snappy, value: sideways)
+        .animation(Motion.snappy, value: unified)
     }
 
     private func miniHorizontalTab(index: Int, width: CGFloat, palette: MiniPalette, groupColor: Color?) -> some View {
@@ -1114,7 +1177,8 @@ private struct SpacesChoice: View {
     private var intro: String {
         let keys = MenuShortcuts.numberedText(#selector(AppDelegate.selectSpaceByNumber(_:)))
         let how = keys.isEmpty ? "from the bottom of the sidebar" : "with \(keys)"
-        return "Keep work, school and the rest apart. Each space has its own tabs, pinned tabs and colour; switch between them \(how). Add more any time."
+        let contents = AppSettings.shared.tabs.unifiedTabArea ? "tabs, folders and colour" : "tabs, pinned tabs and colour"
+        return "Keep work, school and the rest apart. Each space has its own \(contents); switch between them \(how). Add more any time."
     }
 
     private func toggle(_ preset: Preset, existing: Space?) {
