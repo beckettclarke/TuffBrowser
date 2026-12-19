@@ -932,17 +932,37 @@ enum BrowserImporter {
         return (result, added)
     }
 
-    /// Adds what was read to the browser: history to `HistoryStore`, bookmarks to `BookmarkStore`,
-    /// spaces as spaces on the current profile, favourites to its favourites grid.
-    @MainActor
-    static func apply(_ bundle: ImportBundle, to state: BrowserState) -> ImportSummary {
-        var summary = ImportSummary()
-        if let history = bundle.history, !history.isEmpty {
-            summary.pages = HistoryStore.shared.merge(history, profileID: state.currentProfile.id)
+    /// Where an import goes, decided when it starts: reading can take a while (and wait on a
+    /// Keychain or Primary Password prompt), and switching profile or space meanwhile mustn't
+    /// send what was read somewhere else.
+    struct Target {
+        let profile: Profile
+        /// Passwords and autofill go where the Passwords settings and the page autofill look
+        /// (an Incognito window's are the main window's profile's).
+        let vaultProfileID: UUID
+        /// Where open tabs go.
+        let space: Space
+
+        @MainActor init(_ state: BrowserState) {
+            profile = state.currentProfile
+            vaultProfileID = state.bookmarksProfileID ?? state.currentProfile.id
+            space = state.currentSpace
         }
-        // Passwords and autofill go where the Passwords settings and the page autofill look
-        // (an Incognito window's are the main window's profile's).
-        let vaultProfile = state.bookmarksProfileID ?? state.currentProfile.id
+    }
+
+    /// Adds what was read to the browser: history to `HistoryStore`, bookmarks to `BookmarkStore`,
+    /// spaces as spaces on the target's profile (the current one if none is given), favourites
+    /// to its favourites grid.
+    @MainActor
+    static func apply(_ bundle: ImportBundle, to state: BrowserState, target: Target? = nil) -> ImportSummary {
+        // A profile deleted while the import ran has nowhere to show what was read.
+        let target = target.flatMap { t in state.profiles.contains { $0 === t.profile } ? t : nil } ?? Target(state)
+        var summary = ImportSummary()
+        let profile = target.profile
+        if let history = bundle.history, !history.isEmpty {
+            summary.pages = HistoryStore.shared.merge(history, profileID: profile.id)
+        }
+        let vaultProfile = target.vaultProfileID
         if let logins = bundle.logins, !logins.isEmpty {
             summary.passwords = PasswordStore.shared.importLogins(logins, profile: vaultProfile)
         }
@@ -951,7 +971,6 @@ enum BrowserImporter {
             summary.cards = AutofillStore.shared.importCards(autofill.cards, profile: vaultProfile)
         }
 
-        let profile = state.currentProfile
         var newTabs: [Tab] = []
         var newSpaces: [Space] = []
         var usedColors = Set(state.spaces.map(\.colorHex))
@@ -1014,7 +1033,12 @@ enum BrowserImporter {
         }
 
         if let open = bundle.openTabs, !open.isEmpty {
-            let added = addOpenTabs(open, to: state.currentSpace, newTabsAtTop: AppSettings.shared.tabs.newTabPosition == .top, make: makeTab(_:pinned:))
+            // The space the import started in, or (if it has gone since) one on the same profile.
+            let space = state.spaces.first { $0 === target.space }
+                ?? state.spaces.first { $0.profileID == profile.id }
+                ?? newSpaces.first
+                ?? makeSpace(name: uniqueName(profile.name), icon: nil, color: nil)
+            let added = addOpenTabs(open, to: space, newTabsAtTop: AppSettings.shared.tabs.newTabPosition == .top, make: makeTab(_:pinned:))
             summary.openTabs = added.tabs
             summary.tabGroups = added.groups
         }
@@ -1091,6 +1115,7 @@ enum BrowserImporter {
     @MainActor
     static func run(_ source: BrowserSource, profile: BrowserProfile, kinds: Set<ImportKind>, into state: BrowserState,
                     host: Prompt.Host = .browser) async -> ImportOutcome {
+        let target = Target(state)
         var bundle = await Task.detached(priority: .userInitiated) { read(source, profile: profile, kinds: kinds) }.value
         var wrong = false
         while case .locked? = bundle.problems[.passwords] {
@@ -1102,12 +1127,13 @@ enum BrowserImporter {
             bundle.problems[.passwords] = again.problems[.passwords]
             wrong = true
         }
-        return await finish(bundle, source: source, chosen: kinds, into: state)
+        return await finish(bundle, source: source, chosen: kinds, into: state, target: target)
     }
 
     /// Imports a file another browser exported (Safari's ZIP, a CSV, HTML or JSON).
     @MainActor
     static func runExport(_ file: URL, into state: BrowserState) async -> ImportOutcome {
+        let target = Target(state)
         let read = await Task.detached(priority: .userInitiated) { () -> Result<ImportBundle, ImportProblem> in
             do { return .success(try readExport(file)) } catch { return .failure(ImportProblem(error)) }
         }.value
@@ -1123,15 +1149,15 @@ enum BrowserImporter {
             guard found else {
                 return .failed("“\(file.lastPathComponent)” has nothing Tuff can import. Choose Safari’s export (a ZIP), a passwords CSV, or a bookmarks HTML file.", needsAccess: false)
             }
-            return await finish(bundle, source: nil, chosen: [], into: state)
+            return await finish(bundle, source: nil, chosen: [], into: state, target: target)
         }
     }
 
     @MainActor
-    private static func finish(_ bundle: ImportBundle, source: BrowserSource?, chosen: Set<ImportKind>, into state: BrowserState) async -> ImportOutcome {
-        var summary = apply(bundle, to: state)
+    private static func finish(_ bundle: ImportBundle, source: BrowserSource?, chosen: Set<ImportKind>, into state: BrowserState, target: Target) async -> ImportOutcome {
+        var summary = apply(bundle, to: state, target: target)
         if let cookies = bundle.cookies, !cookies.isEmpty {
-            summary.cookies = await applyCookies(cookies, to: state.currentProfile)
+            summary.cookies = await applyCookies(cookies, to: target.profile)
         }
         guard let source else { return .done(summary.text) }
         return outcome(of: bundle, summary: summary, source: source, chosen: chosen)

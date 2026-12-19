@@ -440,6 +440,34 @@ final class BrowserImportTests: XCTestCase {
         XCTAssertEqual(space.folders.count, 1)
     }
 
+    @MainActor
+    func testAnImportStaysWithTheProfileItStartedIn() {
+        let window = BrowserState.makeWindow(from: .shared)
+        defer { window.tearDownAll() }
+        let personal = Profile(name: "Personal", icon: "person", usesSharedStore: true)
+        let work = Profile(name: "Work", icon: "briefcase", usesSharedStore: true)
+        window.profiles = [personal, work]
+        let home = Space(name: "Home", icon: "house", colorHex: "#111827", profileID: personal.id)
+        window.spaces = [home, Space(name: "Work", icon: "briefcase", colorHex: "#123456", profileID: work.id)]
+        window.currentSpaceIndex = 0
+        XCTAssertTrue(window.currentProfile === personal)
+        let target = BrowserImporter.Target(window)
+
+        // The user switches to the other profile's space while the import reads.
+        window.currentSpaceIndex = 1
+        XCTAssertTrue(window.currentProfile === work)
+
+        var bundle = ImportBundle()
+        bundle.layout = ImportedLayout(favorites: [ImportedTab(title: "Mail", url: URL(string: "https://mail.example/")!)])
+        bundle.openTabs = ImportedOpenTabs(tabs: [ImportedTab(title: "Docs", url: URL(string: "https://docs.example/")!)])
+        _ = BrowserImporter.apply(bundle, to: window, target: target)
+
+        XCTAssertEqual(personal.favorites.map(\.title), ["Mail"])
+        XCTAssertTrue(work.favorites.isEmpty)
+        XCTAssertEqual(home.tabs.map(\.title), ["Docs"])
+        XCTAssertTrue(window.spaces[1].tabs.isEmpty)
+    }
+
     // MARK: Adding
 
     func testImportedLoginsMergeIntoTheVault() {
