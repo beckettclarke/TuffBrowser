@@ -191,4 +191,49 @@ final class UnifiedTabAreaTests: XCTestCase {
         XCTAssertFalse(text.contains("secret.example"))
         XCTAssertFalse(text.contains("tabItems"))
     }
+
+    func testSyncSeesTheSamePinsWhicheverLayoutIsOn() {
+        let savedTabs = AppSettings.shared.tabs
+        defer { AppSettings.shared.tabs = savedTabs }
+
+        AppSettings.shared.tabs.unifiedTabArea = false
+        let browser = BrowserState.makeIncognito()
+        let space = browser.currentSpace
+        let pinned = Tab(url: URL(string: "https://slack.example/room"), title: "Slack", homeURL: URL(string: "https://slack.example"))
+        let folderTab = Tab(url: URL(string: "https://jira.example"), title: "Jira", homeURL: URL(string: "https://jira.example"))
+        let regular = Tab(url: URL(string: "https://github.example"), title: "GitHub")
+        for tab in [pinned, folderTab, regular] { tab.browser = browser }
+        let folder = Folder(name: "Work", isOpen: true)
+        folder.tabs = [folderTab]
+        space.pinnedItems = [.tab(pinned), .folder(folder)]
+        space.tabs = [regular]
+
+        func wire() -> (pinned: [UUID], tabs: [UUID]) {
+            let s = browser.sidebarSnapshot().spaces[0]
+            let pins = s.pinned.map { item -> UUID in
+                switch item {
+                case .tab(let tab): tab.id
+                case .folder(let folder): folder.id
+                }
+            }
+            return (pins, s.tabs.map(\.id))
+        }
+        let separate = wire()
+        XCTAssertEqual(separate.pinned, [pinned.id, folder.id])
+        XCTAssertEqual(separate.tabs, [regular.id])
+
+        AppSettings.shared.tabs.unifiedTabArea = true
+        let unified = wire()
+        XCTAssertEqual(unified.pinned, separate.pinned)
+        XCTAssertEqual(unified.tabs, separate.tabs)
+
+        // A sync that comes back with the same sidebar changes nothing and duplicates nothing.
+        let plan = browser.sidebarSnapshot()
+        browser.applySidebar(plan, includeTabs: false, icons: [:])
+        XCTAssertEqual(space.tabItems.map(\.id), [pinned.id, folder.id, regular.id])
+        XCTAssertTrue(space.pinnedItems.isEmpty)
+        browser.applySidebar(plan, includeTabs: true, icons: [:])
+        XCTAssertEqual(space.tabItems.map(\.id), [pinned.id, folder.id, regular.id])
+        XCTAssertEqual(pinned.homeURL, URL(string: "https://slack.example"))
+    }
 }

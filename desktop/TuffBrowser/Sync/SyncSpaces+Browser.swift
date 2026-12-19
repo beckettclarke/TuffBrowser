@@ -73,22 +73,36 @@ extension BrowserState {
         return SidebarSnapshot.Tab(id: tab.id, url: url.absoluteString, title: tab.title, customTitle: tab.customTitle)
     }
 
+    /// A space's sidebar as sync sees it. In the unified tab area, folders and the tabs that were
+    /// pinned (they keep their `homeURL`) live among the open tabs, but on the wire they are still
+    /// pinned, as they are with the layout off: turning it on must not look to other devices as if
+    /// the pinned tabs were deleted (or, with open tabs not synced, as if they were gone).
+    func syncSections(of space: Space) -> (pinned: [PinnedItem], tabs: [Tab]) {
+        var pinned = space.pinnedItems
+        var tabs: [Tab] = []
+        for item in space.tabItems {
+            if let tab = item.tab, tab.homeURL == nil { tabs.append(tab) } else { pinned.append(item) }
+        }
+        return (pinned, tabs)
+    }
+
     func sidebarSnapshot() -> SidebarSnapshot {
         SidebarSnapshot(
             profiles: profiles.filter { !$0.isPrivate }.map { profile in
                 SidebarSnapshot.Profile(id: profile.id, name: profile.name, icon: profile.icon, favorites: profile.favorites.compactMap { syncTab($0, pinned: true) })
             },
             spaces: spaces.map { space in
-                SidebarSnapshot.Space(
+                let sections = syncSections(of: space)
+                return SidebarSnapshot.Space(
                     id: space.id, name: space.name, icon: space.icon, colorHex: space.colorHex, profile: space.profileID,
-                    pinned: (space.pinnedItems + space.tabItems.filter { $0.folder != nil }).compactMap { item in
+                    pinned: sections.pinned.compactMap { item in
                         switch item {
                         case .tab(let tab): syncTab(tab, pinned: true).map(SidebarSnapshot.Item.tab)
                         case .folder(let folder):
                             .folder(SidebarSnapshot.Folder(id: folder.id, name: folder.name, tabs: folder.tabs.compactMap { syncTab($0, pinned: true) }))
                         }
                     },
-                    tabs: space.looseTabs.compactMap { syncTab($0, pinned: false) }
+                    tabs: sections.tabs.compactMap { syncTab($0, pinned: false) }
                 )
             }
         )
@@ -153,7 +167,7 @@ extension BrowserState {
             guard let space = space(containing: tab) else {
                 return syncTab(tab, pinned: true) != nil || !plan.profiles.contains { $0.id == owner }
             }
-            let open = space.tabs.contains { $0 === tab }
+            let open = syncSections(of: space).tabs.contains { $0 === tab }
             if (!open || includeTabs) && syncTab(tab, pinned: !open) != nil { return true }
             if let folder = space.folder(containing: tab) { return folders[folder.id] != owner }
             return !plan.spaces.contains { $0.id == space.id && $0.profile == owner }
@@ -242,6 +256,7 @@ extension BrowserState {
             space.colorHex = s.colorHex
             let movedProfile = space.profileID != s.profile
             space.profileID = s.profile
+            let current = syncSections(of: space)
 
             var items: [PinnedItem] = s.pinned.map { item in
                 switch item {
@@ -254,17 +269,17 @@ extension BrowserState {
                     return .folder(folder)
                 }
             }
-            for (index, item) in space.pinnedItems.enumerated() {
+            for (index, item) in current.pinned.enumerated() {
                 guard let tab = item.tab, syncTab(tab, pinned: true) == nil else { continue }
                 kept.insert(tab.id)
                 items.insert(item, at: min(index, items.count))
             }
             space.pinnedItems = items
             if includeTabs {
-                space.tabs = keeping(s.tabs.map { make($0, pinned: false) }, from: space.looseTabs, pinned: false)
+                space.tabs = keeping(s.tabs.map { make($0, pinned: false) }, from: current.tabs, pinned: false)
             } else {
-                kept.formUnion(space.looseTabs.map(\.id))
-                space.tabItems = space.looseTabs.map(TabItem.tab)
+                kept.formUnion(current.tabs.map(\.id))
+                space.tabs = current.tabs
             }
             space.applyUnifiedTabArea(AppSettings.shared.tabs.unifiedTabArea)
             if movedProfile, let profile = profileByID[s.profile] {
