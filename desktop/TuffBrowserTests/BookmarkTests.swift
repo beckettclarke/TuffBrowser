@@ -80,4 +80,21 @@ final class BookmarkTests: XCTestCase {
         XCTAssertFalse(Bookmark.canSave(URL(string: "about:blank")))
         XCTAssertFalse(Bookmark.canSave(nil))
     }
+
+    func testAFailedSaveIsTriedAgain() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("bookmarks-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = folder.appendingPathComponent("bookmarks.json")
+        let store = BookmarkStore(file: file)
+        store.add(url: URL(string: "https://example.com/")!, title: "Example", profile: profile)
+        // The folder isn't there, so the write fails.
+        store.saveNow(synchronously: true)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
+
+        // Once it can be written, the next save (a retry, or the one at quit) writes it.
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        store.saveNow(synchronously: true)
+        let saved = try JSONDecoder().decode([String: [Bookmark]].self, from: Data(contentsOf: file))
+        XCTAssertEqual(saved[profile.uuidString]?.map(\.title), ["Example"])
+    }
 }

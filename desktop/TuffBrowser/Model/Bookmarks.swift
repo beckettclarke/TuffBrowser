@@ -375,16 +375,50 @@ final class BookmarkStore {
         saver.schedule { [weak self] in self?.saveNow() }
     }
 
+    /// A save that failed (a full disk, a folder Tuff can't write to) is tried again, sooner at
+    /// first, then less often; until one works the bookmarks stay unsaved, so quitting tries too.
+    @ObservationIgnored private var failedSaves = 0
+    @ObservationIgnored private var retry: DispatchWorkItem?
+
     func saveNow(synchronously: Bool = false) {
         saver.cancel()
+        retry?.cancel()
+        retry = nil
         guard unsaved else { return }
         unsaved = false
         let snapshot = Dictionary(uniqueKeysWithValues: lists.map { ($0.key.uuidString, $0.value) })
         let file = self.file
-        writer.write(synchronously: synchronously) {
-            guard let data = try? JSONEncoder().encode(snapshot) else { return }
-            try? data.write(to: file, options: .atomic)
+        let error = ErrorBox()
+        writer.write(synchronously: synchronously) { [weak self] in
+            do {
+                try JSONEncoder().encode(snapshot).write(to: file, options: .atomic)
+            } catch let failure {
+                error.value = failure
+            }
+            guard !synchronously, let self else { return }
+            DispatchQueue.main.async { [weak self] in self?.saved(error: error.value) }
         }
+        if synchronously { saved(error: error.value) }
+    }
+
+    private final class ErrorBox: @unchecked Sendable { var value: Error? }
+
+    private func saved(error: Error?) {
+        guard let error else {
+            failedSaves = 0
+            return
+        }
+        NSLog("Tuff: couldn’t save bookmarks: \(error.localizedDescription)")
+        unsaved = true
+        failedSaves += 1
+        if failedSaves == 1 {
+            // Once until a save works again, not on every retry.
+            BrowserState.shared.show(Toast(symbol: "exclamationmark.triangle", text: "Couldn’t save your bookmarks. Tuff will keep trying."))
+        }
+        let delay = min(60, 2 * pow(2, Double(min(failedSaves - 1, 5))))
+        let item = DispatchWorkItem { [weak self] in self?.saveNow() }
+        retry = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: item)
     }
 }
 
