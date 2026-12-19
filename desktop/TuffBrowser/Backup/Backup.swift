@@ -798,22 +798,20 @@ enum BackupRestore {
 
     @MainActor
     private static func moveProfiles(_ pairs: [String: String], items: Set<BackupItem>) throws {
-        if items.contains(.passwords), !PasswordStore.shared.canWrite || !AutofillStore.shared.canWrite {
-            throw BackupError.failed("Unlock your Mac and reopen Tuff to finish moving the saved logins and autofill data.")
+        if items.contains(.passwords), !AutofillStore.shared.canWrite {
+            throw BackupError.failed("Unlock your Mac and reopen Tuff to finish moving the saved autofill data.")
         }
         for (old, new) in pairs {
             guard let old = UUID(uuidString: old), let new = UUID(uuidString: new), old != new else { continue }
             if items.contains(.bookmarks) { BookmarkStore.shared.moveAll(from: old, to: new) }
             if items.contains(.history) { HistoryStore.shared.moveAll(from: old, to: new) }
             if items.contains(.passwords) {
-                PasswordStore.shared.moveAll(from: old, to: new)
                 AutofillStore.shared.moveAll(from: old, to: new)
             }
         }
         if items.contains(.bookmarks) { BookmarkStore.shared.saveNow(synchronously: true) }
         if items.contains(.history) { HistoryStore.shared.saveNow(synchronously: true) }
         if items.contains(.passwords) {
-            PasswordStore.shared.flush()
             AutofillStore.shared.flush()
         }
         guard DataFile.unsaved(among: items).isEmpty else {

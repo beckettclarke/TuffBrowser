@@ -1065,8 +1065,8 @@ enum DebugHooks {
         case "password":
             // password add <origin> <username> <password>; password list
             let words = argument.split(separator: " ").map(String.init)
-            if words.first == "add", words.count == 4, let profile = state.selectedTab?.passwordProfileID ?? state.profiles.first?.id {
-                PasswordStore.shared.save(origin: words[1], username: words[2], password: words[3], profile: profile)
+            if words.first == "add", words.count == 4 {
+                PasswordStore.shared.save(origin: words[1], username: words[2], password: words[3])
             } else {
                 log("passwords \(PasswordStore.shared.logins.map { "\($0.origin) \($0.username) \($0.password)" })")
             }
@@ -1442,7 +1442,7 @@ enum DebugHooks {
         case "passwords":
             // passwords — the saved logins (sites and usernames) and what the selected tab suggests.
             let suggestions = state.selectedTab?.passwordSuggestions
-            log("passwords saved=\(PasswordStore.shared.logins.map { "\($0.origin) \($0.username)" }) never=\(PasswordStore.shared.never.map(\.origin)) suggestions=\(suggestions.map { "\($0.field.rawValue) \($0.logins.map(\.username)) strong=\($0.strongPassword != nil) highlighted=\(String(describing: $0.highlighted)) rect=\(String(describing: $0.rect))" } ?? "none")")
+            log("passwords saved=\(PasswordStore.shared.logins.map { "\($0.origin) \($0.username)" }) never=\(PasswordStore.shared.never) suggestions=\(suggestions.map { "\($0.field.rawValue) \($0.logins.map(\.username)) strong=\($0.strongPassword != nil) highlighted=\(String(describing: $0.highlighted)) rect=\(String(describing: $0.rect))" } ?? "none")")
         case "popups":
             // popups — what the pop-up blocker stopped on the selected tab.
             let tab = state.selectedTab

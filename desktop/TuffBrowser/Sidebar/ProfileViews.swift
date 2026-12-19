@@ -210,14 +210,14 @@ struct ProfileSettingsRow: View {
             message = "Its favourites are closed. Its sign-ins stay, since this profile uses Tuff’s original website data."
                 + (spaces.isEmpty ? "" : " \(spaces.joined(separator: ", ")) will move to \(fallback).")
         }
-        message += " Bookmarks and history move to \(fallback). Saved passwords, cards and addresses are deleted from this Mac unless you move them too."
+        message += " Bookmarks and history move to \(fallback). Saved cards and addresses are deleted from this Mac unless you move them too."
         let profile = profile
         Task { @MainActor in
             let result = await PromptPresenter.ask(Prompt(
                 host: .settings, symbol: "trash.fill", symbolColor: .systemRed,
                 title: "Delete “\(profile.name)”?", message: message,
                 confirmTitle: "Delete Profile", destructive: true,
-                checkbox: "Move passwords, cards and addresses to \(fallback)"
+                checkbox: "Move cards and addresses to \(fallback)"
             ))
             if result.confirmed { await state.delete(profile, movingAutofillTo: result.checked ? target.id : nil) }
         }

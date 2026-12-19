@@ -437,11 +437,10 @@ final class P2Tests: XCTestCase {
     }
 
     func testPasswordHealthDetectsWeakReusedAndHTTP() {
-        let profile = UUID()
-        let a = SavedLogin(origin: "https://a.example", username: "u", password: "password123", profile: profile)
-        let b = SavedLogin(origin: "https://b.example", username: "u", password: "password123", profile: profile)
-        let c = SavedLogin(origin: "http://c.example", username: "u", password: "X9!kL#m2@pQ7$vR4", profile: profile)
-        let strong = SavedLogin(origin: "https://d.example", username: "u", password: "W8!zT#n3@bK6$yM5", profile: profile)
+        let a = SavedLogin(origin: "https://a.example", username: "u", password: "password123")
+        let b = SavedLogin(origin: "https://b.example", username: "u", password: "password123")
+        let c = SavedLogin(origin: "http://c.example", username: "u", password: "X9!kL#m2@pQ7$vR4")
+        let strong = SavedLogin(origin: "https://d.example", username: "u", password: "W8!zT#n3@bK6$yM5")
 
         let summary = PasswordHealth.analyze([a, b, c, strong])
         XCTAssertEqual(summary.weakCount, 2)

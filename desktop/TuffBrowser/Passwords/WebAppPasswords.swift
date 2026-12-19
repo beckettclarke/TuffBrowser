@@ -4,9 +4,9 @@ import Foundation
 
 /// Saved passwords inside installed web apps (`WebApps/`).
 ///
-/// An app offers the logins of the profile it was installed from, for its own site, and a login
-/// saved or changed in the app ends up in Tuff's own vault, which syncs and is backed up. Two
-/// processes never write the same file:
+/// An app offers Tuff's saved logins for its own site, and a login saved or changed in the app
+/// ends up in Tuff's own vault, which syncs and is backed up. Two processes never write the same
+/// file:
 ///
 /// - **Reading.** The app opens Tuff's `passwords.sealed` with Tuff's `passwords.key`, read-only
 ///   (`PasswordStore(webApp:)`). It never writes, moves or sets aside either file, whatever state
@@ -28,8 +28,6 @@ import Foundation
 ///   (from Tuff or from itself) doesn't lose what Tuff hasn't taken in yet. Tuff removes an app's
 ///   inbox folder only once it is empty and the app is gone; while the app is installed its
 ///   folder and key stay, so an entry is never sealed with a key that is about to go.
-/// - **Profiles.** Entries carry the profile the app was installed from (`WebAppConfig.profileID`;
-///   apps made before it was recorded use Tuff's first profile). Entries for missing profiles stay in the app inbox.
 /// - **Tuff's vault unreadable.** While `PasswordStore.unavailable` (a read error that may pass),
 ///   nothing is taken in and the entries wait.
 /// - **Apps made before this.** They kept their own vault in their data folder
@@ -45,8 +43,6 @@ enum WebAppPasswords {
         var username = ""
         var password = ""
         var totpSecret: String?
-        /// The host profile it belongs to.
-        var profile: UUID?
         var date = Date()
     }
 
@@ -86,15 +82,14 @@ enum WebAppPasswords {
     }
 
     /// Writes a snapshot of `logins` and `never` for each installed web app, cut down to the app's
-    /// site and the profile it was installed from, so ad-hoc web app bundles can still fill their
-    /// own site's passwords while Tuff's vault key stays in the Keychain and off disk.
-    static func syncHostSnapshots(logins: [SavedLogin], never: [NeverSave], hostDataDir: URL = Paths.appSupport, apps: [WebAppConfig]? = nil) {
+    /// site, so ad-hoc web app bundles can still fill their own site's passwords while Tuff's
+    /// vault key stays in the Keychain and off disk.
+    static func syncHostSnapshots(logins: [SavedLogin], never: [String], hostDataDir: URL = Paths.appSupport, apps: [WebAppConfig]? = nil) {
         guard !WebAppMode.isActive else { return }
         for app in apps ?? Array(installedApps(hostDataDir: hostDataDir).values) {
             let folder = dataDir(of: app.id, hostDataDir: hostDataDir)
-            let profile = hostProfile(of: app)
-            let siteLogins = logins.filter { $0.profile == profile && belongs($0.origin, to: app) }
-            let siteNever = never.filter { $0.applies(to: profile) && belongs($0.origin, to: app) }
+            let siteLogins = logins.filter { belongs($0.origin, to: app) }
+            let siteNever = never.filter { belongs($0, to: app) }
             let vault = siteLogins.isEmpty && siteNever.isEmpty ? nil : PasswordStore.Vault(logins: siteLogins, never: siteNever)
             writeSnapshot(vault, file: folder.appendingPathComponent(hostSnapshotFileName),
                           keyFile: folder.appendingPathComponent(hostSnapshotKeyName), folder: folder, app: app)
@@ -276,15 +271,9 @@ enum WebAppPasswords {
     /// kept before this. Also before a backup, so the backup has them.
     @MainActor
     static func takeIn(store: PasswordStore = .shared, hostDataDir: URL = Paths.appSupport,
-                       profiles: [UUID]? = nil, isRunning: (String) -> Bool = isAppRunning) {
+                       isRunning: (String) -> Bool = isAppRunning) {
         guard !WebAppMode.isActive else { return }
-        let known = profiles ?? BrowserState.shared.profiles.map(\.id)
-        guard let fallback = known.first else { return }
         let installed = installedApps(hostDataDir: hostDataDir)
-        func profile(_ id: UUID?) -> UUID? {
-            guard let id else { return fallback }
-            return known.contains(id) ? id : nil
-        }
 
         let fm = FileManager.default
         let root = inboxRoot(hostDataDir: hostDataDir)
@@ -298,8 +287,7 @@ enum WebAppPasswords {
                     try? fm.moveItem(at: file, to: file.appendingPathExtension("unreadable"))
                     continue
                 }
-                guard let owner = profile(entry.profile) else { continue }
-                guard apply(entry, profile: owner, to: store) else { waiting = true; break }
+                guard apply(entry, to: store) else { waiting = true; break }
                 taken.append(file)
             }
             // Only once Tuff's vault is on disk with them.
@@ -323,14 +311,13 @@ enum WebAppPasswords {
             let config = installed[folder.lastPathComponent]
             if let config, isRunning(config.bundleIdentifier) { continue }
             guard case let .opened(old, _, _) = PasswordStore.open(file: vault, keyFile: key) else { continue }
-            guard let owner = profile(config?.profileID.flatMap(UUID.init(uuidString:))) else { continue }
             for login in old.logins {
                 // The same login in Tuff, used since: its password is the newer one.
-                if let mine = store.logins.first(where: { $0.origin == login.origin && $0.username == login.username && $0.profile == owner }),
+                if let mine = store.logins.first(where: { $0.origin == login.origin && $0.username == login.username }),
                    (mine.lastUsed ?? mine.created) >= (login.lastUsed ?? login.created) { continue }
                 let entry = Entry(kind: .save, origin: login.origin, username: login.username, password: login.password,
-                                  totpSecret: login.totpSecret, profile: owner, date: login.lastUsed ?? login.created)
-                guard apply(entry, profile: owner, to: store) else { return }
+                                  totpSecret: login.totpSecret, date: login.lastUsed ?? login.created)
+                guard apply(entry, to: store) else { return }
             }
             store.flush()
             try? fm.removeItem(at: vault)
@@ -340,22 +327,22 @@ enum WebAppPasswords {
 
     /// False when Tuff's vault can't be written just now (the entry waits).
     @MainActor
-    private static func apply(_ entry: Entry, profile: UUID, to store: PasswordStore) -> Bool {
+    private static func apply(_ entry: Entry, to store: PasswordStore) -> Bool {
         guard store.canWrite else { return false }
         switch entry.kind {
         case .save:
             guard !entry.password.isEmpty else { return true }
-            let existing = store.logins.first { $0.origin == entry.origin && $0.username == entry.username && $0.profile == profile }
+            let existing = store.logins.first { $0.origin == entry.origin && $0.username == entry.username }
             // Already there (taken in before, or saved in Tuff too): only a change counts.
             if let existing, existing.password == entry.password, entry.totpSecret == nil || existing.totpSecret == entry.totpSecret { return true }
-            store.save(origin: entry.origin, username: entry.username, password: entry.password, profile: profile, totpSecret: entry.totpSecret)
+            store.save(origin: entry.origin, username: entry.username, password: entry.password, totpSecret: entry.totpSecret)
         case .used:
-            if let login = store.logins.first(where: { $0.origin == entry.origin && $0.username == entry.username && $0.profile == profile }),
+            if let login = store.logins.first(where: { $0.origin == entry.origin && $0.username == entry.username }),
                (login.lastUsed ?? .distantPast) < entry.date {
                 store.markUsed(login.id)
             }
         case .never:
-            store.neverSave(entry.origin, profile: profile)
+            store.neverSave(entry.origin)
         }
         return true
     }

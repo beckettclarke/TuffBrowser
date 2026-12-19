@@ -990,7 +990,7 @@ enum BrowserImporter {
         }
         let vaultProfile = target.vaultProfileID
         if let logins = bundle.logins, !logins.isEmpty {
-            summary.passwords = PasswordStore.shared.importLogins(logins, profile: vaultProfile)
+            summary.passwords = PasswordStore.shared.importLogins(logins)
         }
         if let autofill = bundle.autofill {
             summary.addresses = AutofillStore.shared.importAddresses(autofill.addresses, profile: vaultProfile)

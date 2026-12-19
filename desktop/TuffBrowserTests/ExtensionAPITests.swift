@@ -275,10 +275,9 @@ final class ExtensionAPIExpansionTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: dir) }
 
         let store = PasswordStore(folder: dir)
-        let profile = UUID()
-        store.save(origin: "https://a.example", username: "u1", password: "p1", profile: profile)
-        store.save(origin: "https://b.example", username: "u2", password: "p2", profile: profile)
-        store.save(origin: "https://c.example", username: "u3", password: "p3", profile: profile)
+        store.save(origin: "https://a.example", username: "u1", password: "p1")
+        store.save(origin: "https://b.example", username: "u2", password: "p2")
+        store.save(origin: "https://c.example", username: "u3", password: "p3")
 
         // Exclude c.example and only match a.example.
         store.remove(origins: ["https://a.example"])

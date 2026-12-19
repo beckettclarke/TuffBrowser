@@ -518,18 +518,17 @@ final class BrowserImportTests: XCTestCase {
 
     func testImportedLoginsMergeIntoTheVault() {
         let store = PasswordStore(folder: folder)
-        let profile = UUID()
-        store.save(origin: "https://example.com", username: "ada", password: "old", profile: profile)
+        store.save(origin: "https://example.com", username: "ada", password: "old")
         let added = store.importLogins([
             ImportedLogin(address: "https://example.com/login", username: "ada", password: "new", totp: "JBSWY3DPEHPK3PXP"),
             ImportedLogin(address: "shop.example", username: "ada", password: "p"),
             ImportedLogin(address: "not a url ::", username: "x", password: ""),
-        ], profile: profile)
+        ])
         XCTAssertEqual(added, 2)
         XCTAssertEqual(store.logins.count, 2)
         XCTAssertEqual(store.logins.first { $0.origin == "https://example.com" }?.password, "new")
         XCTAssertEqual(store.logins.first { $0.origin == "https://example.com" }?.totpSecret, "JBSWY3DPEHPK3PXP")
-        XCTAssertEqual(store.importLogins([ImportedLogin(address: "https://shop.example", username: "ada", password: "p")], profile: profile), 0,
+        XCTAssertEqual(store.importLogins([ImportedLogin(address: "https://shop.example", username: "ada", password: "p")]), 0,
                        "importing the same sign-in again changes nothing")
     }
 

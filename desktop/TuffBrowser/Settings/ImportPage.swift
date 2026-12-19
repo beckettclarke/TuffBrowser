@@ -52,7 +52,7 @@ struct ImportPage: View {
         SettingsPage(title: "Import", subtitle: "Bring your history, bookmarks, passwords and spaces over from another browser.") {
             if state.profiles.count > 1 {
                 SettingsGroup {
-                    SettingsRow(title: "Destination profile", detail: "Imported history, bookmarks, passwords, cookies and spaces go into this profile.", symbol: "person.crop.circle") {
+                    SettingsRow(title: "Destination profile", detail: "Imported history, bookmarks, cookies, cards, addresses and spaces go into this profile. Passwords are shared across all profiles.", symbol: "person.crop.circle") {
                         TuffMenu(
                             selection: Binding(
                                 get: { destinationProfile.id },
@@ -339,7 +339,7 @@ struct ImportPage: View {
         }
     }
 
-    /// Asks for a CSV export of passwords and adds them to the current profile's. Says what it
+    /// Asks for a CSV export of passwords and adds them to the global vault. Says what it
     /// did, or nil when no file was picked. (Settings › Import and the welcome screen.)
     static func importPasswordsCSV(into state: BrowserState) -> String? {
         let panel = NSOpenPanel()
@@ -347,11 +347,10 @@ struct ImportPage: View {
         panel.allowsMultipleSelection = false
         guard panel.runModal() == .OK, let url = panel.url,
               let text = try? String(contentsOf: url, encoding: .utf8) else { return nil }
-        let profileID = state.bookmarksProfileID ?? state.currentProfile.id
-        let added = PasswordStore.shared.importCSV(text, profile: profileID)
+        let added = PasswordStore.shared.importCSV(text)
         return added == 0
             ? "No new passwords found in \(url.lastPathComponent)."
-            : "Imported \(added) \(added == 1 ? "password" : "passwords") into “\(state.currentProfile.name)”."
+            : "Imported \(added) \(added == 1 ? "password" : "passwords")."
     }
 
     private func importCookiesFile() {

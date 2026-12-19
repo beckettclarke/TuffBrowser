@@ -25,111 +25,103 @@ final class PasswordStoreTests: XCTestCase {
 
     func testSavedEncryptedAndReadBack() throws {
         let store = PasswordStore(folder: folder)
-        store.save(origin: "https://example.com", username: "me", password: "hunter2-secret", profile: profile)
-        store.neverSave("https://never.example", profile: profile)
+        store.save(origin: "https://example.com", username: "me", password: "hunter2-secret")
+        store.neverSave("https://never.example")
         settle()
         let sealed = try Data(contentsOf: folder.appendingPathComponent("passwords.sealed"))
         XCTAssertNil(sealed.range(of: Data("hunter2-secret".utf8)), "the password must not be on disk in the clear")
         let reopened = PasswordStore(folder: folder)
         XCTAssertEqual(reopened.logins.map(\.password), ["hunter2-secret"])
-        XCTAssertTrue(reopened.isNever("https://never.example", profile: profile))
-        XCTAssertFalse(reopened.isNever("https://never.example", profile: UUID()), "another profile still asks")
+        XCTAssertTrue(reopened.isNever("https://never.example"))
     }
 
     func testSavingSameUsernameReplacesPassword() {
         let store = PasswordStore(folder: folder)
-        store.save(origin: "https://example.com", username: "me", password: "one", profile: profile)
-        store.save(origin: "https://example.com", username: "me", password: "two", profile: profile)
+        store.save(origin: "https://example.com", username: "me", password: "one")
+        store.save(origin: "https://example.com", username: "me", password: "two")
         XCTAssertEqual(store.logins.map(\.password), ["two"])
     }
 
-    func testMatchingSiteSchemeAndProfile() {
+    func testMatchingSiteAndScheme() {
         let store = PasswordStore(folder: folder)
-        store.save(origin: "https://www.example.com", username: "exact", password: "a", profile: profile)
-        store.save(origin: "https://accounts.example.com", username: "sibling", password: "b", profile: profile)
-        store.save(origin: "http://www.example.com", username: "insecure", password: "c", profile: profile)
-        store.save(origin: "https://www.example.com", username: "other-profile", password: "d", profile: UUID())
-        store.save(origin: "https://example.org", username: "other-site", password: "e", profile: profile)
-        XCTAssertEqual(store.logins(for: "https://www.example.com", profile: profile).map(\.username), ["exact", "sibling"])
+        store.save(origin: "https://www.example.com", username: "exact", password: "a")
+        store.save(origin: "https://accounts.example.com", username: "sibling", password: "b")
+        store.save(origin: "http://www.example.com", username: "insecure", password: "c")
+        store.save(origin: "https://example.org", username: "other-site", password: "e")
+        XCTAssertEqual(store.logins(for: "https://www.example.com").map(\.username), ["exact", "sibling"])
     }
 
     func testCSVImportAndExport() {
         let store = PasswordStore(folder: folder)
         let csv = "name,url,username,password,note\nEx,https://example.com/login,me,\"pa,ss\"\"word\",x\nBad,,nobody,pw,\n"
-        XCTAssertEqual(store.importCSV(csv, profile: profile), 1)
+        XCTAssertEqual(store.importCSV(csv), 1)
         XCTAssertEqual(store.logins.first?.origin, "https://example.com")
         XCTAssertEqual(store.logins.first?.password, "pa,ss\"word")
-        let exported = store.exportCSV(profile: profile)
+        let exported = store.exportCSV()
         let again = PasswordStore(folder: folder.appendingPathComponent("again"))
         try? FileManager.default.createDirectory(at: folder.appendingPathComponent("again"), withIntermediateDirectories: true)
-        XCTAssertEqual(again.importCSV(exported, profile: profile), 1)
+        XCTAssertEqual(again.importCSV(exported), 1)
         XCTAssertEqual(again.logins.first?.password, "pa,ss\"word")
     }
 
-    func testMoveAllKeepsBothConflictingPasswords() {
-        let store = PasswordStore(folder: folder)
-        let other = UUID()
-        store.save(origin: "https://example.com", username: "me", password: "old", profile: profile)
-        store.save(origin: "https://example.org", username: "me", password: "moved", profile: profile)
-        store.save(origin: "https://example.com", username: "me", password: "kept", profile: other)
-        store.moveAll(from: profile, to: other)
-        XCTAssertEqual(Set(store.logins.map(\.password)), ["old", "kept", "moved"])
-        XCTAssertTrue(store.logins.allSatisfy { $0.profile == other })
-    }
-
-    func testMovePreservesNewerPasswordAndDistinctCodesAcrossRelaunch() {
-        let other = UUID(), site = "https://example.org"
-        let store = PasswordStore(folder: folder)
-        let old = store.save(origin: site, username: "me", password: "old", profile: other)
-        let recent = store.save(origin: site, username: "me", password: "new", profile: profile)
-        for id in [profile, other] {
-            store.save(origin: site, username: "same", password: "same", profile: id)
-            store.save(origin: site, username: "otp", password: "same", profile: id, totpSecret: id.uuidString)
+    func testLegacyPerProfileVaultMigratesGloballyAndDeduplicatesExactMatches() throws {
+        let p1 = UUID(), p2 = UUID()
+        let key = SymmetricKey(size: .bits256)
+        try key.withUnsafeBytes { Data($0) }.write(to: folder.appendingPathComponent("passwords.key"))
+        let json = Data("""
+        {
+          "logins": [
+            {"id":"\(UUID().uuidString)","origin":"https://example.com","username":"me","password":"same","profile":"\(p1.uuidString)","created":100},
+            {"id":"\(UUID().uuidString)","origin":"https://example.com","username":"me","password":"same","profile":"\(p2.uuidString)","created":200,"lastUsed":300},
+            {"id":"\(UUID().uuidString)","origin":"https://example.com","username":"me","password":"other","profile":"\(p2.uuidString)","created":150},
+            {"id":"\(UUID().uuidString)","origin":"https://otp.example","username":"u","password":"pw","profile":"\(p1.uuidString)","created":100,"totpSecret":"AAA"},
+            {"id":"\(UUID().uuidString)","origin":"https://otp.example","username":"u","password":"pw","profile":"\(p2.uuidString)","created":100,"totpSecret":"BBB"}
+          ],
+          "never": [
+            {"origin":"https://a.example","profile":"\(p1.uuidString)"},
+            {"origin":"https://a.example","profile":"\(p2.uuidString)"},
+            {"origin":"https://b.example"}
+          ]
         }
-        store.moveAll(from: profile, to: other)
-        store.flush()
-        let reopened = PasswordStore(folder: folder)
-        XCTAssertEqual(reopened.logins.filter { $0.username == "same" }.count, 1)
-        XCTAssertEqual(Set(reopened.logins.compactMap(\.totpSecret)), [profile.uuidString, other.uuidString])
-        XCTAssertEqual(reopened.login(withID: recent.id)?.profile, other)
-        XCTAssertEqual(reopened.save(origin: site, username: "me", password: "changed", profile: other).id, recent.id)
-        XCTAssertEqual(reopened.login(withID: old.id)?.password, "old")
+        """.utf8)
+        try AES.GCM.seal(json, using: key).combined!.write(to: folder.appendingPathComponent("passwords.sealed"))
+
+        let store = PasswordStore(folder: folder)
+        XCTAssertEqual(store.logins(for: "https://example.com").count, 2, "exact duplicate collapsed, distinct password kept")
+        XCTAssertEqual(Set(store.logins(for: "https://example.com").map(\.password)), ["same", "other"])
+        XCTAssertEqual(Set(store.logins(for: "https://otp.example").compactMap(\.totpSecret)), ["AAA", "BBB"])
+        XCTAssertEqual(store.never, ["https://a.example", "https://b.example"])
+        XCTAssertTrue(store.isNever("https://a.example"))
     }
 
     func testSharedHostingTenantsAreSeparateSites() {
         let store = PasswordStore(folder: folder)
-        store.save(origin: "https://alice.github.io", username: "alice", password: "a", profile: profile)
-        store.save(origin: "https://bob.blogspot.com", username: "bob", password: "b", profile: profile)
-        store.save(origin: "https://shop.example.co.uk", username: "shop", password: "c", profile: profile)
-        XCTAssertTrue(store.logins(for: "https://bob.github.io", profile: profile).isEmpty)
-        XCTAssertTrue(store.logins(for: "https://eve.blogspot.com", profile: profile).isEmpty)
-        XCTAssertEqual(store.logins(for: "https://docs.alice.github.io", profile: profile).map(\.username), ["alice"])
-        XCTAssertEqual(store.logins(for: "https://www.example.co.uk", profile: profile).map(\.username), ["shop"])
-        XCTAssertTrue(store.logins(for: "https://other.co.uk", profile: profile).isEmpty)
+        store.save(origin: "https://alice.github.io", username: "alice", password: "a")
+        store.save(origin: "https://bob.blogspot.com", username: "bob", password: "b")
+        store.save(origin: "https://shop.example.co.uk", username: "shop", password: "c")
+        XCTAssertTrue(store.logins(for: "https://bob.github.io").isEmpty)
+        XCTAssertTrue(store.logins(for: "https://eve.blogspot.com").isEmpty)
+        XCTAssertEqual(store.logins(for: "https://docs.alice.github.io").map(\.username), ["alice"])
+        XCTAssertEqual(store.logins(for: "https://www.example.co.uk").map(\.username), ["shop"])
+        XCTAssertTrue(store.logins(for: "https://other.co.uk").isEmpty)
     }
 
     func testFlushWritesQueuedSaves() throws {
         let store = PasswordStore(folder: folder)
-        store.save(origin: "https://example.com", username: "me", password: "p", profile: profile)
+        store.save(origin: "https://example.com", username: "me", password: "p")
         store.flush()
         XCTAssertEqual(PasswordStore(folder: folder).logins.count, 1)
     }
 
-    func testOldNeverListStillAppliesToEveryProfile() throws {
-        // A vault from before the never list was kept per profile: plain origins.
+    func testOldStringNeverListDecodesCleanly() throws {
         let key = SymmetricKey(size: .bits256)
         try key.withUnsafeBytes { Data($0) }.write(to: folder.appendingPathComponent("passwords.key"))
         let json = Data(#"{"logins":[],"never":["https://old.example"]}"#.utf8)
         try AES.GCM.seal(json, using: key).combined!.write(to: folder.appendingPathComponent("passwords.sealed"))
         let store = PasswordStore(folder: folder)
-        XCTAssertTrue(store.isNever("https://old.example", profile: profile))
-        XCTAssertTrue(store.isNever("https://old.example", profile: UUID()))
-        store.neverSave("https://new.example", profile: profile)
-        let other = UUID()
-        XCTAssertEqual(store.never(for: other).map(\.origin), ["https://old.example"])
-        // A deleted profile's choices move with its passwords.
-        store.moveAll(from: profile, to: other)
-        XCTAssertTrue(store.isNever("https://new.example", profile: other))
+        XCTAssertTrue(store.isNever("https://old.example"))
+        store.neverSave("https://new.example")
+        XCTAssertEqual(store.never, ["https://new.example", "https://old.example"])
     }
 
     func testPublicSuffixList() {
@@ -155,7 +147,7 @@ final class PasswordStoreTests: XCTestCase {
 
         // Fresh password and autofill vaults store their keys in Keychain, never on disk.
         let passwords = PasswordStore(folder: folder, keychain: keychain)
-        passwords.save(origin: "https://bank.example", username: "ada", password: "s3cret", profile: profile)
+        passwords.save(origin: "https://bank.example", username: "ada", password: "s3cret")
         passwords.flush()
         XCTAssertFalse(FileManager.default.fileExists(atPath: folder.appendingPathComponent("passwords.key").path))
         XCTAssertEqual(passwords.exportKeyData()?.count, 32)
@@ -186,7 +178,7 @@ final class PasswordStoreTests: XCTestCase {
         let legacyDir = folder.appendingPathComponent("legacy", isDirectory: true)
         try FileManager.default.createDirectory(at: legacyDir, withIntermediateDirectories: true)
         let legacyPasswords = PasswordStore(folder: legacyDir, keychain: nil)
-        legacyPasswords.save(origin: "https://legacy.example", username: "bob", password: "old", profile: profile)
+        legacyPasswords.save(origin: "https://legacy.example", username: "bob", password: "old")
         legacyPasswords.flush()
         XCTAssertTrue(FileManager.default.fileExists(atPath: legacyDir.appendingPathComponent("passwords.key").path))
 
@@ -208,7 +200,7 @@ final class PasswordStoreTests: XCTestCase {
         let restoredKeyData = restoredKey.withUnsafeBytes { Data($0) }
         try restoredKeyData.write(to: legacyDir.appendingPathComponent("passwords.key"))
         let restoredVault = PasswordStore.Vault(
-            logins: [SavedLogin(origin: "https://restored.example", username: "carol", password: "new", profile: profile)],
+            logins: [SavedLogin(origin: "https://restored.example", username: "carol", password: "new")],
             never: []
         )
         let sealedRestored = try AES.GCM.seal(JSONEncoder().encode(restoredVault), using: restoredKey).combined!
@@ -228,7 +220,7 @@ extension PasswordStoreTests {
         let keychain = MockVaultKeyBackend()
         keychain.unavailableStatus = errSecInteractionNotAllowed
         let passwords = PasswordStore(folder: folder, keychain: keychain)
-        passwords.save(origin: "https://bank.example", username: "ada", password: "s3cret", profile: profile)
+        passwords.save(origin: "https://bank.example", username: "ada", password: "s3cret")
         passwords.flush()
         let autofill = AutofillStore(folder: folder, keychain: keychain)
         autofill.save(SavedAddress(profile: profile, name: "Ada", line1: "1 Main St"))

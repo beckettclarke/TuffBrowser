@@ -28,16 +28,19 @@ struct PasswordsPage: View {
         let preferred = profileID ?? router?.activeProfileID ?? state.bookmarksProfileID ?? profiles.first?.id
         let profile = preferred.flatMap { id in profiles.contains(where: { $0.id == id }) ? id : nil } ?? profiles.first?.id
         SettingsPage(title: "Passwords", subtitle: "Sign-ins Tuff saves and fills in for you.") {
-            SettingsGroup(footer: "Turn this off if a password manager extension such as 1Password saves and fills your passwords.") {
+            SettingsGroup(footer: "Saved passwords are shared across all profiles. Turn this off if a password manager extension such as 1Password saves and fills your passwords.") {
                 SwitchRow(
                     title: "Save and fill passwords",
                     detail: "Offer to save a password when you sign in, and suggest saved ones in sign-in forms.",
                     isOn: $settings.privacy.passwords
                 )
-                if profiles.count > 1, let profile {
-                    SettingsRow(title: "Profile", detail: "Each profile keeps its own passwords.") {
+            }
+
+            if profiles.count > 1, let profile {
+                SettingsGroup {
+                    SettingsRow(title: "Autofill profile", detail: "Each profile keeps its own addresses and payment cards.") {
                         TuffMenu(
-                            selection: Binding(get: { profile }, set: { profileID = $0; router?.activeProfileID = $0; revealed = [] }),
+                            selection: Binding(get: { profile }, set: { profileID = $0; router?.activeProfileID = $0 }),
                             options: profiles.map(\.id),
                             label: { id in profiles.first { $0.id == id }?.name ?? "Profile" }
                         )
@@ -48,17 +51,14 @@ struct PasswordsPage: View {
             contactAutofillGroup(profile: profile)
             if let profile { cardsGroup(profile: profile) }
 
-            if let profile {
-                healthGroup(profile: profile)
-                savedGroup(profile: profile)
-                neverGroup(profile: profile)
-                transferGroup(profile: profile)
-            }
+            healthGroup()
+            savedGroup()
+            neverGroup()
+            transferGroup()
         }
         .onChange(of: router?.activeProfileID) { _, newValue in
             if let newValue, newValue != profileID {
                 profileID = newValue
-                revealed = []
             }
         }
     }
@@ -214,8 +214,8 @@ struct PasswordsPage: View {
     // MARK: Health
 
     @ViewBuilder
-    private func healthGroup(profile: UUID) -> some View {
-        let all = catalog.update(store.logins, profile: profile).sorted
+    private func healthGroup() -> some View {
+        let all = catalog.update(store.logins).sorted
         let health = catalog.health
         if !all.isEmpty {
             let summaryText: String = {
@@ -248,19 +248,19 @@ struct PasswordsPage: View {
 
     // MARK: Saved
 
-    private func savedGroup(profile: UUID) -> some View {
-        let catalog = self.catalog.update(store.logins, profile: profile)
+    private func savedGroup() -> some View {
+        let catalog = self.catalog.update(store.logins)
         let all = catalog.sorted
         let health = catalog.health
         let filteredByQuery = catalog.matching(query.trimmed.lowercased())
         let shown = onlyIssues ? filteredByQuery.filter { health.issuesByLogin[$0.id] != nil } : filteredByQuery
         return SettingsGroup(
             title: "Saved passwords",
-            footer: "Passwords and 2FA secrets are encrypted on this Mac. Showing, copying, editing or exporting one asks for Touch ID or your Mac’s password."
+            footer: "Shared across all profiles. Passwords and 2FA secrets are encrypted on this Mac. Showing, copying, editing or exporting one asks for Touch ID or your Mac’s password."
         ) {
             HStack(spacing: 8) {
                 TuffTextField(placeholder: all.count == 1 ? "Search 1 password" : "Search \(all.count) passwords", text: $query, width: nil)
-                Button("Add…") { add(profile: profile) }
+                Button("Add…") { add() }
                     .buttonStyle(TuffButtonStyle())
             }
             .padding(.horizontal, 14)
@@ -346,14 +346,14 @@ struct PasswordsPage: View {
     // MARK: Never
 
     @ViewBuilder
-    private func neverGroup(profile: UUID) -> some View {
-        let never = store.never(for: profile)
+    private func neverGroup() -> some View {
+        let never = store.never
         if !never.isEmpty {
             SettingsGroup(title: "Never saved", footer: "Sites where you chose never to save passwords.") {
-                ForEach(never, id: \.self) { entry in
-                    SettingsRow(title: SitePermissions.displayName(entry.origin), symbol: "nosign") {
+                ForEach(never, id: \.self) { origin in
+                    SettingsRow(title: SitePermissions.displayName(origin), symbol: "nosign") {
                         IconButton(symbol: "xmark", size: 10, side: 24, help: "Ask Again") {
-                            withAnimation(Motion.snappy) { store.removeNever(entry) }
+                            withAnimation(Motion.snappy) { store.removeNever(origin) }
                         }
                     }
                 }
@@ -363,16 +363,16 @@ struct PasswordsPage: View {
 
     // MARK: Import and export
 
-    private func transferGroup(profile: UUID) -> some View {
+    private func transferGroup() -> some View {
         SettingsGroup(title: "Import and export", footer: "CSV files from Chrome, Safari, Firefox, 1Password and Bitwarden can be imported.") {
             SettingsRow(title: "Import passwords", detail: "From a CSV file another browser or password manager exported.", symbol: "square.and.arrow.down") {
-                Button("Import…") { importCSV(profile: profile) }
+                Button("Import…") { importCSV() }
                     .buttonStyle(TuffButtonStyle())
             }
             SettingsRow(title: "Export passwords", detail: "To a CSV file. Anyone who can open the file can read them.", symbol: "square.and.arrow.up") {
-                Button("Export…") { unlock { exportCSV(profile: profile) } }
+                Button("Export…") { unlock { exportCSV() } }
                     .buttonStyle(TuffButtonStyle())
-                    .disabled(!store.logins.contains { $0.profile == profile })
+                    .disabled(store.logins.isEmpty)
             }
         }
     }
@@ -410,7 +410,7 @@ struct PasswordsPage: View {
         board.setString("", forType: NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType"))
     }
 
-    private func add(profile: UUID) {
+    private func add() {
         Task { @MainActor in
             let result = await PromptPresenter.ask(Prompt(
                 host: .settings, symbol: "key.fill",
@@ -438,7 +438,7 @@ struct PasswordsPage: View {
             }
             let totp = result.fields.count >= 4 ? result.fields[3].trimmed : nil
             withAnimation(Motion.snappy) {
-                _ = store.save(origin: origin, username: result.fields[1].trimmed, password: result.fields[2], profile: profile, totpSecret: totp)
+                _ = store.save(origin: origin, username: result.fields[1].trimmed, password: result.fields[2], totpSecret: totp)
             }
         }
     }
@@ -477,13 +477,13 @@ struct PasswordsPage: View {
         }
     }
 
-    private func importCSV(profile: UUID) {
+    private func importCSV() {
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [.commaSeparatedText, .plainText]
         panel.message = "Choose a CSV file of passwords"
         guard panel.runModal() == .OK, let url = panel.url else { return }
         let text = (try? String(contentsOf: url, encoding: .utf8)) ?? ""
-        let count = withAnimation(Motion.snappy) { store.importCSV(text, profile: profile) }
+        let count = withAnimation(Motion.snappy) { store.importCSV(text) }
         Task { @MainActor in
             await PromptPresenter.present(Prompt(
                 host: .settings, symbol: count > 0 ? "checkmark.circle.fill" : "exclamationmark.triangle.fill",
@@ -497,7 +497,7 @@ struct PasswordsPage: View {
         }
     }
 
-    private func exportCSV(profile: UUID) {
+    private func exportCSV() {
         Task { @MainActor in
             let confirmed = await PromptPresenter.present(Prompt(
                 host: .settings, symbol: "exclamationmark.lock.fill", symbolColor: .systemOrange,
@@ -511,7 +511,7 @@ struct PasswordsPage: View {
             panel.nameFieldStringValue = "Tuff Passwords.csv"
             guard panel.runModal() == .OK, let url = panel.url else { return }
             do {
-                try store.exportCSV(profile: profile).write(to: url, atomically: true, encoding: .utf8)
+                try store.exportCSV().write(to: url, atomically: true, encoding: .utf8)
                 try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
             } catch {
                 await PromptPresenter.present(Prompt(
@@ -528,20 +528,17 @@ struct PasswordsPage: View {
 /// every key typed in its search box (sorting compares each login's host, parsed from its origin).
 private final class LoginCatalog {
     private var source: [SavedLogin]?
-    private var profile: UUID?
     private(set) var sorted: [SavedLogin] = []
     private(set) var health = PasswordHealth.analyze([])
     /// Each sorted login's host and username, lowercased, for searching.
     private var searchKeys: [(host: String, username: String)] = []
 
-    /// Brings the list up to date with `logins` (all profiles') for `profile`.
+    /// Brings the list up to date with `logins`.
     @discardableResult
-    func update(_ logins: [SavedLogin], profile: UUID) -> LoginCatalog {
-        let mine = logins.filter { $0.profile == profile }
-        guard mine != source || profile != self.profile else { return self }
-        source = mine
-        self.profile = profile
-        let keyed = mine.map { (login: $0, host: $0.displayName) }
+    func update(_ logins: [SavedLogin]) -> LoginCatalog {
+        guard logins != source else { return self }
+        source = logins
+        let keyed = logins.map { (login: $0, host: $0.displayName) }
             .sorted { ($0.host, $0.login.username) < ($1.host, $1.login.username) }
         sorted = keyed.map(\.login)
         searchKeys = keyed.map { ($0.host.lowercased(), $0.login.username.lowercased()) }

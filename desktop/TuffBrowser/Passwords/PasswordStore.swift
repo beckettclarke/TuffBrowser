@@ -9,7 +9,6 @@ struct SavedLogin: Codable, Identifiable, Equatable {
     var origin: String
     var username: String
     var password: String
-    var profile: UUID
     var created = Date()
     var lastUsed: Date?
     /// Optional TOTP secret (raw Base32 or `otpauth://totp/...` URI) for 2FA one-time codes.
@@ -20,17 +19,7 @@ struct SavedLogin: Codable, Identifiable, Equatable {
     var displayName: String { URL(string: origin)?.displayHost ?? origin }
 }
 
-/// A site the user chose never to save passwords for, in one profile.
-struct NeverSave: Codable, Hashable {
-    var origin: String
-    /// Nil for entries made before the list was kept per profile: those still apply to every
-    /// profile, as they did when the user chose them.
-    var profile: UUID?
-
-    func applies(to profile: UUID?) -> Bool { self.profile == nil || self.profile == profile }
-}
-
-/// Saved passwords, per profile (Incognito windows use the main window's, as for bookmarks).
+/// Saved passwords, shared across all profiles (and Incognito windows).
 ///
 /// They are kept encrypted (AES-GCM) in `passwords.sealed`. On Developer ID-signed builds the
 /// encryption key lives in the macOS login Keychain (`VaultKeyStorage`), keeping it off disk and
@@ -47,7 +36,7 @@ final class PasswordStore {
 
     private(set) var logins: [SavedLogin] = []
     /// Sites never to offer saving for.
-    private(set) var never: [NeverSave] = []
+    private(set) var never: [String] = []
 
     @ObservationIgnored private let file: URL
     @ObservationIgnored private let keyFile: URL
@@ -61,22 +50,52 @@ final class PasswordStore {
 
     struct Vault: Codable {
         var logins: [SavedLogin] = []
-        var never: [NeverSave] = []
+        var never: [String] = []
 
-        init(logins: [SavedLogin], never: [NeverSave]) {
+        init(logins: [SavedLogin], never: [String]) {
             self.logins = logins
             self.never = never
         }
 
         init(from decoder: Decoder) throws {
             let container = try decoder.container(keyedBy: CodingKeys.self)
-            logins = try container.decodeLossyList(SavedLogin.self, forKey: .logins) ?? []
-            // Older vaults kept plain origins, for every profile.
-            if let entries = try? container.decodeIfPresent([NeverSave].self, forKey: .never) {
-                never = entries
+            let rawLogins = try container.decodeLossyList(SavedLogin.self, forKey: .logins) ?? []
+            logins = Self.deduplicate(rawLogins)
+            // Older vaults kept `never` either as plain origins or as `{ origin, profile? }` objects.
+            struct LegacyNeverSave: Decodable { var origin: String }
+            let rawNever: [String]
+            if let origins = try? container.decode([String].self, forKey: .never) {
+                rawNever = origins
+            } else if let entries = try? container.decode([LegacyNeverSave].self, forKey: .never) {
+                rawNever = entries.map(\.origin)
             } else {
-                never = (try container.decodeIfPresent([String].self, forKey: .never) ?? []).map { NeverSave(origin: $0) }
+                rawNever = []
             }
+            never = Array(Set(rawNever)).sorted()
+        }
+
+        /// Collapses exact duplicate credentials left over from per-profile vaults while keeping
+        /// distinct passwords and 2FA codes.
+        private static func deduplicate(_ list: [SavedLogin]) -> [SavedLogin] {
+            struct Key: Hashable {
+                let origin, username, password: String
+                let totp: String?
+            }
+            var seen: [Key: Int] = [:]
+            var result: [SavedLogin] = []
+            for login in list {
+                let key = Key(origin: login.origin, username: login.username, password: login.password, totp: login.totpSecret)
+                if let index = seen[key] {
+                    if login.created < result[index].created { result[index].created = login.created }
+                    if let used = login.lastUsed, used > (result[index].lastUsed ?? .distantPast) {
+                        result[index].lastUsed = used
+                    }
+                } else {
+                    seen[key] = result.count
+                    result.append(login)
+                }
+            }
+            return result
         }
     }
 
@@ -258,17 +277,15 @@ final class PasswordStore {
         }
         hostStamp = (try? watchedFile.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
         if case let .opened(vault, _, _) = opened {
-            // Only the app's site, and only the profile it was installed from.
-            let profile = WebAppPasswords.hostProfile(of: app)
-            logins = vault.logins.filter { $0.profile == profile && WebAppPasswords.belongs($0.origin, to: app) }
-            never = vault.never.filter { $0.applies(to: profile) && WebAppPasswords.belongs($0.origin, to: app) }
+            // Only the app's site.
+            logins = vault.logins.filter { WebAppPasswords.belongs($0.origin, to: app) }
+            never = vault.never.filter { WebAppPasswords.belongs($0, to: app) }
         } else {
             logins = []
             never = []
         }
         for entry in WebAppPasswords.pendingEntries(of: app) {
-            guard let profile = entry.profile else { continue }
-            let index = logins.firstIndex { $0.origin == entry.origin && $0.username == entry.username && $0.profile == profile }
+            let index = logins.firstIndex { $0.origin == entry.origin && $0.username == entry.username }
             switch entry.kind {
             case .save:
                 if let index {
@@ -276,13 +293,14 @@ final class PasswordStore {
                     if let totp = entry.totpSecret { logins[index].totpSecret = totp }
                 } else {
                     logins.append(SavedLogin(origin: entry.origin, username: entry.username, password: entry.password,
-                                             profile: profile, created: entry.date, totpSecret: entry.totpSecret))
+                                             created: entry.date, totpSecret: entry.totpSecret))
                 }
             case .used:
                 if let index { logins[index].lastUsed = entry.date }
             case .never:
-                if !never.contains(where: { $0.origin == entry.origin && $0.applies(to: profile) }) {
-                    never.append(NeverSave(origin: entry.origin, profile: profile))
+                if !never.contains(entry.origin) {
+                    never.append(entry.origin)
+                    never.sort()
                 }
             }
         }
@@ -323,7 +341,7 @@ final class PasswordStore {
             self.key = key
             let changed = Set(logins.map(\.id))
             logins = vault.logins.filter { !changed.contains($0.id) } + logins
-            never = vault.never + never.filter { !vault.never.contains($0) }
+            never = Array(Set(vault.never + never)).sorted()
         case .missing:
             break
         case .unreadable:
@@ -340,13 +358,12 @@ final class PasswordStore {
     /// other parts of the same site (accounts.example.com for www.example.com) over the same
     /// scheme, most recently used first. "Same site" follows the Public Suffix List, so
     /// alice.github.io never gets bob.github.io's passwords.
-    func logins(for origin: String, profile: UUID) -> [SavedLogin] {
+    func logins(for origin: String) -> [SavedLogin] {
         refreshFromHost()
         guard let url = URL(string: origin), let scheme = url.scheme,
               let host = url.host(percentEncoded: false) else { return [] }
-        let mine = logins.filter { $0.profile == profile }
-        let exact = mine.filter { $0.origin == origin }
-        let sameSite = mine.filter {
+        let exact = logins.filter { $0.origin == origin }
+        let sameSite = logins.filter {
             guard $0.origin != origin, let other = URL(string: $0.origin), other.scheme == scheme,
                   let otherHost = other.host(percentEncoded: false) else { return false }
             return PublicSuffix.sameSite(host, otherHost)
@@ -357,24 +374,21 @@ final class PasswordStore {
 
     func login(withID id: UUID) -> SavedLogin? { logins.first { $0.id == id } }
 
-    func isNever(_ origin: String, profile: UUID?) -> Bool {
-        if webApp != nil, profile != nil { refreshFromHost() }
-        return never.contains { $0.origin == origin && $0.applies(to: profile) }
+    func isNever(_ origin: String) -> Bool {
+        if webApp != nil { refreshFromHost() }
+        return never.contains(origin)
     }
-
-    /// The never list as one profile sees it.
-    func never(for profile: UUID?) -> [NeverSave] { never.filter { $0.applies(to: profile) } }
 
     // MARK: Changes
 
     /// Saves a sign-in, replacing the password of the same username on the same site.
     @discardableResult
-    func save(origin: String, username: String, password: String, profile: UUID, totpSecret: String? = nil) -> SavedLogin {
+    func save(origin: String, username: String, password: String, totpSecret: String? = nil) -> SavedLogin {
         let cleanTOTP = totpSecret?.trimmed.isEmpty == false ? totpSecret?.trimmed : nil
-        // A profile move can leave two different credentials for one account. Prefer
-        // the exact password, then the most recent entry shown by the update prompt.
+        // Migrating from per-profile vaults can leave two different credentials for one account.
+        // Prefer the exact password, then the most recent entry shown by the update prompt.
         let matches = logins.indices.filter {
-            logins[$0].origin == origin && logins[$0].username == username && logins[$0].profile == profile
+            logins[$0].origin == origin && logins[$0].username == username
         }
         let index = matches.max { a, b in
             let x = logins[a], y = logins[b]
@@ -386,14 +400,14 @@ final class PasswordStore {
             if let cleanTOTP { logins[index].totpSecret = cleanTOTP }
             logins[index].lastUsed = Date()
             persist()
-            forward(.save, origin: origin, username: username, password: password, profile: profile, totp: cleanTOTP)
+            forward(.save, origin: origin, username: username, password: password, totp: cleanTOTP)
             return logins[index]
         }
-        let login = SavedLogin(origin: origin, username: username, password: password, profile: profile, totpSecret: cleanTOTP)
+        let login = SavedLogin(origin: origin, username: username, password: password, totpSecret: cleanTOTP)
         logins.append(login)
-        never.removeAll { $0.origin == origin && $0.applies(to: profile) }
+        never.removeAll { $0 == origin }
         persist()
-        forward(.save, origin: origin, username: username, password: password, profile: profile, totp: cleanTOTP)
+        forward(.save, origin: origin, username: username, password: password, totp: cleanTOTP)
         return login
     }
 
@@ -413,16 +427,16 @@ final class PasswordStore {
         logins[index].lastUsed = Date()
         persist()
         let login = logins[index]
-        forward(.used, origin: login.origin, username: login.username, profile: login.profile)
+        forward(.used, origin: login.origin, username: login.username)
     }
 
     /// In a web app: hands the change to Tuff (`WebAppPasswords`). Only saving, using and "never"
     /// can happen in an app; the rest (Settings, import, sync) are Tuff's alone.
     private func forward(_ kind: WebAppPasswords.Entry.Kind, origin: String, username: String = "", password: String = "",
-                         profile: UUID?, totp: String? = nil) {
+                         totp: String? = nil) {
         guard let webApp else { return }
         WebAppPasswords.send(WebAppPasswords.Entry(kind: kind, origin: origin, username: username, password: password,
-                                                   totpSecret: totp, profile: profile), from: webApp)
+                                                   totpSecret: totp), from: webApp)
     }
 
     func remove(_ id: UUID) {
@@ -445,50 +459,16 @@ final class PasswordStore {
         if logins.count != before { persist() }
     }
 
-    func neverSave(_ origin: String, profile: UUID?) {
-        guard !isNever(origin, profile: profile) else { return }
-        never.append(NeverSave(origin: origin, profile: profile))
-        never.sort { $0.origin < $1.origin }
+    func neverSave(_ origin: String) {
+        guard !isNever(origin) else { return }
+        never.append(origin)
+        never.sort()
         persist()
-        forward(.never, origin: origin, profile: profile)
+        forward(.never, origin: origin)
     }
 
-    func removeNever(_ entry: NeverSave) {
-        never.removeAll { $0 == entry }
-        persist()
-    }
-
-    func removeAll(for profile: UUID) {
-        guard canWrite, logins.contains(where: { $0.profile == profile }) || never.contains(where: { $0.profile == profile }) else { return }
-        logins.removeAll { $0.profile == profile }
-        never.removeAll { $0.profile == profile }
-        persist()
-    }
-
-    /// Transfer only when the user explicitly chooses the destination.
-    /// Keep distinct passwords and verification codes. Last use cannot establish which is valid.
-    func moveAll(from old: UUID, to new: UUID) {
-        guard old != new, canWrite else { return }
-        if never.contains(where: { $0.profile == old }) {
-            let kept = Set(never.filter { $0.applies(to: new) }.map(\.origin))
-            never.removeAll { $0.profile == old && kept.contains($0.origin) }
-            for index in never.indices where never[index].profile == old { never[index].profile = new }
-            persist()
-        }
-        guard logins.contains(where: { $0.profile == old }) else { return }
-        struct Credential: Hashable {
-            let origin, username, password: String
-            let code: String?
-            init(_ login: SavedLogin) {
-                origin = login.origin
-                username = login.username
-                password = login.password
-                code = login.totpSecret
-            }
-        }
-        let kept = Set(logins.filter { $0.profile == new }.map(Credential.init))
-        logins.removeAll { $0.profile == old && kept.contains(Credential($0)) }
-        for index in logins.indices where logins[index].profile == old { logins[index].profile = new }
+    func removeNever(_ origin: String) {
+        never.removeAll { $0 == origin }
         persist()
     }
 
@@ -511,8 +491,8 @@ final class PasswordStore {
     /// columns: url / website, username / login, password). Returns how many were added or
     /// changed.
     @discardableResult
-    func importCSV(_ text: String, profile: UUID) -> Int {
-        importLogins(Self.parseCSV(text), profile: profile)
+    func importCSV(_ text: String) -> Int {
+        importLogins(Self.parseCSV(text))
     }
 
     /// The sign-ins in a passwords CSV, with their one-time code secrets when it has them
@@ -537,20 +517,25 @@ final class PasswordStore {
     /// username on the same site takes the imported password. Returns how many were added or
     /// changed.
     @discardableResult
-    func importLogins(_ imported: [ImportedLogin], profile: UUID) -> Int {
+    func importLogins(_ imported: [ImportedLogin]) -> Int {
         var count = 0
         for item in imported {
             let address = item.address.trimmed
             let url = URL(string: address.contains("://") ? address : "https://" + address)
             guard let origin = SitePermissions.origin(of: url), !item.password.isEmpty else { continue }
             let username = item.username.trimmed
-            if let index = logins.firstIndex(where: { $0.origin == origin && $0.username == username && $0.profile == profile }) {
+            let matches = logins.indices.filter { logins[$0].origin == origin && logins[$0].username == username }
+            if let index = matches.max(by: { a, b in
+                let x = logins[a], y = logins[b]
+                if (x.password == item.password) != (y.password == item.password) { return y.password == item.password }
+                return (x.lastUsed ?? x.created) < (y.lastUsed ?? y.created)
+            }) {
                 let addsCode = item.totp != nil && logins[index].totpSecret == nil
                 guard logins[index].password != item.password || addsCode else { continue }
                 logins[index].password = item.password
                 if addsCode { logins[index].totpSecret = item.totp }
             } else {
-                logins.append(SavedLogin(origin: origin, username: username, password: item.password, profile: profile, totpSecret: item.totp))
+                logins.append(SavedLogin(origin: origin, username: username, password: item.password, totpSecret: item.totp))
             }
             count += 1
         }
@@ -558,10 +543,10 @@ final class PasswordStore {
         return count
     }
 
-    /// A profile's passwords in the CSV format the import reads (and Chrome writes).
-    func exportCSV(profile: UUID) -> String {
+    /// All saved passwords in the CSV format the import reads (and Chrome writes).
+    func exportCSV() -> String {
         var lines = ["name,url,username,password"]
-        for login in logins where login.profile == profile {
+        for login in logins {
             lines.append([login.displayName, login.origin + "/", login.username, login.password].map(CSV.escape).joined(separator: ","))
         }
         return lines.joined(separator: "\n") + "\n"

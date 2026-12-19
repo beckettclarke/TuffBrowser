@@ -23,7 +23,7 @@ struct WebAppConfig: Codable, Equatable {
     var hostDataDir: String
     /// The host build the bundle was copied from (`WebAppInstaller.hostBuild`).
     var hostBuild: String
-    /// The Tuff profile it was installed from, whose saved passwords it uses
+    /// The Tuff profile it was installed from, whose saved addresses and cards it uses
     /// (`WebAppPasswords`). Nil in apps made before it was kept: Tuff's first profile, then.
     var profileID: String?
 

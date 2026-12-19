@@ -45,18 +45,18 @@ final class WebAppPasswordsTests: XCTestCase {
 
     func testAppSeesOnlyItsSiteAndNeverWritesTuffsVault() throws {
         let tuff = PasswordStore(folder: host)
-        tuff.save(origin: "https://accounts.example.com", username: "me", password: "one", profile: profile)
-        tuff.save(origin: "https://other.org", username: "me", password: "two", profile: profile)
+        tuff.save(origin: "https://accounts.example.com", username: "me", password: "one")
+        tuff.save(origin: "https://other.org", username: "me", password: "two")
         settle()
         let vault = host.appendingPathComponent("passwords.sealed")
         let before = try Data(contentsOf: vault)
 
         let app = PasswordStore(webApp: config())
         XCTAssertEqual(app.logins.map(\.origin), ["https://accounts.example.com"])
-        XCTAssertEqual(app.logins(for: "https://mail.example.com", profile: profile).first?.password, "one")
+        XCTAssertEqual(app.logins(for: "https://mail.example.com").first?.password, "one")
 
         // Saving in the app: offered there at once, Tuff's file untouched, an entry in the inbox.
-        app.save(origin: "https://mail.example.com", username: "new", password: "three", profile: profile)
+        app.save(origin: "https://mail.example.com", username: "new", password: "three")
         settle()
         XCTAssertEqual(try Data(contentsOf: vault), before)
         XCTAssertNil(try? Data(contentsOf: host.appendingPathComponent("passwords-inbox.sealed")))
@@ -70,23 +70,24 @@ final class WebAppPasswordsTests: XCTestCase {
         XCTAssertTrue(PasswordStore(webApp: config()).logins.contains { $0.username == "new" && $0.password == "three" })
     }
 
-    func testAppSeesOnlyTheProfileItWasInstalledFrom() throws {
-        let other = UUID()
+    func testAppSnapshotIncludesGlobalPasswordsForItsSiteOnly() throws {
         let tuff = PasswordStore(folder: host, keychain: nil)
-        tuff.save(origin: "https://accounts.example.com", username: "me", password: "mine", profile: profile)
-        tuff.save(origin: "https://accounts.example.com", username: "them", password: "theirs", profile: other)
-        tuff.neverSave("https://mail.example.com", profile: other)
+        tuff.save(origin: "https://accounts.example.com", username: "me", password: "mine")
+        tuff.save(origin: "https://other.org", username: "them", password: "theirs")
+        tuff.neverSave("https://mail.example.com")
+        tuff.neverSave("https://other.org")
         tuff.flush()
         let app = PasswordStore(webApp: config())
         XCTAssertEqual(app.logins.map(\.password), ["mine"])
-        XCTAssertFalse(app.isNever("https://mail.example.com", profile: profile))
+        XCTAssertTrue(app.isNever("https://mail.example.com"))
+        XCTAssertFalse(app.isNever("https://other.org"))
 
-        // With Tuff's key in the Keychain, the app reads a snapshot: it holds no other profile's logins either.
+        // With Tuff's key in the Keychain, the app reads a snapshot: it holds only its own site's entries.
         WebAppPasswords.syncHostSnapshots(logins: tuff.logins, never: tuff.never, hostDataDir: host, apps: [config()])
         let snapshot = try XCTUnwrap(PasswordStore.open(file: WebAppPasswords.hostSnapshotFile(for: config()),
                                                          keyFile: WebAppPasswords.hostSnapshotKeyFile(for: config())).vault)
         XCTAssertEqual(snapshot.logins.map(\.password), ["mine"])
-        XCTAssertTrue(snapshot.never.isEmpty)
+        XCTAssertEqual(snapshot.never, ["https://mail.example.com"])
         try FileManager.default.removeItem(at: host.appendingPathComponent("passwords.key"))
         XCTAssertEqual(PasswordStore(webApp: config()).logins.map(\.password), ["mine"])
     }
@@ -115,41 +116,39 @@ final class WebAppPasswordsTests: XCTestCase {
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: host.path), ["passwords.sealed"])
     }
 
-    func testTuffNeverReassignsEntriesFromDeletedProfiles() throws {
-        let gone = UUID()
-        try WebAppPasswords.write(.init(kind: .save, origin: "https://mail.example.com", username: "a", password: "p1", profile: profile), to: inbox())
-        try WebAppPasswords.write(.init(kind: .save, origin: "https://mail.example.com", username: "b", password: "p2", profile: gone), to: inbox())
-        try WebAppPasswords.write(.init(kind: .never, origin: "https://ads.example.com", profile: profile), to: inbox())
-        let other = UUID()
+    func testTuffTakesInWebAppEntriesGlobally() throws {
+        try WebAppPasswords.write(.init(kind: .save, origin: "https://mail.example.com", username: "a", password: "p1"), to: inbox())
+        try WebAppPasswords.write(.init(kind: .save, origin: "https://mail.example.com", username: "b", password: "p2"), to: inbox())
+        try WebAppPasswords.write(.init(kind: .never, origin: "https://ads.example.com"), to: inbox())
         let tuff = PasswordStore(folder: host)
-        WebAppPasswords.takeIn(store: tuff, hostDataDir: host, profiles: [other, profile], isRunning: { _ in false })
+        WebAppPasswords.takeIn(store: tuff, hostDataDir: host, isRunning: { _ in false })
 
-        XCTAssertEqual(tuff.logins.first { $0.username == "a" }?.profile, profile)
-        XCTAssertNil(tuff.logins.first { $0.username == "b" })
-        XCTAssertTrue(tuff.isNever("https://ads.example.com", profile: profile))
-        XCTAssertEqual(WebAppPasswords.entries(in: inbox()).compactMap { $0.entry?.profile }, [gone])
+        XCTAssertEqual(tuff.logins.first { $0.username == "a" }?.password, "p1")
+        XCTAssertEqual(tuff.logins.first { $0.username == "b" }?.password, "p2")
+        XCTAssertTrue(tuff.isNever("https://ads.example.com"))
+        XCTAssertTrue(WebAppPasswords.entries(in: inbox()).isEmpty)
 
         // Taking in again changes nothing.
         let count = tuff.logins.count
-        WebAppPasswords.takeIn(store: tuff, hostDataDir: host, profiles: [other, profile], isRunning: { _ in false })
+        WebAppPasswords.takeIn(store: tuff, hostDataDir: host, isRunning: { _ in false })
         XCTAssertEqual(tuff.logins.count, count)
     }
 
     func testInboxOfAnInstalledAppKeepsItsKey() throws {
         try FileManager.default.createDirectory(at: host.appendingPathComponent("Web Apps/app-1"), withIntermediateDirectories: true)
-        try WebAppPasswords.write(.init(kind: .save, origin: "https://mail.example.com", username: "a", password: "p", profile: profile), to: inbox())
+        try WebAppPasswords.write(.init(kind: .save, origin: "https://mail.example.com", username: "a", password: "p"), to: inbox())
         let tuff = PasswordStore(folder: host)
-        WebAppPasswords.takeIn(store: tuff, hostDataDir: host, profiles: [profile], isRunning: { _ in false })
+        WebAppPasswords.takeIn(store: tuff, hostDataDir: host, isRunning: { _ in false })
         XCTAssertEqual(tuff.logins.count, 1)
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: inbox().path), [WebAppPasswords.keyFileName])
     }
 
     func testUnreadableEntryIsSetAsideNotLost() throws {
-        try WebAppPasswords.write(.init(kind: .save, origin: "https://mail.example.com", username: "a", password: "p", profile: profile), to: inbox())
+        try WebAppPasswords.write(.init(kind: .save, origin: "https://mail.example.com", username: "a", password: "p"), to: inbox())
         let file = try XCTUnwrap(WebAppPasswords.entries(in: inbox()).first?.file)
         try Data("damaged".utf8).write(to: file)
         let tuff = PasswordStore(folder: host)
-        WebAppPasswords.takeIn(store: tuff, hostDataDir: host, profiles: [profile], isRunning: { _ in false })
+        WebAppPasswords.takeIn(store: tuff, hostDataDir: host, isRunning: { _ in false })
         XCTAssertTrue(tuff.logins.isEmpty)
         XCTAssertTrue(FileManager.default.fileExists(atPath: file.path + ".unreadable"))
     }
@@ -159,12 +158,11 @@ final class WebAppPasswordsTests: XCTestCase {
         let appFolder = host.appendingPathComponent("Web Apps/app-2", isDirectory: true)
         try FileManager.default.createDirectory(at: appFolder, withIntermediateDirectories: true)
         let old = PasswordStore(folder: appFolder)
-        old.save(origin: "https://mail.example.com", username: "old", password: "kept", profile: UUID())
+        old.save(origin: "https://mail.example.com", username: "old", password: "kept")
         settle()
         let tuff = PasswordStore(folder: host)
-        WebAppPasswords.takeIn(store: tuff, hostDataDir: host, profiles: [profile], isRunning: { _ in false })
+        WebAppPasswords.takeIn(store: tuff, hostDataDir: host, isRunning: { _ in false })
         XCTAssertEqual(tuff.logins.first { $0.username == "old" }?.password, "kept")
-        XCTAssertEqual(tuff.logins.first { $0.username == "old" }?.profile, profile)
         XCTAssertFalse(FileManager.default.fileExists(atPath: appFolder.appendingPathComponent("passwords.sealed").path))
         XCTAssertFalse(FileManager.default.fileExists(atPath: appFolder.appendingPathComponent("passwords.key").path))
     }
@@ -174,13 +172,13 @@ final class WebAppPasswordsTests: XCTestCase {
         let appFolder = host.appendingPathComponent("Web Apps/app-3", isDirectory: true)
         try FileManager.default.createDirectory(at: appFolder, withIntermediateDirectories: true)
         let tuff = PasswordStore(folder: host)
-        tuff.save(origin: "https://mail.example.com", username: "stale", password: "tuffs-old", profile: profile)
+        tuff.save(origin: "https://mail.example.com", username: "stale", password: "tuffs-old")
         let old = PasswordStore(folder: appFolder)
-        old.save(origin: "https://mail.example.com", username: "me", password: "apps-old", profile: UUID())
-        old.save(origin: "https://mail.example.com", username: "stale", password: "apps-new", profile: UUID())
+        old.save(origin: "https://mail.example.com", username: "me", password: "apps-old")
+        old.save(origin: "https://mail.example.com", username: "stale", password: "apps-new")
         old.flush()
-        tuff.save(origin: "https://mail.example.com", username: "me", password: "tuffs-new", profile: profile)
-        WebAppPasswords.takeIn(store: tuff, hostDataDir: host, profiles: [profile], isRunning: { _ in false })
+        tuff.save(origin: "https://mail.example.com", username: "me", password: "tuffs-new")
+        WebAppPasswords.takeIn(store: tuff, hostDataDir: host, isRunning: { _ in false })
         XCTAssertEqual(tuff.logins.first { $0.username == "me" }?.password, "tuffs-new")
         XCTAssertEqual(tuff.logins.first { $0.username == "stale" }?.password, "apps-new")
         // Written before the app's vault went.

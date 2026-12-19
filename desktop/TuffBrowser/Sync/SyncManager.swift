@@ -449,7 +449,7 @@ final class SyncManager {
         }
     }
 
-    /// The profile whose bookmarks, history and passwords sync.
+    /// The profile whose bookmarks and history sync.
     var profileID: UUID? {
         get { state.profileID }
         set {
@@ -457,9 +457,8 @@ final class SyncManager {
             state.profileID = newValue
             needsProfile = false
             // Another profile's items are new to the account: merge them in from scratch.
-            for kind in SyncKind.allCases { reset(kind) }
+            for kind in SyncKind.allCases where kind != .passwords && kind != .extensionStorage { reset(kind) }
             state.bookmarkIDs = [:]
-            state.loginIDs = [:]
             state.historyGUIDs = [:]
             revision += 1
             saveState()
@@ -662,7 +661,7 @@ final class SyncManager {
             switch kind {
             case .bookmarks: try await syncBookmarks(session, profile: profile)
             case .history: try await syncHistory(session, profile: profile)
-            case .passwords: try await syncPasswords(session, profile: profile)
+            case .passwords: try await syncPasswords(session)
             case .tabs: try await syncTabs(session, profile: profile, clients: clients)
             case .spaces: try await syncSpaces(session, profile: profile)
             case .extensionStorage: try await syncExtensionStorage(session)
@@ -1463,7 +1462,7 @@ final class SyncManager {
 
     // MARK: Passwords
 
-    private func syncPasswords(_ session: Session, profile: UUID) async throws {
+    private func syncPasswords(_ session: Session) async throws {
         // Read first: a damaged file found now resets this engine before it starts.
         let store = PasswordStore.shared
         // Saved passwords that can't be opened right now look like none: never sync that.
@@ -1471,7 +1470,6 @@ final class SyncManager {
         let progress = engine(.passwords)
         let (records, modified) = try await session.storage.records("passwords", newer: progress.lastSync)
         let objects = await session.decrypted(records, "passwords")
-        try checkProfile(profile)
 
         // Worked out off the main thread from copies (a first sync pairs every login with the
         // account's), and applied only if the logins didn't change meanwhile.
@@ -1480,10 +1478,9 @@ final class SyncManager {
         while true {
             let logins = store.logins
             plan = await Self.planPasswords(
-                logins: logins, profile: profile, knownIDs: state.loginIDs, mirror: state.loginMirror,
+                logins: logins, knownIDs: state.loginIDs, mirror: state.loginMirror,
                 records: records, objects: objects
             )
-            try checkProfile(profile)
             if store.logins == logins { break }
             attempts += 1
             if attempts >= 3 {
@@ -1502,11 +1499,9 @@ final class SyncManager {
         state.loginIDs = plan.ids
 
         let uploads = try await session.encrypted(outgoing, "passwords")
-        try checkProfile(profile)
         var lastSync = max(modified, session.info["passwords"] ?? 0, progress.lastSync)
         if !uploads.isEmpty {
             let result = try await uploadCounted(session, "passwords", uploads, since: lastSync)
-            try checkProfile(profile)
             lastSync = result.modified
             for guid in result.failed { mirror[guid] = remote[guid] }
         }
@@ -1530,7 +1525,7 @@ final class SyncManager {
     /// What a password sync does, from copies: Tuff's `logins`, the IDs paired with the account's
     /// before (`knownIDs`), the last-synced records (`mirror`) and the fetched ones.
     nonisolated private static func planPasswords(
-        logins: [SavedLogin], profile: UUID, knownIDs: [UUID: String], mirror mirrorText: [String: String],
+        logins: [SavedLogin], knownIDs: [UUID: String], mirror mirrorText: [String: String],
         records: [SyncRecord], objects: [String: [String: Any]]
     ) async -> PasswordPlan {
         await Task.detached(priority: .userInitiated) {
@@ -1544,9 +1539,8 @@ final class SyncManager {
                 remote[record.id] = object["deleted"] as? Bool == true ? nil : object
             }
 
-            let mine = logins.filter { $0.profile == profile }
             let allIDs = Set(logins.map(\.id))
-            let paired = pairLogins(mine, known: knownIDs, remote: remote, base: base)
+            let paired = pairLogins(logins, known: knownIDs, remote: remote, base: base)
             var ids = paired.ids
             let local = paired.local
 
@@ -1578,11 +1572,11 @@ final class SyncManager {
             }
             func adopt(_ guid: String, _ record: [String: Any], replacing old: SavedLogin?) {
                 guard let fields = Self.fields(record) else { return }
-                // The GUID's own UUID unless another profile's login already has it.
+                // The GUID's own UUID unless another login already has it.
                 let fromGUID = Self.uuid(fromGUID: guid).flatMap { allIDs.contains($0) ? nil : $0 }
                 let id = old?.id ?? ids.first { $0.value == guid }?.key ?? fromGUID ?? UUID()
                 let date = { (key: String) in (record[key] as? NSNumber).map { Date(timeIntervalSince1970: $0.doubleValue / 1000) } }
-                var login = old ?? SavedLogin(id: id, origin: fields.origin, username: fields.username, password: fields.password, profile: profile)
+                var login = old ?? SavedLogin(id: id, origin: fields.origin, username: fields.username, password: fields.password)
                 login.origin = fields.origin
                 login.username = fields.username
                 login.password = fields.password

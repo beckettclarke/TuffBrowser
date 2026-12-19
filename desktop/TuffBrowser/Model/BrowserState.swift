@@ -2229,10 +2229,8 @@ final class BrowserState {
             SyncManager.shared.profileDeleted(profile.id)
             BookmarkStore.shared.moveAll(from: profile.id, to: fallback.id)
             if let destination {
-                PasswordStore.shared.moveAll(from: profile.id, to: destination)
                 AutofillStore.shared.moveAll(from: profile.id, to: destination)
             } else {
-                PasswordStore.shared.removeAll(for: profile.id)
                 AutofillStore.shared.removeAll(for: profile.id)
             }
             HistoryStore.shared.moveAll(from: profile.id, to: fallback.id)

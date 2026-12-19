@@ -697,8 +697,8 @@ extension Tab: WKNavigationDelegate {
         }
 
         // Saved passwords: the site's login filled in, and a box to save a new one.
-        let profile = PasswordAutofill.enabled ? passwordProfileID : nil
-        let saved = profile.flatMap { PasswordStore.shared.logins(for: origin, profile: $0).first { $0.origin == origin } }
+        let savePasswords = PasswordAutofill.enabled
+        let saved = savePasswords ? PasswordStore.shared.logins(for: origin).first { $0.origin == origin } : nil
         let proposed = challenge.previousFailureCount == 0 ? saved : nil
         let prompt = Prompt(
             icon: favicon,
@@ -712,8 +712,8 @@ extension Tab: WKNavigationDelegate {
                 Prompt.Field(placeholder: "Username", text: proposed?.username ?? challenge.proposedCredential?.user ?? ""),
                 Prompt.Field(placeholder: "Password", text: proposed?.password ?? "", secure: true),
             ],
-            checkbox: profile == nil ? nil : "Save password in Tuff",
-            checked: profile != nil
+            checkbox: savePasswords ? "Save password in Tuff" : nil,
+            checked: savePasswords
         )
         Task { @MainActor in
             if self.browser === BrowserState.shared, ExtensionWebRequestBlocking.shared.hasAuthListeners {
@@ -739,8 +739,8 @@ extension Tab: WKNavigationDelegate {
             }
             if let result = await askForPage(prompt), result.confirmed, result.fields.count == 2 {
                 let credential = URLCredential(user: result.fields[0], password: result.fields[1], persistence: .forSession)
-                if let profile, result.checked, !result.fields[1].isEmpty {
-                    PasswordStore.shared.save(origin: origin, username: result.fields[0].trimmed, password: result.fields[1], profile: profile)
+                if savePasswords, result.checked, !result.fields[1].isEmpty {
+                    PasswordStore.shared.save(origin: origin, username: result.fields[0].trimmed, password: result.fields[1])
                 }
                 completionHandler(.useCredential, credential)
             } else {

@@ -211,7 +211,7 @@ Examples:
 
 ## Passwords and translation
 
-- Passwords (`Passwords/`): `PasswordStore` keeps each profile's logins AES-GCM encrypted in
+- Passwords (`Passwords/`): `PasswordStore` keeps saved logins globally (shared across all profiles) AES-GCM encrypted in
   `passwords.sealed`, key in `passwords.key`. Deliberately not the keychain: Tuff is signed ad hoc, so
   the keychain treats every update as a new app and asks for the login password. The same reason
   `Web/WebCryptoKey.swift` hands WebKit its WebCrypto key from a file. `PasswordAutofill` runs in Tuff's

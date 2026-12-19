@@ -125,7 +125,7 @@ struct SyncPage: View {
             }
             if !profiles.isEmpty, sync.needsProfile {
                 // Sync's saved state was lost: no profile is assumed until one is chosen here.
-                SettingsRow(title: "Profile", detail: "Choose whose bookmarks, history and passwords sync. Sync waits until you do.", symbol: "exclamationmark.triangle.fill") {
+                SettingsRow(title: "Profile", detail: "Choose whose bookmarks and history sync. Sync waits until you do.", symbol: "exclamationmark.triangle.fill") {
                     TuffMenu(
                         selection: Binding<UUID?>(get: { nil }, set: { if let id = $0 { sync.profileID = id } }),
                         options: profiles.map { Optional($0.id) },
@@ -133,7 +133,7 @@ struct SyncPage: View {
                     )
                 }
             } else if profiles.count > 1, let current = sync.profileID ?? profiles.first?.id {
-                SettingsRow(title: "Profile", detail: "Whose bookmarks, history and passwords sync. Changing it merges that profile’s into your account.") {
+                SettingsRow(title: "Profile", detail: "Whose bookmarks and history sync. Changing it merges that profile’s into your account.") {
                     TuffMenu(
                         selection: Binding(get: { current }, set: { sync.profileID = $0 }),
                         options: profiles.map(\.id),

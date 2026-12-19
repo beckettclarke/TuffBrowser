@@ -101,10 +101,9 @@ final class BackupTests: XCTestCase {
 
     func testRestoringPasswordsKeepsTheKeychainKeyOfTheVaultItReplaces() throws {
         let fm = FileManager.default
-        let profile = UUID()
         let keychain = MockVaultKeyBackend()
         let current = PasswordStore(folder: folder, keychain: keychain)
-        current.save(origin: "https://old.example", username: "me", password: "old", profile: profile)
+        current.save(origin: "https://old.example", username: "me", password: "old")
         current.flush()
         XCTAssertFalse(fm.fileExists(atPath: folder.appendingPathComponent("passwords.key").path))
 
@@ -116,7 +115,7 @@ final class BackupTests: XCTestCase {
         try fm.createDirectory(at: files, withIntermediateDirectories: true)
         try fm.createDirectory(at: other, withIntermediateDirectories: true)
         let backedUp = PasswordStore(folder: other, keychain: nil)
-        backedUp.save(origin: "https://new.example", username: "me", password: "new", profile: profile)
+        backedUp.save(origin: "https://new.example", username: "me", password: "new")
         backedUp.flush()
         for name in ["passwords.sealed", "passwords.key"] {
             try fm.copyItem(at: other.appendingPathComponent(name), to: files.appendingPathComponent(name))
@@ -363,7 +362,7 @@ final class BackupTests: XCTestCase {
         let files = backup.folder.appendingPathComponent("files")
         try FileManager.default.createDirectory(at: files, withIntermediateDirectories: true)
         let passwords = PasswordStore(folder: files, keychain: nil)
-        passwords.save(origin: "https://fixture.example", username: "user", password: "fixture", profile: UUID())
+        passwords.save(origin: "https://fixture.example", username: "user", password: "fixture")
         passwords.flush()
         let autofill = AutofillStore(folder: files, keychain: nil)
         autofill.save(SavedAddress(profile: UUID(), name: "Test", line1: "1 Test"))

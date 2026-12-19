@@ -34,7 +34,6 @@ struct CapturedLogin: Equatable {
     var origin: String
     var username: String
     var password: String
-    var profile: UUID
 }
 
 /// Saving and filling passwords in pages. A script in Tuff's content world (pages can't see
@@ -114,9 +113,8 @@ enum PasswordAutofill {
                 // Only show suggestions when focus followed a real mouse/keyboard action on the web view.
                 let sinceInput = ProcessInfo.processInfo.systemUptime - webView.lastUserInteractionAt
                 guard webView.lastUserInteractionAt > 0, sinceInput <= 0.75 else { return }
-                guard let profile = tab.passwordProfileID,
-                      let field = PasswordSuggestions.Field(rawValue: body["field"] as? String ?? "") else { return }
-                let rawLogins = field == .newPassword ? [] : PasswordStore.shared.logins(for: origin, profile: profile)
+                guard let field = PasswordSuggestions.Field(rawValue: body["field"] as? String ?? "") else { return }
+                let rawLogins = field == .newPassword ? [] : PasswordStore.shared.logins(for: origin)
                 let allLogins = field == .oneTimeCode
                     ? rawLogins.filter { ($0.totpSecret.flatMap { TOTP.parse($0) }) != nil }
                     : rawLogins
@@ -157,9 +155,9 @@ enum PasswordAutofill {
                     if tab.passwordSuggestions?.id == current.id, !PasswordSuggestionList.pointerInside { tab.passwordSuggestions = nil }
                 }
             case "submit":
-                guard let profile = tab.passwordProfileID, let password = body["password"] as? String, !password.isEmpty else { return }
+                guard let password = body["password"] as? String, !password.isEmpty else { return }
                 let username = (body["username"] as? String ?? "").trimmed
-                tab.captured(CapturedLogin(origin: origin, username: username, password: password, profile: profile))
+                tab.captured(CapturedLogin(origin: origin, username: username, password: password))
             default:
                 break
             }
@@ -369,10 +367,10 @@ enum PasswordAutofill {
 // MARK: - Tab
 
 extension Tab {
-    /// Whose passwords this tab uses: its profile's, or in Incognito the main window's.
+    /// Whose saved addresses and cards this tab uses: its profile's, or in Incognito the main window's.
     var passwordProfileID: UUID? {
         guard let browser else { return nil }
-        // A web app uses the passwords of the Tuff profile it was installed from.
+        // A web app uses the autofill data of the Tuff profile it was installed from.
         if WebAppMode.isActive { return WebAppPasswords.profileID ?? browser.profile(containing: self)?.id }
         if browser.isPrivate { return BrowserState.shared.bookmarksProfileID }
         return browser.profile(containing: self)?.id ?? browser.bookmarksProfileID
@@ -384,8 +382,8 @@ extension Tab {
     /// (the sign-in failed).
     func captured(_ login: CapturedLogin) {
         let store = PasswordStore.shared
-        if store.isNever(login.origin, profile: login.profile) { return }
-        let saved = store.logins(for: login.origin, profile: login.profile).filter { $0.origin == login.origin }
+        if store.isNever(login.origin) { return }
+        let saved = store.logins(for: login.origin).filter { $0.origin == login.origin }
         if let same = saved.first(where: { $0.username == login.username && $0.password == login.password }) {
             store.markUsed(same.id)
             return
@@ -413,7 +411,7 @@ extension Tab {
     private func askToSave(_ login: CapturedLogin) async {
         let store = PasswordStore.shared
         let host = URL(string: login.origin)?.displayHost ?? login.origin
-        let existing = store.logins(for: login.origin, profile: login.profile)
+        let existing = store.logins(for: login.origin)
             .first { $0.origin == login.origin && $0.username == login.username && !login.username.isEmpty }
         let prompt = Prompt(
             icon: favicon,
@@ -438,10 +436,10 @@ extension Tab {
             let username = existing == nil ? (result.fields.first ?? login.username).trimmed : login.username
             let password = existing == nil ? (result.fields.last ?? login.password) : login.password
             guard !password.isEmpty else { return }
-            store.save(origin: login.origin, username: username, password: password, profile: login.profile)
+            store.save(origin: login.origin, username: username, password: password)
             browser?.show(Toast(symbol: "key.fill", text: existing == nil ? "Password saved" : "Password updated"))
         } else if result.checked {
-            store.neverSave(login.origin, profile: login.profile)
+            store.neverSave(login.origin)
         }
     }
 

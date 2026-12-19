@@ -102,9 +102,8 @@ final class DataFileTests: XCTestCase {
     }
 
     func testPasswordsWithoutTheirKeyAreSetAsideNotReplaced() throws {
-        let profile = UUID()
         let store = PasswordStore(folder: folder)
-        store.save(origin: "https://example.com", username: "me", password: "secret", profile: profile)
+        store.save(origin: "https://example.com", username: "me", password: "secret")
         settle()
         let sealed = try Data(contentsOf: folder.appendingPathComponent("passwords.sealed"))
         try FileManager.default.removeItem(at: folder.appendingPathComponent("passwords.key"))
@@ -117,16 +116,15 @@ final class DataFileTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: folder.appendingPathComponent(aside)), sealed)
 
         // New saves go to a new vault with a new key; the old one is untouched.
-        reopened.save(origin: "https://new.example", username: "me", password: "new", profile: profile)
+        reopened.save(origin: "https://new.example", username: "me", password: "new")
         settle()
         XCTAssertEqual(try Data(contentsOf: folder.appendingPathComponent(aside)), sealed)
         XCTAssertEqual(PasswordStore(folder: folder).logins.map(\.password), ["new"])
     }
 
     func testPasswordsWithTheWrongKeyKeepTheirKey() throws {
-        let profile = UUID()
         let store = PasswordStore(folder: folder)
-        store.save(origin: "https://example.com", username: "me", password: "secret", profile: profile)
+        store.save(origin: "https://example.com", username: "me", password: "secret")
         settle()
         let keyFile = folder.appendingPathComponent("passwords.key")
         let rightKey = try Data(contentsOf: keyFile)
@@ -142,10 +140,9 @@ final class DataFileTests: XCTestCase {
     }
 
     func testDamagedLoginCostsOnlyItself() throws {
-        let profile = UUID()
         let store = PasswordStore(folder: folder)
-        store.save(origin: "https://a.example", username: "a", password: "1", profile: profile)
-        store.save(origin: "https://b.example", username: "b", password: "2", profile: profile)
+        store.save(origin: "https://a.example", username: "a", password: "1")
+        store.save(origin: "https://b.example", username: "b", password: "2")
         settle()
         // Reseal the vault with one login broken.
         let key = SymmetricKey(data: try Data(contentsOf: folder.appendingPathComponent("passwords.key")))

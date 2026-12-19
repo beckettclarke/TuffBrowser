@@ -76,7 +76,6 @@ final class SyncTests: XCTestCase {
 
         var generator = SystemRandomNumberGenerator()
         for round in 0..<20 {
-            let profile = UUID(), other = UUID()
             let hosts = ["https://a.example", "https://www.b.example", "http://c.example:8080", "https://d.example"]
             let users = ["", "ann", "bob"]
             var mine: [SavedLogin] = []
@@ -84,7 +83,7 @@ final class SyncTests: XCTestCase {
                 let host = hosts[Int.random(in: 0..<hosts.count, using: &generator)]
                 let origin = SitePermissions.origin(of: URL(string: host))!
                 let user = users[Int.random(in: 0..<users.count, using: &generator)]
-                mine.append(SavedLogin(origin: origin, username: user, password: "p\(i)", profile: i % 5 == 0 ? other : profile))
+                mine.append(SavedLogin(origin: origin, username: user, password: "p\(i)"))
             }
             var remote: [String: [String: Any]] = [:]
             var base: [String: [String: Any]] = [:]
@@ -100,9 +99,8 @@ final class SyncTests: XCTestCase {
             for login in mine.prefix(8) { known[login.id] = "{r\(round)-\(Int.random(in: 0..<80, using: &generator))}" }
             known[UUID()] = "{gone}"
 
-            let profileLogins = mine.filter { $0.profile == profile }
-            let expected = oldPairing(profileLogins, known: known, remote: remote, base: base)
-            let paired = SyncManager.pairLogins(profileLogins, known: known, remote: remote, base: base)
+            let expected = oldPairing(mine, known: known, remote: remote, base: base)
+            let paired = SyncManager.pairLogins(mine, known: known, remote: remote, base: base)
             XCTAssertEqual(paired.ids, expected.0, "round \(round)")
             XCTAssertEqual(paired.local.mapValues(\.id), expected.1, "round \(round)")
         }
