@@ -200,11 +200,10 @@ struct BackupPage: View {
             .disabled(blocked)
             .opacity(blocked ? 0.5 : 1)
         }
-        let missing = BackupRestore.missingProfiles(in: backup, restoring: restoreItems)
-        if !missing.isEmpty {
+        if let missing = BackupRestore.missingProfiles(in: backup, restoring: restoreItems) {
             SettingsRow(
                 title: "Profiles missing",
-                detail: "\(missing.joined(separator: ", ")) \(missing.count == 1 ? "isn’t" : "aren’t") in this Tuff, so their bookmarks, history, passwords and cookies wouldn’t show up. Turn on “Spaces, profiles & pinned tabs” too.",
+                detail: "\(missing.names.joined(separator: ", ")) \(missing.names.count == 1 ? "isn’t" : "aren’t") in this Tuff, so \(missing.names.count == 1 ? "its" : "their") bookmarks, history, passwords and cookies will go to “\(missing.into)”. To keep them apart, turn on “Spaces, profiles & pinned tabs” too.",
                 symbol: "exclamationmark.triangle.fill"
             )
         }

@@ -277,4 +277,26 @@ final class BackupTests: XCTestCase {
         XCTAssertEqual(result.replace, ["bookmarks.json", "reading-list.json"])
         XCTAssertEqual(result.present, ["bookmarks.json"])
     }
+
+    func testAPartialRestoreGivesUnknownProfilesDataAHome() throws {
+        let personal = UUID(), work = UUID(), oldPersonal = UUID(), oldWork = UUID(), oldSchool = UUID()
+        let manifest = BackupManifest(appVersion: "1.0", created: Date(), items: [.bookmarks, .cookies], summaries: [:], profiles: [
+            .init(id: oldPersonal, name: "Personal"), .init(id: oldWork, name: "work"), .init(id: oldSchool, name: "School"), .init(id: personal, name: "Personal"),
+        ])
+        let current = [(id: personal, name: "Personal"), (id: work, name: "Work")]
+        let map = BackupRestore.profileMap(for: manifest, restoring: [.bookmarks], into: current)
+        XCTAssertEqual(map, [oldPersonal: personal, oldWork: work, oldSchool: personal])
+        XCTAssertTrue(BackupRestore.profileMap(for: manifest, restoring: [.bookmarks, .spaces], into: current).isEmpty,
+                      "restoring the profiles too keeps their own IDs")
+        XCTAssertTrue(BackupRestore.profileMap(for: manifest, restoring: [.settings], into: current).isEmpty)
+
+        let cookie = BackupCookie(HTTPCookie(properties: [.name: "a", .value: "1", .domain: "example.com", .path: "/"])!)
+        let sets = BackupRestore.remap([
+            BackupCookieSet(profile: oldPersonal, shared: true, cookies: [cookie]),
+            BackupCookieSet(profile: oldSchool, shared: false, cookies: [cookie, cookie]),
+            BackupCookieSet(profile: oldWork, shared: false, cookies: [cookie]),
+        ], map)
+        XCTAssertEqual(sets.map(\.profile), [personal, work])
+        XCTAssertEqual(sets.map(\.cookies.count), [3, 1], "sets for one profile are merged, not replaced by the last")
+    }
 }

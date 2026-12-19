@@ -601,14 +601,38 @@ enum BackupRestore {
 
     private static var pending: URL { Paths.appSupport.appendingPathComponent("PendingRestore", isDirectory: true) }
 
-    /// Profiles in the backup that this Tuff doesn't have: per-profile data (bookmarks, history,
-    /// passwords, cookies) restored without the spaces and profiles would have no place to show.
-    static func missingProfiles(in backup: OpenedBackup, restoring items: Set<BackupItem>) -> [String] {
-        guard !items.contains(.spaces) else { return [] }
-        let known = Set(BrowserState.shared.profiles.map(\.id))
-        let perProfile: Set<BackupItem> = [.bookmarks, .history, .passwords, .cookies]
-        guard !items.isDisjoint(with: perProfile) else { return [] }
-        return backup.manifest.profiles.filter { !known.contains($0.id) }.map(\.name)
+    private static let perProfile: Set<BackupItem> = [.bookmarks, .history, .passwords, .cookies]
+
+    /// Where each profile of the backup that this Tuff doesn't have goes in a restore without
+    /// the spaces and profiles: per-profile data (bookmarks, history, passwords, cookies) keyed
+    /// to it would otherwise have no place to show. A profile of the same name takes it, else
+    /// the first profile.
+    static func profileMap(for manifest: BackupManifest, restoring items: Set<BackupItem>, into current: [(id: UUID, name: String)]) -> [UUID: UUID] {
+        guard !items.contains(.spaces), !items.isDisjoint(with: perProfile), let first = current.first else { return [:] }
+        let known = Set(current.map(\.id))
+        var map: [UUID: UUID] = [:]
+        for profile in manifest.profiles where !known.contains(profile.id) {
+            let named = current.first { $0.name.localizedCaseInsensitiveCompare(profile.name) == .orderedSame }
+            map[profile.id] = (named ?? first).id
+        }
+        return map
+    }
+
+    @MainActor private static var currentProfiles: [(id: UUID, name: String)] {
+        BrowserState.shared.profiles.filter { !$0.isPrivate }.map { ($0.id, $0.name) }
+    }
+
+    /// Profiles in the backup that this Tuff doesn't have (by ID or name), and the profile their
+    /// bookmarks, history, passwords and cookies will join.
+    @MainActor
+    static func missingProfiles(in backup: OpenedBackup, restoring items: Set<BackupItem>) -> (names: [String], into: String)? {
+        let current = currentProfiles
+        let map = profileMap(for: backup.manifest, restoring: items, into: current)
+        let unmatched = backup.manifest.profiles.filter { p in
+            map[p.id].map { id in current.first { $0.id == id }?.name.localizedCaseInsensitiveCompare(p.name) != .orderedSame } ?? false
+        }
+        guard !unmatched.isEmpty, let first = current.first else { return nil }
+        return (unmatched.map(\.name), first.name)
     }
 
     /// Ask before creating a plan or scheduling a relaunch. A cancelled save leaves
@@ -638,7 +662,18 @@ enum BackupRestore {
         }
         if items.contains(.settings) { try carry("settings.json") }
         if items.contains(.sites) { try carry("external-app-links.json") }
-        if items.contains(.cookies) { try carry("cookies.json") }
+        let map = profileMap(for: backup.manifest, restoring: items, into: currentProfiles)
+        if items.contains(.cookies) {
+            let source = backup.folder.appendingPathComponent("cookies.json")
+            if fm.fileExists(atPath: source.path) {
+                let sets = try JSONDecoder().decode([BackupCookieSet].self, from: Data(contentsOf: source))
+                try JSONEncoder().encode(remap(sets, map)).write(to: pending.appendingPathComponent("cookies.json"))
+            }
+        }
+        if !map.isEmpty {
+            let pairs = Dictionary(uniqueKeysWithValues: map.map { ($0.key.uuidString, $0.value.uuidString) })
+            try JSONEncoder().encode(pairs).write(to: pending.appendingPathComponent(profilesFileName))
+        }
 
         try JSONEncoder().encode(Plan(items: BackupItem.allCases.filter(items.contains), replace: replace, present: present))
             .write(to: pending.appendingPathComponent("plan.json"), options: .atomic)
@@ -679,6 +714,48 @@ enum BackupRestore {
         }
         try BackupSession.filter(in: files, items: items)
         return (replace, present)
+    }
+
+    /// Cookie sets with their profiles passed through `map`; sets that land on the same profile
+    /// become one (restoring a set replaces all of that profile's cookies).
+    static func remap(_ sets: [BackupCookieSet], _ map: [UUID: UUID]) -> [BackupCookieSet] {
+        var result: [BackupCookieSet] = []
+        for var set in sets {
+            if let target = map[set.profile] {
+                set.profile = target
+                set.shared = false
+            }
+            if let i = result.firstIndex(where: { $0.profile == set.profile }) {
+                result[i].cookies += set.cookies
+            } else {
+                result.append(set)
+            }
+        }
+        return result
+    }
+
+    private static let profilesFileName = "profiles.json"
+
+    /// After a restore without spaces and profiles: hands the data of the backup's profiles that
+    /// this Tuff doesn't have to the ones `profileMap` chose when the restore was staged.
+    @MainActor
+    static func applyPendingProfiles(in pending: URL = pending) throws {
+        let file = pending.appendingPathComponent(profilesFileName)
+        guard FileManager.default.fileExists(atPath: file.path) else { return }
+        let pairs = try JSONDecoder().decode([String: String].self, from: Data(contentsOf: file))
+        for (old, new) in pairs {
+            guard let old = UUID(uuidString: old), let new = UUID(uuidString: new), old != new else { continue }
+            BookmarkStore.shared.moveAll(from: old, to: new)
+            HistoryStore.shared.moveAll(from: old, to: new)
+            PasswordStore.shared.moveAll(from: old, to: new)
+            AutofillStore.shared.moveAll(from: old, to: new)
+        }
+        BookmarkStore.shared.saveNow(synchronously: true)
+        HistoryStore.shared.saveNow(synchronously: true)
+        PasswordStore.shared.flush()
+        AutofillStore.shared.flush()
+        try FileManager.default.removeItem(at: file)
+        finishIfDone(in: pending)
     }
 
     @MainActor

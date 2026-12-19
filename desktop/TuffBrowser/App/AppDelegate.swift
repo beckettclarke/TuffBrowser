@@ -477,6 +477,7 @@ extension AppDelegate: NSApplicationDelegate {
         // A restore from a backup waits for this moment, before anything has read the files it replaces.
         do {
             try BackupRestore.applyPendingFiles()
+            try BackupRestore.applyPendingProfiles()
             restoringCookies = try BackupRestore.pendingCookies()
             try BackupRestore.applyPendingSettings()
         } catch {
