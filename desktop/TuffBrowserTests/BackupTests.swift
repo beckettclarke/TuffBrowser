@@ -384,24 +384,27 @@ final class BackupTests: XCTestCase {
         }
     }
 
-    func testAPartialRestoreGivesUnknownProfilesDataAHome() throws {
+    func testOnlyExplicitlyCombinedProfilesMergeTheirCookies() throws {
         let personal = UUID(), work = UUID(), oldPersonal = UUID(), oldWork = UUID(), oldSchool = UUID()
         let manifest = BackupManifest(appVersion: "1.0", created: Date(), items: [.bookmarks, .cookies], summaries: [:], profiles: [
             .init(id: oldPersonal, name: "Personal"), .init(id: oldWork, name: "work"), .init(id: oldSchool, name: "School"), .init(id: personal, name: "Personal"),
         ])
         let current = [(id: personal, name: "Personal"), (id: work, name: "Work")]
         let map = BackupRestore.profileMap(for: manifest, restoring: [.bookmarks], into: current)
-        XCTAssertEqual(map, [oldPersonal: personal, oldWork: work, oldSchool: personal])
+        XCTAssertEqual(map, [oldWork: work], "Two profiles are called Personal. Neither name is a unique match.")
         XCTAssertTrue(BackupRestore.profileMap(for: manifest, restoring: [.bookmarks, .spaces], into: current).isEmpty,
                       "restoring the profiles too keeps their own IDs")
         XCTAssertTrue(BackupRestore.profileMap(for: manifest, restoring: [.settings], into: current).isEmpty)
 
+        let approved = try XCTUnwrap(BackupRestore.profileMapping(for: manifest, restoring: [.cookies], current: current,
+                                                                choices: [oldPersonal: personal, oldSchool: personal]))
+        XCTAssertTrue(approved.complete)
         let cookie = BackupCookie(HTTPCookie(properties: [.name: "a", .value: "1", .domain: "example.com", .path: "/"])!)
         let sets = BackupRestore.remap([
             BackupCookieSet(profile: oldPersonal, shared: true, cookies: [cookie]),
             BackupCookieSet(profile: oldSchool, shared: false, cookies: [cookie, cookie]),
             BackupCookieSet(profile: oldWork, shared: false, cookies: [cookie]),
-        ], map)
+        ], approved.map)
         XCTAssertEqual(sets.map(\.profile), [personal, work])
         XCTAssertEqual(sets.map(\.cookies.count), [3, 1], "sets for one profile are merged, not replaced by the last")
     }
@@ -413,11 +416,43 @@ final class BackupTests: XCTestCase {
         ])
         let current = [(id: personal, name: "personal"), (id: school, name: "School"), (id: oldWork, name: "Work")]
         XCTAssertEqual(BackupRestore.keptProfileMap(for: manifest, restoring: [.spaces], from: current),
-                       [personal: oldPersonal, school: oldPersonal], "a profile the backup has keeps its data")
+                       [personal: oldPersonal], "a profile the backup has keeps its data")
         XCTAssertTrue(BackupRestore.keptProfileMap(for: manifest, restoring: [.spaces, .bookmarks, .history, .passwords], from: current).isEmpty,
                       "nothing of this Tuff's is kept")
         XCTAssertTrue(BackupRestore.keptProfileMap(for: manifest, restoring: [.bookmarks], from: current).isEmpty,
                       "the profiles stay as they are")
+    }
+
+    func testUnmatchedProfilesRequireAnExplicitDestinationInBothDirections() throws {
+        let home = UUID(), school = UUID(), old = UUID(), office = UUID()
+        let manifest = BackupManifest(appVersion: "1", created: Date(), items: [.spaces, .passwords, .bookmarks],
+                                      summaries: [:], profiles: [.init(id: old, name: "Home"), .init(id: office, name: "Office")])
+        let local = [(id: home, name: "Home"), (id: school, name: "School")]
+        func mapping(_ items: Set<BackupItem>, _ choices: [UUID: UUID]) throws -> BackupRestore.ProfileMapping {
+            try XCTUnwrap(BackupRestore.profileMapping(for: manifest, restoring: items, current: local, choices: choices))
+        }
+        let kept = try mapping([.spaces, .bookmarks], [:])
+        XCTAssertFalse(kept.complete)
+        XCTAssertTrue(kept.keepingLocal)
+        XCTAssertEqual(kept.items, [.history, .passwords])
+        XCTAssertEqual(kept.map, [home: old])
+        let chosen = try mapping([.spaces, .bookmarks], [school: office])
+        XCTAssertTrue(chosen.complete)
+        XCTAssertEqual(chosen.map[school], office)
+        XCTAssertFalse(try mapping([.passwords], [office: UUID()]).complete)
+        let incoming = try mapping([.passwords], [office: school])
+        XCTAssertFalse(incoming.keepingLocal)
+        XCTAssertEqual(incoming.items, [.passwords])
+        XCTAssertEqual(incoming.map, [old: home, office: school])
+    }
+
+    func testPermissionsFromMissingProfilesAreNeverTransferred() {
+        let current = UUID(), missing = UUID()
+        let retained = SitePermissions.Entry(origin: "https://example.com", kind: .camera, granted: false, profileID: current)
+        let orphan = SitePermissions.Entry(origin: "https://other.example", kind: .location, granted: true, profileID: missing)
+        let legacy = SitePermissions.Entry(origin: "https://legacy.example", kind: .microphone, granted: true)
+        let entries = BackupRestore.retainedPermissions([retained, orphan, legacy], owners: [current], original: missing)
+        XCTAssertEqual(entries, [retained])
     }
 
     func testSessionWithoutOpenTabsKeepsUnifiedPins() throws {

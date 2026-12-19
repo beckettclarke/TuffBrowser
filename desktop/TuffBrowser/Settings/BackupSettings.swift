@@ -11,6 +11,7 @@ struct BackupPage: View {
     @State private var openedName = ""
     @State private var restoreItems: Set<BackupItem> = []
     @State private var restoreError: String?
+    @State private var profileChoices: [UUID: UUID] = [:]
 
     private enum Phase: Equatable {
         case idle
@@ -229,6 +230,7 @@ struct BackupPage: View {
                 isOn: Binding(
                     get: { restoreItems.contains(item) && !blocked },
                     set: { on in
+                        if item == .spaces { profileChoices.removeAll() }
                         if on { restoreItems.insert(item) } else { restoreItems.remove(item) }
                         if !restoreItems.contains(.spaces) { restoreItems.remove(.tabs) }
                     }
@@ -237,17 +239,36 @@ struct BackupPage: View {
             .disabled(blocked)
             .opacity(blocked ? 0.5 : 1)
         }
-        if let missing = BackupRestore.missingProfiles(in: backup, restoring: restoreItems) {
+        let mapping = BackupRestore.missingProfiles(in: backup, restoring: restoreItems, choices: profileChoices)
+        if let mapping {
             SettingsRow(
-                title: "Profiles missing",
-                detail: "\(missing.names.joined(separator: ", ")) \(missing.names.count == 1 ? "isn’t" : "aren’t") in this Tuff, so \(missing.names.count == 1 ? "its" : "their") bookmarks, history, passwords and cookies will go to “\(missing.into)”. To keep them apart, turn on “Spaces, profiles & pinned tabs” too.",
-                symbol: "exclamationmark.triangle.fill"
+                title: mapping.keepingLocal ? "Keep data from this Mac" : "Bring in data from the backup",
+                detail: mapping.keepingLocal
+                    ? "Choose which restored profiles will receive the \(mapping.dataNames) you’re keeping on this Mac."
+                    : "Choose which profiles on this Mac will receive the backup’s \(mapping.dataNames).",
+                symbol: "person.2"
             )
+            ForEach(mapping.sources) { source in
+                SettingsRow(title: mapping.label(source, among: mapping.sources), symbol: "arrow.right") {
+                    TuffMenu(
+                        selection: Binding<UUID?>(
+                            get: { mapping.map[source.id] },
+                            set: { profileChoices[source.id] = $0 }
+                        ),
+                        options: [nil] + mapping.destinations.map { Optional($0.id) },
+                        label: { mapping.destinationLabel($0) }
+                    )
+                }
+            }
+        }
+        if restoreItems.contains(.spaces) || restoreItems.contains(.sites) {
+            SettingsRow(title: "Site permissions stay with their original profile",
+                        detail: "If that profile is missing, sites will ask again.", symbol: "hand.raised")
         }
         SettingsRow(title: "Ready to restore", detail: restoreItems.isEmpty ? "Turn on something to restore." : nil) {
-            Button("Restore…") { confirmRestore(backup) }
+            Button("Restore…") { confirmRestore(backup, mapping: mapping) }
                 .buttonStyle(TuffButtonStyle(kind: .destructive))
-                .disabled(restoreItems.isEmpty)
+                .disabled(restoreItems.isEmpty || mapping?.complete == false)
         }
     }
 
@@ -278,6 +299,7 @@ struct BackupPage: View {
                     let backup = try await BackupReader.open(url, password: password)
                     opened?.discard()
                     withAnimation(Motion.smooth) {
+                        profileChoices.removeAll()
                         opened = backup
                         openedName = url.deletingPathExtension().lastPathComponent
                         restoreItems = Set(backup.manifest.items)
@@ -294,10 +316,22 @@ struct BackupPage: View {
         }
     }
 
-    private func confirmRestore(_ backup: OpenedBackup) {
+    private func confirmRestore(_ backup: OpenedBackup, mapping: BackupRestore.ProfileMapping?) {
         let items = restoreItems
         Task { @MainActor in
             let chosen = BackupItem.allCases.filter(items.contains)
+            var changes = chosen.map { Prompt.Item(symbol: $0.symbol, text: $0.title) }
+            var notes: [String] = []
+            if let mapping {
+                let direction = mapping.keepingLocal ? "from this Mac to the restored profiles" : "from the backup to this Mac"
+                notes.append("Tuff will move \(mapping.dataNames) \(direction). Profiles sent to the same destination will share that data.")
+                for source in mapping.sources {
+                    let from = mapping.label(source, among: mapping.sources)
+                    let to = mapping.destinationLabel(mapping.map[source.id])
+                    changes.append(Prompt.Item(symbol: "person.2", text: "\(from) → \(to)"))
+                }
+            }
+            if items.contains(.cookies) { notes.append("Your current cookies are replaced and can’t be brought back.") }
             let prompt = Prompt(
                 host: .settings,
                 symbol: "arrow.counterclockwise",
@@ -305,15 +339,15 @@ struct BackupPage: View {
                 title: "Restore from this backup?",
                 subtitle: openedName,
                 message: "Tuff replaces the following with what is in the backup, then restarts. Files it replaces are kept in a “Before Restore” folder in Tuff’s data folder until your next restore.",
-                itemsHeading: "Replaced",
-                items: chosen.map { .init(symbol: $0.symbol, text: $0.title) },
-                note: items.contains(.cookies) ? "Your current cookies are replaced and can’t be brought back." : nil,
+                itemsHeading: mapping == nil ? "Replaced" : "Replacements and profile transfers",
+                items: changes,
+                note: notes.isEmpty ? nil : notes.joined(separator: " "),
                 confirmTitle: "Restore & Restart",
                 destructive: true
             )
             guard await PromptPresenter.present(prompt) else { return }
             do {
-                guard try await BackupRestore.stage(backup, items: items) else { return }
+                guard try await BackupRestore.stage(backup, items: items, approved: mapping) else { return }
                 backup.discard()
                 opened = nil
                 BackupRestore.relaunch()

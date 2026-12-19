@@ -3,13 +3,13 @@ import Foundation
 /// Read the actual payloads without opening any live stores. A normal launch can recover the
 /// readable part of a list. A restore must not replace a good file with that partial result.
 enum BackupValidation {
-    static func validate(items: Set<BackupItem>, files: URL, root: URL) throws {
+    static func validate(items: Set<BackupItem>, files: URL, root: URL, profiles: [BackupManifest.ProfileInfo]) throws {
         for item in items {
             do {
                 for path in item.paths where path.hasSuffix(".json") {
                     let file = files.appendingPathComponent(path)
                     if FileManager.default.fileExists(atPath: file.path) || path == "session.json" {
-                        try validateJSON(file)
+                        try validateJSON(file, profiles: profiles)
                     }
                 }
                 switch item {
@@ -40,7 +40,7 @@ enum BackupValidation {
         }
     }
 
-    private static func validateJSON(_ file: URL) throws {
+    private static func validateJSON(_ file: URL, profiles: [BackupManifest.ProfileInfo] = []) throws {
         let data = try Data(contentsOf: file)
         let decoder = JSONDecoder()
         let dropped = DropCounter()
@@ -54,7 +54,9 @@ enum BackupValidation {
             guard lists.keys.allSatisfy({ UUID(uuidString: $0) != nil }) else { throw BackupError.notABackup }
         case "session.json":
             let session = try decoder.decode(BrowserState.SessionSnapshot.self, from: data)
-            guard !session.spaces.isEmpty else { throw BackupError.notABackup }
+            // The profile destinations shown in Settings must be the ones that will exist.
+            let saved = session.profiles?.map { BackupManifest.ProfileInfo(id: $0.id, name: $0.name) }
+            guard !session.spaces.isEmpty, !profiles.isEmpty, saved == profiles else { throw BackupError.notABackup }
         case "settings.json": try check(AppSettings.Bundle.self)
         case "cookies.json": try check([BackupCookieSet].self)
         case "external-app-links.json": try check([String].self)

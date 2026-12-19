@@ -84,7 +84,7 @@ enum BackupItem: String, CaseIterable, Identifiable, Codable {
 
 /// What is inside a backup file (`manifest.json`).
 struct BackupManifest: Codable {
-    struct ProfileInfo: Codable {
+    struct ProfileInfo: Codable, Identifiable, Equatable {
         var id: UUID
         var name: String
     }
@@ -479,7 +479,7 @@ enum BackupBuilder {
         try encoder.encode(manifest).write(to: staging.appendingPathComponent("manifest.json"))
 
         try await Task.detached(priority: .userInitiated) {
-            try BackupValidation.validate(items: Set(manifest.items), files: files, root: staging)
+            try BackupValidation.validate(items: Set(manifest.items), files: files, root: staging, profiles: manifest.profiles)
             let zip = fm.temporaryDirectory.appendingPathComponent("tuff-backup-\(UUID().uuidString).zip")
             defer { try? fm.removeItem(at: zip) }
             try Zip.compress(staging, to: zip)
@@ -616,6 +616,7 @@ enum BackupReader {
                 decoder.dateDecodingStrategy = .iso8601
                 guard let manifest = try? decoder.decode(BackupManifest.self, from: manifestData) else { throw BackupError.notABackup }
                 guard manifest.format <= BackupManifest.currentFormat else { throw BackupError.newerFormat }
+                guard Set(manifest.profiles.map(\.id)).count == manifest.profiles.count else { throw BackupError.notABackup }
                 return OpenedBackup(manifest: manifest, folder: folder)
             } catch {
                 try? fm.removeItem(at: folder)
@@ -665,113 +666,58 @@ enum BackupRestore {
 
     private static var pending: URL { Paths.appSupport.appendingPathComponent("PendingRestore", isDirectory: true) }
 
-    private static let perProfile: Set<BackupItem> = [.bookmarks, .history, .passwords, .cookies]
-
-    /// Where each profile of the backup that this Tuff doesn't have goes in a restore without
-    /// the spaces and profiles: per-profile data (bookmarks, history, passwords, cookies) keyed
-    /// to it would otherwise have no place to show. A profile of the same name takes it, else
-    /// the first profile.
-    static func profileMap(for manifest: BackupManifest, restoring items: Set<BackupItem>, into current: [(id: UUID, name: String)]) -> [UUID: UUID] {
-        guard !items.contains(.spaces), !items.isDisjoint(with: perProfile), let first = current.first else { return [:] }
-        let known = Set(current.map(\.id))
-        var map: [UUID: UUID] = [:]
-        for profile in manifest.profiles where !known.contains(profile.id) {
-            let named = current.first { $0.name.localizedCaseInsensitiveCompare(profile.name) == .orderedSame }
-            map[profile.id] = (named ?? first).id
-        }
-        return map
-    }
-
-    /// The other way round, for a restore of the spaces and profiles without some per-profile
-    /// data: the bookmarks, history and passwords kept from this Tuff are keyed to its profiles,
-    /// and those the backup doesn't have are gone after the restore. Each one's data goes to the
-    /// backup's profile of the same name, else its first.
-    static func keptProfileMap(for manifest: BackupManifest, restoring items: Set<BackupItem>, from current: [(id: UUID, name: String)]) -> [UUID: UUID] {
-        guard items.contains(.spaces), !movable.subtracting(items).isEmpty, let first = manifest.profiles.first else { return [:] }
-        let restored = Set(manifest.profiles.map(\.id))
-        var map: [UUID: UUID] = [:]
-        for profile in current where !restored.contains(profile.id) {
-            let named = manifest.profiles.first { $0.name.localizedCaseInsensitiveCompare(profile.name) == .orderedSame }
-            map[profile.id] = (named ?? first).id
-        }
-        return map
-    }
-
-    /// Per-profile data that can move from one profile to another at launch.
-    private static let movable: Set<BackupItem> = [.bookmarks, .history, .passwords]
-
-    /// What `keptProfileMap` decided, waiting for the next launch.
-    struct KeptProfiles: Codable {
-        /// The kinds of data kept from this Tuff (not restored), which are the ones that move.
+    /// Only the categories and destinations the user confirmed move on the next launch.
+    private struct ProfileMoves: Codable {
         var items: [BackupItem]
         var map: [String: String]
-    }
-
-    @MainActor private static var currentProfiles: [(id: UUID, name: String)] {
-        BrowserState.shared.profiles.filter { !$0.isPrivate }.map { ($0.id, $0.name) }
-    }
-
-    /// Profiles in the backup that this Tuff doesn't have (by ID or name), and the profile their
-    /// bookmarks, history, passwords and cookies will join.
-    @MainActor
-    static func missingProfiles(in backup: OpenedBackup, restoring items: Set<BackupItem>) -> (names: [String], into: String)? {
-        let current = currentProfiles
-        let map = profileMap(for: backup.manifest, restoring: items, into: current)
-        let unmatched = backup.manifest.profiles.filter { p in
-            map[p.id].map { id in current.first { $0.id == id }?.name.localizedCaseInsensitiveCompare(p.name) != .orderedSame } ?? false
-        }
-        guard !unmatched.isEmpty, let first = current.first else { return nil }
-        return (unmatched.map(\.name), first.name)
     }
 
     /// Ask before creating a plan or scheduling a relaunch. A cancelled save leaves
     /// the backup open and the next launch untouched.
     @MainActor
-    static func stage(_ backup: OpenedBackup, items requested: Set<BackupItem>) async throws -> Bool {
+    static func stage(_ backup: OpenedBackup, items requested: Set<BackupItem>,
+                      approved: ProfileMapping? = nil) async throws -> Bool {
         guard await canRestart() else { return false }
         var items = requested.intersection(backup.manifest.items)
         if !items.contains(.spaces) { items.remove(.tabs) }
+        // Both the confirmation and PDF prompts can yield while profiles change.
+        let mapping = missingProfiles(in: backup, restoring: items, choices: approved?.map ?? [:])
+        guard mapping == approved, mapping?.complete != false else {
+            throw BackupError.failed("Review the destination of each profile before restoring.")
+        }
         let fm = FileManager.default
         guard !fm.fileExists(atPath: pending.appendingPathComponent("plan.json").path) else {
             throw BackupError.failed("A restore is already waiting. Restart Tuff to finish it.")
         }
         if fm.fileExists(atPath: pending.path) { try fm.removeItem(at: pending) }
+        var committed = false
+        defer { if !committed { try? fm.removeItem(at: pending) } }
         let files = pending.appendingPathComponent("files", isDirectory: true)
-        let (replace, present): ([String], Set<String>)
-        do {
-            (replace, present) = try stageFiles(of: backup, items: items, into: files)
-        } catch {
-            try? fm.removeItem(at: pending)
-            throw error
-        }
+        var (replace, present) = try stageFiles(of: backup, items: items, into: files)
+        try stagePermissions(for: backup.manifest, items: items, files: files, replace: &replace, present: &present)
 
         func carry(_ name: String) throws {
-            let source = backup.folder.appendingPathComponent(name)
-            if fm.fileExists(atPath: source.path) { try fm.copyItem(at: source, to: pending.appendingPathComponent(name)) }
+            try fm.copyItem(at: backup.folder.appendingPathComponent(name), to: pending.appendingPathComponent(name))
         }
         if items.contains(.settings) { try carry("settings.json") }
         if items.contains(.sites) { try carry("external-app-links.json") }
-        let map = profileMap(for: backup.manifest, restoring: items, into: currentProfiles)
         if items.contains(.cookies) {
             let source = backup.folder.appendingPathComponent("cookies.json")
-            if fm.fileExists(atPath: source.path) {
-                let sets = try JSONDecoder().decode([BackupCookieSet].self, from: Data(contentsOf: source))
-                try JSONEncoder().encode(remap(sets, map)).write(to: pending.appendingPathComponent("cookies.json"))
-            }
+            let sets = try JSONDecoder().decode([BackupCookieSet].self, from: Data(contentsOf: source))
+            let restored = remap(sets, items.contains(.spaces) ? [:] : mapping?.map ?? [:])
+            let owners = items.contains(.spaces) ? Set(backup.manifest.profiles.map(\.id)) : Set(currentProfiles.map(\.id))
+            guard restored.allSatisfy({ owners.contains($0.profile) }) else { throw BackupError.notABackup }
+            try JSONEncoder().encode(restored).write(to: pending.appendingPathComponent("cookies.json"))
         }
-        if !map.isEmpty {
-            let pairs = Dictionary(uniqueKeysWithValues: map.map { ($0.key.uuidString, $0.value.uuidString) })
-            try JSONEncoder().encode(pairs).write(to: pending.appendingPathComponent(profilesFileName))
-        }
-        let kept = keptProfileMap(for: backup.manifest, restoring: items, from: currentProfiles)
-        if !kept.isEmpty {
-            let pairs = Dictionary(uniqueKeysWithValues: kept.map { ($0.key.uuidString, $0.value.uuidString) })
-            let record = KeptProfiles(items: BackupItem.allCases.filter { movable.contains($0) && !items.contains($0) }, map: pairs)
-            try JSONEncoder().encode(record).write(to: pending.appendingPathComponent(keptProfilesFileName))
+        if let mapping, !mapping.items.isDisjoint(with: movable) {
+            let pairs = Dictionary(uniqueKeysWithValues: mapping.map.map { ($0.key.uuidString, $0.value.uuidString) })
+            let moves = ProfileMoves(items: BackupItem.allCases.filter(mapping.items.contains), map: pairs)
+            try JSONEncoder().encode(moves).write(to: pending.appendingPathComponent(keptProfilesFileName))
         }
 
         try JSONEncoder().encode(Plan(items: BackupItem.allCases.filter(items.contains), replace: replace, present: present))
             .write(to: pending.appendingPathComponent("plan.json"), options: .atomic)
+        committed = true
         return true
     }
 
@@ -804,7 +750,7 @@ enum BackupRestore {
                 present.insert(path)
             }
         }
-        try BackupValidation.validate(items: items, files: files, root: backup.folder)
+        try BackupValidation.validate(items: items, files: files, root: backup.folder, profiles: backup.manifest.profiles)
         try BackupSession.filter(in: files, items: items)
         return (replace, present)
     }
@@ -830,30 +776,31 @@ enum BackupRestore {
     private static let profilesFileName = "profiles.json"
     private static let keptProfilesFileName = "kept-profiles.json"
 
-    /// After a restore without spaces and profiles: hands the data of the backup's profiles that
-    /// this Tuff doesn't have to the ones `profileMap` chose when the restore was staged. After a
-    /// restore of the spaces and profiles without some of their data: hands the data kept from
-    /// this Tuff to the restored profiles `keptProfileMap` chose.
+    /// Older plans used profiles.json for imported data. New ones record the exact
+    /// categories to move, whether the profiles or their contents came from the backup.
     @MainActor
     static func applyPendingProfiles(in pending: URL = pending) throws {
         let fm = FileManager.default
         let file = pending.appendingPathComponent(profilesFileName)
         if fm.fileExists(atPath: file.path) {
             let pairs = try JSONDecoder().decode([String: String].self, from: Data(contentsOf: file))
-            moveProfiles(pairs, items: movable)
+            try moveProfiles(pairs, items: movable)
             try fm.removeItem(at: file)
         }
         let keptFile = pending.appendingPathComponent(keptProfilesFileName)
         if fm.fileExists(atPath: keptFile.path) {
-            let kept = try JSONDecoder().decode(KeptProfiles.self, from: Data(contentsOf: keptFile))
-            moveProfiles(kept.map, items: Set(kept.items))
+            let kept = try JSONDecoder().decode(ProfileMoves.self, from: Data(contentsOf: keptFile))
+            try moveProfiles(kept.map, items: Set(kept.items))
             try fm.removeItem(at: keptFile)
         }
         finishIfDone(in: pending)
     }
 
     @MainActor
-    private static func moveProfiles(_ pairs: [String: String], items: Set<BackupItem>) {
+    private static func moveProfiles(_ pairs: [String: String], items: Set<BackupItem>) throws {
+        if items.contains(.passwords), !PasswordStore.shared.canWrite || !AutofillStore.shared.canWrite {
+            throw BackupError.failed("Unlock your Mac and reopen Tuff to finish moving the saved logins and autofill data.")
+        }
         for (old, new) in pairs {
             guard let old = UUID(uuidString: old), let new = UUID(uuidString: new), old != new else { continue }
             if items.contains(.bookmarks) { BookmarkStore.shared.moveAll(from: old, to: new) }
@@ -868,6 +815,9 @@ enum BackupRestore {
         if items.contains(.passwords) {
             PasswordStore.shared.flush()
             AutofillStore.shared.flush()
+        }
+        guard DataFile.unsaved(among: items).isEmpty else {
+            throw BackupError.failed("Tuff couldn’t save the profile changes. Check your disk space and try again.")
         }
     }
 
