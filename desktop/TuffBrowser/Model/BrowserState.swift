@@ -185,7 +185,7 @@ final class BrowserState {
     @ObservationIgnored private var pendingTabs: [(tab: Tab, select: Bool)] = []
 
     private let sessionFile = Paths.appSupport.appendingPathComponent("session.json")
-    /// The last session that read back fine at launch, for when `sessionFile` can't be read.
+    /// The last readable launch session, refreshed when history is cleared.
     private let sessionBackupFile = Paths.appSupport.appendingPathComponent("session.backup.json")
     /// Session writes happen off the main thread, in order (see `saveNow`).
     private static let sessionWriter = DispatchQueue(label: "tuff.session-save", qos: .utility)
@@ -928,42 +928,9 @@ final class BrowserState {
             state.closedTabs.removeAll { $0.profileID.map { $0 == profileID } ?? owned.contains($0.spaceID) }
             state.archivedTabs.removeAll { $0.profileID.map { $0 == profileID } ?? owned.contains($0.spaceID) }
         }
-        scheduleSave()
-        guard !isPrivate, !WebAppMode.isActive else { return }
-        let copy = sessionBackupFile
-        Self.sessionWriter.async { Self.forgetClosedTabs(inSessionCopy: copy, profileID: profileID) }
-    }
-
-    /// The copy of last launch's session that Recovery Mode falls back on (`session.backup.json`)
-    /// holds that launch's closed tabs, closed windows and archived tabs. Clearing history takes the
-    /// same ones out of it, or a later recovery would bring cleared pages back. A copy that can't
-    /// be read can't be checked, so it goes.
-    static func forgetClosedTabs(inSessionCopy file: URL, profileID: UUID?) {
-        let fm = FileManager.default
-        guard let data = fm.contents(atPath: file.path) else { return }
-        guard let snapshot = try? JSONDecoder().decode(SessionSnapshot.self, from: data),
-              let scrubbed = try? JSONEncoder().encode(forgettingClosedTabs(in: snapshot, profileID: profileID)) else {
-            try? fm.removeItem(at: file)
-            return
-        }
-        if (try? scrubbed.write(to: file, options: .atomic)) == nil { try? fm.removeItem(at: file) }
-    }
-
-    /// `forgetClosedTabs` applied to a saved session and the windows in it.
-    static func forgettingClosedTabs(in snapshot: SessionSnapshot, profileID: UUID?) -> SessionSnapshot {
-        var saved = snapshot
-        if let profileID {
-            let owned = Set(saved.spaces.filter { $0.profile == profileID }.map(\.id))
-            saved.closedWindows = saved.closedWindows?.compactMap { ClosedWindow($0).removing(profileID, spacesTo: nil)?.snapshot }
-            saved.closedTabs?.removeAll { $0.profileID.map { $0 == profileID } ?? owned.contains($0.spaceID) }
-            saved.archivedTabs?.removeAll { $0.profileID.map { $0 == profileID } ?? owned.contains($0.spaceID) }
-        } else {
-            saved.closedWindows = saved.closedWindows.map { _ in [] }
-            saved.closedTabs = saved.closedTabs.map { _ in [] }
-            saved.archivedTabs = saved.archivedTabs.map { _ in [] }
-        }
-        saved.windows = saved.windows?.map { forgettingClosedTabs(in: $0, profileID: profileID) }
-        return saved
+        // The previous launch's copy can still list a tab as open after it was closed.
+        // Checkpoint the cleaned live windows immediately, including all other profiles.
+        saveNow(refreshRecovery: true)
     }
 
     /// Opens the History page in a new tab, or goes to the tab already showing it in this space.
@@ -3016,9 +2983,12 @@ final class BrowserState {
 
     /// Writes the session. Only tabs with dirty navigation state read `interactionState`;
     /// encoding and the potentially large write happen off the main thread.
-    func saveNow(synchronously: Bool = false) {
+    func saveNow(synchronously: Bool = false, refreshRecovery: Bool = false) {
         guard restored, !isPrivate, !WebAppMode.isActive else { return }
-        guard self === Self.shared else { Self.shared.saveNow(synchronously: synchronously); return }
+        guard self === Self.shared else {
+            Self.shared.saveNow(synchronously: synchronously, refreshRecovery: refreshRecovery)
+            return
+        }
         saver.cancel()
         titleSaver.cancel()
         guard !protectSession else { return }
@@ -3063,6 +3033,7 @@ final class BrowserState {
         referencedHistory.formUnion(closedHistoryIDs)
         historyWrites.merge(closedWrites) { live, _ in live }
         let file = sessionFile
+        let recovery = refreshRecovery ? sessionBackupFile : nil
         let persist = {
             for entry in savedWindows { entry.pending.removeAll() }
             for (tab, state) in tabHistorySaves { tab.didPersistSessionState(state) }
@@ -3074,10 +3045,12 @@ final class BrowserState {
         let write = { () -> Error? in
             do {
                 for (id, data) in historyWrites { try SessionHistory.write(data, for: id) }
-                try JSONEncoder().encode(snapshot).write(to: file, options: .atomic)
+                try Self.writeSession(snapshot, to: file, recovery: recovery)
                 SessionHistory.sweep(keeping: referencedHistory)
                 return nil
             } catch {
+                // Even if a history blob failed, never fall back to pre-clear data.
+                if let recovery { try? FileManager.default.removeItem(at: recovery) }
                 NSLog("Tuff: couldn’t save the session: \(error.localizedDescription)")
                 return error
             }
@@ -3105,6 +3078,14 @@ final class BrowserState {
                 }
             }
         }
+    }
+
+    /// Ordinary saves leave the known-good recovery copy alone. A history clear replaces
+    /// both files with the same snapshot, in order with every other session write.
+    static func writeSession(_ snapshot: SessionSnapshot, to file: URL, recovery: URL?) throws {
+        let data = try JSONEncoder().encode(snapshot)
+        try data.write(to: file, options: .atomic)
+        if let recovery { try data.write(to: recovery, options: .atomic) }
     }
 
     /// The session was saved: spaces, tabs or favourites may have changed (sidebar sync looks).

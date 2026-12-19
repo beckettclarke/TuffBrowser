@@ -849,7 +849,7 @@ extension AppDelegate: NSApplicationDelegate {
         guard restoreFailure == nil else { return }
         if !WebAppMode.isActive, runningCopy == nil { startup.finish() }
         ExtensionManager.shared.beginSuspendAll()
-        mainState.saveNow(synchronously: true)
+        mainState.saveNow(synchronously: true, refreshRecovery: AppSettings.shared.privacy.clearHistoryOnQuit)
         AppSettings.shared.saveNow()
         if AppSettings.shared.privacy.clearHistoryOnQuit {
             HistoryStore.shared.clear(synchronously: true)

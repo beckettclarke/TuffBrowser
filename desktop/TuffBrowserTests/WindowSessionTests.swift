@@ -139,42 +139,30 @@ final class WindowSessionTests: XCTestCase {
         XCTAssertEqual(restored.currentProfile.id, work.id)
     }
 
-    /// Recovery Mode reads last launch's copy of the session: clearing a profile's history takes
-    /// that profile's closed tabs, archived tabs and closed windows out of it too.
-    func testClearingHistoryScrubsTheRecoveryCopyOfTheSession() throws {
-        let personal = UUID(), work = UUID(), personalSpace = UUID(), workSpace = UUID()
-        func space(_ id: UUID, _ profile: UUID, _ url: String) -> String {
-            #"{"id":"\#(id)","name":"S","icon":"star","colorHex":"red","profile":"\#(profile)","pinned":[],"tabs":[{"id":"\#(UUID())","url":"\#(url)","title":"T"}]}"#
+    func testClearHistoryReplacesThePreviousLaunchSnapshot() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = root.appendingPathComponent("session.json")
+        let fallback = root.appendingPathComponent("session.backup.json")
+        let personal = UUID(), work = UUID(), home = UUID(), office = UUID()
+        func space(_ id: UUID, _ profile: UUID, _ host: String) -> String {
+            #"{"id":"\#(id)","name":"S","icon":"star","colorHex":"red","profile":"\#(profile)","pinned":[],"tabs":[{"id":"\#(UUID())","url":"https://\#(host).example","title":"T"}]}"#
         }
-        func closed(_ url: String, _ space: UUID, _ profile: UUID?) -> String {
-            let owner = profile.map { #","profileID":"\#($0)""# } ?? ""
-            return #"{"url":"\#(url)","title":"T","spaceID":"\#(space)"\#(owner)}"#
+        func snapshot(_ host: String) throws -> BrowserState.SessionSnapshot {
+            let json = #"{"spaces":[\#(space(home, personal, host)),\#(space(office, work, "work"))],"currentSpace":0,"sidebarVisible":true}"#
+            return try JSONDecoder().decode(BrowserState.SessionSnapshot.self, from: Data(json.utf8))
         }
-        let window = #"{"spaces":[\#(space(UUID(), personal, "https://closed-window.example"))],"currentSpace":0,"sidebarVisible":true}"#
-        let json = #"""
-        {"spaces":[\#(space(personalSpace, personal, "https://open.example")),\#(space(workSpace, work, "https://work.example"))],
-         "currentSpace":0,"sidebarVisible":true,
-         "closedTabs":[\#(closed("https://cleared.example", personalSpace, personal)),\#(closed("https://legacy.example", personalSpace, nil)),\#(closed("https://kept.example", workSpace, work))],
-         "archivedTabs":[{"id":"\#(UUID())","url":"https://archived.example","title":"A","spaceID":"\#(personalSpace)","archivedAt":0,"profileID":"\#(personal)"}],
-         "closedWindows":[\#(window)]}
-        """#
-        let file = FileManager.default.temporaryDirectory.appendingPathComponent("session-copy-\(UUID().uuidString).json")
-        defer { try? FileManager.default.removeItem(at: file) }
-        try Data(json.utf8).write(to: file)
+        let previous = try snapshot("since-closed")
+        let current = try snapshot("still-open")
+        try BrowserState.writeSession(previous, to: file, recovery: fallback)
+        try BrowserState.writeSession(current, to: file, recovery: nil)
+        XCTAssertTrue(String(decoding: try Data(contentsOf: fallback), as: UTF8.self).contains("since-closed"))
 
-        BrowserState.forgetClosedTabs(inSessionCopy: file, profileID: personal)
-        let scrubbed = try JSONDecoder().decode(BrowserState.SessionSnapshot.self, from: Data(contentsOf: file))
-        XCTAssertEqual(scrubbed.closedTabs?.map(\.url.host), ["kept.example"])
-        XCTAssertEqual(scrubbed.archivedTabs?.count, 0)
-        XCTAssertEqual(scrubbed.closedWindows?.count, 0)
-        XCTAssertEqual(scrubbed.spaces.count, 2, "open spaces and tabs stay")
-
-        BrowserState.forgetClosedTabs(inSessionCopy: file, profileID: nil)
-        let cleared = try JSONDecoder().decode(BrowserState.SessionSnapshot.self, from: Data(contentsOf: file))
-        XCTAssertEqual(cleared.closedTabs?.count, 0)
-
-        try Data("{damaged".utf8).write(to: file)
-        BrowserState.forgetClosedTabs(inSessionCopy: file, profileID: personal)
-        XCTAssertFalse(FileManager.default.fileExists(atPath: file.path), "a copy that can't be checked goes")
+        try BrowserState.writeSession(current, to: file, recovery: fallback)
+        let data = try Data(contentsOf: fallback)
+        XCTAssertEqual(data, try Data(contentsOf: file))
+        let recovered = try JSONDecoder().decode(BrowserState.SessionSnapshot.self, from: data)
+        XCTAssertEqual(recovered.spaces.flatMap(\.tabs).compactMap { $0.url?.host }, ["still-open.example", "work.example"])
     }
 }
