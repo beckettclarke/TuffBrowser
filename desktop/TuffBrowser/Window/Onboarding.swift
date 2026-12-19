@@ -582,11 +582,15 @@ private struct ImportChoice: View {
     var body: some View {
         let browsers = Onboarding.shared.browsers
         VStack(alignment: .leading, spacing: 14) {
-            Text("Bookmarks, history, passwords, sign-ins and spaces from the browser you use now. Tuff reads a copy and never changes it.")
-                .font(.system(size: 12.5))
-                .foregroundStyle(.primary.opacity(0.55))
-                .fixedSize(horizontal: false, vertical: true)
-                .padding(.top, -8)
+            HStack(alignment: .top, spacing: 12) {
+                Text("Bookmarks, history, passwords, sign-ins and spaces from the browser you use now. Tuff reads a copy and never changes it.")
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(.primary.opacity(0.55))
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 0)
+                SupportedBrowsersButton()
+            }
+            .padding(.top, -8)
 
             LazyVGrid(columns: columns, spacing: 8) {
                 ForEach(browsers.prefix(12)) { browser in
@@ -2040,6 +2044,85 @@ private struct TipTile: View {
         .padding(10)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(RoundedRectangle(cornerRadius: 11, style: .continuous).fill(.primary.opacity(0.035)))
+    }
+}
+
+/// "Supported browsers": every browser Tuff imports from, with its icon, in a popover.
+private struct SupportedBrowsersButton: View {
+    @State private var showing = false
+    @State private var hovering = false
+
+    var body: some View {
+        Button { showing.toggle() } label: {
+            HStack(spacing: 5) {
+                Image(systemName: "list.bullet").font(.system(size: 10, weight: .semibold))
+                Text("Supported browsers").font(.system(size: 11.5, weight: .medium))
+            }
+            .foregroundStyle(.primary.opacity(hovering || showing ? 0.9 : 0.65))
+            .padding(.horizontal, 10)
+            .frame(height: 24)
+            .background(Capsule().fill(.primary.opacity(hovering || showing ? 0.1 : 0.06)))
+            .contentShape(Capsule())
+            .fixedSize()
+        }
+        .buttonStyle(SquishButtonStyle(scale: 0.95))
+        .onHover { hovering = $0 }
+        .animation(Motion.quick, value: hovering)
+        .popover(isPresented: $showing, arrowEdge: .bottom) { SupportedBrowsersList() }
+    }
+}
+
+private struct SupportedBrowsersList: View {
+    /// One entry per browser, with its other channels ("Beta", "Canary") beside it.
+    private static let families: [(source: BrowserSource, channels: [String])] = {
+        let known = BrowserImporter.known
+        return known.filter { $0.familyID == $0.id }.map { family in
+            let channels = known.filter { $0.familyID == family.id && $0.id != family.id }
+                .compactMap { $0.name.split(separator: " ").last.map(String.init) }
+            return (family, channels)
+        }
+    }()
+
+    private let columns = Array(repeating: GridItem(.fixed(122), spacing: 8, alignment: .leading), count: 4)
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Tuff can import from")
+                .font(.system(size: 13, weight: .semibold))
+            LazyVGrid(columns: columns, alignment: .leading, spacing: 10) {
+                ForEach(Self.families, id: \.source.id) { family in
+                    HStack(spacing: 8) {
+                        Group {
+                            if let icon = family.source.bundledIcon {
+                                Image(nsImage: icon).resizable().interpolation(.high)
+                            } else {
+                                Image(systemName: "globe")
+                                    .font(.system(size: 15, weight: .medium))
+                                    .foregroundStyle(.primary.opacity(0.5))
+                            }
+                        }
+                        .frame(width: 26, height: 26)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(family.source.shortName)
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(.primary.opacity(0.9))
+                            if !family.channels.isEmpty {
+                                Text(family.channels.joined(separator: ", "))
+                                    .font(.system(size: 10))
+                                    .foregroundStyle(.primary.opacity(0.5))
+                            }
+                        }
+                        .lineLimit(1)
+                    }
+                }
+            }
+            Text("Exported files (a Safari export, passwords as CSV, bookmarks as HTML) import from Settings › Import.")
+                .font(.system(size: 11))
+                .foregroundStyle(.primary.opacity(0.5))
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(16)
+        .frame(width: 4 * 122 + 3 * 8 + 32)
     }
 }
 
