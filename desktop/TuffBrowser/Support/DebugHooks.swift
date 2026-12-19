@@ -412,12 +412,17 @@ enum DebugHooks {
                 AppSettings.shared.tabs.horizontalTabOverflow = value
             }
         case "unified":
-            // unified on|off — toggle unified tab area (disables separate pinned tabs section).
-            let lower = argument.lowercased()
-            if lower == "on" || lower == "true" || lower == "1" {
-                AppSettings.shared.tabs.unifiedTabArea = true
-            } else if lower == "off" || lower == "false" || lower == "0" {
-                AppSettings.shared.tabs.unifiedTabArea = false
+            // unified on|off [animated] — toggle unified tab area (disables separate pinned tabs
+            // section); `animated` changes it as the Layout tiles do.
+            let words = argument.lowercased().split(separator: " ")
+            let lower = words.first.map(String.init) ?? ""
+            let value: Bool? = ["on", "true", "1"].contains(lower) ? true : ["off", "false", "0"].contains(lower) ? false : nil
+            if let value {
+                if words.contains("animated") {
+                    withAnimation(Motion.snappy) { AppSettings.shared.tabs.unifiedTabArea = value }
+                } else {
+                    AppSettings.shared.tabs.unifiedTabArea = value
+                }
             }
         case "foldercolor":
             // foldercolor <index> <color|none> — sets a folder's colour tint.
