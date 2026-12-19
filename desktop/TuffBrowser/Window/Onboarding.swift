@@ -476,7 +476,7 @@ struct TuffLogoShape: Shape {
 // MARK: - Shared pieces
 
 /// A choice drawn as a picture with its name under it, ringed in the accent when picked.
-private struct ChoiceTile<Preview: View>: View {
+struct ChoiceTile<Preview: View>: View {
     @Environment(\.accent) private var accent
     let title: String
     var symbol: String?
@@ -838,7 +838,7 @@ private struct TabsChoice: View {
 
 /// The browser with its tabs down the side or across the top. On the picked layout the
 /// selection moves from tab to tab, and the page changes with it.
-private struct LayoutPreview: View {
+struct LayoutPreview: View {
     @Environment(BrowserState.self) private var state
     let layout: TabLayout
     let running: Bool

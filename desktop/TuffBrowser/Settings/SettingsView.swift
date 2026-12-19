@@ -907,70 +907,93 @@ private struct MiniWindow: View {
 
 struct LayoutPage: View {
     @Environment(AppSettings.self) private var settings
+    @Environment(SettingsRouter.self) private var router: SettingsRouter?
+
+    /// Rows that only matter in one layout, so a search for one still finds it when neither window uses that layout.
+    private static let sidebarAnchors: Set<String> = ["group:Sidebar", "Side", "Width", "Compact rows", "Show at the edge"]
+    private static let stripAnchors: Set<String> = ["group:Tab strip", "Folders open", "When tabs fill the bar", "Bookmarks bar"]
+
+    private func uses(_ layout: TabLayout) -> Bool {
+        settings.tabs.layout == layout || settings.tabs.incognitoLayout == layout
+    }
+
+    private func searched(_ anchors: Set<String>) -> Bool {
+        guard let target = router?.target, target.tab == .layout else { return false }
+        return anchors.contains(target.anchor)
+    }
 
     var body: some View {
         @Bindable var settings = settings
-        SettingsPage(title: "Layout", subtitle: "Where the tabs go and how the window is laid out.") {
-            SettingsGroup(title: "Tabs", footer: "Vertical keeps tabs in the sidebar. Horizontal puts them in a row across the top of the window, with the address bar under them.") {
-                SettingsRow(title: "Main browsing") {
-                    TuffSegmented(selection: $settings.tabs.layout, options: TabLayout.allCases) { $0.label }
+        SettingsPage(title: "Layout", subtitle: "Where your tabs go.") {
+            HStack(spacing: 12) {
+                ForEach(TabLayout.allCases) { layout in
+                    let selected = settings.tabs.layout == layout
+                    ChoiceTile(title: layout.label, symbol: layout.symbol, selected: selected) {
+                        withAnimation(Motion.snappy) { settings.tabs.layout = layout }
+                    } preview: {
+                        LayoutPreview(layout: layout, running: selected)
+                            .frame(height: 112)
+                    }
                 }
-                SettingsRow(title: "Incognito", detail: MenuShortcuts.keys(#selector(AppDelegate.newIncognitoWindow(_:))).map { "New Incognito window: \($0)" }) {
+            }
+            .settingsAnchor("Tab layout", radius: 14, inset: 0)
+
+            SettingsGroup {
+                SettingsRow(title: "Incognito windows", symbol: "eyeglasses") {
                     TuffSegmented(selection: $settings.tabs.incognitoLayout, options: TabLayout.allCases) { $0.label }
                 }
                 SwitchRow(
                     title: "Unified tab area",
-                    detail: "Disable the separate pinned tabs section. Favourites stay at the top, and folders mix with regular tabs in both layouts.",
+                    detail: "No separate pinned section.",
+                    symbol: "rectangle.stack",
                     isOn: $settings.tabs.unifiedTabArea
                 )
-            }
-
-            SettingsGroup(title: "Horizontal tabs") {
-                SettingsRow(
-                    title: "Folders open",
-                    detail: "Dropdown opens a menu beneath the folder. Sideways expands its tabs inline in the strip, like Chrome tab groups."
-                ) {
-                    TuffSegmented(selection: $settings.tabs.horizontalFolderStyle, options: HorizontalFolderStyle.allCases) { $0.label }
-                }
-                .disabled(settings.tabs.layout == .vertical && settings.tabs.incognitoLayout == .vertical)
-                SettingsRow(
-                    title: "When tabs fill the bar",
-                    detail: "Scroll keeps tabs wide enough to read and scrolls sideways. Shrink keeps narrowing tabs so they all stay in view, like Chrome."
-                ) {
-                    TuffSegmented(selection: $settings.tabs.horizontalTabOverflow, options: HorizontalTabOverflow.allCases) { $0.label }
-                }
-                .disabled(settings.tabs.layout == .vertical && settings.tabs.incognitoLayout == .vertical)
-            }
-
-            SettingsGroup(
-                title: "Bookmarks",
-                footer: (MenuShortcuts.keys(#selector(AppDelegate.bookmarkPage(_:))).map { "Bookmark a page with \($0)." } ?? "Bookmark a page from the Bookmarks menu.") + " The vertical layout keeps bookmarks out of sight: find them in the Bookmarks menu, or type part of a name in the command bar."
-            ) {
                 SwitchRow(
-                    title: "Show the bookmarks bar",
-                    detail: "Under the address bar in the horizontal layout." + (MenuShortcuts.keys(#selector(AppDelegate.toggleBookmarksBar(_:))).map { " \($0) shows or hides it." } ?? ""),
-                    isOn: $settings.tabs.showBookmarksBar
-                )
-                .disabled(settings.tabs.layout == .vertical && settings.tabs.incognitoLayout == .vertical)
-            }
-
-            SettingsGroup(title: "Sidebar") {
-                SettingsRow(title: "Position", detail: "Which side of the window holds the vertical sidebar.") {
-                    TuffSegmented(selection: $settings.tabs.sidebarSide, options: SidebarSide.allCases) { $0.label }
-                }
-                SliderRow(title: "Width", value: $settings.general.sidebarWidth, range: 200...420, step: 1, format: { "\(Int($0)) pt" })
-                SwitchRow(
-                    title: "Show when the pointer reaches the edge",
-                    detail: "With the sidebar hidden" + (MenuShortcuts.keys(#selector(AppDelegate.toggleSidebar(_:))).map { " (\($0))" } ?? "") + ", touch the window’s \(settings.tabs.sidebarSide == .right ? "right" : "left") edge to float it over the page.",
-                    isOn: $settings.behavior.peekSidebarOnEdge
+                    title: "Always show close buttons",
+                    detail: "Otherwise they appear on hover.",
+                    symbol: "xmark.square",
+                    isOn: $settings.tabs.alwaysShowCloseButton
                 )
             }
 
-            SettingsGroup(title: "Tab rows") {
-                SwitchRow(title: "Always show close buttons", detail: "Otherwise they appear when you point at a tab.", isOn: $settings.tabs.alwaysShowCloseButton)
-                SwitchRow(title: "Compact rows", detail: "Fit more tabs in the sidebar.", isOn: $settings.tabs.compactRows)
+            if uses(.vertical) || searched(Self.sidebarAnchors) {
+                SettingsGroup(title: "Sidebar") {
+                    SettingsRow(title: "Side", symbol: settings.tabs.sidebarSide.symbol) {
+                        TuffSegmented(selection: $settings.tabs.sidebarSide, options: SidebarSide.allCases) { $0.label }
+                    }
+                    SliderRow(title: "Width", symbol: "arrow.left.and.right.square", value: $settings.general.sidebarWidth, range: 200...420, step: 1, format: { "\(Int($0)) pt" })
+                    SwitchRow(title: "Compact rows", detail: "Fit more tabs.", symbol: "list.bullet", isOn: $settings.tabs.compactRows)
+                    SwitchRow(
+                        title: "Show at the edge",
+                        detail: "When hidden" + (MenuShortcuts.keys(#selector(AppDelegate.toggleSidebar(_:))).map { " (\($0))" } ?? "")
+                            + ", point at the window’s \(settings.tabs.sidebarSide == .right ? "right" : "left") edge to bring it back.",
+                        symbol: "cursorarrow.motionlines",
+                        isOn: $settings.behavior.peekSidebarOnEdge
+                    )
+                }
+                .transition(.opacity)
+            }
+
+            if uses(.horizontal) || searched(Self.stripAnchors) {
+                SettingsGroup(title: "Tab strip") {
+                    SettingsRow(title: "Folders open", detail: "Sideways works like Chrome’s tab groups.", symbol: settings.tabs.horizontalFolderStyle.symbol) {
+                        TuffSegmented(selection: $settings.tabs.horizontalFolderStyle, options: HorizontalFolderStyle.allCases) { $0.label }
+                    }
+                    SettingsRow(title: "When tabs fill the bar", detail: "Shrink keeps every tab in view.", symbol: "arrow.left.and.right") {
+                        TuffSegmented(selection: $settings.tabs.horizontalTabOverflow, options: HorizontalTabOverflow.allCases) { $0.label }
+                    }
+                    SwitchRow(
+                        title: "Bookmarks bar",
+                        detail: MenuShortcuts.keys(#selector(AppDelegate.toggleBookmarksBar(_:))).map { "Under the address bar. \($0) shows or hides it." } ?? "Under the address bar.",
+                        symbol: "bookmark",
+                        isOn: $settings.tabs.showBookmarksBar
+                    )
+                }
+                .transition(.opacity)
             }
         }
+        .animation(Motion.snappy, value: uses(.vertical))
+        .animation(Motion.snappy, value: uses(.horizontal))
     }
 }
 
@@ -1010,7 +1033,7 @@ struct TabsPage: View {
                     detail: settings.tabs.layout == .vertical ? "Vertical, in the sidebar." : "Horizontal, across the top of the window.",
                     symbol: settings.tabs.layout.symbol
                 ) {
-                    SettingsLink(title: "Layout", tab: .layout, anchor: "Main browsing")
+                    SettingsLink(title: "Layout", tab: .layout, anchor: "Tab layout")
                 }
             }
 
@@ -1742,7 +1765,7 @@ struct ShortcutsPage: View {
                     detail: "Move the pointer to the window’s \(settings.tabs.sidebarSide == .right ? "right" : "left") edge.",
                     symbol: settings.tabs.sidebarSide.symbol
                 ) {
-                    SettingsLink(title: "Layout", tab: .layout, anchor: "Show when the pointer reaches the edge")
+                    SettingsLink(title: "Layout", tab: .layout, anchor: "Show at the edge")
                 }
             }
             SettingsGroup(

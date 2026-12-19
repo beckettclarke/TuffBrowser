@@ -65,10 +65,13 @@ struct SettingsPage<Content: View>: View {
             guard let frame, frame.token != revealed else { return }
             revealed = frame.token
             // Put the setting a little below the top, where the eye lands, without scrolling
-            // past the end of the page.
-            let limit = heights[0] > 0 ? max(0, heights[0] - heights[1]) : .infinity
-            let y = min(limit, max(0, frame.y - 90))
-            withAnimation(Motion.smooth) { position.scrollTo(y: y) }
+            // past the end of the page. A turn later, so a group the pick just brought out
+            // (Layout shows another layout's options when they're searched for) counts in the height.
+            DispatchQueue.main.async {
+                let limit = heights[0] > 0 ? max(0, heights[0] - heights[1]) : .infinity
+                let y = min(limit, max(0, frame.y - 90))
+                withAnimation(Motion.smooth) { position.scrollTo(y: y) }
+            }
         }
     }
 }
@@ -257,6 +260,7 @@ struct TuffSlider: View {
 struct SliderRow: View {
     let title: String
     var detail: String?
+    var symbol: String?
     @Binding var value: Double
     var range: ClosedRange<Double>
     var step: Double?
@@ -264,7 +268,7 @@ struct SliderRow: View {
     var format: ((Double) -> String)?
 
     var body: some View {
-        SettingsRow(title: title, detail: detail) {
+        SettingsRow(title: title, detail: detail, symbol: symbol) {
             HStack(spacing: 10) {
                 TuffSlider(value: $value, range: range, step: step)
                 Text(readout)
