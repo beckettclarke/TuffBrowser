@@ -401,4 +401,27 @@ final class BackupTests: XCTestCase {
             XCTAssertFalse(FileManager.default.fileExists(atPath: out.path))
         }
     }
+
+    func testUnsavedFilesAreTrackedPerFile() {
+        let error = CocoaError(.fileWriteOutOfSpace)
+        DataFile.reportSaveFailure(.spaces, file: "test-session.json", error: error)
+        DataFile.reportSaveSuccess(.spaces, file: "test-link-routes.json")
+        XCTAssertEqual(DataFile.unsaved(among: [.spaces, .bookmarks]), [.spaces], "another file saving doesn't clear it")
+        DataFile.reportSaveSuccess(.spaces, file: "test-session.json")
+        XCTAssertEqual(DataFile.unsaved(among: [.spaces]), [])
+    }
+
+    @MainActor
+    func testBackupIsRefusedWhileAFileItCoversFailsToSave() async throws {
+        let out = folder.appendingPathComponent("behind.tuffbackup")
+        DataFile.reportSaveFailure(.bookmarks, file: "test-bookmarks.json", error: CocoaError(.fileWriteOutOfSpace))
+        defer { DataFile.reportSaveSuccess(.bookmarks, file: "test-bookmarks.json") }
+        do {
+            try await BackupBuilder.create(items: [.bookmarks], to: out, password: "secret")
+            XCTFail("a backup with bookmarks that didn't save must not be made")
+        } catch BackupError.failed(let reason) {
+            XCTAssertTrue(reason.contains("bookmarks"), reason)
+            XCTAssertFalse(FileManager.default.fileExists(atPath: out.path))
+        }
+    }
 }

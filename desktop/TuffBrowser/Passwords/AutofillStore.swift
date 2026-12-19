@@ -687,7 +687,7 @@ final class AutofillStore {
             try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: keyFile.path)
         } catch {
             NSLog("Tuff: couldn't save the autofill key: \(error.localizedDescription)")
-            DataFile.reportSaveFailure(.passwords, error: error, retry: { [weak self] in self?.persist() })
+            DataFile.reportSaveFailure(.passwords, file: file.lastPathComponent, error: error, retry: { [weak self] in self?.persist() })
             return nil
         }
         return key

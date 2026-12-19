@@ -376,6 +376,14 @@ enum BackupBuilder {
             PasswordStore.shared.flush()
             AutofillStore.shared.flush()
         }
+        // A file that didn't save is older on disk than in Tuff: the backup would hold less than
+        // it says (its counts come from memory) and nobody would know.
+        let behind = DataFile.unsaved(among: items)
+        if !behind.isEmpty {
+            let names = BackupItem.allCases.filter(behind.contains).map { $0.title.lowercased() }
+            throw BackupError.failed("Tuff couldn’t save your \(ListFormatter.localizedString(byJoining: names)) to disk, "
+                + "so a backup now would be missing your latest changes. Free up disk space or check Tuff’s data folder, then try again.")
+        }
 
         var summaries: [String: String] = [:]
         let files = staging.appendingPathComponent("files", isDirectory: true)

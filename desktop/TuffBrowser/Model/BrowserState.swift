@@ -3049,10 +3049,10 @@ final class BrowserState {
         }
         if synchronously {
             if let error = Self.sessionWriter.sync(execute: write) {
-                DataFile.reportSaveFailure(.spaces, error: error, retry: { [weak self] in self?.saveNow() })
+                DataFile.reportSaveFailure(.spaces, file: file.lastPathComponent, error: error, retry: { [weak self] in self?.saveNow() })
             } else {
                 persist()
-                DataFile.reportSaveSuccess(.spaces)
+                DataFile.reportSaveSuccess(.spaces, file: file.lastPathComponent)
             }
             return
         }
@@ -3062,10 +3062,10 @@ final class BrowserState {
                 guard let self else { return }
                 if let error {
                     self.sidebarDirty = self.sidebarDirty || syncSidebar
-                    DataFile.reportSaveFailure(.spaces, error: error, retry: { [weak self] in self?.saveNow() })
+                    DataFile.reportSaveFailure(.spaces, file: file.lastPathComponent, error: error, retry: { [weak self] in self?.saveNow() })
                 } else {
                     persist()
-                    DataFile.reportSaveSuccess(.spaces)
+                    DataFile.reportSaveSuccess(.spaces, file: file.lastPathComponent)
                     NotificationCenter.default.post(name: Self.didSave, object: self, userInfo: ["sidebar": syncSidebar])
                 }
             }

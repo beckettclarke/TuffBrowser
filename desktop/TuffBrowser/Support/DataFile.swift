@@ -178,18 +178,34 @@ extension DataFile {
             if let permissions {
                 try FileManager.default.setAttributes([.posixPermissions: permissions], ofItemAtPath: url.path)
             }
-            reportSaveSuccess(item)
+            reportSaveSuccess(item, file: url.lastPathComponent)
             return true
         } catch {
             NSLog("Tuff: couldn’t save \(url.lastPathComponent): \(error.localizedDescription)")
-            reportSaveFailure(item, error: error, retry: retry)
+            reportSaveFailure(item, file: url.lastPathComponent, error: error, retry: retry)
             return false
         }
     }
 
+    private static let unsavedLock = NSLock()
+    nonisolated(unsafe) private static var unsavedFiles: [String: BackupItem] = [:]
+
+    /// The kinds among `items` with a file whose last save failed: what is on disk is older than
+    /// what Tuff holds in memory, so a backup made now would quietly miss the newest changes.
+    static func unsaved(among items: Set<BackupItem>) -> Set<BackupItem> {
+        unsavedLock.withLock { Set(unsavedFiles.values).intersection(items) }
+    }
+
+    private static func markUnsaved(_ item: BackupItem, file: String?, _ failed: Bool) {
+        let key = file ?? item.rawValue
+        unsavedLock.withLock { unsavedFiles[key] = failed ? item : nil }
+    }
+
     /// Tells the user (batched, once until a save succeeds again) when saving `item` fails, with
-    /// recovery actions to retry or open Tuff's data folder.
-    static func reportSaveFailure(_ item: BackupItem, error: Error, retry: (@MainActor () -> Void)? = nil) {
+    /// recovery actions to retry or open Tuff's data folder. `file` names which of the item's files
+    /// failed, so another file of it saving doesn't hide that this one is still behind.
+    static func reportSaveFailure(_ item: BackupItem, file: String? = nil, error: Error, retry: (@MainActor () -> Void)? = nil) {
+        markUnsaved(item, file: file, true)
         guard NSClassFromString("XCTestCase") == nil else { return }
         let work = {
             MainActor.assumeIsolated { SaveFailureNotice.add(item, error: error, retry: retry) }
@@ -199,7 +215,8 @@ extension DataFile {
 
     /// Clears any active save-failure state for `item` and confirms recovery once all failing
     /// items are saving again.
-    static func reportSaveSuccess(_ item: BackupItem) {
+    static func reportSaveSuccess(_ item: BackupItem, file: String? = nil) {
+        markUnsaved(item, file: file, false)
         guard NSClassFromString("XCTestCase") == nil else { return }
         let work = {
             MainActor.assumeIsolated { SaveFailureNotice.succeeded(item) }
