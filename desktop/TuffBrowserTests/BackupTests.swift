@@ -236,4 +236,45 @@ final class BackupTests: XCTestCase {
             XCTFail("opened with the wrong password")
         } catch BackupError.wrongPassword {}
     }
+
+    private func openedBackup(files: [String: String], listed: [String]?) throws -> OpenedBackup {
+        let root = folder.appendingPathComponent("opened-\(UUID().uuidString)")
+        for (path, text) in files {
+            let url = root.appendingPathComponent("files/" + path)
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data(text.utf8).write(to: url)
+        }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        var manifest = BackupManifest(appVersion: "1.0", created: Date(), items: [.bookmarks], summaries: [:], profiles: [])
+        manifest.files = listed
+        return OpenedBackup(manifest: manifest, folder: root)
+    }
+
+    func testABackupMissingAFileItListsIsRefused() throws {
+        let backup = try openedBackup(files: ["reading-list.json": "[]"], listed: ["bookmarks.json", "reading-list.json"])
+        let staged = folder.appendingPathComponent("staged")
+        XCTAssertThrowsError(try BackupRestore.stageFiles(of: backup, items: [.bookmarks], into: staged))
+    }
+
+    func testABackupWithADamagedFileIsRefused() throws {
+        let backup = try openedBackup(files: ["bookmarks.json": "[{\"tit"], listed: ["bookmarks.json"])
+        let staged = folder.appendingPathComponent("staged")
+        XCTAssertThrowsError(try BackupRestore.stageFiles(of: backup, items: [.bookmarks], into: staged))
+    }
+
+    func testAnOlderBackupLeavesWhatItDoesntCarry() throws {
+        let backup = try openedBackup(files: ["reading-list.json": "[]"], listed: nil)
+        let staged = folder.appendingPathComponent("staged")
+        let result = try BackupRestore.stageFiles(of: backup, items: [.bookmarks], into: staged)
+        XCTAssertEqual(result.replace, ["reading-list.json"], "bookmarks.json isn't in the backup, so it isn't emptied")
+        XCTAssertEqual(result.present, ["reading-list.json"])
+    }
+
+    func testABackupMadeWithNoBookmarksRestoresThat() throws {
+        let backup = try openedBackup(files: ["bookmarks.json": "[]"], listed: ["bookmarks.json"])
+        let staged = folder.appendingPathComponent("staged")
+        let result = try BackupRestore.stageFiles(of: backup, items: [.bookmarks], into: staged)
+        XCTAssertEqual(result.replace, ["bookmarks.json", "reading-list.json"])
+        XCTAssertEqual(result.present, ["bookmarks.json"])
+    }
 }

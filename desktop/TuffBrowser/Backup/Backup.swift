@@ -98,6 +98,9 @@ struct BackupManifest: Codable {
     /// A short line per item ("142 bookmarks") for the restore list.
     var summaries: [String: String]
     var profiles: [ProfileInfo]
+    /// The Application Support paths the backup holds (`BackupItem.paths`). A path an item owns
+    /// that isn't listed didn't exist when the backup was made. Missing in older backups.
+    var files: [String]? = nil
 }
 
 struct BackupCookie: Codable {
@@ -362,6 +365,7 @@ enum BackupBuilder {
         let files = staging.appendingPathComponent("files", isDirectory: true)
         try fm.createDirectory(at: files, withIntermediateDirectories: true)
 
+        var copied: [String] = []
         for item in BackupItem.allCases where items.contains(item) {
             for path in item.paths {
                 guard BackupSession.include(path, items: items) else { continue }
@@ -370,6 +374,7 @@ enum BackupBuilder {
                 let target = files.appendingPathComponent(path)
                 try fm.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
                 try fm.copyItem(at: source, to: target)
+                copied.append(path)
             }
         }
 
@@ -417,7 +422,8 @@ enum BackupBuilder {
             created: Date(),
             items: BackupItem.allCases.filter(items.contains),
             summaries: summaries,
-            profiles: profiles.map { .init(id: $0.id, name: $0.name) }
+            profiles: profiles.map { .init(id: $0.id, name: $0.name) },
+            files: copied
         )
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
@@ -618,23 +624,13 @@ enum BackupRestore {
         }
         if fm.fileExists(atPath: pending.path) { try fm.removeItem(at: pending) }
         let files = pending.appendingPathComponent("files", isDirectory: true)
-        try fm.createDirectory(at: files, withIntermediateDirectories: true)
-
-        var replace: [String] = []
-        var present: Set<String> = []
-        for item in BackupItem.allCases where items.contains(item) {
-            for path in item.paths {
-                replace.append(path)
-                guard BackupSession.include(path, items: items) else { continue }
-                let source = backup.folder.appendingPathComponent("files/" + path)
-                guard fm.fileExists(atPath: source.path) else { continue }
-                let target = files.appendingPathComponent(path)
-                try fm.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
-                try fm.copyItem(at: source, to: target)
-                present.insert(path)
-            }
+        let (replace, present): ([String], Set<String>)
+        do {
+            (replace, present) = try stageFiles(of: backup, items: items, into: files)
+        } catch {
+            try? fm.removeItem(at: pending)
+            throw error
         }
-        try BackupSession.filter(in: files, items: items)
 
         func carry(_ name: String) throws {
             let source = backup.folder.appendingPathComponent(name)
@@ -647,6 +643,42 @@ enum BackupRestore {
         try JSONEncoder().encode(Plan(items: BackupItem.allCases.filter(items.contains), replace: replace, present: present))
             .write(to: pending.appendingPathComponent("plan.json"), options: .atomic)
         return true
+    }
+
+    /// Copies the files `items` own from the backup into `files` and says which paths the restore
+    /// replaces and which of them it has a copy of. A backup that lacks a file its manifest
+    /// lists, or whose data files don't read, is refused: restoring it would put an empty list
+    /// in place of the user's bookmarks (or history, or passwords). A path an older backup (with
+    /// no list of files) doesn't carry is left as it is rather than emptied.
+    static func stageFiles(of backup: OpenedBackup, items: Set<BackupItem>, into files: URL) throws -> (replace: [String], present: Set<String>) {
+        let fm = FileManager.default
+        try fm.createDirectory(at: files, withIntermediateDirectories: true)
+        let listed = backup.manifest.files.map(Set.init)
+        var replace: [String] = []
+        var present: Set<String> = []
+        for item in BackupItem.allCases where items.contains(item) {
+            for path in item.paths {
+                let source = backup.folder.appendingPathComponent("files/" + path)
+                let exists = fm.fileExists(atPath: source.path)
+                if listed?.contains(path) == true, !exists {
+                    throw BackupError.failed("This backup is incomplete: part of “\(item.title)” is missing from it. Nothing was restored.")
+                }
+                let included = BackupSession.include(path, items: items)
+                // SessionHistory without tabs and history is deliberately cleared, as before.
+                guard exists || listed != nil || !included else { continue }
+                replace.append(path)
+                guard included, exists else { continue }
+                if path.hasSuffix(".json"), (try? JSONSerialization.jsonObject(with: Data(contentsOf: source), options: [.fragmentsAllowed])) == nil {
+                    throw BackupError.failed("This backup is damaged: part of “\(item.title)” can’t be read. Nothing was restored.")
+                }
+                let target = files.appendingPathComponent(path)
+                try fm.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try fm.copyItem(at: source, to: target)
+                present.insert(path)
+            }
+        }
+        try BackupSession.filter(in: files, items: items)
+        return (replace, present)
     }
 
     @MainActor
