@@ -1993,10 +1993,8 @@ struct HorizontalToolbar: View {
             if state.isPrivate {
                 IncognitoBadge()
                     .padding(.trailing, 4)
-            } else {
-                InlineExtensionActions()
             }
-            ToolbarExtensionsButton()
+            ToolbarExtensions()
 
             DownloadsButton()
                 .popover(isPresented: $state.downloadsVisible, arrowEdge: .bottom) {
@@ -2321,37 +2319,40 @@ private final class SpaceScrollView: NSView {
     }
 }
 
-/// Extension buttons in a row, for the toolbar.
-private struct InlineExtensionActions: View {
-    @Environment(BrowserState.self) private var state
-    @Environment(ExtensionManager.self) private var extensions
-
-    var body: some View {
-        let _ = extensions.revision
-        let _ = SidePanelManager.shared.revision
-        let actions = extensions.actions(for: state.selectedTab).filter(\.pinned)
-        if !actions.isEmpty {
-            ExtensionActionRow(actions: actions, spacing: 3, maxSlots: 8)
-                .padding(.trailing, 4)
-        }
-    }
-}
-
-/// Opens the extensions that aren't pinned (and the way to add more), after the pinned ones.
-private struct ToolbarExtensionsButton: View {
+/// The pinned extensions, then the button that opens the rest (and the way to add more), on
+/// one lighter bar they share. Incognito windows show no pinned extensions.
+private struct ToolbarExtensions: View {
     @Environment(BrowserState.self) private var state
     @Environment(ExtensionManager.self) private var extensions
 
     var body: some View {
         @Bindable var state = state
-        if state.selectedTab != nil, !state.isPrivate || extensions.hasIncognitoExtensions {
-            IconButton(symbol: "puzzlepiece.extension", size: 13, weight: .semibold, help: "Extensions") {
-                state.pageMenuVisible.toggle()
+        let _ = extensions.revision
+        let _ = SidePanelManager.shared.revision
+        let pinned = state.isPrivate ? [] : extensions.actions(for: state.selectedTab).filter(\.pinned)
+        let showsMenu = state.selectedTab != nil && (!state.isPrivate || extensions.hasIncognitoExtensions)
+        if !pinned.isEmpty || showsMenu {
+            HStack(spacing: 2) {
+                if !pinned.isEmpty {
+                    ExtensionActionRow(actions: pinned, spacing: 2, maxSlots: 8, grouped: true)
+                }
+                if showsMenu {
+                    IconButton(symbol: "puzzlepiece.extension", size: 13, weight: .semibold, help: "Extensions") {
+                        state.pageMenuVisible.toggle()
+                    }
+                    .background(AnchorView { PageMenu.extensionsAnchor = $0 })
+                    .popover(isPresented: $state.pageMenuVisible, arrowEdge: .bottom) {
+                        PageMenu(kind: .extensions)
+                    }
+                }
             }
-            .background(AnchorView { PageMenu.extensionsAnchor = $0 })
-            .popover(isPresented: $state.pageMenuVisible, arrowEdge: .bottom) {
-                PageMenu(kind: .extensions)
-            }
+            .padding(1)
+            // A bar only around more than one button: the menu button alone looks like its neighbours.
+            .background(
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .fill(.primary.opacity(pinned.isEmpty ? 0 : 0.06))
+            )
+            .padding(.trailing, 4)
         }
     }
 }

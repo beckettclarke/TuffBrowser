@@ -299,6 +299,9 @@ struct ExtensionActionRow: View {
     /// Room for the row, if limited; nil shows every button.
     var width: CGFloat? = nil
     var maxSlots: Int = .max
+    /// The buttons sit on a background they share (the horizontal toolbar's bar), so they have
+    /// none of their own until hovered.
+    var grouped = false
 
     static let slotWidth: CGFloat = 28
     static let coordinateSpace = "tuff.extensionActionRow"
@@ -330,6 +333,7 @@ struct ExtensionActionRow: View {
                 ExtensionActionButton(
                     action: action,
                     isDragged: isDragged,
+                    idleFill: grouped ? 0 : 0.06,
                     xOffset: offset(for: index, isDragged: isDragged),
                     onDragChanged: { handleDragChanged(id: action.id, index: index, translation: $0) },
                     onDragEnded: { handleDragEnded(id: action.id, translation: $0) }
@@ -337,7 +341,7 @@ struct ExtensionActionRow: View {
                 .zIndex(isDragged ? 1 : 0)
             }
             if shown.count < actions.count {
-                ExtensionOverflowButton(actions: Array(actions.dropFirst(shown.count)))
+                ExtensionOverflowButton(actions: Array(actions.dropFirst(shown.count)), idleFill: grouped ? 0 : 0.06)
             }
         }
         .coordinateSpace(name: Self.coordinateSpace)
@@ -426,6 +430,7 @@ struct ExtensionOverflowButton: View {
     @Environment(ExtensionManager.self) private var extensions
     @Environment(\.accent) private var accent
     let actions: [ExtensionActionInfo]
+    var idleFill = 0.06
     @State private var anchor = MenuAnchorBox()
     @State private var hovering = false
 
@@ -447,7 +452,7 @@ struct ExtensionOverflowButton: View {
                 }
                 .background(
                     RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .fill(panelOpen ? AnyShapeStyle(accent.opacity(hovering ? 0.34 : 0.26)) : AnyShapeStyle(.primary.opacity(hovering ? 0.12 : 0.06)))
+                        .fill(panelOpen ? AnyShapeStyle(accent.opacity(hovering ? 0.34 : 0.26)) : AnyShapeStyle(.primary.opacity(hovering ? 0.12 : idleFill)))
                 )
                 .contentShape(Rectangle())
         }
@@ -480,6 +485,8 @@ struct ExtensionActionButton: View {
     @Environment(\.accent) private var accent
     let action: ExtensionActionInfo
     var isDragged = false
+    /// The background when it isn't hovered, dragged or showing a panel.
+    var idleFill = 0.06
     var xOffset: CGFloat = 0
     var onDragChanged: (CGSize) -> Void = { _ in }
     /// Returns true when the gesture moved the button rather than clicking it.
@@ -518,7 +525,7 @@ struct ExtensionActionButton: View {
             RoundedRectangle(cornerRadius: 8, style: .continuous)
                 .fill(action.panelOpen
                     ? AnyShapeStyle(accent.opacity(hovering || isDragged ? 0.34 : 0.26))
-                    : AnyShapeStyle(.primary.opacity(isDragged ? 0.16 : (hovering ? 0.12 : 0.06))))
+                    : AnyShapeStyle(.primary.opacity(isDragged ? 0.16 : (hovering ? 0.12 : idleFill))))
         )
         .background(AnchorView { extensions.setAnchor($0, for: action.id) })
         .contentShape(Rectangle())
