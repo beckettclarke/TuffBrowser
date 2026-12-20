@@ -142,6 +142,24 @@ final class BookmarkStore {
         indexByProfile[profile] = idx
     }
 
+    /// Re-populates `byID` after a move/reorder without re-parsing `URLComponents` or
+    /// rebuilding `byMatchKey`/`pages`, since moving bookmarks never changes their URLs or titles.
+    private func refreshIDIndex(for profile: UUID) {
+        guard let list = lists[profile], var idx = indexByProfile[profile] else {
+            rebuildIndex(for: profile)
+            return
+        }
+        idx.byID.removeAll(keepingCapacity: true)
+        func walk(_ items: [Bookmark]) {
+            for item in items {
+                idx.byID[item.id] = item
+                if item.isFolder { walk(item.children) }
+            }
+        }
+        walk(list)
+        indexByProfile[profile] = idx
+    }
+
     deinit {
         saver.cancel()
     }
@@ -274,7 +292,7 @@ final class BookmarkStore {
             guard folder != id, Self.first(in: moving.children, where: { $0.id == folder }) == nil,
                   Self.first(in: list, where: { $0.id == folder })?.isFolder == true else { return }
         }
-        change(profile) { list in
+        change(profile, urlsChanged: false) { list in
             guard let taken = Self.take(id, from: &list) else { return }
             if !Self.insert(taken, into: folder, at: index, list: &list) { list.append(taken) }
         }
@@ -313,12 +331,12 @@ final class BookmarkStore {
         }
     }
 
-    private func change(_ profile: UUID, _ body: (inout [Bookmark]) -> Void) {
+    private func change(_ profile: UUID, urlsChanged: Bool = true, _ body: (inout [Bookmark]) -> Void) {
         var list = items(for: profile)
         body(&list)
         guard list != items(for: profile) else { return }
         lists[profile] = list
-        rebuildIndex(for: profile)
+        if urlsChanged { rebuildIndex(for: profile) } else { refreshIDIndex(for: profile) }
         scheduleSave()
     }
 
