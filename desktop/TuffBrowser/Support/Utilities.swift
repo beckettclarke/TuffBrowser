@@ -406,9 +406,9 @@ struct OutlineShadow: NSViewRepresentable {
     }
 }
 
-/// The shadow under a card. While the card is `solid` (nothing shows through it) the shadow is
-/// drawn from its outline; while it is see-through its shadow depends on what is inside, and
-/// SwiftUI's own is used.
+/// The shadow under a card, always drawn from its outline (`OutlineShadow`) rather than from live
+/// pixels. When the card isn't `solid` (e.g., an empty card or see-through loading backdrop), the
+/// shadow is masked to the outside of the outline (`hollow`) so it never shows through the card.
 struct CardShadow: ViewModifier {
     var cornerRadius: CGFloat
     var opacity: Double
@@ -423,14 +423,16 @@ struct CardShadow: ViewModifier {
     var hollow = false
 
     func body(content: Content) -> some View {
-        // Two branches rather than one `.shadow` with its colour switched to clear: SwiftUI
-        // keeps a clear shadow on the layer, and the render server still has to derive it.
-        if !enabled {
-            content
-        } else if solid {
-            content.background { OutlineShadow(cornerRadius: cornerRadius, opacity: opacity, radius: radius, x: x, y: y, hollow: hollow) }
-        } else {
-            content.shadow(color: .black.opacity(opacity), radius: radius, x: x, y: y)
+        // Keep `content` in one unconditional branch so changing `enabled` or `solid` (such as
+        // `awaitingFirstPaint` clearing on first paint, or toggling Seamless) never changes the
+        // wrapped subtree's structural identity and tears down `WebStackView` / `PageLoadIndicator`.
+        content.background {
+            if enabled {
+                OutlineShadow(
+                    cornerRadius: cornerRadius, opacity: opacity, radius: radius,
+                    x: x, y: y, hollow: hollow || !solid
+                )
+            }
         }
     }
 }
