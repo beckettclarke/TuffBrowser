@@ -154,16 +154,16 @@ final class ContentBlocker {
 
     private var enabled: Bool { AppSettings.shared.privacy.blockAds }
 
-    private var folder: URL {
+    private let folder: URL = {
         let url = Paths.appSupport.appendingPathComponent("ContentBlocker", isDirectory: true)
         try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
         return url
-    }
-    private var listsFolder: URL {
-        let url = folder.appendingPathComponent("Lists", isDirectory: true)
+    }()
+    private let listsFolder: URL = {
+        let url = Paths.appSupport.appendingPathComponent("ContentBlocker/Lists", isDirectory: true)
         try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
         return url
-    }
+    }()
     private var advancedFolder: URL { folder.appendingPathComponent("Advanced", isDirectory: true) }
     private var savedURL: URL { folder.appendingPathComponent("compiled.json") }
     private lazy var store: WKContentRuleListStore? = WKContentRuleListStore(url: folder.appendingPathComponent("Compiled", isDirectory: true))
@@ -173,8 +173,14 @@ final class ContentBlocker {
     private var mainRulesURL: URL { folder.appendingPathComponent("generic-rules.json") }
     private func regionalRulesURL(_ id: String) -> URL { folder.appendingPathComponent("generic-rules-\(id).json") }
 
+    private var savedLoaded = false
+    private var cachedSaved: Saved?
     private var saved: Saved? {
-        (try? Data(contentsOf: savedURL)).flatMap { try? JSONDecoder().decode(Saved.self, from: $0) }
+        if !savedLoaded {
+            savedLoaded = true
+            cachedSaved = (try? Data(contentsOf: savedURL)).flatMap { try? JSONDecoder().decode(Saved.self, from: $0) }
+        }
+        return cachedSaved
     }
 
     // MARK: Tabs
@@ -558,6 +564,8 @@ final class ContentBlocker {
     }
 
     private func save(_ record: Saved) {
+        cachedSaved = record
+        savedLoaded = true
         if let data = try? JSONEncoder().encode(record) { try? data.write(to: savedURL, options: .atomic) }
     }
 
