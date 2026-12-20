@@ -1270,8 +1270,7 @@ private final class ContextMenuRouter {
     }
 
     func remove(_ target: ContextMenuTarget) {
-        targets[ObjectIdentifier(target)] = nil
-        targets = targets.filter { $0.value.target != nil }
+        targets.removeValue(forKey: ObjectIdentifier(target))
     }
 
     /// Returns whether the event was consumed (swallowed).
@@ -1281,7 +1280,16 @@ private final class ContextMenuRouter {
             && event.modifierFlags.intersection([.control, .command, .option, .shift]) == .control
         guard isRightClick || isControlClick else { return false }
 
-        let live = targets.values.compactMap(\.target).filter { $0.contains(event) }
+        var live: [ContextMenuTarget] = []
+        var stale: [ObjectIdentifier] = []
+        for (key, entry) in targets {
+            if let target = entry.target {
+                if target.contains(event) { live.append(target) }
+            } else {
+                stale.append(key)
+            }
+        }
+        for key in stale { targets.removeValue(forKey: key) }
         guard !live.isEmpty else { return false }
 
         // Pick the innermost target (smallest area; break ties by hover state).

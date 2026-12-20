@@ -770,8 +770,7 @@ private final class MiddleClickRouter {
     }
 
     func remove(_ target: MiddleClickTarget) {
-        targets[ObjectIdentifier(target)] = nil
-        targets = targets.filter { $0.value.target != nil }
+        targets.removeValue(forKey: ObjectIdentifier(target))
     }
 
     /// Returns nil to swallow the event.
@@ -789,7 +788,16 @@ private final class MiddleClickRouter {
     }
 
     private func target(at event: NSEvent) -> MiddleClickTarget? {
-        let live = targets.values.compactMap(\.target).filter { $0.contains(event) }
+        var live: [MiddleClickTarget] = []
+        var stale: [ObjectIdentifier] = []
+        for (key, entry) in targets {
+            if let target = entry.target {
+                if target.contains(event) { live.append(target) }
+            } else {
+                stale.append(key)
+            }
+        }
+        for key in stale { targets.removeValue(forKey: key) }
         return live.first(where: \.hovered) ?? live.first { $0.isUncovered(at: event) }
     }
 }
