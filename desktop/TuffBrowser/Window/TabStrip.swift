@@ -1611,7 +1611,9 @@ struct StripFolder: View {
 /// its tabs inline beside it, tied together with a continuous coloured bar along the bottom.
 struct SidewaysStripFolder: View {
     static let innerGap: CGFloat = 4
-    private static let pillHeight: CGFloat = 24
+    /// Same height and corners as every other tile in the strip, so the row lines up.
+    private static let pillHeight: CGFloat = TabStrip.height
+    private static let horizontalPadding: CGFloat = 11
     private static let maxLabelWidth: CGFloat = 100
 
     @Environment(BrowserState.self) private var state
@@ -1633,7 +1635,7 @@ struct SidewaysStripFolder: View {
         let text = min(maxLabelWidth, ceil((folder.name as NSString).size(withAttributes: [.font: font]).width))
         let icon: CGFloat = folder.tintColor == nil ? 18 : 0
         let count: CGFloat = (!folder.isOpen && !folder.tabs.isEmpty) ? 18 : 0
-        return text + icon + count + 18
+        return text + icon + count + horizontalPadding * 2
     }
 
     var body: some View {
@@ -1677,7 +1679,7 @@ struct SidewaysStripFolder: View {
         let containsSelected = folder.tabs.contains { $0.id == selectedID }
         let isLightTint = tint.map { NSColor($0).luminance > 0.60 } ?? false
         let foreground: Color = tint != nil ? (isLightTint ? Color.black.opacity(0.84) : .white) : .primary.opacity(0.88)
-        let shape = RoundedRectangle(cornerRadius: 7.5, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: 9, style: .continuous)
 
         return HStack(spacing: 5) {
             if tint == nil, !renaming {
@@ -1706,7 +1708,7 @@ struct SidewaysStripFolder: View {
             }
         }
         .foregroundStyle(foreground)
-        .padding(.horizontal, 9)
+        .padding(.horizontal, Self.horizontalPadding)
         .frame(height: Self.pillHeight)
         .background {
             if let tint {
