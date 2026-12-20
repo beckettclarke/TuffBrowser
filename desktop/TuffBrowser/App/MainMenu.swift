@@ -302,6 +302,7 @@ enum MainMenu {
         let help = submenu("Help", [
             item("Keyboard Shortcuts", #selector(AppDelegate.showKeyboardShortcuts(_:)), "/", [.command, .shift]),
             item("Welcome to Tuff", #selector(AppDelegate.showWelcome(_:))),
+            item("What’s New in Tuff", #selector(AppDelegate.showWhatsNew(_:))),
         ])
         NSApp.helpMenu = help
 

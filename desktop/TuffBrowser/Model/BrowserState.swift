@@ -2372,7 +2372,7 @@ final class BrowserState {
         DispatchQueue.main.async { [weak self] in
             guard let self, self.commandBar == nil, let window = self.window else { return }
             if let prompt = self.prompt, prompt.host == .browser { return }
-            if !self.isPrivate, Onboarding.shared.isShowing { return }
+            if !self.isPrivate, Onboarding.shared.isShowing || WhatsNew.shared.isShowing { return }
             if let peek = self.peekTab {
                 if let view = peek.webView, view.window === window { window.makeFirstResponder(view) }
                 return

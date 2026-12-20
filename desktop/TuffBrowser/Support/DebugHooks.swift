@@ -1050,6 +1050,9 @@ enum DebugHooks {
         case "installask":
             // Like "install", but with the confirmation card.
             if let source = ExtensionManager.source(from: argument) { ExtensionManager.shared.install(source) }
+        case "whatsnew":
+            // whatsnew [<previous version>|done] — shows the upgrade card, as if coming from that version.
+            if argument == "done" { WhatsNew.shared.dismiss() } else { WhatsNew.shared.show(from: argument.isEmpty ? nil : argument) }
         case "onboarding":
             // onboarding [next|back|done|<step>] — shows the welcome screen, or moves it on.
             let onboarding = Onboarding.shared

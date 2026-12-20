@@ -114,6 +114,12 @@ struct RootView: View {
                     .zIndex(11.8)
             }
 
+            if state === BrowserState.shared, !webApp, WhatsNew.shared.isShowing {
+                WhatsNewOverlay()
+                    .transition(.opacity)
+                    .zIndex(11.8)
+            }
+
             if let prompt = state.prompt, prompt.host == .browser {
                 PromptOverlay(prompt: prompt)
                     .id(prompt.id)

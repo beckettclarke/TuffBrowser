@@ -171,6 +171,11 @@ final class AppDelegate: NSObject {
         Onboarding.shared.show()
     }
 
+    @objc func showWhatsNew(_ sender: Any?) {
+        showMainWindow()
+        WhatsNew.shared.show()
+    }
+
     @objc func newTab(_ sender: Any?) {
         ensureBrowserWindow()
         state.openNewTab()
@@ -609,6 +614,7 @@ extension AppDelegate: NSApplicationDelegate {
             }
         } else {
             Onboarding.shared.showIfNeeded()
+            WhatsNew.shared.showIfNeeded()
             SyncManager.shared.start()
             AutomaticBackups.shared.start()
         }

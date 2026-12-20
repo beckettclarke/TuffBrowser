@@ -382,7 +382,7 @@ private struct WelcomePage: View {
 
 /// The app icon, built up: the tile springs in, the mark's outline is traced, then it fills and
 /// a light passes over it.
-private struct AnimatedLogoTile: View {
+struct AnimatedLogoTile: View {
     let size: CGFloat
     @State private var tileIn = false
     @State private var traced: CGFloat = 0
@@ -726,7 +726,7 @@ private struct ImportChoice: View {
 }
 
 /// Lays chips out in rows, starting a new row when the next one doesn't fit.
-private struct ChipFlow: Layout {
+struct ChipFlow: Layout {
     var spacing: CGFloat
 
     private func rows(_ subviews: Subviews, width: CGFloat) -> [[(Int, CGSize)]] {
