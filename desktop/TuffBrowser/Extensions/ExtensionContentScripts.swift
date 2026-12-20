@@ -37,6 +37,8 @@ final class ExtensionContentScripts {
         let resources: URL?
         let defaultWorld: String
         var scripts: [WKUserScript]
+        /// Identity of the `WKWebExtensionContext` whose permissions `scripts` were built with.
+        var builtContextID: ObjectIdentifier?
     }
 
     private struct WorldKey: Hashable {
@@ -117,17 +119,19 @@ final class ExtensionContentScripts {
             let extID = registrations[index].extensionID
             if incognito && !ExtensionManager.shared.isAllowedInIncognito(extID) { continue }
             if let context = ExtensionManager.shared.contexts[extID] {
-                let rebuilt = (try? makeScripts(
-                    registrations[index].details,
-                    extensionID: extID,
-                    resources: registrations[index].resources,
-                    defaultWorld: registrations[index].defaultWorld,
-                    context: context
-                )) ?? []
-                for script in rebuilt { controller.addUserScript(script) }
-            } else {
-                for script in registrations[index].scripts { controller.addUserScript(script) }
+                let contextID = ObjectIdentifier(context)
+                if registrations[index].builtContextID != contextID {
+                    registrations[index].scripts = (try? makeScripts(
+                        registrations[index].details,
+                        extensionID: extID,
+                        resources: registrations[index].resources,
+                        defaultWorld: registrations[index].defaultWorld,
+                        context: context
+                    )) ?? []
+                    registrations[index].builtContextID = contextID
+                }
             }
+            for script in registrations[index].scripts { controller.addUserScript(script) }
         }
     }
 
@@ -135,6 +139,7 @@ final class ExtensionContentScripts {
     /// permissions change at runtime.
     func refreshPermissions(for context: WKWebExtensionContext) {
         let extensionID = context.uniqueIdentifier
+        let contextID = ObjectIdentifier(context)
         for index in registrations.indices where registrations[index].extensionID == extensionID {
             let oldScripts = registrations[index].scripts
             let newScripts = (try? makeScripts(
@@ -145,6 +150,7 @@ final class ExtensionContentScripts {
                 context: context
             )) ?? []
             registrations[index].scripts = newScripts
+            registrations[index].builtContextID = contextID
             for controller in controllers.allObjects {
                 if controller.responds(to: Self.removeSelector) {
                     for script in oldScripts { controller.perform(Self.removeSelector, with: script) }
@@ -599,7 +605,7 @@ final class ExtensionContentScripts {
         let id = "\(extensionID):\(nextID)"
         nextID += 1
         let scripts = try makeScripts(details, extensionID: extensionID, resources: resources, defaultWorld: defaultWorld, context: context)
-        add(Registration(id: id, extensionID: extensionID, userScriptID: nil, details: details, resources: resources, defaultWorld: defaultWorld, scripts: scripts))
+        add(Registration(id: id, extensionID: extensionID, userScriptID: nil, details: details, resources: resources, defaultWorld: defaultWorld, scripts: scripts, builtContextID: context.map(ObjectIdentifier.init)))
         return id
     }
 
@@ -626,7 +632,7 @@ final class ExtensionContentScripts {
             _ = try Self.validatedWorldID(details["worldId"])
             seen.insert(scriptID)
             let scripts = try makeScripts(details, extensionID: extensionID, resources: resources, defaultWorld: "USER_SCRIPT", context: context)
-            made.append(Registration(id: "\(extensionID):\(nextID)", extensionID: extensionID, userScriptID: scriptID, details: details, resources: resources, defaultWorld: "USER_SCRIPT", scripts: scripts))
+            made.append(Registration(id: "\(extensionID):\(nextID)", extensionID: extensionID, userScriptID: scriptID, details: details, resources: resources, defaultWorld: "USER_SCRIPT", scripts: scripts, builtContextID: context.map(ObjectIdentifier.init)))
             nextID += 1
         }
         made.forEach(add)
@@ -648,7 +654,7 @@ final class ExtensionContentScripts {
             let details = existing.details.merging(changes) { _, new in new }
             _ = try Self.validatedWorldID(details["worldId"])
             let scripts = try makeScripts(details, extensionID: extensionID, resources: resources, defaultWorld: "USER_SCRIPT", context: context)
-            replacements.append((existing.id, Registration(id: existing.id, extensionID: extensionID, userScriptID: scriptID, details: details, resources: resources, defaultWorld: "USER_SCRIPT", scripts: scripts)))
+            replacements.append((existing.id, Registration(id: existing.id, extensionID: extensionID, userScriptID: scriptID, details: details, resources: resources, defaultWorld: "USER_SCRIPT", scripts: scripts, builtContextID: context.map(ObjectIdentifier.init))))
         }
         for (old, new) in replacements {
             remove { $0.id == old }
