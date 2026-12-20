@@ -44,8 +44,9 @@ final class MSETransport: PeerTransport {
     }
 
     static let prime: [UInt32] = BigNum.parse("FFFFFFFFFFFFFFFFC90FDAA22168C234C4C6628B80DC1CD129024E088A67CC74020BBEA63B139B22514A08798E3404DDEF9519B3CD3A431B302B0A6DF25F14374FE1356D6D51C245E485B576625E7EC6F44C42E9A63A36210000000000090563")
+    private static let primeContext = BigNum.Montgomery(mod: prime)
 
-    private var publicKey: Data { BigNum.bytes(BigNum.modExp(base: [2], exp: x, mod: Self.prime), count: 96) }
+    private var publicKey: Data { BigNum.bytes(BigNum.modExp(base: [2], exp: x, montgomery: Self.primeContext), count: 96) }
 
     func start() {
         if outgoing {
@@ -83,7 +84,7 @@ final class MSETransport: PeerTransport {
     private func key(_ label: String) -> Data { sha1(Data(label.utf8) + secret + (skey ?? Data())) }
 
     private func computeSecret(_ y: Data) {
-        secret = BigNum.bytes(BigNum.modExp(base: BigNum.parse(bytes: y), exp: x, mod: Self.prime), count: 96)
+        secret = BigNum.bytes(BigNum.modExp(base: BigNum.parse(bytes: y), exp: x, montgomery: Self.primeContext), count: 96)
     }
 
     private func received(_ data: Data) {
@@ -317,24 +318,52 @@ enum BigNum {
         return Array(out.prefix(n.count))
     }
 
-    private static func montMul(_ a: [UInt32], _ b: [UInt32], _ n: [UInt32], _ n0: UInt32) -> [UInt32] {
+    struct Montgomery {
+        let mod: [UInt32]
+        let n0: UInt32
+        let r: [UInt32]
+        let r2: [UInt32]
+
+        init(mod n: [UInt32]) {
+            self.mod = n
+            let k = n.count
+            // -n^-1 mod 2^32 by Newton's iteration.
+            var inv: UInt32 = 1
+            for _ in 0..<5 { inv = inv &* (2 &- n[0] &* inv) }
+            self.n0 = 0 &- inv
+            // R mod n and R² mod n, by doubling (precomputed once per modulus).
+            var r = [UInt32](repeating: 0, count: k)
+            r[0] = 1
+            for _ in 0..<(32 * k) { r = BigNum.double(r, n) }
+            var r2 = r
+            for _ in 0..<(32 * k) { r2 = BigNum.double(r2, n) }
+            self.r = r
+            self.r2 = r2
+        }
+    }
+
+    private static func montMul(
+        _ a: [UInt32], _ b: [UInt32], into out: inout [UInt32],
+        scratch t: inout [UInt32], mod n: [UInt32], n0: UInt32
+    ) {
         let k = n.count
-        var t = [UInt32](repeating: 0, count: k + 2)
+        for i in 0..<(k + 2) { t[i] = 0 }
         for i in 0..<k {
             var c: UInt64 = 0
+            let bi = UInt64(b[i])
             for j in 0..<k {
-                let s = UInt64(t[j]) + UInt64(a[j]) * UInt64(b[i]) + c
+                let s = UInt64(t[j]) + UInt64(a[j]) * bi + c
                 t[j] = UInt32(truncatingIfNeeded: s)
                 c = s >> 32
             }
             var s = UInt64(t[k]) + c
             t[k] = UInt32(truncatingIfNeeded: s)
             t[k + 1] = UInt32(s >> 32)
-            let m = t[0] &* n0
-            s = UInt64(t[0]) + UInt64(m) * UInt64(n[0])
+            let m = UInt64(t[0] &* n0)
+            s = UInt64(t[0]) + m * UInt64(n[0])
             c = s >> 32
             for j in 1..<k {
-                s = UInt64(t[j]) + UInt64(m) * UInt64(n[j]) + c
+                s = UInt64(t[j]) + m * UInt64(n[j]) + c
                 t[j - 1] = UInt32(truncatingIfNeeded: s)
                 c = s >> 32
             }
@@ -342,39 +371,56 @@ enum BigNum {
             t[k - 1] = UInt32(truncatingIfNeeded: s)
             t[k] = t[k + 1] &+ UInt32(s >> 32)
         }
-        var out = Array(t.prefix(k + 1))
-        if greaterOrEqual(out, n) { subtract(&out, n) }
-        return Array(out.prefix(k))
+        var ge = t[k] > 0
+        if !ge {
+            ge = true
+            for i in stride(from: k - 1, through: 0, by: -1) {
+                if t[i] != n[i] { ge = t[i] > n[i]; break }
+            }
+        }
+        if ge {
+            var borrow: Int64 = 0
+            for i in 0..<k {
+                let d = Int64(t[i]) - Int64(n[i]) - borrow
+                out[i] = UInt32(truncatingIfNeeded: d)
+                borrow = d < 0 ? 1 : 0
+            }
+        } else {
+            for i in 0..<k { out[i] = t[i] }
+        }
     }
 
-    static func modExp(base: [UInt32], exp: [UInt32], mod n: [UInt32]) -> [UInt32] {
+    static func modExp(base: [UInt32], exp: [UInt32], montgomery ctx: Montgomery) -> [UInt32] {
+        let n = ctx.mod
         let k = n.count
-        // -n^-1 mod 2^32 by Newton's iteration.
-        var inv: UInt32 = 1
-        for _ in 0..<5 { inv = inv &* (2 &- n[0] &* inv) }
-        let n0 = 0 &- inv
-        // R mod n and R² mod n, by doubling.
-        var r = [UInt32](repeating: 0, count: k)
-        r[0] = 1
-        for _ in 0..<(32 * k) { r = double(r, n) }
-        var r2 = r
-        for _ in 0..<(32 * k) { r2 = double(r2, n) }
-        var b = base + [UInt32](repeating: 0, count: max(0, k - base.count))
-        b = Array(b.prefix(k))
-        let bm = montMul(b, r2, n, n0)
-        var r0 = r, r1 = bm
+        var b = [UInt32](repeating: 0, count: k)
+        for i in 0..<min(k, base.count) { b[i] = base[i] }
+        var scratch = [UInt32](repeating: 0, count: k + 2)
+        var r0 = ctx.r
+        var r1 = [UInt32](repeating: 0, count: k)
+        var tmp = [UInt32](repeating: 0, count: k)
+        montMul(b, ctx.r2, into: &r1, scratch: &scratch, mod: n, n0: ctx.n0)
         for i in stride(from: exp.count * 32 - 1, through: 0, by: -1) {
             let bit = exp[i / 32] >> (i % 32) & 1
             if bit == 0 {
-                r1 = montMul(r0, r1, n, n0)
-                r0 = montMul(r0, r0, n, n0)
+                montMul(r0, r1, into: &tmp, scratch: &scratch, mod: n, n0: ctx.n0)
+                swap(&r1, &tmp)
+                montMul(r0, r0, into: &tmp, scratch: &scratch, mod: n, n0: ctx.n0)
+                swap(&r0, &tmp)
             } else {
-                r0 = montMul(r0, r1, n, n0)
-                r1 = montMul(r1, r1, n, n0)
+                montMul(r0, r1, into: &tmp, scratch: &scratch, mod: n, n0: ctx.n0)
+                swap(&r0, &tmp)
+                montMul(r1, r1, into: &tmp, scratch: &scratch, mod: n, n0: ctx.n0)
+                swap(&r1, &tmp)
             }
         }
         var one = [UInt32](repeating: 0, count: k)
         one[0] = 1
-        return montMul(r0, one, n, n0)
+        montMul(r0, one, into: &tmp, scratch: &scratch, mod: n, n0: ctx.n0)
+        return tmp
+    }
+
+    static func modExp(base: [UInt32], exp: [UInt32], mod n: [UInt32]) -> [UInt32] {
+        modExp(base: base, exp: exp, montgomery: Montgomery(mod: n))
     }
 }
