@@ -139,12 +139,24 @@ final class HistoryStore {
     private let writer = HistoryWriter()
     private let limit: Int
     private var loaded = false
+    private let backgroundLoadStarted: Bool
+    private let loadGroup = DispatchGroup()
+    private var backgroundLoaded: LoadedHistory?
     private var pendingLegacyProfileID: UUID?
     private var hostVisits: [String: Int] = [:]
     private var topSitesCache: [UUID: [HistoryEntry]] = [:]
 
-    private func hostKey(_ host: String, profileID: UUID?) -> String {
+    private struct LoadedHistory {
+        var entries: [String: HistoryEntry]
+        var hostVisits: [String: Int]
+    }
+
+    private static func hostKey(_ host: String, profileID: UUID?) -> String {
         (profileID?.uuidString ?? "legacy") + "|" + host
+    }
+
+    private func hostKey(_ host: String, profileID: UUID?) -> String {
+        Self.hostKey(host, profileID: profileID)
     }
 
     private func addToHostIndex(_ entry: HistoryEntry, visits: Int? = nil) {
@@ -169,10 +181,14 @@ final class HistoryStore {
     init(file: URL = Paths.appSupport.appendingPathComponent("history.json"), loadInBackground: Bool = true, limit: Int = 20000) {
         self.file = file
         self.limit = limit
+        self.backgroundLoadStarted = loadInBackground
         guard loadInBackground else { return }
+        loadGroup.enter()
         DispatchQueue.global(qos: .userInitiated).async {
-            let list = Self.read(file)
-            DispatchQueue.main.async { self.absorb(list) }
+            let indexed = Self.loadIndexed(from: file)
+            self.backgroundLoaded = indexed
+            self.loadGroup.leave()
+            DispatchQueue.main.async { self.absorbBackgroundLoad() }
         }
     }
 
@@ -189,33 +205,73 @@ final class HistoryStore {
         return loaded.value ?? []
     }
 
-    /// Reads the file now if the background read hasn't finished yet.
-    func ensureLoaded() {
-        guard !loaded else { return }
-        absorb(Self.read(file))
-    }
-
-    /// Takes in the history read from disk, keeping what was recorded in the meantime.
-    /// `HistoryEntry.init(from:)` already capped visit dates and built search fields off the main
-    /// thread, so we only update the host index incrementally here.
-    private func absorb(_ list: [HistoryEntry]) {
-        guard !loaded else { return }
-        loaded = true
+    /// Decodes `history.json` and builds the entry and host-visit dictionaries off the main thread
+    /// so `absorb` does an O(1) swap on launch instead of 20k URL parses and dictionary inserts on main.
+    private static func loadIndexed(from file: URL) -> LoadedHistory {
+        let list = read(file)
+        var map: [String: HistoryEntry] = [:]
+        map.reserveCapacity(list.count)
+        var hosts: [String: Int] = [:]
+        hosts.reserveCapacity(min(list.count, 4096))
         for old in list {
             let key = old.storageKey
-            if var e = entries[key] {
+            if var e = map[key] {
                 e.visits += old.visits
                 e.lastVisit = max(e.lastVisit, old.lastVisit)
                 e.visitDates = Array(Set(e.visitDates + old.visitDates)).sorted()
                 e.capVisitDates()
-                if e.title.isEmpty, !old.title.isEmpty {
-                    e.title = old.title
-                }
-                entries[key] = e
-                addToHostIndex(e, visits: old.visits)
+                if e.title.isEmpty, !old.title.isEmpty { e.title = old.title }
+                map[key] = e
             } else {
-                entries[key] = old
-                addToHostIndex(old)
+                map[key] = old
+            }
+            hosts[hostKey(old.url.displayHost.lowercased(), profileID: old.profileID), default: 0] += old.visits
+        }
+        return LoadedHistory(entries: map, hostVisits: hosts)
+    }
+
+    /// Waits for the in-flight background read (or reads once if background loading was disabled)
+    /// without reading/decoding `history.json` a second time.
+    func ensureLoaded() {
+        guard !loaded else { return }
+        if backgroundLoadStarted {
+            loadGroup.wait()
+            absorbBackgroundLoad()
+        } else {
+            absorb(Self.loadIndexed(from: file))
+        }
+    }
+
+    private func absorbBackgroundLoad() {
+        guard !loaded, let disk = backgroundLoaded else { return }
+        backgroundLoaded = nil
+        absorb(disk)
+    }
+
+    /// Takes in the pre-indexed history read from disk, merging any early visits recorded in the meantime.
+    private func absorb(_ disk: LoadedHistory) {
+        guard !loaded else { return }
+        loaded = true
+        if entries.isEmpty {
+            entries = disk.entries
+            hostVisits = disk.hostVisits
+        } else {
+            let early = entries
+            entries = disk.entries
+            hostVisits = disk.hostVisits
+            for (key, recent) in early {
+                if var e = entries[key] {
+                    e.visits += recent.visits
+                    e.lastVisit = max(e.lastVisit, recent.lastVisit)
+                    e.visitDates = Array(Set(e.visitDates + recent.visitDates)).sorted()
+                    e.capVisitDates()
+                    if !recent.title.isEmpty { e.title = recent.title }
+                    entries[key] = e
+                    addToHostIndex(e, visits: recent.visits)
+                } else {
+                    entries[key] = recent
+                    addToHostIndex(recent)
+                }
             }
         }
         topSitesCache.removeAll()
@@ -430,20 +486,40 @@ final class HistoryStore {
             }
         }
 
+        let unboundedDate = filter.start == nil && filter.end == nil
         for (key, entry) in entries where entry.profileID == profileID {
+            if let start = filter.start, entry.lastVisit < start { continue }
             // The words are the page's, whichever visit it is.
             guard filter.matchesPage(entry, words: words) else { continue }
-            entry.forEachVisitDate { date in
-                guard filter.includes(date) else { return }
-                total += 1
-                guard need > 0 else { return }
-                let t = date.timeIntervalSinceReferenceDate
-                if heap.count < need {
-                    heap.append((t, key))
-                    siftUp(heap.count - 1)
-                } else if t > heap[0].date {
-                    heap[0] = (t, key)
-                    siftDown(0)
+            if unboundedDate {
+                total += entry.visitDateCount
+                guard need > 0 else { continue }
+                if heap.count >= need && entry.lastVisit.timeIntervalSinceReferenceDate <= heap[0].date {
+                    continue
+                }
+                entry.forEachVisitDate { date in
+                    let t = date.timeIntervalSinceReferenceDate
+                    if heap.count < need {
+                        heap.append((t, key))
+                        siftUp(heap.count - 1)
+                    } else if t > heap[0].date {
+                        heap[0] = (t, key)
+                        siftDown(0)
+                    }
+                }
+            } else {
+                entry.forEachVisitDate { date in
+                    guard filter.includes(date) else { return }
+                    total += 1
+                    guard need > 0 else { return }
+                    let t = date.timeIntervalSinceReferenceDate
+                    if heap.count < need {
+                        heap.append((t, key))
+                        siftUp(heap.count - 1)
+                    } else if t > heap[0].date {
+                        heap[0] = (t, key)
+                        siftDown(0)
+                    }
                 }
             }
         }
