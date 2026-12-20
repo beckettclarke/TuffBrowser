@@ -17,7 +17,7 @@ final class UnifiedTabAreaTests: XCTestCase {
         for query in ["unified tab area", "disable pinned tabs", "pinned tabs", "chrome folders"] {
             let results = SettingsSearch.results(for: query)
             XCTAssertTrue(
-                results.contains { $0.tab == .layout && $0.anchor == "Unified tab area" },
+                results.contains { $0.tab == .layout && $0.anchor == "Tab area" },
                 "Expected SettingsSearch(\"\(query)\") to find Unified tab area"
             )
         }
