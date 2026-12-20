@@ -894,7 +894,10 @@ final class WebStackView: NSView {
         ExtensionDebugger.shared.returningToScreen(webView) {
             webView.frame = bounds
             webView.autoresizingMask = [.width, .height]
-            webView.appearance = NSApp.effectiveAppearance
+            let systemAppearance = NSApp.effectiveAppearance
+            if webView.appearance?.name != systemAppearance.name {
+                webView.appearance = systemAppearance
+            }
             webView.isHidden = false
             webView.alphaValue = fade ? 0 : 1
             addSubview(webView, positioned: .above, relativeTo: nil)

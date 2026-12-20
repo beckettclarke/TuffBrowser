@@ -2494,7 +2494,9 @@ final class BrowserState {
     /// into PiP, and the tab now showing takes back one that went there that way. Waits a turn
     /// of the run loop, since switching space and then tab passes through a tab in between.
     private func selectionDidChange(from previous: Tab?) {
-        previous?.refreshSessionState()
+        // Defer `WKWebView.interactionState` IPC until the debounced session save (or sleep/quit)
+        // instead of blocking the tab-switch animation synchronously.
+        if previous?.webView != nil { previous?.markSessionStateDirty() }
         if !pipHandoffPending {
             pipHandoffPending = true
             pipHandoffFrom = previous
