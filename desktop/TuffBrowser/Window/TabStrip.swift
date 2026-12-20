@@ -1183,15 +1183,6 @@ struct StripTab: View {
                 .padding(.trailing, showClose ? (tight ? 4 : 6) : (tight ? 7 : 10))
             }
         }
-        .overlay(alignment: .bottom) {
-            if section != .tabs, tab.isAwayFromHome {
-                Capsule()
-                    .fill(.primary.opacity(0.45))
-                    .frame(width: 14, height: 2)
-                    .offset(y: -2.5)
-                    .allowsHitTesting(false)
-            }
-        }
         .modifier(StripTile(selected: selected, hovering: hovering, groupTint: groupTint))
         .overlay(
             RoundedRectangle(cornerRadius: 9, style: .continuous)
@@ -1489,12 +1480,6 @@ struct CompactStripTab: View {
             .opacity(tab.isAwake || selected ? 1 : 0.7)
             .allowsHitTesting(false)
             .frame(width: 36)
-            .overlay(alignment: .bottom) {
-                // A pinned tab that has wandered from its page, as the sidebar's "/" shows.
-                if section != .tabs, tab.isAwayFromHome {
-                    Capsule().fill(.primary.opacity(0.45)).frame(width: 10, height: 2).offset(y: -3)
-                }
-            }
             .modifier(StripTile(selected: selected, hovering: hovering))
             .onTapGesture { state.select(tab) }
             .onHover { hovering = $0 }
