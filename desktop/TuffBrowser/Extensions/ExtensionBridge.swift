@@ -10,7 +10,7 @@ extension Tab: WKWebExtensionTab {
     }
 
     func indexInWindow(for context: WKWebExtensionContext) -> Int {
-        browser?.allTabs.firstIndex { $0 === self } ?? 0
+        browser?.index(of: self) ?? 0
     }
 
     func webView(for context: WKWebExtensionContext) -> WKWebView? { webView }

@@ -358,7 +358,7 @@ final class BrowserState {
     }
 
     func tab(withID id: UUID, in space: Space) -> Tab? {
-        favorites(in: space).first { $0.id == id } ?? space.allPinned.first { $0.id == id } ?? space.tabs.first { $0.id == id }
+        favorites(in: space).first { $0.id == id } ?? space.tab(withID: id)
     }
 
     /// Favourites, then the space's pinned tabs, then its regular tabs — the order shown in the sidebar.
@@ -375,10 +375,73 @@ final class BrowserState {
         return favorites(in: space) + visible(in: space.pinnedItems) + visible(in: space.tabItems)
     }
 
-    var allTabs: [Tab] { profiles.flatMap(\.favorites) + spaces.flatMap { $0.allPinned + $0.tabs } }
+    var allTabs: [Tab] {
+        var result: [Tab] = []
+        for profile in profiles { result.append(contentsOf: profile.favorites) }
+        for space in spaces { space.forEachTab { result.append($0) } }
+        return result
+    }
+
+    func firstTab(where predicate: (Tab) -> Bool) -> Tab? {
+        for profile in profiles {
+            if let hit = profile.favorites.first(where: predicate) { return hit }
+        }
+        for space in spaces {
+            for item in space.pinnedItems {
+                switch item {
+                case .tab(let tab): if predicate(tab) { return tab }
+                case .folder(let folder): if let hit = folder.tabs.first(where: predicate) { return hit }
+                }
+            }
+            for item in space.tabItems {
+                switch item {
+                case .tab(let tab): if predicate(tab) { return tab }
+                case .folder(let folder): if let hit = folder.tabs.first(where: predicate) { return hit }
+                }
+            }
+        }
+        return nil
+    }
+
+    func index(of tab: Tab) -> Int? {
+        var idx = 0
+        for profile in profiles {
+            for candidate in profile.favorites {
+                if candidate === tab { return idx }
+                idx += 1
+            }
+        }
+        for space in spaces {
+            for item in space.pinnedItems {
+                switch item {
+                case .tab(let candidate):
+                    if candidate === tab { return idx }
+                    idx += 1
+                case .folder(let folder):
+                    for candidate in folder.tabs {
+                        if candidate === tab { return idx }
+                        idx += 1
+                    }
+                }
+            }
+            for item in space.tabItems {
+                switch item {
+                case .tab(let candidate):
+                    if candidate === tab { return idx }
+                    idx += 1
+                case .folder(let folder):
+                    for candidate in folder.tabs {
+                        if candidate === tab { return idx }
+                        idx += 1
+                    }
+                }
+            }
+        }
+        return nil
+    }
 
     func space(containing tab: Tab) -> Space? {
-        spaces.first { $0.allPinned.contains { $0 === tab } || $0.tabs.contains { $0 === tab } }
+        spaces.first { $0.containsTab(tab) }
     }
 
     func folder(containing tab: Tab) -> Folder? {
@@ -388,8 +451,11 @@ final class BrowserState {
 
     func section(of tab: Tab) -> TabSection? {
         if profiles.contains(where: { $0.favorites.contains { $0 === tab } }) { return .favorites }
-        guard let space = space(containing: tab) else { return nil }
-        return space.allPinned.contains { $0 === tab } ? .pinned : .tabs
+        for space in spaces {
+            if space.containsPinned(tab) { return .pinned }
+            if space.containsRegular(tab) { return .tabs }
+        }
+        return nil
     }
 
     /// A Firefox theme extension's window colour (`browser.theme`), over the user's tint and

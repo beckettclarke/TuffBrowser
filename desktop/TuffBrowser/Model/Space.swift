@@ -213,9 +213,70 @@ final class Space: Identifiable {
         }
     }
 
+    func tab(withID id: UUID) -> Tab? {
+        for item in pinnedItems {
+            switch item {
+            case .tab(let tab): if tab.id == id { return tab }
+            case .folder(let folder): if let tab = folder.tabs.first(where: { $0.id == id }) { return tab }
+            }
+        }
+        for item in tabItems {
+            switch item {
+            case .tab(let tab): if tab.id == id { return tab }
+            case .folder(let folder): if let tab = folder.tabs.first(where: { $0.id == id }) { return tab }
+            }
+        }
+        return nil
+    }
+
+    func containsPinned(_ tab: Tab) -> Bool {
+        for item in pinnedItems {
+            switch item {
+            case .tab(let t): if t === tab { return true }
+            case .folder(let f): if f.tabs.contains(where: { $0 === tab }) { return true }
+            }
+        }
+        return false
+    }
+
+    func containsRegular(_ tab: Tab) -> Bool {
+        for item in tabItems {
+            switch item {
+            case .tab(let t): if t === tab { return true }
+            case .folder(let f): if f.tabs.contains(where: { $0 === tab }) { return true }
+            }
+        }
+        return false
+    }
+
+    func containsTab(_ tab: Tab) -> Bool {
+        containsPinned(tab) || containsRegular(tab)
+    }
+
+    func forEachTab(_ body: (Tab) -> Void) {
+        for item in pinnedItems {
+            switch item {
+            case .tab(let tab): body(tab)
+            case .folder(let folder): folder.tabs.forEach(body)
+            }
+        }
+        for item in tabItems {
+            switch item {
+            case .tab(let tab): body(tab)
+            case .folder(let folder): folder.tabs.forEach(body)
+            }
+        }
+    }
+
     /// The folder holding a tab, if it is in one.
     func folder(containing tab: Tab) -> Folder? {
-        folders.first { $0.tabs.contains { $0 === tab } }
+        for item in pinnedItems {
+            if case .folder(let folder) = item, folder.tabs.contains(where: { $0 === tab }) { return folder }
+        }
+        for item in tabItems {
+            if case .folder(let folder) = item, folder.tabs.contains(where: { $0 === tab }) { return folder }
+        }
+        return nil
     }
 
     /// Whether `folder` lives in the general tab area (`tabItems`) rather than `pinnedItems`.

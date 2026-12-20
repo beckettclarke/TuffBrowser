@@ -172,12 +172,12 @@ struct MediaMiniPlayer: View {
     private var mediaTab: Tab? {
         let selected = state.selectedTab
         let onItsTab = settings.mods.mediaPlayerOnItsTab
-        if let playing = state.allTabs.first(where: { $0 !== selected && $0.isPlayingAudio }) {
+        if let playing = state.firstTab(where: { $0 !== selected && $0.isPlayingAudio }) {
             return playing
         }
         if onItsTab, let selected, selected.isPlayingAudio { return selected }
         if let pausedID = state.pausedMediaTabID,
-           let tab = state.allTabs.first(where: { $0.id == pausedID && $0.isAwake && (onItsTab || $0 !== selected) }) {
+           let tab = state.firstTab(where: { $0.id == pausedID && $0.isAwake && (onItsTab || $0 !== selected) }) {
             return tab
         }
         return nil
