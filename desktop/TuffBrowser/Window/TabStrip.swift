@@ -1124,6 +1124,8 @@ struct StripTab: View {
             : hovering
         let multiSelected = state.multiSelectedTabIDs.contains(tab.id) && !selected
         let buttonSide: CGFloat = tight ? 16 : 18
+        // A pinned tab that has left its page: hovered, its icon becomes the way back.
+        let offerReturn = hovering && section != .tabs && tab.isAwayFromHome
 
         Group {
             if iconOnly {
@@ -1133,9 +1135,13 @@ struct StripTab: View {
                     // The icon and title don't take clicks, so a press on them lands on the tile. The
                     // strip is in the title bar, and AppKit drags the window from any view there that
                     // doesn't claim the click itself, so grabbing a tab by its title moved the window.
-                    TabIcon(tab: tab, size: tight ? 14 : 15)
-                        .opacity(tab.isAwake || selected ? 1 : 0.7)
-                        .allowsHitTesting(false)
+                    if offerReturn {
+                        ReturnHomeButton(size: tight ? 14 : 15) { state.returnHome(tab) }
+                    } else {
+                        TabIcon(tab: tab, size: tight ? 14 : 15)
+                            .opacity(tab.isAwake || selected ? 1 : 0.7)
+                            .allowsHitTesting(false)
+                    }
 
                     if renaming {
                         InlineRenameField(
@@ -1244,8 +1250,12 @@ struct StripTab: View {
         let iconSize: CGFloat = tabWidth < 34 ? 14 : 15
         if selected, tabWidth >= 46 {
             HStack(spacing: 2) {
-                TabIcon(tab: tab, size: 14)
-                    .allowsHitTesting(false)
+                if hovering, section != .tabs, tab.isAwayFromHome {
+                    ReturnHomeButton(size: 14) { state.returnHome(tab) }
+                } else {
+                    TabIcon(tab: tab, size: 14)
+                        .allowsHitTesting(false)
+                }
                 Spacer(minLength: 0)
                 closeButton(size: buttonSide)
             }
@@ -1464,6 +1474,43 @@ struct TabHoverPreviewLayer: View {
     }
 }
 
+/// The arrow that stands in for a pinned tab's icon once it has left its page.
+private struct ReturnHomeGlyph: View {
+    let size: CGFloat
+    var highlighted = false
+
+    var body: some View {
+        Image(systemName: "arrow.uturn.backward")
+            .font(.system(size: size * 0.62, weight: .bold))
+            .foregroundStyle(.primary.opacity(0.8))
+            .frame(width: size + 5, height: size + 5)
+            .background(
+                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                    .fill(.primary.opacity(highlighted ? 0.12 : 0))
+            )
+            // Takes the icon's place without moving the title.
+            .frame(width: size, height: size)
+            .transition(.opacity)
+    }
+}
+
+/// `ReturnHomeGlyph` as a button of its own, for tiles where the rest of the tile selects the tab.
+private struct ReturnHomeButton: View {
+    let size: CGFloat
+    let action: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            ReturnHomeGlyph(size: size, highlighted: hovering)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(SquishButtonStyle())
+        .onHover { hovering = $0 }
+        .help("Back to Pinned Page")
+    }
+}
+
 /// A favourite or pinned tab: just its icon, in a square tile.
 struct CompactStripTab: View {
     @Environment(BrowserState.self) private var state
@@ -1476,28 +1523,37 @@ struct CompactStripTab: View {
     @State private var hovering = false
 
     var body: some View {
-        TabIcon(tab: tab, size: 15)
-            .opacity(tab.isAwake || selected ? 1 : 0.7)
-            .allowsHitTesting(false)
-            .frame(width: 36)
-            .modifier(StripTile(selected: selected, hovering: hovering))
-            .onTapGesture { state.select(tab) }
-            .onHover { hovering = $0 }
-            .animation(Motion.quick, value: hovering)
-            .animation(Motion.quick, value: selected)
-            .help(tab.displayTitle)
-            .accessibilityElement(children: .contain)
-            .accessibilityLabel(Text(tab.accessibilityDescription))
-            .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
-            .accessibilityAction { state.select(tab) }
-            .tuffContextMenu { SidebarMenus.tab(tab, section: section, state: state) }
-            .preventWindowDrag()
-            .onDrag {
-                state.beginSidebarDrag(tab: tab)
-                return NSItemProvider(object: tab.id.uuidString as NSString)
+        // The tab on screen, pinned and away from its page: hovered, a click takes it back
+        // (clicking it otherwise does nothing, since it is already showing).
+        let offerReturn = selected && section != .tabs && tab.isAwayFromHome
+        ZStack {
+            if offerReturn, hovering {
+                ReturnHomeGlyph(size: 15, highlighted: true)
+            } else {
+                TabIcon(tab: tab, size: 15)
+                    .opacity(tab.isAwake || selected ? 1 : 0.7)
             }
-            .modifier(TabDropTarget(tab: tab, section: section, space: space, folder: folder, axis: .horizontal, cornerRadius: 9))
-            .transition(.scale(scale: 0.7).combined(with: .opacity))
+        }
+        .allowsHitTesting(false)
+        .frame(width: 36)
+        .modifier(StripTile(selected: selected, hovering: hovering))
+        .onTapGesture { offerReturn ? state.returnHome(tab) : state.select(tab) }
+        .onHover { hovering = $0 }
+        .animation(Motion.quick, value: hovering)
+        .animation(Motion.quick, value: selected)
+        .help(offerReturn ? "Back to Pinned Page" : tab.displayTitle)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(Text(tab.accessibilityDescription))
+        .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
+        .accessibilityAction { state.select(tab) }
+        .tuffContextMenu { SidebarMenus.tab(tab, section: section, state: state) }
+        .preventWindowDrag()
+        .onDrag {
+            state.beginSidebarDrag(tab: tab)
+            return NSItemProvider(object: tab.id.uuidString as NSString)
+        }
+        .modifier(TabDropTarget(tab: tab, section: section, space: space, folder: folder, axis: .horizontal, cornerRadius: 9))
+        .transition(.scale(scale: 0.7).combined(with: .opacity))
     }
 }
 
