@@ -17,7 +17,10 @@ extension Tab {
     /// only says whether there was one. Falls back to that if the private call is missing.
     func find(_ query: String, forward: Bool) {
         // In reader mode it searches the article.
-        guard let webView = reader?.view ?? webView else { return }
+        guard let webView = reader?.view ?? webView else {
+            browser?.findDidReport(.idle, for: query, in: self)
+            return
+        }
         guard !query.isEmpty else {
             clearFind()
             return

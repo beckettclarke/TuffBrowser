@@ -2315,13 +2315,16 @@ final class BrowserState {
 
     /// Moves to the next (or previous) match of `findQuery` in the page or PDF on show.
     func find(forward: Bool) {
-        guard let tab = selectedTab else { return }
+        guard let tab = selectedTab else {
+            if findQuery.isEmpty, findStatus != .idle { animate(Motion.quick) { findStatus = .idle } }
+            return
+        }
         if let pdf = tab.pdf, pdf.isReady {
             if pdf.format.isPDF { pdf.nextMatch(forward: forward) }
             return
         }
         if findQuery.isEmpty {
-            findStatus = .idle
+            if findStatus != .idle { animate(Motion.quick) { findStatus = .idle } }
             tab.clearFind()
         } else {
             tab.find(findQuery, forward: forward)
@@ -2340,7 +2343,7 @@ final class BrowserState {
 
     /// A tab's find results; ignored unless they are for the tab on show and the current search.
     func findDidReport(_ status: FindStatus, for query: String, in tab: Tab?) {
-        guard let tab, tab === selectedTab, query == findQuery else { return }
+        guard let tab, tab === selectedTab, query == findQuery, status != findStatus else { return }
         animate(Motion.quick) { findStatus = status }
     }
 

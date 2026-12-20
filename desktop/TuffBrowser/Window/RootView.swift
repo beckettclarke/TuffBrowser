@@ -1076,7 +1076,7 @@ struct FindBar: View {
                 onCancel: { state.closeFind() }
             )
             .frame(width: 180, height: 20)
-            if !state.findQuery.isEmpty, let status = statusText {
+            if let status = statusText {
                 Text(status)
                     .font(.system(size: 11, weight: .medium).monospacedDigit())
                     .foregroundStyle(.secondary)
@@ -1094,7 +1094,6 @@ struct FindBar: View {
         .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(.primary.opacity(0.1), lineWidth: 0.5))
         .modifier(CardShadow(cornerRadius: 12, opacity: 0.2, radius: 10, y: 3, hollow: true))
         .onChange(of: state.findQuery) { _, _ in
-            state.findStatus = .idle
             state.find(forward: true)
         }
         // A query left from before searches the page now showing.
