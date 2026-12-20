@@ -4101,44 +4101,6 @@ enum ExtensionCompat {
           if (storage && typeof storage === 'object') {
             const syncChangeEvent = event('storage.sync.__changed');
             const origOnChanged = storage.onChanged && typeof storage.onChanged.addListener === 'function' ? storage.onChanged : null;
-            const combinedSyncWrappers = new Map();
-            const combinedNonSyncWrappers = new Map();
-            if (origOnChanged && !origOnChanged.__tuffSyncWrapped) {
-              const origAdd = origOnChanged.addListener;
-              const origRem = origOnChanged.removeListener;
-              const origHas = origOnChanged.hasListener;
-              const origHasAny = origOnChanged.hasListeners;
-              add(origOnChanged, 'addListener', (fn) => {
-                if (typeof fn !== 'function') return;
-                if (!combinedSyncWrappers.has(fn)) {
-                  const w = (changes) => { try { fn(changes, 'sync'); } catch (e) {} };
-                  combinedSyncWrappers.set(fn, w);
-                  syncChangeEvent.addListener(w);
-                }
-                if (!combinedNonSyncWrappers.has(fn)) {
-                  const nonSync = (changes, area) => { if (area !== 'sync') { try { fn(changes, area); } catch (e) {} } };
-                  combinedNonSyncWrappers.set(fn, nonSync);
-                  origAdd(nonSync);
-                }
-              });
-              if (typeof origRem === 'function') {
-                add(origOnChanged, 'removeListener', (fn) => {
-                  const w = combinedSyncWrappers.get(fn);
-                  if (w) { combinedSyncWrappers.delete(fn); syncChangeEvent.removeListener(w); }
-                  const nw = combinedNonSyncWrappers.get(fn);
-                  if (nw) { combinedNonSyncWrappers.delete(fn); return origRem(nw); }
-                  return origRem(fn);
-                });
-              }
-              if (typeof origHas === 'function') {
-                add(origOnChanged, 'hasListener', (fn) => combinedSyncWrappers.has(fn) || combinedNonSyncWrappers.has(fn) || origHas(fn));
-              }
-              if (typeof origHasAny === 'function') {
-                add(origOnChanged, 'hasListeners', () => combinedSyncWrappers.size > 0 || combinedNonSyncWrappers.size > 0 || origHasAny());
-              }
-              origOnChanged.__tuffSyncWrapped = true;
-              pins.push(origOnChanged);
-            }
 
             // Replace storage.sync with Tuff's Firefox-Sync-backed store (with one-time migration
             // from WebKit's local storage.sync, and mirroring back so content scripts see synced data).
@@ -4220,14 +4182,59 @@ enum ExtensionCompat {
               onChanged: syncChangeEvent,
             };
             add(storage, 'sync', syncedArea);
-            pins.push(syncedArea);
+            // WebKit's `storage.sync` is a read-only property, so the replacement may not take.
+            // Its own change events then stay: hiding them (they would come from Tuff's store
+            // instead) left every `storage.onChanged` listener deaf to sync changes.
+            let syncReplaced = false;
+            try { syncReplaced = storage.sync === syncedArea; } catch (e) {}
+            if (syncReplaced) {
+              pins.push(syncedArea);
+              const combinedSyncWrappers = new Map();
+              const combinedNonSyncWrappers = new Map();
+              if (origOnChanged && !origOnChanged.__tuffSyncWrapped) {
+                const origAdd = origOnChanged.addListener;
+                const origRem = origOnChanged.removeListener;
+                const origHas = origOnChanged.hasListener;
+                const origHasAny = origOnChanged.hasListeners;
+                add(origOnChanged, 'addListener', (fn) => {
+                  if (typeof fn !== 'function') return;
+                  if (!combinedSyncWrappers.has(fn)) {
+                    const w = (changes) => { try { fn(changes, 'sync'); } catch (e) {} };
+                    combinedSyncWrappers.set(fn, w);
+                    syncChangeEvent.addListener(w);
+                  }
+                  if (!combinedNonSyncWrappers.has(fn)) {
+                    const nonSync = (changes, area) => { if (area !== 'sync') { try { fn(changes, area); } catch (e) {} } };
+                    combinedNonSyncWrappers.set(fn, nonSync);
+                    origAdd(nonSync);
+                  }
+                });
+                if (typeof origRem === 'function') {
+                  add(origOnChanged, 'removeListener', (fn) => {
+                    const w = combinedSyncWrappers.get(fn);
+                    if (w) { combinedSyncWrappers.delete(fn); syncChangeEvent.removeListener(w); }
+                    const nw = combinedNonSyncWrappers.get(fn);
+                    if (nw) { combinedNonSyncWrappers.delete(fn); return origRem(nw); }
+                    return origRem(fn);
+                  });
+                }
+                if (typeof origHas === 'function') {
+                  add(origOnChanged, 'hasListener', (fn) => combinedSyncWrappers.has(fn) || combinedNonSyncWrappers.has(fn) || origHas(fn));
+                }
+                if (typeof origHasAny === 'function') {
+                  add(origOnChanged, 'hasListeners', () => combinedSyncWrappers.size > 0 || combinedNonSyncWrappers.size > 0 || origHasAny());
+                }
+                origOnChanged.__tuffSyncWrapped = true;
+                pins.push(origOnChanged);
+              }
+            }
 
             // `storage.local.onChanged` / `session` (Chrome 73+; `session` since 102): WebKit
             // only has the combined `storage.onChanged(changes, areaName)`. Extensions that listen on
             // an area (Claude's tab-group manager does it while its service worker loads) crash at
             // startup with "undefined is not an object" without it.
             if (origOnChanged) {
-              for (const areaName of ['local', 'session']) {
+              for (const areaName of syncReplaced ? ['local', 'session'] : ['local', 'session', 'sync']) {
                 let area;
                 try { area = storage[areaName]; } catch (e) {}
                 if (!area || typeof area !== 'object' || !absent(area, 'onChanged')) continue;
