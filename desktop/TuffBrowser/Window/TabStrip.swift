@@ -626,6 +626,7 @@ final class TabStripScrollController {
     private var boundsObserver: NSObjectProtocol?
     private var frameObserver: NSObjectProtocol?
     private let fadeMaskLayer = CAGradientLayer()
+    private var lastMaskState: (left: Bool, right: Bool, bounds: CGRect)?
 
     private enum GestureAxis { case horizontal, vertical }
     private var gestureAxis: GestureAxis?
@@ -665,6 +666,7 @@ final class TabStripScrollController {
             self.frameObserver = nil
         }
         self.scrollView = scrollView
+        lastMaskState = nil
         scrollView.usesPredominantAxisScrolling = false
         scrollView.verticalScrollElasticity = .none
         scrollView.horizontalScrollElasticity = .none
@@ -854,11 +856,20 @@ final class TabStripScrollController {
 
     private func updateFadeMask() {
         guard let scrollView else { return }
+        let bounds = scrollView.bounds
+        let needsMask = (fadeLeft || fadeRight) && bounds.width > 1
+        if let last = lastMaskState,
+           last.left == fadeLeft, last.right == fadeRight, last.bounds == bounds,
+           (scrollView.layer?.mask === fadeMaskLayer) == needsMask {
+            return
+        }
+        lastMaskState = (fadeLeft, fadeRight, bounds)
+
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         defer { CATransaction.commit() }
 
-        guard fadeLeft || fadeRight, scrollView.bounds.width > 1 else {
+        guard needsMask else {
             if scrollView.layer?.mask === fadeMaskLayer {
                 scrollView.layer?.mask = nil
             }
@@ -866,11 +877,11 @@ final class TabStripScrollController {
         }
 
         scrollView.wantsLayer = true
-        let width = scrollView.bounds.width
+        let width = bounds.width
         let edge = min(0.45, Double(Self.fadeWidth / width))
         let clear = NSColor.clear.cgColor
         let solid = NSColor.black.cgColor
-        fadeMaskLayer.frame = scrollView.bounds
+        fadeMaskLayer.frame = bounds
         fadeMaskLayer.startPoint = CGPoint(x: 0, y: 0.5)
         fadeMaskLayer.endPoint = CGPoint(x: 1, y: 0.5)
         if fadeLeft && fadeRight {
