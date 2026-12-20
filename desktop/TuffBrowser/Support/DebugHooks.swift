@@ -2054,6 +2054,25 @@ enum DebugHooks {
                 state.window?.endSheet(sheet, returnCode: .cancel)
             }
         case "downloads":
+            // downloads fake <name> <fraction> — a pretend running download (no transfer behind it),
+            // for looking at the downloads UI; downloads finish — marks the pretend ones finished.
+            let words = argument.split(separator: " ").map(String.init)
+            if words.first == "fake" {
+                let item = DownloadItem(filename: words.count > 1 ? words[1] : "Example.zip")
+                item.isPrivate = state.isPrivate
+                item.totalBytes = 48_000_000
+                item.fraction = words.count > 2 ? Double(words[2]) ?? 0.4 : 0.4
+                item.bytesReceived = Int64(Double(item.totalBytes) * item.fraction)
+                item.bytesPerSecond = 3_200_000
+                DownloadManager.shared.items.insert(item, at: 0)
+            } else if words.first == "finish" {
+                for item in DownloadManager.shared.items where item.state == .running && item.download == nil && item.transfer == nil {
+                    item.fraction = 1
+                    item.bytesReceived = item.totalBytes
+                    item.finishedAt = Date()
+                    item.state = .finished
+                }
+            }
             if argument == "retry", let item = DownloadManager.shared.items.first(where: { DownloadManager.shared.canRetry($0) }) {
                 log("downloads retry \(item.filename) resume=\(item.resumeData != nil)")
                 DownloadManager.shared.retry(item)
