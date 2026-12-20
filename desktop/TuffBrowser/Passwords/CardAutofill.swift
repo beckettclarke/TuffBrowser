@@ -202,6 +202,8 @@ struct CardSuggestionList: View {
     @Environment(\.accent) private var accent
     let tab: Tab
     let suggestions: CardSuggestions
+    @State private var hoveredRow: Int?
+    @State private var hoveringManage = false
 
     static var pointerInside = false
 
@@ -234,13 +236,13 @@ struct CardSuggestionList: View {
             } label: {
                 Text("Manage Cards…")
                     .font(.system(size: 12))
-                    .foregroundStyle(.primary.opacity(0.6))
+                    .foregroundStyle(.primary.opacity(hoveringManage ? 0.95 : 0.6))
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, 8)
-                    .padding(.vertical, 4)
-                    .contentShape(Rectangle())
+                    .padding(.vertical, 5)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(SuggestionRowButtonStyle(hovered: hoveringManage))
+            .onHover { hoveringManage = $0 }
         }
         .padding(5)
         .frame(width: 300)
@@ -255,22 +257,34 @@ struct CardSuggestionList: View {
         .modifier(CardShadow(cornerRadius: 11, opacity: 0.3, radius: 14, y: 6, hollow: true))
         .environment(\.colorScheme, AppSettings.shared.chromeScheme(for: state.currentTint))
         .onHover { Self.pointerInside = $0 }
-        .onDisappear { Self.pointerInside = false }
+        .onChange(of: suggestions.id) { _, _ in
+            hoveredRow = nil
+            hoveringManage = false
+        }
+        .onDisappear {
+            Self.pointerInside = false
+            hoveredRow = nil
+            hoveringManage = false
+        }
     }
 
     private func row(index: Int, title: String, detail: String, action: @escaping () -> Void) -> some View {
         let highlighted = suggestions.highlighted == index
+        let hovered = hoveredRow == index
         return Button(action: action) {
             HStack(spacing: 9) {
                 Image(systemName: "creditcard.fill")
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(highlighted ? .white : accent)
                     .frame(width: 24, height: 24)
-                    .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(highlighted ? .white.opacity(0.22) : accent.opacity(0.16)))
+                    .background(
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .fill(highlighted ? .white.opacity(0.22) : accent.opacity(hovered ? 0.24 : 0.16))
+                    )
                 VStack(alignment: .leading, spacing: 1) {
                     Text(title).font(.system(size: 12.5, weight: .medium)).lineLimit(1)
                     Text(detail).font(.system(size: 11))
-                        .foregroundStyle(highlighted ? .white.opacity(0.75) : .primary.opacity(0.5))
+                        .foregroundStyle(highlighted ? .white.opacity(0.75) : .primary.opacity(hovered ? 0.65 : 0.5))
                         .lineLimit(1)
                 }
                 Spacer(minLength: 4)
@@ -279,9 +293,14 @@ struct CardSuggestionList: View {
             .foregroundStyle(highlighted ? .white : .primary)
             .padding(.horizontal, 6)
             .padding(.vertical, 5)
-            .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(highlighted ? accent : .clear))
-            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(SuggestionRowButtonStyle(highlighted: highlighted, hovered: hovered))
+        .onHover { inside in
+            if inside {
+                hoveredRow = index
+            } else if hoveredRow == index {
+                hoveredRow = nil
+            }
+        }
     }
 }

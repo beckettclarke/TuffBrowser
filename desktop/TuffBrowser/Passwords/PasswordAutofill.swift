@@ -536,6 +536,34 @@ extension Tab {
 
 // MARK: - List
 
+/// Shared hover and press highlight for autofill suggestion rows (passwords, addresses, cards).
+struct SuggestionRowButtonStyle: ButtonStyle {
+    var highlighted = false
+    var hovered = false
+    @Environment(\.accent) private var accent
+
+    func makeBody(configuration: Configuration) -> some View {
+        let fill: Color = if highlighted {
+            accent
+        } else if configuration.isPressed {
+            .primary.opacity(0.14)
+        } else if hovered {
+            .primary.opacity(0.09)
+        } else {
+            .clear
+        }
+        configuration.label
+            .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(fill))
+            .overlay(
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(.black.opacity(highlighted && configuration.isPressed ? 0.14 : 0))
+            )
+            .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+            .animation(.easeOut(duration: Motion.duration(0.12)), value: hovered)
+            .animation(.easeOut(duration: Motion.duration(0.08)), value: configuration.isPressed)
+    }
+}
+
 /// The saved logins for the focused field, under it (or at the top of the page for a field
 /// inside a frame), as Safari shows them.
 struct PasswordSuggestionList: View {
@@ -543,6 +571,9 @@ struct PasswordSuggestionList: View {
     @Environment(\.accent) private var accent
     let tab: Tab
     let suggestions: PasswordSuggestions
+    @State private var hoveredRow: Int?
+    @State private var hoveringRelated = false
+    @State private var hoveringManage = false
 
     /// The pointer is over the list: a click on it is coming, so the page losing the keyboard
     /// doesn't close it.
@@ -576,13 +607,13 @@ struct PasswordSuggestionList: View {
                     let n = suggestions.otherOriginLogins.count
                     Text("Show \(n) from related \(n == 1 ? "site" : "sites")…")
                         .font(.system(size: 12))
-                        .foregroundStyle(.primary.opacity(0.65))
+                        .foregroundStyle(.primary.opacity(hoveringRelated ? 0.95 : 0.65))
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.horizontal, 8)
                         .padding(.vertical, 5)
-                        .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(SuggestionRowButtonStyle(hovered: hoveringRelated))
+                .onHover { hoveringRelated = $0 }
             }
             if let strong = suggestions.strongPassword {
                 row(index: suggestions.visibleLogins.count, symbol: "key.viewfinder", title: "Use Strong Password", detail: strong) {
@@ -597,13 +628,13 @@ struct PasswordSuggestionList: View {
             } label: {
                 Text("Manage Passwords…")
                     .font(.system(size: 12))
-                    .foregroundStyle(.primary.opacity(0.6))
+                    .foregroundStyle(.primary.opacity(hoveringManage ? 0.95 : 0.6))
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, 8)
-                    .padding(.vertical, 4)
-                    .contentShape(Rectangle())
+                    .padding(.vertical, 5)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(SuggestionRowButtonStyle(hovered: hoveringManage))
+            .onHover { hoveringManage = $0 }
         }
         .padding(5)
         .frame(width: 280)
@@ -618,22 +649,36 @@ struct PasswordSuggestionList: View {
         .modifier(CardShadow(cornerRadius: 11, opacity: 0.3, radius: 14, y: 6, hollow: true))
         .environment(\.colorScheme, AppSettings.shared.chromeScheme(for: state.currentTint))
         .onHover { Self.pointerInside = $0 }
-        .onDisappear { Self.pointerInside = false }
+        .onChange(of: suggestions.id) { _, _ in
+            hoveredRow = nil
+            hoveringRelated = false
+            hoveringManage = false
+        }
+        .onDisappear {
+            Self.pointerInside = false
+            hoveredRow = nil
+            hoveringRelated = false
+            hoveringManage = false
+        }
     }
 
     private func row(index: Int, symbol: String, title: String, detail: String, action: @escaping () -> Void) -> some View {
         let highlighted = suggestions.highlighted == index
+        let hovered = hoveredRow == index
         return Button(action: action) {
             HStack(spacing: 9) {
                 Image(systemName: symbol)
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(highlighted ? .white : accent)
                     .frame(width: 24, height: 24)
-                    .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(highlighted ? .white.opacity(0.22) : accent.opacity(0.16)))
+                    .background(
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .fill(highlighted ? .white.opacity(0.22) : accent.opacity(hovered ? 0.24 : 0.16))
+                    )
                 VStack(alignment: .leading, spacing: 1) {
                     Text(title).font(.system(size: 12.5, weight: .medium)).lineLimit(1)
                     Text(detail).font(.system(size: 11, design: detail.hasPrefix("••") ? .default : .monospaced))
-                        .foregroundStyle(highlighted ? .white.opacity(0.75) : .primary.opacity(0.5))
+                        .foregroundStyle(highlighted ? .white.opacity(0.75) : .primary.opacity(hovered ? 0.65 : 0.5))
                         .lineLimit(1)
                         .truncationMode(.middle)
                 }
@@ -643,9 +688,14 @@ struct PasswordSuggestionList: View {
             .foregroundStyle(highlighted ? .white : .primary)
             .padding(.horizontal, 6)
             .padding(.vertical, 5)
-            .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(highlighted ? accent : .clear))
-            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(SuggestionRowButtonStyle(highlighted: highlighted, hovered: hovered))
+        .onHover { inside in
+            if inside {
+                hoveredRow = index
+            } else if hoveredRow == index {
+                hoveredRow = nil
+            }
+        }
     }
 }
