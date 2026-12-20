@@ -1124,7 +1124,6 @@ struct StripTab: View {
             : hovering
         let multiSelected = state.multiSelectedTabIDs.contains(tab.id) && !selected
         let buttonSide: CGFloat = tight ? 16 : 18
-        let away = section != .tabs && tab.isAwayFromHome
 
         Group {
             if iconOnly {
@@ -1137,16 +1136,6 @@ struct StripTab: View {
                     TabIcon(tab: tab, size: tight ? 14 : 15)
                         .opacity(tab.isAwake || selected ? 1 : 0.7)
                         .allowsHitTesting(false)
-
-                    if away {
-                        // A pinned tab that has wandered from its page, as the sidebar's "/" shows.
-                        Text("/")
-                            .font(.system(size: 13, weight: .regular))
-                            .foregroundStyle(.primary.opacity(0.3))
-                            .fixedSize()
-                            .padding(.horizontal, tight ? -1 : -2)
-                            .allowsHitTesting(false)
-                    }
 
                     if renaming {
                         InlineRenameField(
@@ -1195,8 +1184,7 @@ struct StripTab: View {
             }
         }
         .overlay(alignment: .bottom) {
-            // With no title to sit beside, the "/" becomes a dash under the icon.
-            if away, iconOnly {
+            if section != .tabs, tab.isAwayFromHome {
                 Capsule()
                     .fill(.primary.opacity(0.45))
                     .frame(width: 14, height: 2)
@@ -1623,9 +1611,7 @@ struct StripFolder: View {
 /// its tabs inline beside it, tied together with a continuous coloured bar along the bottom.
 struct SidewaysStripFolder: View {
     static let innerGap: CGFloat = 4
-    /// Same height and corners as every other tile in the strip, so the row lines up.
-    private static let pillHeight: CGFloat = TabStrip.height
-    private static let horizontalPadding: CGFloat = 11
+    private static let pillHeight: CGFloat = 24
     private static let maxLabelWidth: CGFloat = 100
 
     @Environment(BrowserState.self) private var state
@@ -1647,7 +1633,7 @@ struct SidewaysStripFolder: View {
         let text = min(maxLabelWidth, ceil((folder.name as NSString).size(withAttributes: [.font: font]).width))
         let icon: CGFloat = folder.tintColor == nil ? 18 : 0
         let count: CGFloat = (!folder.isOpen && !folder.tabs.isEmpty) ? 18 : 0
-        return text + icon + count + horizontalPadding * 2
+        return text + icon + count + 18
     }
 
     var body: some View {
@@ -1657,33 +1643,29 @@ struct SidewaysStripFolder: View {
         HStack(spacing: innerGap) {
             headerPill(tint: tint)
             if folder.isOpen {
-                HStack(spacing: innerGap) {
-                    ForEach(visibleTabs) { tab in
-                        StripTab(
-                            tab: tab,
-                            section: section,
-                            selected: tab.id == selectedID,
-                            space: space,
-                            folder: folder,
-                            groupTint: tint,
-                            tabWidth: tabWidth
-                        )
-                        .frame(width: tabWidth)
-                        .id(tab.id)
-                    }
+                ForEach(visibleTabs) { tab in
+                    StripTab(
+                        tab: tab,
+                        section: section,
+                        selected: tab.id == selectedID,
+                        space: space,
+                        folder: folder,
+                        groupTint: tint,
+                        tabWidth: tabWidth
+                    )
+                    .frame(width: tabWidth)
+                    .id(tab.id)
                 }
-                // The line ties the group's tabs together; it starts at the first tab, since the
-                // pill is already the group's colour and is as tall as the tabs, leaving no room under it.
-                .overlay(alignment: .bottom) {
-                    if !visibleTabs.isEmpty {
-                        Capsule()
-                            .fill(groupLineColor)
-                            .frame(height: 2.5)
-                            .offset(y: 3)
-                            .allowsHitTesting(false)
-                            .transition(.opacity.combined(with: .scale(scale: 0.4, anchor: .leading)))
-                    }
-                }
+            }
+        }
+        .overlay(alignment: .bottom) {
+            if folder.isOpen, !visibleTabs.isEmpty {
+                Capsule()
+                    .fill(groupLineColor)
+                    .frame(height: 2.5)
+                    .offset(y: 3)
+                    .allowsHitTesting(false)
+                    .transition(.opacity.combined(with: .scale(scale: 0.4, anchor: .leading)))
             }
         }
     }
@@ -1695,7 +1677,7 @@ struct SidewaysStripFolder: View {
         let containsSelected = folder.tabs.contains { $0.id == selectedID }
         let isLightTint = tint.map { NSColor($0).luminance > 0.60 } ?? false
         let foreground: Color = tint != nil ? (isLightTint ? Color.black.opacity(0.84) : .white) : .primary.opacity(0.88)
-        let shape = RoundedRectangle(cornerRadius: 9, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: 7.5, style: .continuous)
 
         return HStack(spacing: 5) {
             if tint == nil, !renaming {
@@ -1724,7 +1706,7 @@ struct SidewaysStripFolder: View {
             }
         }
         .foregroundStyle(foreground)
-        .padding(.horizontal, Self.horizontalPadding)
+        .padding(.horizontal, 9)
         .frame(height: Self.pillHeight)
         .background {
             if let tint {
