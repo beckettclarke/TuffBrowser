@@ -3,7 +3,8 @@ import SwiftUI
 /// A small card in the window's bottom corner, on the sidebar's side, that follows downloads while
 /// the sidebar (and with it the downloads button) is hidden. It picks up every download that starts,
 /// stays a few seconds after they have all ended, and its close button puts it away until the next
-/// one starts. Clicking it opens the downloads page.
+/// one starts, as does swiping it toward its edge (two fingers on a trackpad, or dragging it).
+/// Clicking it opens the downloads page.
 struct DownloadToast: View {
     @Environment(BrowserState.self) private var state
     @Environment(DownloadManager.self) private var downloads
@@ -27,7 +28,7 @@ struct DownloadToast: View {
 
         ZStack {
             if show {
-                DownloadToastCard(items: items, hovering: hovering) {
+                DownloadToastCard(items: items, hovering: hovering, onRight: onRight) {
                     following.removeAll()
                 }
                 .onHover { hovering = $0 }
@@ -60,10 +61,17 @@ struct DownloadToast: View {
 private struct DownloadToastCard: View {
     @Environment(BrowserState.self) private var state
     @Environment(DownloadManager.self) private var downloads
+    @Environment(AppSettings.self) private var settings
     @Environment(\.accent) private var accent
     let items: [DownloadItem]
     let hovering: Bool
+    /// Which corner it's in: swiping toward that edge puts it away.
+    let onRight: Bool
     let dismiss: () -> Void
+    @State private var swipe = ToastSwipe()
+
+    /// +1 toward the right edge, -1 toward the left: the way a swipe puts the card away.
+    private var edge: CGFloat { onRight ? 1 : -1 }
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
@@ -105,6 +113,22 @@ private struct DownloadToastCard: View {
         .overlay(shape.strokeBorder(.primary.opacity(0.12), lineWidth: 1))
         .modifier(CardShadow(cornerRadius: 12, opacity: 0.28, radius: 14, y: 4))
         .contentShape(shape)
+        // Where it sits before any swipe moves it (the window's content is this SwiftUI view, so
+        // global is the window's, from the top left).
+        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { swipe.frame = $0 }
+        // Follows the swipe toward its edge, and resists one the other way.
+        .offset(x: swipe.distance * edge > 0 ? swipe.distance : swipe.distance / 4)
+        .opacity(1 - min(0.6, max(0, swipe.distance * edge) / 300))
+        .gesture(
+            DragGesture(minimumDistance: 4, coordinateSpace: .global)
+                .onChanged { swipe.distance = $0.translation.width }
+                .onEnded { settle(predicted: $0.predictedEndTranslation.width) }
+        )
+        .onAppear {
+            swipe.settle = { [self] predicted in settle(predicted: predicted) }
+            swipe.start(in: state.window)
+        }
+        .onDisappear { swipe.stop() }
         .onTapGesture {
             dismiss()
             state.showDownloadsPage()
@@ -112,6 +136,21 @@ private struct DownloadToastCard: View {
         .help("Show Downloads")
         .accessibilityElement(children: .contain)
         .accessibilityLabel(Text("Downloads"))
+    }
+
+    /// The end of a swipe: far or fast enough toward the edge, the card slides off and is
+    /// dismissed; otherwise it springs back.
+    private func settle(predicted: CGFloat) {
+        guard predicted * edge > 90 || swipe.distance * edge > 60 else {
+            withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) { swipe.distance = 0 }
+            return
+        }
+        guard settings.animationsEnabled else { dismiss(); return }
+        withAnimation(.easeOut(duration: 0.18)) {
+            swipe.distance = edge * 380
+        } completion: {
+            dismiss()
+        }
     }
 
     // MARK: What it says
@@ -182,5 +221,90 @@ private struct DownloadToastCard: View {
         }
         .frame(width: 26, height: 26)
         .padding(2)
+    }
+}
+
+/// A two-finger swipe across the download card. Trackpad scrolls go to whatever is under the
+/// pointer, so a window-wide monitor watches for one that starts over the card and is mostly
+/// sideways, moves the card with it, and keeps those events (and their momentum) from the page.
+/// The monitor holds on to this until `stop()` has removed it.
+@Observable
+private final class ToastSwipe {
+    /// How far the card has been swiped, in points (negative is left).
+    var distance: CGFloat = 0
+    /// The card's frame in the window, top-left origin: a swipe must start over it.
+    @ObservationIgnored var frame: CGRect = .zero
+    /// Called with where the swipe was heading when the fingers lift.
+    @ObservationIgnored var settle: ((CGFloat) -> Void)?
+    @ObservationIgnored private var monitor: Any?
+    @ObservationIgnored private var tracking = Tracking.idle
+    @ObservationIgnored private var lastStep: CGFloat = 0
+    /// The card has gone, but the momentum of the swipe that sent it away is still arriving.
+    @ObservationIgnored private var draining = false
+
+    private enum Tracking { case idle, undecided, sideways, ignoring }
+
+    func start(in window: NSWindow?) {
+        guard monitor == nil else { return }
+        monitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [self, weak window] event in
+            guard event.window === window else { return event }
+            return handle(event) ? nil : event
+        }
+    }
+
+    /// Stops watching: now, or once the swipe's momentum has run out (so it doesn't scroll the
+    /// page the card was over).
+    func stop() {
+        guard monitor != nil else { return }
+        settle = nil
+        guard tracking == .sideways else { remove(); return }
+        draining = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [self] in remove() }
+    }
+
+    private func remove() {
+        if let monitor { NSEvent.removeMonitor(monitor) }
+        monitor = nil
+    }
+
+    private func startsOverCard(_ event: NSEvent) -> Bool {
+        guard let height = event.window?.contentView?.bounds.height else { return false }
+        let point = event.locationInWindow
+        return frame.contains(CGPoint(x: point.x, y: height - point.y))
+    }
+
+    /// Whether the event was the card's.
+    private func handle(_ event: NSEvent) -> Bool {
+        // A mouse wheel has no phases: not a swipe.
+        if event.phase.isEmpty {
+            guard !event.momentumPhase.isEmpty, tracking == .sideways else { return false }
+            // The momentum after a swipe of the card is the card's too.
+            if draining, event.momentumPhase.contains(.ended) || event.momentumPhase.contains(.cancelled) { remove() }
+            return true
+        }
+        if draining {
+            // Fingers down again: a new gesture, for the page.
+            remove()
+            return false
+        }
+        if event.phase.contains(.mayBegin) { tracking = .idle }
+        if event.phase.contains(.began) {
+            tracking = startsOverCard(event) ? .undecided : .ignoring
+            lastStep = 0
+        }
+        if tracking == .undecided, abs(event.scrollingDeltaX) + abs(event.scrollingDeltaY) > 0 {
+            tracking = abs(event.scrollingDeltaX) > abs(event.scrollingDeltaY) ? .sideways : .ignoring
+        }
+        guard tracking == .sideways else { return false }
+        if event.phase.contains(.changed) {
+            // With natural scrolling the deltas already follow the fingers.
+            let dx = event.scrollingDeltaX * (event.isDirectionInvertedFromDevice ? 1 : -1)
+            distance += dx
+            lastStep = dx
+        }
+        if event.phase.contains(.ended) || event.phase.contains(.cancelled) {
+            settle?(distance + lastStep * 8)
+        }
+        return true
     }
 }
