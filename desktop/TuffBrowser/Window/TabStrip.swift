@@ -1645,29 +1645,33 @@ struct SidewaysStripFolder: View {
         HStack(spacing: innerGap) {
             headerPill(tint: tint)
             if folder.isOpen {
-                ForEach(visibleTabs) { tab in
-                    StripTab(
-                        tab: tab,
-                        section: section,
-                        selected: tab.id == selectedID,
-                        space: space,
-                        folder: folder,
-                        groupTint: tint,
-                        tabWidth: tabWidth
-                    )
-                    .frame(width: tabWidth)
-                    .id(tab.id)
+                HStack(spacing: innerGap) {
+                    ForEach(visibleTabs) { tab in
+                        StripTab(
+                            tab: tab,
+                            section: section,
+                            selected: tab.id == selectedID,
+                            space: space,
+                            folder: folder,
+                            groupTint: tint,
+                            tabWidth: tabWidth
+                        )
+                        .frame(width: tabWidth)
+                        .id(tab.id)
+                    }
                 }
-            }
-        }
-        .overlay(alignment: .bottom) {
-            if folder.isOpen, !visibleTabs.isEmpty {
-                Capsule()
-                    .fill(groupLineColor)
-                    .frame(height: 2.5)
-                    .offset(y: 3)
-                    .allowsHitTesting(false)
-                    .transition(.opacity.combined(with: .scale(scale: 0.4, anchor: .leading)))
+                // The line ties the group's tabs together; it starts at the first tab, since the
+                // pill is already the group's colour and is as tall as the tabs, leaving no room under it.
+                .overlay(alignment: .bottom) {
+                    if !visibleTabs.isEmpty {
+                        Capsule()
+                            .fill(groupLineColor)
+                            .frame(height: 2.5)
+                            .offset(y: 3)
+                            .allowsHitTesting(false)
+                            .transition(.opacity.combined(with: .scale(scale: 0.4, anchor: .leading)))
+                    }
+                }
             }
         }
     }
