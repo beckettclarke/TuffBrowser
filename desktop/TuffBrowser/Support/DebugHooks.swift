@@ -1378,6 +1378,18 @@ enum DebugHooks {
                 run(rest2)
             }
             return
+        case "extreload":
+            // extreload <index> [memory] — reloads that extension as Settings does, or as the
+            // memory monitor recycles one (`memory`).
+            let words = argument.split(separator: " ").map(String.init)
+            let records = ExtensionManager.shared.records
+            if let i = words.first.flatMap(Int.init), records.indices.contains(i) {
+                if words.dropFirst().first == "memory" {
+                    ExtensionManager.shared.recycleForMemory(id: records[i].id, footprintMB: 0)
+                } else {
+                    ExtensionManager.shared.reload(id: records[i].id)
+                }
+            }
         case "extensions":
             for record in ExtensionManager.shared.records {
                 let context = ExtensionManager.shared.contexts[record.id]
