@@ -201,6 +201,10 @@ Examples:
 - `Model/Bookmarks.swift`: `BookmarkStore` keeps each profile's bookmarks (folders nest) in
   `bookmarks.json`; Incognito windows use the main window's. The `BrowserState` extension there has
   the actions (⇧⌘D bookmark / edit, open, edit, delete), all through `Prompt`.
+- "Same bookmarks in every profile" (Settings → Spaces & Profiles, `BookmarkStore.setShared`) keeps one
+  list under `BookmarkStore.sharedKey` in place of the profiles'; the file decides the mode, so there's
+  no separate setting. Callers still pass their profile and the store maps it. Turning it on merges every
+  profile's (main window's profile first, kept as it was); turning it off gives each profile a copy.
 - The bar (`Window/BookmarksBar.swift`) and the address bar's star exist only in the horizontal
   layout (`settings.tabs.showBookmarksBar`, ⇧⌘B, off by default). The vertical layout shows no
   bookmarks UI: the Bookmarks menu (`App/BookmarksMenu.swift`) and command bar results find them.

@@ -1111,6 +1111,28 @@ struct SpacesPage: View {
     @Environment(BrowserState.self) private var state
     @Environment(SettingsRouter.self) private var router: SettingsRouter?
 
+    /// Shares bookmarks between profiles, or gives each its own again. When more than one
+    /// profile has bookmarks, asks first: they're put together, which turning it off doesn't undo.
+    @MainActor
+    private func setSharedBookmarks(_ on: Bool) async {
+        let main = BrowserState.shared
+        // The main window's profile first, so its bookmarks keep their order at the top.
+        let profiles = [main.currentProfile.id] + main.profiles.map(\.id).filter { $0 != main.currentProfile.id }
+        let store = BookmarkStore.shared
+        if on, store.profilesWithBookmarks(among: profiles) > 1 {
+            let confirmed = await PromptPresenter.present(Prompt(
+                host: .settings,
+                symbol: "star.fill",
+                symbolColor: .systemYellow,
+                title: "Use the same bookmarks in every profile?",
+                message: "Every profile’s bookmarks are put together into one set. A page bookmarked in more than one profile is kept once, and folders with the same name are joined. Turning this off later gives each profile a copy of the combined set.",
+                confirmTitle: "Combine Bookmarks"
+            ))
+            guard confirmed else { return }
+        }
+        withAnimation(Motion.snappy) { store.setShared(on, profiles: profiles) }
+    }
+
     private var normalWindows: [BrowserState] {
         let windows = BrowserState.normalWindows
         return windows.isEmpty ? [state] : windows
@@ -1151,11 +1173,16 @@ struct SpacesPage: View {
             }
             SettingsGroup(
                 title: "Profiles",
-                footer: "Every space belongs to a profile. Spaces on the same profile share cookies, sign-ins and the favourites at the top of the sidebar; each profile signs in to sites separately. Extensions can be limited to a profile in Extensions."
+                footer: "Every space belongs to a profile. Spaces on the same profile share cookies, sign-ins, bookmarks and the favourites at the top of the sidebar; each profile signs in to sites separately. Extensions can be limited to a profile in Extensions."
             ) {
                 ForEach(state.profiles) { profile in
                     ProfileSettingsRow(profile: profile)
                 }
+                SwitchRow(
+                    title: "Same bookmarks in every profile",
+                    detail: "Every profile shows and changes one set of bookmarks. Turned off, each profile keeps its own copy.",
+                    isOn: Binding(get: { BookmarkStore.shared.isShared }, set: { on in Task { await setSharedBookmarks(on) } })
+                )
             }
             HStack {
                 Spacer()

@@ -68,13 +68,30 @@ extension Bookmark {
 }
 
 /// Each profile's bookmarks, in the order of the bookmarks bar, persisted as JSON. Incognito
-/// windows use the main window's (as in Chrome).
+/// windows use the main window's (as in Chrome). With "Same bookmarks in every profile" on
+/// (Settings → Spaces & Profiles) there is one list, under `sharedKey`, and every profile reads
+/// and changes that one: callers keep passing their profile and the store maps it.
 @Observable
 final class BookmarkStore {
     static let shared = BookmarkStore()
 
-    /// The bookmarks bar of each profile, by profile ID.
+    /// The bookmarks bar of each profile, by profile ID, or just the one under `sharedKey`.
     private(set) var lists: [UUID: [Bookmark]] = [:]
+
+    /// Where the bookmarks every profile shares are kept, in place of a profile ID.
+    static let sharedKey = UUID(uuidString: "B00C3A4D-5A4E-4D00-8000-000000000000")!
+
+    /// Every profile has the same bookmarks. Decided by the file itself (a list under
+    /// `sharedKey`), so the setting and the bookmarks can never disagree.
+    var isShared: Bool { lists[Self.sharedKey] != nil }
+
+    /// The bookmarks a profile sees in a set of lists (this store's, or a snapshot of them).
+    static func list(in lists: [UUID: [Bookmark]], for profile: UUID) -> [Bookmark] {
+        lists[sharedKey] ?? lists[profile] ?? []
+    }
+
+    /// The list a profile reads and changes.
+    private func key(_ profile: UUID) -> UUID { isShared ? Self.sharedKey : profile }
     @ObservationIgnored private let file: URL
     @ObservationIgnored private let saver = Debouncer(delay: 1)
     @ObservationIgnored private let writer = HistoryWriter(label: "tuff.bookmarks-save")
@@ -164,15 +181,17 @@ final class BookmarkStore {
         saver.cancel()
     }
 
-    func items(for profile: UUID) -> [Bookmark] { lists[profile] ?? [] }
+    func items(for profile: UUID) -> [Bookmark] { Self.list(in: lists, for: profile) }
 
     /// The bookmark for this page, wherever it is.
     func bookmark(for url: URL, profile: UUID) -> Bookmark? {
+        let profile = key(profile)
         _ = lists[profile]
         return indexByProfile[profile]?.byMatchKey[Bookmark.matchKey(url)]
     }
 
     func bookmark(withID id: UUID, profile: UUID) -> Bookmark? {
+        let profile = key(profile)
         _ = lists[profile]
         return indexByProfile[profile]?.byID[id]
     }
@@ -185,6 +204,7 @@ final class BookmarkStore {
         guard !rawWords.isEmpty else { return [] }
         let needles = rawWords.map(ByteNeedle.init)
         let firstNeedle = needles[0]
+        let profile = key(profile)
         _ = lists[profile]
         guard let pages = indexByProfile[profile]?.pages, !pages.isEmpty else { return [] }
 
@@ -298,8 +318,10 @@ final class BookmarkStore {
         }
     }
 
-    /// A deleted profile's bookmarks join the end of the profile its spaces went to.
+    /// A deleted profile's bookmarks join the end of the profile its spaces went to (nothing to
+    /// do when every profile shares them).
     func moveAll(from old: UUID, to new: UUID) {
+        guard !isShared else { return }
         guard let moving = lists[old], !moving.isEmpty else {
             lists[old] = nil
             rebuildIndex(for: old)
@@ -315,6 +337,7 @@ final class BookmarkStore {
     /// Replaces a profile's bookmarks with what sync merged.
     func replaceAll(_ list: [Bookmark], profile: UUID) {
         guard list != items(for: profile) else { return }
+        let profile = key(profile)
         lists[profile] = list
         rebuildIndex(for: profile)
         scheduleSave(bulk: true)
@@ -335,9 +358,91 @@ final class BookmarkStore {
         var list = items(for: profile)
         body(&list)
         guard list != items(for: profile) else { return }
+        let profile = key(profile)
         lists[profile] = list
         if urlsChanged { rebuildIndex(for: profile) } else { refreshIDIndex(for: profile) }
         scheduleSave()
+    }
+
+    // MARK: Sharing between profiles
+
+    /// Turns "Same bookmarks in every profile" on or off. On: every profile's bookmarks become one
+    /// set, `profiles`' in that order (the first exactly as it was); a page another profile already
+    /// has isn't added twice, and a folder with the same name at the same place takes the new
+    /// pages. Off: each of `profiles` starts with its own copy of the shared set.
+    func setShared(_ on: Bool, profiles: [UUID]) {
+        guard on != isShared, !profiles.isEmpty else { return }
+        if on {
+            let others = lists.keys.filter { !profiles.contains($0) }.sorted { $0.uuidString < $1.uuidString }
+            var merged: [Bookmark] = []
+            var usedIDs = Set<UUID>()
+            for profile in profiles + others {
+                guard let list = lists[profile], !list.isEmpty else { continue }
+                var known = Set<String>()
+                Self.collectPages(merged, into: &known)
+                Self.merge(list, into: &merged, known: known, usedIDs: &usedIDs)
+            }
+            lists = [Self.sharedKey: merged]
+        } else {
+            let list = lists[Self.sharedKey] ?? []
+            lists = Dictionary(uniqueKeysWithValues: profiles.map { ($0, list) })
+        }
+        indexByProfile = [:]
+        for key in lists.keys { rebuildIndex(for: key) }
+        scheduleSave(bulk: true)
+    }
+
+    /// How many profiles have bookmarks of their own (sharing them would put those together).
+    func profilesWithBookmarks(among profiles: [UUID]) -> Int {
+        isShared ? 0 : profiles.filter { !(lists[$0] ?? []).isEmpty }.count
+    }
+
+    private static func collectPages(_ items: [Bookmark], into keys: inout Set<String>) {
+        for item in items {
+            if let url = item.url { keys.insert(Bookmark.matchKey(url)) }
+            collectPages(item.children, into: &keys)
+        }
+    }
+
+    /// Adds `items` to `target`, leaving out pages in `known`. A level that starts empty is
+    /// copied as it is (separators too); into one that has bookmarks, folders join the folder of
+    /// the same name. Every bookmark keeps its ID unless the merged set already uses it (profiles
+    /// that were once shared hold copies with the same IDs).
+    private static func merge(_ items: [Bookmark], into target: inout [Bookmark], known: Set<String>, usedIDs: inout Set<UUID>) {
+        let copying = target.isEmpty
+        func claim(_ item: Bookmark) -> Bookmark {
+            var item = item
+            if !usedIDs.insert(item.id).inserted {
+                item.id = UUID()
+                usedIDs.insert(item.id)
+            }
+            return item
+        }
+        for item in items {
+            if item.isSeparator {
+                if copying { target.append(claim(item)) }
+                continue
+            }
+            if let url = item.url {
+                guard !known.contains(Bookmark.matchKey(url)) else { continue }
+                target.append(claim(item))
+                continue
+            }
+            if !copying, let index = target.firstIndex(where: {
+                $0.isFolder && $0.title.trimmed.caseInsensitiveCompare(item.title.trimmed) == .orderedSame
+            }) {
+                let before = target[index].children
+                merge(item.children, into: &target[index].children, known: known, usedIDs: &usedIDs)
+                if target[index].children != before { target[index].dateGroupModified = Date() }
+                continue
+            }
+            var folder = item
+            folder.children = []
+            folder = claim(folder)
+            merge(item.children, into: &folder.children, known: known, usedIDs: &usedIDs)
+            // A folder whose pages were all there already isn't made again.
+            if !folder.children.isEmpty || item.children.isEmpty { target.append(folder) }
+        }
     }
 
     // MARK: Tree helpers

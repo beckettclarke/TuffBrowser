@@ -282,7 +282,8 @@ final class ExtensionBookmarks {
         let lists = store.lists
         defer { snapshots = lists }
         guard let profile = BrowserState.shared.bookmarksProfileID, ExtensionEventPush.shared.isListening(to: Self.events) else { return }
-        let old = Self.flatten(snapshots[profile] ?? []), new = Self.flatten(lists[profile] ?? [])
+        let old = Self.flatten(BookmarkStore.list(in: snapshots, for: profile))
+        let new = Self.flatten(BookmarkStore.list(in: lists, for: profile))
         let push = ExtensionEventPush.shared
         // One change on its own isn't worth an import; a sync that brought in several is.
         let importing = bulk && Self.changeCount(old: old, new: new) > 1

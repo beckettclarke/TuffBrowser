@@ -254,6 +254,7 @@ enum SettingsSearch {
         // Spaces & Profiles
         .group("Spaces", .spaces, named: "Spaces", "workspace rename reorder icon colour delete add new"),
         .group("Profiles", .spaces, named: "Profiles", "cookies sign-ins accounts separate logins new"),
+        .row("Same bookmarks in every profile", .spaces, in: "Profiles", "bookmarks shared share all profiles same common one set"),
 
         // Search
         .row("Search engine", .search, in: nil, "google duckduckgo bing kagi ecosia default"),

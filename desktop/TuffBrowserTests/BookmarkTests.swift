@@ -75,6 +75,56 @@ final class BookmarkTests: XCTestCase {
         XCTAssertTrue(reloaded.items(for: other).isEmpty)
     }
 
+    func testSharingBetweenProfiles() {
+        let store = BookmarkStore(file: file)
+        let other = UUID()
+        let a = store.add(url: URL(string: "https://a.example")!, title: "A", profile: profile)
+        let work = store.addFolder(named: "Work", profile: profile)
+        store.add(url: URL(string: "https://w1.example")!, title: "W1", profile: profile, into: work.id)
+        store.add(url: URL(string: "https://a.example/")!, title: "A again", profile: other)
+        let otherWork = store.addFolder(named: "work", profile: other)
+        store.add(url: URL(string: "https://w2.example")!, title: "W2", profile: other, into: otherWork.id)
+        store.add(url: URL(string: "https://b.example")!, title: "B", profile: other)
+        XCTAssertEqual(store.profilesWithBookmarks(among: [profile, other]), 2)
+
+        // On: one set, the first profile's as it was, the other's pages added once, folders joined.
+        store.setShared(true, profiles: [profile, other])
+        XCTAssertTrue(store.isShared)
+        XCTAssertEqual(store.items(for: profile).map(\.title), ["A", "Work", "B"])
+        XCTAssertEqual(store.items(for: other), store.items(for: profile))
+        XCTAssertEqual(store.items(for: profile)[1].children.map(\.title), ["W1", "W2"])
+        XCTAssertEqual(store.items(for: profile).first?.id, a.id)
+
+        // A change in one profile shows in every other, even one made later.
+        let later = UUID()
+        store.add(url: URL(string: "https://c.example")!, title: "C", profile: other)
+        XCTAssertNotNil(store.bookmark(for: URL(string: "https://c.example")!, profile: later))
+        XCTAssertEqual(store.search("c.example", limit: 5, profile: profile).map(\.title), ["C"])
+        store.moveAll(from: other, to: profile)
+        XCTAssertEqual(store.items(for: later).count, 4)
+
+        store.saveNow(synchronously: true)
+        let reloaded = BookmarkStore(file: file)
+        XCTAssertTrue(reloaded.isShared)
+        XCTAssertEqual(reloaded.items(for: UUID()).map(\.title), ["A", "Work", "B", "C"])
+
+        // Off: each profile keeps its own copy, changed on its own from then on.
+        reloaded.setShared(false, profiles: [profile, other])
+        XCTAssertFalse(reloaded.isShared)
+        reloaded.remove(a.id, profile: other)
+        XCTAssertEqual(reloaded.items(for: profile).map(\.title), ["A", "Work", "B", "C"])
+        XCTAssertEqual(reloaded.items(for: other).map(\.title), ["Work", "B", "C"])
+
+        // On again: the copies don't come back twice, and no two bookmarks share an ID.
+        reloaded.update(reloaded.items(for: other)[0].id, title: "Job", url: nil, profile: other)
+        reloaded.setShared(true, profiles: [profile, other])
+        let titles = reloaded.items(for: profile).map(\.title)
+        XCTAssertEqual(titles, ["A", "Work", "B", "C"])
+        func ids(_ items: [Bookmark]) -> [UUID] { items.flatMap { [$0.id] + ids($0.children) } }
+        let all = ids(reloaded.items(for: profile))
+        XCTAssertEqual(Set(all).count, all.count)
+    }
+
     func testWhatCanBeSaved() {
         XCTAssertTrue(Bookmark.canSave(URL(string: "https://example.com")))
         XCTAssertFalse(Bookmark.canSave(URL(string: "about:blank")))
