@@ -1380,6 +1380,8 @@ final class ExtensionAPIBridge {
                 // Straight away, unless the extension listens for onUpdateAvailable.
                 if !self.extensions.offerUpdate(record, version: latest) { self.extensions.updateFromStore(id: record.id) }
             }
+        case ("runtime", "installReason"):
+            finish(extensions.installReasons[context.uniqueIdentifier])
         case ("runtime", "installWaitingUpdate"):
             finish(extensions.installWaitingUpdate(id: context.uniqueIdentifier))
         case ("runtime", "packageStat"):

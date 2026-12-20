@@ -117,6 +117,11 @@ final class ExtensionManager: NSObject {
     @ObservationIgnored private var started = false
     /// Extensions whose `load` is in flight.
     @ObservationIgnored private var loading: Set<String> = []
+    /// What `runtime.onInstalled` should say for an extension's current load, when it was
+    /// installed or updated (`["reason": "install"]`, or `"update"` with `previousVersion`).
+    /// Absent for every other load (launch, Reload, recycling, switching it on, a space change):
+    /// WebKit still says "install" for those, and the shim asks here (`runtime.installReason`).
+    @ObservationIgnored private(set) var installReasons: [String: [String: Any]] = [:]
     /// Extensions whose background pages wait until after the first page finishes loading.
     @ObservationIgnored private var deferredBackgroundIDs: Set<String> = []
     @ObservationIgnored private var firstPageFinished = false
@@ -416,6 +421,7 @@ final class ExtensionManager: NSObject {
         guard contexts[record.id] == nil, !loading.contains(record.id) else { return InstallError.busy }
         loading.insert(record.id)
         defer { loading.remove(record.id) }
+        if !firstInstall, !checkingUpdate { installReasons[record.id] = nil }
         do {
             if record.isStaticTheme {
                 let folder = directory(for: record)
@@ -1280,6 +1286,9 @@ final class ExtensionManager: NSObject {
                 saveRecords()
             }
             loading.remove(id)
+            var reason: [String: Any] = ["reason": isUpdate ? "update" : "install"]
+            if isUpdate, let previous = existing?.version, !previous.isEmpty { reason["previousVersion"] = previous }
+            installReasons[id] = reason
             if let error = await load(record, reloaded: isUpdate, firstInstall: !isUpdate, checkingUpdate: isUpdate) { throw error }
             guard records.contains(where: { $0.id == id }) else { throw InstallError.cancelled }
             replacement?.commit()

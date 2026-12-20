@@ -3149,6 +3149,23 @@ enum ExtensionCompat {
           }
           // WebKit doesn't fire runtime.onInstalled when an extension is first added, so Tuff sends
           // it as well. Each listener hears it once in a worker's life, from whichever comes first.
+          // WebKit does fire it, saying "install", every other time Tuff loads the extension while
+          // the app runs (Reload, recycling it for memory, switching it back on, a space change),
+          // and extensions then behave as if newly installed: Dark Reader opened its help page and
+          // injected its page scripts again each time. Tuff knows whether it really was installed or
+          // updated; for the other loads the extension hears "update" from the version it has, as
+          // Chrome says when an extension is reloaded.
+          const webkitInstalled = (deliver) => (details) => {
+            if (!details || details.reason !== 'install') return deliver(details);
+            call('runtime', 'installReason', {}).then((real) => {
+              if (real && real.reason === 'install') return deliver(details);
+              if (real && real.reason === 'update') return deliver(Object.assign({}, details, real));
+              let version = '';
+              try { version = root.runtime.getManifest().version; } catch (e) {}
+              deliver(Object.assign({}, details, { reason: 'update', previousVersion: version }));
+            }, () => deliver(details));
+            return undefined;
+          };
           let installed;
           try { installed = root.runtime.onInstalled; } catch (e) {}
           if (installed && typeof installed.addListener === 'function' && !installed.__tuff) {
@@ -3163,16 +3180,17 @@ enum ExtensionCompat {
                 heard = true;
                 return fn(details);
               };
-              once.set(fn, wrapper);
-              addListener(wrapper, ...rest);
+              const native = webkitInstalled(wrapper);
+              once.set(fn, { wrapper, native });
+              addListener(native, ...rest);
               ours.addListener(wrapper);
             });
             add(installed, 'removeListener', (fn) => {
-              const wrapper = once.get(fn);
-              if (!wrapper) return removeListener(fn);
+              const entry = once.get(fn);
+              if (!entry) return removeListener(fn);
               once.delete(fn);
-              ours.removeListener(wrapper);
-              return removeListener(wrapper);
+              ours.removeListener(entry.wrapper);
+              return removeListener(entry.native);
             });
             add(installed, 'hasListener', (fn) => once.has(fn) || hasListener(fn));
             add(installed, '__tuff', true);
