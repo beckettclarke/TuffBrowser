@@ -365,24 +365,27 @@ enum GenericHiding {
           lookUp(lower);
         };
         const id = (value) => { if (value) check('#' + value); };
-        // Every element with a class, an id or a link. While the document loads the parser only
-        // adds at the end, so a look then takes up where the last one stopped (`all` false);
-        // what a script put in out of order is found by the next full one. Returns how long it
+        // Every element with a class, an id or a link. Uses one live collection instead of three
+        // full-DOM `querySelectorAll` walks per animation frame: while the document loads the
+        // parser only adds at the end, so `all` false scans only newly-added elements in O(new);
+        // what a script put in out of order is found by the next full pass. Returns how long it
         // took, which sets how soon the next may run (`poll`).
-        let doneClasses = 0, doneIDs = 0, doneLinks = 0;
+        const elements = doc.getElementsByTagName('*');
+        let done = 0;
         const sweep = (all) => {
           const began = performance.now();
-          let list = doc.querySelectorAll('[class]'), n = list.length;
-          for (let i = all || n < doneClasses ? 0 : doneClasses; i < n; i++) classes(list[i].getAttribute('class'));
-          doneClasses = n;
-          list = doc.querySelectorAll('[id]');
-          n = list.length;
-          for (let i = all || n < doneIDs ? 0 : doneIDs; i < n; i++) id(list[i].getAttribute('id'));
-          doneIDs = n;
-          list = doc.querySelectorAll('[href]');
-          n = list.length;
-          for (let i = all || n < doneLinks ? 0 : doneLinks; i < n; i++) link(list[i].getAttribute('href'));
-          doneLinks = n;
+          const n = elements.length;
+          for (let i = all || n < done ? 0 : done; i < n; i++) {
+            const el = elements[i];
+            if (!el.hasAttributes()) continue;
+            const cls = el.getAttribute('class');
+            if (cls) classes(cls);
+            const idVal = el.getAttribute('id');
+            if (idVal) id(idVal);
+            const href = el.getAttribute('href');
+            if (href) link(href);
+          }
+          done = n;
           return performance.now() - began;
         };
         // Each batch of rules is a style sheet of its own: WebKit takes a sheet added at the end
@@ -439,7 +442,6 @@ enum GenericHiding {
         // sweep every few seconds whatever happens, for a class set on an element already there.
         // A sweep of a very large page takes a few milliseconds, so they are spaced to stay
         // under a hundredth of the page's time.
-        const elements = doc.getElementsByTagName('*');
         let count = -1, swept = 0, every = 4000, cost = 0, hurried = false, watching = false;
         const poll = () => {
           timer = 0;
