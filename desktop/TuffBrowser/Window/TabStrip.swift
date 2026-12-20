@@ -1124,6 +1124,7 @@ struct StripTab: View {
             : hovering
         let multiSelected = state.multiSelectedTabIDs.contains(tab.id) && !selected
         let buttonSide: CGFloat = tight ? 16 : 18
+        let away = section != .tabs && tab.isAwayFromHome
 
         Group {
             if iconOnly {
@@ -1136,6 +1137,16 @@ struct StripTab: View {
                     TabIcon(tab: tab, size: tight ? 14 : 15)
                         .opacity(tab.isAwake || selected ? 1 : 0.7)
                         .allowsHitTesting(false)
+
+                    if away {
+                        // A pinned tab that has wandered from its page, as the sidebar's "/" shows.
+                        Text("/")
+                            .font(.system(size: 13, weight: .regular))
+                            .foregroundStyle(.primary.opacity(0.3))
+                            .fixedSize()
+                            .padding(.horizontal, tight ? -1 : -2)
+                            .allowsHitTesting(false)
+                    }
 
                     if renaming {
                         InlineRenameField(
@@ -1184,7 +1195,8 @@ struct StripTab: View {
             }
         }
         .overlay(alignment: .bottom) {
-            if section != .tabs, tab.isAwayFromHome {
+            // With no title to sit beside, the "/" becomes a dash under the icon.
+            if away, iconOnly {
                 Capsule()
                     .fill(.primary.opacity(0.45))
                     .frame(width: 14, height: 2)
