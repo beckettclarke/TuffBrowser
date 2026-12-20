@@ -1740,6 +1740,11 @@ enum DebugHooks {
             } else {
                 state.pageMenuVisible = argument != "off"
             }
+        case "pagemenutip":
+            // pagemenutip <n> — shows the open page menu's tip for its nth tile (top to bottom, left to right).
+            MainActor.assumeIsolated {
+                log("pagemenutip " + (PageMenuTip.live?.debugShow(Int(argument) ?? 0) ?? "none"))
+            }
         case "readersnap":
             // readersnap <path> — reader mode's article as WebKit draws it (works with the screen locked).
             let rest2 = rest

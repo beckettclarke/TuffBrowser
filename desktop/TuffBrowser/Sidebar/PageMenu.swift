@@ -15,6 +15,8 @@ struct PageMenu: View {
 
     enum Page { case main, screenshot, site }
     @State private var page: Page = .main
+    /// The tile tip being shown: `.help` tooltips never show in a popover.
+    @State private var tip = PageMenuTip()
 
     /// Wider as the toolbar's menu, so its rows ("New Incognito Window  ⇧⌘N") fit.
     private var width: CGFloat { kind == .toolbar ? 268 : 248 }
@@ -38,6 +40,7 @@ struct PageMenu: View {
         .padding(12)
         .frame(width: width)
         .clipped()
+        .onChange(of: page) { tip.clear() }
         .onAppear {
             page = Self.openOn
             Self.openOn = .main
@@ -67,6 +70,9 @@ struct PageMenu: View {
                 ToolbarMenuRows(close: closeThen)
             }
         }
+        .coordinateSpace(.named(PageMenuTip.space))
+        .overlay { PageMenuTipBubble(tip: tip) }
+        .environment(tip)
     }
 
     private func pageActions(tab: Tab?, canCapture: Bool, tileWidth: CGFloat) -> some View {
@@ -238,7 +244,8 @@ private struct PageMenuTile: View {
         .disabled(disabled)
         .onHover { hovering = $0 }
         .animation(Motion.quick, value: hovering)
-        .help(help)
+        .pageMenuTip(help)
+        .accessibilityLabel(Text(IconButton.accessibleName(help: help, symbol: symbol)))
     }
 }
 
@@ -355,7 +362,8 @@ private struct PageMenuExtensionTile: View {
         }
         .onHover { hovering = $0 }
         .animation(Motion.quick, value: hovering)
-        .help(action.name)
+        .pageMenuTip(action.name)
+        .accessibilityLabel(action.name)
         .contextMenu {
             Button("Pin to Sidebar") { extensions.setPinned(true, id: action.id) }
             if action.hasPanel {
@@ -389,7 +397,8 @@ private struct PageMenuAddTile: View {
         .buttonStyle(SquishButtonStyle(scale: 0.94))
         .onHover { hovering = $0 }
         .animation(Motion.quick, value: hovering)
-        .help("Add Extensions…")
+        .pageMenuTip("Add Extensions…")
+        .accessibilityLabel("Add Extensions…")
     }
 }
 
@@ -635,5 +644,155 @@ struct ScreenshotModeGlyph: View {
             }
         }
         .animation(Motion.quick, value: highlight)
+    }
+}
+
+// MARK: - Tips
+
+/// What a tile in the menu does, shown in a small bubble beside it while the pointer rests on it.
+/// SwiftUI's `.help` tooltips don't show inside a popover, so the menu draws its own. The first
+/// waits a moment, as a tooltip does; moving on to the next tile switches straight over.
+@MainActor @Observable
+final class PageMenuTip {
+    nonisolated static let space = "pageMenu"
+
+    private(set) var text: String?
+    /// The tile's frame in the menu's coordinate space.
+    private(set) var anchor: CGRect = .zero
+
+    @ObservationIgnored private var owner: UUID?
+    @ObservationIgnored private var pending: DispatchWorkItem?
+
+    func hover(_ inside: Bool, id: UUID, text: String, frame: CGRect) {
+        pending?.cancel()
+        pending = nil
+        if inside {
+            owner = id
+            if self.text != nil {
+                show(text, at: frame)
+            } else {
+                schedule(after: 0.45) { [weak self] in self?.show(text, at: frame) }
+            }
+        } else if owner == id {
+            owner = nil
+            // A short grace, so crossing the gap to the next tile doesn't start the wait again.
+            schedule(after: 0.12) { [weak self] in self?.clear() }
+        }
+    }
+
+    func clear() {
+        pending?.cancel()
+        pending = nil
+        owner = nil
+        if text != nil { withAnimation(.easeOut(duration: 0.1)) { text = nil } }
+    }
+
+    private func show(_ text: String, at frame: CGRect) {
+        anchor = frame
+        if self.text == nil {
+            withAnimation(.easeOut(duration: 0.12)) { self.text = text }
+        } else {
+            self.text = text
+        }
+    }
+
+    #if DEBUG
+    /// The open menu's tips and their tiles, in order, for `pagemenutip` in a debug script.
+    static weak var live: PageMenuTip?
+    @ObservationIgnored var tiles: [UUID: (text: String, frame: CGRect)] = [:]
+
+    func debugShow(_ index: Int) -> String? {
+        let sorted = tiles.values.sorted { ($0.frame.minY, $0.frame.minX) < ($1.frame.minY, $1.frame.minX) }
+        guard sorted.indices.contains(index) else { return nil }
+        show(sorted[index].text, at: sorted[index].frame)
+        return sorted[index].text
+    }
+    #endif
+
+    private func schedule(after delay: TimeInterval, _ work: @escaping () -> Void) {
+        let item = DispatchWorkItem(block: work)
+        pending = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: item)
+    }
+}
+
+private struct PageMenuTipModifier: ViewModifier {
+    @Environment(PageMenuTip.self) private var tip: PageMenuTip?
+    let text: String
+    @State private var id = UUID()
+    @State private var frame: CGRect = .zero
+
+    func body(content: Content) -> some View {
+        content
+            .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(PageMenuTip.space)) } action: {
+                frame = $0
+                #if DEBUG
+                tip?.tiles[id] = (text, $0)
+                PageMenuTip.live = tip
+                #endif
+            }
+            .onHover { tip?.hover($0, id: id, text: text, frame: frame) }
+            .onDisappear { tip?.hover(false, id: id, text: text, frame: frame) }
+    }
+}
+
+private extension View {
+    func pageMenuTip(_ text: String) -> some View { modifier(PageMenuTipModifier(text: text)) }
+}
+
+/// The bubble, under its tile, or over it where there's no room below. Kept inside the menu,
+/// which a popover clips to.
+private struct PageMenuTipBubble: View {
+    let tip: PageMenuTip
+
+    var body: some View {
+        TipPlacement(anchor: tip.anchor) {
+            if let text = tip.text {
+                let parts = text.components(separatedBy: "  ")
+                let shape = RoundedRectangle(cornerRadius: 6, style: .continuous)
+                HStack(spacing: 6) {
+                    Text(parts[0])
+                        .foregroundStyle(.primary)
+                    if parts.count > 1 {
+                        Text(parts.dropFirst().joined(separator: " ").trimmed)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .font(.system(size: 11.5, weight: .medium))
+                .lineLimit(1)
+                .fixedSize()
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4)
+                .background(shape.fill(Color(nsColor: .windowBackgroundColor)))
+                .overlay(shape.strokeBorder(.primary.opacity(0.12), lineWidth: 0.5))
+                .modifier(CardShadow(cornerRadius: 6, opacity: 0.18, radius: 4, y: 1))
+                .transition(.opacity)
+            }
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+}
+
+/// Puts its one subview just below `anchor` (above it when that would run out of the menu),
+/// centred on it but kept within the menu's width.
+private struct TipPlacement: Layout {
+    var anchor: CGRect
+    /// How far the bubble may reach into the menu's padding.
+    private let margin: CGFloat = 8
+    private let gap: CGFloat = 5
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        proposal.replacingUnspecifiedDimensions()
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        for subview in subviews {
+            let size = subview.sizeThatFits(.unspecified)
+            let fitsBelow = anchor.maxY + gap + size.height <= bounds.height + margin
+            let y = fitsBelow ? anchor.maxY + gap : anchor.minY - gap - size.height
+            let x = min(max(anchor.midX - size.width / 2, -margin), bounds.width + margin - size.width)
+            subview.place(at: CGPoint(x: bounds.minX + x, y: bounds.minY + y), proposal: ProposedViewSize(size))
+        }
     }
 }
