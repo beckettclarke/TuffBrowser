@@ -131,12 +131,11 @@ final class InternalPageHandler: NSObject, WKURLSchemeHandler, WKScriptMessageHa
         // their name without "www.", so try both.
         let bare = host.hasPrefix("www.") ? String(host.dropFirst(4)) : host
         let candidates = [host, "www." + bare, bare]
-        guard let file = candidates.lazy.compactMap({ FaviconStore.shared.cachedIconFile(forHost: $0) }).first else {
-            respond(task, url: url, mime: "image/png", data: Data(), status: 404)
-            return
-        }
         fileQueue.async { [weak self] in
-            let data = try? Data(contentsOf: file)
+            let data = candidates.lazy
+                .compactMap { FaviconStore.shared.cachedIconFile(forHost: $0) }
+                .first
+                .flatMap { try? Data(contentsOf: $0) }
             DispatchQueue.main.async {
                 guard let self else { return }
                 if let data, !data.isEmpty {
