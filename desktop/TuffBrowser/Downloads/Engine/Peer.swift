@@ -49,7 +49,7 @@ final class Peer {
     var metadataSize = 0
     var metaRequests = Set<Int>()
     var badMetadata = false
-    var requests: [Block] = []
+    var requests = Set<Block>()
     var requestedAt: [Block: Date] = [:]
     var peerRequests: [Block] = []
     var allowedFast = Set<Int>()
@@ -128,13 +128,12 @@ final class Peer {
         if supportsFast, b.isFull { message(14) } else if supportsFast, b.setCount == 0 { message(15) } else { message(5, b.data) }
     }
     func request(_ b: Block) {
-        requests.append(b)
+        requests.insert(b)
         requestedAt[b] = Date()
         message(6, ints(b.piece, b.offset, b.length))
     }
     func cancel(_ b: Block) {
-        guard let i = requests.firstIndex(of: b) else { return }
-        requests.remove(at: i)
+        guard requests.remove(b) != nil else { return }
         requestedAt[b] = nil
         message(8, ints(b.piece, b.offset, b.length))
     }

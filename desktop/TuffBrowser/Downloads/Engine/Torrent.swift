@@ -69,6 +69,9 @@ final class Torrent {
     private var layerParts: [Int: [Int: Data]] = [:]
     /// Cached Merkle tree levels per v2 file root (`levels[0]` = padded piece hashes, upward to root).
     private var v2TreeCache: [Data: [[Data]]] = [:]
+    /// Blocks currently requested from more than one peer (endgame or overdue streaming deadlines),
+    /// so `gotBlock` skips scanning all peers on every normal 16 KiB block.
+    private var duplicateRequestedBlocks = Set<Block>()
 
     var downloadedTotal: Int64 = 0, uploadedTotal: Int64 = 0, wasted: Int64 = 0
     var down = RateMeter(), up = RateMeter()
@@ -708,8 +711,7 @@ final class Torrent {
             if let info, peer.have == nil { peer.have = Bitfield(count: info.pieceCount) }
         case 16 where p.count == 12:
             let b = Block(piece: Int(p.u32(0)), offset: Int(p.u32(4)), length: Int(p.u32(8)))
-            if let i = peer.requests.firstIndex(of: b) {
-                peer.requests.remove(at: i)
+            if peer.requests.remove(b) != nil {
                 peer.requestedAt[b] = nil
                 release(b, by: peer)
             }
@@ -1090,8 +1092,11 @@ final class Torrent {
             guard let progress = downloading[piece], !progress.verifying else { return }
             for (i, s) in progress.blocks.enumerated() where peer.requests.count < depth {
                 let b = block(piece, i, info)
-                if s == 0 || (duplicates && s == 1 && !peer.requests.contains(b) && peers.filter({ $0.requests.contains(b) }).count < 2) {
+                if s == 0 {
                     downloading[piece]?.blocks[i] = 1
+                    peer.request(b)
+                } else if duplicates && s == 1 && !peer.requests.contains(b) && peers.filter({ $0.requests.contains(b) }).count < 2 {
+                    duplicateRequestedBlocks.insert(b)
                     peer.request(b)
                 }
             }
@@ -1135,6 +1140,7 @@ final class Torrent {
         let i = b.offset / Peer.blockSize
         if progress.blocks[i] == 1, !peers.contains(where: { $0 !== peer && $0.requests.contains(b) }) {
             progress.blocks[i] = 0
+            duplicateRequestedBlocks.remove(b)
             downloading[b.piece] = progress
         }
     }
@@ -1145,7 +1151,7 @@ final class Torrent {
             if now.timeIntervalSince(peer.lastPiece) > 60 { peer.snubbed = true }
             let old = peer.requests.filter { now.timeIntervalSince(peer.requestedAt[$0] ?? now) > timeout }
             for b in old {
-                peer.requests.removeAll { $0 == b }
+                peer.requests.remove(b)
                 peer.requestedAt[b] = nil
                 release(b, by: peer)
             }
@@ -1154,11 +1160,10 @@ final class Torrent {
 
     private func gotBlock(_ peer: Peer, _ b: Block, _ data: Data) {
         // Ignore unsolicited blocks so a rogue peer cannot poison pieces (e.g. web-seed pieces).
-        guard let reqIndex = peer.requests.firstIndex(of: b) else {
+        guard peer.requests.remove(b) != nil else {
             wasted += Int64(data.count)
             return
         }
-        peer.requests.remove(at: reqIndex)
         peer.requestedAt[b] = nil
         guard let info, var progress = downloading[b.piece], b.offset >= 0, b.offset % Peer.blockSize == 0 else { return }
         let i = b.offset / Peer.blockSize
@@ -1177,8 +1182,10 @@ final class Torrent {
         progress.blocks[i] = 2
         progress.arrived += 1
         progress.from[i] = peer.addr.ip
-        // Endgame duplicates: tell the others not to bother.
-        for other in peers where other !== peer && other.requests.contains(b) { other.cancel(b) }
+        // Endgame duplicates: tell the others not to bother (only when this block had duplicates).
+        if duplicateRequestedBlocks.remove(b) != nil {
+            for other in peers where other !== peer && other.requests.contains(b) { other.cancel(b) }
+        }
         let complete = progress.arrived == progress.blocks.count
         if complete { progress.verifying = true }
         downloading[b.piece] = progress
