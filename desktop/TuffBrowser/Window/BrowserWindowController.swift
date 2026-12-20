@@ -406,6 +406,11 @@ final class BrowserWindowController: NSObject, @unchecked Sendable {
         if !ExtensionDebugger.isSynthetic(event), let webView = window.firstResponder as? TuffWebView {
             webView.lastUserInteractionAt = ProcessInfo.processInfo.systemUptime
         }
+        // A game holding the pointer: Esc is WebKit's way to give the cursor back, so it goes
+        // to the page before it closes Find or a Peek card.
+        if event.keyCode == 53, let locked = PointerLock.lockedWebView, window.firstResponder === locked {
+            return event
+        }
         // Peek: Esc closes the card, ⌘↩ keeps it as a tab, ⇧⌘↩ puts it in split view.
         if state.peekTab != nil, state.commandBar == nil, state.prompt == nil, state.pageContextMenu == nil {
             let keys = event.modifierFlags.intersection([.command, .shift, .option, .control])
