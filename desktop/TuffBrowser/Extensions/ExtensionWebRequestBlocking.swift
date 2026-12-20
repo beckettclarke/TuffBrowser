@@ -1063,41 +1063,88 @@ final class ExtensionWebRequestBlocking: NSObject {
         return (data, http.mimeType ?? "text/html", http.textEncodingName ?? "utf-8")
     }
 
+    private final class BoundedFetchDelegate: NSObject, URLSessionDataDelegate {
+        let limit: Int
+        let require2xx: Bool
+        private var response: HTTPURLResponse?
+        private var buffer = Data()
+        private var continuation: CheckedContinuation<(Data, HTTPURLResponse)?, Never>?
+        private var exceeded = false
+
+        init(limit: Int, require2xx: Bool, continuation: CheckedContinuation<(Data, HTTPURLResponse)?, Never>) {
+            self.limit = limit
+            self.require2xx = require2xx
+            self.continuation = continuation
+        }
+
+        private func finish(_ value: (Data, HTTPURLResponse)?) {
+            guard let cont = continuation else { return }
+            continuation = nil
+            cont.resume(returning: value)
+        }
+
+        func urlSession(
+            _ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+            newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void
+        ) {
+            completionHandler(nil)
+        }
+
+        func urlSession(
+            _ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
+            completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
+        ) {
+            guard let http = response as? HTTPURLResponse,
+                  (!require2xx || (200..<300).contains(http.statusCode)),
+                  http.expectedContentLength <= Int64(limit) else {
+                completionHandler(.cancel)
+                return
+            }
+            self.response = http
+            if http.expectedContentLength > 0 { buffer.reserveCapacity(Int(http.expectedContentLength)) }
+            completionHandler(.allow)
+        }
+
+        func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+            if buffer.count + data.count > limit {
+                exceeded = true
+                dataTask.cancel()
+                return
+            }
+            buffer.append(data)
+        }
+
+        func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+            guard error == nil, !exceeded, let response else {
+                finish(nil)
+                return
+            }
+            finish((buffer, response))
+        }
+    }
+
+    private nonisolated static func refetch(_ request: URLRequest, require2xx: Bool) async -> (Data, HTTPURLResponse)? {
+        let task = refetchSession.dataTask(with: request)
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { cont in
+                let delegate = BoundedFetchDelegate(limit: refetchLimit, require2xx: require2xx, continuation: cont)
+                task.delegate = delegate
+                task.resume()
+            }
+        } onCancel: {
+            task.cancel()
+        }
+    }
+
     /// Reads a 2xx response of at most `refetchLimit` bytes, off the main actor.
     private nonisolated static func refetch(_ request: URLRequest) async -> (Data, HTTPURLResponse)? {
-        guard let (bytes, response) = try? await refetchSession.bytes(for: request),
-              let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
-              http.expectedContentLength <= Int64(refetchLimit) else { return nil }
-        var data = Data()
-        if http.expectedContentLength > 0 { data.reserveCapacity(Int(http.expectedContentLength)) }
-        do {
-            for try await byte in bytes {
-                data.append(byte)
-                if data.count > refetchLimit { return nil }
-            }
-        } catch {
-            return nil
-        }
-        return (data, http)
+        await refetch(request, require2xx: true)
     }
 
     /// Reads an HTTP response of any status (up to `refetchLimit` bytes), off the main actor, for
     /// native execution of header-modified in-page fetch/XHR requests.
     private nonisolated static func refetchAnyStatus(_ request: URLRequest) async -> (Data, HTTPURLResponse)? {
-        guard let (bytes, response) = try? await refetchSession.bytes(for: request),
-              let http = response as? HTTPURLResponse,
-              http.expectedContentLength <= Int64(refetchLimit) else { return nil }
-        var data = Data()
-        if http.expectedContentLength > 0 { data.reserveCapacity(Int(http.expectedContentLength)) }
-        do {
-            for try await byte in bytes {
-                data.append(byte)
-                if data.count > refetchLimit { return nil }
-            }
-        } catch {
-            return nil
-        }
-        return (data, http)
+        await refetch(request, require2xx: false)
     }
 
     // MARK: On-demand page hook installation
