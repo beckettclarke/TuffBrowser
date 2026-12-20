@@ -714,10 +714,12 @@ final class Tab: NSObject, Identifiable {
     private static let contentEditableTrackingSource = """
     (() => {
       const initial = new WeakMap(), dirty = new WeakSet();
-      const textOf = (el) => ((el.innerText || el.textContent || '').replace(/[\\u200B-\\u200D\\uFEFF]/g, '').trim());
+      const fastTextOf = (el) => ((el.textContent || '').replace(/[\\u200B-\\u200D\\uFEFF]/g, '').trim());
+      const visibleTextOf = (el) => ((el.innerText || el.textContent || '').replace(/[\\u200B-\\u200D\\uFEFF]/g, '').trim());
       // Runs in every frame, on each keystroke and focus change. `isContentEditable` can bring style up to date,
       // so it is only asked inside a [contenteditable] (the only kind `unsavedInputScript` looks
-      // at); text fields, the usual target, leave at once.
+      // at); text fields, the usual target, leave at once. Never read `innerText` while typing:
+      // it forces a synchronous layout/reflow on every keystroke.
       const editor = (target) => {
         if (!(target instanceof Element) || target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement) return null;
         if (document.designMode === 'on') return document.body;
@@ -728,21 +730,23 @@ final class Tab: NSObject, Identifiable {
       };
       const remember = (event) => {
         const el = editor(event.target);
-        if (el && !initial.has(el)) initial.set(el, textOf(el));
+        if (el && !initial.has(el)) initial.set(el, fastTextOf(el));
       };
       document.addEventListener('focusin', remember, true);
       document.addEventListener('beforeinput', remember, true);
       document.addEventListener('input', (event) => {
         const el = editor(event.target);
-        if (!el) return;
-        const current = textOf(el);
-        // Empty editors (e.g., a chat composer after pressing Enter) have no unsaved text even if
-        // frameworks like Slate/ProseMirror leave empty wrapper markup that differs from initial HTML.
-        if (current.length > 0 && (!initial.has(el) || current !== initial.get(el))) dirty.add(el);
-        else dirty.delete(el);
+        if (el) dirty.add(el);
       }, true);
       Object.defineProperty(window, '__tuffContentEditableDirty', {
-        value: (el) => dirty.has(el) && textOf(el).length > 0
+        value: (el) => {
+          if (!dirty.has(el)) return false;
+          const current = fastTextOf(el);
+          // Empty editors (e.g., a chat composer after pressing Enter) have no unsaved text even if
+          // frameworks like Slate/ProseMirror leave empty wrapper markup that differs from initial HTML.
+          if (current.length === 0 || (initial.has(el) && current === initial.get(el))) return false;
+          return visibleTextOf(el).length > 0;
+        }
       });
     })()
     """
