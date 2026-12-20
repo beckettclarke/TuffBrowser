@@ -156,6 +156,7 @@ final class SiteSettings {
         var clipboardScript: WKUserScript?
         var autoVerifyScript: WKUserScript?
         var rulesGeneration = 0
+        var rulesCompiledGeneration = -1
     }
     @ObservationIgnored private let normalInstall = Installed()
     @ObservationIgnored private let incognitoInstall = Installed()
@@ -255,7 +256,7 @@ final class SiteSettings {
         target.controllers.add(controller)
         if let rules = target.contentRules {
             controller.add(rules)
-        } else if !contentRulesJSON(incognito: incognito).isEmpty {
+        } else if target.rulesCompiledGeneration != target.rulesGeneration, !contentRulesJSON(incognito: incognito).isEmpty {
             rebuildContentRules(incognito: incognito)
         }
         if let script = target.clipboardScript {
@@ -431,6 +432,8 @@ final class SiteSettings {
         var rules: [[String: Any]] = []
 
         func topURLRegex(for key: String) -> String? {
+            // WebKit content-blocker regexes reject `(?:...)`, `|`, and non-terminal `$`;
+            // normalized HTTP(S) top-level URLs always have a `/` after the authority.
             if let pattern = ContentSettingPattern(pattern: key) {
                 let scheme = pattern.scheme == "*" ? "https?" : NSRegularExpression.escapedPattern(for: pattern.scheme)
                 let host: String
@@ -438,15 +441,15 @@ final class SiteSettings {
                     host = "[^/]+"
                 } else if pattern.host.hasPrefix("*.") {
                     let bare = NSRegularExpression.escapedPattern(for: String(pattern.host.dropFirst(2)))
-                    host = "(?:[^/]+\\.)?" + bare
+                    host = "([^/]+\\.)?" + bare
                 } else {
                     host = NSRegularExpression.escapedPattern(for: pattern.host)
                 }
-                let port = (pattern.port != nil && pattern.port != "*") ? ":" + NSRegularExpression.escapedPattern(for: pattern.port!) : "(?::[0-9]+)?"
-                return "^\(scheme)://\(host)\(port)(?:/|$)"
+                let port = (pattern.port != nil && pattern.port != "*") ? ":" + NSRegularExpression.escapedPattern(for: pattern.port!) : "(:[0-9]+)?"
+                return "^\(scheme)://\(host)\(port)/"
             }
             let escaped = NSRegularExpression.escapedPattern(for: key)
-            return "^https?://(?:www\\.)?\(escaped)(?::[0-9]+)?(?:/|$)"
+            return "^https?://(www\\.)?\(escaped)(:[0-9]+)?/"
         }
 
         // Images rules.
@@ -505,12 +508,15 @@ final class SiteSettings {
         if rules.isEmpty || live.isEmpty {
             if let old = target.contentRules { live.forEach { $0.remove(old) } }
             target.contentRules = nil
+            target.rulesCompiledGeneration = rules.isEmpty ? generation : -1
             return
         }
         guard let data = try? JSONSerialization.data(withJSONObject: rules),
               let json = String(data: data, encoding: .utf8) else { return }
+        target.rulesCompiledGeneration = generation
         let identifier = incognito ? "tuff-content-settings-incognito" : "tuff-content-settings"
-        WKContentRuleListStore.default()?.compileContentRuleList(forIdentifier: identifier, encodedContentRuleList: json) { [weak target] list, _ in
+        WKContentRuleListStore.default()?.compileContentRuleList(forIdentifier: identifier, encodedContentRuleList: json) { [weak target] list, error in
+            if let error { NSLog("Tuff: site content rules failed to compile: \(error.localizedDescription)") }
             DispatchQueue.main.async {
                 guard let target, target.rulesGeneration == generation, let list else { return }
                 let old = target.contentRules
