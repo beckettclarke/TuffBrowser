@@ -71,6 +71,12 @@ struct RootView: View {
                 }
             }
 
+            // Downloads' progress while the sidebar, and its downloads button, are out of sight.
+            if !horizontal, !webApp {
+                DownloadToast(inset: inset)
+                    .zIndex(9.4)
+            }
+
             if let peek = state.peekTab {
                 PeekOverlay(tab: peek)
                     .id(ObjectIdentifier(peek))
