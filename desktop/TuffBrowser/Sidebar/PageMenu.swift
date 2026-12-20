@@ -105,7 +105,7 @@ struct PageMenu: View {
             let assistantOpen = tab?.pageAssistant != nil
             PageMenuTile(
                 width: tileWidth, height: tileHeight,
-                symbol: "sparkles",
+                symbol: "text.line.2.summary",
                 help: assistantOpen ? "Close Page Summary" : "Summarize & Ask About This Page",
                 disabled: !(tab?.isAwake ?? false) || tab?.pdf != nil || tab?.url == nil,
                 active: assistantOpen
@@ -136,7 +136,7 @@ struct PageMenu: View {
             }
             PageMenuTile(
                 width: tileWidth, height: tileHeight,
-                symbol: "wand.and.stars",
+                symbol: "dot.circle.and.pointer.arrow",
                 help: "Zap Element on This Site",
                 disabled: !(tab?.isAwake ?? false) || tab?.pdf != nil || tab?.url?.host == nil
             ) {

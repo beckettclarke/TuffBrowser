@@ -103,7 +103,7 @@ private struct ReaderToolbar: View {
                 }
             }
             divider
-            IconButton(symbol: "sparkles", size: 12, side: 26, help: "Summarize & Ask About This Page") {
+            IconButton(symbol: "text.line.2.summary", size: 12, side: 26, help: "Summarize & Ask About This Page") {
                 if reader.tab?.pageAssistant != nil {
                     reader.tab?.closePageAssistant()
                 } else {

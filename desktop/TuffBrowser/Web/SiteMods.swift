@@ -197,7 +197,7 @@ final class SiteMods {
             guard !host.isEmpty else { return }
             SiteMods.shared.addZappedSelector(selector, forHost: host)
             let display = SiteMods.normalizeHost(host) ?? host
-            tab.browser?.show(Toast(symbol: "wand.and.stars", text: "Element hidden on \(display)"))
+            tab.browser?.show(Toast(symbol: "dot.circle.and.pointer.arrow", text: "Element hidden on \(display)"))
         }
     }
 

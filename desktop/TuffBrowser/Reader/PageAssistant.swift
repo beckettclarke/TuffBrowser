@@ -152,7 +152,7 @@ extension Tab {
                         guard let self, self.webView === webView else { return }
                         let bodyText = (try? textResult.get() as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                         guard !bodyText.isEmpty else {
-                            self.browser?.show(Toast(symbol: "sparkles", text: "Nothing readable on this page"))
+                            self.browser?.show(Toast(symbol: "text.line.2.summary", text: "Nothing readable on this page"))
                             return
                         }
                         let assistant = PageAssistant(title: self.displayTitle, url: self.url, text: bodyText)
@@ -182,7 +182,7 @@ struct PageAssistantCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
-                Image(systemName: "sparkles")
+                Image(systemName: "text.line.2.summary")
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(accent)
                 VStack(alignment: .leading, spacing: 1) {
