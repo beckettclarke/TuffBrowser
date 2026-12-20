@@ -115,6 +115,13 @@ final class AdvancedContentBlocker {
     /// Tabs that share their scripts with another (a pop-up and the page that opened it):
     /// scripts are added for the one and never taken away from the other.
     private let shared = NSHashTable<WKUserContentController>.weakObjects()
+    private final class PreparedSites {
+        var entries: [(url: URL, top: String?)] = []
+    }
+    /// Sites already prepared for each tab (main frame + subframes) so `applyBuiltScripts`
+    /// restores only the bundles each tab actually needs instead of un-trimming all open tabs
+    /// back to all ~2.6 MB on startup load, generic rebuilds, or 12-hour refreshes.
+    private let preparedSites = NSMapTable<WKUserContentController, PreparedSites>.weakToStrongObjects()
     private var started = false
     private var folder: URL?
     private var settingsKey = ""
@@ -167,6 +174,13 @@ final class AdvancedContentBlocker {
     /// Before a tab's main frame navigates: off on sites the user allowed ads on, and otherwise
     /// only the scripts that have something for the site.
     func prepare(_ controller: WKUserContentController, for url: URL) {
+        let sites = preparedSites.object(forKey: controller) ?? PreparedSites()
+        if shared.contains(controller) {
+            if sites.entries.count < 32 { sites.entries.append((url, nil)) }
+        } else {
+            sites.entries = [(url, nil)]
+        }
+        preparedSites.setObject(sites, forKey: controller)
         guard enabled else { return }
         if ContentBlocker.shared.isAllowed(host: url.host) {
             if !skipped.contains(controller) {
@@ -182,6 +196,9 @@ final class AdvancedContentBlocker {
     /// Before a frame inside a tab's page navigates: adds the scripts that have something for
     /// the frame's own site.
     func prepareFrame(_ controller: WKUserContentController, for url: URL, in page: URL?) {
+        let sites = preparedSites.object(forKey: controller) ?? PreparedSites()
+        if sites.entries.count < 32 { sites.entries.append((url, page?.host)) }
+        preparedSites.setObject(sites, forKey: controller)
         guard enabled, !skipped.contains(controller), needs != nil else { return }
         apply(wanted(for: url, top: page?.host), to: controller, trimming: false)
     }
@@ -357,7 +374,19 @@ final class AdvancedContentBlocker {
             )
         }
         for controller in controllers.allObjects where !skipped.contains(controller) {
-            apply(everything, to: controller, trimming: false)
+            if let sites = preparedSites.object(forKey: controller), !sites.entries.isEmpty {
+                if !shared.contains(controller), let main = sites.entries.first,
+                   ContentBlocker.shared.isAllowed(host: main.url.host) {
+                    apply([], to: controller, trimming: true)
+                    skipped.add(controller)
+                    continue
+                }
+                var target = Set<String>()
+                for entry in sites.entries { target.formUnion(wanted(for: entry.url, top: entry.top)) }
+                apply(target, to: controller, trimming: !shared.contains(controller))
+            } else {
+                apply(everything, to: controller, trimming: false)
+            }
         }
     }
 
