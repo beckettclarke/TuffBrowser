@@ -477,6 +477,7 @@ final class ExtensionManager: NSObject {
             ExtensionCookieAccess.shared.extensionLoaded(record.id, manifest: webExtension.manifest)
             ExtensionSyncStorage.shared.extensionLoaded(record.id, manifest: webExtension.manifest)
             ExtensionEventPush.shared.extensionLoaded(record.id, context: context)
+            ExtensionWorkerRecovery.shared.extensionLoaded(record.id, context: context)
             update(record.id) {
                 $0.name = webExtension.displayName ?? $0.name
                 $0.version = webExtension.version ?? $0.version
@@ -614,6 +615,7 @@ final class ExtensionManager: NSObject {
         ExtensionBadgeColors.shared.extensionUnloaded(id)
         ExtensionDebugger.shared.extensionUnloaded(id)
         ExtensionTTS.shared.extensionUnloaded(id)
+        ExtensionWorkerRecovery.shared.extensionUnloaded(id)
         ExtensionWebAuthn.shared.extensionUnloaded(id)
         ExtensionTabs.shared.extensionUnloaded(id)
         ExtensionMenus.shared.extensionUnloaded(id)
@@ -712,6 +714,21 @@ final class ExtensionManager: NSObject {
         guard let record = records.first(where: { $0.id == id }), record.enabled, canSafelyRecycle(id: id) else { return }
         NSLog("Tuff: recycling extension \(record.name) (memory footprint \(footprintMB) MB)")
         trace("recycling \(record.name) for memory (\(footprintMB) MB)")
+        restart(record)
+    }
+
+    /// Unloads and restarts an extension whose service worker failed to start, which WebKit
+    /// otherwise holds on to with every message sent to it (`ExtensionWorkerRecovery`).
+    func restartAfterFailedWorker(id: String) {
+        guard let record = records.first(where: { $0.id == id }), record.enabled,
+              contexts[id] != nil, !loading.contains(id) else { return }
+        NSLog("Tuff: restarting extension \(record.name): its background failed to start")
+        trace("restarting \(record.name): its background failed to start")
+        restart(record)
+    }
+
+    private func restart(_ record: ExtensionRecord) {
+        let id = record.id
         unload(id)
         guard shouldRun(record) else { return }
         Task { @MainActor in
