@@ -184,17 +184,37 @@ final class Browser {
 
     // MARK: Searching
 
-    /// Opens the search panel, empty, for a new tab: up it goes at once from the bar's +, a few
-    /// frames ahead of the keyboard it asks for. The panel is always built
-    /// (`RootView` keeps it, hidden), so starting costs nothing and no frames are lost.
+    /// Opens the search panel, empty, for a new tab. Its field asks for the keyboard, and the panel
+    /// rises from the bar's + when the keyboard starts to, on the same curve, so the two move as one.
+    /// Calling the keyboard up holds the main thread for ~90 ms (measured on an iPhone 17 Pro, in
+    /// optimised builds too) and the keyboard only starts moving at the end of it: a panel started
+    /// on the tap stalled in its first frames, then ran ahead of the keyboard. With no keyboard
+    /// coming (a hardware one), it goes up after a moment anyway.
     func openSearch() {
-        search = SearchRequest()
+        let request = SearchRequest()
+        search = request
+        pendingRaise = request.id
+        Keyboard.shared.onNextRise = { [weak self] in self?.raiseSearch(request.id) }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in self?.raiseSearch(request.id) }
+    }
+
+    /// The search whose panel is waiting for the keyboard: the fallback timer and the keyboard both
+    /// raise it, whichever is first, and a close cancels both. (Without it, a panel closed quickly
+    /// came back up when the timer went off, with no keyboard.)
+    @ObservationIgnored private var pendingRaise: UUID?
+
+    private func raiseSearch(_ id: UUID) {
+        guard pendingRaise == id, search?.id == id, !searchShown else { return }
+        pendingRaise = nil
+        Keyboard.shared.onNextRise = nil
         withAnimation(Motion.panel) { searchShown = true }
     }
 
     /// Takes the keyboard and the panel down together, back into the bar's +, then removes it.
     func closeSearch() {
         guard let closing = search else { return }
+        Keyboard.shared.onNextRise = nil
+        pendingRaise = nil
         UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
         guard searchShown else {
             search = nil
