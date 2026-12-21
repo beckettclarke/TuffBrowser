@@ -15,6 +15,15 @@ final class BrowserWindow: NSWindow {
     override var title: String {
         didSet { if title != oldValue { titlebarChanged?() } }
     }
+
+    /// A key nobody took ends up here, and AppKit beeps. A page hands back every key it doesn't
+    /// `preventDefault` (a game steering with WASD beeped on each press), and a window with
+    /// nothing focused (a new tab with the address bar closed) has no one to take it. Browsers
+    /// don't beep for either.
+    override func noResponder(for eventSelector: Selector) {
+        if eventSelector == #selector(NSResponder.keyDown(with:)) { return }
+        super.noResponder(for: eventSelector)
+    }
 }
 
 /// Owns a browser window: transparent chrome, background blur, traffic-light
