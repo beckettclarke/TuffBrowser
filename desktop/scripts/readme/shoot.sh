@@ -13,53 +13,140 @@ APP="$ROOT/build/Build/Products/Debug/Tuff.app/Contents/MacOS/Tuff"
 [ -x "$APP" ] || { echo "Build first: make build" >&2; exit 1; }
 mkdir -p "$OUT"
 
+# The sidebar copies the website's screenshot: a School profile, five spaces, coloured folders and
+# pinned extensions, in a flat near-black (or near-white) tint. QUICK=1 shoots only the first scene.
+# Lines of a debug script are also split at ";", so the JavaScript below uses commas instead.
+WIKI_THEME="(document.documentElement.className=document.documentElement.className.replace(/skin-theme-clientpref-[a-z]+/,'skin-theme-clientpref-os'),document.querySelector('input[name*=theme][value=os]')?.click(),document.querySelectorAll('#siteNotice,#centralNotice,.cn-fundraising,.ambox').forEach(e=>e.remove()),'ok')"
+
 for theme in "${THEMES[@]}"; do
-  # The page in front: Apple's pages don't follow the Mac's appearance, so each theme gets one in its colours.
-  if [ "$theme" = dark ]; then tint="#1F2A44"; hero="https://www.apple.com/ca/macbook-pro/"
-  else tint="#E6DDF3"; hero="https://www.apple.com/ca/macbook-air/"; fi
+  if [ "$theme" = dark ]; then tint="#111113"; else tint="#E8E8EB"; fi
+  hero="https://en.wikipedia.org/wiki/Cellular_respiration"
   data="$(mktemp -d -t tuff-readme)"
-  script="$(cat <<SCRIPT
+  setup="$(cat <<SCRIPT
 wait 3
 macappearance $theme
 appearance $theme
+style solid
 resize 1440 900
+install aeblfdkhhhdcdjpifhhbdiojplfjncoa
+install fcoeoabgfenejglbffodgkkbkcdhcgfn
+install ddkjiahejlhfcafbddmgiahcphecmpfh
+wait 12
+cleartabs
+newprofile School @graduationcap.fill
+spacename Home
+spaceicon house.fill
 spacecolor $tint
-open https://www.youtube.com
-wait 2.5
+newspace
+wait 1.5
+editspace off
+spacename Media
+spaceicon film.fill
+spacecolor $tint
+newspace
+wait 1.5
+editspace off
+spacename Day 1 Classes
+spaceicon flask.fill
+spacecolor $tint
+setprofile 1
+newspace
+wait 1.5
+editspace off
+spacename Projects
+spaceicon hammer.fill
+spacecolor $tint
+newspace
+wait 1.5
+editspace off
+spacename Ideas
+spaceicon bolt.fill
+spacecolor $tint
+space 2
+wait 1
+open https://www.figma.com
+wait 3
+fav
+open https://web.whatsapp.com
+wait 3
+fav
+open https://www.home-assistant.io
+wait 3
 fav
 open https://open.spotify.com
-wait 2.5
-fav
-open https://github.com
-wait 2.5
-fav
-open https://www.figma.com
-wait 2.5
-fav
-open https://www.notion.com
-wait 2.5
-fav
-open https://calendar.google.com
-wait 2.5
-fav
-open https://en.wikipedia.org/wiki/Main_Page
-wait 2.5
-pin
-open https://developer.apple.com/documentation/webkit
-wait 2.5
-folder Reading
-open https://webkit.org/blog/
-wait 2.5
-tofolder 0
-open https://news.ycombinator.com
-wait 2.5
-open https://www.theverge.com
 wait 3
+fav
+open https://discord.com
+wait 3
+fav
+open https://www.desmos.com/calculator
+wait 3
+fav
+open https://app.schoology.com/grades/grades
+wait 3
+pin
+tabname Schoology - Grades
+open https://en.wikipedia.org/wiki/Cell_(biology)
+wait 2
+folder Biology
+open https://www.khanacademy.org/science/biology
+wait 2
+tofolder 0
+open https://www.poetryfoundation.org
+wait 2
+folder English
+open https://www.litcharts.com
+wait 2
+tofolder 1
+open https://www.sparknotes.com
+wait 2
+tofolder 1
+open https://www.physicsclassroom.com
+wait 2
+folder Physics
+foldercolor 0 green
+foldercolor 1 blue
+foldercolor 2 red
+open https://drive.google.com
+wait 3
+pin
+tabname AP Calculus Textbook
+open https://app.schoology.com/home
+wait 3
+tabname Schoology
+open https://docs.google.com
+wait 3
+tabname Google Docs
 open $hero
-wait 12
+wait 3
+tabname Cellular Respiration
+open https://mail.google.com
+wait 3
+tabname Inbox - Gmail
+foldertoggle 0
+foldertoggle 1
+foldertoggle 2
+wait 8
+select 9
+wait 2
+sleep
+wait 1
+tabicon https://ssl.gstatic.com/images/branding/product/2x/gmail_2020q4_64dp.png Inbox - Gmail
+tabicon https://ssl.gstatic.com/images/branding/product/2x/docs_2020q4_64dp.png Google Docs
+tabicon https://ssl.gstatic.com/images/branding/product/2x/drive_2020q4_64dp.png AP Calculus Textbook
+js $WIKI_THEME
+extpin 0 on
+extpin 1 on
+extpin 2 on
+wait 3
+js $WIKI_THEME
+tablist
 front
 wait 1.5
 snap $OUT/vertical-$theme.png 2x
+SCRIPT
+)"
+  scenes="$(cat <<SCRIPT
 layout horizontal
 wait 2
 front
@@ -103,14 +190,13 @@ reader off
 wait 1
 open $hero
 wait 6
+js $WIKI_THEME
 installask https://chromewebstore.google.com/detail/dark-reader/eimadpbcbfnmbkopoojfekhnkhdbieeh
 wait 8
 front
 wait 0.5
 snap $OUT/extension-$theme.png 2x
 prompt yes
-install https://chromewebstore.google.com/detail/1password-%E2%80%93-password-mana/aeblfdkhhhdcdjpifhhbdiojplfjncoa
-install https://chromewebstore.google.com/detail/ublock-origin-lite/ddkjiahejlhfcafbddmgiahcphecmpfh
 install https://addons.mozilla.org/en-US/firefox/addon/return-youtube-dislikes/
 wait 15
 front
@@ -130,7 +216,10 @@ snapall $OUT/settings-extensions-$theme 2x
 quit
 SCRIPT
 )"
+  if [ -n "${QUICK:-}" ]; then script="$setup"$'\n'"quit"; else script="$setup"$'\n'"$scenes"; fi
   echo "Shooting ${theme}…"
+  # Park the pointer in the screen's bottom-right corner, so no row is drawn hovered.
+  osascript -l JavaScript -e 'ObjC.import("AppKit"); const f = $.NSScreen.mainScreen.frame; $.CGWarpMouseCursorPosition({x: f.size.width - 2, y: f.size.height - 2})' >/dev/null 2>&1 || true
   TUFF_DATA_DIR="$data" TUFF_DEBUG_LOG="$data/debug.log" TUFF_DEBUG_SCRIPT="$script" "$APP" >/dev/null 2>&1 || true
   grep -E '^(snap|snapall)|ERR|no window|failed' "$data/debug.log" || true
   rm -rf "$data"
