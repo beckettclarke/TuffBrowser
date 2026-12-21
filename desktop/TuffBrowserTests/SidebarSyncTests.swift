@@ -127,9 +127,12 @@ final class SidebarSyncTests: XCTestCase {
         let homeURLs = sidebar.spaces[0].pinned.compactMap { if case .tab(let t) = $0 { t.url } else { nil } }
         XCTAssertEqual(homeURLs.count, 2, "a.example matched, b.example kept")
         XCTAssertTrue(homeURLs.contains("https://b.example/"))
-        // The nested folder shows after its parent; the Essential is a favourite.
-        let folders = sidebar.spaces[1].pinned.compactMap { if case .folder(let f) = $0 { f.name } else { nil } }
-        XCTAssertEqual(folders, ["Labs", "Old"])
+        // The nested folder stays nested inside its parent; the Essential is a favourite.
+        let topFolders = sidebar.spaces[1].pinned.compactMap { if case .folder(let f) = $0 { f } else { nil } }
+        XCTAssertEqual(topFolders.map(\.name), ["Labs"])
+        let nestedFolders = topFolders[0].items.compactMap { if case .folder(let f) = $0 { f.name } else { nil } }
+        XCTAssertEqual(nestedFolders, ["Old"])
+        XCTAssertEqual(topFolders[0].allTabs.map(\.url), ["https://lab.example/", "https://old.example/"])
         XCTAssertEqual(sidebar.profiles[0].favorites.map(\.url), ["https://mail.example/"])
         // Zen's space wins on a first sync: its colour comes across.
         XCTAssertEqual(sidebar.spaces[0].colorHex, "#01081D")
@@ -178,9 +181,23 @@ final class SidebarSyncTests: XCTestCase {
         let beeRecord = try XCTUnwrap(memory.ids[beeID])
         XCTAssertEqual(merge.uploads[beeRecord].map { $0 == nil }, true, "unpinning deletes the record")
         XCTAssertEqual(SidebarSync.data(merge.uploads["f1"].flatMap { $0 })?["name"] as? String, "Lab work")
-        // Labs still lists its nested folder, which Tuff can't move.
+        // Labs still lists its nested folder.
         XCTAssertEqual(SidebarSync.data(merge.uploads["f1"].flatMap { $0 })?["children"] as? [String], ["t-lab", "f2"])
         XCTAssertFalse(merge.uploads.keys.contains("{sci}"))
+
+        // Tuff nests a new subfolder inside Labs and syncs it to Zen with `parentFolderId`.
+        last = server
+        let childID = UUID()
+        let childTab = SidebarSnapshot.Tab(id: UUID(), url: "https://newsub.example/", title: "Sub", customTitle: nil)
+        if case .folder(var labs) = sidebar.spaces[1].pinned[0] {
+            labs.items.append(.folder(.init(id: childID, name: "New Sub", items: [.tab(childTab)])))
+            sidebar.spaces[1].pinned[0] = .folder(labs)
+        }
+        let nestedMerge = sync(&sidebar, server: &server, memory: &memory, last: last)
+        let subRecordID = try XCTUnwrap(memory.ids[childID])
+        let subRecord = try XCTUnwrap(nestedMerge.uploads[subRecordID].flatMap { $0 })
+        XCTAssertEqual(SidebarSync.data(subRecord)?["parentFolderId"] as? String, "f1")
+        XCTAssertEqual(SidebarSync.data(nestedMerge.uploads["f1"].flatMap { $0 })?["children"] as? [String], ["t-lab", "f2", subRecordID])
 
         // Zen deletes the Essential and a space.
         last = server

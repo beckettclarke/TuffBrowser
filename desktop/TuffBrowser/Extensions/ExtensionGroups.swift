@@ -100,28 +100,38 @@ final class ExtensionTabGroups {
     }
 
     /// `tabGroups.move`: `index` is a tab index in the window; the folder goes to the place among
-    /// its space's pinned tabs and folders nearest to it (-1: the end).
+    /// its container's tabs and folders nearest to it (-1: the end).
     func move(_ args: [String: Any]) throws -> [String: Any] {
         let folder = try requireFolder(args["groupId"])
-        guard let space = browser.space(containing: folder) else { throw Failure("No group with id: \(args["groupId"] ?? "?").") }
+        guard let space = browser.space(containing: folder), let loc = space.location(of: folder) else {
+            throw Failure("No group with id: \(args["groupId"] ?? "?").")
+        }
         let properties = args["moveProperties"] as? [String: Any] ?? [:]
         guard let index = properties["index"] as? Int else { throw Failure("index is required.") }
         let all = browser.allTabs
-        let inTabs = space.isTabFolder(folder)
-        var target = (inTabs ? space.tabItems.count : space.pinnedItems.count) - 1
+        let inTabs = loc.section == .tabs
+        let containerCount = loc.parent?.items.count ?? (inTabs ? space.tabItems.count : space.pinnedItems.count)
+        var target = max(0, containerCount - 1)
         if index >= 0, index < all.count {
             let tab = all[index]
-            if inTabs {
+            if let parent = loc.parent {
+                if let place = parent.itemIndex(of: tab.id) {
+                    target = place
+                } else if let sub = parent.subfolders.first(where: { $0.contains(tab: tab) }),
+                          let place = parent.itemIndex(of: sub.id) {
+                    target = place
+                }
+            } else if inTabs {
                 if let place = space.tabIndex(of: tab.id) {
                     target = place
-                } else if let inFolder = space.folder(containing: tab), let place = space.tabIndex(of: inFolder.id) {
+                } else if let inFolder = space.folder(containing: tab), let place = space.topLevelTabIndex(containing: inFolder) {
                     target = place
                 } else if browser.section(of: tab) == .favorites {
                     target = 0
                 }
             } else if let place = space.pinnedIndex(of: tab.id) {
                 target = place
-            } else if let inFolder = space.folder(containing: tab), let place = space.pinnedIndex(of: inFolder.id) {
+            } else if let inFolder = space.folder(containing: tab), let place = space.topLevelPinnedIndex(containing: inFolder) {
                 target = place
             } else if browser.section(of: tab) == .favorites {
                 target = 0
@@ -161,7 +171,7 @@ final class ExtensionTabGroups {
         for tab in tabs {
             guard let folder = browser.folder(containing: tab), let space = browser.space(containing: folder) else { continue }
             browser.move(tab, to: .tabs, in: space)
-            if folder.tabs.isEmpty, madeByExtension.contains(folder.id), !emptied.contains(where: { $0 === folder }) {
+            if folder.isEmpty, madeByExtension.contains(folder.id), !emptied.contains(where: { $0 === folder }) {
                 emptied.append(folder)
             }
         }

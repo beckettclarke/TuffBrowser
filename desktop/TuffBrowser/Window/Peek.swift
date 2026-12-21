@@ -64,9 +64,9 @@ extension BrowserState {
         animate {
             peekTab = nil
             if let anchor,
-               let folder = space.tabFolders.first(where: { $0.tabs.contains { $0 === anchor } }),
-               let i = folder.tabs.firstIndex(where: { $0 === anchor }) {
-                folder.tabs.insert(tab, at: min(i + 1, folder.tabs.count))
+               let folder = space.folder(containing: anchor), space.isTabFolder(folder),
+               let i = folder.itemIndex(of: anchor.id) {
+                folder.insertItem(.tab(tab), at: i + 1)
             } else {
                 let index = anchor.flatMap { space.tabIndex(of: $0.id) }.map { $0 + 1 }
                     ?? (AppSettings.shared.tabs.newTabPosition == .top ? 0 : space.tabItems.count)

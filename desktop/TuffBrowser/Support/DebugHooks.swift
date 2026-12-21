@@ -228,10 +228,10 @@ enum DebugHooks {
             let name = { (tab: Tab) in
                 (tab.isDropPreview ? "~" : "") + (tab === state.selectedTab ? "*" : "") + tab.displayTitle
             }
-            let formatItem: (TabItem) -> String = { item in
+            func formatItem(_ item: TabItem) -> String {
                 switch item {
                 case .tab(let tab): name(tab)
-                case .folder(let folder): "[\(folder.name): \(folder.tabs.map(name).joined(separator: ", "))]"
+                case .folder(let folder): "[\(folder.name): \(folder.items.map(formatItem).joined(separator: ", "))]"
                 }
             }
             let pinned = space.pinnedItems.map(formatItem)
@@ -439,6 +439,14 @@ enum DebugHooks {
             // folder [name] — new folder holding the selected tab (if any), named at once.
             let folder = state.addFolder(with: state.selectedTab)
             if !argument.isEmpty { state.rename(folder, to: argument) }
+        case "subfolder":
+            // subfolder <parentIndex> [name] — new folder nested inside an existing folder.
+            let parts = argument.split(separator: " ", maxSplits: 1).map(String.init)
+            let folders = state.currentSpace.folders
+            if let first = parts.first, let i = Int(first), folders.indices.contains(i) {
+                let sub = state.addFolder(in: state.currentSpace, into: folders[i])
+                if parts.count > 1, !parts[1].isEmpty { state.rename(sub, to: parts[1]) }
+            }
         case "folderstyle":
             // folderstyle dropdown|sideways — horizontal tab strip folder style.
             if let value = HorizontalFolderStyle(rawValue: argument) {
@@ -481,7 +489,7 @@ enum DebugHooks {
             if parts.count == 2, folders.indices.contains(parts[0]), state.spaces.indices.contains(parts[1]) {
                 state.move(folders[parts[0]], toSpace: state.spaces[parts[1]])
             }
-            log("folders " + state.spaces.map { "\($0.name)=\($0.folders.map { "\($0.name)(\($0.tabs.count))" })" }.joined(separator: " "))
+            log("folders " + state.spaces.map { "\($0.name)=\($0.folders.map { "\($0.name)(\($0.allTabs.count))" })" }.joined(separator: " "))
         case "tofolder":
             // tofolder <index> — moves the selected tab into that folder of the current space.
             let folders = state.currentSpace.folders
@@ -1199,12 +1207,13 @@ enum DebugHooks {
                     }
                     for space in state.spaces {
                         let profile = state.profiles.first { $0.id == space.profileID }?.name ?? "?"
-                        let pinned = space.pinnedItems.map { item in
+                        func formatPinned(_ item: PinnedItem) -> String {
                             switch item {
                             case .tab(let t): tab(t)
-                            case .folder(let f): "[\(f.name): \(f.tabs.map(tab).joined(separator: ", "))]"
+                            case .folder(let f): "[\(f.name): \(f.items.map(formatPinned).joined(separator: ", "))]"
                             }
                         }
+                        let pinned = space.pinnedItems.map(formatPinned)
                         log("space \(space.name) (\(profile), \(space.icon), \(space.colorHex)) pinned=\(pinned) tabs=\(space.tabs.map(tab))")
                     }
                 default:

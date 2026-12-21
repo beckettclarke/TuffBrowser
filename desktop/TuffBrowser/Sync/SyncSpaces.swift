@@ -15,7 +15,32 @@ struct SidebarSnapshot: Equatable {
     struct Folder: Equatable {
         var id: UUID
         var name: String
-        var tabs: [Tab]
+        var items: [Item]
+
+        init(id: UUID, name: String, items: [Item]) {
+            self.id = id
+            self.name = name
+            self.items = items
+        }
+
+        init(id: UUID, name: String, tabs: [Tab]) {
+            self.id = id
+            self.name = name
+            self.items = tabs.map(Item.tab)
+        }
+
+        var tabs: [Tab] {
+            items.compactMap { if case .tab(let t) = $0 { t } else { nil } }
+        }
+
+        var allTabs: [Tab] {
+            items.flatMap { item -> [Tab] in
+                switch item {
+                case .tab(let t): [t]
+                case .folder(let f): f.allTabs
+                }
+            }
+        }
     }
 
     enum Item: Equatable {
@@ -49,20 +74,21 @@ extension SidebarSnapshot {
     /// title of a tab that isn't open).
     func sameLayout(as other: SidebarSnapshot) -> Bool {
         func untitled(_ tab: Tab) -> Tab { Tab(id: tab.id, url: tab.url, title: "", customTitle: tab.customTitle) }
+        func untitledItem(_ item: Item) -> Item {
+            switch item {
+            case .tab(let tab):
+                return .tab(untitled(tab))
+            case .folder(var folder):
+                folder.items = folder.items.map(untitledItem)
+                return .folder(folder)
+            }
+        }
         func untitled(_ snapshot: SidebarSnapshot) -> SidebarSnapshot {
             var copy = snapshot
             for p in copy.profiles.indices { copy.profiles[p].favorites = copy.profiles[p].favorites.map(untitled) }
             for s in copy.spaces.indices {
                 copy.spaces[s].tabs = copy.spaces[s].tabs.map(untitled)
-                copy.spaces[s].pinned = copy.spaces[s].pinned.map { item in
-                    switch item {
-                    case .tab(let tab):
-                        return .tab(untitled(tab))
-                    case .folder(var folder):
-                        folder.tabs = folder.tabs.map(untitled)
-                        return .folder(folder)
-                    }
-                }
+                copy.spaces[s].pinned = copy.spaces[s].pinned.map(untitledItem)
             }
             return copy
         }
@@ -77,9 +103,9 @@ extension SidebarSnapshot {
 /// for their order.
 ///
 /// Zen workspaces are Tuff's spaces, its Essentials are favourites, and its containers are
-/// profiles (matched by name; the synced profile is the one without a container). Zen's nested
-/// folders show as folders of their own after their parent. Split views, live folders and
-/// anything newer are kept on the server as they are.
+/// profiles (matched by name; the synced profile is the one without a container). Nested folders
+/// sync directly via `parentFolderId`. Split views, live folders and anything newer are kept on
+/// the server as they are.
 ///
 /// Like Zen, a change that arrives from the server wins over one made here; a change made
 /// here is noticed by comparing Tuff's records with what they were at the last sync, so details
@@ -205,40 +231,35 @@ enum SidebarSync {
             return rid
         }
 
-        // Folders first, so nesting (which only Zen can change) is known.
-        var folderIDs = Set<String>()
-        for space in sidebar.spaces {
-            for case .folder(let folder) in space.pinned {
-                folderIDs.insert(id(folder.id) { "\(stamp)-\(UUID().uuidString.prefix(8).lowercased())" })
-            }
-        }
-
         var children: [String: [String]] = [:]
         var spaceOrder: [String] = []
-        for space in sidebar.spaces {
-            let sid = id(space.id) { "{\(UUID().uuidString.lowercased())}" }
-            spaceOrder.append(sid)
+        func emitItems(_ items: [SidebarSnapshot.Item], spaceID sid: String, profile: UUID, parentFolderID: String?) -> [String] {
             var kids: [String] = []
-            for item in space.pinned {
+            for item in items {
                 switch item {
                 case .tab(let t):
-                    kids.append(tab(t, profile: space.profile, space: sid, folder: nil, essential: false, pinned: true))
+                    kids.append(tab(t, profile: profile, space: sid, folder: parentFolderID, essential: false, pinned: true))
                 case .folder(let folder):
-                    let fid = memory.ids[folder.id]!
+                    let fid = id(folder.id) { "\(stamp)-\(UUID().uuidString.prefix(8).lowercased())" }
+                    kids.append(fid)
+                    children[fid] = emitItems(folder.items, spaceID: sid, profile: profile, parentFolderID: fid)
                     let old = template(fid)
-                    let parent = string(old?["parentFolderId"]).flatMap { folderIDs.contains($0) ? $0 : nil }
-                    if parent == nil { kids.append(fid) }
-                    children[fid] = folder.tabs.map { tab($0, profile: space.profile, space: sid, folder: fid, essential: false, pinned: true) }
                     var d = old ?? [:]
                     d["folderId"] = fid
                     d["name"] = folder.name
                     if d["icon"] == nil { d["icon"] = NSNull() }
                     d["workspaceUuid"] = sid
-                    d["parentFolderId"] = parent.map { $0 as Any } ?? NSNull()
+                    d["parentFolderId"] = parentFolderID.map { $0 as Any } ?? NSNull()
                     if d["live"] == nil { d["live"] = NSNull() }
                     put(fid, "folder", d)
                 }
             }
+            return kids
+        }
+        for space in sidebar.spaces {
+            let sid = id(space.id) { "{\(UUID().uuidString.lowercased())}" }
+            spaceOrder.append(sid)
+            var kids = emitItems(space.pinned, spaceID: sid, profile: space.profile, parentFolderID: nil)
             if options.includeTabs {
                 kids += space.tabs.map { tab($0, profile: space.profile, space: sid, folder: nil, essential: false, pinned: false) }
             }
@@ -260,8 +281,8 @@ enum SidebarSync {
             put(sid, "space", d)
         }
 
-        // Children lists: Tuff's order, with what only the server has (splits, nested folders,
-        // tabs Tuff doesn't show) kept after the item it followed.
+        // Children lists: Tuff's order, with what only the server has (splits, tabs Tuff doesn't
+        // show) kept after the item it followed.
         let listed = Set(children.values.joined())
         for (owner, kids) in children {
             let old = (template(owner)?["children"] as? [String]) ?? []
@@ -269,8 +290,7 @@ enum SidebarSync {
             let carried = old.filter { child in
                 if mine.contains(child) { return true }
                 guard !listed.contains(child), let record = remote[child] else { return false }
-                if !isManaged(record, includeTabs: options.includeTabs) { return true }
-                return kind(record) == "folder" && string(data(record)?["parentFolderId"]) == owner && out[child] != nil
+                return !isManaged(record, includeTabs: options.includeTabs)
             }
             var d = data(out[owner]) ?? [:]
             d["children"] = BookmarkMerge.interleave(kids, carried)
@@ -343,17 +363,20 @@ enum SidebarSync {
                 _ = claim(tab.id, candidates.filter { string($0.1["url"]).map { samePage($0, tab.url) } == true }.map(\.0))
             }
         }
-        for space in sidebar.spaces {
-            guard let sid = claim(space.id, spaces.filter { sameName($0.1["name"], space.name) && profile(ofContainer: $0.1["containerGuid"]) == space.profile }.map(\.0)) else { continue }
-            let pinned = tabs.filter { string($0.1["workspaceUuid"]) == sid && $0.1["essential"] as? Bool != true && $0.1["pinned"] as? Bool != false }
-            for item in space.pinned {
+        func matchItems(_ items: [SidebarSnapshot.Item], sid: String, pinned: [(String, [String: Any])]) {
+            for item in items {
                 switch item {
                 case .tab(let t): matchTabs([t], pinned)
                 case .folder(let folder):
                     _ = claim(folder.id, folders.filter { string($0.1["workspaceUuid"]) == sid && sameName($0.1["name"], folder.name) }.map(\.0))
-                    matchTabs(folder.tabs, pinned)
+                    matchItems(folder.items, sid: sid, pinned: pinned)
                 }
             }
+        }
+        for space in sidebar.spaces {
+            guard let sid = claim(space.id, spaces.filter { sameName($0.1["name"], space.name) && profile(ofContainer: $0.1["containerGuid"]) == space.profile }.map(\.0)) else { continue }
+            let pinned = tabs.filter { string($0.1["workspaceUuid"]) == sid && $0.1["essential"] as? Bool != true && $0.1["pinned"] as? Bool != false }
+            matchItems(space.pinned, sid: sid, pinned: pinned)
             if options.includeTabs {
                 matchTabs(space.tabs, tabs.filter { string($0.1["workspaceUuid"]) == sid && $0.1["pinned"] as? Bool == false })
             }
@@ -428,19 +451,20 @@ enum SidebarSync {
             currentTabs[tab.id] = tab
             position[tab.id] = position.count
         }
+        func noteItem(_ item: SidebarSnapshot.Item) {
+            switch item {
+            case .tab(let t): note(t)
+            case .folder(let f):
+                currentFolders[f.id] = f
+                position[f.id] = position.count
+                f.items.forEach(noteItem)
+            }
+        }
         for profile in current.profiles { profile.favorites.forEach(note) }
         for space in current.spaces {
             currentSpaces[space.id] = space
             position[space.id] = position.count
-            for item in space.pinned {
-                switch item {
-                case .tab(let t): note(t)
-                case .folder(let f):
-                    currentFolders[f.id] = f
-                    position[f.id] = position.count
-                    f.tabs.forEach(note)
-                }
-            }
+            space.pinned.forEach(noteItem)
             space.tabs.forEach(note)
         }
         /// Items the records don't order: as Tuff had them, new ones last.
@@ -548,14 +572,17 @@ enum SidebarSync {
             return result
         }
 
-        func folder(_ fid: String, into items: inout [SidebarSnapshot.Item]) {
+        func buildFolder(_ fid: String) -> SidebarSnapshot.Folder {
             let r = d(fid), id = uuid(fid)
             let mine = currentFolders[id]
             let name = mine != nil && !changed.contains(fid) ? mine!.name : string(r["name"]) ?? mine?.name ?? "Folder"
-            let tabs = arrange(tabsIn[fid] ?? [], by: r["children"]).map(tab)
-            items.append(.folder(SidebarSnapshot.Folder(id: id, name: name, tabs: tabs)))
-            // `parent(of:)` leaves no loops, so this ends however deep Zen nests them.
-            for sub in arrange(subfolders[fid] ?? [], by: r["children"]) { folder(sub, into: &items) }
+            let directTabs = Set(tabsIn[fid] ?? [])
+            let directSubs = Set(subfolders[fid] ?? [])
+            // `parent(of:)` leaves no loops, so this ends however deep folders are nested.
+            let items: [SidebarSnapshot.Item] = arrange(Array(directTabs.union(directSubs)), by: r["children"]).map { child in
+                directTabs.contains(child) ? .tab(tab(child)) : .folder(buildFolder(child))
+            }
+            return SidebarSnapshot.Folder(id: id, name: name, items: items)
         }
 
         var spaces: [SidebarSnapshot.Space] = []
@@ -574,7 +601,7 @@ enum SidebarSync {
             var items: [SidebarSnapshot.Item] = []
             let loose = Set(looseIn[sid] ?? []), folders = Set(foldersIn[sid] ?? [])
             for child in arrange(Array(loose.union(folders)), by: r["children"]) {
-                if loose.contains(child) { items.append(.tab(tab(child))) } else { folder(child, into: &items) }
+                if loose.contains(child) { items.append(.tab(tab(child))) } else { items.append(.folder(buildFolder(child))) }
             }
             let open = options.includeTabs ? arrange(openIn[sid] ?? [], by: r["children"]).map(tab) : mine?.tabs ?? []
             spaces.append(SidebarSnapshot.Space(

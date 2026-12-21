@@ -364,15 +364,17 @@ final class BrowserState {
     /// Favourites, then the space's pinned tabs, then its regular tabs — the order shown in the sidebar.
     /// Tabs in collapsed folders are left out, apart from the one showing.
     func orderedTabs(in space: Space) -> [Tab] {
-        func visible(in items: [TabItem]) -> [Tab] {
+        func visible(in items: [TabItem], activeOnly: Bool) -> [Tab] {
             items.flatMap { item -> [Tab] in
                 switch item {
-                case .tab(let tab): [tab]
-                case .folder(let folder): folder.isOpen ? folder.tabs : folder.tabs.filter { $0.id == space.selectedTabID }
+                case .tab(let tab):
+                    (!activeOnly || tab.id == space.selectedTabID) ? [tab] : []
+                case .folder(let folder):
+                    visible(in: folder.items, activeOnly: activeOnly || !folder.isOpen)
                 }
             }
         }
-        return favorites(in: space) + visible(in: space.pinnedItems) + visible(in: space.tabItems)
+        return favorites(in: space) + visible(in: space.pinnedItems, activeOnly: false) + visible(in: space.tabItems, activeOnly: false)
     }
 
     var allTabs: [Tab] {
@@ -383,28 +385,39 @@ final class BrowserState {
     }
 
     func firstTab(where predicate: (Tab) -> Bool) -> Tab? {
+        func search(_ items: [TabItem]) -> Tab? {
+            for item in items {
+                switch item {
+                case .tab(let tab): if predicate(tab) { return tab }
+                case .folder(let folder): if let hit = search(folder.items) { return hit }
+                }
+            }
+            return nil
+        }
         for profile in profiles {
             if let hit = profile.favorites.first(where: predicate) { return hit }
         }
         for space in spaces {
-            for item in space.pinnedItems {
-                switch item {
-                case .tab(let tab): if predicate(tab) { return tab }
-                case .folder(let folder): if let hit = folder.tabs.first(where: predicate) { return hit }
-                }
-            }
-            for item in space.tabItems {
-                switch item {
-                case .tab(let tab): if predicate(tab) { return tab }
-                case .folder(let folder): if let hit = folder.tabs.first(where: predicate) { return hit }
-                }
-            }
+            if let hit = search(space.pinnedItems) { return hit }
+            if let hit = search(space.tabItems) { return hit }
         }
         return nil
     }
 
     func index(of tab: Tab) -> Int? {
         var idx = 0
+        func find(in items: [TabItem]) -> Int? {
+            for item in items {
+                switch item {
+                case .tab(let candidate):
+                    if candidate === tab { return idx }
+                    idx += 1
+                case .folder(let folder):
+                    if let hit = find(in: folder.items) { return hit }
+                }
+            }
+            return nil
+        }
         for profile in profiles {
             for candidate in profile.favorites {
                 if candidate === tab { return idx }
@@ -412,30 +425,8 @@ final class BrowserState {
             }
         }
         for space in spaces {
-            for item in space.pinnedItems {
-                switch item {
-                case .tab(let candidate):
-                    if candidate === tab { return idx }
-                    idx += 1
-                case .folder(let folder):
-                    for candidate in folder.tabs {
-                        if candidate === tab { return idx }
-                        idx += 1
-                    }
-                }
-            }
-            for item in space.tabItems {
-                switch item {
-                case .tab(let candidate):
-                    if candidate === tab { return idx }
-                    idx += 1
-                case .folder(let folder):
-                    for candidate in folder.tabs {
-                        if candidate === tab { return idx }
-                        idx += 1
-                    }
-                }
-            }
+            if let hit = find(in: space.pinnedItems) { return hit }
+            if let hit = find(in: space.tabItems) { return hit }
         }
         return nil
     }
@@ -525,14 +516,14 @@ final class BrowserState {
         switch section(of: anchor) {
         case .tabs:
             if allowPinned { return (owner, .pinned, owner.pinnedItems.count, nil) }
-            if let folder = owner.tabFolders.first(where: { $0.tabs.contains { $0 === anchor } }) {
-                return (owner, .tabs, folder.tabs.firstIndex { $0 === anchor } ?? folder.tabs.count, folder)
+            if let folder = owner.folder(containing: anchor), owner.isTabFolder(folder) {
+                return (owner, .tabs, folder.itemIndex(of: anchor.id) ?? folder.items.count, folder)
             }
             return (owner, .tabs, owner.tabIndex(of: anchor.id) ?? owner.tabItems.count, nil)
         case .pinned:
             if !allowPinned { return (owner, .tabs, 0, nil) }
             if let folder = owner.folder(containing: anchor) {
-                return (owner, .pinned, folder.tabs.firstIndex { $0 === anchor } ?? folder.tabs.count, folder)
+                return (owner, .pinned, folder.itemIndex(of: anchor.id) ?? folder.items.count, folder)
             }
             return (owner, .pinned, owner.pinnedIndex(of: anchor.id) ?? owner.pinnedItems.count, nil)
         case .favorites, .none:
@@ -570,8 +561,8 @@ final class BrowserState {
         var index = settings.tabs.newTabPosition == .top ? 0 : space.tabItems.count
         var anchorFolder: Folder?
         if let anchor = opener ?? beside {
-            if let folder = space.tabFolders.first(where: { $0.tabs.contains { $0 === anchor } }),
-               let i = folder.tabs.firstIndex(where: { $0 === anchor }) {
+            if let folder = space.folder(containing: anchor), space.isTabFolder(folder),
+               let i = folder.itemIndex(of: anchor.id) {
                 anchorFolder = folder
                 index = i + 1
             } else if let i = space.tabIndex(of: anchor.id) {
@@ -584,14 +575,14 @@ final class BrowserState {
                 switch destination.section {
                 case .pinned:
                     tab.homeURL = tab.homeURL ?? url
-                    if let folder = destination.folder, space.pinnedFolders.contains(where: { $0 === folder }) {
-                        folder.tabs.insert(tab, at: min(destination.index, folder.tabs.count))
+                    if let folder = destination.folder, space.isPinnedFolder(folder) {
+                        folder.insertItem(.tab(tab), at: destination.index)
                     } else {
                         space.pinnedItems.insert(.tab(tab), at: min(destination.index, space.pinnedItems.count))
                     }
                 case .tabs:
-                    if let folder = destination.folder, space.tabFolders.contains(where: { $0 === folder }) {
-                        folder.tabs.insert(tab, at: min(destination.index, folder.tabs.count))
+                    if let folder = destination.folder, space.isTabFolder(folder) {
+                        folder.insertItem(.tab(tab), at: destination.index)
                     } else {
                         space.insertTab(tab, at: destination.index)
                     }
@@ -602,7 +593,7 @@ final class BrowserState {
                 tab.homeURL = tab.homeURL ?? url
                 space.pinnedItems.append(.tab(tab))
             } else if let anchorFolder {
-                anchorFolder.tabs.insert(tab, at: min(index, anchorFolder.tabs.count))
+                anchorFolder.insertItem(.tab(tab), at: index)
             } else {
                 space.insertTab(tab, at: index)
             }
@@ -631,10 +622,12 @@ final class BrowserState {
         if tabLayout == .horizontal, let previous, previous !== tab {
             previous.capturePreviewSnapshot()
         }
-        if tabLayout == .horizontal, settings.tabs.horizontalFolderStyle == .sideways,
-           let folder = space.folder(containing: tab), !folder.isOpen {
-            animate { folder.isOpen = true }
-            if !isPrivate { ExtensionTabGroups.shared.folderChanged(folder) }
+        if tabLayout == .horizontal, settings.tabs.horizontalFolderStyle == .sideways {
+            let closed = space.ancestorFolders(of: tab).filter { !$0.isOpen }
+            if !closed.isEmpty {
+                animate { closed.forEach { $0.isOpen = true } }
+                if !isPrivate { closed.forEach { ExtensionTabGroups.shared.folderChanged($0) } }
+            }
         }
         animate(Motion.quick) {
             previous?.lastActive = Date()
@@ -743,9 +736,9 @@ final class BrowserState {
         case .tabs:
             if recordClosed, let url = tab.url, let space = space(containing: tab) {
                 let closedID = UUID()
-                let folder = space.tabFolders.first { $0.tabs.contains { $0 === tab } }
-                let folderIndex = folder?.tabs.firstIndex { $0 === tab }
-                let listIndex = folder.flatMap { space.tabIndex(of: $0.id) } ?? space.tabIndex(of: tab.id)
+                let folder = space.folder(containing: tab).flatMap { space.isTabFolder($0) ? $0 : nil }
+                let folderIndex = folder?.itemIndex(of: tab.id)
+                let listIndex = folder.flatMap { space.topLevelTabIndex(containing: $0) } ?? space.tabIndex(of: tab.id)
                 closedTabs.append(ClosedTab(
                     url: url, title: tab.title, spaceID: space.id,
                     index: listIndex, folderID: folder?.id, folderIndex: folderIndex,
@@ -1098,8 +1091,8 @@ final class BrowserState {
         if !isPrivate, let closedID = closed.id { ExtensionSessionValues.shared.tabReopened(closedID, as: tab.id) }
         if let folderID = closed.folderID,
            let folder = space.tabFolders.first(where: { $0.id == folderID }) {
-            let at = min(max(0, closed.folderIndex ?? folder.tabs.count), folder.tabs.count)
-            animate { folder.tabs.insert(tab, at: at) }
+            let at = min(max(0, closed.folderIndex ?? folder.items.count), folder.items.count)
+            animate { folder.insertItem(.tab(tab), at: at) }
         } else {
             let atIndex = closed.insertionIndex(tabCount: space.tabItems.count, defaultPosition: settings.tabs.newTabPosition)
             animate { space.insertTab(tab, at: atIndex) }
@@ -1190,15 +1183,15 @@ final class BrowserState {
             case .favorites:
                 let profile = profile(for: destination)
                 profile.favorites.insert(tab, at: min(index ?? profile.favorites.count, profile.favorites.count))
-            case .pinned where folder != nil && destination.pinnedFolders.contains(where: { $0 === folder }):
+            case .pinned where folder != nil && destination.isPinnedFolder(folder!):
                 let folder = folder!
-                folder.tabs.insert(tab, at: min(index ?? folder.tabs.count, folder.tabs.count))
+                folder.insertItem(.tab(tab), at: index)
             case .pinned:
                 let count = destination.pinnedItems.count
                 destination.pinnedItems.insert(.tab(tab), at: min(index ?? count, count))
-            case .tabs where folder != nil && destination.tabFolders.contains(where: { $0 === folder }):
+            case .tabs where folder != nil && destination.isTabFolder(folder!):
                 let folder = folder!
-                folder.tabs.insert(tab, at: min(index ?? folder.tabs.count, folder.tabs.count))
+                folder.insertItem(.tab(tab), at: index)
             case .tabs:
                 destination.insertTab(tab, at: index ?? 0)
             }
@@ -1752,28 +1745,43 @@ final class BrowserState {
 
     // MARK: Folders
 
-    /// Adds a folder to a space's pinned section, optionally moving a tab into it, and starts
-    /// editing its name. Not `interactive` (an extension's `tabs.group`), it is only added:
-    /// the sidebar, space and name field are left alone.
+    /// Adds a folder to a space (or inside `parent` as a nested subfolder), optionally moving a tab
+    /// into it, and starts editing its name. Not `interactive` (an extension's `tabs.group`), it is
+    /// only added: the sidebar, space and name field are left alone.
     @discardableResult
-    func addFolder(in space: Space? = nil, with tab: Tab? = nil, interactive: Bool = true) -> Folder {
-        addFolder(in: space, with: tab.map { [$0] } ?? [], interactive: interactive)
+    func addFolder(in space: Space? = nil, into parent: Folder? = nil, with tab: Tab? = nil, interactive: Bool = true) -> Folder {
+        addFolder(in: space, into: parent, with: tab.map { [$0] } ?? [], interactive: interactive)
     }
 
-    /// Adds a folder to a space (its general tab area in unified mode, or its pinned section
-    /// otherwise), moving `tabs` into it in order, and starts editing its name.
+    /// Adds a folder to a space (inside `parent` if given; otherwise in its general tab area in
+    /// unified mode or its pinned section), moving `tabs` into it in order, and starts editing its name.
     @discardableResult
-    func addFolder(in space: Space? = nil, with tabs: [Tab], interactive: Bool = true) -> Folder {
-        let space = space ?? currentSpace
+    func addFolder(in space: Space? = nil, into parent: Folder? = nil, with tabs: [Tab], interactive: Bool = true) -> Folder {
+        let space = space ?? parent.flatMap { self.space(containing: $0) } ?? currentSpace
         let taken = Set(space.folders.map(\.name))
         var name = "New Folder"
         var n = 2
         while taken.contains(name) { name = "New Folder \(n)"; n += 1 }
         let folder = Folder(name: name)
         let first = tabs.first
-        if settings.tabs.unifiedTabArea {
+        if let parent, space.folders.contains(where: { $0 === parent }) {
+            let index = first.flatMap { parent.itemIndex(of: $0.id) } ?? parent.items.count
+            let targetSection: TabSection = space.isTabFolder(parent) ? .tabs : .pinned
+            animate {
+                if interactive {
+                    for ancestor in space.ancestorFolders(of: parent) + [parent] where !ancestor.isOpen {
+                        ancestor.isOpen = true
+                    }
+                }
+                parent.insertItem(.folder(folder), at: index)
+            }
+            if !tabs.isEmpty {
+                moveTabs(tabs, to: targetSection, in: space, folder: folder)
+                multiSelectedTabIDs.removeAll()
+            }
+        } else if settings.tabs.unifiedTabArea {
             let index = first.flatMap { space.tabIndex(of: $0.id) }
-                ?? first.flatMap { t in space.folder(containing: t).flatMap { space.tabIndex(of: $0.id) }.map { $0 + 1 } }
+                ?? first.flatMap { t in space.folder(containing: t).flatMap { space.topLevelTabIndex(containing: $0) }.map { $0 + 1 } }
                 ?? space.tabItems.count
             animate { space.tabItems.insert(.folder(folder), at: index) }
             if !tabs.isEmpty {
@@ -1783,7 +1791,7 @@ final class BrowserState {
         } else {
             // A folder made from pinned tabs takes the first one's place; otherwise it goes at the end.
             let index = first.flatMap { space.pinnedIndex(of: $0.id) }
-                ?? first.flatMap { t in space.folder(containing: t).flatMap { space.pinnedIndex(of: $0.id) }.map { $0 + 1 } }
+                ?? first.flatMap { t in space.folder(containing: t).flatMap { space.topLevelPinnedIndex(containing: $0) }.map { $0 + 1 } }
                 ?? space.pinnedItems.count
             animate { space.pinnedItems.insert(.folder(folder), at: index) }
             if !tabs.isEmpty {
@@ -1895,7 +1903,7 @@ final class BrowserState {
         guard let delay = springDelay, !folder.isOpen else { return }
         let work = DispatchWorkItem { [weak self, weak folder] in
             guard let self, let folder,
-                  self.draggingTab != nil,
+                  self.draggingTab != nil || self.draggingFolder != nil,
                   self.folderDropTargetID == folder.id,
                   !folder.isOpen else { return }
             self.springOpen(folder)
@@ -1923,9 +1931,22 @@ final class BrowserState {
         springOpenWork = nil
     }
 
-    /// Collapses any folders that were spring-opened during the current drag (except `keepID`).
+    /// Collapses any folders that were spring-opened during the current drag (except `keepID` and
+    /// its ancestor folders, so moving into a nested subfolder doesn't collapse its parent).
     func closeSpringOpenedFolders(except keepID: UUID? = nil) {
-        let toClose = springOpenedFolderIDs.filter { $0 != keepID }
+        var keep = Set<UUID>()
+        if let keepID {
+            keep.insert(keepID)
+            for space in spaces {
+                if let target = space.folder(withID: keepID) {
+                    for ancestor in space.ancestorFolders(of: target) {
+                        keep.insert(ancestor.id)
+                    }
+                    break
+                }
+            }
+        }
+        let toClose = springOpenedFolderIDs.filter { !keep.contains($0) }
         guard !toClose.isEmpty else { return }
         for id in toClose {
             springOpenedFolderIDs.remove(id)
@@ -1969,119 +1990,165 @@ final class BrowserState {
         dragCleanupTimer = timer
     }
 
-    /// Removes a folder. Its tabs stay where the folder was, so nothing is lost.
+    /// Removes a folder. Its tabs and subfolders stay where the folder was, so nothing is lost.
     func delete(_ folder: Folder) {
-        guard let space = space(containing: folder) else { return }
-        if let index = space.pinnedIndex(of: folder.id) {
+        guard let space = space(containing: folder), let loc = space.location(of: folder) else { return }
+        let children = folder.items
+        if let parent = loc.parent {
             animate {
-                space.pinnedItems.remove(at: index)
-                space.pinnedItems.insert(contentsOf: folder.tabs.map(PinnedItem.tab), at: index)
+                parent.items.remove(at: loc.index)
+                parent.items.insert(contentsOf: children, at: loc.index)
             }
-        } else if let index = space.tabIndex(of: folder.id) {
+        } else if loc.section == .pinned {
             animate {
-                space.tabItems.remove(at: index)
-                space.tabItems.insert(contentsOf: folder.tabs.map(TabItem.tab), at: index)
+                space.pinnedItems.remove(at: loc.index)
+                space.pinnedItems.insert(contentsOf: children, at: loc.index)
             }
         } else {
-            return
+            animate {
+                space.tabItems.remove(at: loc.index)
+                space.tabItems.insert(contentsOf: children, at: loc.index)
+            }
         }
         if renamingFolderID == folder.id { renamingFolderID = nil }
         if !isPrivate { ExtensionTabGroups.shared.folderRemoved(folder) }
         scheduleSave()
     }
 
-    /// Closes every tab inside a unified folder and removes the folder itself.
+    /// Closes every tab inside a unified folder (including nested subfolders) and removes the folder itself.
     func closeTabs(in folder: Folder) {
         guard let space = space(containing: folder), space.isTabFolder(folder) else { return }
-        let tabs = folder.tabs
+        let tabs = folder.allTabs
+        let descendants = folder.allSubfolders
         for tab in tabs { close(tab) }
-        if folder.tabs.isEmpty, let index = space.tabIndex(of: folder.id) {
-            animate { space.tabItems.remove(at: index) }
-            if renamingFolderID == folder.id { renamingFolderID = nil }
-            if !isPrivate { ExtensionTabGroups.shared.folderRemoved(folder) }
+        if folder.allTabs.isEmpty {
+            animate { _ = space.removeFolder(folder) }
+            if let renaming = renamingFolderID, renaming == folder.id || descendants.contains(where: { $0.id == renaming }) {
+                renamingFolderID = nil
+            }
+            if !isPrivate {
+                for sub in descendants { ExtensionTabGroups.shared.folderRemoved(sub) }
+                ExtensionTabGroups.shared.folderRemoved(folder)
+            }
             scheduleSave()
         }
     }
 
-    /// Moves a folder up/left or down/right one place among its section's tabs and folders.
+    /// Moves a folder up/left or down/right one place among its immediate container's tabs and folders.
     func move(_ folder: Folder, by offset: Int) {
-        guard let space = space(containing: folder) else { return }
-        if let index = space.pinnedIndex(of: folder.id), space.pinnedItems.indices.contains(index + offset) {
-            animate { space.pinnedItems.swapAt(index, index + offset) }
-        } else if let index = space.tabIndex(of: folder.id), space.tabItems.indices.contains(index + offset) {
-            animate { space.tabItems.swapAt(index, index + offset) }
+        guard let space = space(containing: folder), let loc = space.location(of: folder) else { return }
+        if let parent = loc.parent {
+            guard parent.items.indices.contains(loc.index + offset) else { return }
+            animate { parent.items.swapAt(loc.index, loc.index + offset) }
+        } else if loc.section == .pinned {
+            guard space.pinnedItems.indices.contains(loc.index + offset) else { return }
+            animate { space.pinnedItems.swapAt(loc.index, loc.index + offset) }
         } else {
-            return
+            guard space.tabItems.indices.contains(loc.index + offset) else { return }
+            animate { space.tabItems.swapAt(loc.index, loc.index + offset) }
         }
         if !isPrivate { ExtensionTabGroups.shared.folderMoved(folder) }
         scheduleSave()
     }
 
-    /// Puts a folder at a place in its section (`pinnedItems` or `tabItems`): the place of the
-    /// item it was dragged onto (which moves aside), or the end.
+    /// Puts a folder at a place in its current container (`parent.items`, `pinnedItems`, or `tabItems`):
+    /// the place of the item it was dragged onto (which moves aside), or the end.
     func move(_ folder: Folder, to index: Int) {
-        guard let space = space(containing: folder) else { return }
-        if let from = space.pinnedIndex(of: folder.id) {
-            let target = min(max(0, index), space.pinnedItems.count - 1)
-            guard target != from else { return }
-            animate {
-                let item = space.pinnedItems.remove(at: from)
-                space.pinnedItems.insert(item, at: target)
-            }
-        } else if let from = space.tabIndex(of: folder.id) {
-            let target = min(max(0, index), space.tabItems.count - 1)
-            guard target != from else { return }
-            animate {
-                let item = space.tabItems.remove(at: from)
-                space.tabItems.insert(item, at: target)
-            }
+        guard let space = space(containing: folder), let loc = space.location(of: folder) else { return }
+        move(folder, into: loc.parent, in: space, section: loc.section, at: index)
+    }
+
+    /// Moves a folder into `destinationParent` (or top-level of `destinationSpace` when nil) at
+    /// `index` (appending when nil). Rejects moves into the folder itself or any of its descendants.
+    func move(
+        _ folder: Folder,
+        into destinationParent: Folder?,
+        in destinationSpace: Space? = nil,
+        section destinationSection: TabSection? = nil,
+        at index: Int? = nil
+    ) {
+        guard let origin = space(containing: folder), let originLoc = origin.location(of: folder) else { return }
+        let targetSpace = destinationSpace ?? destinationParent.flatMap { space(containing: $0) } ?? origin
+        guard spaces.contains(where: { $0 === targetSpace }) else { return }
+        if let destinationParent {
+            guard !folder.contains(folder: destinationParent),
+                  targetSpace.folders.contains(where: { $0 === destinationParent }) else { return }
+        }
+        let targetSection: TabSection = if let destinationParent {
+            targetSpace.isTabFolder(destinationParent) ? .tabs : .pinned
+        } else if let destinationSection, destinationSection != .favorites {
+            (destinationSection == .pinned && settings.tabs.unifiedTabArea) ? .tabs : destinationSection
         } else {
+            settings.tabs.unifiedTabArea ? .tabs : .pinned
+        }
+
+        // Same container reorder: clamp to valid slot and bail if already there.
+        if origin === targetSpace, originLoc.parent === destinationParent,
+           (destinationParent != nil || originLoc.section == targetSection) {
+            let count: Int = if let parent = destinationParent {
+                parent.items.count
+            } else if targetSection == .pinned {
+                targetSpace.pinnedItems.count
+            } else {
+                targetSpace.tabItems.count
+            }
+            let target = min(max(0, index ?? (count - 1)), max(0, count - 1))
+            guard target != originLoc.index else { return }
+            animate {
+                if let parent = destinationParent {
+                    let item = parent.items.remove(at: originLoc.index)
+                    parent.items.insert(item, at: target)
+                } else if targetSection == .pinned {
+                    let item = targetSpace.pinnedItems.remove(at: originLoc.index)
+                    targetSpace.pinnedItems.insert(item, at: target)
+                } else {
+                    let item = targetSpace.tabItems.remove(at: originLoc.index)
+                    targetSpace.tabItems.insert(item, at: target)
+                }
+            }
+            if !isPrivate { ExtensionTabGroups.shared.folderMoved(folder) }
+            scheduleSave()
             return
+        }
+
+        let crossSpace = origin !== targetSpace
+        let wasShowing = crossSpace && folder.allTabs.contains { $0.id == origin.selectedTabID }
+        animate {
+            _ = origin.removeFolder(folder)
+            if let destinationParent {
+                destinationParent.insertItem(.folder(folder), at: index)
+            } else if targetSection == .pinned {
+                let clamped = min(max(0, index ?? targetSpace.pinnedItems.count), targetSpace.pinnedItems.count)
+                targetSpace.pinnedItems.insert(.folder(folder), at: clamped)
+            } else {
+                let clamped = min(max(0, index ?? targetSpace.tabItems.count), targetSpace.tabItems.count)
+                targetSpace.tabItems.insert(.folder(folder), at: clamped)
+            }
+        }
+        if targetSection == .pinned {
+            for tab in folder.allTabs where tab.homeURL == nil { tab.homeURL = tab.url }
+        }
+        if crossSpace {
+            folder.allTabs.forEach { $0.moveToDataStore(dataStore(for: $0)) }
+            pruneSplits()
+            if wasShowing {
+                origin.selectedTabID = (origin.tabs.first ?? origin.allPinned.first)?.id
+                if origin === currentSpace {
+                    selectedTab?.wake()
+                    updateWindowTitle()
+                }
+            }
+            if renamingFolderID == folder.id { renamingFolderID = nil }
         }
         if !isPrivate { ExtensionTabGroups.shared.folderMoved(folder) }
         scheduleSave()
     }
 
-    /// Moves a folder, with its tabs, to the end of another space. Its tabs switch to that
-    /// space's profile's cookies if it has a different one.
+    /// Moves a folder, with its tabs and subfolders, to the end of another space. Its tabs switch
+    /// to that space's profile's cookies if it has a different one.
     func move(_ folder: Folder, toSpace destination: Space) {
         guard let origin = space(containing: folder), origin !== destination else { return }
-        let wasShowing = folder.tabs.contains { $0.id == origin.selectedTabID }
-        let removed: PinnedItem
-        if let index = origin.pinnedIndex(of: folder.id) {
-            removed = origin.pinnedItems[index]
-            animate {
-                origin.pinnedItems.remove(at: index)
-                if settings.tabs.unifiedTabArea {
-                    destination.tabItems.append(removed)
-                } else {
-                    destination.pinnedItems.append(removed)
-                }
-            }
-        } else if let index = origin.tabIndex(of: folder.id) {
-            removed = origin.tabItems[index]
-            animate {
-                origin.tabItems.remove(at: index)
-                if settings.tabs.unifiedTabArea {
-                    destination.tabItems.append(removed)
-                } else {
-                    destination.pinnedItems.append(removed)
-                }
-            }
-        } else {
-            return
-        }
-        folder.tabs.forEach { $0.moveToDataStore(dataStore(for: $0)) }
-        if wasShowing {
-            origin.selectedTabID = (origin.tabs.first ?? origin.allPinned.first)?.id
-            if origin === currentSpace {
-                selectedTab?.wake()
-                updateWindowTitle()
-            }
-        }
-        if renamingFolderID == folder.id { renamingFolderID = nil }
-        if !isPrivate { ExtensionTabGroups.shared.folderMoved(folder) }
-        scheduleSave()
+        move(folder, into: nil, in: destination, section: settings.tabs.unifiedTabArea ? .tabs : .pinned, at: nil)
     }
 
     // MARK: Profiles
@@ -2690,7 +2757,11 @@ final class BrowserState {
         var name: String
         var open: Bool
         var color: String?
+        /// Every tab inside this folder (including subfolders), flat. Read only when `items` is
+        /// missing (older sessions); still written so an older build keeps tabs from nested folders.
         var tabs: [TabSnapshot]
+        /// Ordered tabs and nested subfolders inside this folder.
+        var items: [PinnedItemSnapshot]?
     }
 
     /// One entry of a space's pinned section: a tab or a folder.
@@ -2877,6 +2948,19 @@ final class BrowserState {
             }
             return copy
         } : nil
+        func snapFolder(_ f: Folder, filterBlank: Bool) -> FolderSnapshot {
+            let flatTabs = (filterBlank ? f.allTabs.filter { $0.url != nil } : f.allTabs).map(snap)
+            let nestedItems: [PinnedItemSnapshot] = f.items.compactMap { item in
+                switch item {
+                case .tab(let tab):
+                    if filterBlank, tab.url == nil { return nil }
+                    return PinnedItemSnapshot(tab: snap(tab))
+                case .folder(let sub):
+                    return PinnedItemSnapshot(folder: snapFolder(sub, filterBlank: filterBlank))
+                }
+            }
+            return FolderSnapshot(id: f.id, name: f.name, open: f.isOpen, color: f.color, tabs: flatTabs, items: nestedItems)
+        }
         return SessionSnapshot(
             spaces: spaces.map { s in
                 SpaceSnapshot(
@@ -2885,7 +2969,7 @@ final class BrowserState {
                     pinnedItems: s.pinnedItems.map { item in
                         switch item {
                         case .tab(let tab): PinnedItemSnapshot(tab: snap(tab))
-                        case .folder(let f): PinnedItemSnapshot(folder: FolderSnapshot(id: f.id, name: f.name, open: f.isOpen, color: f.color, tabs: f.tabs.map(snap)))
+                        case .folder(let f): PinnedItemSnapshot(folder: snapFolder(f, filterBlank: false))
                         }
                     },
                     tabs: s.tabs.filter { $0.url != nil }.map(snap),
@@ -2895,10 +2979,7 @@ final class BrowserState {
                             guard tab.url != nil else { return nil }
                             return PinnedItemSnapshot(tab: snap(tab))
                         case .folder(let f):
-                            return PinnedItemSnapshot(folder: FolderSnapshot(
-                                id: f.id, name: f.name, open: f.isOpen, color: f.color,
-                                tabs: f.tabs.filter { $0.url != nil }.map(snap)
-                            ))
+                            return PinnedItemSnapshot(folder: snapFolder(f, filterBlank: true))
                         }
                     },
                     selected: s.selectedTabID,
@@ -3200,13 +3281,24 @@ final class BrowserState {
             spaces = snapshot.spaces.map { s in
                 let profileID = s.profile.flatMap { known.contains($0) ? $0 : nil } ?? fallbackProfileID
                 let space = Space(id: s.id, name: s.name, icon: s.icon, colorHex: s.colorHex, profileID: profileID)
+                func restoreFolder(_ f: FolderSnapshot, allowHomeReset: Bool) -> Folder {
+                    let folder = Folder(id: f.id, name: f.name, isOpen: f.open, color: f.color)
+                    if let items = f.items {
+                        folder.items = items.compactMap { item in
+                            if let t = item.tab { return .tab(make(t, allowHomeReset: allowHomeReset)) }
+                            guard let sub = item.folder else { return nil }
+                            return .folder(restoreFolder(sub, allowHomeReset: allowHomeReset))
+                        }
+                    } else {
+                        folder.items = f.tabs.map { .tab(make($0, allowHomeReset: allowHomeReset)) }
+                    }
+                    return folder
+                }
                 if let items = s.pinnedItems {
                     space.pinnedItems = items.compactMap { item in
                         if let t = item.tab { return .tab(make(t, allowHomeReset: true)) }
                         guard let f = item.folder else { return nil }
-                        let folder = Folder(id: f.id, name: f.name, isOpen: f.open, color: f.color)
-                        folder.tabs = f.tabs.map { make($0, allowHomeReset: true) }
-                        return .folder(folder)
+                        return .folder(restoreFolder(f, allowHomeReset: true))
                     }
                 } else {
                     space.pinnedItems = s.pinned.map { .tab(make($0, allowHomeReset: true)) }
@@ -3216,9 +3308,7 @@ final class BrowserState {
                         space.tabItems = items.compactMap { item in
                             if let t = item.tab { return .tab(make(t, allowHomeReset: false)) }
                             guard let f = item.folder else { return nil }
-                            let folder = Folder(id: f.id, name: f.name, isOpen: f.open, color: f.color)
-                            folder.tabs = f.tabs.map { make($0, allowHomeReset: false) }
-                            return .folder(folder)
+                            return .folder(restoreFolder(f, allowHomeReset: false))
                         }
                     } else {
                         space.tabItems = s.tabs.map { .tab(make($0, allowHomeReset: false)) }
@@ -3229,9 +3319,7 @@ final class BrowserState {
                     space.tabItems = items.compactMap { item in
                         if let t = item.tab { return t.homeURL == nil ? nil : .tab(make(t, allowHomeReset: true)) }
                         guard let f = item.folder else { return nil }
-                        let folder = Folder(id: f.id, name: f.name, isOpen: f.open, color: f.color)
-                        folder.tabs = f.tabs.map { make($0, allowHomeReset: true) }
-                        return .folder(folder)
+                        return .folder(restoreFolder(f, allowHomeReset: true))
                     }
                 } else {
                     space.tabItems = []

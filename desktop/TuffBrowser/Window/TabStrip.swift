@@ -120,7 +120,7 @@ struct TabStrip: View {
         .animation(Motion.snappy, value: space?.tabItems.map(\.id))
         .animation(Motion.snappy, value: space?.pinnedItems.map(\.id))
         .animation(Motion.snappy, value: space?.folders.map(\.isOpen))
-        .animation(Motion.snappy, value: space?.folders.flatMap { $0.tabs.map(\.id) })
+        .animation(Motion.snappy, value: space?.folders.flatMap { $0.items.map(\.id) })
         .animation(Motion.snappy, value: favorites.map(\.id))
         .animation(Motion.snappy, value: sidewaysFolders)
         .animation(Motion.snappy, value: overflowMode)
@@ -219,20 +219,21 @@ private struct UnifiedStripTabs: View {
         var fixedItemsWidth: CGFloat = 0
         var looseTabCount = 0
         var openFolderTabCount = 0
+        var innerGapCount = 0
 
         for item in items {
             switch item {
             case .tab:
                 looseTabCount += 1
             case .folder(let folder):
-                let renaming = state.renamingFolderID == folder.id
                 if sidewaysFolders {
-                    fixedItemsWidth += SidewaysStripFolder.headerWidth(for: folder, renaming: renaming)
-                    if folder.isOpen {
-                        openFolderTabCount += folder.tabs.filter { !$0.isHidden }.count
-                    }
+                    let measured = SidewaysStripFolder.measureTree(folder, renamingID: state.renamingFolderID)
+                    fixedItemsWidth += measured.fixedWidth
+                    openFolderTabCount += measured.openTabCount
+                    innerGapCount += measured.innerGapCount
                 } else {
-                    let showing = folder.tabs.contains { $0.id == selectedID }
+                    let renaming = state.renamingFolderID == folder.id
+                    let showing = folder.allTabs.contains { $0.id == selectedID }
                     fixedItemsWidth += StripFolder.measuredWidth(for: folder, renaming: renaming, showingSelected: showing)
                 }
             }
@@ -246,11 +247,11 @@ private struct UnifiedStripTabs: View {
         let innerGap: CGFloat
         let tabWidth: CGFloat
         if flexCount > 0 {
-            let defaultFixed = fixedItemsWidth + TabStrip.gap * outerGapCount + SidewaysStripFolder.innerGap * CGFloat(openFolderTabCount)
+            let defaultFixed = fixedItemsWidth + TabStrip.gap * outerGapCount + SidewaysStripFolder.innerGap * CGFloat(innerGapCount)
             let fittedDefault = (viewportWidth - defaultFixed) / CGFloat(flexCount)
             outerGap = TabStrip.itemGap(fittedAtDefaultGap: fittedDefault, overflow: overflowMode)
             innerGap = overflowMode == .shrink ? max(TabStrip.compactGap, min(SidewaysStripFolder.innerGap, outerGap)) : SidewaysStripFolder.innerGap
-            let totalFixed = fixedItemsWidth + outerGap * outerGapCount + innerGap * CGFloat(openFolderTabCount)
+            let totalFixed = fixedItemsWidth + outerGap * outerGapCount + innerGap * CGFloat(innerGapCount)
             let fitted = (viewportWidth - totalFixed) / CGFloat(flexCount)
             tabWidth = min(TabStrip.maxWidth, max(floorWidth, fitted.rounded(.down)))
         } else {
@@ -274,22 +275,17 @@ private struct UnifiedStripTabs: View {
                 if tab.id == selectedID { selectedRange = cursor...(cursor + tabWidth) }
                 cursor += tabWidth
             case .folder(let folder):
-                let renaming = state.renamingFolderID == folder.id
                 let start = cursor
                 if sidewaysFolders {
-                    let headerWidth = SidewaysStripFolder.headerWidth(for: folder, renaming: renaming)
-                    cursor += headerWidth
-                    if folder.isOpen {
-                        for tab in folder.tabs where !tab.isHidden {
-                            cursor += innerGap
-                            if tab.id == selectedID { selectedRange = cursor...(cursor + tabWidth) }
-                            cursor += tabWidth
-                        }
-                    } else if folder.tabs.contains(where: { $0.id == selectedID }) {
-                        selectedRange = start...cursor
-                    }
+                    let walked = SidewaysStripFolder.walkTree(
+                        folder, start: cursor, tabWidth: tabWidth, innerGap: innerGap,
+                        selectedID: selectedID, renamingID: state.renamingFolderID
+                    )
+                    cursor = walked.end
+                    if let hit = walked.selectedRange { selectedRange = hit }
                 } else {
-                    let showing = folder.tabs.contains { $0.id == selectedID }
+                    let renaming = state.renamingFolderID == folder.id
+                    let showing = folder.allTabs.contains { $0.id == selectedID }
                     let width = StripFolder.measuredWidth(for: folder, renaming: renaming, showingSelected: showing)
                     cursor += width
                     if showing { selectedRange = start...cursor }
@@ -391,16 +387,17 @@ private struct SidewaysStripTabs: View {
         let outerCount = pinnedItems.count + (hasDivider ? 1 : 0) + regularTabs.count
         var fixedItemsWidth: CGFloat = hasDivider ? 5.5 : 0
         var openFolderTabCount = 0
+        var innerGapCount = 0
 
         for item in pinnedItems {
             switch item {
             case .tab:
                 fixedItemsWidth += 36
             case .folder(let folder):
-                fixedItemsWidth += SidewaysStripFolder.headerWidth(for: folder, renaming: state.renamingFolderID == folder.id)
-                if folder.isOpen {
-                    openFolderTabCount += folder.tabs.filter { !$0.isHidden }.count
-                }
+                let measured = SidewaysStripFolder.measureTree(folder, renamingID: state.renamingFolderID)
+                fixedItemsWidth += measured.fixedWidth
+                openFolderTabCount += measured.openTabCount
+                innerGapCount += measured.innerGapCount
             }
         }
 
@@ -412,11 +409,11 @@ private struct SidewaysStripTabs: View {
         let innerGap: CGFloat
         let tabWidth: CGFloat
         if flexCount > 0 {
-            let defaultFixed = fixedItemsWidth + TabStrip.gap * outerGapCount + SidewaysStripFolder.innerGap * CGFloat(openFolderTabCount)
+            let defaultFixed = fixedItemsWidth + TabStrip.gap * outerGapCount + SidewaysStripFolder.innerGap * CGFloat(innerGapCount)
             let fittedDefault = (viewportWidth - defaultFixed) / CGFloat(flexCount)
             outerGap = TabStrip.itemGap(fittedAtDefaultGap: fittedDefault, overflow: overflowMode)
             innerGap = overflowMode == .shrink ? max(TabStrip.compactGap, min(SidewaysStripFolder.innerGap, outerGap)) : SidewaysStripFolder.innerGap
-            let totalFixed = fixedItemsWidth + outerGap * outerGapCount + innerGap * CGFloat(openFolderTabCount)
+            let totalFixed = fixedItemsWidth + outerGap * outerGapCount + innerGap * CGFloat(innerGapCount)
             let fitted = (viewportWidth - totalFixed) / CGFloat(flexCount)
             tabWidth = min(TabStrip.maxWidth, max(floorWidth, fitted.rounded(.down)))
         } else {
@@ -440,18 +437,12 @@ private struct SidewaysStripTabs: View {
                 if tab.id == selectedID { selectedRange = cursor...(cursor + 36) }
                 cursor += 36
             case .folder(let folder):
-                let headerWidth = SidewaysStripFolder.headerWidth(for: folder, renaming: state.renamingFolderID == folder.id)
-                let start = cursor
-                cursor += headerWidth
-                if folder.isOpen {
-                    for tab in folder.tabs where !tab.isHidden {
-                        cursor += innerGap
-                        if tab.id == selectedID { selectedRange = cursor...(cursor + tabWidth) }
-                        cursor += tabWidth
-                    }
-                } else if folder.tabs.contains(where: { $0.id == selectedID }) {
-                    selectedRange = start...cursor
-                }
+                let walked = SidewaysStripFolder.walkTree(
+                    folder, start: cursor, tabWidth: tabWidth, innerGap: innerGap,
+                    selectedID: selectedID, renamingID: state.renamingFolderID
+                )
+                cursor = walked.end
+                if let hit = walked.selectedRange { selectedRange = hit }
             }
         }
         if hasDivider {
@@ -1584,7 +1575,7 @@ struct StripFolder: View {
     var body: some View {
         let renaming = state.renamingFolderID == folder.id
         let dropTargeted = state.folderDropTargetID == folder.id
-        let showing = folder.tabs.first { $0.id == selectedID }
+        let showing = folder.allTabs.first { $0.id == selectedID }
         let menuID = StripDropdownController.ID.folder(folder.id)
         let showingMenu = dropdown.open == menuID
         HStack(spacing: TabStrip.gap) {
@@ -1642,14 +1633,15 @@ struct StripFolder: View {
             .onDisappear { if dropdown.open == menuID { dropdown.open = nil } }
 
             if let showing {
-                CompactStripTab(tab: showing, section: section, selected: true, space: space, folder: folder)
+                CompactStripTab(tab: showing, section: section, selected: true, space: space, folder: space.folder(containing: showing) ?? folder)
             }
         }
     }
 }
 
 /// A folder in horizontal sideways mode (Chrome tab groups): a coloured group pill that expands
-/// its tabs inline beside it, tied together with a continuous coloured bar along the bottom.
+/// its tabs (and nested subfolders) inline beside it, tied together with a continuous coloured
+/// bar along the bottom.
 struct SidewaysStripFolder: View {
     static let innerGap: CGFloat = 4
     private static let pillHeight: CGFloat = 24
@@ -1663,7 +1655,9 @@ struct SidewaysStripFolder: View {
     let selectedID: UUID?
     let tabWidth: CGFloat
     var innerGap: CGFloat = Self.innerGap
+    var depth: Int = 0
     @State private var hovering = false
+    @State private var headerSize: CGSize = .zero
     /// Timestamp of a single click that toggled the folder, so a second click of a double-click
     /// restores its open/closed state while starting the rename.
     @State private var firstClickTime: TimeInterval = 0
@@ -1673,38 +1667,112 @@ struct SidewaysStripFolder: View {
         let font = NSFont.systemFont(ofSize: 12, weight: .semibold)
         let text = min(maxLabelWidth, ceil((folder.name as NSString).size(withAttributes: [.font: font]).width))
         let icon: CGFloat = folder.tintColor == nil ? 18 : 0
-        let count: CGFloat = (!folder.isOpen && !folder.tabs.isEmpty) ? 18 : 0
+        let count: CGFloat = (!folder.isOpen && !folder.allTabs.isEmpty) ? 18 : 0
         return text + icon + count + 18
     }
 
+    static func measureTree(_ folder: Folder, renamingID: UUID?) -> (fixedWidth: CGFloat, openTabCount: Int, innerGapCount: Int) {
+        var fixed = headerWidth(for: folder, renaming: renamingID == folder.id)
+        var openTabs = 0
+        var gaps = 0
+        if folder.isOpen {
+            for item in folder.items {
+                switch item {
+                case .tab(let tab) where !tab.isHidden:
+                    gaps += 1
+                    openTabs += 1
+                case .folder(let sub):
+                    gaps += 1
+                    let child = measureTree(sub, renamingID: renamingID)
+                    fixed += child.fixedWidth
+                    openTabs += child.openTabCount
+                    gaps += child.innerGapCount
+                default:
+                    break
+                }
+            }
+        }
+        return (fixed, openTabs, gaps)
+    }
+
+    static func walkTree(
+        _ folder: Folder, start: CGFloat, tabWidth: CGFloat, innerGap: CGFloat,
+        selectedID: UUID?, renamingID: UUID?
+    ) -> (end: CGFloat, selectedRange: ClosedRange<CGFloat>?) {
+        var cursor = start + headerWidth(for: folder, renaming: renamingID == folder.id)
+        var selectedRange: ClosedRange<CGFloat>?
+        if folder.isOpen {
+            for item in folder.items {
+                switch item {
+                case .tab(let tab) where !tab.isHidden:
+                    cursor += innerGap
+                    if tab.id == selectedID { selectedRange = cursor...(cursor + tabWidth) }
+                    cursor += tabWidth
+                case .folder(let sub):
+                    cursor += innerGap
+                    let walked = walkTree(
+                        sub, start: cursor, tabWidth: tabWidth, innerGap: innerGap,
+                        selectedID: selectedID, renamingID: renamingID
+                    )
+                    cursor = walked.end
+                    if let hit = walked.selectedRange { selectedRange = hit }
+                default:
+                    break
+                }
+            }
+        } else if folder.allTabs.contains(where: { $0.id == selectedID }) {
+            selectedRange = start...cursor
+        }
+        return (cursor, selectedRange)
+    }
+
     var body: some View {
-        let visibleTabs = folder.tabs.filter { !$0.isHidden }
+        let visibleItems = folder.items.filter { item in
+            switch item {
+            case .tab(let tab): !tab.isHidden
+            case .folder: true
+            }
+        }
         let tint = folder.tintColor
         let groupLineColor: Color = tint ?? .primary.opacity(0.32)
         HStack(spacing: innerGap) {
             headerPill(tint: tint)
             if folder.isOpen {
-                ForEach(visibleTabs) { tab in
-                    StripTab(
-                        tab: tab,
-                        section: section,
-                        selected: tab.id == selectedID,
-                        space: space,
-                        folder: folder,
-                        groupTint: tint,
-                        tabWidth: tabWidth
-                    )
-                    .frame(width: tabWidth)
-                    .id(tab.id)
+                ForEach(visibleItems) { item in
+                    switch item {
+                    case .tab(let tab):
+                        StripTab(
+                            tab: tab,
+                            section: section,
+                            selected: tab.id == selectedID,
+                            space: space,
+                            folder: folder,
+                            groupTint: tint,
+                            tabWidth: tabWidth
+                        )
+                        .frame(width: tabWidth)
+                        .id(tab.id)
+                    case .folder(let sub):
+                        SidewaysStripFolder(
+                            folder: sub,
+                            section: section,
+                            space: space,
+                            selectedID: selectedID,
+                            tabWidth: tabWidth,
+                            innerGap: innerGap,
+                            depth: depth + 1
+                        )
+                        .id(sub.id)
+                    }
                 }
             }
         }
         .overlay(alignment: .bottom) {
-            if folder.isOpen, !visibleTabs.isEmpty {
+            if folder.isOpen, !visibleItems.isEmpty {
                 Capsule()
                     .fill(groupLineColor)
-                    .frame(height: 2.5)
-                    .offset(y: 3)
+                    .frame(height: depth == 0 ? 2.5 : 2)
+                    .offset(y: depth == 0 ? 3 : 0.5)
                     .allowsHitTesting(false)
                     .transition(.opacity.combined(with: .scale(scale: 0.4, anchor: .leading)))
             }
@@ -1715,7 +1783,8 @@ struct SidewaysStripFolder: View {
         let renaming = state.renamingFolderID == folder.id
         let dropTargeted = state.folderDropTargetID == folder.id
         let collapsed = !folder.isOpen
-        let containsSelected = folder.tabs.contains { $0.id == selectedID }
+        let totalTabs = folder.allTabs.count
+        let containsSelected = folder.allTabs.contains { $0.id == selectedID }
         let isLightTint = tint.map { NSColor($0).luminance > 0.60 } ?? false
         let foreground: Color = tint != nil ? (isLightTint ? Color.black.opacity(0.84) : .white) : .primary.opacity(0.88)
         let shape = RoundedRectangle(cornerRadius: 7.5, style: .continuous)
@@ -1738,8 +1807,8 @@ struct SidewaysStripFolder: View {
                     .lineLimit(1)
                     .frame(maxWidth: Self.maxLabelWidth, alignment: .leading)
                     .allowsHitTesting(false)
-                if collapsed, !folder.tabs.isEmpty {
-                    Text("\(folder.tabs.count)")
+                if collapsed, totalTabs > 0 {
+                    Text("\(totalTabs)")
                         .font(.system(size: 10.5, weight: .semibold, design: .rounded))
                         .opacity(0.72)
                         .allowsHitTesting(false)
@@ -1775,6 +1844,7 @@ struct SidewaysStripFolder: View {
         .fixedSize()
         .frame(height: TabStrip.height)
         .contentShape(Rectangle())
+        .onGeometryChange(for: CGSize.self) { $0.size } action: { headerSize = $0 }
         .onTapGesture {
             guard !renaming else { return }
             let now = NSApp.currentEvent?.timestamp ?? ProcessInfo.processInfo.systemUptime
@@ -1803,7 +1873,7 @@ struct SidewaysStripFolder: View {
             state.beginSidebarDrag(folder: folder)
             return NSItemProvider(object: folder.id.uuidString as NSString)
         }
-        .onDrop(of: tabDropTypes, delegate: FolderDropDelegate(folder: folder, space: space, state: state, springOpen: true))
+        .onDrop(of: tabDropTypes, delegate: FolderDropDelegate(folder: folder, space: space, state: state, springOpen: true, axis: .horizontal, size: headerSize))
     }
 }
 
@@ -1813,17 +1883,8 @@ private struct FolderStripMenu: View {
     let folder: Folder
 
     var body: some View {
-        ForEach(folder.tabs) { tab in
-            StripMenuRow(
-                title: tab.displayTitle,
-                symbol: tab.favicon == nil ? (tab.url == nil ? "plus.square.dashed" : "globe") : nil,
-                image: tab.favicon,
-                checked: tab.id == state.currentSpace.selectedTabID
-            ) {
-                closeThen { state.select(tab) }
-            }
-        }
-        if folder.tabs.isEmpty {
+        FolderStripMenuItems(folder: folder, depth: 0, closeThen: closeThen)
+        if folder.isEmpty {
             StripMenuRow(title: "Empty folder", symbol: "folder", disabled: true) {}
         }
         StripMenuDivider()
@@ -1858,6 +1919,22 @@ private struct FolderStripMenu: View {
         .padding(.horizontal, 10)
         .padding(.vertical, 6)
         StripMenuDivider()
+        StripMenuRow(title: "New Subfolder", symbol: "folder.badge.plus") {
+            closeThen {
+                guard let space = state.space(containing: folder) else { return }
+                let sub = state.addFolder(in: space, into: folder, interactive: false)
+                Task { @MainActor in
+                    var prompt = Prompt(symbol: "folder.fill", title: "New Subfolder", confirmTitle: "Create", fields: [Prompt.Field(placeholder: "Folder name", text: sub.name)])
+                    prompt.browser = state
+                    let result = await PromptPresenter.ask(prompt)
+                    if result.confirmed, let name = result.fields.first {
+                        state.rename(sub, to: name)
+                    } else {
+                        state.delete(sub)
+                    }
+                }
+            }
+        }
         StripMenuRow(title: "Rename…", symbol: "pencil") {
             closeThen {
                 Task { @MainActor in
@@ -1876,6 +1953,84 @@ private struct FolderStripMenu: View {
     private func closeThen(_ action: @escaping () -> Void) {
         dropdown.open = nil
         DispatchQueue.main.async(execute: action)
+    }
+}
+
+private struct FolderStripMenuItems: View {
+    @Environment(BrowserState.self) private var state
+    let folder: Folder
+    let depth: Int
+    let closeThen: (@escaping () -> Void) -> Void
+
+    var body: some View {
+        let indent = CGFloat(min(depth, 4)) * 14
+        ForEach(folder.items) { item in
+            switch item {
+            case .tab(let tab):
+                StripMenuRow(
+                    title: tab.displayTitle,
+                    symbol: tab.favicon == nil ? (tab.url == nil ? "plus.square.dashed" : "globe") : nil,
+                    image: tab.favicon,
+                    checked: tab.id == state.currentSpace.selectedTabID
+                ) {
+                    closeThen { state.select(tab) }
+                }
+                .padding(.leading, indent)
+            case .folder(let sub):
+                FolderStripSubfolderRow(folder: sub, indent: indent)
+                if sub.isOpen {
+                    if sub.isEmpty {
+                        StripMenuRow(title: "Empty folder", symbol: "folder", disabled: true) {}
+                            .padding(.leading, CGFloat(min(depth + 1, 4)) * 14)
+                    } else {
+                        FolderStripMenuItems(folder: sub, depth: depth + 1, closeThen: closeThen)
+                    }
+                }
+            }
+        }
+    }
+}
+
+private struct FolderStripSubfolderRow: View {
+    @Environment(BrowserState.self) private var state
+    let folder: Folder
+    let indent: CGFloat
+    @State private var hovering = false
+
+    var body: some View {
+        let totalTabs = folder.allTabs.count
+        Button {
+            state.toggle(folder)
+        } label: {
+            HStack(spacing: 8) {
+                FolderIcon(isOpen: folder.isOpen, size: 13, tint: folder.tintColor)
+                Text(folder.name)
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                Spacer(minLength: 4)
+                if !folder.isOpen, totalTabs > 0 {
+                    Text("\(totalTabs)")
+                        .font(.system(size: 10.5, weight: .semibold, design: .rounded))
+                        .foregroundStyle(.primary.opacity(0.45))
+                }
+                Image(systemName: folder.isOpen ? "chevron.down" : "chevron.right")
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(.primary.opacity(0.45))
+            }
+            .foregroundStyle(.primary.opacity(0.88))
+            .padding(.horizontal, 9)
+            .frame(height: 28)
+            .background(
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(.primary.opacity(hovering ? 0.08 : 0))
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .padding(.leading, indent)
+        .onHover { hovering = $0 }
+        .animation(Motion.quick, value: hovering)
     }
 }
 

@@ -2,9 +2,9 @@ import Foundation
 import Observation
 import SwiftUI
 
-/// A named group of pinned tabs in a space's sidebar, like Arc's folders. Its tabs behave like
-/// any other pinned tab (they keep a home page and are unloaded rather than closed); the folder
-/// only groups them and can be collapsed.
+/// A named group of tabs (and nested subfolders) in a space's sidebar, like Arc's folders.
+/// In pinned mode its tabs behave like any other pinned tab (they keep a home page and are
+/// unloaded rather than closed); in unified mode it groups regular tabs.
 @Observable
 final class Folder: Identifiable {
     struct ColorOption: Identifiable {
@@ -36,7 +36,39 @@ final class Folder: Identifiable {
     var name: String
     var isOpen: Bool
     var color: String?
-    var tabs: [Tab] = []
+    /// Ordered entries inside this folder: direct tabs and nested subfolders, mixed freely.
+    var items: [PinnedItem] = []
+
+    /// Direct tabs in this folder (excluding tabs inside subfolders).
+    /// Setting this replaces `items` with loose tabs.
+    var tabs: [Tab] {
+        get { items.compactMap(\.tab) }
+        set { items = newValue.map(PinnedItem.tab) }
+    }
+
+    /// Direct child folders inside this folder.
+    var subfolders: [Folder] { items.compactMap(\.folder) }
+
+    var isEmpty: Bool { items.isEmpty }
+
+    /// Every tab inside this folder and all nested subfolders, in visual order.
+    var allTabs: [Tab] {
+        var result: [Tab] = []
+        forEachTab { result.append($0) }
+        return result
+    }
+
+    /// Every descendant folder inside this folder (not including `self`), in visual order.
+    var allSubfolders: [Folder] {
+        var result: [Folder] = []
+        for item in items {
+            if case .folder(let sub) = item {
+                result.append(sub)
+                result.append(contentsOf: sub.allSubfolders)
+            }
+        }
+        return result
+    }
 
     var tintColor: Color? { Self.tintColor(for: color) }
 
@@ -45,5 +77,116 @@ final class Folder: Identifiable {
         self.name = name
         self.isOpen = isOpen
         self.color = color
+    }
+
+    func forEachTab(_ body: (Tab) -> Void) {
+        for item in items {
+            switch item {
+            case .tab(let tab): body(tab)
+            case .folder(let sub): sub.forEachTab(body)
+            }
+        }
+    }
+
+    func tab(withID id: UUID) -> Tab? {
+        for item in items {
+            switch item {
+            case .tab(let tab): if tab.id == id { return tab }
+            case .folder(let sub): if let hit = sub.tab(withID: id) { return hit }
+            }
+        }
+        return nil
+    }
+
+    func folder(withID id: UUID) -> Folder? {
+        if self.id == id { return self }
+        for item in items {
+            if case .folder(let sub) = item, let hit = sub.folder(withID: id) { return hit }
+        }
+        return nil
+    }
+
+    func contains(tab target: Tab) -> Bool {
+        for item in items {
+            switch item {
+            case .tab(let tab): if tab === target { return true }
+            case .folder(let sub): if sub.contains(tab: target) { return true }
+            }
+        }
+        return false
+    }
+
+    func containsDirect(tab target: Tab) -> Bool {
+        items.contains { $0.tab === target }
+    }
+
+    func containsAnyTab(in ids: Set<UUID>) -> Bool {
+        guard !ids.isEmpty else { return false }
+        for item in items {
+            switch item {
+            case .tab(let tab): if ids.contains(tab.id) { return true }
+            case .folder(let sub): if sub.containsAnyTab(in: ids) { return true }
+            }
+        }
+        return false
+    }
+
+    /// True if `target` is `self` or any descendant folder of `self`.
+    func contains(folder target: Folder) -> Bool {
+        if target === self { return true }
+        for item in items {
+            if case .folder(let sub) = item, sub.contains(folder: target) { return true }
+        }
+        return false
+    }
+
+    /// The innermost folder directly containing `target`, if it is anywhere in this folder's subtree.
+    func folder(containing target: Tab) -> Folder? {
+        for item in items {
+            switch item {
+            case .tab(let tab): if tab === target { return self }
+            case .folder(let sub): if let hit = sub.folder(containing: target) { return hit }
+            }
+        }
+        return nil
+    }
+
+    /// The direct parent folder of `target` inside this folder's subtree, if any.
+    func parentFolder(of target: Folder) -> Folder? {
+        for item in items {
+            if case .folder(let sub) = item {
+                if sub === target { return self }
+                if let hit = sub.parentFolder(of: target) { return hit }
+            }
+        }
+        return nil
+    }
+
+    func itemIndex(of id: UUID) -> Int? {
+        items.firstIndex { $0.id == id }
+    }
+
+    func insertItem(_ item: PinnedItem, at index: Int? = nil) {
+        let clamped = min(max(0, index ?? items.count), items.count)
+        items.insert(item, at: clamped)
+    }
+
+    func removeTab(_ target: Tab) {
+        items.removeAll { $0.tab === target }
+        for item in items {
+            if case .folder(let sub) = item { sub.removeTab(target) }
+        }
+    }
+
+    @discardableResult
+    func removeFolder(_ target: Folder) -> Bool {
+        if let index = items.firstIndex(where: { $0.folder === target }) {
+            items.remove(at: index)
+            return true
+        }
+        for item in items {
+            if case .folder(let sub) = item, sub.removeFolder(target) { return true }
+        }
+        return false
     }
 }

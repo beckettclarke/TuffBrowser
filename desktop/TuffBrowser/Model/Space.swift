@@ -174,7 +174,7 @@ final class Space: Identifiable {
 
     var color: NSColor { NSColor(hex: colorHex) }
 
-    /// Every regular tab in the general tab area, in folders or not, in visual order.
+    /// Every regular tab in the general tab area, in folders (including nested ones) or not, in visual order.
     /// Setting this replaces `tabItems` with loose tabs (use `tabItems` / `insertTab` / `removeTab`
     /// when preserving folders in the general tab area).
     var tabs: [Tab] {
@@ -182,7 +182,7 @@ final class Space: Identifiable {
             tabItems.flatMap { item -> [Tab] in
                 switch item {
                 case .tab(let tab): [tab]
-                case .folder(let folder): folder.tabs
+                case .folder(let folder): folder.allTabs
                 }
             }
         }
@@ -197,18 +197,30 @@ final class Space: Identifiable {
     /// Pinned tabs that are not in a folder.
     var pinned: [Tab] { pinnedItems.compactMap(\.tab) }
 
-    var pinnedFolders: [Folder] { pinnedItems.compactMap(\.folder) }
+    /// All folders in the pinned section (including nested subfolders), in visual order.
+    var pinnedFolders: [Folder] {
+        pinnedItems.flatMap { item -> [Folder] in
+            guard case .folder(let folder) = item else { return [] }
+            return [folder] + folder.allSubfolders
+        }
+    }
 
-    var tabFolders: [Folder] { tabItems.compactMap(\.folder) }
+    /// All folders in the general tab area (including nested subfolders), in visual order.
+    var tabFolders: [Folder] {
+        tabItems.flatMap { item -> [Folder] in
+            guard case .folder(let folder) = item else { return [] }
+            return [folder] + folder.allSubfolders
+        }
+    }
 
     var folders: [Folder] { pinnedFolders + tabFolders }
 
-    /// Every pinned tab, in folders or not, in sidebar order.
+    /// Every pinned tab, in folders (including nested ones) or not, in sidebar order.
     var allPinned: [Tab] {
         pinnedItems.flatMap { item -> [Tab] in
             switch item {
             case .tab(let tab): [tab]
-            case .folder(let folder): folder.tabs
+            case .folder(let folder): folder.allTabs
             }
         }
     }
@@ -217,14 +229,24 @@ final class Space: Identifiable {
         for item in pinnedItems {
             switch item {
             case .tab(let tab): if tab.id == id { return tab }
-            case .folder(let folder): if let tab = folder.tabs.first(where: { $0.id == id }) { return tab }
+            case .folder(let folder): if let tab = folder.tab(withID: id) { return tab }
             }
         }
         for item in tabItems {
             switch item {
             case .tab(let tab): if tab.id == id { return tab }
-            case .folder(let folder): if let tab = folder.tabs.first(where: { $0.id == id }) { return tab }
+            case .folder(let folder): if let tab = folder.tab(withID: id) { return tab }
             }
+        }
+        return nil
+    }
+
+    func folder(withID id: UUID) -> Folder? {
+        for item in pinnedItems {
+            if case .folder(let folder) = item, let hit = folder.folder(withID: id) { return hit }
+        }
+        for item in tabItems {
+            if case .folder(let folder) = item, let hit = folder.folder(withID: id) { return hit }
         }
         return nil
     }
@@ -233,7 +255,7 @@ final class Space: Identifiable {
         for item in pinnedItems {
             switch item {
             case .tab(let t): if t === tab { return true }
-            case .folder(let f): if f.tabs.contains(where: { $0 === tab }) { return true }
+            case .folder(let f): if f.contains(tab: tab) { return true }
             }
         }
         return false
@@ -243,7 +265,7 @@ final class Space: Identifiable {
         for item in tabItems {
             switch item {
             case .tab(let t): if t === tab { return true }
-            case .folder(let f): if f.tabs.contains(where: { $0 === tab }) { return true }
+            case .folder(let f): if f.contains(tab: tab) { return true }
             }
         }
         return false
@@ -257,53 +279,150 @@ final class Space: Identifiable {
         for item in pinnedItems {
             switch item {
             case .tab(let tab): body(tab)
-            case .folder(let folder): folder.tabs.forEach(body)
+            case .folder(let folder): folder.forEachTab(body)
             }
         }
         for item in tabItems {
             switch item {
             case .tab(let tab): body(tab)
-            case .folder(let folder): folder.tabs.forEach(body)
+            case .folder(let folder): folder.forEachTab(body)
             }
         }
     }
 
-    /// The folder holding a tab, if it is in one.
+    /// The innermost folder directly holding a tab, if it is in one.
     func folder(containing tab: Tab) -> Folder? {
         for item in pinnedItems {
-            if case .folder(let folder) = item, folder.tabs.contains(where: { $0 === tab }) { return folder }
+            if case .folder(let folder) = item, let hit = folder.folder(containing: tab) { return hit }
         }
         for item in tabItems {
-            if case .folder(let folder) = item, folder.tabs.contains(where: { $0 === tab }) { return folder }
+            if case .folder(let folder) = item, let hit = folder.folder(containing: tab) { return hit }
         }
         return nil
     }
 
-    /// Whether `folder` lives in the general tab area (`tabItems`) rather than `pinnedItems`.
-    func isTabFolder(_ folder: Folder) -> Bool {
-        tabItems.contains { $0.folder === folder }
+    /// The direct parent folder of `folder`, or nil if `folder` sits at the top level of this space.
+    func parentFolder(of folder: Folder) -> Folder? {
+        for item in pinnedItems {
+            if case .folder(let root) = item, let hit = root.parentFolder(of: folder) { return hit }
+        }
+        for item in tabItems {
+            if case .folder(let root) = item, let hit = root.parentFolder(of: folder) { return hit }
+        }
+        return nil
     }
 
-    /// Where a loose pinned tab or a folder sits in `pinnedItems`.
+    /// All enclosing folders of `folder`, from outermost down to its direct parent.
+    func ancestorFolders(of folder: Folder) -> [Folder] {
+        var chain: [Folder] = []
+        var current = parentFolder(of: folder)
+        var seen: Set<UUID> = [folder.id]
+        while let parent = current, seen.insert(parent.id).inserted {
+            chain.append(parent)
+            current = parentFolder(of: parent)
+        }
+        return chain.reversed()
+    }
+
+    /// All enclosing folders of `tab`, from outermost down to the folder directly holding it.
+    func ancestorFolders(of tab: Tab) -> [Folder] {
+        guard let direct = folder(containing: tab) else { return [] }
+        return ancestorFolders(of: direct) + [direct]
+    }
+
+    /// Display path for a folder in flat menus, e.g. `"Work"` or `"Work › Q4"`.
+    func folderPathLabel(for folder: Folder) -> String {
+        (ancestorFolders(of: folder) + [folder]).map(\.name).joined(separator: " › ")
+    }
+
+    /// Whether `folder` lives in the general tab area (`tabItems`) rather than `pinnedItems`
+    /// (including nested subfolders).
+    func isTabFolder(_ folder: Folder) -> Bool {
+        tabItems.contains { item in
+            if case .folder(let root) = item { return root.contains(folder: folder) }
+            return false
+        }
+    }
+
+    /// Whether `folder` lives in the pinned section (`pinnedItems`), including nested subfolders.
+    func isPinnedFolder(_ folder: Folder) -> Bool {
+        pinnedItems.contains { item in
+            if case .folder(let root) = item { return root.contains(folder: folder) }
+            return false
+        }
+    }
+
+    /// Where `folder` sits right now: its direct parent folder (nil if top-level), its section,
+    /// and its index within that container's item list.
+    func location(of folder: Folder) -> (parent: Folder?, section: TabSection, index: Int)? {
+        if let index = pinnedIndex(of: folder.id) { return (nil, .pinned, index) }
+        if let index = tabIndex(of: folder.id) { return (nil, .tabs, index) }
+        if let parent = parentFolder(of: folder), let index = parent.itemIndex(of: folder.id) {
+            return (parent, isTabFolder(parent) ? .tabs : .pinned, index)
+        }
+        return nil
+    }
+
+    /// The top-level index in `pinnedItems` of the root folder containing `folder` (or `folder` itself).
+    func topLevelPinnedIndex(containing folder: Folder) -> Int? {
+        pinnedItems.firstIndex { item in
+            if case .folder(let root) = item { return root.contains(folder: folder) }
+            return false
+        }
+    }
+
+    /// The top-level index in `tabItems` of the root folder containing `folder` (or `folder` itself).
+    func topLevelTabIndex(containing folder: Folder) -> Int? {
+        tabItems.firstIndex { item in
+            if case .folder(let root) = item { return root.contains(folder: folder) }
+            return false
+        }
+    }
+
+    /// Where a loose pinned tab or a top-level folder sits in `pinnedItems`.
     func pinnedIndex(of id: UUID) -> Int? {
         pinnedItems.firstIndex { $0.id == id }
     }
 
-    /// Where a loose regular tab or a unified folder sits in `tabItems`.
+    /// Where a loose regular tab or a top-level unified folder sits in `tabItems`.
     func tabIndex(of id: UUID) -> Int? {
         tabItems.firstIndex { $0.id == id }
     }
 
-    /// Takes a tab out of the pinned section, wherever it is in it.
+    /// Takes a tab out of the pinned section, wherever it is in it (including nested folders).
     func removePinned(_ tab: Tab) {
         pinnedItems.removeAll { $0.tab === tab }
-        for folder in pinnedFolders { folder.tabs.removeAll { $0 === tab } }
+        for item in pinnedItems {
+            if case .folder(let folder) = item { folder.removeTab(tab) }
+        }
     }
 
-    /// Takes a tab out of the general tab area, whether loose or inside a unified folder.
+    /// Takes a tab out of the general tab area, whether loose or inside a unified (or nested) folder.
     func removeTab(_ tab: Tab) {
         tabItems.removeAll { $0.tab === tab }
-        for folder in tabFolders { folder.tabs.removeAll { $0 === tab } }
+        for item in tabItems {
+            if case .folder(let folder) = item { folder.removeTab(tab) }
+        }
+    }
+
+    /// Removes `folder` from wherever it lives in this space (top-level or nested).
+    @discardableResult
+    func removeFolder(_ folder: Folder) -> Bool {
+        if let index = pinnedItems.firstIndex(where: { $0.folder === folder }) {
+            pinnedItems.remove(at: index)
+            return true
+        }
+        if let index = tabItems.firstIndex(where: { $0.folder === folder }) {
+            tabItems.remove(at: index)
+            return true
+        }
+        for item in pinnedItems {
+            if case .folder(let root) = item, root.removeFolder(folder) { return true }
+        }
+        for item in tabItems {
+            if case .folder(let root) = item, root.removeFolder(folder) { return true }
+        }
+        return false
     }
 
     func insertTab(_ tab: Tab, at index: Int) {
@@ -332,7 +451,7 @@ final class Space: Identifiable {
             for item in tabItems {
                 switch item {
                 case .folder(let folder):
-                    for tab in folder.tabs where tab.homeURL == nil {
+                    for tab in folder.allTabs where tab.homeURL == nil {
                         tab.homeURL = tab.url
                     }
                     movedToPinned.append(.folder(folder))

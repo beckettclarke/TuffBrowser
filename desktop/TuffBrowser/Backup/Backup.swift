@@ -493,18 +493,46 @@ enum BackupSession {
                         // folders of them sit among the open tabs: they are setup, not open tabs,
                         // and stay. Open tabs inside a folder go; so does a folder left empty.
                         func isPin(_ tab: Any) -> Bool { (tab as? Object)?["homeURL"] is String }
-                        let pins = ((spaces[i]["tabItems"] as? [Object]) ?? []).compactMap { item -> Object? in
-                            if let tab = item["tab"] { return isPin(tab) ? item : nil }
-                            guard var folder = item["folder"] as? Object else { return nil }
+                        func filterFolder(_ folder: Object) -> (object: Object, flatTabs: [Any])? {
+                            var copy = folder
+                            if let rawItems = folder["items"] as? [Object] {
+                                var keptItems: [Object] = []
+                                var flatTabs: [Any] = []
+                                for entry in rawItems {
+                                    if let tab = entry["tab"] {
+                                        if isPin(tab) {
+                                            keptItems.append(entry)
+                                            flatTabs.append(tab)
+                                        }
+                                    } else if let sub = entry["folder"] as? Object, let kept = filterFolder(sub) {
+                                        keptItems.append(["folder": kept.object])
+                                        flatTabs.append(contentsOf: kept.flatTabs)
+                                    }
+                                }
+                                guard !flatTabs.isEmpty else { return nil }
+                                copy["items"] = keptItems
+                                copy["tabs"] = flatTabs
+                                return (copy, flatTabs)
+                            }
                             let kept = ((folder["tabs"] as? [Any]) ?? []).filter(isPin)
                             guard !kept.isEmpty else { return nil }
-                            folder["tabs"] = kept
-                            return ["folder": folder]
+                            copy["tabs"] = kept
+                            return (copy, kept)
                         }
-                        spaces[i]["tabs"] = pins.flatMap { item -> [Any] in
-                            if let tab = item["tab"] { return [tab] }
-                            return ((item["folder"] as? Object)?["tabs"] as? [Any]) ?? []
+                        var pins: [Object] = []
+                        var flatPinned: [Any] = []
+                        for item in (spaces[i]["tabItems"] as? [Object]) ?? [] {
+                            if let tab = item["tab"] {
+                                if isPin(tab) {
+                                    pins.append(item)
+                                    flatPinned.append(tab)
+                                }
+                            } else if let folder = item["folder"] as? Object, let kept = filterFolder(folder) {
+                                pins.append(["folder": kept.object])
+                                flatPinned.append(contentsOf: kept.flatTabs)
+                            }
                         }
+                        spaces[i]["tabs"] = flatPinned
                         spaces[i]["tabItems"] = pins.isEmpty ? nil : pins
                         spaces[i]["selected"] = nil
                         spaces[i]["split"] = nil

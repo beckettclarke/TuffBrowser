@@ -1113,8 +1113,9 @@ private struct SplitTabHalf: View {
 
 // MARK: - Folders
 
-/// A folder of tabs: its header row, then its tabs, indented. A collapsed folder still
-/// shows the tab that is open, as Arc does, so the page on screen never vanishes from the list.
+/// A folder of tabs (and nested subfolders): its header row, then its items, indented. A
+/// collapsed folder still shows the tab that is open (including inside nested subfolders), as
+/// Arc does, so the page on screen never vanishes from the list.
 struct FolderSection: View {
     @Environment(BrowserState.self) private var state
     let folder: Folder
@@ -1123,35 +1124,60 @@ struct FolderSection: View {
     let selectedID: UUID?
     /// Other panes of a split showing with the selected tab.
     var partnerIDs: Set<UUID> = []
+    var depth: Int = 0
+    /// True when an enclosing ancestor folder is collapsed: only the active path is shown.
+    var activeOnly: Bool = false
+
+    static func indent(for depth: Int) -> CGFloat {
+        guard depth > 0 else { return 0 }
+        return 16 + CGFloat(min(depth - 1, 4)) * 14
+    }
 
     var body: some View {
-        let visible = folder.isOpen
+        let activeIDs = selectedID.map { partnerIDs.union([$0]) } ?? partnerIDs
+        let showAll = folder.isOpen && !activeOnly
+        let visibleDirectTabs = showAll
             ? folder.tabs.filter { !$0.isHidden }
-            : folder.tabs.filter { $0.id == selectedID || partnerIDs.contains($0.id) }
-        let pair = SplitTabRow.Pair(in: visible, split: space.split)
+            : folder.tabs.filter { activeIDs.contains($0.id) }
+        let pair = SplitTabRow.Pair(in: visibleDirectTabs, split: space.split)
         VStack(spacing: 2) {
             FolderRow(folder: folder, space: space)
-            ForEach(visible) { tab in
-                if let pair, tab === pair.first {
-                    SplitTabRow(pair: pair, section: section, space: space, folder: folder, selectedID: selectedID)
-                        .padding(.leading, 16)
-                } else if pair?.containsSecondary(tab) != true {
-                    SidebarTabRow(
-                        tab: tab, section: section, selected: tab.id == selectedID, space: space, folder: folder,
-                        split: space.split?.contains(tab.id) == true ? (partnerIDs.contains(tab.id) ? .showing : .paired) : .none
-                    )
-                    .padding(.leading, 16)
+                .padding(.leading, Self.indent(for: depth))
+            ForEach(folder.items) { item in
+                switch item {
+                case .tab(let tab):
+                    let isVisible = showAll ? !tab.isHidden : activeIDs.contains(tab.id)
+                    if isVisible {
+                        if let pair, tab === pair.first {
+                            SplitTabRow(pair: pair, section: section, space: space, folder: folder, selectedID: selectedID)
+                                .padding(.leading, Self.indent(for: depth + 1))
+                        } else if pair?.containsSecondary(tab) != true {
+                            SidebarTabRow(
+                                tab: tab, section: section, selected: tab.id == selectedID, space: space, folder: folder,
+                                split: space.split?.contains(tab.id) == true ? (partnerIDs.contains(tab.id) ? .showing : .paired) : .none
+                            )
+                            .padding(.leading, Self.indent(for: depth + 1))
+                        }
+                    }
+                case .folder(let sub):
+                    if showAll || sub.containsAnyTab(in: activeIDs) {
+                        FolderSection(
+                            folder: sub, section: section, space: space, selectedID: selectedID,
+                            partnerIDs: partnerIDs, depth: depth + 1, activeOnly: !showAll
+                        )
+                        .transition(.scale(scale: 0.92, anchor: .leading).combined(with: .opacity))
+                    }
                 }
             }
-            if folder.isOpen, folder.tabs.isEmpty {
-                Text(state.draggingTab == nil ? "Empty folder" : "Drop here to add")
+            if showAll, folder.isEmpty {
+                Text(state.draggingTab == nil && state.draggingFolder == nil ? "Empty folder" : "Drop here to add")
                     .font(.system(size: 11.5, weight: .medium))
                     .foregroundStyle(.primary.opacity(0.35))
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.leading, 42)
+                    .padding(.leading, Self.indent(for: depth + 1) + 26)
                     .frame(height: 26)
                     .contentShape(Rectangle())
-                    .onDrop(of: tabDropTypes, delegate: FolderDropDelegate(folder: folder, space: space, state: state))
+                    .onDrop(of: tabDropTypes, delegate: FolderDropDelegate(folder: folder, space: space, state: state, nestOnly: true))
                     .transition(.opacity)
             }
         }
@@ -1200,6 +1226,7 @@ struct FolderRow: View {
     let folder: Folder
     let space: Space
     @State private var hovering = false
+    @State private var size: CGSize = .zero
     /// Timestamp of a single click that toggled the folder, so a second click of a double-click
     /// restores its open/closed state while starting the rename.
     @State private var firstClickTime: TimeInterval = 0
@@ -1207,6 +1234,7 @@ struct FolderRow: View {
     var body: some View {
         let renaming = state.renamingFolderID == folder.id
         let dropTargeted = state.folderDropTargetID == folder.id
+        let totalTabs = folder.allTabs.count
         HStack(spacing: 10) {
             FolderIcon(isOpen: folder.isOpen, size: 16, tint: folder.tintColor)
             if renaming {
@@ -1222,8 +1250,8 @@ struct FolderRow: View {
                     .truncationMode(.tail)
             }
             Spacer(minLength: 0)
-            if !folder.isOpen, !folder.tabs.isEmpty, !renaming {
-                Text("\(folder.tabs.count)")
+            if !folder.isOpen, totalTabs > 0, !renaming {
+                Text("\(totalTabs)")
                     .font(.system(size: 11, weight: .semibold, design: .rounded))
                     .foregroundStyle(.primary.opacity(0.4))
                     .transition(.opacity)
@@ -1243,6 +1271,7 @@ struct FolderRow: View {
             }
         }
         .contentShape(Rectangle())
+        .onGeometryChange(for: CGSize.self) { $0.size } action: { size = $0 }
         .onTapGesture {
             guard !renaming else { return }
             let now = NSApp.currentEvent?.timestamp ?? ProcessInfo.processInfo.systemUptime
@@ -1266,14 +1295,15 @@ struct FolderRow: View {
             state.beginSidebarDrag(folder: folder)
             return NSItemProvider(object: folder.id.uuidString as NSString)
         }
-        .onDrop(of: tabDropTypes, delegate: FolderDropDelegate(folder: folder, space: space, state: state))
+        .onDrop(of: tabDropTypes, delegate: FolderDropDelegate(folder: folder, space: space, state: state, axis: .vertical, size: size))
         .tuffContextMenu { SidebarMenus.folder(folder, in: space, state: state) }
     }
 }
 
 /// Dragging over a folder's header (or empty-folder drop zone):
-/// - Another folder takes this folder's place immediately.
-/// - One of this folder's own tabs dragged onto its header pulls it out just above the folder.
+/// - Another folder dragged over the middle highlights this folder and nests inside on drop
+///   (spring-opening if collapsed); dragged over the top/bottom edge reorders before/after it.
+/// - One of this folder's own direct tabs dragged onto its header pulls it out just above the folder.
 /// - A tab from elsewhere highlights the folder as a drop target and only adds it on drop;
 ///   hovering over a collapsed folder for a moment spring-opens it, and it closes again once the
 ///   drag moves away or ends.
@@ -1283,28 +1313,76 @@ struct FolderDropDelegate: DropDelegate {
     let state: BrowserState
     /// False for the horizontal strip's folder tile, which doesn't expand inline.
     var springOpen = true
+    /// Axis and size of the folder header for edge-reorder vs middle-nest zones when dragging a folder.
+    var axis: Axis? = nil
+    var size: CGSize = .zero
+    /// True for the "Empty folder" drop zone, which always nests into `folder`.
+    var nestOnly = false
+
+    private enum FolderZone { case before, after, nest }
 
     func validateDrop(info: DropInfo) -> Bool {
-        state.draggingTab != nil || state.draggingFolder != nil || state.joinFileDrag(info) || state.isFileDrag(info)
+        if let dragged = state.draggingFolder {
+            return !dragged.contains(folder: folder)
+        }
+        return state.draggingTab != nil || state.joinFileDrag(info) || state.isFileDrag(info)
     }
 
     private var folderSection: TabSection { space.isTabFolder(folder) ? .tabs : .pinned }
 
-    func dropEntered(info: DropInfo) {
-        state.noteDropActivity()
-        if let dragged = state.draggingFolder {
-            guard dragged !== folder else { return }
-            if space.isTabFolder(folder), space.isTabFolder(dragged), let index = space.tabIndex(of: folder.id) {
-                state.move(dragged, to: index)
-            } else if let index = space.pinnedIndex(of: folder.id), space.pinnedIndex(of: dragged.id) != nil {
-                state.move(dragged, to: index)
+    private func folderZone(_ info: DropInfo, dragged: Folder) -> FolderZone {
+        guard !nestOnly, let axis else { return .nest }
+        let length = axis == .vertical ? size.height : size.width
+        guard length > 0 else { return .nest }
+        let fraction = (axis == .vertical ? info.location.y : info.location.x) / length
+        // Dragging a direct child folder up onto its own parent's top edge pulls it out above the parent.
+        if space.parentFolder(of: dragged) === folder {
+            return fraction < 0.35 ? .before : .nest
+        }
+        if fraction < 0.25 { return .before }
+        if fraction > 0.75, !folder.isOpen || axis == .horizontal { return .after }
+        return .nest
+    }
+
+    private func updateFolderDrag(_ dragged: Folder, _ info: DropInfo) {
+        guard !dragged.contains(folder: folder) else { return }
+        let zone = folderZone(info, dragged: dragged)
+        if zone == .nest {
+            if space.parentFolder(of: dragged) !== folder {
+                state.hoverFolderForDrop(folder, springDelay: springOpen ? 0.55 : nil)
+            } else {
+                state.leaveFolderForDrop(folder)
             }
             return
         }
+        state.leaveFolderForDrop(folder)
+        guard let loc = space.location(of: folder) else { return }
+        let siblings: [UUID] = if let parent = loc.parent {
+            parent.items.map(\.id)
+        } else if loc.section == .pinned {
+            space.pinnedItems.map(\.id)
+        } else {
+            space.tabItems.map(\.id)
+        }
+        var others = siblings.filter { $0 != dragged.id }
+        guard let anchor = others.firstIndex(of: folder.id) else { return }
+        let targetIndex = zone == .before ? anchor : anchor + 1
+        others.insert(dragged.id, at: targetIndex)
+        guard space.parentFolder(of: dragged) !== loc.parent || others != siblings else { return }
+        state.move(dragged, into: loc.parent, in: space, section: loc.section, at: targetIndex)
+    }
+
+    func dropEntered(info: DropInfo) {
+        state.noteDropActivity()
+        if let dragged = state.draggingFolder {
+            updateFolderDrag(dragged, info)
+            return
+        }
         guard let dragged = state.draggingTab else { return }
-        if folder.tabs.contains(where: { $0 === dragged }) {
-            let at = folderSection == .tabs ? space.tabIndex(of: folder.id) : space.pinnedIndex(of: folder.id)
-            state.move(dragged, to: folderSection, in: space, at: at)
+        if !nestOnly, folder.containsDirect(tab: dragged) {
+            if let loc = space.location(of: folder) {
+                state.move(dragged, to: loc.section, in: space, folder: loc.parent, at: loc.index)
+            }
         } else {
             state.hoverFolderForDrop(folder, springDelay: springOpen ? 0.55 : nil)
         }
@@ -1312,6 +1390,10 @@ struct FolderDropDelegate: DropDelegate {
 
     func dropUpdated(info: DropInfo) -> DropProposal? {
         state.noteDropActivity()
+        if let dragged = state.draggingFolder {
+            updateFolderDrag(dragged, info)
+            return DropProposal(operation: .move)
+        }
         // Files dragged off the lists and back while still over this folder.
         if state.draggingTab == nil, state.joinFileDrag(info, whenReady: { dropEntered(info: info) }) {
             dropEntered(info: info)
@@ -1324,6 +1406,14 @@ struct FolderDropDelegate: DropDelegate {
     }
 
     func performDrop(info: DropInfo) -> Bool {
+        if let dragged = state.draggingFolder {
+            if !dragged.contains(folder: folder),
+               (nestOnly || state.folderDropTargetID == folder.id),
+               space.parentFolder(of: dragged) !== folder {
+                state.move(dragged, into: folder, in: space)
+            }
+            return endSidebarDrag(state)
+        }
         if state.draggingTab == nil, state.isFileDrag(info),
            !state.joinFileDrag(info, dropping: true, whenReady: { _ = performDrop(info: info) }) {
             // The files are still being read; the drop runs again once they're in.
@@ -1333,7 +1423,7 @@ struct FolderDropDelegate: DropDelegate {
             defer { endSidebarDrag(state) }
             return state.receiveTabDrop(to: folderSection, in: space, folder: folder)
         }
-        if let dragged = state.draggingTab, !folder.tabs.contains(where: { $0 === dragged }) {
+        if let dragged = state.draggingTab, !folder.containsDirect(tab: dragged) {
             let moving = state.draggedTabs(including: dragged)
             for item in moving {
                 if state.spaces.contains(where: { $0.split?.contains(item.id) == true }) { state.leaveSplit(item) }
@@ -1819,27 +1909,52 @@ struct TabDropDelegate: DropDelegate {
 
     private enum Zone { case before, after, split }
 
-    /// Folders can be dropped among loose items of the pinned section, or of the general tab area
-    /// in unified mode.
+    /// Folders can be dropped in the pinned section (or the general tab area in unified mode),
+    /// either at top level or inside another folder that isn't the dragged folder or a descendant.
     private var takesFolders: Bool {
-        (section == .pinned || (section == .tabs && AppSettings.shared.tabs.unifiedTabArea)) && folder == nil
+        section == .pinned || (section == .tabs && AppSettings.shared.tabs.unifiedTabArea)
+    }
+
+    private func acceptsFolder(_ dragged: Folder) -> Bool {
+        takesFolders && (folder.map { !dragged.contains(folder: $0) } ?? true)
     }
 
     func validateDrop(info: DropInfo) -> Bool {
-        state.draggingTab != nil || (state.draggingFolder != nil && takesFolders) || state.joinFileDrag(info)
-            || state.isFileDrag(info)
+        if let dragged = state.draggingFolder { return acceptsFolder(dragged) }
+        return state.draggingTab != nil || state.joinFileDrag(info) || state.isFileDrag(info)
+    }
+
+    private func placeFolder(_ dragged: Folder, _ info: DropInfo) {
+        guard acceptsFolder(dragged) else { return }
+        let ids = listIDs
+        guard let target else {
+            if space.parentFolder(of: dragged) !== folder || ids.last != dragged.id {
+                state.move(dragged, into: folder, in: space, section: section, at: nil)
+            }
+            return
+        }
+        let after: Bool
+        if let axis {
+            let length = axis == .vertical ? size.height : size.width
+            after = length > 0 && (axis == .vertical ? info.location.y : info.location.x) >= length / 2
+        } else {
+            after = false
+        }
+        var others = ids.filter { $0 != dragged.id }
+        let second = pairedWith.flatMap { p in others.contains(p.id) ? p : nil }
+        let anchor = after ? (second ?? target) : target
+        guard let i = others.firstIndex(of: anchor.id) else { return }
+        let index = after ? i + 1 : i
+        others.insert(dragged.id, at: index)
+        guard space.parentFolder(of: dragged) !== folder || others != ids else { return }
+        state.move(dragged, into: folder, in: space, section: section, at: index)
     }
 
     func dropEntered(info: DropInfo) {
         state.noteDropActivity()
         state.closeSpringOpenedFolders(except: folder?.id)
         if let dragged = state.draggingFolder {
-            guard takesFolders else { return }
-            if section == .pinned {
-                state.move(dragged, to: target.flatMap { space.pinnedIndex(of: $0.id) } ?? space.pinnedItems.count)
-            } else {
-                state.move(dragged, to: target.flatMap { space.tabIndex(of: $0.id) } ?? space.tabItems.count)
-            }
+            placeFolder(dragged, info)
             return
         }
         guard let dragged = state.draggingTab, dragged !== target, dragged !== pairedWith else { return }
@@ -1856,6 +1971,10 @@ struct TabDropDelegate: DropDelegate {
 
     func dropUpdated(info: DropInfo) -> DropProposal? {
         state.noteDropActivity()
+        if let dragged = state.draggingFolder {
+            placeFolder(dragged, info)
+            return DropProposal(operation: .move)
+        }
         // Files dragged off the lists and back while still over this row.
         if state.draggingTab == nil, state.isFileDrag(info) {
             if state.joinFileDrag(info, whenReady: { dropEntered(info: info) }) { dropEntered(info: info) }
@@ -1897,14 +2016,12 @@ struct TabDropDelegate: DropDelegate {
         return endSidebarDrag(state)
     }
 
-    /// The tabs (and, among loose items, folders) of the list the row is in, in order.
+    /// The tabs and folders of the list the row is in, in order.
     private var listIDs: [UUID] {
         switch section {
         case .favorites: state.favorites.map(\.id)
-        // Loose pinned tabs are placed among the folders, so they count in `pinnedItems`.
-        case .pinned: folder?.tabs.map(\.id) ?? space.pinnedItems.map(\.id)
-        // Loose regular tabs share `tabItems` with unified folders.
-        case .tabs: folder?.tabs.map(\.id) ?? space.tabItems.map(\.id)
+        case .pinned: folder?.items.map(\.id) ?? space.pinnedItems.map(\.id)
+        case .tabs: folder?.items.map(\.id) ?? space.tabItems.map(\.id)
         }
     }
 

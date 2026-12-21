@@ -167,7 +167,7 @@ struct ImportedTab {
 
 struct ImportedFolder {
     var name: String
-    var tabs: [ImportedTab]
+    var items: [ImportedPinned]
 }
 
 enum ImportedPinned {
@@ -690,16 +690,18 @@ enum BrowserImporter {
             if let t = tab(item) { return [t] }
             return children(item).flatMap(tabs(in:))
         }
-        // Tuff folders are one level deep: a folder in a folder becomes "Outer › Inner".
-        func folders(_ item: [String: Any], prefix: String?) -> [ImportedFolder] {
+        func importFolder(_ item: [String: Any]) -> ImportedFolder? {
             let title = (item["title"] as? String)?.trimmed ?? ""
-            let name = [prefix, title.isEmpty ? "Folder" : title].compactMap { $0 }.joined(separator: " › ")
-            var own: [ImportedTab] = []
-            var nested: [ImportedFolder] = []
+            let name = title.isEmpty ? "Folder" : title
+            var folderItems: [ImportedPinned] = []
             for child in children(item) {
-                if isFolder(child) { nested += folders(child, prefix: name) } else { own += tabs(in: child) }
+                if isFolder(child) {
+                    if let sub = importFolder(child) { folderItems.append(.folder(sub)) }
+                } else {
+                    folderItems += tabs(in: child).map { .tab($0) }
+                }
             }
-            return (own.isEmpty ? [] : [ImportedFolder(name: name, tabs: own)]) + nested
+            return folderItems.isEmpty ? nil : ImportedFolder(name: name, items: folderItems)
         }
 
         // Spaces belong to Arc profiles; take the chosen profile's, or every space if none match.
@@ -717,7 +719,7 @@ enum BrowserImporter {
             if let i = ids.firstIndex(of: "pinned"), i + 1 < ids.count, let container = items[ids[i + 1]] {
                 for child in children(container) {
                     if isFolder(child) {
-                        pinned += folders(child, prefix: nil).map { .folder($0) }
+                        if let folder = importFolder(child) { pinned.append(.folder(folder)) }
                     } else {
                         pinned += tabs(in: child).map { .tab($0) }
                     }
@@ -771,22 +773,31 @@ enum BrowserImporter {
             }
         }
 
+        var folderOrder: [String] = []
         var folderNames: [String: String] = [:]
         var folderParents: [String: String] = [:]
+        var folderSpaces: [String: String] = [:]
         for folder in folders {
             guard let id = folder["id"] as? String else { continue }
+            folderOrder.append(id)
             folderNames[id] = (folder["name"] as? String)?.trimmed
-            if let parent = folder["parentId"] as? String { folderParents[id] = parent }
+            if let parent = folder["parentId"] as? String, !parent.isEmpty { folderParents[id] = parent }
+            if let ws = folder["workspaceId"] as? String, !ws.isEmpty { folderSpaces[id] = ws }
         }
-        func folderName(_ id: String) -> String {
-            var parts: [String] = []
-            var current: String? = id
-            while let c = current, parts.count < 6 {
-                let name = folderNames[c] ?? ""
-                parts.insert(name.isEmpty ? "Folder" : name, at: 0)
-                current = folderParents[c]
+        func validParent(of id: String) -> String? {
+            guard let first = folderParents[id], folderNames[first] != nil else { return nil }
+            var seen: Set<String> = [id]
+            var next: String? = first
+            while let current = next {
+                guard seen.insert(current).inserted else { return nil }
+                next = folderParents[current].flatMap { folderNames[$0] != nil ? $0 : nil }
             }
-            return parts.joined(separator: " › ")
+            return first
+        }
+        func rootFolder(of id: String) -> String {
+            var current = id
+            while let parent = validParent(of: current) { current = parent }
+            return current
         }
 
         func pinnedTab(_ tab: [String: Any]) -> ImportedTab? {
@@ -802,8 +813,9 @@ enum BrowserImporter {
         }
 
         var layout = ImportedLayout()
-        var bySpace: [String: [ImportedPinned]] = [:]
-        var folderSlots: [String: (space: String, index: Int)] = [:]
+        var looseBySpace: [String: [ImportedTab]] = [:]
+        var tabsByFolder: [String: [ImportedTab]] = [:]
+        var folderSpaceFromTabs: [String: String] = [:]
         for tab in tabs where (tab["pinned"] as? Bool) == true || (tab["zenEssential"] as? Bool) == true {
             guard let imported = pinnedTab(tab) else { continue }
             if (tab["zenEssential"] as? Bool) == true {
@@ -812,15 +824,39 @@ enum BrowserImporter {
             }
             let space = tab["zenWorkspace"] as? String ?? ""
             if let group = tab["groupId"] as? String, folderNames[group] != nil {
-                if let slot = folderSlots[group], case .folder(var folder) = bySpace[slot.space]![slot.index] {
-                    folder.tabs.append(imported)
-                    bySpace[slot.space]![slot.index] = .folder(folder)
-                } else {
-                    bySpace[space, default: []].append(.folder(ImportedFolder(name: folderName(group), tabs: [imported])))
-                    folderSlots[group] = (space, bySpace[space]!.count - 1)
-                }
+                tabsByFolder[group, default: []].append(imported)
+                if folderSpaceFromTabs[rootFolder(of: group)] == nil { folderSpaceFromTabs[rootFolder(of: group)] = space }
             } else {
-                bySpace[space, default: []].append(.tab(imported))
+                looseBySpace[space, default: []].append(imported)
+            }
+        }
+
+        var childFolders: [String: [String]] = [:]
+        var rootFoldersBySpace: [String: [String]] = [:]
+        for id in folderOrder {
+            if let parent = validParent(of: id) {
+                childFolders[parent, default: []].append(id)
+            } else {
+                let space = folderSpaces[id] ?? folderSpaceFromTabs[id] ?? ""
+                rootFoldersBySpace[space, default: []].append(id)
+            }
+        }
+        func buildImportedFolder(_ id: String) -> ImportedFolder? {
+            let raw = folderNames[id] ?? ""
+            let name = raw.isEmpty ? "Folder" : raw
+            var items: [ImportedPinned] = (tabsByFolder[id] ?? []).map { .tab($0) }
+            for sub in childFolders[id] ?? [] {
+                if let built = buildImportedFolder(sub) { items.append(.folder(built)) }
+            }
+            return items.isEmpty ? nil : ImportedFolder(name: name, items: items)
+        }
+        var bySpace: [String: [ImportedPinned]] = [:]
+        for (space, loose) in looseBySpace {
+            bySpace[space, default: []].append(contentsOf: loose.map { .tab($0) })
+        }
+        for (space, roots) in rootFoldersBySpace {
+            for root in roots {
+                if let built = buildImportedFolder(root) { bySpace[space, default: []].append(.folder(built)) }
             }
         }
 
@@ -1036,16 +1072,22 @@ enum BrowserImporter {
         }
 
         if let layout = bundle.layout {
+            func makeFolder(_ imported: ImportedFolder) -> Folder {
+                let folder = Folder(name: imported.name, isOpen: true)
+                folder.items = imported.items.map { item in
+                    switch item {
+                    case .tab(let t): .tab(makeTab(t))
+                    case .folder(let sub): .folder(makeFolder(sub))
+                    }
+                }
+                return folder
+            }
             for imported in layout.spaces {
                 let space = makeSpace(name: uniqueName(imported.name), icon: nil, color: imported.colorHex)
                 space.pinnedItems = imported.pinned.map { item in
                     switch item {
-                    case .tab(let t):
-                        return .tab(makeTab(t))
-                    case .folder(let f):
-                        let folder = Folder(name: f.name, isOpen: true)
-                        folder.tabs = f.tabs.map(makeTab)
-                        return .folder(folder)
+                    case .tab(let t): .tab(makeTab(t))
+                    case .folder(let f): .folder(makeFolder(f))
                     }
                 }
                 space.applyUnifiedTabArea(AppSettings.shared.tabs.unifiedTabArea)

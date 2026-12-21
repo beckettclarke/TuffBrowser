@@ -87,7 +87,15 @@ extension BrowserState {
     }
 
     func sidebarSnapshot() -> SidebarSnapshot {
-        SidebarSnapshot(
+        func snapItem(_ item: PinnedItem) -> SidebarSnapshot.Item? {
+            switch item {
+            case .tab(let tab):
+                return syncTab(tab, pinned: true).map(SidebarSnapshot.Item.tab)
+            case .folder(let folder):
+                return .folder(SidebarSnapshot.Folder(id: folder.id, name: folder.name, items: folder.items.compactMap(snapItem)))
+            }
+        }
+        return SidebarSnapshot(
             profiles: profiles.filter { !$0.isPrivate }.map { profile in
                 SidebarSnapshot.Profile(id: profile.id, name: profile.name, icon: profile.icon, favorites: profile.favorites.compactMap { syncTab($0, pinned: true) })
             },
@@ -95,13 +103,7 @@ extension BrowserState {
                 let sections = syncSections(of: space)
                 return SidebarSnapshot.Space(
                     id: space.id, name: space.name, icon: space.icon, colorHex: space.colorHex, profile: space.profileID,
-                    pinned: sections.pinned.compactMap { item in
-                        switch item {
-                        case .tab(let tab): syncTab(tab, pinned: true).map(SidebarSnapshot.Item.tab)
-                        case .folder(let folder):
-                            .folder(SidebarSnapshot.Folder(id: folder.id, name: folder.name, tabs: folder.tabs.compactMap { syncTab($0, pinned: true) }))
-                        }
-                    },
+                    pinned: sections.pinned.compactMap(snapItem),
                     tabs: sections.tabs.compactMap { syncTab($0, pinned: false) }
                 )
             }
@@ -150,15 +152,16 @@ extension BrowserState {
         for profile in plan.profiles {
             for tab in profile.favorites { owners[tab.id] = profile.id }
         }
-        for space in plan.spaces {
-            for item in space.pinned {
-                switch item {
-                case .tab(let tab): owners[tab.id] = space.profile
-                case .folder(let folder):
-                    folders[folder.id] = space.profile
-                    for tab in folder.tabs { owners[tab.id] = space.profile }
-                }
+        func noteItem(_ item: SidebarSnapshot.Item, profile: UUID) {
+            switch item {
+            case .tab(let tab): owners[tab.id] = profile
+            case .folder(let folder):
+                folders[folder.id] = profile
+                for child in folder.items { noteItem(child, profile: profile) }
             }
+        }
+        for space in plan.spaces {
+            for item in space.pinned { noteItem(item, profile: space.profile) }
             if includeTabs { for tab in space.tabs { owners[tab.id] = space.profile } }
         }
         return edited.filter { tab in
@@ -258,23 +261,27 @@ extension BrowserState {
             space.profileID = s.profile
             let current = syncSections(of: space)
 
-            var items: [PinnedItem] = s.pinned.map { item in
-                switch item {
-                case .tab(let t):
-                    return .tab(make(t, pinned: true))
-                case .folder(let f):
-                    let folder = folderByID[f.id] ?? Folder(id: f.id, name: f.name, isOpen: false)
-                    folder.name = f.name
-                    folder.tabs = keeping(f.tabs.map { make($0, pinned: true) }, from: folder.tabs, pinned: true)
-                    return .folder(folder)
+            func buildItems(_ planned: [SidebarSnapshot.Item], from oldItems: [PinnedItem]) -> [PinnedItem] {
+                var result: [PinnedItem] = planned.map { item in
+                    switch item {
+                    case .tab(let t):
+                        return .tab(make(t, pinned: true))
+                    case .folder(let f):
+                        let folder = folderByID[f.id] ?? Folder(id: f.id, name: f.name, isOpen: false)
+                        let oldChildren = folder.items
+                        folder.name = f.name
+                        folder.items = buildItems(f.items, from: oldChildren)
+                        return .folder(folder)
+                    }
                 }
+                for (index, item) in oldItems.enumerated() {
+                    guard let tab = item.tab, syncTab(tab, pinned: true) == nil else { continue }
+                    kept.insert(tab.id)
+                    result.insert(item, at: min(index, result.count))
+                }
+                return result
             }
-            for (index, item) in current.pinned.enumerated() {
-                guard let tab = item.tab, syncTab(tab, pinned: true) == nil else { continue }
-                kept.insert(tab.id)
-                items.insert(item, at: min(index, items.count))
-            }
-            space.pinnedItems = items
+            space.pinnedItems = buildItems(s.pinned, from: current.pinned)
             if includeTabs {
                 space.tabs = keeping(s.tabs.map { make($0, pinned: false) }, from: current.tabs, pinned: false)
             } else {

@@ -59,11 +59,11 @@ enum SidebarMenus {
             }
 
             let availableFolders = space.folders.filter { folder in
-                targets.contains { target in !folder.tabs.contains { $0 === target } }
+                targets.contains { target in !folder.containsDirect(tab: target) }
             }
             var folderItems: [NSMenuItem] = availableFolders.map { folder in
                 let folderSection: TabSection = space.isTabFolder(folder) ? .tabs : .pinned
-                return TuffMenuItem(folder.name, symbol: "folder.fill", tint: folder.tintColor) {
+                return TuffMenuItem(space.folderPathLabel(for: folder), symbol: "folder.fill", tint: folder.tintColor) {
                     state.moveTabs(targets, to: folderSection, in: space, folder: folder)
                     state.multiSelectedTabIDs.removeAll()
                 }
@@ -120,7 +120,7 @@ enum SidebarMenus {
             var folderItems: [NSMenuItem] = space.folders.compactMap { folder in
                 guard folder !== current else { return nil }
                 let folderSection: TabSection = space.isTabFolder(folder) ? .tabs : .pinned
-                return TuffMenuItem(folder.name, symbol: "folder.fill", tint: folder.tintColor) {
+                return TuffMenuItem(space.folderPathLabel(for: folder), symbol: "folder.fill", tint: folder.tintColor) {
                     state.move(tab, to: folderSection, in: space, folder: folder)
                 }
             }
@@ -131,12 +131,17 @@ enum SidebarMenus {
             items.append(TuffMenuItem(submenu: "Add to Folder", symbol: "folder", items: folderItems))
 
             if let current {
+                let parent = space.parentFolder(of: current)
                 let targetSection: TabSection = space.isTabFolder(current) ? .tabs : .pinned
-                let afterIndex = space.isTabFolder(current)
-                    ? space.tabIndex(of: current.id).map { $0 + 1 }
-                    : nil
+                let afterIndex: Int? = if let parent {
+                    parent.itemIndex(of: current.id).map { $0 + 1 }
+                } else if space.isTabFolder(current) {
+                    space.tabIndex(of: current.id).map { $0 + 1 }
+                } else {
+                    nil
+                }
                 items.append(TuffMenuItem("Remove from Folder", symbol: "folder.badge.minus") {
-                    state.move(tab, to: targetSection, in: space, at: afterIndex)
+                    state.move(tab, to: targetSection, in: space, folder: parent, at: afterIndex)
                 })
             }
 
@@ -316,8 +321,10 @@ enum SidebarMenus {
         ))
 
         let horizontal = state.tabLayout == .horizontal
-        let inTabs = space.isTabFolder(folder)
-        let list = inTabs ? space.tabItems : space.pinnedItems
+        let loc = space.location(of: folder)
+        let inTabs = loc?.section == .tabs
+        let parent = loc?.parent
+        let list = parent?.items ?? (inTabs ? space.tabItems : space.pinnedItems)
         items.append(.separator())
         items.append(TuffMenuItem(
             horizontal ? "Move Left" : "Move Up",
@@ -334,6 +341,31 @@ enum SidebarMenus {
             state.move(folder, by: 1)
         })
 
+        let destinationFolders = space.folders.filter { candidate in
+            !folder.contains(folder: candidate) && candidate !== parent
+        }
+        if !destinationFolders.isEmpty {
+            let folderTargets: [NSMenuItem] = destinationFolders.map { target in
+                TuffMenuItem(space.folderPathLabel(for: target), symbol: "folder.fill", tint: target.tintColor) {
+                    state.move(folder, into: target, in: space)
+                }
+            }
+            items.append(TuffMenuItem(submenu: "Move to Folder", symbol: "folder", items: folderTargets))
+        }
+        if let parent {
+            let grandparent = space.parentFolder(of: parent)
+            let afterIndex: Int? = if let grandparent {
+                grandparent.itemIndex(of: parent.id).map { $0 + 1 }
+            } else if inTabs {
+                space.tabIndex(of: parent.id).map { $0 + 1 }
+            } else {
+                space.pinnedIndex(of: parent.id).map { $0 + 1 }
+            }
+            items.append(TuffMenuItem("Remove from Folder", symbol: "folder.badge.minus") {
+                state.move(folder, into: grandparent, in: space, section: inTabs ? .tabs : .pinned, at: afterIndex)
+            })
+        }
+
         if state.spaces.count > 1 {
             let spaceItems = state.spaces.compactMap { other -> NSMenuItem? in
                 guard other !== space else { return nil }
@@ -347,8 +379,8 @@ enum SidebarMenus {
         }
 
         items.append(.separator())
-        items.append(TuffMenuItem("New Folder", symbol: "folder.badge.plus") { state.addFolder(in: space) })
-        if inTabs, !folder.tabs.isEmpty {
+        items.append(TuffMenuItem("New Subfolder", symbol: "folder.badge.plus") { state.addFolder(in: space, into: folder) })
+        if inTabs, !folder.allTabs.isEmpty {
             items.append(TuffMenuItem("Close Tabs in Folder", symbol: "xmark.square", destructive: true) {
                 state.closeTabs(in: folder)
             })
