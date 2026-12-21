@@ -141,6 +141,7 @@ final class Browser {
         guard tabs.contains(where: { $0.id == tab.id }) else { return }
         selectedID = tab.id
         tab.lastActive = Date()
+        tab.sampleTopColor()
         barCollapsed = false
         sessionChanged()
     }

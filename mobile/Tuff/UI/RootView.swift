@@ -22,7 +22,7 @@ struct RootView: View {
             // presenter does. Its corners are covered, not masked: a mask over the web view would
             // cost an offscreen pass in every frame the page draws.
             main
-                .background(statusBarColor.ignoresSafeArea())
+                .background(statusBarColor.ignoresSafeArea().animation(.easeOut(duration: 0.2), value: statusBarColor))
                 .overlay {
                     Color.black.opacity(searching ? 0.12 : 0)
                         .overlay {
@@ -79,9 +79,10 @@ struct RootView: View {
     /// stays readable either way.
     private static let backdrop = Color(UIColor { $0.userInterfaceStyle == .dark ? .black : .systemGray4 })
 
-    /// The strip under the status bar takes the page's own colour, so it reads as part of the page.
+    /// The strip under the status bar takes the colour along the top of the page, so it reads as
+    /// part of the page.
     private var statusBarColor: Color {
-        if let color = browser.selectedTab?.themeColor { return Color(color) }
+        if let color = browser.selectedTab?.topColor { return Color(color) }
         return Color(.systemBackground)
     }
 

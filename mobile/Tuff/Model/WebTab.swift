@@ -16,6 +16,10 @@ final class WebTab: Identifiable {
     private(set) var canGoForward = false
     private(set) var isSecure = false
     private(set) var themeColor: UIColor?
+    /// The colour along the top of the page as it's drawn, for the strip under the status bar
+    /// . Not `themeColor`: sites declare one that often isn't their page's (Google's
+    /// is black over a grey page).
+    private(set) var topColor: UIColor?
     /// Why the last page couldn't be opened, shown over the page until the next load starts.
     private(set) var failure: String?
     /// A picture of the page for the tab grid and the bar's tab button.
@@ -29,6 +33,7 @@ final class WebTab: Identifiable {
     @ObservationIgnored private var observations: [NSKeyValueObservation] = []
     @ObservationIgnored private var handler: WebTabHandler?
     @ObservationIgnored private var lastScrollY: CGFloat = 0
+    @ObservationIgnored private let topColorSampler = Debouncer(delay: 0.25)
 
     /// A tab to load `url`, or to bring back the back / forward list `state` saved last session.
     init(id: UUID = UUID(), url: URL?, title: String = "", restoring state: Data? = nil, lastActive: Date = Date()) {
@@ -109,6 +114,28 @@ final class WebTab: Identifiable {
         }
     }
 
+    /// Looks at the top of the page again shortly (after loads, scrolling and switching to it).
+    func sampleTopColor() {
+        topColorSampler.schedule { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                Task { await self.sampleTopColorNow() }
+            }
+        }
+    }
+
+    /// A strip two points tall across the top of what's showing, 32 pixels wide: cheap to take.
+    private func sampleTopColorNow() async {
+        guard let view = loadedWebView, view.window != nil, view.bounds.width > 0 else { return }
+        let configuration = WKSnapshotConfiguration()
+        configuration.rect = CGRect(x: 0, y: 0, width: view.bounds.width, height: 2)
+        configuration.snapshotWidth = 32
+        configuration.afterScreenUpdates = false
+        guard let image = try? await view.takeSnapshot(configuration: configuration),
+              let color = PageColor.dominant(in: image) else { return }
+        if topColor.map({ !PageColor.same($0, color) }) ?? true { topColor = color }
+    }
+
     // MARK: Web view
 
     private func makeWebView(configuration: WKWebViewConfiguration) -> WKWebView {
@@ -187,6 +214,7 @@ final class WebTab: Identifiable {
             browser?.setBarCollapsed(false, by: self)
             return
         }
+        sampleTopColor()
         let delta = y - lastScrollY
         if delta > 6 {
             browser?.setBarCollapsed(true, by: self)
@@ -210,11 +238,18 @@ final class WebTab: Identifiable {
             HistoryStore.shared.record(url: url, title: view.title ?? "", profileID: AppSettings.shared.profileID)
         }
         browser?.sessionChanged()
+        // The new page's colour, once it has had a moment to draw.
+        sampleTopColor()
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(1))
+            self?.sampleTopColor()
+        }
     }
 
     fileprivate func finished(_ view: WKWebView) {
         view.scrollView.refreshControl?.endRefreshing()
         Favicons.shared.learn(from: view)
+        sampleTopColor()
         browser?.historyChanged()
         // A fresh picture for the tabs button and the tab view, if the page is on screen.
         Task { await takeSnapshot() }
@@ -292,5 +327,40 @@ private final class WebTabHandler: NSObject, WKNavigationDelegate, WKUIDelegate 
     func webViewDidClose(_ webView: WKWebView) {
         guard let tab, let browser = tab.browser else { return }
         browser.close(tab)
+    }
+}
+
+/// The colour most of a strip of page is.
+enum PageColor {
+    static func dominant(in image: UIImage) -> UIColor? {
+        guard let cgImage = image.cgImage else { return nil }
+        let width = cgImage.width, height = max(1, min(cgImage.height, 4))
+        var pixels = [UInt8](repeating: 0, count: width * height * 4)
+        let drawn = pixels.withUnsafeMutableBytes { buffer -> Bool in
+            guard let context = CGContext(data: buffer.baseAddress, width: width, height: height, bitsPerComponent: 8,
+                                          bytesPerRow: width * 4, space: CGColorSpaceCreateDeviceRGB(),
+                                          bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return false }
+            context.draw(cgImage, in: CGRect(x: 0, y: 0, width: width, height: height))
+            return true
+        }
+        guard drawn else { return nil }
+        // Pixels grouped by colour, roughly (16 levels a channel); the biggest group, averaged.
+        var groups: [Int: (count: Int, r: Int, g: Int, b: Int)] = [:]
+        for index in stride(from: 0, to: pixels.count, by: 4) {
+            let r = Int(pixels[index]), g = Int(pixels[index + 1]), b = Int(pixels[index + 2])
+            let key = (r >> 4) << 8 | (g >> 4) << 4 | (b >> 4)
+            let group = groups[key] ?? (0, 0, 0, 0)
+            groups[key] = (group.count + 1, group.r + r, group.g + g, group.b + b)
+        }
+        guard let best = groups.values.max(by: { $0.count < $1.count }), best.count > 0 else { return nil }
+        let n = CGFloat(best.count) * 255
+        return UIColor(red: CGFloat(best.r) / n, green: CGFloat(best.g) / n, blue: CGFloat(best.b) / n, alpha: 1)
+    }
+
+    static func same(_ a: UIColor, _ b: UIColor) -> Bool {
+        var (r1, g1, b1, a1, r2, g2, b2, a2): (CGFloat, CGFloat, CGFloat, CGFloat, CGFloat, CGFloat, CGFloat, CGFloat) = (0, 0, 0, 0, 0, 0, 0, 0)
+        a.getRed(&r1, green: &g1, blue: &b1, alpha: &a1)
+        b.getRed(&r2, green: &g2, blue: &b2, alpha: &a2)
+        return abs(r1 - r2) < 0.01 && abs(g1 - g2) < 0.01 && abs(b1 - b2) < 0.01
     }
 }
