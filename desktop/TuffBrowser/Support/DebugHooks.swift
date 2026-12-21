@@ -270,8 +270,11 @@ enum DebugHooks {
             }
             return
         case "snapall":
+            // snapall <path prefix> [2x] — every visible window, as <prefix>-<n>.png.
+            let fullResolution = argument.hasSuffix(" 2x")
+            let prefix = fullResolution ? String(argument.dropLast(3)) : argument
             for (i, window) in NSApp.windows.enumerated() where window.isVisible && !(window is DebuggerBackingWindow) {
-                snapshot(window: window, to: "\(argument)-\(i).png")
+                snapshot(window: window, to: "\(prefix)-\(i).png", fullResolution: fullResolution)
             }
         case "newtab":
             // ⌘T: the New Tab page or the command bar, as the settings say.
