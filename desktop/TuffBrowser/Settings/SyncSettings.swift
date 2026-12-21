@@ -132,10 +132,10 @@ struct SyncPage: View {
                         label: { id in id.flatMap { id in profiles.first { $0.id == id }?.name } ?? "Choose…" }
                     )
                 }
-            } else if profiles.count > 1, let current = sync.profileID ?? profiles.first?.id {
+            } else if profiles.count > 1, let first = profiles.first?.id {
                 SettingsRow(title: "Profile", detail: "Whose bookmarks and history sync. Changing it merges that profile’s into your account.") {
                     TuffMenu(
-                        selection: Binding(get: { current }, set: { sync.profileID = $0 }),
+                        selection: Binding(get: { sync.profileID ?? first }, set: { sync.profileID = $0 }),
                         options: profiles.map(\.id),
                         label: { id in profiles.first { $0.id == id }?.name ?? "Profile" }
                     )

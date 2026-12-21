@@ -486,4 +486,44 @@ final class SyncTests: XCTestCase {
         XCTAssertEqual(reloaded.extensionStorageMirror?["ext-guid"], "{\"id\":\"ext-guid\"}")
         XCTAssertEqual(reloaded.engines[SyncKind.extensionStorage.rawValue]?.lastSync, 1234.5)
     }
+
+    @MainActor
+    func testSyncSettingsGettersTrackObservation() {
+        final class Flag: @unchecked Sendable { var set = false }
+        let sync = SyncManager.shared
+        let priorEnabled = Dictionary(uniqueKeysWithValues: SyncKind.allCases.map { ($0, sync.isEnabled($0)) })
+        let priorOpenTabs = sync.includesOpenTabs
+        let priorProfile = sync.profileID
+        defer {
+            for (kind, on) in priorEnabled { sync.setEnabled(kind, on) }
+            sync.includesOpenTabs = priorOpenTabs
+            sync.profileID = priorProfile
+        }
+
+        for kind in SyncKind.allCases { sync.setEnabled(kind, false) }
+        for kind in SyncKind.allCases {
+            let changed = Flag()
+            let before = withObservationTracking {
+                sync.isEnabled(kind)
+            } onChange: {
+                changed.set = true
+            }
+            XCTAssertFalse(before, kind.rawValue)
+            sync.setEnabled(kind, true)
+            XCTAssertTrue(changed.set, "isEnabled(\(kind.rawValue)) must register observation")
+            XCTAssertTrue(sync.isEnabled(kind), kind.rawValue)
+        }
+
+        sync.includesOpenTabs = false
+        let openTabsChanged = Flag()
+        _ = withObservationTracking { sync.includesOpenTabs } onChange: { openTabsChanged.set = true }
+        sync.includesOpenTabs = true
+        XCTAssertTrue(openTabsChanged.set)
+
+        let nextProfile = UUID()
+        let profileChanged = Flag()
+        _ = withObservationTracking { sync.profileID } onChange: { profileChanged.set = true }
+        sync.profileID = nextProfile
+        XCTAssertTrue(profileChanged.set)
+    }
 }

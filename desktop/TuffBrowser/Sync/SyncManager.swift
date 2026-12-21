@@ -423,7 +423,10 @@ final class SyncManager {
 
     var isSignedIn: Bool { account != nil }
 
-    func isEnabled(_ kind: SyncKind) -> Bool { state.enabled[kind.rawValue] ?? true }
+    func isEnabled(_ kind: SyncKind) -> Bool {
+        _ = revision
+        return state.enabled[kind.rawValue] ?? true
+    }
 
     func setEnabled(_ kind: SyncKind, _ on: Bool) {
         guard isEnabled(kind) != on else { return }
@@ -436,7 +439,10 @@ final class SyncManager {
 
     /// Sidebar sync carries each space's open tabs too, not only pinned tabs and favourites.
     var includesOpenTabs: Bool {
-        get { state.sidebarTabs ?? false }
+        get {
+            _ = revision
+            return state.sidebarTabs ?? false
+        }
         set {
             guard newValue != includesOpenTabs else { return }
             state.sidebarTabs = newValue
@@ -451,7 +457,10 @@ final class SyncManager {
 
     /// The profile whose bookmarks and history sync.
     var profileID: UUID? {
-        get { state.profileID }
+        get {
+            _ = revision
+            return state.profileID
+        }
         set {
             guard newValue != state.profileID else { return }
             state.profileID = newValue
@@ -592,10 +601,10 @@ final class SyncManager {
             return
         }
         running = true
-        status = .syncing
         Task { @MainActor in
             repeat {
                 runAgain = false
+                status = .syncing
                 do {
                     try await run()
                     status = .idle
@@ -637,7 +646,7 @@ final class SyncManager {
             limitsLoaded = true
         }
         let info = try await storage.collections()
-        let keys = try await prepare(storage, account: account)
+        let (keys, prepared) = try await prepare(storage, account: account)
         let session = Session(storage: storage, keys: keys, info: info)
 
         await refreshSendTab()
@@ -653,10 +662,13 @@ final class SyncManager {
             needsProfile = true
             throw error
         }
-        state.profileID = profile
+        if state.profileID != profile {
+            state.profileID = profile
+            revision += 1
+        }
         needsProfile = false
         uploadFailures = 0
-        for kind in SyncKind.allCases where isEnabled(kind) && !skipped.contains(kind) {
+        for kind in SyncKind.allCases where prepared.contains(kind) && isEnabled(kind) && !skipped.contains(kind) {
             try checkProfile(profile)
             switch kind {
             case .bookmarks: try await syncBookmarks(session, profile: profile)
@@ -739,7 +751,7 @@ final class SyncManager {
     /// Reads (or, for an account that has never synced, creates) meta/global and crypto/keys,
     /// starts over any kind another device reset, and adds the kinds this device syncs that the
     /// account doesn't have yet.
-    private func prepare(_ storage: SyncStorage, account: MozillaAccountState) async throws -> Keys {
+    private func prepare(_ storage: SyncStorage, account: MozillaAccountState) async throws -> (Keys, Set<SyncKind>) {
         guard let syncKey = Data(base64URL: account.syncKey).flatMap(SyncKeyBundle.init(syncKey:)) else { throw SyncError.wrongKey }
         guard let metaRecord = try await storage.record("meta", "global") else {
             return try await freshStart(storage, syncKey: syncKey)
@@ -767,6 +779,7 @@ final class SyncManager {
         var engines = meta["engines"] as? [String: Any] ?? [:]
         var declined = meta["declined"] as? [String] ?? []
         var changed = false
+        var prepared: Set<SyncKind> = []
         skipped = []
         for kind in SyncKind.allCases {
             // The first time, follow what the account's other devices chose.
@@ -790,6 +803,7 @@ final class SyncManager {
                 state.engines[kind.rawValue] = SyncState.Engine(syncID: engineID)
                 changed = true
             }
+            prepared.insert(kind)
         }
         if engines["clients"] == nil {
             engines["clients"] = ["version": 1, "syncID": SyncGUID.make()]
@@ -802,7 +816,7 @@ final class SyncManager {
             try await storage.put("meta", SyncUpload(id: "global", payload: payload), ifUnmodifiedSince: metaRecord.modified)
         }
         revision += 1
-        return keys
+        return (keys, prepared)
     }
 
     nonisolated private static func keys(from record: SyncRecord, syncKey: SyncKeyBundle) throws -> Keys {
@@ -817,7 +831,7 @@ final class SyncManager {
     }
 
     /// An account with nothing usable on the server: clears it, then sets it up with new keys.
-    private func freshStart(_ storage: SyncStorage, syncKey: SyncKeyBundle) async throws -> Keys {
+    private func freshStart(_ storage: SyncStorage, syncKey: SyncKeyBundle) async throws -> (Keys, Set<SyncKind>) {
         try await storage.wipe()
         let keys = Keys(fallback: .random())
         let keysPayload = try await Task.detached(priority: .userInitiated) {
@@ -830,6 +844,7 @@ final class SyncManager {
         let syncID = SyncGUID.make()
         var engines: [String: Any] = ["clients": ["version": 1, "syncID": SyncGUID.make()]]
         var declined: [String] = []
+        var prepared: Set<SyncKind> = []
         for kind in SyncKind.allCases {
             reset(kind)
             if isEnabled(kind) {
@@ -837,6 +852,7 @@ final class SyncManager {
                 engines[kind.rawValue] = ["version": kind.version, "syncID": engineID]
                 state.engines[kind.rawValue] = SyncState.Engine(syncID: engineID)
                 state.enabled[kind.rawValue] = true
+                prepared.insert(kind)
             } else {
                 declined.append(kind.rawValue)
             }
@@ -847,7 +863,8 @@ final class SyncManager {
         state.globalSyncID = syncID
         state.clientHash = nil
         skipped = []
-        return keys
+        revision += 1
+        return (keys, prepared)
     }
 
     /// Forgets a kind's progress, so its next sync merges everything (IDs already matched stay).

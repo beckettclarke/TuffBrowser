@@ -97,7 +97,7 @@ struct SettingsGroup<Content: View>: View {
             }
             VStack(spacing: 0) {
                 Group(subviews: content) { subviews in
-                    ForEach(Array(subviews.enumerated()), id: \.offset) { index, subview in
+                    ForEach(Array(subviews.enumerated()), id: \.element.id) { index, subview in
                         if index > 0 {
                             Rectangle()
                                 .fill(.primary.opacity(0.07))
