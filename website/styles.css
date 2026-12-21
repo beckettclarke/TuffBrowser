@@ -229,6 +229,7 @@ dialog :is(a,button):is(:hover,:focus-visible) { background: var(--line) }
 .switcher button { padding: 0 19px; min-height: 44px; font-size: 15px; font-weight: 500; color: #ddd; border-radius: 32px }
 .switcher button:hover { color: white; background: #ffffff17 }
 .switcher button[aria-pressed=true] { color: #151515; background: white }
+.layouts { margin-top: 28px }
 .shot { display: block; cursor: zoom-in; box-shadow: 0 22px 60px #0003; border-radius: 16px }
 .shot img { width: 100% }
 .tour .shot { margin: 46px auto 64px; max-width: 1040px; box-shadow: 0 18px 48px #0008 }
@@ -273,6 +274,8 @@ code { font-size: .92em; overflow-wrap: anywhere }
 @media (max-width: 620px) {
   .switcher { display: grid; grid-template-columns: 1fr 1fr; width: 100%; border-radius: 24px }
   .switcher button { padding: 0 3px; font-size: 14px }
+  .layouts { display: flex; width: fit-content; border-radius: 32px; margin-top: 22px }
+  .layouts button { padding: 0 16px }
   .tour h1 { min-height: 2.12em; display: grid; align-items: center }
   .tour .lead { min-height: 5.52em }
   .tour .shot { margin-block: 36px 46px }

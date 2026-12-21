@@ -211,3 +211,23 @@ if (tour) {
     button.addEventListener('click', () => showPreview(button));
   }
 }
+
+// The homepage window switches between the two tab layouts.
+const layouts = document.querySelector('.layouts');
+if (layouts) {
+  const frame = document.querySelector('.window');
+  const image = frame.querySelector('img');
+  const buttons = layouts.querySelectorAll('[data-layout]');
+  const shots = {
+    vertical: ['assets/shots/tuff.webp', 'assets/shots/tuff-waves.webp', image.alt],
+    horizontal: ['assets/shots/tuff-horizontal.webp', 'assets/shots/tuff-horizontal.webp', 'Tuff with horizontal tabs, class folders and pinned sites above the address bar']
+  };
+  // Fetch the other layout once the page has loaded, so switching doesn't flash.
+  addEventListener('load', () => { new Image().src = shots.horizontal[0]; }, { once: true });
+  for (const button of buttons) {
+    button.addEventListener('click', () => {
+      for (const item of buttons) item.setAttribute('aria-pressed', String(item === button));
+      [image.src, frame.href, image.alt] = shots[button.dataset.layout];
+    });
+  }
+}
