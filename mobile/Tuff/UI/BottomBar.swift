@@ -182,9 +182,8 @@ private struct TabThumbnail: View {
 }
 
 /// +: a new search. The search panel draws its own copy of this capsule and grows it into the
-/// field, so this one is hidden while the panel is on screen, and says where it is. Hidden, it still
-/// takes taps (SwiftUI skips a view at opacity 0): while the panel shrinks back into it, the panel
-/// lets taps through, so + (and tabs, and ^) work before it has landed.
+/// field, so this one is hidden while the panel is on screen, and says where it is. (Taps on it while
+/// the panel is on its way back down are the panel's: `SearchSheet.catchFalling`.)
 private struct NewSearchButton: View {
     @Environment(Browser.self) private var browser
 
@@ -199,7 +198,7 @@ private struct NewSearchButton: View {
                 .barControl(in: Capsule())
         }
         .buttonStyle(PressScale())
-        .opacity(browser.search == nil ? 1 : 0.001)
+        .opacity(browser.search == nil ? 1 : 0)
         .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frame in
             // Only at full size: while the panel is open the page (and the bar) are shrunk.
             if browser.search == nil { browser.plusFrame = frame }

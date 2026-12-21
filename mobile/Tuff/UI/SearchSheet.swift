@@ -74,15 +74,14 @@ struct SearchSheet: View {
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
                 // On the way down. SwiftUI tests taps against where things will end up, not where
-                // they're drawn, so the falling + (and the tabs and ^ riding with it) would let taps
-                // through to the page: this catches them where they are now, down to the bar, whose
-                // own buttons take taps from there.
+                // they're drawn, and the bar's own (hidden) + took none either, so this catches taps
+                // on the falling + (and the tabs and ^ riding with it) where they are now, and on the
+                // bar where they'll land.
                 if browser.search != nil, !shown {
                     Color.clear
-                        .frame(width: size.width, height: max(0, barTop))
                         .contentShape(Rectangle())
                         .onTapGesture(coordinateSpace: .local) { point in
-                            catchFalling(at: point, width: size.width)
+                            catchFalling(at: point, landing: plus)
                         }
                         .accessibilityHidden(true)
                 }
@@ -105,11 +104,12 @@ struct SearchSheet: View {
         .onDisappear { voice.stop() }
     }
 
-    /// A tap above the bar while the panel goes down: on the falling + it's a new search
-    /// ; beside it, on the tabs or ^ riding down with it, it's theirs. Elsewhere, nothing.
-    private func catchFalling(at point: CGPoint, width: CGFloat) {
-        let plus = flight.frame
-        guard !plus.isNull, abs(point.y - plus.midY) < BarMetrics.height / 2 + 8 else { return }
+    /// A tap while the panel goes down: on the + (falling, or where it lands in the bar) it's a new
+    /// search; beside it, on the tabs or ^, it's theirs. Elsewhere, nothing.
+    private func catchFalling(at point: CGPoint, landing: CGRect) {
+        let reach = BarMetrics.height / 2 + 8
+        guard let plus = [flight.frame, landing].first(where: { !$0.isNull && abs(point.y - $0.midY) < reach })
+        else { return }
         if plus.insetBy(dx: -10, dy: 0).contains(CGPoint(x: point.x, y: plus.midY)) {
             Haptics.tap()
             browser.openSearch()
