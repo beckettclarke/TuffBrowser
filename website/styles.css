@@ -211,7 +211,7 @@ dialog :is(a,button):is(:hover,:focus-visible) { background: var(--line) }
 }
 @media (prefers-reduced-motion: no-preference) {
   [data-enter] > .wrap { animation: settle .55s backwards }
-  .window { animation: settle .7s .08s backwards }
+  .window, .layouts { animation: settle .7s .08s backwards }
   @keyframes settle { from { opacity: 0; transform: translateY(14px) } }
 }
 @media (prefers-reduced-motion: reduce) {
@@ -229,7 +229,12 @@ dialog :is(a,button):is(:hover,:focus-visible) { background: var(--line) }
 .switcher button { padding: 0 19px; min-height: 44px; font-size: 15px; font-weight: 500; color: #ddd; border-radius: 32px }
 .switcher button:hover { color: white; background: #ffffff17 }
 .switcher button[aria-pressed=true] { color: #151515; background: white }
-.layouts { margin-top: 28px }
+.layouts { display: flex; gap: 2px; width: fit-content; margin: 40px auto 0; padding: 3px; border-radius: 20px; background: #ffffff12; border: 1px solid #ffffff1c; backdrop-filter: blur(14px) }
+.layouts button { display: inline-flex; align-items: center; gap: 7px; min-height: 32px; padding: 0 13px 0 11px; border-radius: 17px; font-size: 13.5px; font-weight: 500; color: #ffffffa6; transition: color .15s, background .15s }
+.layouts button:hover { color: #fff }
+.layouts button[aria-pressed=true] { color: #fff; background: #ffffff24 }
+.layouts svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.3 }
+.layouts + .window { margin-top: 14px }
 .shot { display: block; cursor: zoom-in; box-shadow: 0 22px 60px #0003; border-radius: 16px }
 .shot img { width: 100% }
 .tour .shot { margin: 46px auto 64px; max-width: 1040px; box-shadow: 0 18px 48px #0008 }
@@ -274,8 +279,7 @@ code { font-size: .92em; overflow-wrap: anywhere }
 @media (max-width: 620px) {
   .switcher { display: grid; grid-template-columns: 1fr 1fr; width: 100%; border-radius: 24px }
   .switcher button { padding: 0 3px; font-size: 14px }
-  .layouts { display: flex; width: fit-content; border-radius: 32px; margin-top: 22px }
-  .layouts button { padding: 0 16px }
+  .layouts { margin-top: 30px }
   .tour h1 { min-height: 2.12em; display: grid; align-items: center }
   .tour .lead { min-height: 5.52em }
   .tour .shot { margin-block: 36px 46px }
@@ -335,7 +339,7 @@ code { font-size: .92em; overflow-wrap: anywhere }
   .index .hero::before { background-size: cover, cover; background-position: right center }
 }
 @media (scripting: none) {
-  .menu, .tools, .switcher { display: none }
+  .menu, .tools, .switcher, .layouts { display: none }
   @media (max-width: 880px) {
     .nav nav { display: flex; justify-content: space-between; background: none; padding-block: 0; font-size: 14px }
     .hero { padding-top: 160px }
