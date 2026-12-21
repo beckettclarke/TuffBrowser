@@ -103,7 +103,7 @@ struct RootView: View {
     }
 }
 
-/// The page cropped into a card while the search panel is up: dark around a rounded hole a little
+/// The page cropped into a card while the search panel is up: black around a rounded hole a little
 /// in from the sides with its top under the status bar, and the page a little dimmed. `amount` runs
 /// from 0 (nothing) to 1 and is animated with the panel.
 private struct PageCrop: View, Animatable {
@@ -114,9 +114,6 @@ private struct PageCrop: View, Animatable {
         get { amount }
         set { amount = newValue }
     }
-
-    /// Black in dark mode; grey in light, where the status bar's text stays dark.
-    private static let surround = Color(UIColor { $0.userInterfaceStyle == .dark ? .black : .systemGray3 })
 
     var body: some View {
         if amount > 0.001 {
@@ -133,7 +130,8 @@ private struct PageCrop: View, Animatable {
                         path.addRect(bounds)
                         path.addRoundedRect(in: card, cornerSize: corner, style: .continuous)
                     }
-                    .fill(Self.surround.opacity(amount), style: FillStyle(eoFill: true))
+                    // Solid the whole way: only the crop's size animates, never how dark it is.
+                    .fill(Color.black, style: FillStyle(eoFill: true))
                 }
             }
         }
