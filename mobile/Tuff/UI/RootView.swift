@@ -13,6 +13,9 @@ struct RootView: View {
     /// Find was picked in the page menu: shown once the menu has gone, or it would sit under it.
     @State private var findAfterMenu = false
     @State private var lastStripColor: UIColor?
+    /// The status bar's height, read where the safe area is still in force (inside the page's own
+    /// frame, which reaches over it, the safe area reads as zero).
+    @State private var statusBarHeight: CGFloat = 0
 
     var body: some View {
         @Bindable var browser = browser
@@ -43,6 +46,7 @@ struct RootView: View {
             }
         }
         .animation(.snappy(duration: 0.25), value: browser.barCollapsed)
+        .onGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.top } action: { statusBarHeight = $0 }
         .onChange(of: browser.selectedTab?.topColor) { _, color in
             if let color { lastStripColor = color }
         }
@@ -66,7 +70,7 @@ struct RootView: View {
                 // background past its edge: while the page is a card behind the search panel, what's
                 // past the edge isn't drawn, and the strip went black until the panel had gone.
                 statusBarColor
-                    .frame(height: geometry.safeAreaInsets.top)
+                    .frame(height: statusBarHeight)
                     .animation(.easeOut(duration: 0.2), value: statusBarColor)
                 pageAndBar(safeBottom: safeBottom)
             }
