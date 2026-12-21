@@ -1,15 +1,17 @@
 import SwiftUI
 
 /// The search panel (mobile/PLAN.md): frosted glass on the keyboard, over the
-/// page, which stays where it is but is cropped into a card (`RootView`; tapping it closes the panel). Inside are the field, with voice
-/// search, and the suggestions in a list of fixed height.
+/// page, which stays where it is but is cropped into a card (`RootView`; tapping it closes the
+/// panel). Inside are the field, with voice search, and the suggestions in a list of fixed height.
 ///
-/// Opening, the bar itself rises with the keyboard and becomes the panel's top:
-/// its + widens into the field, its tabs and ^ ride up and fade, and the suggestions come up under
-/// it; closing runs it backwards. The panel stays solid the whole way (nothing fades over the page).
-/// It's laid out in its final place above the keyboard (`Keyboard`), never moved by the keyboard's
-/// safe area, and everything is animated by one spring (`Motion.keyboard`) from
-/// `Browser.searchShown`, started with the keyboard, so field, panel, page and keyboard move together.
+/// Opening, the bar itself rises and becomes the panel's top: its + widens into
+/// the field, its tabs and ^ ride up and fade, and the suggestions come up under it; closing runs it
+/// backwards. The panel stays solid the whole way (nothing fades over the page). It's laid out in its
+/// final place above the keyboard (`Keyboard`), never moved by the keyboard's safe area, and animated
+/// by one spring (`Motion.panel`) from `Browser.searchShown`.
+///
+/// It's always built (hidden by `RootView` while there's no search) and starts afresh for each new
+/// `Browser.search`.
 struct SearchSheet: View {
     @Environment(Browser.self) private var browser
 
@@ -46,7 +48,8 @@ struct SearchSheet: View {
                     .onTapGesture { browser.closeSearch() }
                     .accessibilityLabel("Close Search")
                     .accessibilityAddTraits(.isButton)
-                PanelBackdrop(asBar: !shown, barHeight: size.height - (plus.midY - BarMetrics.height / 2))
+                PanelBackdrop(asBar: !shown, barHeight: size.height - (plus.midY - BarMetrics.height / 2),
+                              live: browser.search != nil)
                     .frame(width: size.width, height: size.height + 40)
                     .offset(y: top)
                 MorphingField(frame: shown ? field : plus, shown: shown)
@@ -66,11 +69,9 @@ struct SearchSheet: View {
         }
         .ignoresSafeArea()
         .accessibilityAction(.escape) { browser.closeSearch() }
-        .onAppear {
-            // The keyboard and the panel start up in the same moment, on the same spring.
-            focused = true
-            browser.showSearch()
-            suggestions.update(for: text, browser: browser)
+        .onAppear { if browser.search != nil { start() } }
+        .onChange(of: browser.search?.id) { _, id in
+            if id != nil { start() } else { voice.stop() }
         }
         .onChange(of: focused) { _, now in
             // The keyboard went away by itself (dismissed on an iPad, say): so does the panel.
@@ -81,6 +82,16 @@ struct SearchSheet: View {
             if text.isEmpty { suggestions.update(for: text, browser: browser) }
         }
         .onDisappear { voice.stop() }
+    }
+
+    /// A new search: an empty field with the keyboard asked for, and the suggestions for nothing typed.
+    private func start() {
+        text = ""
+        selection = nil
+        voice.stop()
+        voice = VoiceSearch()
+        focused = true
+        suggestions.update(for: "", browser: browser)
     }
 
     /// The field and what's under it. Their top padding is the caller's (it changes as the panel
@@ -282,12 +293,14 @@ private struct PanelBackdrop: View {
     /// Down at the bar it looks like the bar: square, the bar's colour over the bar's height.
     let asBar: Bool
     let barHeight: CGFloat
+    /// Hidden, it blurs nothing: the panel is kept built over the bar all the time.
+    let live: Bool
 
     var body: some View {
         let radius: CGFloat = asBar ? 0 : 30
         let shape = UnevenRoundedRectangle(topLeadingRadius: radius, topTrailingRadius: radius, style: .continuous)
         shape
-            .fill(.regularMaterial)
+            .fill(live ? AnyShapeStyle(.regularMaterial) : AnyShapeStyle(Color.clear))
             .overlay {
                 shape.fill(LinearGradient(colors: [.clear, Color.accentColor.opacity(0.12)], startPoint: .top, endPoint: .bottom))
             }

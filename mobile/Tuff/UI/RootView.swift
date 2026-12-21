@@ -30,11 +30,12 @@ struct RootView: View {
                 .allowsHitTesting(false)
         }
         .overlay {
-            // It animates itself in and out (`Browser.searchShown`), so no transition.
-            if let request = browser.search {
-                SearchSheet()
-                    .id(request.id)
-            }
+            // Always built, hidden while there's no search: building it as it opened cost the
+            // animation its first frames. It animates itself in and out (`Browser.searchShown`).
+            SearchSheet()
+                .opacity(browser.search == nil ? 0 : 1)
+                .allowsHitTesting(browser.search != nil)
+                .accessibilityHidden(browser.search == nil)
         }
         .animation(.snappy(duration: 0.25), value: browser.barCollapsed)
         .onGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.top } action: { statusBarHeight = $0 }

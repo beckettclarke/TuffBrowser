@@ -25,10 +25,10 @@ struct SearchRequest: Identifiable, Equatable {
 final class Browser {
     private(set) var tabs: [WebTab] = []
     private(set) var selectedID: UUID?
-    /// The search panel, while it's on screen (opening, open or closing).
+    /// The search panel, while it's on screen (opening, open or closing); nil while it's hidden.
     private(set) var search: SearchRequest?
     /// Whether the panel is up (or on its way up) rather than down at the bar's +. Animated with
-    /// the keyboard's spring; the page card in `RootView` follows it too.
+    /// `Motion.panel`; the page's crop in `RootView` follows it too.
     private(set) var searchShown = false
     /// Where the bar's + is (window coordinates, page at full size): the search field grows out of
     /// it and shrinks back into it.
@@ -184,35 +184,17 @@ final class Browser {
 
     // MARK: Searching
 
-    /// Opens the search panel, empty, for a new tab. It starts at the bar's + and rises once it's
-    /// on screen (`showSearch`).
+    /// Opens the search panel, empty, for a new tab: up it goes at once from the bar's +, a few
+    /// frames ahead of the keyboard it asks for. The panel is always built
+    /// (`RootView` keeps it, hidden), so starting costs nothing and no frames are lost.
     func openSearch() {
-        searchShown = false
         search = SearchRequest()
-    }
-
-    /// The panel is on screen: up it goes, in step with the keyboard it has just asked for.
-    ///
-    /// It waits for the keyboard to say it's starting, not just for the panel to be on screen: setting
-    /// up the panel and the keyboard takes a moment, and an animation started before that lost its
-    /// first frames (the panel was most of the way up in the first one drawn). Without word from the
-    /// keyboard (a hardware keyboard, say), it goes up anyway shortly after.
-    func showSearch() {
-        guard !searchShown, let request = search else { return }
-        Keyboard.shared.onNextRise = { [weak self] in self?.raiseSearch(request.id) }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in self?.raiseSearch(request.id) }
-    }
-
-    private func raiseSearch(_ id: UUID) {
-        guard search?.id == id, !searchShown else { return }
-        Keyboard.shared.onNextRise = nil
-        withAnimation(Motion.keyboard) { searchShown = true }
+        withAnimation(Motion.panel) { searchShown = true }
     }
 
     /// Takes the keyboard and the panel down together, back into the bar's +, then removes it.
     func closeSearch() {
         guard let closing = search else { return }
-        Keyboard.shared.onNextRise = nil
         UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
         guard searchShown else {
             search = nil
@@ -220,7 +202,7 @@ final class Browser {
         }
         // `.removed`: a spring counts as done (`.logicallyComplete`, the default) a little before it
         // has settled, and removing the panel then made the bar jump the last few points.
-        withAnimation(Motion.keyboard, completionCriteria: .removed) {
+        withAnimation(Motion.panel, completionCriteria: .removed) {
             searchShown = false
         } completion: { [weak self] in
             // Unless a new search opened meanwhile.
