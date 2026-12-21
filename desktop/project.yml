@@ -29,6 +29,8 @@ targets:
       - path: TuffBrowser
       # Code shared with the iPhone / iPad app (`make shared-check` keeps it free of Mac-only code).
       - path: ../shared/TuffKit
+      # The app icon, the public suffix list and search engine logos, shared with the iPhone app.
+      - path: ../shared/Resources
     dependencies:
       - package: Flint
     scheme:

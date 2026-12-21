@@ -3,7 +3,7 @@
 // The app icon is an Icon Composer file (AppIcon.icon): the artwork goes in full-bleed as one flat
 // layer and macOS masks it to its own icon shape, so it never lands in the grey "legacy icon" frame.
 // Xcode also derives the .icns for macOS 15 from it. favicon.png gets the rounded shape drawn in.
-// Usage: swift scripts/make-icon.swift TuffBrowser/Resources/AppIcon.icon [artwork.png] [favicon.png]
+// Usage: swift scripts/make-icon.swift ../shared/Resources/AppIcon.icon [artwork.png] [favicon.png]
 // The 1024px layer is palette-optimized with ffmpeg when it is available.
 import AppKit
 

@@ -74,7 +74,7 @@ size:
 
 ## Regenerate the app icon
 icon:
-	swift scripts/make-icon.swift TuffBrowser/Resources/AppIcon.icon $(ROOT_DIR)/branding/TuffBrowser\ Icon\ 1k.png $(ROOT_DIR)/branding/favicon.png
+	swift scripts/make-icon.swift $(ROOT_DIR)/shared/Resources/AppIcon.icon $(ROOT_DIR)/branding/TuffBrowser\ Icon\ 1k.png $(ROOT_DIR)/branding/favicon.png
 
 clean:
 	rm -rf $(BUILD_DIR) $(DIST_DIR) TuffBrowser.xcodeproj
