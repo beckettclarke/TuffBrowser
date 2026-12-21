@@ -45,7 +45,10 @@ struct SearchSheet: View {
                 // Tapping the page above closes the panel.
                 Color.clear
                     .contentShape(Rectangle())
-                    .onTapGesture { browser.closeSearch() }
+                    .onTapGesture {
+                        Haptics.select()
+                        browser.closeSearch()
+                    }
                     .accessibilityLabel("Close Search")
                     .accessibilityAddTraits(.isButton)
                 PanelBackdrop(asBar: !shown, barHeight: size.height - (plus.midY - BarMetrics.height / 2),
@@ -130,10 +133,16 @@ struct SearchSheet: View {
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
                 .submitLabel(.go)
-                .onSubmit { browser.submit(text, mode: mode) }
+                .onSubmit {
+                    Haptics.tap()
+                    browser.submit(text, mode: mode)
+                }
                 .font(.system(size: 17))
             if !text.isEmpty {
-                Button { text = "" } label: {
+                Button {
+                    Haptics.select()
+                    text = ""
+                } label: {
                     Image(systemName: "xmark.circle.fill").foregroundStyle(.tertiary)
                 }
                 .buttonStyle(.plain)
@@ -153,6 +162,7 @@ struct SearchSheet: View {
     }
 
     private func open(_ suggestion: Suggestion) {
+        Haptics.tap()
         switch suggestion.kind {
         case .search: browser.submit(suggestion.text, mode: mode)
         case .page(let url): browser.open(url)
@@ -163,13 +173,16 @@ struct SearchSheet: View {
 
     /// The arrow on a suggestion: puts it in the field to keep typing.
     private func fill(_ suggestion: Suggestion) {
+        Haptics.select()
         text = suggestion.text + " "
         selection = TextSelection(insertionPoint: text.endIndex)
     }
 
     private func listen() {
+        Haptics.tap()
         Task {
             await voice.toggle(onText: { text = $0 }, onFinish: { heard in
+                Haptics.success()
                 text = heard
                 browser.submit(heard, mode: mode)
             })

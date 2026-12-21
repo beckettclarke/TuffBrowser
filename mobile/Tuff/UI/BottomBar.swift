@@ -33,17 +33,28 @@ struct BottomBar: View {
                     if dx < 0 {
                         // Past the last tab: a new one, as in Safari.
                         if browser.selectedTab == nil || browser.tabs.last?.id == browser.selectedID {
+                            Haptics.tap()
                             browser.openSearch()
                         } else {
-                            browser.selectAdjacent(1)
+                            switchTab(1)
                         }
                     } else {
-                        browser.selectAdjacent(-1)
+                        switchTab(-1)
                     }
                 } else if dy < -50, abs(dy) > abs(dx) {
+                    Haptics.tap()
                     showTabs(browser)
                 }
             }
+    }
+}
+
+extension BottomBar {
+    /// A swipe's tab change, felt only if there was a tab that way.
+    fileprivate func switchTab(_ offset: Int) {
+        let before = browser.selectedID
+        browser.selectAdjacent(offset)
+        if browser.selectedID != before { Haptics.select() }
     }
 }
 
@@ -123,7 +134,10 @@ private struct TabsButton: View {
     @Environment(Browser.self) private var browser
 
     var body: some View {
-        Button { showTabs(browser) } label: {
+        Button {
+            Haptics.tap()
+            showTabs(browser)
+        } label: {
             ZStack {
                 let recent = Array(browser.tabs.sorted { $0.lastActive > $1.lastActive }.prefix(2).reversed())
                 if recent.isEmpty {
@@ -175,7 +189,10 @@ private struct NewSearchButton: View {
     @Environment(Browser.self) private var browser
 
     var body: some View {
-        Button { browser.openSearch() } label: {
+        Button {
+            Haptics.tap()
+            browser.openSearch()
+        } label: {
             Image(systemName: "plus")
                 .font(.system(size: 20, weight: .medium))
                 .frame(width: NewSearchButton.size.width, height: NewSearchButton.size.height)
@@ -199,7 +216,10 @@ private struct MenuButton: View {
 
     var body: some View {
         let enabled = browser.selectedTab?.url != nil
-        Button { browser.showsPageMenu = true } label: {
+        Button {
+            Haptics.tap()
+            browser.showsPageMenu = true
+        } label: {
             Image(systemName: "chevron.up")
                 .font(.system(size: 17, weight: .semibold))
                 .frame(width: 40, height: 40)
@@ -250,6 +270,9 @@ private struct CollapsedBar: View {
         .frame(maxWidth: .infinity)
         .frame(height: BarMetrics.collapsedHeight)
         .contentShape(Rectangle())
-        .onTapGesture { browser.expandBar() }
+        .onTapGesture {
+            Haptics.select()
+            browser.expandBar()
+        }
     }
 }

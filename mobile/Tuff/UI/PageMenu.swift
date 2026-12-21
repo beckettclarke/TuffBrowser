@@ -12,8 +12,12 @@ struct PageMenu: View {
             VStack(spacing: 18) {
                 NavigationRow(tab: tab)
                 HStack(alignment: .top, spacing: 0) {
-                    ActionTile(title: "Find", symbol: "doc.text.magnifyingglass", action: onFind)
+                    ActionTile(title: "Find", symbol: "doc.text.magnifyingglass") {
+                        Haptics.tap()
+                        onFind()
+                    }
                     ActionTile(title: "Copy Link", symbol: "link") {
+                        Haptics.success()
                         UIPasteboard.general.url = tab.url
                         browser.showsPageMenu = false
                     }
@@ -109,6 +113,7 @@ private struct NavigationRow: View {
     }
 
     private func startEditing() {
+        Haptics.tap()
         address = tab.url?.absoluteString ?? ""
         selection = TextSelection(range: address.startIndex..<address.endIndex)
         editing = true
@@ -120,7 +125,10 @@ private struct NavigationRow: View {
     }
 
     private func roundButton(_ symbol: String, label: String, enabled: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
+        Button {
+            Haptics.tap()
+            action()
+        } label: {
             Image(systemName: symbol)
                 .font(.system(size: 17, weight: .semibold))
                 .frame(width: 44, height: 44)
@@ -178,6 +186,7 @@ private struct DesktopSwitch: View {
         .onAppear { on = SiteOptions.shared.wantsDesktop(tab.url) }
         .onChange(of: on) { _, new in
             guard new != SiteOptions.shared.wantsDesktop(tab.url) else { return }
+            Haptics.select()
             SiteOptions.shared.setDesktop(new, for: tab.url)
             tab.reloadFromOrigin()
         }
@@ -211,6 +220,7 @@ private struct ZoomControl: View {
 
     private func step(_ symbol: String, zoomIn: Bool) -> some View {
         Button {
+            Haptics.select()
             zoom = SiteOptions.shared.stepZoom(for: tab.url, in: zoomIn)
             tab.applyZoom()
         } label: {

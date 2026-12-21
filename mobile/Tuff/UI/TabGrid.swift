@@ -14,9 +14,11 @@ struct TabGrid: View {
                 LazyVGrid(columns: columns, spacing: 18) {
                     ForEach(browser.tabs) { tab in
                         TabCard(tab: tab, selected: tab.id == browser.selectedID) {
+                            Haptics.tap()
                             browser.select(tab)
                             dismiss()
                         } onClose: {
+                            Haptics.thud()
                             withAnimation(.snappy) { browser.close(tab) }
                         }
                     }
@@ -37,6 +39,7 @@ struct TabGrid: View {
                 }
                 ToolbarItem(placement: .bottomBar) {
                     Button {
+                        Haptics.tap()
                         dismiss()
                         browser.openSearch()
                     } label: {

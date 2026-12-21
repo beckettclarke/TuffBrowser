@@ -152,7 +152,10 @@ final class WebTab: Identifiable {
         view.isInspectable = true
         #endif
         let refresh = UIRefreshControl()
-        refresh.addAction(UIAction { [weak view] _ in view?.reload() }, for: .valueChanged)
+        refresh.addAction(UIAction { [weak view] _ in
+            Haptics.thud()
+            view?.reload()
+        }, for: .valueChanged)
         view.scrollView.refreshControl = refresh
         loadedWebView = view
         observe(view)
