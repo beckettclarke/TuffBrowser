@@ -70,6 +70,9 @@ struct RootView: View {
                     .ignoresSafeArea(.keyboard)
             }
         }
+        // The keyboard (up with the search panel) mustn't shrink the page: the web view would be
+        // told its viewport changed and lay the page out again in the middle of the animation.
+        .ignoresSafeArea(.keyboard)
     }
 
     /// Behind the page while it's a card: black in dark mode, grey in light, so the status bar
