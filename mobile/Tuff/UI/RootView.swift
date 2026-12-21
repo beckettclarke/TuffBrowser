@@ -12,6 +12,7 @@ struct RootView: View {
     @Environment(Browser.self) private var browser
     /// Find was picked in the page menu: shown once the menu has gone, or it would sit under it.
     @State private var findAfterMenu = false
+    @State private var lastStripColor: UIColor?
 
     var body: some View {
         @Bindable var browser = browser
@@ -43,6 +44,9 @@ struct RootView: View {
             }
         }
         .animation(.snappy(duration: 0.25), value: browser.barCollapsed)
+        .onChange(of: browser.selectedTab?.topColor) { _, color in
+            if let color { lastStripColor = color }
+        }
         .sheet(isPresented: $browser.showsPageMenu, onDismiss: showFindIfAsked) {
             PageMenu(onFind: {
                 findAfterMenu = true
@@ -80,9 +84,10 @@ struct RootView: View {
     private static let backdrop = Color(UIColor { $0.userInterfaceStyle == .dark ? .black : .systemGray4 })
 
     /// The strip under the status bar takes the colour along the top of the page, so it reads as
-    /// part of the page.
+    /// part of the page. A tab whose page hasn't been looked at yet keeps the last colour shown,
+    /// rather than flashing the plain background until it is.
     private var statusBarColor: Color {
-        if let color = browser.selectedTab?.topColor { return Color(color) }
+        if let color = browser.selectedTab?.topColor ?? lastStripColor { return Color(color) }
         return Color(.systemBackground)
     }
 

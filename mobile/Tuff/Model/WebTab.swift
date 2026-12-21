@@ -19,7 +19,9 @@ final class WebTab: Identifiable {
     /// The colour along the top of the page as it's drawn, for the strip under the status bar
     /// . Not `themeColor`: sites declare one that often isn't their page's (Google's
     /// is black over a grey page).
-    private(set) var topColor: UIColor?
+    var topColor: UIColor? {
+        didSet { if topColor != oldValue { browser?.sessionChanged() } }
+    }
     /// Why the last page couldn't be opened, shown over the page until the next load starts.
     private(set) var failure: String?
     /// A picture of the page for the tab grid and the bar's tab button.
@@ -332,6 +334,19 @@ private final class WebTabHandler: NSObject, WKNavigationDelegate, WKUIDelegate 
 
 /// The colour most of a strip of page is.
 enum PageColor {
+    static func hex(_ color: UIColor) -> String {
+        var (r, g, b, a): (CGFloat, CGFloat, CGFloat, CGFloat) = (0, 0, 0, 0)
+        color.getRed(&r, green: &g, blue: &b, alpha: &a)
+        func byte(_ value: CGFloat) -> Int { Int((min(max(value, 0), 1) * 255).rounded()) }
+        return String(format: "%02X%02X%02X", byte(r), byte(g), byte(b))
+    }
+
+    static func color(hex: String) -> UIColor? {
+        guard hex.count == 6, let value = Int(hex, radix: 16) else { return nil }
+        return UIColor(red: CGFloat(value >> 16 & 0xFF) / 255, green: CGFloat(value >> 8 & 0xFF) / 255,
+                       blue: CGFloat(value & 0xFF) / 255, alpha: 1)
+    }
+
     static func dominant(in image: UIImage) -> UIColor? {
         guard let cgImage = image.cgImage else { return nil }
         let width = cgImage.width, height = max(1, min(cgImage.height, 4))

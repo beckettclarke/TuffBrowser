@@ -8,6 +8,8 @@ struct SessionFile: Codable, Equatable {
         var url: URL?
         var title: String
         var lastActive: Date
+        /// `WebTab.topColor` as "RRGGBB", so the strip under the status bar is right at launch.
+        var topColor: String?
     }
 
     var tabs: [TabRecord]

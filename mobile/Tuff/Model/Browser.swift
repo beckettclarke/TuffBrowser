@@ -77,6 +77,7 @@ final class Browser {
         tabs = session.tabs.map { record in
             let tab = WebTab(id: record.id, url: record.url, title: record.title,
                              restoring: SessionHistory.read(record.id), lastActive: record.lastActive)
+            tab.topColor = record.topColor.flatMap { PageColor.color(hex: $0) }
             tab.browser = self
             return tab
         }
@@ -84,7 +85,8 @@ final class Browser {
     }
 
     var sessionFile: SessionFile {
-        SessionFile(tabs: tabs.map { .init(id: $0.id, url: $0.url, title: $0.title, lastActive: $0.lastActive) },
+        SessionFile(tabs: tabs.map { .init(id: $0.id, url: $0.url, title: $0.title, lastActive: $0.lastActive,
+                                           topColor: $0.topColor.map(PageColor.hex)) },
                     selected: selectedID)
     }
 
@@ -257,7 +259,10 @@ final class Browser {
 
     /// Opens `url` from the search panel (a suggestion, a favourite) in a new tab and closes the panel.
     func open(_ url: URL) {
-        newTab(url: url)
+        let opener = selectedTab
+        let tab = newTab(url: url)
+        // Until the new page has drawn, the strip under the status bar keeps the page it came from.
+        tab.topColor = opener?.topColor
         closeSearch()
     }
 
