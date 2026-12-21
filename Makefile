@@ -1,8 +1,12 @@
-.PHONY: gen build test test-full run release install install-fast size icon clean web website website-assets social-card
+.PHONY: gen build test test-full run release install install-fast size icon clean shared-check web website website-assets social-card
 
 ## Desktop app (macOS) — delegates to desktop/Makefile
 gen build test test-full run release install install-fast size icon clean:
 	@$(MAKE) -C desktop $@
+
+## Type-check shared/TuffKit on its own, for iOS and macOS (no Mac-only or app-only code)
+shared-check:
+	@shared/check.sh
 
 ## Serve the website locally on http://127.0.0.1:4173
 web website:

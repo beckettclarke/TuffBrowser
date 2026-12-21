@@ -1,5 +1,7 @@
 import Foundation
+#if os(macOS)
 import SystemConfiguration
+#endif
 
 /// A signed-in Mozilla account, as kept between launches (sealed, see `SealedFolder`).
 struct MozillaAccountState: Codable, Equatable {
@@ -152,16 +154,28 @@ enum MozillaAccount {
         return (token, Date().addingTimeInterval(lifetime - 60))
     }
 
+    #if os(macOS)
     /// The name other devices show for this one.
     static var deviceName: String {
         "Tuff on " + ((SCDynamicStoreCopyComputerName(nil, nil) as String?) ?? "Mac")
     }
 
+    /// The kind of device the account's device list shows.
+    static let deviceType = "desktop"
+    #else
+    /// The name other devices show for this one. The app sets it at launch (Foundation alone
+    /// can't tell an iPhone from an iPad).
+    static var deviceName = "Tuff on iPhone"
+
+    /// The kind of device the account's device list shows.
+    static let deviceType = "mobile"
+    #endif
+
     /// Puts this browser in the account's device list. Not needed for syncing, so a failure is
     /// only logged.
     static func registerDevice(refreshToken: String) async -> String? {
         do {
-            let device = try await post(authServer + "/account/device", ["name": deviceName, "type": "desktop"], bearer: refreshToken)
+            let device = try await post(authServer + "/account/device", ["name": deviceName, "type": deviceType], bearer: refreshToken)
             return device["id"] as? String
         } catch {
             NSLog("Tuff: couldn't register with the Mozilla account: \(error.localizedDescription)")
@@ -172,7 +186,7 @@ enum MozillaAccount {
     /// Lists this browser's Send Tab key in the account's device list (registering the device
     /// if that didn't happen at sign-in). Returns the device's ID.
     static func listSendTab(_ account: MozillaAccountState, commandData: String) async throws -> String? {
-        var body: [String: Any] = ["name": deviceName, "type": "desktop", "availableCommands": [SendTab.command: commandData]]
+        var body: [String: Any] = ["name": deviceName, "type": deviceType, "availableCommands": [SendTab.command: commandData]]
         if let id = account.deviceID { body["id"] = id }
         return try await post(authServer + "/account/device", body, bearer: account.refreshToken)["id"] as? String ?? account.deviceID
     }

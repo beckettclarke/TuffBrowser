@@ -5,8 +5,15 @@
 - `desktop/` — macOS browser app (`TuffBrowser/`, `TuffBrowserTests/`, `Vendor/Flint`, `project.yml`, `scripts/`, `Makefile`).
 - `website/` — static multi-page website (`index.html`, `features.html`, `extensions.html`, `privacy.html`, `download.html`, `downloaded.html`, `styles.css`, `site.js`, `assets/`). Run locally with `make web`.
 - `branding/` — shared brand artwork (`TuffBrowser Logo.svg`, `TuffBrowser Icon 1k.png`, `TuffBrowser Icon 556p.png`, `favicon.png`). Sync copies to the website with `make website-assets`.
-- `mobile/` — reserved for a future mobile app.
-- Root `Makefile` delegates `gen`, `build`, `test`, `run`, `release`, `install`, `size`, `icon`, and `clean` to `desktop/Makefile`, and provides `web` / `website-assets` for `website/`.
+- `mobile/` — the iPhone / iPad app, being built: `mobile/PLAN.md` has the plan and what was decided.
+- `shared/TuffKit/` — Swift files both apps compile into their own target (a source folder, not a
+  module: nothing needs `public`). Shared code uses Foundation, WebKit, CryptoKit and the like, never
+  AppKit, UIKit or SwiftUI views, and nothing from one app except what `shared/HostContract.swift`
+  lists (e.g. `Paths`). `make shared-check` type-checks the folder alone for iOS and macOS; run it after
+  changing shared code. `#if os(macOS)` is fine for small platform facts (`MozillaAccount.deviceName`).
+  Desktop code still moves here in waves as the iPhone app needs it; when a file needs one app's types,
+  split it (`DataFile` + desktop's `DataFile+Reporting`) rather than adding to the contract.
+- Root `Makefile` delegates `gen`, `build`, `test`, `run`, `release`, `install`, `size`, `icon`, and `clean` to `desktop/Makefile`, and provides `web` / `website-assets` for `website/` and `shared-check` for `shared/`.
 
 ## Dialogs: always custom, never native
 
