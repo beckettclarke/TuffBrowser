@@ -95,9 +95,7 @@ final class SuggestionList {
             .sorted { $0.lastActive > $1.lastActive }
             .prefix(2)
             .compactMap { tab in tab.url.map { Suggestion(kind: .tab(tab.id, $0), text: tab.displayTitle, detail: nil) } }
-        let visits = HistoryStore.shared.browse(HistoryStore.Filter(), offset: 0, limit: 80,
-                                                profileID: browser.settings.profileID).items
-        let searches = Self.recentSearches(in: visits, limit: 6 - tabs.count)
+        let searches = browser.recentSearches.prefix(6 - tabs.count)
             .map { Suggestion(kind: .search, text: $0, detail: nil) }
         return tabs + searches
     }

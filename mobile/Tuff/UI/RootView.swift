@@ -7,11 +7,35 @@ enum BarMetrics {
     static let collapsedHeight: CGFloat = 26
 }
 
+/// How the search panel comes and goes: one smooth curve close to the keyboard's own, for the
+/// panel, the page shrinking behind it and + growing into the field, so they move as one.
+enum Motion {
+    static let search = Animation.smooth(duration: 0.38)
+}
+
+extension EnvironmentValues {
+    /// Ties the bar's + to the search panel's field, so one grows into the other.
+    @Entry var searchMorph: Namespace.ID?
+}
+
+extension View {
+    /// The shape that is the bar's + while the panel is closed and its field while it's open.
+    @ViewBuilder
+    func searchMorph(_ namespace: Namespace.ID?) -> some View {
+        if let namespace {
+            matchedGeometryEffect(id: "searchField", in: namespace)
+        } else {
+            self
+        }
+    }
+}
+
 /// The page, the bottom bar under it, and the sheets that open over both.
 struct RootView: View {
     @Environment(Browser.self) private var browser
     /// Find was picked in the page menu: shown once the menu has gone, or it would sit under it.
     @State private var findAfterMenu = false
+    @Namespace private var searchMorph
 
     var body: some View {
         @Bindable var browser = browser
@@ -37,12 +61,15 @@ struct RootView: View {
         }
         .overlay {
             if let request = browser.search {
+                // Fades rather than slides: the keyboard carries it up and down (it sits on the
+                // keyboard's safe area), and its field grows out of the bar's +.
                 SearchSheet()
                     .id(request.id)
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                    .transition(.opacity)
             }
         }
-        .animation(.snappy(duration: 0.3), value: browser.search)
+        .environment(\.searchMorph, searchMorph)
+        .animation(Motion.search, value: browser.search)
         .animation(.snappy(duration: 0.25), value: browser.barCollapsed)
         .sheet(isPresented: $browser.showsPageMenu, onDismiss: showFindIfAsked) {
             PageMenu(onFind: {

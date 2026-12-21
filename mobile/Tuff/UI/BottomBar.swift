@@ -153,19 +153,32 @@ private struct TabThumbnail: View {
     }
 }
 
-/// +: a new search.
+/// +: a new search. Its capsule grows into the search panel's field (`searchMorph`), so it's
+/// away from the bar while the panel is open.
 private struct NewSearchButton: View {
     @Environment(Browser.self) private var browser
+    @Environment(\.searchMorph) private var morph
 
     var body: some View {
-        Button { browser.openSearch() } label: {
-            Image(systemName: "plus")
-                .font(.system(size: 20, weight: .medium))
-                .frame(width: 84, height: 40)
-                .barControl(in: Capsule())
+        if browser.search == nil {
+            Button { browser.openSearch() } label: {
+                Image(systemName: "plus")
+                    .font(.system(size: 20, weight: .medium))
+                    .frame(width: 84, height: 40)
+                    .background {
+                        Capsule()
+                            .fill(Color.primary.opacity(0.06))
+                            .overlay(Capsule().strokeBorder(Color.primary.opacity(0.14), lineWidth: 1))
+                            .searchMorph(morph)
+                    }
+                    .contentShape(Capsule())
+            }
+            .buttonStyle(PressScale())
+            .transition(.opacity)
+            .accessibilityLabel("New Search")
+        } else {
+            Color.clear.frame(width: 84, height: 40)
         }
-        .buttonStyle(PressScale())
-        .accessibilityLabel("New Search")
     }
 }
 

@@ -13,6 +13,7 @@ struct SearchSheet: View {
     @State private var suggestions = SuggestionList()
     @State private var voice = VoiceSearch()
     @FocusState private var focused: Bool
+    @Environment(\.searchMorph) private var morph
 
     var body: some View {
         ZStack(alignment: .bottom) {
@@ -31,6 +32,9 @@ struct SearchSheet: View {
             suggestions.update(for: text, browser: browser)
         }
         .onChange(of: text) { _, new in suggestions.update(for: new, browser: browser) }
+        .onChange(of: browser.recentSearches) {
+            if text.isEmpty { suggestions.update(for: text, browser: browser) }
+        }
         .onDisappear { voice.stop() }
     }
 
@@ -86,7 +90,11 @@ struct SearchSheet: View {
         }
         .padding(.horizontal, 16)
         .frame(height: 48)
-        .background(Color.primary.opacity(0.08), in: .capsule)
+        .background {
+            Capsule()
+                .fill(Color.primary.opacity(0.08))
+                .searchMorph(morph)
+        }
     }
 
     private func pick(_ picked: SearchMode) {

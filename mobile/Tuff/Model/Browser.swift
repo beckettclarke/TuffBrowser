@@ -33,6 +33,9 @@ final class Browser {
             }
         }
     }
+    /// Searches from history, newest first, shown before anything is typed. Worked out after pages
+    /// load rather than as the panel opens, so opening it does nothing that could stall its animation.
+    private(set) var recentSearches: [String] = []
     var showsPageMenu = false
     var showsTabs = false
     /// The bottom bar is tucked away while the page scrolls down.
@@ -41,6 +44,7 @@ final class Browser {
     let settings: AppSettings
     @ObservationIgnored private let sessionSaver = Debouncer(delay: 1, maximumWait: 5)
     @ObservationIgnored private var launched = false
+    @ObservationIgnored private let recentSearchesRefresher = Debouncer(delay: 1.5)
 
     init(settings: AppSettings = .shared) {
         self.settings = settings
@@ -63,6 +67,7 @@ final class Browser {
         // History loads on its own thread meanwhile (`HistoryStore`); the first search waits for it.
         _ = HistoryStore.shared
         search = SearchRequest()
+        historyChanged()
     }
 
     func restore(from session: SessionFile? = SessionFile.load()) {
@@ -176,9 +181,22 @@ final class Browser {
 
     /// Opens the search panel, empty, for a new tab.
     func openSearch() {
-        // The page as it is now, for the tabs button behind the panel.
-        if let tab = selectedTab { Task { await tab.takeSnapshot() } }
         search = SearchRequest()
+    }
+
+    /// A page was visited: the recent searches are worked out again shortly, once things are quiet.
+    func historyChanged() {
+        recentSearchesRefresher.schedule { [weak self] in
+            MainActor.assumeIsolated { self?.refreshRecentSearches() }
+        }
+    }
+
+    func refreshRecentSearches() {
+        let visits = settings.saveHistory
+            ? HistoryStore.shared.browse(HistoryStore.Filter(), offset: 0, limit: 80, profileID: settings.profileID).items
+            : []
+        let found = SuggestionList.recentSearches(in: visits, limit: 6)
+        if found != recentSearches { recentSearches = found }
     }
 
     /// Where `text` goes for `mode`: a bang's site, the address it names, or a search.
