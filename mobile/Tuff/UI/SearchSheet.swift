@@ -2,8 +2,7 @@ import SwiftUI
 
 /// The search panel (mobile/PLAN.md): frosted glass on the keyboard, with the
 /// page shrunk into a card above it (`RootView`; tapping it closes the panel). Inside are the field,
-/// with voice search, the suggestions in a list of fixed height, and chips over the keyboard that
-/// pick where a search goes (the engine, Google's AI Mode, Agent find later).
+/// with voice search, and the suggestions in a list of fixed height.
 ///
 /// Opening, the bar itself rises with the keyboard and becomes the panel's top:
 /// its + widens into the field, its tabs and ^ ride up and fade, and the suggestions come up under
@@ -16,11 +15,13 @@ struct SearchSheet: View {
 
     @State private var text = ""
     @State private var selection: TextSelection?
-    @State private var mode: SearchMode = .engine
+    /// Where searches go. The chips that picked it (the engine, Google's AI Mode, Agent find) are
+    /// out for now; git history has them (`ModeChips`).
+    private let mode: SearchMode = .engine
     @State private var suggestions = SuggestionList()
     @State private var voice = VoiceSearch()
     /// The panel's height above the keyboard, less its top padding, measured; a close guess until then.
-    @State private var bodyHeight: CGFloat = 298
+    @State private var bodyHeight: CGFloat = 260
     @FocusState private var focused: Bool
 
     private static let inset: CGFloat = 14
@@ -99,8 +100,6 @@ struct SearchSheet: View {
                 }
                 SuggestionRows(items: suggestions.items, typed: text, onPick: open, onFill: fill)
                     .padding(.top, 2)
-                ModeChips(mode: $mode, onPick: pick)
-                    .padding(.top, 4)
             }
             // Down at the bar, only the bar shows.
             .opacity(shown ? 1 : 0)
@@ -140,11 +139,6 @@ struct SearchSheet: View {
         }
         .padding(.horizontal, 16)
         .frame(height: Self.fieldHeight)
-    }
-
-    private func pick(_ picked: SearchMode) {
-        mode = picked
-        if !text.trimmed.isEmpty { browser.submit(text, mode: picked) }
     }
 
     private func open(_ suggestion: Suggestion) {
@@ -190,77 +184,6 @@ private struct MorphingField: View {
             .frame(width: frame.width, height: frame.height)
             .offset(x: frame.minX, y: frame.minY)
             .allowsHitTesting(false)
-    }
-}
-
-/// Where the search goes.
-private struct ModeChips: View {
-    @Environment(Browser.self) private var browser
-    @Binding var mode: SearchMode
-    let onPick: (SearchMode) -> Void
-
-    var body: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-                ForEach(SearchMode.allCases) { chip($0) }
-            }
-        }
-        .scrollClipDisabled()
-    }
-
-    private func chip(_ chipMode: SearchMode) -> some View {
-        let selected = mode == chipMode
-        return Button { onPick(chipMode) } label: {
-            HStack(spacing: 6) {
-                icon(chipMode)
-                Text(label(chipMode))
-                    .font(.system(size: 14, weight: .semibold))
-                if !chipMode.isAvailable {
-                    Text("Coming soon")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(.secondary)
-                }
-            }
-            .padding(.horizontal, 12)
-            .frame(height: 34)
-            .background(selected ? Color.accentColor.opacity(0.22) : Color.primary.opacity(0.06), in: .capsule)
-            .overlay(Capsule().strokeBorder(selected ? Color.accentColor.opacity(0.45) : Color.primary.opacity(0.1), lineWidth: 1))
-            .contentShape(Capsule())
-        }
-        .buttonStyle(PressScale())
-        .disabled(!chipMode.isAvailable)
-        .opacity(chipMode.isAvailable ? 1 : 0.5)
-        .accessibilityAddTraits(selected ? .isSelected : [])
-    }
-
-    private func label(_ chipMode: SearchMode) -> String {
-        switch chipMode {
-        case .engine: browser.settings.searchEngine == .custom ? "Search" : browser.settings.searchEngine.label
-        case .aiMode: "AI Mode"
-        case .agentFind: "Agent find"
-        }
-    }
-
-    @ViewBuilder
-    private func icon(_ chipMode: SearchMode) -> some View {
-        switch chipMode {
-        case .engine:
-            let engine = browser.settings.searchEngine
-            if engine == .custom {
-                Image(systemName: "magnifyingglass")
-            } else {
-                Image("SearchEngine-\(engine.rawValue)")
-                    .resizable()
-                    .scaledToFit()
-                    .frame(width: 16, height: 16)
-                    .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
-            }
-        case .aiMode:
-            Image(systemName: "sparkle")
-                .foregroundStyle(LinearGradient(colors: [.blue, .purple, .pink], startPoint: .topLeading, endPoint: .bottomTrailing))
-        case .agentFind:
-            Image(systemName: "sparkle.magnifyingglass")
-        }
     }
 }
 
