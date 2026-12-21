@@ -1,0 +1,87 @@
+name: TuffMobile
+options:
+  bundleIdPrefix: ca.beckettclarke
+  deploymentTarget:
+    iOS: "26.0"
+  createIntermediateGroups: true
+  generateEmptyDirectories: true
+
+settings:
+  base:
+    MARKETING_VERSION: 1.0.0
+    CURRENT_PROJECT_VERSION: 1
+    SWIFT_VERSION: "5.0"
+    SWIFT_STRICT_CONCURRENCY: minimal
+    DEAD_CODE_STRIPPING: YES
+    DEVELOPMENT_TEAM: QPRA5J4957
+    CODE_SIGN_STYLE: Automatic
+
+targets:
+  Tuff:
+    type: application
+    platform: iOS
+    sources:
+      - path: Tuff
+      # Code and resources shared with the desktop app (see AGENTS.md).
+      - path: ../shared/TuffKit
+      - path: ../shared/Resources
+    scheme:
+      testTargets:
+        - TuffTests
+    info:
+      path: Tuff/Resources/Info.plist
+      properties:
+        CFBundleName: Tuff
+        CFBundleDisplayName: Tuff
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        CFBundleIconName: AppIcon
+        LSRequiresIPhoneOS: true
+        UILaunchScreen: {}
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        UISupportedInterfaceOrientations~ipad:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        NSAppTransportSecurity:
+          NSAllowsArbitraryLoadsInWebContent: true
+        NSCameraUsageDescription: A website you opened in Tuff wants to use your camera.
+        NSMicrophoneUsageDescription: Tuff listens when you search by voice, and when a website you opened asks to use your microphone.
+        NSSpeechRecognitionUsageDescription: Tuff turns what you say into a search when you search by voice.
+        NSLocationWhenInUseUsageDescription: A website you opened in Tuff wants to use your location.
+        NSPhotoLibraryAddUsageDescription: Tuff saves images you choose to your photo library.
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: ca.beckettclarke.TuffBrowser
+        PRODUCT_NAME: Tuff
+        TARGETED_DEVICE_FAMILY: "1,2"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        GENERATE_INFOPLIST_FILE: NO
+      configs:
+        Debug:
+          # Its own identity, so a Debug build never shares data with a Release build on the same device.
+          PRODUCT_BUNDLE_IDENTIFIER: ca.beckettclarke.TuffBrowser.debug
+          SWIFT_OPTIMIZATION_LEVEL: -Onone
+        Release:
+          SWIFT_OPTIMIZATION_LEVEL: -O
+          SWIFT_COMPILATION_MODE: wholemodule
+
+  TuffTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: TuffTests
+    dependencies:
+      - target: Tuff
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: ca.beckettclarke.TuffMobileTests
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/Tuff.app/Tuff"
+        BUNDLE_LOADER: "$(TEST_HOST)"

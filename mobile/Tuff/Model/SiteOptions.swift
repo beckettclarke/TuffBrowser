@@ -1,0 +1,66 @@
+import Foundation
+import Observation
+
+/// What the user chose for one site in the page menu: its zoom and whether it gets the desktop
+/// version. Kept per host (without "www."), in `site-options.json`.
+@Observable
+final class SiteOptions {
+    static let shared = SiteOptions()
+
+    struct Entry: Codable, Equatable {
+        var zoom: Double?
+        var desktop: Bool?
+        var isEmpty: Bool { zoom == nil && desktop != true }
+    }
+
+    static let zoomSteps: [Double] = [0.5, 0.75, 0.85, 1, 1.15, 1.25, 1.5, 1.75, 2, 2.5, 3]
+
+    private(set) var entries: [String: Entry]
+    @ObservationIgnored private let file: URL
+    @ObservationIgnored private let saver = Debouncer(delay: 1)
+
+    init(file: URL = Paths.appSupport.appendingPathComponent("site-options.json")) {
+        self.file = file
+        entries = DataFile.load([String: Entry].self, from: file).value ?? [:]
+    }
+
+    static func key(for url: URL?) -> String? {
+        guard let host = url?.host(percentEncoded: false)?.lowercased(), !host.isEmpty else { return nil }
+        return host.hasPrefix("www.") ? String(host.dropFirst(4)) : host
+    }
+
+    func zoom(for url: URL?) -> Double {
+        Self.key(for: url).flatMap { entries[$0]?.zoom } ?? 1
+    }
+
+    func wantsDesktop(_ url: URL?) -> Bool {
+        Self.key(for: url).flatMap { entries[$0]?.desktop } ?? false
+    }
+
+    /// The next zoom step in or out from the site's current one.
+    func stepZoom(for url: URL?, in zoomIn: Bool) -> Double {
+        let current = zoom(for: url)
+        let next = zoomIn ? Self.zoomSteps.first { $0 > current + 0.001 } : Self.zoomSteps.last { $0 < current - 0.001 }
+        let value = next ?? current
+        update(url) { $0.zoom = abs(value - 1) < 0.001 ? nil : value }
+        return value
+    }
+
+    func setDesktop(_ on: Bool, for url: URL?) {
+        update(url) { $0.desktop = on ? true : nil }
+    }
+
+    private func update(_ url: URL?, _ change: (inout Entry) -> Void) {
+        guard let key = Self.key(for: url) else { return }
+        var entry = entries[key] ?? Entry()
+        change(&entry)
+        entries[key] = entry.isEmpty ? nil : entry
+        saver.schedule { [weak self] in self?.save() }
+    }
+
+    func save() {
+        saver.cancel()
+        guard let data = try? JSONEncoder().encode(entries) else { return }
+        DataFile.write(data, to: file, item: .sites)
+    }
+}

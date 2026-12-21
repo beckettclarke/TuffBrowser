@@ -16,6 +16,19 @@
   app goes in the contract, as a small enum each app defines (`DataFileNotices`, `HistoryHost`).
 - Root `Makefile` delegates `gen`, `build`, `test`, `run`, `release`, `install`, `size`, `icon`, and `clean` to `desktop/Makefile`, and provides `web` / `website-assets` for `website/` and `shared-check` for `shared/`.
 
+## iPhone / iPad app (`mobile/`)
+
+- **Never use the iOS Simulator** (or the device tools that boot one): this Mac can't handle it. `make mobile-build`
+  and `make mobile-test` build and run the tests on this Mac itself, as a "Designed for iPad" app; the tests take
+  seconds. `make mobile-device DEVICE="<name from xcrun devicectl list devices>"` installs a Debug build on a
+  phone or iPad, only when the user asks. Signing: team QPRA5J4957, automatic (`-allowProvisioningUpdates`).
+- One target, `Tuff`, set up by `mobile/project.yml` (XcodeGen), compiling `mobile/Tuff`, `shared/TuffKit` and
+  `shared/Resources`. Its side of the host contract is `Tuff/App/Host.swift`.
+- `Browser` (`Model/Browser.swift`) holds the tabs, the selection and which sheet is open; `WebTab` owns a
+  `WKWebView`, made the first time the tab shows (restored tabs bring back their back / forward list from
+  `SessionHistory`). The page runs under the bottom bar: `WebContainer` sets `obscuredContentInsets` and the
+  minimum / maximum viewport insets. Public WebKit API only: external TestFlight review rejects private SPI.
+
 ## Dialogs: always custom, never native
 
 - **Do not use `NSAlert`, `.alert(...)`, `.confirmationDialog(...)` or other native macOS dialogs

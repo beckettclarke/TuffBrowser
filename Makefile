@@ -1,8 +1,13 @@
-.PHONY: gen build test test-full run release install install-fast size icon clean shared-check web website website-assets social-card
+.PHONY: gen build test test-full run release install install-fast size icon clean shared-check mobile-gen mobile-build mobile-device mobile-test mobile-clean web website website-assets social-card
 
 ## Desktop app (macOS) — delegates to desktop/Makefile
 gen build test test-full run release install install-fast size icon clean:
 	@$(MAKE) -C desktop $@
+
+## iPhone / iPad app — delegates to mobile/Makefile (builds and tests on this Mac, no simulator;
+## mobile-device DEVICE="<name>" installs on a phone or iPad)
+mobile-gen mobile-build mobile-device mobile-test mobile-clean:
+	@$(MAKE) -C mobile $(patsubst mobile-%,%,$@)
 
 ## Type-check shared/TuffKit on its own, for iOS and macOS (no Mac-only or app-only code)
 shared-check:

@@ -1,0 +1,22 @@
+import WebKit
+
+/// How the app's web views are set up.
+enum WebEngine {
+    /// The end of the user agent, after WebKit's own part. Without "Version/… Safari/…" many sites
+    /// (Google among them) take the browser for an embedded web view and serve a lesser page.
+    static let applicationName: String = {
+        let version = ProcessInfo.processInfo.operatingSystemVersion
+        return "Version/\(version.majorVersion).\(version.minorVersion) Mobile/15E148 Safari/604.1"
+    }()
+
+    static func makeConfiguration() -> WKWebViewConfiguration {
+        let configuration = WKWebViewConfiguration()
+        configuration.websiteDataStore = .default()
+        configuration.applicationNameForUserAgent = applicationName
+        configuration.allowsInlineMediaPlayback = true
+        // As in Safari: video may start by itself when it has no sound.
+        configuration.mediaTypesRequiringUserActionForPlayback = .audio
+        configuration.preferences.isElementFullscreenEnabled = true
+        return configuration
+    }
+}

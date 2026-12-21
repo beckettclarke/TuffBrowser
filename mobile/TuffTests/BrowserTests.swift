@@ -1,0 +1,155 @@
+import XCTest
+@testable import Tuff
+
+@MainActor
+final class BrowserTests: XCTestCase {
+    private func makeBrowser() -> Browser {
+        let defaults = UserDefaults(suiteName: "tuff.tests.\(UUID().uuidString)")!
+        return Browser(settings: AppSettings(defaults: defaults))
+    }
+
+    private func temporaryFile(_ name: String) -> URL {
+        FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString)-\(name)")
+    }
+
+    func testTypedTextGoesToAnAddressOrASearch() {
+        let browser = makeBrowser()
+        XCTAssertEqual(browser.destination(for: "example.com", mode: .engine)?.absoluteString, "https://example.com")
+        XCTAssertEqual(browser.destination(for: "key glock", mode: .engine)?.host(), "www.google.com")
+        XCTAssertNil(browser.destination(for: "   ", mode: .engine))
+    }
+
+    func testAIModeIsGoogleWithTheAIModeParameter() throws {
+        let url = try XCTUnwrap(makeBrowser().destination(for: "key glock net worth", mode: .aiMode))
+        let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+        XCTAssertEqual(url.host(), "www.google.com")
+        XCTAssertEqual(items.first { $0.name == "udm" }?.value, "50")
+        XCTAssertEqual(items.first { $0.name == "q" }?.value, "key glock net worth")
+    }
+
+    func testAgentFindIsNotAvailableYet() {
+        XCTAssertFalse(SearchMode.agentFind.isAvailable)
+        XCTAssertNil(makeBrowser().destination(for: "anything", mode: .agentFind))
+    }
+
+    func testBangsGoStraightToTheirSiteUnlessTurnedOff() {
+        let browser = makeBrowser()
+        XCTAssertEqual(browser.destination(for: "!yt cats", mode: .engine)?.host(), "www.youtube.com")
+        browser.settings.bangs = false
+        XCTAssertEqual(browser.destination(for: "!yt cats", mode: .engine)?.host(), "www.google.com")
+    }
+
+    func testTheEngineSettingPicksTheSearch() {
+        let browser = makeBrowser()
+        browser.settings.searchEngine = .duckduckgo
+        XCTAssertEqual(browser.destination(for: "cats", mode: .engine)?.host(), "duckduckgo.com")
+    }
+
+    func testSettingsComeBackFromTheDefaults() {
+        let defaults = UserDefaults(suiteName: "tuff.tests.\(UUID().uuidString)")!
+        let first = AppSettings(defaults: defaults)
+        first.searchEngine = .kagi
+        first.saveHistory = false
+        let second = AppSettings(defaults: defaults)
+        XCTAssertEqual(second.searchEngine, .kagi)
+        XCTAssertFalse(second.saveHistory)
+        XCTAssertEqual(second.profileID, first.profileID, "the profile keeps its identity")
+    }
+
+    func testClosingTheShowingTabShowsTheMostRecentlyUsedOne() {
+        let browser = makeBrowser()
+        let a = browser.newTab(url: URL(string: "https://a.example")!)
+        let b = browser.newTab(url: URL(string: "https://b.example")!)
+        let c = browser.newTab(url: URL(string: "https://c.example")!)
+        browser.select(a)
+        browser.select(c)
+        browser.close(c)
+        XCTAssertEqual(browser.selectedID, a.id)
+        XCTAssertEqual(browser.tabs.map(\.id), [a.id, b.id])
+    }
+
+    func testSwipingStopsAtTheEnds() {
+        let browser = makeBrowser()
+        let a = browser.newTab(url: URL(string: "https://a.example")!)
+        let b = browser.newTab(url: URL(string: "https://b.example")!)
+        browser.selectAdjacent(1)
+        XCTAssertEqual(browser.selectedID, b.id)
+        browser.selectAdjacent(-1)
+        browser.selectAdjacent(-1)
+        XCTAssertEqual(browser.selectedID, a.id)
+    }
+
+    func testTheSessionComesBackAsItWasLeft() throws {
+        let browser = makeBrowser()
+        browser.newTab(url: URL(string: "https://a.example/page")!)
+        let b = browser.newTab(url: URL(string: "https://b.example")!)
+        browser.select(b)
+        let file = temporaryFile("session.json")
+        browser.sessionFile.save(to: file)
+
+        let restored = makeBrowser()
+        restored.restore(from: SessionFile.load(from: file))
+        XCTAssertEqual(restored.tabs.map(\.url), browser.tabs.map(\.url))
+        XCTAssertEqual(restored.selectedID, b.id)
+        XCTAssertFalse(restored.tabs.contains(where: \.isLoaded), "restored tabs wait until they're shown")
+    }
+
+    func testEditingTheAddressReplacesThePageButANewSearchDoesNot() {
+        let browser = makeBrowser()
+        let tab = browser.newTab(url: URL(string: "https://a.example")!)
+        browser.openSearch(editingCurrent: true)
+        XCTAssertEqual(browser.search?.text, "https://a.example")
+        browser.submit("b.example", mode: .engine)
+        XCTAssertEqual(browser.tabs.count, 1)
+        XCTAssertEqual(tab.url?.host(), "b.example")
+        XCTAssertNil(browser.search)
+
+        browser.openSearch(editingCurrent: false)
+        browser.submit("c.example", mode: .engine)
+        XCTAssertEqual(browser.tabs.count, 2)
+    }
+}
+
+final class SiteOptionsTests: XCTestCase {
+    func testZoomStepsAndDesktopAreKeptPerSite() {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString)-site-options.json")
+        let options = SiteOptions(file: file)
+        let page = URL(string: "https://www.example.com/a")!
+        XCTAssertEqual(options.zoom(for: page), 1)
+        XCTAssertEqual(options.stepZoom(for: page, in: true), 1.15)
+        XCTAssertEqual(options.stepZoom(for: page, in: true), 1.25)
+        options.setDesktop(true, for: page)
+        options.save()
+
+        let again = SiteOptions(file: file)
+        XCTAssertEqual(again.zoom(for: URL(string: "https://example.com/b")!), 1.25, "www. is the same site")
+        XCTAssertTrue(again.wantsDesktop(page))
+        XCTAssertFalse(again.wantsDesktop(URL(string: "https://other.example")!))
+    }
+
+    func testBackToNormalLeavesNothingStored() {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString)-site-options.json")
+        let options = SiteOptions(file: file)
+        let page = URL(string: "https://example.com")!
+        _ = options.stepZoom(for: page, in: false)
+        _ = options.stepZoom(for: page, in: true)
+        XCTAssertTrue(options.entries.isEmpty)
+    }
+}
+
+final class SuggestionParsingTests: XCTestCase {
+    func testOpenSearchAnswers() {
+        let data = Data(#"["key glock",["key glock pooh shiesty","key glock young dolph"]]"#.utf8)
+        XCTAssertEqual(SuggestionList.parse(data), ["key glock pooh shiesty", "key glock young dolph"])
+    }
+
+    func testLatin1Answers() {
+        let data = "[\"caf\",[\"café\"]]".data(using: .isoLatin1)!
+        XCTAssertEqual(SuggestionList.parse(data), ["café"])
+    }
+
+    func testPhraseListAnswers() {
+        let data = Data(#"[{"phrase":"cats"},{"phrase":"cats musical"}]"#.utf8)
+        XCTAssertEqual(SuggestionList.parse(data), ["cats", "cats musical"])
+    }
+}

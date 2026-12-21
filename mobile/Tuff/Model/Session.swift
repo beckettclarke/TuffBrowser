@@ -1,0 +1,26 @@
+import Foundation
+
+/// The open tabs, as saved between launches in `session.json`. Each tab's back / forward list is
+/// in a file of its own (`SessionHistory`).
+struct SessionFile: Codable, Equatable {
+    struct TabRecord: Codable, Equatable {
+        var id: UUID
+        var url: URL?
+        var title: String
+        var lastActive: Date
+    }
+
+    var tabs: [TabRecord]
+    var selected: UUID?
+
+    static let url = Paths.appSupport.appendingPathComponent("session.json")
+
+    static func load(from file: URL = url) -> SessionFile? {
+        DataFile.load(SessionFile.self, from: file).value
+    }
+
+    func save(to file: URL = url) {
+        guard let data = try? JSONEncoder().encode(self) else { return }
+        DataFile.write(data, to: file, item: .tabs)
+    }
+}
