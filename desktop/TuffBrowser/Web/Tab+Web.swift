@@ -765,6 +765,18 @@ extension Tab: WKUIDelegate {
         if link != hoveredLink { hoveredLink = link }
     }
 
+    /// What the page reads as `outerWidth` / `outerHeight` and `screenX` / `screenY`; WebKit asks here
+    /// (privately), and says 0 × 0 without an answer. Before Safari 26.4 `devicePixelRatio` leaves page
+    /// zoom out, so Google Docs works the zoom out as `outerWidth / innerWidth`, and at 0 drew its
+    /// document at a quarter of the resolution. The answer is the page's own area rather than the whole
+    /// window: the sidebar, or the other half of a split, would read as zoom.
+    @objc(_webView:getWindowFrameWithCompletionHandler:)
+    func webView(_ webView: WKWebView, getWindowFrameWithCompletionHandler completionHandler: @escaping (CGRect) -> Void) {
+        var frame = CGRect(origin: browser?.window?.frame.origin ?? .zero, size: webView.bounds.size)
+        if let window = webView.window { frame = window.convertToScreen(webView.convert(webView.bounds, to: nil)) }
+        completionHandler(frame)
+    }
+
     func webView(
         _ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
         for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures

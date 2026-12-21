@@ -114,6 +114,29 @@ final class TabTests: XCTestCase {
         XCTAssertEqual(Tab.zoomStep(from: 0.3, up: false), 0.3)
     }
 
+    /// Google Docs works out page zoom as `outerWidth / innerWidth` before Safari 26.4, and drew a blurry
+    /// document when WebKit had no window size to give.
+    @MainActor
+    func testPagesReadTheirZoomFromTheWindowSize() async throws {
+        let state = BrowserState.makeIncognito()
+        let tab = state.newTab(url: nil, select: false)
+        tab.wake()
+        defer { tab.sleep() }
+        let webView = try XCTUnwrap(tab.webView)
+        webView.frame.size = CGSize(width: 1200, height: 800)
+        webView.loadHTMLString("<p>Page</p>", baseURL: URL(string: "https://zoom.example/")!)
+        for zoom in [1, 1.5] {
+            var ratio = 0.0
+            let deadline = Date().addingTimeInterval(5)
+            while Date() < deadline, abs(ratio - zoom) > 0.01 {
+                webView.pageZoom = zoom // A page that commits puts the site's own level back.
+                try await Task.sleep(nanoseconds: 25_000_000)
+                ratio = (try? await webView.evaluateJavaScript("outerWidth / innerWidth")) as? Double ?? 0
+            }
+            XCTAssertEqual(ratio, zoom, accuracy: 0.01)
+        }
+    }
+
     func testExtensionTabPlacementAcrossSpacesAndPinnedSections() {
         let state = BrowserState.makeIncognito()
         let first = state.newTab(url: URL(string: "https://one.example"), select: false)
