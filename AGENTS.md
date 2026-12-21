@@ -140,6 +140,8 @@ Every frame of every page pays for what Tuff injects, on top of what WebKit cost
   recompiles every file, plus a dSYM). `make install-fast` does the same but compiles only what changed
   and skips the dSYM, in its own derived data (`build/FastRelease`). Releases (`release.sh`) don't use it.
 - `make web` serves `website/` locally at `http://127.0.0.1:4173`.
+- The link preview image (`og:image` / `twitter:image` on every page, `website/assets/social-card.jpg`, 2400×1260) is drawn by
+  `branding/social-card.html`; `make social-card` renders it again with headless Chrome after the screenshot or tagline changes.
 - `make test` runs the unit tests (`TuffBrowserTests`). Under XCTest the host app opens no window and
   loads no profile (`App/main.swift`), so tests must not rely on `AppDelegate.shared`. A test that can only
   run by waiting on a long timer skips itself unless `TUFF_SLOW_TESTS` is set (the one such test waits 35 s
