@@ -22,7 +22,7 @@ struct RootView: View {
             // presenter does. Its corners are covered, not masked: a mask over the web view would
             // cost an offscreen pass in every frame the page draws.
             main
-                .background(Color(.systemBackground).ignoresSafeArea())
+                .background(statusBarColor.ignoresSafeArea())
                 .overlay {
                     Color.black.opacity(searching ? 0.12 : 0)
                         .overlay {
@@ -59,15 +59,12 @@ struct RootView: View {
         GeometryReader { geometry in
             let safeBottom = geometry.safeAreaInsets.bottom
             ZStack(alignment: .bottom) {
-                // The page runs up under the status bar too, as in Safari: its own
-                // colour shows there, not a strip of ours.
                 PageArea(
-                    obscuredTop: geometry.safeAreaInsets.top,
                     obscuredBottom: (browser.barCollapsed ? BarMetrics.collapsedHeight : BarMetrics.height + BarMetrics.bottomPadding) + safeBottom,
                     minimumBottom: BarMetrics.collapsedHeight + safeBottom,
                     maximumBottom: BarMetrics.height + BarMetrics.bottomPadding + safeBottom
                 )
-                .ignoresSafeArea(edges: .vertical)
+                .ignoresSafeArea(edges: .bottom)
 
                 BottomBar()
                     .ignoresSafeArea(.keyboard)
@@ -78,6 +75,12 @@ struct RootView: View {
     /// Behind the page while it's a card: black in dark mode, grey in light, so the status bar
     /// stays readable either way.
     private static let backdrop = Color(UIColor { $0.userInterfaceStyle == .dark ? .black : .systemGray4 })
+
+    /// The strip under the status bar takes the page's own colour, so it reads as part of the page.
+    private var statusBarColor: Color {
+        if let color = browser.selectedTab?.themeColor { return Color(color) }
+        return Color(.systemBackground)
+    }
 
     private func showFindIfAsked() {
         guard findAfterMenu else { return }
@@ -100,15 +103,13 @@ private struct CornerCover: Shape {
 /// The showing tab's page, or the start screen when no tab is open.
 private struct PageArea: View {
     @Environment(Browser.self) private var browser
-    let obscuredTop: CGFloat
     let obscuredBottom: CGFloat
     let minimumBottom: CGFloat
     let maximumBottom: CGFloat
 
     var body: some View {
         if let tab = browser.selectedTab {
-            WebContainer(tab: tab, obscuredTop: obscuredTop, obscuredBottom: obscuredBottom,
-                         minimumBottom: minimumBottom, maximumBottom: maximumBottom)
+            WebContainer(tab: tab, obscuredBottom: obscuredBottom, minimumBottom: minimumBottom, maximumBottom: maximumBottom)
                 .overlay {
                     if let failure = tab.failure {
                         LoadFailure(message: failure) { tab.reloadOrStop() }
