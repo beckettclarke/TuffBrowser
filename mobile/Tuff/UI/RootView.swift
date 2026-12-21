@@ -15,21 +15,26 @@ struct RootView: View {
 
     var body: some View {
         @Bindable var browser = browser
-        GeometryReader { geometry in
-            let safeBottom = geometry.safeAreaInsets.bottom
-            ZStack(alignment: .bottom) {
-                PageArea(
-                    obscuredBottom: (browser.barCollapsed ? BarMetrics.collapsedHeight : BarMetrics.height + BarMetrics.bottomPadding) + safeBottom,
-                    minimumBottom: BarMetrics.collapsedHeight + safeBottom,
-                    maximumBottom: BarMetrics.height + BarMetrics.bottomPadding + safeBottom
-                )
-                .ignoresSafeArea(edges: .bottom)
-
-                BottomBar()
-                    .ignoresSafeArea(.keyboard)
-            }
+        let searching = browser.search != nil
+        ZStack {
+            Self.backdrop.ignoresSafeArea()
+            // While the search panel is open, the page shrinks into a card behind it, as a sheet's
+            // presenter does. Its corners are covered, not masked: a mask over the web view would
+            // cost an offscreen pass in every frame the page draws.
+            main
+                .background(statusBarColor.ignoresSafeArea())
+                .overlay {
+                    Color.black.opacity(searching ? 0.12 : 0)
+                        .overlay {
+                            CornerCover(radius: 38)
+                                .fill(Self.backdrop, style: FillStyle(eoFill: true))
+                        }
+                        .opacity(searching ? 1 : 0)
+                        .ignoresSafeArea()
+                        .allowsHitTesting(false)
+                }
+                .scaleEffect(searching ? 0.94 : 1, anchor: .bottom)
         }
-        .background(statusBarColor.ignoresSafeArea())
         .overlay {
             if let request = browser.search {
                 SearchSheet()
@@ -50,6 +55,28 @@ struct RootView: View {
         }
     }
 
+    /// The page and the bar under it.
+    private var main: some View {
+        GeometryReader { geometry in
+            let safeBottom = geometry.safeAreaInsets.bottom
+            ZStack(alignment: .bottom) {
+                PageArea(
+                    obscuredBottom: (browser.barCollapsed ? BarMetrics.collapsedHeight : BarMetrics.height + BarMetrics.bottomPadding) + safeBottom,
+                    minimumBottom: BarMetrics.collapsedHeight + safeBottom,
+                    maximumBottom: BarMetrics.height + BarMetrics.bottomPadding + safeBottom
+                )
+                .ignoresSafeArea(edges: .bottom)
+
+                BottomBar()
+                    .ignoresSafeArea(.keyboard)
+            }
+        }
+    }
+
+    /// Behind the page while it's a card: black in dark mode, grey in light, so the status bar
+    /// stays readable either way.
+    private static let backdrop = Color(UIColor { $0.userInterfaceStyle == .dark ? .black : .systemGray4 })
+
     /// The strip under the status bar takes the page's own colour, so it reads as part of the page.
     private var statusBarColor: Color {
         if let color = browser.selectedTab?.themeColor { return Color(color) }
@@ -60,6 +87,17 @@ struct RootView: View {
         guard findAfterMenu else { return }
         findAfterMenu = false
         browser.selectedTab?.loadedWebView?.findInteraction?.presentFindNavigator(showingReplace: false)
+    }
+}
+
+/// A rectangle with a rounded one cut out of it (filled even-odd): covers a card's corners.
+private struct CornerCover: Shape {
+    var radius: CGFloat
+
+    func path(in rect: CGRect) -> Path {
+        var path = Path(rect)
+        path.addRoundedRect(in: rect, cornerSize: CGSize(width: radius, height: radius), style: .continuous)
+        return path
     }
 }
 

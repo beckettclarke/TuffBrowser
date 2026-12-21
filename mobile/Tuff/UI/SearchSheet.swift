@@ -1,9 +1,9 @@
 import SwiftUI
 
-/// The search panel (mobile/PLAN.md): glass rising from the keyboard over the
-/// page, which stays in view above it (tapping the page closes the panel). Chips above it pick where
-/// a search goes (the engine, Google's AI Mode, Agent find later); inside are the field, with voice
-/// search, and the suggestions in a list of fixed height.
+/// The search panel (mobile/PLAN.md): frosted glass rising from the keyboard,
+/// with the page shrunk into a card above it (`RootView`; tapping it closes the panel). Inside are
+/// the field, with voice search, the suggestions in a list of fixed height, and chips over the
+/// keyboard that pick where a search goes (the engine, Google's AI Mode, Agent find later).
 struct SearchSheet: View {
     @Environment(Browser.self) private var browser
 
@@ -16,18 +16,14 @@ struct SearchSheet: View {
 
     var body: some View {
         ZStack(alignment: .bottom) {
-            // The page stays visible, a little dimmed; tapping it closes the panel.
-            Color.black.opacity(0.18)
+            // Tapping the page above closes the panel.
+            Color.clear
                 .ignoresSafeArea()
                 .contentShape(Rectangle())
                 .onTapGesture { browser.search = nil }
                 .accessibilityLabel("Close Search")
                 .accessibilityAddTraits(.isButton)
-            VStack(spacing: 10) {
-                ModeChips(mode: $mode, onPick: pick)
-                    .padding(.horizontal, 14)
-                panel
-            }
+            panel
         }
         .accessibilityAction(.escape) { browser.search = nil }
         .onAppear {
@@ -49,16 +45,15 @@ struct SearchSheet: View {
                     .padding(.top, 4)
             }
             SuggestionRows(items: suggestions.items, typed: text, onPick: open, onFill: fill)
+                .padding(.top, 2)
+            ModeChips(mode: $mode, onPick: pick)
+                .padding(.top, 4)
         }
         .padding(.horizontal, 14)
         .padding(.top, 14)
-        .padding(.bottom, 6)
-        // The glass runs on down behind the keyboard, so panel and keyboard read as one.
-        .background {
-            Color.clear
-                .glassEffect(.regular, in: UnevenRoundedRectangle(topLeadingRadius: 34, topTrailingRadius: 34, style: .continuous))
-                .ignoresSafeArea(edges: .bottom)
-        }
+        .padding(.bottom, 8)
+        // The panel runs on down behind the keyboard, so the two read as one.
+        .background { PanelBackdrop().ignoresSafeArea(edges: .bottom) }
     }
 
     private var field: some View {
@@ -90,7 +85,7 @@ struct SearchSheet: View {
             .accessibilityLabel(voice.isListening ? "Stop Listening" : "Search by Voice")
         }
         .padding(.horizontal, 16)
-        .frame(height: 52)
+        .frame(height: 48)
         .background(Color.primary.opacity(0.08), in: .capsule)
     }
 
@@ -132,11 +127,8 @@ private struct ModeChips: View {
 
     var body: some View {
         ScrollView(.horizontal, showsIndicators: false) {
-            GlassEffectContainer(spacing: 8) {
-                HStack(spacing: 8) {
-                    ForEach(SearchMode.allCases) { chip($0) }
-                }
-                .padding(.vertical, 2)
+            HStack(spacing: 8) {
+                ForEach(SearchMode.allCases) { chip($0) }
             }
         }
         .scrollClipDisabled()
@@ -148,7 +140,7 @@ private struct ModeChips: View {
             HStack(spacing: 6) {
                 icon(chipMode)
                 Text(label(chipMode))
-                    .font(.system(size: 15, weight: .semibold))
+                    .font(.system(size: 14, weight: .semibold))
                 if !chipMode.isAvailable {
                     Text("Coming soon")
                         .font(.system(size: 11, weight: .semibold))
@@ -156,13 +148,14 @@ private struct ModeChips: View {
                 }
             }
             .padding(.horizontal, 12)
-            .frame(height: 38)
+            .frame(height: 34)
+            .background(selected ? Color.accentColor.opacity(0.22) : Color.primary.opacity(0.06), in: .capsule)
+            .overlay(Capsule().strokeBorder(selected ? Color.accentColor.opacity(0.45) : Color.primary.opacity(0.1), lineWidth: 1))
             .contentShape(Capsule())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(PressScale())
         .disabled(!chipMode.isAvailable)
-        .opacity(chipMode.isAvailable ? 1 : 0.55)
-        .glassEffect(selected ? .regular.tint(.accentColor.opacity(0.35)).interactive() : .regular.interactive(), in: .capsule)
+        .opacity(chipMode.isAvailable ? 1 : 0.5)
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
@@ -185,7 +178,7 @@ private struct ModeChips: View {
                 Image("SearchEngine-\(engine.rawValue)")
                     .resizable()
                     .scaledToFit()
-                    .frame(width: 18, height: 18)
+                    .frame(width: 16, height: 16)
                     .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
             }
         case .aiMode:
@@ -205,7 +198,7 @@ private struct SuggestionRows: View {
     let onFill: (Suggestion) -> Void
     /// Always this tall, however many suggestions there are, so the panel holds still while they
     /// change under the typing; more than fit scroll.
-    static let height: CGFloat = 290
+    static let height: CGFloat = 200
 
     var body: some View {
         ScrollView {
@@ -247,7 +240,7 @@ private struct SuggestionRows: View {
                 .accessibilityLabel("Edit “\(item.text)”")
             }
         }
-        .padding(.vertical, 10)
+        .padding(.vertical, 9)
         .padding(.horizontal, 6)
         .contentShape(Rectangle())
         .onTapGesture { onPick(item) }
@@ -275,5 +268,19 @@ private struct SuggestionRows: View {
         let start = Text(item.text.prefix(typed.count)).foregroundStyle(.secondary)
         let rest = Text(item.text.dropFirst(typed.count)).fontWeight(.semibold)
         return Text("\(start)\(rest)").font(.system(size: 17))
+    }
+}
+
+/// The panel's surface: a thick frosted blur of the page, warmed towards the accent lower down,
+/// with a faint light edge along the top.
+private struct PanelBackdrop: View {
+    var body: some View {
+        let shape = UnevenRoundedRectangle(topLeadingRadius: 30, topTrailingRadius: 30, style: .continuous)
+        shape
+            .fill(.regularMaterial)
+            .overlay {
+                shape.fill(LinearGradient(colors: [.clear, Color.accentColor.opacity(0.12)], startPoint: .top, endPoint: .bottom))
+            }
+            .overlay { shape.stroke(Color.white.opacity(0.14), lineWidth: 0.5) }
     }
 }
