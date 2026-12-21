@@ -1,7 +1,9 @@
 import SwiftUI
 
-/// The search sheet (mobile/PLAN.md): where a search goes (the engine, Google's AI Mode, Agent find
-/// later), the field with voice search, and suggestions.
+/// The search panel (mobile/PLAN.md): glass rising from the keyboard over the
+/// page, which stays in view above it (tapping the page closes the panel). Chips above it pick where
+/// a search goes (the engine, Google's AI Mode, Agent find later); inside are the field, with voice
+/// search, and the suggestions, as many as fit.
 struct SearchSheet: View {
     @Environment(Browser.self) private var browser
     let request: SearchRequest
@@ -22,27 +24,50 @@ struct SearchSheet: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            ModeChips(mode: $mode, onPick: pick)
-            field
-            if let problem = voice.problem {
-                Text(problem)
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 6)
+        ZStack(alignment: .bottom) {
+            // The page stays visible, a little dimmed; tapping it closes the panel.
+            Color.black.opacity(0.18)
+                .ignoresSafeArea()
+                .contentShape(Rectangle())
+                .onTapGesture { browser.search = nil }
+                .accessibilityLabel("Close Search")
+                .accessibilityAddTraits(.isButton)
+            VStack(spacing: 10) {
+                ModeChips(mode: $mode, onPick: pick)
+                    .padding(.horizontal, 14)
+                panel
             }
-            SuggestionRows(items: suggestions.items, typed: text, onPick: open, onFill: fill)
         }
-        .padding(.horizontal, 14)
-        .padding(.top, 8)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .background(Color(.systemBackground).ignoresSafeArea())
+        .accessibilityAction(.escape) { browser.search = nil }
         .onAppear {
             focused = true
             suggestions.update(for: text, browser: browser)
         }
         .onChange(of: text) { _, new in suggestions.update(for: new, browser: browser) }
         .onDisappear { voice.stop() }
+    }
+
+    private var panel: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            field
+            if let problem = voice.problem {
+                Text(problem)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 8)
+                    .padding(.top, 4)
+            }
+            SuggestionRows(items: suggestions.items, typed: text, onPick: open, onFill: fill)
+        }
+        .padding(.horizontal, 14)
+        .padding(.top, 14)
+        .padding(.bottom, 6)
+        // The glass runs on down behind the keyboard, so panel and keyboard read as one.
+        .background {
+            Color.clear
+                .glassEffect(.regular, in: UnevenRoundedRectangle(topLeadingRadius: 34, topTrailingRadius: 34, style: .continuous))
+                .ignoresSafeArea(edges: .bottom)
+        }
     }
 
     private var field: some View {
@@ -73,9 +98,9 @@ struct SearchSheet: View {
             .buttonStyle(.plain)
             .accessibilityLabel(voice.isListening ? "Stop Listening" : "Search by Voice")
         }
-        .padding(.horizontal, 14)
-        .frame(height: 50)
-        .glassEffect(.regular.interactive(), in: .capsule)
+        .padding(.horizontal, 16)
+        .frame(height: 52)
+        .background(Color.primary.opacity(0.08), in: .capsule)
     }
 
     private func pick(_ picked: SearchMode) {
@@ -108,31 +133,22 @@ struct SearchSheet: View {
     }
 }
 
-/// Where the search goes, and the way out of the sheet.
+/// Where the search goes.
 private struct ModeChips: View {
     @Environment(Browser.self) private var browser
     @Binding var mode: SearchMode
     let onPick: (SearchMode) -> Void
 
     var body: some View {
-        HStack(spacing: 8) {
-            ScrollView(.horizontal, showsIndicators: false) {
+        ScrollView(.horizontal, showsIndicators: false) {
+            GlassEffectContainer(spacing: 8) {
                 HStack(spacing: 8) {
                     ForEach(SearchMode.allCases) { chip($0) }
                 }
                 .padding(.vertical, 2)
             }
-            .scrollClipDisabled()
-            Button { browser.search = nil } label: {
-                Image(systemName: "xmark")
-                    .font(.system(size: 15, weight: .semibold))
-                    .frame(width: 38, height: 38)
-                    .contentShape(Circle())
-            }
-            .buttonStyle(.plain)
-            .glassEffect(.regular.interactive(), in: .circle)
-            .accessibilityLabel("Close")
         }
+        .scrollClipDisabled()
     }
 
     private func chip(_ chipMode: SearchMode) -> some View {
@@ -196,19 +212,23 @@ private struct SuggestionRows: View {
     let typed: String
     let onPick: (Suggestion) -> Void
     let onFill: (Suggestion) -> Void
+    @State private var contentHeight: CGFloat = 0
+    /// Past this the list scrolls, so the page above always shows.
+    private let maximumHeight: CGFloat = 330
 
     var body: some View {
         ScrollView {
             LazyVStack(spacing: 0) {
                 ForEach(items) { item in
                     row(item)
-                    if item.id != items.last?.id {
-                        Divider().padding(.leading, 46)
-                    }
                 }
             }
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { contentHeight = $0 }
         }
+        .frame(height: min(contentHeight, maximumHeight))
+        .scrollBounceBehavior(.basedOnSize)
         .scrollDismissesKeyboard(.interactively)
+        .animation(.snappy(duration: 0.2), value: contentHeight)
     }
 
     private func row(_ item: Suggestion) -> some View {
