@@ -239,7 +239,9 @@ enum DebugHooks {
             log("tablist fav=\(state.favorites.map(name)) pinned=\(pinned) tabs=\(tabs) "
                 + "dragging=\(state.draggingTab.map(name) ?? "-") files=\(state.fileDropTabs.count) split=\(state.visibleSplit != nil)")
         case "snap":
-            snapshot(window: state.window, to: argument)
+            // snap <path> [2x] — the window as on screen; 2x keeps the display's full resolution.
+            let fullResolution = argument.hasSuffix(" 2x")
+            snapshot(window: state.window, to: fullResolution ? String(argument.dropLast(3)) : argument, fullResolution: fullResolution)
         case "favicon":
             // favicon <path> — writes the selected tab's icon as a PNG (and logs whether it has one).
             let icon = state.selectedTab?.favicon
@@ -2158,13 +2160,14 @@ enum DebugHooks {
 
     /// Captures one of our own windows via the window server (works without Screen Recording
     /// permission because the window belongs to this process).
-    private static func snapshot(window: NSWindow?, to path: String) {
+    private static func snapshot(window: NSWindow?, to path: String, fullResolution: Bool = false) {
         guard let window, window.windowNumber > 0 else { log("snap: no window"); return }
         typealias CaptureFn = @convention(c) (CGRect, UInt32, UInt32, UInt32) -> Unmanaged<CGImage>?
         guard let symbol = dlsym(dlopen(nil, RTLD_NOW), "CGWindowListCreateImage") else { log("snap: no capture API"); return }
         let capture = unsafeBitCast(symbol, to: CaptureFn.self)
         // .null rect, kCGWindowListOptionIncludingWindow (1 << 3), bounds-ignore-framing | nominal resolution.
-        guard let image = capture(.null, 1 << 3, UInt32(window.windowNumber), (1 << 0) | (1 << 4))?.takeRetainedValue() else {
+        // Without nominal resolution (1 << 4) the capture is at the display's scale.
+        guard let image = capture(.null, 1 << 3, UInt32(window.windowNumber), fullResolution ? (1 << 0) : (1 << 0) | (1 << 4))?.takeRetainedValue() else {
             log("snap: capture failed")
             return
         }
