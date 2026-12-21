@@ -27,8 +27,9 @@ struct Suggestion: Identifiable, Equatable {
     }
 }
 
-/// The suggestions for what's typed in the search sheet: an open tab or visited site that fits,
-/// then the search engine's suggestions, then more of history.
+/// The suggestions for what's typed in the search panel: an open tab or visited site that fits,
+/// then the search engine's suggestions, then more of history. Before anything is typed
+/// : the tabs used last, then recent searches.
 @MainActor
 @Observable
 final class SuggestionList {
@@ -41,7 +42,7 @@ final class SuggestionList {
         task?.cancel()
         let typed = text.trimmed
         guard !typed.isEmpty else {
-            items = []
+            items = recent(browser: browser)
             return
         }
         let local = localMatches(for: typed, browser: browser)
@@ -86,6 +87,43 @@ final class SuggestionList {
             return url.displayHost.lowercased().hasPrefix(lower)
         }
         return (Array(tabs.prefix(2)) + top, Array(pages.dropFirst(top.count).prefix(3)))
+    }
+
+    private func recent(browser: Browser) -> [Suggestion] {
+        let tabs = browser.tabs
+            .filter { $0.id != browser.selectedID && $0.url != nil }
+            .sorted { $0.lastActive > $1.lastActive }
+            .prefix(2)
+            .compactMap { tab in tab.url.map { Suggestion(kind: .tab(tab.id, $0), text: tab.displayTitle, detail: nil) } }
+        let visits = HistoryStore.shared.browse(HistoryStore.Filter(), offset: 0, limit: 80,
+                                                profileID: browser.settings.profileID).items
+        let searches = Self.recentSearches(in: visits, limit: 6 - tabs.count)
+            .map { Suggestion(kind: .search, text: $0, detail: nil) }
+        return tabs + searches
+    }
+
+    /// The searches among history's visits (newest first), each once.
+    nonisolated static func recentSearches(in visits: [HistoryEntry], limit: Int) -> [String] {
+        var seen = Set<String>()
+        var found: [String] = []
+        for visit in visits where found.count < limit {
+            guard let query = searchQuery(in: visit.url) else { continue }
+            if seen.insert(query.lowercased()).inserted { found.append(query) }
+        }
+        return found
+    }
+
+    /// What was searched for, when `url` is a search engine's results: its `q` on a /search page
+    /// (Google, Bing, Brave, Ecosia, Kagi, Startpage, Perplexity), or on DuckDuckGo.
+    nonisolated static func searchQuery(in url: URL) -> String? {
+        guard let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              let encoded = components.percentEncodedQueryItems?.first(where: { $0.name == "q" })?.value,
+              // Search forms send spaces as "+".
+              let query = encoded.replacingOccurrences(of: "+", with: " ").removingPercentEncoding?.trimmed,
+              !query.isEmpty else { return nil }
+        let host = url.host()?.lowercased() ?? ""
+        guard url.path.hasSuffix("/search") || host == "duckduckgo.com" || host.hasSuffix(".duckduckgo.com") else { return nil }
+        return query
     }
 
     private static func merge(local: (top: [Suggestion], rest: [Suggestion]), engine: [String]) -> [Suggestion] {

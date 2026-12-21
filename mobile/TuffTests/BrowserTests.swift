@@ -140,6 +140,21 @@ final class SiteOptionsTests: XCTestCase {
 }
 
 final class SuggestionParsingTests: XCTestCase {
+    func testRecentSearchesComeFromSearchEnginesResults() {
+        func visit(_ address: String) -> HistoryEntry {
+            HistoryEntry(url: URL(string: address)!, title: "", lastVisit: Date(), visits: 1)
+        }
+        let visits = [
+            visit("https://www.google.com/search?q=mr+key+glock&sca_esv=1"),
+            visit("https://example.com/search?q="),
+            visit("https://duckduckgo.com/?q=cats&ia=web"),
+            visit("https://example.com/page?q=not+a+search"),
+            visit("https://www.bing.com/search?q=Mr%20Key%20Glock"),
+            visit("https://search.brave.com/search?q=dogs"),
+        ]
+        XCTAssertEqual(SuggestionList.recentSearches(in: visits, limit: 3), ["mr key glock", "cats", "dogs"])
+    }
+
     func testOpenSearchAnswers() {
         let data = Data(#"["key glock",["key glock pooh shiesty","key glock young dolph"]]"#.utf8)
         XCTAssertEqual(SuggestionList.parse(data), ["key glock pooh shiesty", "key glock young dolph"])

@@ -238,6 +238,12 @@ private struct SuggestionRows: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Edit “\(item.text)”")
+            } else if case .tab = item.kind {
+                Image(systemName: "square.on.square")
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(.tertiary)
+                    .frame(width: 36)
+                    .accessibilityLabel("Open tab")
             }
         }
         .padding(.vertical, 9)
@@ -263,7 +269,8 @@ private struct SuggestionRows: View {
     private func highlighted(_ item: Suggestion) -> Text {
         let typed = self.typed.trimmed
         guard item.kind == .search, !typed.isEmpty, item.text.lowercased().hasPrefix(typed.lowercased()) else {
-            return Text(item.text).font(.system(size: 17, weight: item.kind == .search ? .semibold : .regular))
+            // Recent searches, before anything is typed, are plain; the engine's are bold.
+            return Text(item.text).font(.system(size: 17, weight: item.kind == .search && !typed.isEmpty ? .semibold : .regular))
         }
         let start = Text(item.text.prefix(typed.count)).foregroundStyle(.secondary)
         let rest = Text(item.text.dropFirst(typed.count)).fontWeight(.semibold)
