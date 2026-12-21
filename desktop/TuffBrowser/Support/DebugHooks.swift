@@ -329,6 +329,14 @@ enum DebugHooks {
             state.editingSpaceID = argument == "off" ? nil : state.currentSpace.id
         case "spacecolor":
             state.currentSpace.colorHex = argument
+        case "spacename":
+            // spacename <name> / spaceicon <SF Symbol> — the current space's name and icon.
+            state.currentSpace.name = argument
+        case "spaceicon":
+            state.currentSpace.icon = argument
+        case "tabname":
+            // tabname <name> — the selected tab's own name in the sidebar, as Rename Tab… gives it.
+            if let tab = state.selectedTab { state.rename(tab, to: argument) }
         case "swipe":
             state.updateSwipe(deltaX: CGFloat(Double(argument) ?? 0), width: CGFloat(AppSettings.shared.general.sidebarWidth))
         case "swipeend":
