@@ -142,6 +142,8 @@ private struct TabThumbnail: View {
             .overlay(alignment: .top) {
                 if let image = tab?.snapshot {
                     Image(uiImage: image).resizable().scaledToFill()
+                } else if let tab {
+                    SiteIcon(url: tab.url, size: 16).frame(maxHeight: .infinity)
                 }
             }
             .clipShape(shape)

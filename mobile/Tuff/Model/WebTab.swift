@@ -214,6 +214,7 @@ final class WebTab: Identifiable {
 
     fileprivate func finished(_ view: WKWebView) {
         view.scrollView.refreshControl?.endRefreshing()
+        Favicons.shared.learn(from: view)
         // A fresh picture for the tabs button and the tab view, if the page is on screen.
         Task { await takeSnapshot() }
     }

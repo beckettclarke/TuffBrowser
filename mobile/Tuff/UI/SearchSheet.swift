@@ -222,10 +222,8 @@ private struct SuggestionRows: View {
 
     private func row(_ item: Suggestion) -> some View {
         HStack(spacing: 14) {
-            Image(systemName: symbol(item.kind))
-                .font(.system(size: 17, weight: .medium))
-                .foregroundStyle(.secondary)
-                .frame(width: 24)
+            leadingIcon(item.kind)
+                .frame(width: 26)
             VStack(alignment: .leading, spacing: 2) {
                 highlighted(item)
                     .lineLimit(1)
@@ -256,11 +254,16 @@ private struct SuggestionRows: View {
         .accessibilityAddTraits(.isButton)
     }
 
-    private func symbol(_ kind: Suggestion.Kind) -> String {
+    /// The site's icon for a page or tab, a magnifying glass for a search.
+    @ViewBuilder
+    private func leadingIcon(_ kind: Suggestion.Kind) -> some View {
         switch kind {
-        case .search: "magnifyingglass"
-        case .page: "clock.arrow.circlepath"
-        case .tab: "square.on.square"
+        case .search:
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 17, weight: .medium))
+                .foregroundStyle(.secondary)
+        case .page(let url), .tab(_, let url):
+            SiteIcon(url: url, size: 24)
         }
     }
 
