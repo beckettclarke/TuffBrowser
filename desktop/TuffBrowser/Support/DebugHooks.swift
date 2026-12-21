@@ -1949,7 +1949,11 @@ enum DebugHooks {
                 log("pip \(tab.displayTitle.prefix(30)) selected=\(tab === state.selectedTab) pip=\(tab.isInPictureInPicture) auto=\(tab.enteredPictureInPictureAutomatically) audio=\(tab.isPlayingAudio)")
             }
         case "newprofile":
-            state.addProfile(name: argument.isEmpty ? "New Profile" : argument)
+            // newprofile [name] [@<SF Symbol>]
+            var words = argument.split(separator: " ").map(String.init)
+            let icon = words.last?.hasPrefix("@") == true ? String(words.removeLast().dropFirst()) : nil
+            let name = words.joined(separator: " ")
+            state.addProfile(name: name.isEmpty ? "New Profile" : name, icon: icon)
         case "setprofile":
             // setprofile <profile index> — moves the current space to that profile.
             if let i = Int(argument), state.profiles.indices.contains(i) { state.setProfile(state.profiles[i], for: state.currentSpace) }
