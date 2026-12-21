@@ -3,26 +3,9 @@ import CommonCrypto
 import CryptoKit
 import WebKit
 
-/// One kind of data a backup can hold. Each is a switch in Settings → Backup & Restore.
-enum BackupItem: String, CaseIterable, Identifiable, Codable {
-    case settings, spaces, tabs, bookmarks, history, passwords, cookies, extensions, sites, downloads
-    var id: String { rawValue }
-
-    var title: String {
-        switch self {
-        case .settings: "Settings & appearance"
-        case .spaces: "Spaces, profiles & pinned tabs"
-        case .tabs: "Open tabs"
-        case .bookmarks: "Bookmarks"
-        case .history: "History"
-        case .passwords: "Passwords"
-        case .cookies: "Cookies & logins"
-        case .extensions: "Extensions"
-        case .sites: "Site permissions & settings"
-        case .downloads: "Downloads list"
-        }
-    }
-
+/// Each kind of data (`BackupItem`, shared/TuffKit/Support/DataKinds.swift) as a backup holds it.
+/// Each is a switch in Settings → Backup & Restore.
+extension BackupItem {
     var detail: String {
         switch self {
         case .settings: "Every setting, the theme and the layout."
@@ -35,21 +18,6 @@ enum BackupItem: String, CaseIterable, Identifiable, Codable {
         case .extensions: "Installed extensions and their settings, not what they store inside pages."
         case .sites: "Camera, location and other permissions, zoom levels and per-site settings."
         case .downloads: "The list of downloads and torrents, not the downloaded files."
-        }
-    }
-
-    var symbol: String {
-        switch self {
-        case .settings: "gearshape"
-        case .spaces: "square.stack.3d.up"
-        case .tabs: "square.on.square"
-        case .bookmarks: "bookmark"
-        case .history: "clock.arrow.circlepath"
-        case .passwords: "key"
-        case .cookies: "lock.open"
-        case .extensions: "puzzlepiece.extension"
-        case .sites: "hand.raised"
-        case .downloads: "arrow.down.circle"
         }
     }
 

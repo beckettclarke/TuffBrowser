@@ -10,3 +10,11 @@ enum Paths {
     static let appSupport = URL(fileURLWithPath: NSTemporaryDirectory())
     static let caches = URL(fileURLWithPath: NSTemporaryDirectory())
 }
+
+/// How the app tells the user that a data file couldn't be read in full or saved (desktop:
+/// Support/DataFile+Reporting.swift). Called from any thread; does nothing under unit tests.
+enum DataFileNotices {
+    static func damaged(_ item: BackupItem, dropped: Int, resync: Bool) {}
+    static func saveFailed(_ item: BackupItem, error: Error, retry: (@MainActor () -> Void)?) {}
+    static func saveSucceeded(_ item: BackupItem) {}
+}

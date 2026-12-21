@@ -1,79 +1,31 @@
 import AppKit
 
-// The app's side of `DataFile` (shared/TuffKit/Support/DataFile.swift): telling the user when a
-// file couldn't be read or saved, and sync.
+// The desktop app's side of `DataFile` (shared/TuffKit/Support/DataFile.swift): telling the user
+// when a file couldn't be read or saved, and sync.
+
+/// How the desktop app tells the user about its data files: `DataFile` (shared) calls these from any
+/// thread, and they show Tuff's card on the main thread. Unit tests run without them.
+enum DataFileNotices {
+    static func damaged(_ item: BackupItem, dropped: Int, resync: Bool) {
+        onMain { DamageNotice.add(item, dropped: dropped, resync: resync) }
+    }
+
+    static func saveFailed(_ item: BackupItem, error: Error, retry: (@MainActor () -> Void)?) {
+        onMain { SaveFailureNotice.add(item, error: error, retry: retry) }
+    }
+
+    static func saveSucceeded(_ item: BackupItem) {
+        onMain { SaveFailureNotice.succeeded(item) }
+    }
+
+    private static func onMain(_ body: @escaping @MainActor () -> Void) {
+        guard NSClassFromString("XCTestCase") == nil else { return }
+        let work = { MainActor.assumeIsolated { body() } }
+        if Thread.isMainThread { work() } else { DispatchQueue.main.async(execute: work) }
+    }
+}
 
 extension DataFile {
-    /// A file of `item` (bookmarks, passwords, history or extension settings) couldn't be read in
-    /// full. With `resync`, that kind's next sync merges as if for the first time, so what is
-    /// missing here is never uploaded as deletions and the account's copy comes back. The user
-    /// is told once per launch, on Tuff's own card, for the kinds they'd notice.
-    static func reportDamage(_ item: BackupItem, dropped: Int, resync: Bool = true) {
-        guard NSClassFromString("XCTestCase") == nil else { return }
-        let work = {
-            MainActor.assumeIsolated { DamageNotice.add(item, dropped: dropped, resync: resync) }
-        }
-        if Thread.isMainThread { work() } else { DispatchQueue.main.async(execute: work) }
-    }
-
-    /// Writes `data` atomically to `url`, optionally sets POSIX permissions, and reports save
-    /// failures (with recovery options) or recovery on success.
-    @discardableResult
-    static func write(
-        _ data: Data, to url: URL, item: BackupItem, permissions: Int? = nil,
-        retry: (@MainActor () -> Void)? = nil
-    ) -> Bool {
-        do {
-            try data.write(to: url, options: .atomic)
-            if let permissions {
-                try FileManager.default.setAttributes([.posixPermissions: permissions], ofItemAtPath: url.path)
-            }
-            reportSaveSuccess(item, file: url.lastPathComponent)
-            return true
-        } catch {
-            NSLog("Tuff: couldn’t save \(url.lastPathComponent): \(error.localizedDescription)")
-            reportSaveFailure(item, file: url.lastPathComponent, error: error, retry: retry)
-            return false
-        }
-    }
-
-    private static let unsavedLock = NSLock()
-    nonisolated(unsafe) private static var unsavedFiles: [String: BackupItem] = [:]
-
-    /// The kinds among `items` with a file whose last save failed: what is on disk is older than
-    /// what Tuff holds in memory, so a backup made now would quietly miss the newest changes.
-    static func unsaved(among items: Set<BackupItem>) -> Set<BackupItem> {
-        unsavedLock.withLock { Set(unsavedFiles.values).intersection(items) }
-    }
-
-    private static func markUnsaved(_ item: BackupItem, file: String?, _ failed: Bool) {
-        let key = file ?? item.rawValue
-        unsavedLock.withLock { unsavedFiles[key] = failed ? item : nil }
-    }
-
-    /// Tells the user (batched, once until a save succeeds again) when saving `item` fails, with
-    /// recovery actions to retry or open Tuff's data folder. `file` names which of the item's files
-    /// failed, so another file of it saving doesn't hide that this one is still behind.
-    static func reportSaveFailure(_ item: BackupItem, file: String? = nil, error: Error, retry: (@MainActor () -> Void)? = nil) {
-        markUnsaved(item, file: file, true)
-        guard NSClassFromString("XCTestCase") == nil else { return }
-        let work = {
-            MainActor.assumeIsolated { SaveFailureNotice.add(item, error: error, retry: retry) }
-        }
-        if Thread.isMainThread { work() } else { DispatchQueue.main.async(execute: work) }
-    }
-
-    /// Clears any active save-failure state for `item` and confirms recovery once all failing
-    /// items are saving again.
-    static func reportSaveSuccess(_ item: BackupItem, file: String? = nil) {
-        markUnsaved(item, file: file, false)
-        guard NSClassFromString("XCTestCase") == nil else { return }
-        let work = {
-            MainActor.assumeIsolated { SaveFailureNotice.succeeded(item) }
-        }
-        if Thread.isMainThread { work() } else { DispatchQueue.main.async(execute: work) }
-    }
-
     /// Human-readable recovery guidance tailored to the underlying write error.
     static func saveGuidance(for error: Error) -> String {
         let ns = error as NSError

@@ -150,3 +150,65 @@ extension KeyedDecodingContainer {
         try decodeIfPresent(LossyList<Element>.self, forKey: key)?.items
     }
 }
+
+// MARK: - Saving, and telling the user (through the app's `DataFileNotices`)
+
+extension DataFile {
+    /// A file of `item` (bookmarks, passwords, history or extension settings) couldn't be read in
+    /// full. With `resync`, that kind's next sync merges as if for the first time, so what is
+    /// missing here is never uploaded as deletions and the account's copy comes back. The user
+    /// is told once per launch, by the app (`DataFileNotices`), for the kinds they'd notice.
+    static func reportDamage(_ item: BackupItem, dropped: Int, resync: Bool = true) {
+        DataFileNotices.damaged(item, dropped: dropped, resync: resync)
+    }
+
+    /// Writes `data` atomically to `url`, optionally sets POSIX permissions, and reports save
+    /// failures (the app offers recovery options) or recovery on success.
+    @discardableResult
+    static func write(
+        _ data: Data, to url: URL, item: BackupItem, permissions: Int? = nil,
+        retry: (@MainActor () -> Void)? = nil
+    ) -> Bool {
+        do {
+            try data.write(to: url, options: .atomic)
+            if let permissions {
+                try FileManager.default.setAttributes([.posixPermissions: permissions], ofItemAtPath: url.path)
+            }
+            reportSaveSuccess(item, file: url.lastPathComponent)
+            return true
+        } catch {
+            NSLog("Tuff: couldn’t save \(url.lastPathComponent): \(error.localizedDescription)")
+            reportSaveFailure(item, file: url.lastPathComponent, error: error, retry: retry)
+            return false
+        }
+    }
+
+    private static let unsavedLock = NSLock()
+    nonisolated(unsafe) private static var unsavedFiles: [String: BackupItem] = [:]
+
+    /// The kinds among `items` with a file whose last save failed: what is on disk is older than
+    /// what Tuff holds in memory, so a backup made now would quietly miss the newest changes.
+    static func unsaved(among items: Set<BackupItem>) -> Set<BackupItem> {
+        unsavedLock.withLock { Set(unsavedFiles.values).intersection(items) }
+    }
+
+    private static func markUnsaved(_ item: BackupItem, file: String?, _ failed: Bool) {
+        let key = file ?? item.rawValue
+        unsavedLock.withLock { unsavedFiles[key] = failed ? item : nil }
+    }
+
+    /// Tells the user (the app batches it, once until a save succeeds again) when saving `item`
+    /// fails, with recovery actions. `file` names which of the item's files failed, so another file
+    /// of it saving doesn't hide that this one is still behind.
+    static func reportSaveFailure(_ item: BackupItem, file: String? = nil, error: Error, retry: (@MainActor () -> Void)? = nil) {
+        markUnsaved(item, file: file, true)
+        DataFileNotices.saveFailed(item, error: error, retry: retry)
+    }
+
+    /// Clears any active save-failure state for `item` and confirms recovery once all failing
+    /// items are saving again.
+    static func reportSaveSuccess(_ item: BackupItem, file: String? = nil) {
+        markUnsaved(item, file: file, false)
+        DataFileNotices.saveSucceeded(item)
+    }
+}
