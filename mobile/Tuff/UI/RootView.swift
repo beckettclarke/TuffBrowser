@@ -32,10 +32,11 @@ struct RootView: View {
         .overlay {
             // Always built, hidden while there's no search: building it as it opened cost the
             // animation its first frames. It animates itself in and out (`Browser.searchShown`).
-            // Going down it takes no taps, so the bar under it works before it has landed.
+            // Going down it takes taps only on what's falling (see `SearchSheet`), so the bar's
+            // buttons work before it has landed.
             SearchSheet()
                 .opacity(browser.search == nil ? 0 : 1)
-                .allowsHitTesting(browser.searchShown)
+                .allowsHitTesting(browser.search != nil)
                 .accessibilityHidden(browser.search == nil)
         }
         .animation(.snappy(duration: 0.25), value: browser.barCollapsed)

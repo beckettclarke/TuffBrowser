@@ -25,6 +25,8 @@ struct SearchSheet: View {
     /// The panel's height above the keyboard, less its top padding, measured; a close guess until then.
     @State private var bodyHeight: CGFloat = 260
     @FocusState private var focused: Bool
+    /// Where the + capsule is drawn right now, frame by frame, for catching it on its way down.
+    @State private var flight = Flight()
 
     private static let inset: CGFloat = 14
     private static let fieldHeight: CGFloat = 48
@@ -41,6 +43,7 @@ struct SearchSheet: View {
             let top = shown ? openTop : plus.midY - BarMetrics.height / 2
             let field = CGRect(x: Self.inset, y: openTop + Self.inset,
                                width: size.width - 2 * Self.inset, height: Self.fieldHeight)
+            let barTop = plus.midY - BarMetrics.height / 2
             ZStack(alignment: .topLeading) {
                 // Tapping the page above closes the panel.
                 Color.clear
@@ -51,15 +54,18 @@ struct SearchSheet: View {
                     }
                     .accessibilityLabel("Close Search")
                     .accessibilityAddTraits(.isButton)
-                PanelBackdrop(asBar: !shown, barHeight: size.height - (plus.midY - BarMetrics.height / 2),
+                    .allowsHitTesting(shown)
+                PanelBackdrop(asBar: !shown, barHeight: size.height - barTop,
                               live: browser.search != nil)
                     .frame(width: size.width, height: size.height + 40)
                     .offset(y: top)
-                MorphingField(frame: shown ? field : plus, shown: shown)
+                    .allowsHitTesting(shown)
+                MorphingField(frame: shown ? field : plus, shown: shown, flight: flight)
                 panel
                     .frame(width: size.width)
                     .padding(.top, topPadding)
                     .offset(y: top)
+                    .allowsHitTesting(shown)
                 // The bar's tabs and ^, carried up and fading out.
                 BarRow(plusSlot: false)
                     .frame(width: size.width)
@@ -67,8 +73,20 @@ struct SearchSheet: View {
                     .opacity(shown ? 0 : 1)
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
+                // On the way down. SwiftUI tests taps against where things will end up, not where
+                // they're drawn, so the falling + (and the tabs and ^ riding with it) would let taps
+                // through to the page: this catches them where they are now, down to the bar, whose
+                // own buttons take taps from there.
+                if browser.search != nil, !shown {
+                    Color.clear
+                        .frame(width: size.width, height: max(0, barTop))
+                        .contentShape(Rectangle())
+                        .onTapGesture(coordinateSpace: .local) { point in
+                            catchFalling(at: point, width: size.width)
+                        }
+                        .accessibilityHidden(true)
+                }
             }
-            .allowsHitTesting(shown)
         }
         .ignoresSafeArea()
         .accessibilityAction(.escape) { browser.closeSearch() }
@@ -85,6 +103,23 @@ struct SearchSheet: View {
             if text.isEmpty { suggestions.update(for: text, browser: browser) }
         }
         .onDisappear { voice.stop() }
+    }
+
+    /// A tap above the bar while the panel goes down: on the falling + it's a new search
+    /// ; beside it, on the tabs or ^ riding down with it, it's theirs. Elsewhere, nothing.
+    private func catchFalling(at point: CGPoint, width: CGFloat) {
+        let plus = flight.frame
+        guard !plus.isNull, abs(point.y - plus.midY) < BarMetrics.height / 2 + 8 else { return }
+        if plus.insetBy(dx: -10, dy: 0).contains(CGPoint(x: point.x, y: plus.midY)) {
+            Haptics.tap()
+            browser.openSearch()
+        } else if point.x < plus.minX {
+            Haptics.tap()
+            showTabs(browser)
+        } else if browser.selectedTab?.url != nil {
+            Haptics.tap()
+            browser.showsPageMenu = true
+        }
     }
 
     /// A new search: an empty field with the keyboard asked for, and the suggestions for nothing typed.
@@ -192,12 +227,20 @@ struct SearchSheet: View {
 
 /// The field's capsule, drawn apart from its contents so it can be the bar's + (same size, fill
 /// and edge, with the + in it) and grow into the field.
-private struct MorphingField: View {
-    let frame: CGRect
+private struct MorphingField: View, Animatable {
+    var frame: CGRect
     let shown: Bool
+    let flight: Flight
+
+    var animatableData: CGRect.AnimatableData {
+        get { frame.animatableData }
+        set { frame.animatableData = newValue }
+    }
 
     var body: some View {
-        Capsule()
+        // Run every frame of the animation, with the frame of that moment.
+        flight.frame = frame
+        return Capsule()
             .fill(Color.primary.opacity(shown ? 0.08 : 0.06))
             .overlay(Capsule().strokeBorder(Color.primary.opacity(shown ? 0 : 0.14), lineWidth: 1))
             .overlay {
@@ -328,4 +371,10 @@ private struct PanelBackdrop: View {
             .clipShape(shape)
             .overlay { shape.stroke(Color.white.opacity(asBar ? 0 : 0.14), lineWidth: 0.5) }
     }
+}
+
+/// Where the + capsule is drawn this frame (`MorphingField` writes it as it animates). Not observed:
+/// nothing redraws for it; a tap reads it.
+private final class Flight {
+    var frame = CGRect.null
 }
