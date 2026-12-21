@@ -21,16 +21,8 @@ struct BottomBar: View {
     }
 
     private var fullBar: some View {
-        HStack(spacing: 0) {
-            TabsButton()
-                .frame(maxWidth: .infinity, alignment: .leading)
-            NewSearchButton()
-            MenuButton()
-                .frame(maxWidth: .infinity, alignment: .trailing)
-        }
-        .padding(.horizontal, 22)
-        .frame(height: BarMetrics.height)
-        .padding(.bottom, BarMetrics.bottomPadding)
+        BarRow()
+            .padding(.bottom, BarMetrics.bottomPadding)
     }
 
     private var swipe: some Gesture {
@@ -64,8 +56,30 @@ func showTabs(_ browser: Browser) {
     }
 }
 
+/// The bar's buttons: tabs, + and ^. The search panel carries a copy of the row (`plusSlot: false`:
+/// it draws its own +) up with it as it opens, fading.
+struct BarRow: View {
+    var plusSlot = true
+
+    var body: some View {
+        HStack(spacing: 0) {
+            TabsButton()
+                .frame(maxWidth: .infinity, alignment: .leading)
+            if plusSlot {
+                NewSearchButton()
+            } else {
+                Color.clear.frame(width: NewSearchButton.size.width, height: NewSearchButton.size.height)
+            }
+            MenuButton()
+                .frame(maxWidth: .infinity, alignment: .trailing)
+        }
+        .padding(.horizontal, 22)
+        .frame(height: BarMetrics.height)
+    }
+}
+
 /// The bar's surface: opaque, so the page ends at its top edge, warmed a little towards the accent.
-private struct BarBackdrop: View {
+struct BarBackdrop: View {
     var body: some View {
         let base = Color(.secondarySystemBackground)
         LinearGradient(colors: [base, base.mix(with: .accentColor, by: 0.12)], startPoint: .top, endPoint: .bottom)

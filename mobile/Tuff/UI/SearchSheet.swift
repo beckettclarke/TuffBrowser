@@ -5,10 +5,12 @@ import SwiftUI
 /// with voice search, the suggestions in a list of fixed height, and chips over the keyboard that
 /// pick where a search goes (the engine, Google's AI Mode, Agent find later).
 ///
-/// Opening, the bar's + grows into the field while the panel rises with the keyboard; closing runs
-/// it backwards. The panel is laid out in its final place above the keyboard (`Keyboard`), never
-/// moved by the keyboard's safe area, and everything is animated by one spring, the keyboard's own
-/// (`Motion.keyboard`), from `Browser.searchShown`: so field, panel, page and keyboard move together.
+/// Opening, the bar itself rises with the keyboard and becomes the panel's top:
+/// its + widens into the field, its tabs and ^ ride up and fade, and the suggestions come up under
+/// it; closing runs it backwards. The panel stays solid the whole way (nothing fades over the page).
+/// It's laid out in its final place above the keyboard (`Keyboard`), never moved by the keyboard's
+/// safe area, and everything is animated by one spring (`Motion.keyboard`) from
+/// `Browser.searchShown`, started with the keyboard, so field, panel, page and keyboard move together.
 struct SearchSheet: View {
     @Environment(Browser.self) private var browser
 
@@ -17,8 +19,8 @@ struct SearchSheet: View {
     @State private var mode: SearchMode = .engine
     @State private var suggestions = SuggestionList()
     @State private var voice = VoiceSearch()
-    /// The panel's height above the keyboard, measured; a close guess until then.
-    @State private var panelHeight: CGFloat = 312
+    /// The panel's height above the keyboard, less its top padding, measured; a close guess until then.
+    @State private var bodyHeight: CGFloat = 298
     @FocusState private var focused: Bool
 
     private static let inset: CGFloat = 14
@@ -28,12 +30,14 @@ struct SearchSheet: View {
         GeometryReader { geometry in
             let size = geometry.size
             let shown = browser.searchShown
-            let panelTop = size.height - Keyboard.shared.height - panelHeight
-            let field = CGRect(x: Self.inset, y: panelTop + Self.inset,
-                               width: size.width - 2 * Self.inset, height: Self.fieldHeight)
             let plus = browser.plusFrame ?? CGRect(x: (size.width - 84) / 2, y: size.height - 82, width: 84, height: 40)
-            // Down at the bar, the panel's field row lines up with +.
-            let top = shown ? panelTop : plus.midY - Self.inset - Self.fieldHeight / 2
+            // Open, the field sits `inset` below the panel's top; down at the bar, the panel's top is
+            // the bar's and the field row is centred on +.
+            let topPadding = shown ? Self.inset : (BarMetrics.height - Self.fieldHeight) / 2
+            let openTop = size.height - Keyboard.shared.height - bodyHeight - Self.inset
+            let top = shown ? openTop : plus.midY - BarMetrics.height / 2
+            let field = CGRect(x: Self.inset, y: openTop + Self.inset,
+                               width: size.width - 2 * Self.inset, height: Self.fieldHeight)
             ZStack(alignment: .topLeading) {
                 // Tapping the page above closes the panel.
                 Color.clear
@@ -41,16 +45,21 @@ struct SearchSheet: View {
                     .onTapGesture { browser.closeSearch() }
                     .accessibilityLabel("Close Search")
                     .accessibilityAddTraits(.isButton)
-                PanelBackdrop()
-                    .frame(width: size.width, height: size.height)
+                PanelBackdrop(asBar: !shown, barHeight: size.height - (plus.midY - BarMetrics.height / 2))
+                    .frame(width: size.width, height: size.height + 40)
                     .offset(y: top)
-                    .opacity(shown ? 1 : 0)
                 MorphingField(frame: shown ? field : plus, shown: shown)
                 panel
                     .frame(width: size.width)
-                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { panelHeight = $0 }
+                    .padding(.top, topPadding)
                     .offset(y: top)
-                    .opacity(shown ? 1 : 0)
+                // The bar's tabs and ^, carried up and fading out.
+                BarRow(plusSlot: false)
+                    .frame(width: size.width)
+                    .offset(y: top + topPadding + Self.fieldHeight / 2 - BarMetrics.height / 2)
+                    .opacity(shown ? 0 : 1)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
             }
             .allowsHitTesting(shown)
         }
@@ -73,24 +82,32 @@ struct SearchSheet: View {
         .onDisappear { voice.stop() }
     }
 
+    /// The field and what's under it. Their top padding is the caller's (it changes as the panel
+    /// opens); the height measured is without it.
     private var panel: some View {
-        VStack(alignment: .leading, spacing: 4) {
+        let shown = browser.searchShown
+        return VStack(alignment: .leading, spacing: 4) {
             field
-            if let problem = voice.problem {
-                Text(problem)
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 8)
+                .opacity(shown ? 1 : 0)
+            VStack(alignment: .leading, spacing: 4) {
+                if let problem = voice.problem {
+                    Text(problem)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 8)
+                        .padding(.top, 4)
+                }
+                SuggestionRows(items: suggestions.items, typed: text, onPick: open, onFill: fill)
+                    .padding(.top, 2)
+                ModeChips(mode: $mode, onPick: pick)
                     .padding(.top, 4)
             }
-            SuggestionRows(items: suggestions.items, typed: text, onPick: open, onFill: fill)
-                .padding(.top, 2)
-            ModeChips(mode: $mode, onPick: pick)
-                .padding(.top, 4)
+            // Down at the bar, only the bar shows.
+            .opacity(shown ? 1 : 0)
         }
         .padding(.horizontal, Self.inset)
-        .padding(.top, Self.inset)
         .padding(.bottom, 8)
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { bodyHeight = $0 }
     }
 
     private var field: some View {
@@ -339,13 +356,27 @@ private struct SuggestionRows: View {
 /// The panel's surface: a thick frosted blur of the page, warmed towards the accent lower down,
 /// with a faint light edge along the top.
 private struct PanelBackdrop: View {
+    /// Down at the bar it looks like the bar: square, the bar's colour over the bar's height.
+    let asBar: Bool
+    let barHeight: CGFloat
+
     var body: some View {
-        let shape = UnevenRoundedRectangle(topLeadingRadius: 30, topTrailingRadius: 30, style: .continuous)
+        let radius: CGFloat = asBar ? 0 : 30
+        let shape = UnevenRoundedRectangle(topLeadingRadius: radius, topTrailingRadius: radius, style: .continuous)
         shape
             .fill(.regularMaterial)
             .overlay {
                 shape.fill(LinearGradient(colors: [.clear, Color.accentColor.opacity(0.12)], startPoint: .top, endPoint: .bottom))
             }
-            .overlay { shape.stroke(Color.white.opacity(0.14), lineWidth: 0.5) }
+            .overlay(alignment: .top) {
+                BarBackdrop()
+                    .frame(height: barHeight)
+                    .overlay(alignment: .top) {
+                        Rectangle().fill(Color.primary.opacity(0.12)).frame(height: 0.5)
+                    }
+                    .opacity(asBar ? 1 : 0)
+            }
+            .clipShape(shape)
+            .overlay { shape.stroke(Color.white.opacity(asBar ? 0 : 0.14), lineWidth: 0.5) }
     }
 }
