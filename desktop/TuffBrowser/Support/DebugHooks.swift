@@ -335,11 +335,14 @@ enum DebugHooks {
         case "spaceicon":
             state.currentSpace.icon = argument
         case "tabicon":
-            // tabicon <image url> — the selected tab's icon, from that image (for screenshots of
-            // pages that only show their own icon after signing in).
+            // tabicon <image url> [tab name] — a tab's icon (the selected one's, or the current space's
+            // tab of that name), from that image: for screenshots of pages that only show their own
+            // icon after signing in.
             let rest2 = rest
-            let tab = state.selectedTab
-            guard let url = URL(string: argument) else { log("tabicon: bad URL"); break }
+            let words = argument.split(separator: " ", maxSplits: 1).map(String.init)
+            let tab = words.count > 1 ? state.orderedTabs(in: state.currentSpace).first { $0.displayTitle == words[1] }
+                ?? state.currentSpace.folders.flatMap(\.tabs).first { $0.displayTitle == words[1] } : state.selectedTab
+            guard let url = words.first.flatMap(URL.init(string:)) else { log("tabicon: bad URL"); break }
             URLSession.shared.dataTask(with: url) { data, _, _ in
                 DispatchQueue.main.async {
                     if let data, let image = NSImage(data: data) { tab?.favicon = image }
