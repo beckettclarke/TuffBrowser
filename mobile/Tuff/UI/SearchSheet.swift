@@ -35,15 +35,18 @@ struct SearchSheet: View {
         GeometryReader { geometry in
             let size = geometry.size
             let shown = browser.searchShown
+            // Everything below moves on this one number, 0 at the bar to 1 open: each piece animates
+            // its own copy of it (and of `openTop`) on the same spring, in the same way, so nothing
+            // gets ahead of the rest, even when a rise is interrupted (by a close, or the keyboard).
+            let progress: CGFloat = shown ? 1 : 0
             let plus = browser.plusFrame ?? CGRect(x: (size.width - 84) / 2, y: size.height - 82, width: 84, height: 40)
+            let openTop = size.height - Keyboard.shared.height - bodyHeight - Self.inset
+            let barTop = plus.midY - BarMetrics.height / 2
             // Open, the field sits `inset` below the panel's top; down at the bar, the panel's top is
             // the bar's and the field row is centred on +.
-            let topPadding = shown ? Self.inset : (BarMetrics.height - Self.fieldHeight) / 2
-            let openTop = size.height - Keyboard.shared.height - bodyHeight - Self.inset
-            let top = shown ? openTop : plus.midY - BarMetrics.height / 2
-            let field = CGRect(x: Self.inset, y: openTop + Self.inset,
-                               width: size.width - 2 * Self.inset, height: Self.fieldHeight)
-            let barTop = plus.midY - BarMetrics.height / 2
+            let closedPadding = (BarMetrics.height - Self.fieldHeight) / 2
+            let top = { (p: CGFloat, openTop: CGFloat) in lerp(barTop, openTop, p) }
+            let fieldTop = { (p: CGFloat, openTop: CGFloat) in top(p, openTop) + lerp(closedPadding, Self.inset, p) }
             ZStack(alignment: .topLeading) {
                 // Tapping the page above closes the panel.
                 Color.clear
@@ -55,22 +58,25 @@ struct SearchSheet: View {
                     .accessibilityLabel("Close Search")
                     .accessibilityAddTraits(.isButton)
                     .allowsHitTesting(shown)
-                PanelBackdrop(asBar: !shown, barHeight: size.height - barTop,
+                PanelBackdrop(progress: progress, barHeight: size.height - barTop,
                               live: browser.search != nil)
                     .frame(width: size.width, height: size.height + 40)
-                    .offset(y: top)
+                    .modifier(Rising(progress: progress, openTop: openTop, y: top))
                     .allowsHitTesting(shown)
-                MorphingField(frame: shown ? field : plus, shown: shown, flight: flight)
+                MorphingField(progress: progress, openTop: openTop, plus: plus,
+                              width: size.width - 2 * Self.inset, inset: Self.inset,
+                              height: Self.fieldHeight, top: fieldTop, flight: flight)
+                // Down at the bar, only the bar shows.
                 panel
                     .frame(width: size.width)
-                    .padding(.top, topPadding)
-                    .offset(y: top)
+                    .modifier(Rising(progress: progress, openTop: openTop, y: fieldTop, opacity: { $0 }))
                     .allowsHitTesting(shown)
                 // The bar's tabs and ^, carried up and fading out.
                 BarRow(plusSlot: false)
                     .frame(width: size.width)
-                    .offset(y: top + topPadding + Self.fieldHeight / 2 - BarMetrics.height / 2)
-                    .opacity(shown ? 0 : 1)
+                    .modifier(Rising(progress: progress, openTop: openTop,
+                                     y: { fieldTop($0, $1) + Self.fieldHeight / 2 - BarMetrics.height / 2 },
+                                     opacity: { 1 - $0 }))
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
                 // On the way down. SwiftUI tests taps against where things will end up, not where
@@ -140,10 +146,8 @@ struct SearchSheet: View {
     /// The field and what's under it. Their top padding is the caller's (it changes as the panel
     /// opens); the height measured is without it.
     private var panel: some View {
-        let shown = browser.searchShown
-        return VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: 4) {
             field
-                .opacity(shown ? 1 : 0)
             VStack(alignment: .leading, spacing: 4) {
                 if let problem = voice.problem {
                     Text(problem)
@@ -155,8 +159,6 @@ struct SearchSheet: View {
                 SuggestionRows(items: suggestions.items, typed: text, onPick: open, onFill: fill)
                     .padding(.top, 2)
             }
-            // Down at the bar, only the bar shows.
-            .opacity(shown ? 1 : 0)
         }
         .padding(.horizontal, Self.inset)
         .padding(.bottom, 8)
@@ -233,25 +235,33 @@ struct SearchSheet: View {
 /// The field's capsule, drawn apart from its contents so it can be the bar's + (same size, fill
 /// and edge, with the + in it) and grow into the field.
 private struct MorphingField: View, Animatable {
-    var frame: CGRect
-    let shown: Bool
+    var progress: CGFloat
+    var openTop: CGFloat
+    let plus: CGRect
+    let width: CGFloat
+    let inset: CGFloat
+    let height: CGFloat
+    let top: (CGFloat, CGFloat) -> CGFloat
     let flight: Flight
 
-    var animatableData: CGRect.AnimatableData {
-        get { frame.animatableData }
-        set { frame.animatableData = newValue }
+    var animatableData: AnimatablePair<CGFloat, CGFloat> {
+        get { AnimatablePair(progress, openTop) }
+        set { progress = newValue.first; openTop = newValue.second }
     }
 
     var body: some View {
+        let p = progress
+        let frame = CGRect(x: lerp(plus.minX, inset, p), y: lerp(plus.minY, top(1, openTop), p),
+                           width: lerp(plus.width, width, p), height: lerp(plus.height, height, p))
         // Run every frame of the animation, with the frame of that moment.
         flight.frame = frame
         return Capsule()
-            .fill(Color.primary.opacity(shown ? 0.08 : 0.06))
-            .overlay(Capsule().strokeBorder(Color.primary.opacity(shown ? 0 : 0.14), lineWidth: 1))
+            .fill(Color.primary.opacity(lerp(0.06, 0.08, p)))
+            .overlay(Capsule().strokeBorder(Color.primary.opacity(0.14 * (1 - p)), lineWidth: 1))
             .overlay {
                 Image(systemName: "plus")
                     .font(.system(size: 20, weight: .medium))
-                    .opacity(shown ? 0 : 1)
+                    .opacity(1 - p)
             }
             .frame(width: frame.width, height: frame.height)
             .offset(x: frame.minX, y: frame.minY)
@@ -350,15 +360,20 @@ private struct SuggestionRows: View {
 
 /// The panel's surface: a thick frosted blur of the page, warmed towards the accent lower down,
 /// with a faint light edge along the top.
-private struct PanelBackdrop: View {
-    /// Down at the bar it looks like the bar: square, the bar's colour over the bar's height.
-    let asBar: Bool
+private struct PanelBackdrop: View, Animatable {
+    /// At 0, down at the bar, it looks like the bar: square, the bar's colour over the bar's height.
+    var progress: CGFloat
     let barHeight: CGFloat
     /// Hidden, it blurs nothing: the panel is kept built over the bar all the time.
     let live: Bool
 
+    var animatableData: CGFloat {
+        get { progress }
+        set { progress = newValue }
+    }
+
     var body: some View {
-        let radius: CGFloat = asBar ? 0 : 30
+        let radius = 30 * progress
         let shape = UnevenRoundedRectangle(topLeadingRadius: radius, topTrailingRadius: radius, style: .continuous)
         shape
             .fill(live ? AnyShapeStyle(.regularMaterial) : AnyShapeStyle(Color.clear))
@@ -371,10 +386,10 @@ private struct PanelBackdrop: View {
                     .overlay(alignment: .top) {
                         Rectangle().fill(Color.primary.opacity(0.12)).frame(height: 0.5)
                     }
-                    .opacity(asBar ? 1 : 0)
+                    .opacity(1 - progress)
             }
             .clipShape(shape)
-            .overlay { shape.stroke(Color.white.opacity(asBar ? 0 : 0.14), lineWidth: 0.5) }
+            .overlay { shape.stroke(Color.white.opacity(0.14 * progress), lineWidth: 0.5) }
     }
 }
 
@@ -383,3 +398,25 @@ private struct PanelBackdrop: View {
 private final class Flight {
     var frame = CGRect.null
 }
+
+/// Moves (and fades) a piece of the panel by its own copy of the panel's progress and open top, so
+/// every piece is animated the same way (see `SearchSheet.body`).
+private struct Rising: ViewModifier, Animatable {
+    var progress: CGFloat
+    var openTop: CGFloat
+    let y: (CGFloat, CGFloat) -> CGFloat
+    var opacity: ((CGFloat) -> CGFloat)?
+
+    var animatableData: AnimatablePair<CGFloat, CGFloat> {
+        get { AnimatablePair(progress, openTop) }
+        set { progress = newValue.first; openTop = newValue.second }
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .offset(y: y(progress, openTop))
+            .opacity(opacity.map { Double($0(progress)) } ?? 1)
+    }
+}
+
+private func lerp(_ from: CGFloat, _ to: CGFloat, _ t: CGFloat) -> CGFloat { from + (to - from) * t }
