@@ -192,13 +192,27 @@ final class Browser {
     }
 
     /// The panel is on screen: up it goes, in step with the keyboard it has just asked for.
+    ///
+    /// It waits for the keyboard to say it's starting, not just for the panel to be on screen: setting
+    /// up the panel and the keyboard takes a moment, and an animation started before that lost its
+    /// first frames (the panel was most of the way up in the first one drawn). Without word from the
+    /// keyboard (a hardware keyboard, say), it goes up anyway shortly after.
     func showSearch() {
+        guard !searchShown, let request = search else { return }
+        Keyboard.shared.onNextRise = { [weak self] in self?.raiseSearch(request.id) }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in self?.raiseSearch(request.id) }
+    }
+
+    private func raiseSearch(_ id: UUID) {
+        guard search?.id == id, !searchShown else { return }
+        Keyboard.shared.onNextRise = nil
         withAnimation(Motion.keyboard) { searchShown = true }
     }
 
     /// Takes the keyboard and the panel down together, back into the bar's +, then removes it.
     func closeSearch() {
         guard let closing = search else { return }
+        Keyboard.shared.onNextRise = nil
         UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
         guard searchShown else {
             search = nil
