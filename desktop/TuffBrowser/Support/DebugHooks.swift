@@ -238,6 +238,10 @@ enum DebugHooks {
             let tabs = space.tabItems.map(formatItem)
             log("tablist fav=\(state.favorites.map(name)) pinned=\(pinned) tabs=\(tabs) "
                 + "dragging=\(state.draggingTab.map(name) ?? "-") files=\(state.fileDropTabs.count) split=\(state.visibleSplit != nil)")
+        case "macappearance":
+            // macappearance light|dark|system — the whole app (pages and reader included) as if the
+            // Mac were in that mode.
+            NSApp.appearance = argument == "light" ? NSAppearance(named: .aqua) : argument == "dark" ? NSAppearance(named: .darkAqua) : nil
         case "front":
             // front — brings Tuff forward with its window key, so snaps show it active.
             NSApp.activate(ignoringOtherApps: true)
