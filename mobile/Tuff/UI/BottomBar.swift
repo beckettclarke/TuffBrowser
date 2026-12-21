@@ -43,7 +43,7 @@ struct BottomBar: View {
                     if dx < 0 {
                         // Past the last tab: a new one, as in Safari.
                         if browser.selectedTab == nil || browser.tabs.last?.id == browser.selectedID {
-                            browser.openSearch(editingCurrent: false)
+                            browser.openSearch()
                         } else {
                             browser.selectAdjacent(1)
                         }
@@ -111,7 +111,7 @@ private struct AddressPill: View {
     let tab: WebTab
 
     var body: some View {
-        Button { browser.openSearch(editingCurrent: true) } label: {
+        Button { browser.openSearch() } label: {
             HStack(spacing: 6) {
                 if tab.isSecure {
                     Image(systemName: "lock.fill")
@@ -160,7 +160,7 @@ private struct NewSearchButton: View {
     @Environment(Browser.self) private var browser
 
     var body: some View {
-        Button { browser.openSearch(editingCurrent: false) } label: {
+        Button { browser.openSearch() } label: {
             Image(systemName: "plus")
                 .font(.system(size: 22, weight: .medium))
                 .frame(width: 120, height: BarMetrics.height)

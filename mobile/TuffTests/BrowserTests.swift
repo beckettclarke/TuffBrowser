@@ -94,19 +94,21 @@ final class BrowserTests: XCTestCase {
         XCTAssertFalse(restored.tabs.contains(where: \.isLoaded), "restored tabs wait until they're shown")
     }
 
-    func testEditingTheAddressReplacesThePageButANewSearchDoesNot() {
+    func testTheMenuAddressReplacesThePageButASearchOpensANewTab() {
         let browser = makeBrowser()
         let tab = browser.newTab(url: URL(string: "https://a.example")!)
-        browser.openSearch(editingCurrent: true)
-        XCTAssertEqual(browser.search?.text, "https://a.example")
-        browser.submit("b.example", mode: .engine)
+        browser.showsPageMenu = true
+        XCTAssertFalse(browser.go(to: "  ", in: tab))
+        XCTAssertTrue(browser.showsPageMenu)
+        XCTAssertTrue(browser.go(to: "b.example", in: tab))
         XCTAssertEqual(browser.tabs.count, 1)
         XCTAssertEqual(tab.url?.host(), "b.example")
-        XCTAssertNil(browser.search)
+        XCTAssertFalse(browser.showsPageMenu)
 
-        browser.openSearch(editingCurrent: false)
+        browser.openSearch()
         browser.submit("c.example", mode: .engine)
         XCTAssertEqual(browser.tabs.count, 2)
+        XCTAssertNil(browser.search)
     }
 }
 

@@ -6,22 +6,13 @@ import SwiftUI
 /// search, and the suggestions in a list of fixed height.
 struct SearchSheet: View {
     @Environment(Browser.self) private var browser
-    let request: SearchRequest
 
-    @State private var text: String
+    @State private var text = ""
     @State private var selection: TextSelection?
     @State private var mode: SearchMode = .engine
     @State private var suggestions = SuggestionList()
     @State private var voice = VoiceSearch()
     @FocusState private var focused: Bool
-
-    init(request: SearchRequest) {
-        self.request = request
-        _text = State(initialValue: request.text)
-        // An address to edit starts selected, so typing replaces it.
-        _selection = State(initialValue: request.text.isEmpty ? nil
-                           : TextSelection(range: request.text.startIndex..<request.text.endIndex))
-    }
 
     var body: some View {
         ZStack(alignment: .bottom) {
@@ -111,7 +102,7 @@ struct SearchSheet: View {
     private func open(_ suggestion: Suggestion) {
         switch suggestion.kind {
         case .search: browser.submit(suggestion.text, mode: mode)
-        case .page(let url): browser.open(url, replacingCurrent: request.replacesCurrent)
+        case .page(let url): browser.open(url)
         case .tab(let id, _):
             if let tab = browser.tabs.first(where: { $0.id == id }) { browser.switchTo(tab) }
         }

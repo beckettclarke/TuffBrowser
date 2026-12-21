@@ -38,7 +38,7 @@ struct TabGrid: View {
                 ToolbarItem(placement: .bottomBar) {
                     Button {
                         dismiss()
-                        browser.openSearch(editingCurrent: false)
+                        browser.openSearch()
                     } label: {
                         Label("New Tab", systemImage: "plus")
                     }

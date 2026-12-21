@@ -32,7 +32,7 @@ struct RootView: View {
         .background(statusBarColor.ignoresSafeArea())
         .overlay {
             if let request = browser.search {
-                SearchSheet(request: request)
+                SearchSheet()
                     .id(request.id)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             }
@@ -100,7 +100,7 @@ private struct StartScreen: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Color(.systemBackground))
         .contentShape(Rectangle())
-        .onTapGesture { browser.openSearch(editingCurrent: false) }
+        .onTapGesture { browser.openSearch() }
     }
 }
 

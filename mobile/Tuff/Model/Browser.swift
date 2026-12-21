@@ -12,13 +12,10 @@ enum SearchMode: String, CaseIterable, Identifiable {
     var isAvailable: Bool { self != .agentFind }
 }
 
-/// The search sheet, while it's open: what it started with and whether it replaces the page.
+/// The search panel, while it's open. It always starts empty and opens what it finds in a new tab;
+/// the page's own address is edited in the page menu (`go(to:in:)`).
 struct SearchRequest: Identifiable, Equatable {
     let id = UUID()
-    /// Text to start with: the page's address when the user taps the address.
-    var text: String
-    /// Open the result in the current tab (editing its address) rather than in a new one.
-    var replacesCurrent: Bool
 }
 
 /// The whole browser: its tabs, which one is showing, and what the bars and sheets are doing.
@@ -57,7 +54,7 @@ final class Browser {
         if settings.bangs { BangStore.shared.prepare() }
         // History loads on its own thread meanwhile (`HistoryStore`); the first search waits for it.
         _ = HistoryStore.shared
-        search = SearchRequest(text: "", replacesCurrent: false)
+        search = SearchRequest()
     }
 
     func restore(from session: SessionFile? = SessionFile.load()) {
@@ -169,10 +166,9 @@ final class Browser {
 
     // MARK: Searching
 
-    /// Opens the search sheet: empty for a new tab, or with the page's address to edit it.
-    func openSearch(editingCurrent: Bool) {
-        let text = editingCurrent ? selectedTab?.url?.absoluteString ?? "" : ""
-        search = SearchRequest(text: text, replacesCurrent: editingCurrent && selectedTab != nil)
+    /// Opens the search panel, empty, for a new tab.
+    func openSearch() {
+        search = SearchRequest()
     }
 
     /// Where `text` goes for `mode`: a bang's site, the address it names, or a search.
@@ -196,21 +192,27 @@ final class Browser {
         return components.url!
     }
 
-    /// Runs what was typed in the search sheet and closes it.
+    /// Runs what was typed in the search panel, in a new tab, and closes the panel.
     func submit(_ text: String, mode: SearchMode) {
         guard let url = destination(for: text, mode: mode) else { return }
-        open(url, replacingCurrent: search?.replacesCurrent ?? false)
+        open(url)
     }
 
-    /// Opens `url` from the search sheet (a suggestion, a favourite) and closes it.
-    func open(_ url: URL, replacingCurrent: Bool) {
-        if replacingCurrent, let tab = selectedTab {
-            tab.load(url)
-            select(tab)
-        } else {
-            newTab(url: url)
-        }
+    /// Opens `url` from the search panel (a suggestion, a favourite) in a new tab and closes the panel.
+    func open(_ url: URL) {
+        newTab(url: url)
         search = nil
+    }
+
+    /// The address typed in the page menu: loads it (or searches for it) in `tab`, and closes the
+    /// menu. False when there was nothing to go to.
+    @discardableResult
+    func go(to text: String, in tab: WebTab) -> Bool {
+        guard let url = destination(for: text, mode: .engine) else { return false }
+        tab.load(url)
+        select(tab)
+        showsPageMenu = false
+        return true
     }
 
     func switchTo(_ tab: WebTab) {

@@ -36,35 +36,87 @@ struct PageMenu: View {
     }
 }
 
-/// Back, forward, the page and its site, reload.
+/// Back, forward, the page and its site, reload. Tapping the page makes the row its address, all
+/// of it selected, to edit or replace (the search panel always starts empty, for a new tab).
 private struct NavigationRow: View {
+    @Environment(Browser.self) private var browser
     let tab: WebTab
+    @State private var editing = false
+    @State private var address = ""
+    @State private var selection: TextSelection?
+    @FocusState private var focused: Bool
 
     var body: some View {
         HStack(spacing: 4) {
-            roundButton("chevron.left", label: "Back", enabled: tab.canGoBack) { tab.loadedWebView?.goBack() }
-            roundButton("chevron.right", label: "Forward", enabled: tab.canGoForward) { tab.loadedWebView?.goForward() }
-            VStack(spacing: 1) {
-                Text(tab.displayTitle)
-                    .font(.system(size: 15, weight: .semibold))
-                    .lineLimit(1)
-                HStack(spacing: 4) {
-                    if tab.isSecure {
-                        Image(systemName: "lock.fill").font(.system(size: 9, weight: .semibold))
-                    }
-                    Text(tab.url?.displayHost ?? "")
-                        .lineLimit(1)
+            if editing {
+                addressField
+            } else {
+                roundButton("chevron.left", label: "Back", enabled: tab.canGoBack) { tab.loadedWebView?.goBack() }
+                roundButton("chevron.right", label: "Forward", enabled: tab.canGoForward) { tab.loadedWebView?.goForward() }
+                Button(action: startEditing) { pageLabel }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Address, \(tab.url?.absoluteString ?? "")")
+                    .accessibilityHint("Edit")
+                roundButton(tab.isLoading ? "xmark" : "arrow.clockwise", label: tab.isLoading ? "Stop" : "Reload", enabled: true) {
+                    tab.reloadOrStop()
                 }
-                .font(.system(size: 12))
-                .foregroundStyle(.secondary)
-            }
-            .frame(maxWidth: .infinity)
-            roundButton(tab.isLoading ? "xmark" : "arrow.clockwise", label: tab.isLoading ? "Stop" : "Reload", enabled: true) {
-                tab.reloadOrStop()
             }
         }
         .padding(6)
         .glassEffect(.regular, in: .capsule)
+        .animation(.snappy(duration: 0.2), value: editing)
+    }
+
+    private var pageLabel: some View {
+        VStack(spacing: 1) {
+            Text(tab.displayTitle)
+                .font(.system(size: 15, weight: .semibold))
+                .lineLimit(1)
+            HStack(spacing: 4) {
+                if tab.isSecure {
+                    Image(systemName: "lock.fill").font(.system(size: 9, weight: .semibold))
+                }
+                Text(tab.url?.displayHost ?? "")
+                    .lineLimit(1)
+            }
+            .font(.system(size: 12))
+            .foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity, minHeight: 44)
+        .contentShape(Rectangle())
+    }
+
+    private var addressField: some View {
+        HStack(spacing: 8) {
+            TextField("Search or enter address", text: $address, selection: $selection)
+                .focused($focused)
+                .keyboardType(.webSearch)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .submitLabel(.go)
+                .onSubmit {
+                    if !browser.go(to: address, in: tab) { stopEditing() }
+                }
+                .font(.system(size: 16))
+                .padding(.leading, 14)
+            roundButton("xmark", label: "Cancel", enabled: true, action: stopEditing)
+        }
+        // Focused once it's on screen; losing focus (the keyboard dismissed) ends the edit.
+        .onAppear { focused = true }
+        .onChange(of: focused) { _, now in
+            if !now { stopEditing() }
+        }
+    }
+
+    private func startEditing() {
+        address = tab.url?.absoluteString ?? ""
+        selection = TextSelection(range: address.startIndex..<address.endIndex)
+        editing = true
+    }
+
+    private func stopEditing() {
+        focused = false
+        editing = false
     }
 
     private func roundButton(_ symbol: String, label: String, enabled: Bool, action: @escaping () -> Void) -> some View {
