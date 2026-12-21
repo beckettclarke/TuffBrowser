@@ -4,9 +4,9 @@ import UIKit
 
 /// How the search panel moves.
 enum Motion {
-    /// Quick, no bounce: up in about 0.2 s (measured at
-    /// 60 fps: it starts a few frames before the keyboard shows and is done as the keyboard is).
-    static let panel = Animation.spring(duration: 0.22, bounce: 0)
+    /// Quick, no bounce, started on the tap rather than with the keyboard.
+    /// 0.22 s felt hurried; the keyboard's own (~0.35–0.45 s) felt slow.
+    static let panel = Animation.spring(duration: 0.3, bounce: 0)
 }
 
 /// How tall the keyboard is when it's up, so the search panel can be laid out in its final place
