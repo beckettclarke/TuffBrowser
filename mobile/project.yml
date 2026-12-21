@@ -38,6 +38,8 @@ targets:
         CFBundleIconName: AppIcon
         LSRequiresIPhoneOS: true
         UILaunchScreen: {}
+        # Animations at the screen's full rate (120 Hz on ProMotion iPhones); without it, 60.
+        CADisableMinimumFrameDurationOnPhone: true
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: false
         UISupportedInterfaceOrientations:
