@@ -334,6 +334,20 @@ enum DebugHooks {
             state.currentSpace.name = argument
         case "spaceicon":
             state.currentSpace.icon = argument
+        case "tabicon":
+            // tabicon <image url> — the selected tab's icon, from that image (for screenshots of
+            // pages that only show their own icon after signing in).
+            let rest2 = rest
+            let tab = state.selectedTab
+            guard let url = URL(string: argument) else { log("tabicon: bad URL"); break }
+            URLSession.shared.dataTask(with: url) { data, _, _ in
+                DispatchQueue.main.async {
+                    if let data, let image = NSImage(data: data) { tab?.favicon = image }
+                    log("tabicon \(data?.count ?? 0) bytes for \(tab?.displayTitle ?? "-")")
+                    run(rest2)
+                }
+            }.resume()
+            return
         case "tabname":
             // tabname <name> — the selected tab's own name in the sidebar, as Rename Tab… gives it.
             if let tab = state.selectedTab { state.rename(tab, to: argument) }
