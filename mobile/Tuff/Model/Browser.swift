@@ -24,7 +24,15 @@ struct SearchRequest: Identifiable, Equatable {
 final class Browser {
     private(set) var tabs: [WebTab] = []
     private(set) var selectedID: UUID?
-    var search: SearchRequest?
+    /// The search panel, while it's open. Closing it takes the keyboard down at once, so it glides
+    /// out with the panel instead of waiting for the panel's field to be gone.
+    var search: SearchRequest? {
+        didSet {
+            if search == nil, oldValue != nil {
+                UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+            }
+        }
+    }
     var showsPageMenu = false
     var showsTabs = false
     /// The bottom bar is tucked away while the page scrolls down.

@@ -11,7 +11,11 @@ final class VoiceSearch {
     /// Why listening couldn't start (no permission, no recognizer for the language).
     private(set) var problem: String?
 
-    @ObservationIgnored private let audio = AVAudioEngine()
+    /// Made the first time the user searches by voice: even creating one, and asking for its input,
+    /// sets up audio hardware.
+    @ObservationIgnored private lazy var audio = AVAudioEngine()
+    /// The audio session was switched on, so `stop()` has something to undo.
+    @ObservationIgnored private var started = false
     @ObservationIgnored private var request: SFSpeechAudioBufferRecognitionRequest?
     @ObservationIgnored private var task: SFSpeechRecognitionTask?
     @ObservationIgnored private var silence: Task<Void, Never>?
@@ -39,6 +43,7 @@ final class VoiceSearch {
             let session = AVAudioSession.sharedInstance()
             try session.setCategory(.record, mode: .measurement, options: .duckOthers)
             try session.setActive(true, options: .notifyOthersOnDeactivation)
+            started = true
             let request = SFSpeechAudioBufferRecognitionRequest()
             request.shouldReportPartialResults = true
             request.requiresOnDeviceRecognition = recognizer.supportsOnDeviceRecognition
@@ -59,6 +64,10 @@ final class VoiceSearch {
     }
 
     func stop() {
+        // Closing the panel calls this every time; with nothing started there's nothing to do, and
+        // touching the audio engine or session would block the main thread (the keyboard waited).
+        guard started else { return }
+        started = false
         silence?.cancel()
         silence = nil
         if audio.isRunning { audio.stop() }
@@ -70,7 +79,10 @@ final class VoiceSearch {
         isListening = false
         onText = nil
         onFinish = nil
-        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        // Switching the session off waits on the audio server: not on the main thread.
+        Task.detached(priority: .userInitiated) {
+            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        }
     }
 
     private func heard(_ text: String?, isFinal: Bool, failed: Bool) {
