@@ -1,4 +1,4 @@
-.PHONY: gen build test test-full run release install install-fast size icon clean web website website-assets
+.PHONY: gen build test test-full run release install install-fast size icon clean web website website-assets social-card
 
 ## Desktop app (macOS) — delegates to desktop/Makefile
 gen build test test-full run release install install-fast size icon clean:
@@ -16,3 +16,13 @@ website-assets:
 	@cp "branding/TuffBrowser Icon 556p.png" website/assets/icon.png
 	@cp branding/favicon.png website/assets/favicon.png
 	@echo "Synced branding assets → website/assets/"
+
+## Render the link preview image (og:image) from branding/social-card.html with Chrome
+social-card:
+	@mkdir -p build/social-card
+	@"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --headless=new --disable-gpu --hide-scrollbars \
+		--allow-file-access-from-files --user-data-dir="$(CURDIR)/build/social-card/chrome" --force-device-scale-factor=2 \
+		--window-size=1200,630 --virtual-time-budget=3000 --screenshot="$(CURDIR)/build/social-card/card.png" \
+		"file://$(CURDIR)/branding/social-card.html" 2>/dev/null
+	@sips -s format jpeg -s formatOptions 82 build/social-card/card.png --out website/assets/social-card.jpg >/dev/null
+	@echo "Wrote website/assets/social-card.jpg"

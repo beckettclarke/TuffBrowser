@@ -1,0 +1,45 @@
+<!doctype html>
+<!-- The link preview image (og:image). Render with `make social-card`; it writes website/assets/social-card.jpg. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<style>
+  html, body { margin: 0; width: 1200px; height: 630px; overflow: hidden }
+  body {
+    position: relative;
+    background: #101011;
+    color: #fff;
+    font-family: -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;
+    -webkit-font-smoothing: antialiased;
+    text-align: center;
+  }
+  .sea {
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(#000a, #0003 40%, transparent 62%, #101011f0),
+                url("../website/assets/wave.webp") 82% 46% / 150% auto no-repeat;
+  }
+  header { position: relative; padding-top: 58px }
+  .brand { display: inline-flex; align-items: center; gap: 22px }
+  .brand img { width: 84px; height: 76px }
+  h1 { margin: 0; font-size: 92px; font-weight: 650; letter-spacing: -.04em; line-height: 1 }
+  p { margin: 20px 0 0; font-size: 29px; letter-spacing: -.01em; color: #ffffffd9 }
+  .shot {
+    position: absolute;
+    left: 50%;
+    top: 288px;
+    width: 1040px;
+    translate: -50% 0;
+    filter: drop-shadow(0 -6px 40px #0009);
+  }
+</style>
+</head>
+<body>
+  <div class="sea"></div>
+  <header>
+    <div class="brand"><img src="TuffBrowser Logo.svg" alt=""><h1>Tuff Browser</h1></div>
+    <p>A native Mac browser with vertical tabs, split view and extensions</p>
+  </header>
+  <img class="shot" src="../website/assets/shots/tuff.webp" alt="">
+</body>
+</html>
