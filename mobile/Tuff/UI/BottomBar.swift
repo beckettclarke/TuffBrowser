@@ -153,33 +153,28 @@ private struct TabThumbnail: View {
     }
 }
 
-/// +: a new search. Its capsule grows into the search panel's field (`searchMorph`), so it's
-/// away from the bar while the panel is open.
+/// +: a new search. The search panel draws its own copy of this capsule and grows it into the
+/// field, so this one is hidden while the panel is on screen, and says where it is.
 private struct NewSearchButton: View {
     @Environment(Browser.self) private var browser
-    @Environment(\.searchMorph) private var morph
 
     var body: some View {
-        if browser.search == nil {
-            Button { browser.openSearch() } label: {
-                Image(systemName: "plus")
-                    .font(.system(size: 20, weight: .medium))
-                    .frame(width: 84, height: 40)
-                    .background {
-                        Capsule()
-                            .fill(Color.primary.opacity(0.06))
-                            .overlay(Capsule().strokeBorder(Color.primary.opacity(0.14), lineWidth: 1))
-                            .searchMorph(morph)
-                    }
-                    .contentShape(Capsule())
-            }
-            .buttonStyle(PressScale())
-            .transition(.opacity)
-            .accessibilityLabel("New Search")
-        } else {
-            Color.clear.frame(width: 84, height: 40)
+        Button { browser.openSearch() } label: {
+            Image(systemName: "plus")
+                .font(.system(size: 20, weight: .medium))
+                .frame(width: NewSearchButton.size.width, height: NewSearchButton.size.height)
+                .barControl(in: Capsule())
         }
+        .buttonStyle(PressScale())
+        .opacity(browser.search == nil ? 1 : 0)
+        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frame in
+            // Only at full size: while the panel is open the page (and the bar) are shrunk.
+            if browser.search == nil { browser.plusFrame = frame }
+        }
+        .accessibilityLabel("New Search")
     }
+
+    static let size = CGSize(width: 84, height: 40)
 }
 
 /// ^: the page menu.

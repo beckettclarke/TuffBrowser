@@ -1,4 +1,5 @@
 import Observation
+import SwiftUI
 import UIKit
 import WebKit
 
@@ -24,15 +25,14 @@ struct SearchRequest: Identifiable, Equatable {
 final class Browser {
     private(set) var tabs: [WebTab] = []
     private(set) var selectedID: UUID?
-    /// The search panel, while it's open. Closing it takes the keyboard down at once, so it glides
-    /// out with the panel instead of waiting for the panel's field to be gone.
-    var search: SearchRequest? {
-        didSet {
-            if search == nil, oldValue != nil {
-                UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
-            }
-        }
-    }
+    /// The search panel, while it's on screen (opening, open or closing).
+    private(set) var search: SearchRequest?
+    /// Whether the panel is up (or on its way up) rather than down at the bar's +. Animated with
+    /// the keyboard's spring; the page card in `RootView` follows it too.
+    private(set) var searchShown = false
+    /// Where the bar's + is (window coordinates, page at full size): the search field grows out of
+    /// it and shrinks back into it.
+    @ObservationIgnored var plusFrame: CGRect?
     /// Searches from history, newest first, shown before anything is typed. Worked out after pages
     /// load rather than as the panel opens, so opening it does nothing that could stall its animation.
     private(set) var recentSearches: [String] = []
@@ -66,7 +66,9 @@ final class Browser {
         if settings.bangs { BangStore.shared.prepare() }
         // History loads on its own thread meanwhile (`HistoryStore`); the first search waits for it.
         _ = HistoryStore.shared
-        search = SearchRequest()
+        // Listening for the keyboard's height before it first shows.
+        _ = Keyboard.shared
+        openSearch()
         historyChanged()
     }
 
@@ -179,9 +181,33 @@ final class Browser {
 
     // MARK: Searching
 
-    /// Opens the search panel, empty, for a new tab.
+    /// Opens the search panel, empty, for a new tab. It starts at the bar's + and rises once it's
+    /// on screen (`showSearch`).
     func openSearch() {
+        searchShown = false
         search = SearchRequest()
+    }
+
+    /// The panel is on screen: up it goes, in step with the keyboard it has just asked for.
+    func showSearch() {
+        withAnimation(Motion.keyboard) { searchShown = true }
+    }
+
+    /// Takes the keyboard and the panel down together, back into the bar's +, then removes it.
+    func closeSearch() {
+        guard let closing = search else { return }
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+        guard searchShown else {
+            search = nil
+            return
+        }
+        withAnimation(Motion.keyboard) {
+            searchShown = false
+        } completion: { [weak self] in
+            // Unless a new search opened meanwhile.
+            guard let self, self.search?.id == closing.id, !self.searchShown else { return }
+            self.search = nil
+        }
     }
 
     /// A page was visited: the recent searches are worked out again shortly, once things are quiet.
@@ -229,7 +255,7 @@ final class Browser {
     /// Opens `url` from the search panel (a suggestion, a favourite) in a new tab and closes the panel.
     func open(_ url: URL) {
         newTab(url: url)
-        search = nil
+        closeSearch()
     }
 
     /// The address typed in the page menu: loads it (or searches for it) in `tab`, and closes the
@@ -245,6 +271,6 @@ final class Browser {
 
     func switchTo(_ tab: WebTab) {
         select(tab)
-        search = nil
+        closeSearch()
     }
 }

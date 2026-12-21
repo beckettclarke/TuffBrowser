@@ -1,9 +1,14 @@
 import SwiftUI
 
-/// The search panel (mobile/PLAN.md): frosted glass rising from the keyboard,
-/// with the page shrunk into a card above it (`RootView`; tapping it closes the panel). Inside are
-/// the field, with voice search, the suggestions in a list of fixed height, and chips over the
-/// keyboard that pick where a search goes (the engine, Google's AI Mode, Agent find later).
+/// The search panel (mobile/PLAN.md): frosted glass on the keyboard, with the
+/// page shrunk into a card above it (`RootView`; tapping it closes the panel). Inside are the field,
+/// with voice search, the suggestions in a list of fixed height, and chips over the keyboard that
+/// pick where a search goes (the engine, Google's AI Mode, Agent find later).
+///
+/// Opening, the bar's + grows into the field while the panel rises with the keyboard; closing runs
+/// it backwards. The panel is laid out in its final place above the keyboard (`Keyboard`), never
+/// moved by the keyboard's safe area, and everything is animated by one spring, the keyboard's own
+/// (`Motion.keyboard`), from `Browser.searchShown`: so field, panel, page and keyboard move together.
 struct SearchSheet: View {
     @Environment(Browser.self) private var browser
 
@@ -12,24 +17,54 @@ struct SearchSheet: View {
     @State private var mode: SearchMode = .engine
     @State private var suggestions = SuggestionList()
     @State private var voice = VoiceSearch()
+    /// The panel's height above the keyboard, measured; a close guess until then.
+    @State private var panelHeight: CGFloat = 312
     @FocusState private var focused: Bool
-    @Environment(\.searchMorph) private var morph
+
+    private static let inset: CGFloat = 14
+    private static let fieldHeight: CGFloat = 48
 
     var body: some View {
-        ZStack(alignment: .bottom) {
-            // Tapping the page above closes the panel.
-            Color.clear
-                .ignoresSafeArea()
-                .contentShape(Rectangle())
-                .onTapGesture { browser.search = nil }
-                .accessibilityLabel("Close Search")
-                .accessibilityAddTraits(.isButton)
-            panel
+        GeometryReader { geometry in
+            let size = geometry.size
+            let shown = browser.searchShown
+            let panelTop = size.height - Keyboard.shared.height - panelHeight
+            let field = CGRect(x: Self.inset, y: panelTop + Self.inset,
+                               width: size.width - 2 * Self.inset, height: Self.fieldHeight)
+            let plus = browser.plusFrame ?? CGRect(x: (size.width - 84) / 2, y: size.height - 82, width: 84, height: 40)
+            // Down at the bar, the panel's field row lines up with +.
+            let top = shown ? panelTop : plus.midY - Self.inset - Self.fieldHeight / 2
+            ZStack(alignment: .topLeading) {
+                // Tapping the page above closes the panel.
+                Color.clear
+                    .contentShape(Rectangle())
+                    .onTapGesture { browser.closeSearch() }
+                    .accessibilityLabel("Close Search")
+                    .accessibilityAddTraits(.isButton)
+                PanelBackdrop()
+                    .frame(width: size.width, height: size.height)
+                    .offset(y: top)
+                    .opacity(shown ? 1 : 0)
+                MorphingField(frame: shown ? field : plus, shown: shown)
+                panel
+                    .frame(width: size.width)
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { panelHeight = $0 }
+                    .offset(y: top)
+                    .opacity(shown ? 1 : 0)
+            }
+            .allowsHitTesting(shown)
         }
-        .accessibilityAction(.escape) { browser.search = nil }
+        .ignoresSafeArea()
+        .accessibilityAction(.escape) { browser.closeSearch() }
         .onAppear {
+            // The keyboard and the panel start up in the same moment, on the same spring.
             focused = true
+            browser.showSearch()
             suggestions.update(for: text, browser: browser)
+        }
+        .onChange(of: focused) { _, now in
+            // The keyboard went away by itself (dismissed on an iPad, say): so does the panel.
+            if !now, browser.searchShown { browser.closeSearch() }
         }
         .onChange(of: text) { _, new in suggestions.update(for: new, browser: browser) }
         .onChange(of: browser.recentSearches) {
@@ -53,11 +88,9 @@ struct SearchSheet: View {
             ModeChips(mode: $mode, onPick: pick)
                 .padding(.top, 4)
         }
-        .padding(.horizontal, 14)
-        .padding(.top, 14)
+        .padding(.horizontal, Self.inset)
+        .padding(.top, Self.inset)
         .padding(.bottom, 8)
-        // The panel runs on down behind the keyboard, so the two read as one.
-        .background { PanelBackdrop().ignoresSafeArea(edges: .bottom) }
     }
 
     private var field: some View {
@@ -89,12 +122,7 @@ struct SearchSheet: View {
             .accessibilityLabel(voice.isListening ? "Stop Listening" : "Search by Voice")
         }
         .padding(.horizontal, 16)
-        .frame(height: 48)
-        .background {
-            Capsule()
-                .fill(Color.primary.opacity(0.08))
-                .searchMorph(morph)
-        }
+        .frame(height: Self.fieldHeight)
     }
 
     private func pick(_ picked: SearchMode) {
@@ -124,6 +152,27 @@ struct SearchSheet: View {
                 browser.submit(heard, mode: mode)
             })
         }
+    }
+}
+
+/// The field's capsule, drawn apart from its contents so it can be the bar's + (same size, fill
+/// and edge, with the + in it) and grow into the field.
+private struct MorphingField: View {
+    let frame: CGRect
+    let shown: Bool
+
+    var body: some View {
+        Capsule()
+            .fill(Color.primary.opacity(shown ? 0.08 : 0.06))
+            .overlay(Capsule().strokeBorder(Color.primary.opacity(shown ? 0 : 0.14), lineWidth: 1))
+            .overlay {
+                Image(systemName: "plus")
+                    .font(.system(size: 20, weight: .medium))
+                    .opacity(shown ? 0 : 1)
+            }
+            .frame(width: frame.width, height: frame.height)
+            .offset(x: frame.minX, y: frame.minY)
+            .allowsHitTesting(false)
     }
 }
 
@@ -218,7 +267,8 @@ private struct SuggestionRows: View {
         }
         .frame(height: Self.height, alignment: .top)
         .scrollBounceBehavior(.basedOnSize)
-        .scrollDismissesKeyboard(.interactively)
+        // The panel sits on the keyboard: dragging the list mustn't take it away.
+        .scrollDismissesKeyboard(.never)
     }
 
     private func row(_ item: Suggestion) -> some View {
