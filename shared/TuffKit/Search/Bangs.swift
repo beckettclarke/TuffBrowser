@@ -1,4 +1,4 @@
-import AppKit
+import Foundation
 import Observation
 
 /// A DuckDuckGo "!bang": a shortcut that sends a search straight to one site (`!yt cats`).
@@ -348,12 +348,6 @@ final class BangStore {
     private func bang(fromToken token: String) -> Bang? {
         guard token.count > 1, token.hasPrefix("!") else { return nil }
         return bang(for: String(token.dropFirst()))
-    }
-
-    /// The URL a typed search goes to, when it carries a bang and the Bangs mod is on.
-    static func resolve(_ input: String) -> URL? {
-        guard AppSettings.shared.mods.bangs else { return nil }
-        return shared.match(input)?.url
     }
 
     // MARK: Built in

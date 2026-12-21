@@ -1601,7 +1601,8 @@ final class BrowserState {
     /// `javascript:` is searched rather than run unless `allowingScripts` (a bookmarklet's address).
     static func resolve(_ input: String, engine: SearchEngine, allowingScripts: Bool = false) -> URL {
         let text = input.trimmed
-        if let bang = BangStore.resolve(text) { return bang }
+        // A bang (`!yt cats`) goes to its site, when the Bangs mod is on.
+        if AppSettings.shared.mods.bangs, let bang = BangStore.shared.match(text)?.url { return bang }
         let search = engine.searchURL(for: text)
         let lower = text.lowercased()
         // Local file URLs (including unencoded spaces) or existing local paths (/..., ~/...).
