@@ -18,3 +18,12 @@ enum DataFileNotices {
     static func saveFailed(_ item: BackupItem, error: Error, retry: (@MainActor () -> Void)?) {}
     static func saveSucceeded(_ item: BackupItem) {}
 }
+
+/// What the app does around `HistoryStore` (desktop: Model/HistoryHost.swift): whether visits are
+/// kept at all, and who hears about them (desktop's extensions).
+enum HistoryHost {
+    static var isRecording: Bool { true }
+    static func visited(_ entry: HistoryEntry) {}
+    static func removed(_ urls: [String]) {}
+    static func removedAll() {}
+}

@@ -11,8 +11,9 @@
   AppKit, UIKit or SwiftUI views, and nothing from one app except what `shared/HostContract.swift`
   lists (e.g. `Paths`). `make shared-check` type-checks the folder alone for iOS and macOS; run it after
   changing shared code. `#if os(macOS)` is fine for small platform facts (`MozillaAccount.deviceName`).
-  Desktop code still moves here in waves as the iPhone app needs it; when a file needs one app's types,
-  split it (`DataFile` + desktop's `DataFile+Reporting`) rather than adding to the contract.
+  Desktop code still moves here in waves as the iPhone app needs it. When a file needs one app's types,
+  split it (`DataFile` + desktop's `DataFile+Reporting`); only a call shared code itself must make into the
+  app goes in the contract, as a small enum each app defines (`DataFileNotices`, `HistoryHost`).
 - Root `Makefile` delegates `gen`, `build`, `test`, `run`, `release`, `install`, `size`, `icon`, and `clean` to `desktop/Makefile`, and provides `web` / `website-assets` for `website/` and `shared-check` for `shared/`.
 
 ## Dialogs: always custom, never native
