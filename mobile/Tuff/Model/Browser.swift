@@ -168,6 +168,8 @@ final class Browser {
 
     /// Opens the search panel, empty, for a new tab.
     func openSearch() {
+        // The page as it is now, for the tabs button behind the panel.
+        if let tab = selectedTab { Task { await tab.takeSnapshot() } }
         search = SearchRequest()
     }
 

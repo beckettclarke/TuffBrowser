@@ -1,7 +1,8 @@
 import SwiftUI
 
-/// The bar at the bottom: the tabs button, the page's address (or + with no
-/// page), and the page menu. Swiping along it switches tabs; swiping up opens the tab view.
+/// The bar at the bottom: a strip of its own under the page, with the tabs
+/// button, + for a new search, and ^ for the page menu (which has the page's address). Loading
+/// shows along its top edge. Swiping along it switches tabs; swiping up opens the tab view.
 struct BottomBar: View {
     @Environment(Browser.self) private var browser
 
@@ -13,25 +14,22 @@ struct BottomBar: View {
                 fullBar
             }
         }
+        .frame(maxWidth: .infinity)
+        .background { BarBackdrop().ignoresSafeArea(edges: .bottom) }
+        .overlay(alignment: .top) { BarEdge() }
         .simultaneousGesture(swipe)
     }
 
     private var fullBar: some View {
-        GlassEffectContainer(spacing: 10) {
-            HStack(spacing: 10) {
-                TabsButton()
-                if let tab = browser.selectedTab, tab.url != nil {
-                    AddressPill(tab: tab)
-                } else {
-                    Spacer(minLength: 0)
-                    NewSearchButton()
-                    Spacer(minLength: 0)
-                }
-                MenuButton()
-            }
-            .frame(height: BarMetrics.height)
+        HStack(spacing: 0) {
+            TabsButton()
+                .frame(maxWidth: .infinity, alignment: .leading)
+            NewSearchButton()
+            MenuButton()
+                .frame(maxWidth: .infinity, alignment: .trailing)
         }
-        .padding(.horizontal, 14)
+        .padding(.horizontal, 22)
+        .frame(height: BarMetrics.height)
         .padding(.bottom, BarMetrics.bottomPadding)
     }
 
@@ -66,78 +64,29 @@ func showTabs(_ browser: Browser) {
     }
 }
 
-/// The tabs button: the two most recent tabs' pictures, stacked.
-private struct TabsButton: View {
-    @Environment(Browser.self) private var browser
-
+/// The bar's surface: opaque, so the page ends at its top edge, warmed a little towards the accent.
+private struct BarBackdrop: View {
     var body: some View {
-        Button { showTabs(browser) } label: {
-            ZStack {
-                let recent = Array(browser.tabs.sorted { $0.lastActive > $1.lastActive }.prefix(2).reversed())
-                if recent.isEmpty {
-                    card(nil).rotationEffect(.degrees(-4))
-                }
-                ForEach(Array(recent.enumerated()), id: \.element.id) { index, tab in
-                    card(tab.snapshot)
-                        .rotationEffect(.degrees(index == recent.count - 1 ? 4 : -6))
-                        .offset(x: index == recent.count - 1 ? 3 : -3)
-                }
-            }
-            .frame(width: 50, height: BarMetrics.height)
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("Tabs")
-        .accessibilityValue("\(browser.tabs.count) open")
-    }
-
-    private func card(_ image: UIImage?) -> some View {
-        RoundedRectangle(cornerRadius: 6, style: .continuous)
-            .fill(Color(.secondarySystemBackground))
-            .overlay {
-                if let image {
-                    Image(uiImage: image).resizable().scaledToFill()
-                }
-            }
-            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(.white.opacity(0.35), lineWidth: 1))
-            .frame(width: 26, height: 34)
-            .shadow(color: .black.opacity(0.2), radius: 2, y: 1)
+        let base = Color(.secondarySystemBackground)
+        LinearGradient(colors: [base, base.mix(with: .accentColor, by: 0.12)], startPoint: .top, endPoint: .bottom)
     }
 }
 
-/// The page's site, with a lock when it's all over https and the loading progress along its foot.
-private struct AddressPill: View {
+/// The hairline between page and bar, with the loading progress running along it.
+private struct BarEdge: View {
     @Environment(Browser.self) private var browser
-    let tab: WebTab
 
     var body: some View {
-        Button { browser.openSearch() } label: {
-            HStack(spacing: 6) {
-                if tab.isSecure {
-                    Image(systemName: "lock.fill")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(.secondary)
-                }
-                Text(tab.url?.displayHost ?? "")
-                    .font(.system(size: 16, weight: .medium))
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-            }
-            .padding(.horizontal, 16)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .contentShape(Capsule())
-            .overlay(alignment: .bottom) {
-                if tab.isLoading {
-                    ProgressLine(progress: tab.progress)
-                        .padding(.horizontal, 18)
-                        .padding(.bottom, 4)
-                }
+        ZStack(alignment: .topLeading) {
+            Rectangle()
+                .fill(Color.primary.opacity(0.12))
+                .frame(height: 0.5)
+            if let tab = browser.selectedTab, tab.isLoading {
+                ProgressLine(progress: tab.progress)
             }
         }
-        .buttonStyle(.plain)
-        .glassEffect(.regular.interactive(), in: .capsule)
-        .accessibilityLabel("Address")
-        .accessibilityValue(tab.url?.absoluteString ?? "")
+        .frame(height: 2.5, alignment: .top)
+        .allowsHitTesting(false)
     }
 }
 
@@ -155,19 +104,65 @@ private struct ProgressLine: View {
     }
 }
 
-/// + with no page showing: a new search.
+/// The tabs button: the two most recent tabs' pictures, fanned out.
+private struct TabsButton: View {
+    @Environment(Browser.self) private var browser
+
+    var body: some View {
+        Button { showTabs(browser) } label: {
+            ZStack {
+                let recent = Array(browser.tabs.sorted { $0.lastActive > $1.lastActive }.prefix(2).reversed())
+                if recent.isEmpty {
+                    TabThumbnail(tab: nil).rotationEffect(.degrees(-6))
+                }
+                ForEach(Array(recent.enumerated()), id: \.element.id) { index, tab in
+                    let front = index == recent.count - 1
+                    TabThumbnail(tab: tab)
+                        .rotationEffect(.degrees(front ? 9 : -9))
+                        .offset(x: front ? 6 : -6, y: front ? -1 : 2)
+                }
+            }
+            .frame(width: 60, height: BarMetrics.height)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(PressScale())
+        .accessibilityLabel("Tabs")
+        .accessibilityValue("\(browser.tabs.count) open")
+    }
+}
+
+/// A tab's picture, small, for the tabs button.
+private struct TabThumbnail: View {
+    let tab: WebTab?
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 5, style: .continuous)
+        shape
+            .fill(Color(.systemBackground))
+            .overlay(alignment: .top) {
+                if let image = tab?.snapshot {
+                    Image(uiImage: image).resizable().scaledToFill()
+                }
+            }
+            .clipShape(shape)
+            .overlay(shape.strokeBorder(Color.primary.opacity(0.18), lineWidth: 0.75))
+            .frame(width: 27, height: 36)
+            .shadow(color: .black.opacity(0.18), radius: 1.5, y: 1)
+    }
+}
+
+/// +: a new search.
 private struct NewSearchButton: View {
     @Environment(Browser.self) private var browser
 
     var body: some View {
         Button { browser.openSearch() } label: {
             Image(systemName: "plus")
-                .font(.system(size: 22, weight: .medium))
-                .frame(width: 120, height: BarMetrics.height)
-                .contentShape(Capsule())
+                .font(.system(size: 20, weight: .medium))
+                .frame(width: 84, height: 40)
+                .barControl(in: Capsule())
         }
-        .buttonStyle(.plain)
-        .glassEffect(.regular.interactive(), in: .capsule)
+        .buttonStyle(PressScale())
         .accessibilityLabel("New Search")
     }
 }
@@ -177,33 +172,58 @@ private struct MenuButton: View {
     @Environment(Browser.self) private var browser
 
     var body: some View {
+        let enabled = browser.selectedTab?.url != nil
         Button { browser.showsPageMenu = true } label: {
             Image(systemName: "chevron.up")
-                .font(.system(size: 18, weight: .semibold))
-                .frame(width: BarMetrics.height, height: BarMetrics.height)
-                .contentShape(Circle())
+                .font(.system(size: 17, weight: .semibold))
+                .frame(width: 40, height: 40)
+                .barControl(in: Circle())
         }
-        .buttonStyle(.plain)
-        .glassEffect(.regular.interactive(), in: .circle)
-        .disabled(browser.selectedTab?.url == nil)
-        .opacity(browser.selectedTab?.url == nil ? 0.4 : 1)
+        .buttonStyle(PressScale())
+        .disabled(!enabled)
+        .opacity(enabled ? 1 : 0.4)
+        .frame(width: 60, alignment: .trailing)
         .accessibilityLabel("Page Menu")
     }
 }
 
-/// The bar tucked away while reading: just the site. Tapping brings the bar back.
+private extension View {
+    /// The bar's buttons: a faint fill with a thin edge.
+    func barControl<S: InsettableShape>(in shape: S) -> some View {
+        self
+            .background(Color.primary.opacity(0.06), in: shape)
+            .overlay(shape.strokeBorder(Color.primary.opacity(0.14), lineWidth: 1))
+            .contentShape(shape)
+    }
+}
+
+/// Shrinks a button a little while it's held.
+struct PressScale: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed ? 0.9 : 1)
+            .animation(.snappy(duration: 0.18), value: configuration.isPressed)
+    }
+}
+
+/// The bar tucked away while reading: just the site, small. Tapping brings the bar back.
 private struct CollapsedBar: View {
     @Environment(Browser.self) private var browser
     let tab: WebTab
 
     var body: some View {
-        Text(tab.url?.displayHost ?? tab.displayTitle)
-            .font(.system(size: 13, weight: .semibold))
-            .lineLimit(1)
-            .padding(.horizontal, 14)
-            .frame(height: BarMetrics.collapsedHeight - 4)
-            .glassEffect(.regular.interactive(), in: .capsule)
-            .padding(.bottom, 2)
-            .onTapGesture { browser.expandBar() }
+        HStack(spacing: 4) {
+            if tab.isSecure {
+                Image(systemName: "lock.fill").font(.system(size: 9, weight: .semibold))
+            }
+            Text(tab.url?.displayHost ?? tab.displayTitle)
+                .lineLimit(1)
+        }
+        .font(.system(size: 13, weight: .semibold))
+        .foregroundStyle(.secondary)
+        .frame(maxWidth: .infinity)
+        .frame(height: BarMetrics.collapsedHeight)
+        .contentShape(Rectangle())
+        .onTapGesture { browser.expandBar() }
     }
 }

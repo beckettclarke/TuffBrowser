@@ -2,8 +2,8 @@ import SwiftUI
 
 /// Heights of the bottom bar, above the home indicator, opened and tucked away.
 enum BarMetrics {
-    static let height: CGFloat = 52
-    static let bottomPadding: CGFloat = 6
+    static let height: CGFloat = 50
+    static let bottomPadding: CGFloat = 2
     static let collapsedHeight: CGFloat = 26
 }
 
