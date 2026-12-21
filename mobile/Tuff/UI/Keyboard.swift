@@ -5,7 +5,7 @@ import UIKit
 /// The motion the search panel shares with the keyboard.
 enum Motion {
     /// Close to how the keyboard moves: quick, no bounce, done in about 0.3 s
-    /// is). The panel, its field growing out of +, and the page shrinking behind it all run on it,
+    /// is). The panel and its field growing out of + run on it,
     /// started in the same moment as the keyboard. (UIKit's keyboard curve is the spring
     /// mass 3 / stiffness 1000 / damping 500 squeezed into the keyboard's duration; that spring at
     /// its own pace trails on for over a second.)
