@@ -238,6 +238,10 @@ enum DebugHooks {
             let tabs = space.tabItems.map(formatItem)
             log("tablist fav=\(state.favorites.map(name)) pinned=\(pinned) tabs=\(tabs) "
                 + "dragging=\(state.draggingTab.map(name) ?? "-") files=\(state.fileDropTabs.count) split=\(state.visibleSplit != nil)")
+        case "front":
+            // front — brings Tuff forward with its window key, so snaps show it active.
+            NSApp.activate(ignoringOtherApps: true)
+            state.window?.makeKeyAndOrderFront(nil)
         case "snap":
             // snap <path> [2x] — the window as on screen; 2x keeps the display's full resolution.
             let fullResolution = argument.hasSuffix(" 2x")
