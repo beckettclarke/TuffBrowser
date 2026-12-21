@@ -201,7 +201,9 @@ final class Browser {
             search = nil
             return
         }
-        withAnimation(Motion.keyboard) {
+        // `.removed`: a spring counts as done (`.logicallyComplete`, the default) a little before it
+        // has settled, and removing the panel then made the bar jump the last few points.
+        withAnimation(Motion.keyboard, completionCriteria: .removed) {
             searchShown = false
         } completion: { [weak self] in
             // Unless a new search opened meanwhile.
