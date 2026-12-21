@@ -3,7 +3,7 @@ import SwiftUI
 /// The search panel (mobile/PLAN.md): glass rising from the keyboard over the
 /// page, which stays in view above it (tapping the page closes the panel). Chips above it pick where
 /// a search goes (the engine, Google's AI Mode, Agent find later); inside are the field, with voice
-/// search, and the suggestions, as many as fit.
+/// search, and the suggestions in a list of fixed height.
 struct SearchSheet: View {
     @Environment(Browser.self) private var browser
     let request: SearchRequest
@@ -212,9 +212,9 @@ private struct SuggestionRows: View {
     let typed: String
     let onPick: (Suggestion) -> Void
     let onFill: (Suggestion) -> Void
-    @State private var contentHeight: CGFloat = 0
-    /// Past this the list scrolls, so the page above always shows.
-    private let maximumHeight: CGFloat = 330
+    /// Always this tall, however many suggestions there are, so the panel holds still while they
+    /// change under the typing; more than fit scroll.
+    static let height: CGFloat = 290
 
     var body: some View {
         ScrollView {
@@ -223,12 +223,10 @@ private struct SuggestionRows: View {
                     row(item)
                 }
             }
-            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { contentHeight = $0 }
         }
-        .frame(height: min(contentHeight, maximumHeight))
+        .frame(height: Self.height, alignment: .top)
         .scrollBounceBehavior(.basedOnSize)
         .scrollDismissesKeyboard(.interactively)
-        .animation(.snappy(duration: 0.2), value: contentHeight)
     }
 
     private func row(_ item: Suggestion) -> some View {
