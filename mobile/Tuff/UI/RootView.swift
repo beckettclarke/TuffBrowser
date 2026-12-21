@@ -19,11 +19,16 @@ struct RootView: View {
 
     var body: some View {
         @Bindable var browser = browser
-        // The page stays exactly where it is while the search panel rises over it:
-        // shrinking it into a card moved everything on it, and cost the web view's layer a transform
-        // in every frame of the animation. (In a ZStack, which keeps to the safe area, so the status
-        // bar's height can be read below.)
-        ZStack { main }
+        // While the search panel is up, the page is cropped into a card behind it:
+        // it stays exactly where it is (shrinking it moved everything on it), and the crop is drawn
+        // over it, not a mask or a transform on the web view. (In a ZStack, which keeps to the safe
+        // area, so the status bar's height can be read below.)
+        ZStack {
+            main
+            PageCrop(amount: browser.searchShown ? 1 : 0, top: statusBarHeight)
+                .ignoresSafeArea()
+                .allowsHitTesting(false)
+        }
         .overlay {
             // It animates itself in and out (`Browser.searchShown`), so no transition.
             if let request = browser.search {
@@ -95,6 +100,43 @@ struct RootView: View {
         guard findAfterMenu else { return }
         findAfterMenu = false
         browser.selectedTab?.loadedWebView?.findInteraction?.presentFindNavigator(showingReplace: false)
+    }
+}
+
+/// The page cropped into a card while the search panel is up: dark around a rounded hole a little
+/// in from the sides with its top under the status bar, and the page a little dimmed. `amount` runs
+/// from 0 (nothing) to 1 and is animated with the panel.
+private struct PageCrop: View, Animatable {
+    var amount: CGFloat
+    let top: CGFloat
+
+    var animatableData: CGFloat {
+        get { amount }
+        set { amount = newValue }
+    }
+
+    /// Black in dark mode; grey in light, where the status bar's text stays dark.
+    private static let surround = Color(UIColor { $0.userInterfaceStyle == .dark ? .black : .systemGray3 })
+
+    var body: some View {
+        if amount > 0.001 {
+            GeometryReader { geometry in
+                let bounds = CGRect(origin: .zero, size: geometry.size)
+                let side = 12 * amount
+                let card = CGRect(x: side, y: top * amount, width: bounds.width - 2 * side,
+                                  height: bounds.height - top * amount + 60)
+                let corner = CGSize(width: 32 * amount, height: 32 * amount)
+                ZStack {
+                    Path(roundedRect: card, cornerSize: corner, style: .continuous)
+                        .fill(Color.black.opacity(0.16 * amount))
+                    Path { path in
+                        path.addRect(bounds)
+                        path.addRoundedRect(in: card, cornerSize: corner, style: .continuous)
+                    }
+                    .fill(Self.surround.opacity(amount), style: FillStyle(eoFill: true))
+                }
+            }
+        }
     }
 }
 

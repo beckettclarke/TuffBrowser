@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// The search panel (mobile/PLAN.md): frosted glass on the keyboard, over the
-/// page, which stays where it is (tapping it closes the panel). Inside are the field, with voice
+/// page, which stays where it is but is cropped into a card (`RootView`; tapping it closes the panel). Inside are the field, with voice
 /// search, and the suggestions in a list of fixed height.
 ///
 /// Opening, the bar itself rises with the keyboard and becomes the panel's top:
