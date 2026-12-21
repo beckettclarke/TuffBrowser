@@ -23,7 +23,6 @@ struct RootView: View {
             // presenter does. Its corners are covered, not masked: a mask over the web view would
             // cost an offscreen pass in every frame the page draws.
             main
-                .background(statusBarColor.ignoresSafeArea().animation(.easeOut(duration: 0.2), value: statusBarColor))
                 .overlay {
                     Color.black.opacity(searching ? 0.12 : 0)
                         .overlay {
@@ -62,21 +61,36 @@ struct RootView: View {
     private var main: some View {
         GeometryReader { geometry in
             let safeBottom = geometry.safeAreaInsets.bottom
-            ZStack(alignment: .bottom) {
-                PageArea(
-                    obscuredBottom: (browser.barCollapsed ? BarMetrics.collapsedHeight : BarMetrics.height + BarMetrics.bottomPadding) + safeBottom,
-                    minimumBottom: BarMetrics.collapsedHeight + safeBottom,
-                    maximumBottom: BarMetrics.height + BarMetrics.bottomPadding + safeBottom
-                )
-                .ignoresSafeArea(edges: .bottom)
-
-                BottomBar()
-                    .ignoresSafeArea(.keyboard)
+            VStack(spacing: 0) {
+                // The strip under the status bar is laid out as part of the page, not drawn as a
+                // background past its edge: while the page is a card behind the search panel, what's
+                // past the edge isn't drawn, and the strip went black until the panel had gone.
+                statusBarColor
+                    .frame(height: geometry.safeAreaInsets.top)
+                    .animation(.easeOut(duration: 0.2), value: statusBarColor)
+                pageAndBar(safeBottom: safeBottom)
             }
+            .ignoresSafeArea(edges: .top)
         }
+        // The page's own frame reaches the top of the screen, strip and all.
+        .ignoresSafeArea(edges: .top)
         // The keyboard (up with the search panel) mustn't shrink the page: the web view would be
         // told its viewport changed and lay the page out again in the middle of the animation.
         .ignoresSafeArea(.keyboard)
+    }
+
+    private func pageAndBar(safeBottom: CGFloat) -> some View {
+        ZStack(alignment: .bottom) {
+            PageArea(
+                obscuredBottom: (browser.barCollapsed ? BarMetrics.collapsedHeight : BarMetrics.height + BarMetrics.bottomPadding) + safeBottom,
+                minimumBottom: BarMetrics.collapsedHeight + safeBottom,
+                maximumBottom: BarMetrics.height + BarMetrics.bottomPadding + safeBottom
+            )
+            .ignoresSafeArea(edges: .bottom)
+
+            BottomBar()
+                .ignoresSafeArea(.keyboard)
+        }
     }
 
     /// Behind the page while it's a card: black in dark mode, grey in light, so the status bar
