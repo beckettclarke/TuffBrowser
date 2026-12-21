@@ -121,8 +121,12 @@ private struct PageCrop: View, Animatable {
             GeometryReader { geometry in
                 let bounds = CGRect(origin: .zero, size: geometry.size)
                 let side = 12 * amount
-                let card = CGRect(x: side, y: top * amount, width: bounds.width - 2 * side,
-                                  height: bounds.height - top * amount + 60)
+                // The top edge runs ahead of the rest: iOS colours the status bar's icons from
+                // what's behind them, a few frames late, so the black has to get under them early
+                // for them to turn white while the panel rises, not after.
+                let lead = 1 - (1 - amount) * (1 - amount)
+                let card = CGRect(x: side, y: top * lead, width: bounds.width - 2 * side,
+                                  height: bounds.height - top * lead + 60)
                 let corner = CGSize(width: 32 * amount, height: 32 * amount)
                 ZStack {
                     Path(roundedRect: card, cornerSize: corner, style: .continuous)
