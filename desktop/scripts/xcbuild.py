@@ -7,6 +7,7 @@
   --gen     runs `xcodegen generate` first, as a step of its own
   --tests   the run executes unit tests; progress also counts finished test cases
   --log     where the full xcodebuild output goes (default: build/<label>.log)
+  --root    the app's folder, with its project.yml (default: desktop/; mobile/ for the iPhone app)
 
 What the bar knows: Swift files compiled so far, out of the project's file count (or, once a full
 run has finished, out of what that run compiled), and the time the last full run took. Both are
@@ -110,9 +111,12 @@ def activity_for(task):
     return None
 
 
-def count_swift_files(tests):
+def count_swift_files(tests, root):
+    shared = sum(1 for _ in (ROOT / "shared" / "TuffKit").rglob("*.swift"))
+    if root != DESKTOP:
+        return shared + sum(1 for path in root.rglob("*.swift") if tests or "Tests" not in path.parts[len(root.parts)])
     folders = ["TuffBrowser", "Vendor"] + (["TuffBrowserTests"] if tests else [])
-    return sum(1 for folder in folders for _ in (DESKTOP / folder).rglob("*.swift"))
+    return shared + sum(1 for folder in folders for _ in (DESKTOP / folder).rglob("*.swift"))
 
 
 class Run:
@@ -122,7 +126,7 @@ class Run:
         self.start = time.time()
         self.lock = threading.Lock()
         self.history = load_history().get(self.label, {})
-        self.expected_files = max(count_swift_files(args.tests), int(self.history.get("files", 0)))
+        self.expected_files = max(count_swift_files(args.tests, args.root), int(self.history.get("files", 0)))
         self.expected_tests = int(self.history.get("tests", 0))
         self.expected_seconds = float(self.history.get("seconds", 0))
         self.files = 0
@@ -277,12 +281,12 @@ def restore_cursor():
         sys.stdout.flush()
 
 
-def generate_project():
+def generate_project(root):
     started = time.time()
     if not shutil.which("xcodegen"):
         print(f"  {red('✗')} xcodegen is missing (brew install xcodegen)")
         sys.exit(1)
-    result = subprocess.run(["xcodegen", "generate"], cwd=DESKTOP, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+    result = subprocess.run(["xcodegen", "generate"], cwd=root, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                             text=True)
     if result.returncode != 0:
         print(f"  {red('✗')} Generating the Xcode project failed\n")
@@ -319,21 +323,22 @@ def main():
     parser.add_argument("--gen", action="store_true")
     parser.add_argument("--tests", action="store_true")
     parser.add_argument("--log")
+    parser.add_argument("--root", type=lambda p: Path(p).resolve(), default=DESKTOP)
     parser.add_argument("command", nargs=argparse.REMAINDER)
     args = parser.parse_args()
     command = args.command[1:] if args.command[:1] == ["--"] else args.command
     if not command:
-        sys.exit("usage: xcbuild.py [--label L] [--gen] [--tests] [--log FILE] -- xcodebuild ...")
+        sys.exit("usage: xcbuild.py [--label L] [--gen] [--tests] [--log FILE] [--root DIR] -- xcodebuild ...")
 
     slug = re.sub(r"[^a-z0-9]+", "-", args.label.lower()).strip("-")
     log_path = Path(args.log) if args.log else ROOT / "build" / f"{slug}.log"
     log_path.parent.mkdir(parents=True, exist_ok=True)
-    os.chdir(DESKTOP)
+    os.chdir(args.root)
 
     total_start = time.time()
     print(f"\n  {bold('Tuff')} {dim('·')} {args.label}\n")
     if args.gen:
-        generate_project()
+        generate_project(args.root)
 
     run = Run(args)
     if TTY:
