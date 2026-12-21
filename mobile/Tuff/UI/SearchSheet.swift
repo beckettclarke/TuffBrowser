@@ -97,6 +97,11 @@ struct SearchSheet: View {
             // The keyboard went away by itself (dismissed on an iPad, say): so does the panel.
             if !now, browser.searchShown { browser.closeSearch() }
         }
+        .onChange(of: browser.searchShown) { _, shown in
+            // Closing takes the keyboard away through UIKit, at once; SwiftUI's idea of the focus
+            // is put right in the same moment, so the next search's request for it is a change.
+            if !shown { focused = false }
+        }
         .onChange(of: text) { _, new in suggestions.update(for: new, browser: browser) }
         .onChange(of: browser.recentSearches) {
             if text.isEmpty { suggestions.update(for: text, browser: browser) }
