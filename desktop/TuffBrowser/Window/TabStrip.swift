@@ -1807,8 +1807,13 @@ struct SidewaysStripFolder: View {
 
         return HStack(spacing: 5) {
             if (tint == nil || folder.icon != nil), !renaming {
-                FolderIcon(isOpen: folder.isOpen, size: 13, icon: folder.icon)
+                let glyph = FolderIcon(isOpen: folder.isOpen, size: 13, icon: folder.icon)
                     .allowsHitTesting(false)
+                if tint != nil {
+                    glyph.environment(\.colorScheme, isLightTint ? .light : .dark)
+                } else {
+                    glyph
+                }
             }
             if renaming {
                 InlineRenameField(

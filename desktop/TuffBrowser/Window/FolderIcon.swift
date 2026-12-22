@@ -5,8 +5,8 @@ import SwiftUI
 /// `.destinationOut` occlusion so the back plate never bleeds through the front flap, while
 /// adapting to light, dark, and tinted space surfaces.
 ///
-/// When `icon` is set to an SF Symbol name, renders that symbol instead (tinted with `tint` if
-/// provided, or inheriting the surrounding foreground style).
+/// When `icon` is set to an SF Symbol name, renders that symbol inside the front flap so it pivots
+/// and shears together with the cover as the folder opens and closes.
 struct FolderIcon: View {
     let isOpen: Bool
     var size: CGFloat = 16
@@ -14,21 +14,9 @@ struct FolderIcon: View {
     var icon: String? = nil
 
     var body: some View {
-        Group {
-            if let icon {
-                let symbol = Image(systemName: icon)
-                    .font(.system(size: size * 0.84, weight: .semibold))
-                if let tint {
-                    symbol.foregroundStyle(tint)
-                } else {
-                    symbol
-                }
-            } else {
-                AnimatedFolderGlyph(openProgress: isOpen ? 1 : 0, size: size, tint: tint)
-                    .animation(AppSettings.shared.animationsEnabled ? Self.spring : nil, value: isOpen)
-            }
-        }
-        .frame(width: size, height: size)
+        AnimatedFolderGlyph(openProgress: isOpen ? 1 : 0, size: size, tint: tint, icon: icon)
+            .frame(width: size, height: size)
+            .animation(AppSettings.shared.animationsEnabled ? Self.spring : nil, value: isOpen)
     }
 
     private static let spring = Animation.spring(response: 0.28, dampingFraction: 0.76)
@@ -44,7 +32,8 @@ struct FolderIconPicker: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack {
+            HStack(spacing: 6) {
+                FolderIcon(isOpen: false, size: 15, tint: folder.tintColor, icon: folder.icon)
                 Text("Folder Icon")
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(.secondary)
@@ -110,6 +99,7 @@ private struct AnimatedFolderGlyph: View, Animatable {
     var openProgress: CGFloat
     let size: CGFloat
     let tint: Color?
+    let icon: String?
 
     var animatableData: CGFloat {
         get { openProgress }
@@ -155,11 +145,14 @@ private struct AnimatedFolderGlyph: View, Animatable {
 
             // Subtle depth shading: translucent tint inside the back folder, and a contrasting
             // cover tint inside the front flap (deeper in dark mode, brighter in light mode).
+            // When a custom symbol sits inside the front flap, deepen the backing slightly so
+            // the glyph reads clearly at small sizes.
+            let hasIcon = icon != nil
             let backFillOpacity = (colorScheme == .dark ? 0.24 : 0.18) + 0.04 * tClamped
             let frontFillColor: Color = if let tint {
-                tint.opacity(colorScheme == .dark ? 0.34 : 0.26)
+                tint.opacity(colorScheme == .dark ? (hasIcon ? 0.14 : 0.34) : (hasIcon ? 0.12 : 0.26))
             } else {
-                colorScheme == .dark ? Color.black.opacity(0.55) : Color.white.opacity(0.65)
+                colorScheme == .dark ? Color.black.opacity(hasIcon ? 0.78 : 0.55) : Color.white.opacity(hasIcon ? 0.85 : 0.65)
             }
             let strokeShading: GraphicsContext.Shading = tint.map { .color($0) } ?? .foreground
 
@@ -179,10 +172,43 @@ private struct AnimatedFolderGlyph: View, Animatable {
                 layer.fill(frontPath, with: .color(.black))
                 layer.stroke(frontPath, with: .color(.black), style: stroke)
 
-                // 3. Front flap (cover fill + outline).
+                // 3. Front flap (cover fill + optional badge icon + outline).
                 layer.blendMode = .normal
+                if hasIcon, tint != nil {
+                    let backing = colorScheme == .dark ? Color.black.opacity(0.65) : Color.white.opacity(0.78)
+                    layer.fill(frontPath, with: .color(backing))
+                }
                 layer.fill(frontPath, with: .color(frontFillColor))
+                if hasIcon, let resolved = layer.resolveSymbol(id: "icon") {
+                    layer.drawLayer { badge in
+                        badge.clip(to: frontPath)
+                        let flapCenter = CGPoint(x: 0, y: -0.375).applying(frontTransform)
+                        badge.translateBy(x: flapCenter.x, y: flapCenter.y)
+                        badge.concatenate(CGAffineTransform(
+                            a: scaleX, b: 0,
+                            c: -0.35 * t * frontScaleY, d: frontScaleY,
+                            tx: 0, ty: 0
+                        ))
+                        badge.draw(resolved, at: .zero, anchor: .center)
+                    }
+                }
                 layer.stroke(frontPath, with: strokeShading, style: stroke)
+            }
+        } symbols: {
+            if let icon {
+                let symbol = Image(systemName: icon)
+                    .resizable()
+                    .scaledToFit()
+                    .font(.system(size: max(8, size * 0.58), weight: .bold))
+                    .frame(width: size * 0.60, height: size * 0.46)
+                Group {
+                    if let tint {
+                        symbol.foregroundStyle(tint)
+                    } else {
+                        symbol
+                    }
+                }
+                .tag("icon")
             }
         }
         .frame(width: size * 1.45, height: size * 1.25)
