@@ -72,8 +72,7 @@ final class BarPanelController: UIViewController {
     private let capsule = UIView()
     private let capsuleEdge = UIView()
     private let pull = UIPanGestureRecognizer()
-    private let plus = UIImageView(image: UIImage(systemName: "plus", withConfiguration:
-        UIImage.SymbolConfiguration(pointSize: 20, weight: .medium)))
+    private let plus = UIImageView(image: UIImage(named: "TuffLogo"))
     private lazy var field = host(SearchField(model: model))
     private lazy var list = host(SuggestionArea(model: model))
     private lazy var menuRow = host(NavigationRow())
