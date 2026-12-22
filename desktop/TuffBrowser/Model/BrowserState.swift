@@ -1469,6 +1469,27 @@ final class BrowserState {
         }
     }
 
+    /// Keeps only the first of tabs with the same ID. Sidebar sync used to add another copy of a
+    /// synced file: tab each time it ran, and the lists draw a repeated ID as an empty row.
+    private func dropRepeatedTabs() {
+        var seen = Set<UUID>()
+        func unique(_ items: [PinnedItem]) -> [PinnedItem] {
+            items.filter { item in
+                switch item {
+                case .tab(let tab): return seen.insert(tab.id).inserted
+                case .folder(let folder):
+                    folder.items = unique(folder.items)
+                    return true
+                }
+            }
+        }
+        for profile in profiles { profile.favorites = profile.favorites.filter { seen.insert($0.id).inserted } }
+        for space in spaces {
+            space.pinnedItems = unique(space.pinnedItems)
+            space.tabItems = unique(space.tabItems)
+        }
+    }
+
     /// Forgets split panes whose tabs have left their space (moved, or gone with a profile).
     func pruneSplits() {
         for space in spaces {
@@ -3349,6 +3370,7 @@ final class BrowserState {
             if spaces.isEmpty {
                 spaces = [Space(name: "Home", icon: "bookmark.fill", colorHex: Space.palette[0], profileID: fallbackProfileID)]
             }
+            dropRepeatedTabs()
             pruneSplits()
             currentSpaceIndex = max(0, min(snapshot.currentSpace, spaces.count - 1))
             sidebarVisible = snapshot.sidebarVisible

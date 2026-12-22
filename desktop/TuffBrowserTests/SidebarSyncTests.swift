@@ -42,6 +42,59 @@ final class SidebarSyncTests: XCTestCase {
         XCTAssertFalse(WindowSidebars(windows).sameLayout(as: combined))
     }
 
+    /// Zen syncs file: tabs, which Tuff never sends itself. Applying a sync used to add each one
+    /// again as "a tab sync can't carry", so every change from Zen left another copy.
+    @MainActor
+    func testSyncedFileTabsAreNotRepeated() {
+        let saved = AppSettings.shared.tabs
+        defer { AppSettings.shared.tabs = saved }
+        AppSettings.shared.tabs.unifiedTabArea = false
+        let personal = UUID()
+        let browser = BrowserState.makeWindow(from: .shared)
+        defer { browser.tearDownAll() }
+        browser.profiles = [Profile(id: personal, name: "Personal", icon: "person")]
+        let space = Space(name: "Home", icon: "bookmark.fill", colorHex: "#111827", profileID: personal)
+        let own = Tab(url: URL(string: "file:///Users/me/notes.html"), title: "Only here")
+        space.tabs = [own]
+        browser.spaces = [space]
+
+        func file(_ name: String) -> SidebarSnapshot.Tab {
+            .init(id: UUID(), url: "file:///C:/\(name).pdf", title: name, customTitle: nil)
+        }
+        let open = file("open"), pin = file("pin"), inFolder = file("folder"), favorite = file("favorite")
+        let folder = SidebarSnapshot.Folder(id: UUID(), name: "Folder", tabs: [inFolder])
+        let plan = SidebarSnapshot(
+            profiles: [.init(id: personal, name: "Personal", icon: "person", favorites: [favorite])],
+            spaces: [.init(id: space.id, name: "Home", icon: "bookmark.fill", colorHex: "#111827", profile: personal,
+                           pinned: [.tab(pin), .folder(folder)], tabs: [open])]
+        )
+        for _ in 0..<3 { browser.applySidebar(plan, includeTabs: true, icons: [:]) }
+        XCTAssertEqual(space.tabs.map(\.id), [own.id, open.id])
+        XCTAssertEqual(space.pinnedItems.map(\.id), [pin.id, folder.id])
+        XCTAssertEqual(space.folders.first?.items.map(\.id), [inFolder.id])
+        XCTAssertEqual(browser.profiles[0].favorites.map(\.id), [favorite.id])
+    }
+
+    /// Sessions saved with those copies in them lose them when they're read.
+    @MainActor
+    func testRestoringDropsRepeatedTabs() throws {
+        let saved = AppSettings.shared.tabs
+        defer { AppSettings.shared.tabs = saved }
+        AppSettings.shared.tabs.unifiedTabArea = false
+        let copy = #"{"tab": {"id": "00000000-0000-0000-0000-000000000002", "url": "file:///C:/a.pdf", "title": "A"}}"#
+        let other = #"{"tab": {"id": "00000000-0000-0000-0000-000000000003", "url": "https://b.example", "title": "B"}}"#
+        let json = Data("""
+        {"spaces": [{"id": "00000000-0000-0000-0000-000000000001", "name": "Home", "icon": "bookmark.fill",
+          "colorHex": "#111827", "pinned": [], "pinnedItems": [], "tabs": [],
+          "tabItems": [\(copy), \(copy), \(other), \(copy)]}],
+         "currentSpace": 0, "sidebarVisible": true}
+        """.utf8)
+        let browser = BrowserState.makeWindow(from: .shared)
+        defer { browser.tearDownAll() }
+        browser.restoreWindow(try JSONDecoder().decode(BrowserState.SessionSnapshot.self, from: json), keepOpenTabs: true)
+        XCTAssertEqual(browser.spaces[0].tabs.map(\.title), ["A", "B"])
+    }
+
     private func record(_ id: String, _ kind: String, _ data: [String: Any]) -> Record { ["id": id, "kind": kind, "data": data] }
 
     private func zenTab(_ id: String, _ url: String, space: String?, folder: String? = nil, essential: Bool = false, pinned: Bool = true, container: String? = nil) -> Record {

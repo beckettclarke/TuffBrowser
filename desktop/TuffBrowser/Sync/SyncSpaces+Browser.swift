@@ -187,11 +187,25 @@ extension BrowserState {
         let before = allTabs
         var pool: [UUID: Tab] = [:]
         for tab in before { pool[tab.id] = tab }
+        // Everything the plan places. Zen syncs pages Tuff doesn't send (file: addresses), so a tab
+        // can be in the plan and also look like one sync can't carry: it must not be put back too.
         var kept = Set<UUID>()
+        func notePlanned(_ items: [SidebarSnapshot.Item]) {
+            for item in items {
+                switch item {
+                case .tab(let tab): kept.insert(tab.id)
+                case .folder(let folder): notePlanned(folder.items)
+                }
+            }
+        }
+        for profile in plan.profiles { kept.formUnion(profile.favorites.map(\.id)) }
+        for space in plan.spaces {
+            notePlanned(space.pinned)
+            if includeTabs { kept.formUnion(space.tabs.map(\.id)) }
+        }
         var created: [Tab] = []
 
         func make(_ s: SidebarSnapshot.Tab, pinned: Bool) -> Tab {
-            kept.insert(s.id)
             let url = URL(string: s.url)
             if let tab = pool[s.id] {
                 if pinned {
@@ -223,7 +237,7 @@ extension BrowserState {
         func keeping(_ new: [Tab], from old: [Tab], pinned: Bool) -> [Tab] {
             var result = new
             for (index, tab) in old.enumerated() where syncTab(tab, pinned: pinned) == nil {
-                kept.insert(tab.id)
+                guard kept.insert(tab.id).inserted else { continue }
                 result.insert(tab, at: min(index, result.count))
             }
             return result
@@ -276,8 +290,7 @@ extension BrowserState {
                     }
                 }
                 for (index, item) in oldItems.enumerated() {
-                    guard let tab = item.tab, syncTab(tab, pinned: true) == nil else { continue }
-                    kept.insert(tab.id)
+                    guard let tab = item.tab, syncTab(tab, pinned: true) == nil, kept.insert(tab.id).inserted else { continue }
                     result.insert(item, at: min(index, result.count))
                 }
                 return result
