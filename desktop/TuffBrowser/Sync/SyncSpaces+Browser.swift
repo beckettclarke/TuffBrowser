@@ -187,7 +187,7 @@ extension BrowserState {
         let before = allTabs
         var pool: [UUID: Tab] = [:]
         for tab in before { pool[tab.id] = tab }
-        // Everything the plan places. Zen syncs pages Tuff doesn't send (file: addresses), so a tab
+        // Everything the plan places. Zen syncs pages Tuff doesn't send (about: addresses, say), so a tab
         // can be in the plan and also look like one sync can't carry: it must not be put back too.
         var kept = Set<UUID>()
         func notePlanned(_ items: [SidebarSnapshot.Item]) {

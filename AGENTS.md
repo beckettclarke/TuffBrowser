@@ -292,7 +292,7 @@ Examples:
   Zen workspaces are spaces, Essentials are favourites, containers are profiles by name (the synced profile
   has none). Like Zen, incoming changes win; local changes are found by diffing Tuff's projected records
   against their digests from the last sync (`Memory.local`), so lossy fields don't bounce back. Splits,
-  live folders and unpinned tabs (unless "Include open tabs") are passed along untouched. Never runs
+  live folders, another device's `file:` tabs and unpinned tabs (unless "Include open tabs") are passed along untouched. Never runs
   before the session is restored (an empty sidebar would delete everything).
 - Send Tab (`SendTab.swift`): the open-uri device command, Web Push encrypted (RFC 8291, tested against its
   example). Tuff polls `/account/device/commands` every two minutes; "Send to Device" is in the tab menu.

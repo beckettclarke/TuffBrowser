@@ -261,6 +261,60 @@ final class SidebarSyncTests: XCTestCase {
         XCTAssertFalse(sidebar.spaces.contains { $0.name == "Chemistry" })
     }
 
+    /// A PDF open in Zen on a PC can't open here: it isn't shown, and stays as it is on the server.
+    func testAnotherDevicesFilesAreIgnored() throws {
+        var sidebar = tuffSidebar(), server = zenServer(), memory = SidebarSync.Memory()
+        server["t-a"] = zenTab("t-a", "file:///C:/Users/me/Notes.pdf", space: "{home}")
+        server["t-ess"] = zenTab("t-ess", "FILE:///C:/Users/me/Essential.pdf", space: nil, essential: true)
+        server["t-open"] = zenTab("t-open", "file:///C:/Users/me/Open.pdf", space: "{home}", pinned: false)
+        let files = ["t-a", "t-ess", "t-open"]
+        let before = files.map { SidebarSync.digest(server[$0]) }
+        sync(&sidebar, server: &server, memory: &memory, last: nil)
+        let last = server
+        // Something of Tuff's changes too, so Home's order is sent.
+        sidebar.spaces[0].pinned.reverse()
+        let merge = sync(&sidebar, server: &server, memory: &memory, last: last)
+
+        XCTAssertEqual(sidebar.spaces[0].pinned.count, 2)
+        XCTAssertTrue(sidebar.profiles.allSatisfy(\.favorites.isEmpty))
+        XCTAssertEqual(files.map { SidebarSync.digest(server[$0]) }, before)
+        let children = try XCTUnwrap(SidebarSync.data(merge.uploads["{home}"].flatMap { $0 })?["children"] as? [String])
+        XCTAssertTrue(children.contains("t-a"), "Zen keeps its place in the list")
+
+        // With open tabs synced as well.
+        var openMemory = SidebarSync.Memory()
+        let plan = try XCTUnwrap(SidebarSync.plan(
+            zenServer().merging(["t-open": server["t-open"]!]) { $1 }, current: tuffSidebar(), memory: &openMemory,
+            changed: ["t-open"], options: .init(syncProfile: personal, includeTabs: true)
+        ))
+        XCTAssertTrue(plan.spaces.allSatisfy(\.tabs.isEmpty))
+    }
+
+    /// A synced tab that goes to a file in Zen keeps its web page here, without sending that page
+    /// back over the file, and follows Zen again once it's on the web.
+    func testATabThatGoesToAFileElsewhereStaysHere() throws {
+        var sidebar = tuffSidebar(), server = zenServer(), memory = SidebarSync.Memory()
+        sync(&sidebar, server: &server, memory: &memory, last: nil)
+        let id = try XCTUnwrap(memory.ids.first { $0.value == "t-lab" }?.key)
+        func lab() -> SidebarSnapshot.Tab? {
+            sidebar.spaces.flatMap(\.pinned).flatMap { item -> [SidebarSnapshot.Tab] in
+                if case .folder(let f) = item { f.allTabs } else { [] }
+            }.first { $0.id == id }
+        }
+
+        var last = server
+        server["t-lab"] = zenTab("t-lab", "file:///C:/lab.pdf", space: "{sci}", folder: "f1", container: "c1")
+        XCTAssertTrue(sync(&sidebar, server: &server, memory: &memory, last: last).uploads.isEmpty)
+        XCTAssertEqual(lab()?.url, "https://lab.example/")
+        last = server
+        XCTAssertTrue(sync(&sidebar, server: &server, memory: &memory, last: last).uploads.isEmpty)
+
+        last = server
+        server["t-lab"] = zenTab("t-lab", "https://lab.example/next", space: "{sci}", folder: "f1", container: "c1")
+        sync(&sidebar, server: &server, memory: &memory, last: last)
+        XCTAssertEqual(lab()?.url, "https://lab.example/next")
+    }
+
     /// Home's children keep Zen's split and unpinned tab (which Tuff doesn't show) in place.
     func testWhatTuffCantShowStaysInPlace() throws {
         var sidebar = tuffSidebar(), server = zenServer(), memory = SidebarSync.Memory()

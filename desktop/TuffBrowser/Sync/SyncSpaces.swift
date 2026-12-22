@@ -155,12 +155,18 @@ enum SidebarSync {
         return Data(SHA256.hash(data: json)).base64URL
     }
 
-    /// Records Tuff shows. Everything else (splits, unpinned tabs while those are off, kinds it
-    /// doesn't know) is only passed along.
+    /// A tab showing a file on the device it's open on (Zen syncs those), which no other device
+    /// can open.
+    static func isFilePage(_ record: Record?) -> Bool {
+        kind(record) == "tab" && (data(record)?["url"] as? String)?.lowercased().hasPrefix("file:") == true
+    }
+
+    /// Records Tuff shows. Everything else (splits, unpinned tabs while those are off, another
+    /// device's files, kinds it doesn't know) is only passed along.
     static func isManaged(_ record: Record?, includeTabs: Bool) -> Bool {
         switch kind(record) {
         case "space", "folder": true
-        case "tab": includeTabs || data(record)?["pinned"] as? Bool != false
+        case "tab": !isFilePage(record) && (includeTabs || data(record)?["pinned"] as? Bool != false)
         default: false
         }
     }
@@ -211,6 +217,11 @@ enum SidebarSync {
 
         func tab(_ tab: SidebarSnapshot.Tab, profile owner: UUID, space: String?, folder: String?, essential: Bool, pinned: Bool) -> String {
             let rid = id(tab.id) { "\(stamp)-\(UUID().uuidString.lowercased())" }
+            // Showing a file on the other device now: that device's to change, so left as it is.
+            if let record = remote[rid], isFilePage(record) {
+                out[rid] = record
+                return rid
+            }
             let old = template(rid)
             var d = old ?? [:]
             let oldURL = string(old?["url"])
@@ -521,7 +532,7 @@ enum SidebarSync {
 
         func tab(_ rid: String) -> SidebarSnapshot.Tab {
             let r = d(rid), id = uuid(rid)
-            if let mine = currentTabs[id], !changed.contains(rid) { return mine }
+            if let mine = currentTabs[id], !changed.contains(rid) || isFilePage(merged[rid]) { return mine }
             let mine = currentTabs[id]
             let label = string(r["staticLabel"])
             return SidebarSnapshot.Tab(id: id, url: string(r["url"]) ?? mine?.url ?? "", title: string(r["title"]) ?? mine?.title ?? "", customTitle: label)
@@ -574,6 +585,9 @@ enum SidebarSync {
         for rid in ids("tab") {
             let r = d(rid)
             guard string(r["url"]) != nil else { continue }
+            // Another device's file isn't shown. A tab that was on a web page here before it went
+            // to a file there stays on that page.
+            if isFilePage(merged[rid]), reverse[rid].flatMap({ currentTabs[$0] }) == nil { continue }
             if r["essential"] as? Bool == true {
                 favoritesOf[profile(ofContainer: r["containerGuid"]), default: []].append(rid)
             } else if r["pinned"] as? Bool == false {
