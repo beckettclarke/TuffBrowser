@@ -35,6 +35,8 @@ struct PageMenu: View {
                     .offset(y: pull)
                     // Further than the panel is tall, home indicator and all.
                     .transition(.offset(y: 480))
+                    // Kept over the dimming while both go away, which SwiftUI otherwise puts on top.
+                    .zIndex(1)
                     .onAppear {
                         pull = 0
                         editing = false
