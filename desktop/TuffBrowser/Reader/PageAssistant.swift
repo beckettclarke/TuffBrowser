@@ -188,7 +188,7 @@ struct PageAssistantCard: View {
                 VStack(alignment: .leading, spacing: 1) {
                     Text("Page Summary")
                         .font(.system(size: 13, weight: .semibold))
-                    Text("On-device · Nothing leaves your Mac")
+                    Text("Apple Intelligence")
                         .font(.system(size: 10.5))
                         .foregroundStyle(.primary.opacity(0.5))
                 }
