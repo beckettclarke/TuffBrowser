@@ -1,57 +1,152 @@
 import SwiftUI
 
 /// The page menu (^), from the left sketch in mobile/PLAN.md: getting around, what to do with the
-/// page, and how this site is shown. Reader, Translate, Pin, Bookmark and the blocking switches
-/// join it in later steps.
+/// page, and how this site is shown.
+///
+/// A panel of Tuff's own, edge to edge at the bottom like the search panel, not a system sheet: iOS 26
+/// floats a short sheet as clear glass over the dimmed page, which came out a muddy grey, and glass
+/// buttons on it had nothing to stand out from. The surface is the bar's (`BarBackdrop`), opaque.
+///
+/// Reader, Translate, Pin and the two blocking switches hold their places, dimmed, until the features
+/// behind them are built (steps 3, 4 and 10 of the plan): give a tile or switch an action to turn it on.
 struct PageMenu: View {
     @Environment(Browser.self) private var browser
-    let onFind: () -> Void
+    @State private var editing = false
+    /// How far the panel has been pulled down.
+    @State private var pull: CGFloat = 0
+    @GestureState private var pulling = false
 
     var body: some View {
-        if let tab = browser.selectedTab {
-            VStack(spacing: 18) {
-                NavigationRow(tab: tab)
-                HStack(alignment: .top, spacing: 0) {
-                    ActionTile(title: "Find", symbol: "doc.text.magnifyingglass") {
-                        Haptics.tap()
-                        onFind()
+        ZStack(alignment: .bottom) {
+            if browser.showsPageMenu, let tab = browser.selectedTab {
+                Color.black.opacity(0.25)
+                    .ignoresSafeArea()
+                    .onTapGesture {
+                        Haptics.select()
+                        close()
                     }
-                    ActionTile(title: "Copy Link", symbol: "link") {
-                        Haptics.success()
-                        UIPasteboard.general.url = tab.url
-                        browser.showsPageMenu = false
+                    .accessibilityLabel("Close Page Menu")
+                    .accessibilityAddTraits(.isButton)
+                    .transition(.opacity)
+                panel(tab)
+                    .offset(y: pull)
+                    // Further than the panel is tall, home indicator and all.
+                    .transition(.offset(y: 480))
+                    .onAppear {
+                        pull = 0
+                        editing = false
                     }
-                    if let url = tab.url {
-                        ShareLink(item: url) { TileLabel(title: "Share", symbol: "square.and.arrow.up") }
-                            .buttonStyle(.plain)
-                            .frame(maxWidth: .infinity)
-                    }
-                }
-                HStack(spacing: 10) {
-                    DesktopSwitch(tab: tab)
-                    ZoomControl(tab: tab)
-                }
             }
-            .padding(.horizontal, 18)
-            .padding(.top, 22)
-            .presentationDetents([.height(330)])
-            .presentationDragIndicator(.visible)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+        .animation(.spring(duration: 0.32, bounce: 0), value: browser.showsPageMenu)
+        // The tab went away or another took its place (a pop-up): the menu was for the old one.
+        .onChange(of: browser.selectedID) { close() }
+        .onChange(of: pulling) { _, now in
+            // Let go, or taken over by iOS (which ends the gesture without a word).
+            if !now, browser.showsPageMenu { withAnimation(.snappy) { pull = 0 } }
+        }
+    }
+
+    private func close() {
+        browser.showsPageMenu = false
+    }
+
+    private func panel(_ tab: WebTab) -> some View {
+        VStack(spacing: 16) {
+            NavigationRow(tab: tab, editing: $editing)
+            // While the address is edited the keyboard is up, and there's no room for the rest.
+            if !editing {
+                tiles(tab)
+                options(tab)
+            }
+        }
+        .frame(maxWidth: 520)
+        .padding(.horizontal, 16)
+        .padding(.top, 16)
+        .padding(.bottom, 12)
+        .frame(maxWidth: .infinity)
+        .background {
+            BarBackdrop()
+                .clipShape(UnevenRoundedRectangle(topLeadingRadius: 36, topTrailingRadius: 36, style: .continuous))
+                .ignoresSafeArea(edges: .bottom)
+        }
+        .contentShape(Rectangle())
+        .highPriorityGesture(pullDown, including: editing ? .subviews : .all)
+        .accessibilityElement(children: .contain)
+        .accessibilityAddTraits(.isModal)
+        .accessibilityAction(.escape) { close() }
+    }
+
+    private var pullDown: some Gesture {
+        DragGesture(minimumDistance: 12, coordinateSpace: .global)
+            .updating($pulling) { _, state, _ in state = true }
+            .onChanged { pull = max(0, $0.translation.height) }
+            .onEnded { value in
+                guard value.translation.height > 90 || value.predictedEndTranslation.height > 220 else { return }
+                Haptics.select()
+                close()
+            }
+    }
+
+    private func tiles(_ tab: WebTab) -> some View {
+        HStack(alignment: .top, spacing: 10) {
+            ActionTile(title: "Find", symbol: "doc.text.magnifyingglass") {
+                close()
+                tab.loadedWebView?.findInteraction?.presentFindNavigator(showingReplace: false)
+            }
+            ActionTile(title: "Reader", symbol: "doc.plaintext")
+            ActionTile(title: "Translate", symbol: "translate")
+            ActionTile(title: "Pin", symbol: "pin")
+            if let url = tab.url {
+                ShareLink(item: url) { TileLabel(title: "Share", symbol: "square.and.arrow.up") }
+                    .buttonStyle(PressScale())
+            }
+        }
+    }
+
+    private func options(_ tab: WebTab) -> some View {
+        Grid(horizontalSpacing: 10, verticalSpacing: 10) {
+            GridRow {
+                let desktop = SiteOptions.shared.wantsDesktop(tab.url)
+                OptionSwitch(title: "Desktop", symbol: "laptopcomputer", on: desktop) {
+                    SiteOptions.shared.setDesktop(!desktop, for: tab.url)
+                    tab.reloadFromOrigin()
+                }
+                ZoomControl(tab: tab)
+            }
+            GridRow {
+                OptionSwitch(title: "Adblock", symbol: "shield")
+                OptionSwitch(title: "Block Trackers", symbol: "eyeglasses")
+            }
         }
     }
 }
 
-/// Back, forward, the page and its site, reload. Tapping the page makes the row its address, all
+private extension View {
+    /// The menu's buttons: a faint fill, no edge.
+    func menuControl(in shape: some Shape) -> some View {
+        background(Color.primary.opacity(0.07), in: shape).contentShape(shape)
+    }
+}
+
+private let controlShape = RoundedRectangle(cornerRadius: 18, style: .continuous)
+
+/// Back, forward, the page, copy its link, reload. Tapping the page makes the row its address, all
 /// of it selected, to edit or replace (the search panel always starts empty, for a new tab).
 private struct NavigationRow: View {
     @Environment(Browser.self) private var browser
     let tab: WebTab
-    @State private var editing = false
+    @Binding var editing: Bool
     @State private var address = ""
     @State private var selection: TextSelection?
+    /// Counts the copies: each shows a tick for a moment.
+    @State private var copies = 0
+    @State private var justCopied = false
     @FocusState private var focused: Bool
 
     var body: some View {
-        HStack(spacing: 4) {
+        HStack(spacing: 0) {
             if editing {
                 addressField
             } else {
@@ -61,33 +156,45 @@ private struct NavigationRow: View {
                     .buttonStyle(.plain)
                     .accessibilityLabel("Address, \(tab.url?.absoluteString ?? "")")
                     .accessibilityHint("Edit")
+                roundButton(justCopied ? "checkmark" : "link", label: "Copy Link", enabled: tab.url != nil,
+                            haptic: Haptics.success, action: copyLink)
+                    .contentTransition(.symbolEffect(.replace))
                 roundButton(tab.isLoading ? "xmark" : "arrow.clockwise", label: tab.isLoading ? "Stop" : "Reload", enabled: true) {
                     tab.reloadOrStop()
                 }
             }
         }
-        .padding(6)
-        .glassEffect(.regular, in: .capsule)
+        .padding(.horizontal, 6)
+        .frame(height: 50)
+        .menuControl(in: Capsule())
         .animation(.snappy(duration: 0.2), value: editing)
+        .task(id: copies) {
+            guard copies > 0 else { return }
+            justCopied = true
+            try? await Task.sleep(for: .seconds(1.2))
+            if !Task.isCancelled { justCopied = false }
+        }
     }
 
+    /// The search on a results page, the site anywhere else.
     private var pageLabel: some View {
-        VStack(spacing: 1) {
-            Text(tab.displayTitle)
-                .font(.system(size: 15, weight: .semibold))
-                .lineLimit(1)
-            HStack(spacing: 4) {
-                if tab.isSecure {
-                    Image(systemName: "lock.fill").font(.system(size: 9, weight: .semibold))
-                }
-                Text(tab.url?.displayHost ?? "")
-                    .lineLimit(1)
+        HStack(spacing: 5) {
+            if tab.isSecure {
+                Image(systemName: "lock.fill")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(.secondary)
             }
-            .font(.system(size: 12))
-            .foregroundStyle(.secondary)
+            Text(tab.url.map { SuggestionList.searchQuery(in: $0) ?? $0.displayHost } ?? tab.displayTitle)
+                .font(.system(size: 16, weight: .medium))
+                .lineLimit(1)
         }
         .frame(maxWidth: .infinity, minHeight: 44)
         .contentShape(Rectangle())
+    }
+
+    private func copyLink() {
+        UIPasteboard.general.url = tab.url
+        copies += 1
     }
 
     private var addressField: some View {
@@ -108,7 +215,8 @@ private struct NavigationRow: View {
         // Focused once it's on screen; losing focus (the keyboard dismissed) ends the edit.
         .onAppear { focused = true }
         .onChange(of: focused) { _, now in
-            if !now { stopEditing() }
+            // Not while the menu is closing: the rest of it would come back on the way down.
+            if !now, browser.showsPageMenu { stopEditing() }
         }
     }
 
@@ -124,32 +232,39 @@ private struct NavigationRow: View {
         editing = false
     }
 
-    private func roundButton(_ symbol: String, label: String, enabled: Bool, action: @escaping () -> Void) -> some View {
+    private func roundButton(_ symbol: String, label: String, enabled: Bool,
+                             haptic: @escaping @MainActor () -> Void = Haptics.tap, action: @escaping () -> Void) -> some View {
         Button {
-            Haptics.tap()
+            haptic()
             action()
         } label: {
             Image(systemName: symbol)
                 .font(.system(size: 17, weight: .semibold))
-                .frame(width: 44, height: 44)
+                .frame(width: 42, height: 44)
                 .contentShape(Circle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(PressScale())
         .disabled(!enabled)
         .opacity(enabled ? 1 : 0.3)
         .accessibilityLabel(label)
     }
 }
 
+/// A square button with its name under it. Without an action it's a feature still to come: dimmed.
 private struct ActionTile: View {
     let title: String
     let symbol: String
-    let action: () -> Void
+    var action: (() -> Void)?
 
     var body: some View {
-        Button(action: action) { TileLabel(title: title, symbol: symbol) }
-            .buttonStyle(.plain)
-            .frame(maxWidth: .infinity)
+        Button {
+            Haptics.tap()
+            action?()
+        } label: {
+            TileLabel(title: title, symbol: symbol)
+        }
+        .buttonStyle(PressScale())
+        .modifier(ComingSoon(active: action == nil))
     }
 }
 
@@ -160,76 +275,126 @@ private struct TileLabel: View {
     var body: some View {
         VStack(spacing: 6) {
             Image(systemName: symbol)
-                .font(.system(size: 21, weight: .medium))
-                .frame(width: 58, height: 58)
-                .glassEffect(.regular.interactive(), in: .rect(cornerRadius: 16))
+                .font(.system(size: 22, weight: .medium))
+                .frame(maxWidth: .infinity)
+                .frame(height: 62)
+                .menuControl(in: controlShape)
             Text(title)
                 .font(.system(size: 12, weight: .medium))
                 .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
         }
+        .contentShape(Rectangle())
     }
 }
 
-/// Asks this site for its desktop version (remembered per site).
-private struct DesktopSwitch: View {
-    let tab: WebTab
-    @State private var on = false
+/// A choice for this site, on or off, ticked in a circle; the whole of it takes the tap. Without an
+/// action it's a feature still to come: dimmed.
+private struct OptionSwitch: View {
+    let title: String
+    let symbol: String
+    var on = false
+    var action: (() -> Void)?
 
     var body: some View {
-        Toggle(isOn: $on) {
-            Label("Desktop", systemImage: "desktopcomputer")
-                .font(.system(size: 15, weight: .semibold))
-        }
-        .padding(.horizontal, 14)
-        .frame(height: 50)
-        .glassEffect(.regular, in: .rect(cornerRadius: 16))
-        .onAppear { on = SiteOptions.shared.wantsDesktop(tab.url) }
-        .onChange(of: on) { _, new in
-            guard new != SiteOptions.shared.wantsDesktop(tab.url) else { return }
+        Button {
             Haptics.select()
-            SiteOptions.shared.setDesktop(new, for: tab.url)
-            tab.reloadFromOrigin()
+            action?()
+        } label: {
+            HStack(spacing: 5) {
+                // On a narrow screen the name matters more than the icon.
+                ViewThatFits(in: .horizontal) {
+                    withIcon(textSize: 14)
+                    withIcon(textSize: 13)
+                    name(size: 14).minimumScaleFactor(0.65)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                Image(systemName: on ? "checkmark.circle.fill" : "circle")
+                    .font(.system(size: 21))
+                    .foregroundStyle(on ? AnyShapeStyle(Color.accentColor) : AnyShapeStyle(.tertiary))
+                    .contentTransition(.symbolEffect(.replace))
+            }
+            .padding(.horizontal, 10)
+            .frame(height: 50)
+            .menuControl(in: controlShape)
         }
+        .buttonStyle(PressScale(scale: 0.97))
+        .accessibilityAddTraits(.isToggle)
+        .accessibilityValue(on ? "On" : "Off")
+        .modifier(ComingSoon(active: action == nil))
+    }
+
+    private func withIcon(textSize: CGFloat) -> some View {
+        HStack(spacing: 5) {
+            Image(systemName: symbol)
+                .font(.system(size: 13, weight: .medium))
+                .frame(width: 22)
+            name(size: textSize)
+        }
+    }
+
+    private func name(size: CGFloat) -> some View {
+        Text(title)
+            .font(.system(size: size, weight: .medium))
+            .lineLimit(1)
+    }
+}
+
+private struct ComingSoon: ViewModifier {
+    let active: Bool
+
+    func body(content: Content) -> some View {
+        content
+            .disabled(active)
+            .opacity(active ? 0.35 : 1)
+            .accessibilityHint(active ? "Coming soon" : "")
     }
 }
 
 /// This site's zoom, a step at a time (remembered per site).
 private struct ZoomControl: View {
     let tab: WebTab
-    @State private var zoom = 1.0
 
     var body: some View {
         HStack(spacing: 0) {
-            Label {
-                Text(zoom, format: .percent.precision(.fractionLength(0)))
-                    .monospacedDigit()
-            } icon: {
-                Image(systemName: "magnifyingglass")
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 6) {
+                    Image(systemName: "magnifyingglass")
+                    percent
+                }
+                percent.minimumScaleFactor(0.65)
             }
-            .font(.system(size: 15, weight: .semibold))
+            .font(.system(size: 14, weight: .medium))
+            .padding(.horizontal, 6)
             .frame(maxWidth: .infinity)
-            Divider().frame(height: 26)
+            Divider().frame(height: 24)
             step("minus", zoomIn: false)
-            Divider().frame(height: 26)
+            Divider().frame(height: 24)
             step("plus", zoomIn: true)
         }
         .frame(height: 50)
-        .glassEffect(.regular, in: .rect(cornerRadius: 16))
-        .onAppear { zoom = SiteOptions.shared.zoom(for: tab.url) }
+        .menuControl(in: controlShape)
+    }
+
+    private var percent: some View {
+        Text(SiteOptions.shared.zoom(for: tab.url), format: .percent.precision(.fractionLength(0)))
+            .monospacedDigit()
+            .lineLimit(1)
     }
 
     private func step(_ symbol: String, zoomIn: Bool) -> some View {
         Button {
             Haptics.select()
-            zoom = SiteOptions.shared.stepZoom(for: tab.url, in: zoomIn)
+            _ = SiteOptions.shared.stepZoom(for: tab.url, in: zoomIn)
             tab.applyZoom()
         } label: {
             Image(systemName: symbol)
-                .font(.system(size: 15, weight: .bold))
-                .frame(width: 44, height: 50)
+                .font(.system(size: 15, weight: .semibold))
+                .frame(width: 42, height: 50)
                 .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(PressScale())
         .accessibilityLabel(zoomIn ? "Zoom In" : "Zoom Out")
     }
 }

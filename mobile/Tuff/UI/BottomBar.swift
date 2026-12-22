@@ -244,9 +244,11 @@ private extension View {
 
 /// Shrinks a button a little while it's held.
 struct PressScale: ButtonStyle {
+    var scale: CGFloat = 0.9
+
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .scaleEffect(configuration.isPressed ? 0.9 : 1)
+            .scaleEffect(configuration.isPressed ? scale : 1)
             .animation(.snappy(duration: 0.18), value: configuration.isPressed)
     }
 }

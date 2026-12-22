@@ -7,11 +7,9 @@ enum BarMetrics {
     static let collapsedHeight: CGFloat = 26
 }
 
-/// The page, the bottom bar under it, and the sheets that open over both.
+/// The page, the bottom bar under it, and the panels that open over both.
 struct RootView: View {
     @Environment(Browser.self) private var browser
-    /// Find was picked in the page menu: shown once the menu has gone, or it would sit under it.
-    @State private var findAfterMenu = false
     @State private var lastStripColor: UIColor?
     /// The status bar's height, read where the safe area is still in force (inside the page's own
     /// frame, which reaches over it, the safe area reads as zero).
@@ -39,16 +37,11 @@ struct RootView: View {
                 .allowsHitTesting(browser.search != nil)
                 .accessibilityHidden(browser.search == nil)
         }
+        .overlay { PageMenu() }
         .animation(.snappy(duration: 0.25), value: browser.barCollapsed)
         .onGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.top } action: { statusBarHeight = $0 }
         .onChange(of: browser.selectedTab?.topColor) { _, color in
             if let color { lastStripColor = color }
-        }
-        .sheet(isPresented: $browser.showsPageMenu, onDismiss: showFindIfAsked) {
-            PageMenu(onFind: {
-                findAfterMenu = true
-                browser.showsPageMenu = false
-            })
         }
         .fullScreenCover(isPresented: $browser.showsTabs) {
             TabGrid()
@@ -97,12 +90,6 @@ struct RootView: View {
     private var statusBarColor: Color {
         if let color = browser.selectedTab?.topColor ?? lastStripColor { return Color(color) }
         return Color(.systemBackground)
-    }
-
-    private func showFindIfAsked() {
-        guard findAfterMenu else { return }
-        findAfterMenu = false
-        browser.selectedTab?.loadedWebView?.findInteraction?.presentFindNavigator(showingReplace: false)
     }
 }
 
