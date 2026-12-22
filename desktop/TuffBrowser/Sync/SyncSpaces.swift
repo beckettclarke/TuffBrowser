@@ -15,17 +15,20 @@ struct SidebarSnapshot: Equatable {
     struct Folder: Equatable {
         var id: UUID
         var name: String
+        var icon: String?
         var items: [Item]
 
-        init(id: UUID, name: String, items: [Item]) {
+        init(id: UUID, name: String, icon: String? = nil, items: [Item]) {
             self.id = id
             self.name = name
+            self.icon = icon
             self.items = items
         }
 
-        init(id: UUID, name: String, tabs: [Tab]) {
+        init(id: UUID, name: String, icon: String? = nil, tabs: [Tab]) {
             self.id = id
             self.name = name
+            self.icon = icon
             self.items = tabs.map(Item.tab)
         }
 
@@ -247,6 +250,13 @@ enum SidebarSync {
                     var d = old ?? [:]
                     d["folderId"] = fid
                     d["name"] = folder.name
+                    if let icon = folder.icon {
+                        if old == nil || memory.appearance["\(fid).icon"] != icon, let zen = ZenIcons.zen(forSymbol: icon) {
+                            d["icon"] = zen
+                        }
+                    } else if let prev = memory.appearance["\(fid).icon"], !prev.isEmpty {
+                        d["icon"] = NSNull()
+                    }
                     if d["icon"] == nil { d["icon"] = NSNull() }
                     d["workspaceUuid"] = sid
                     d["parentFolderId"] = parentFolderID.map { $0 as Any } ?? NSNull()
@@ -317,13 +327,24 @@ enum SidebarSync {
         return out
     }
 
-    /// Notes each space's icon and colour as synced (see `Memory.appearance`).
+    /// Notes each space's icon and colour (and each folder's icon) as synced (see `Memory.appearance`).
     static func remember(_ sidebar: SidebarSnapshot, in memory: inout Memory) {
         var appearance: [String: String] = [:]
+        func rememberItems(_ items: [SidebarSnapshot.Item]) {
+            for item in items {
+                guard case .folder(let folder) = item else { continue }
+                if let fid = memory.ids[folder.id] {
+                    appearance["\(fid).icon"] = folder.icon ?? ""
+                }
+                rememberItems(folder.items)
+            }
+        }
         for space in sidebar.spaces {
-            guard let sid = memory.ids[space.id] else { continue }
-            appearance["\(sid).icon"] = space.icon
-            appearance["\(sid).color"] = space.colorHex
+            if let sid = memory.ids[space.id] {
+                appearance["\(sid).icon"] = space.icon
+                appearance["\(sid).color"] = space.colorHex
+            }
+            rememberItems(space.pinned)
         }
         memory.appearance = appearance
     }
@@ -575,14 +596,24 @@ enum SidebarSync {
         func buildFolder(_ fid: String) -> SidebarSnapshot.Folder {
             let r = d(fid), id = uuid(fid)
             let mine = currentFolders[id]
-            let name = mine != nil && !changed.contains(fid) ? mine!.name : string(r["name"]) ?? mine?.name ?? "Folder"
+            let fresh = mine == nil || changed.contains(fid)
+            let name = fresh ? string(r["name"]) ?? mine?.name ?? "Folder" : mine!.name
+            let icon: String? = if fresh {
+                if let raw = string(r["icon"]) {
+                    ZenIcons.symbol(forZen: raw) ?? mine?.icon
+                } else {
+                    (mine?.icon.flatMap(ZenIcons.zen(forSymbol:)) == nil) ? mine?.icon : nil
+                }
+            } else {
+                mine?.icon
+            }
             let directTabs = Set(tabsIn[fid] ?? [])
             let directSubs = Set(subfolders[fid] ?? [])
             // `parent(of:)` leaves no loops, so this ends however deep folders are nested.
             let items: [SidebarSnapshot.Item] = arrange(Array(directTabs.union(directSubs)), by: r["children"]).map { child in
                 directTabs.contains(child) ? .tab(tab(child)) : .folder(buildFolder(child))
             }
-            return SidebarSnapshot.Folder(id: id, name: name, items: items)
+            return SidebarSnapshot.Folder(id: id, name: name, icon: icon, items: items)
         }
 
         var spaces: [SidebarSnapshot.Space] = []
@@ -627,7 +658,7 @@ enum SidebarSync {
 enum ZenIcons {
     private static let selectable = "chrome://browser/skin/zen-icons/selectable/"
 
-    /// Tuff's space symbols and Zen's icons that mean the same.
+    /// Tuff's space and folder symbols and Zen's icons that mean the same.
     private static let pairs: [(symbol: String, zen: String)] = [
         ("bookmark.fill", "bookmark"), ("flask.fill", "flask"), ("book.fill", "book"), ("briefcase.fill", "briefcase"),
         ("gamecontroller.fill", "game-controller"), ("music.note", "music"), ("star.fill", "star"), ("heart.fill", "heart"),
@@ -635,19 +666,22 @@ enum ZenIcons {
         ("globe", "globe"), ("leaf.fill", "leaf"), ("moon.fill", "moon"), ("bolt.fill", "lightning"), ("film.fill", "video"),
         ("terminal.fill", "terminal"), ("airplane", "airplane"), ("camera.fill", "image"), ("cup.and.saucer.fill", "cafe"),
         ("dumbbell.fill", "weight"), ("sparkles", "tada"),
+        ("flame.fill", "flame"), ("doc.fill", "page"), ("tray.fill", "inbox"),
+        ("wrench.and.screwdriver.fill", "construct"), ("envelope.fill", "mail"), ("bubble.left.fill", "chat"),
+        ("person.2.fill", "people"), ("creditcard.fill", "card"), ("map.fill", "map"), ("lock.fill", "lock-closed"),
     ]
 
     /// Zen icons with a close symbol but none of Tuff's own.
     private static let extra: [String: String] = [
-        "bed": "bed.double.fill", "bell": "bell.fill", "bug": "ladybug.fill", "call": "phone.fill", "card": "creditcard.fill",
-        "chat": "bubble.left.fill", "checkbox": "checkmark.square.fill", "circle": "circle.fill", "cloud": "cloud.fill",
-        "code": "chevron.left.forwardslash.chevron.right", "coins": "dollarsign.circle.fill", "construct": "wrench.and.screwdriver.fill",
-        "cutlery": "fork.knife", "eye": "eye.fill", "fish": "fish.fill", "flag": "flag.fill", "flame": "flame.fill",
+        "bed": "bed.double.fill", "bell": "bell.fill", "bug": "ladybug.fill", "call": "phone.fill",
+        "checkbox": "checkmark.square.fill", "circle": "circle.fill", "cloud": "cloud.fill",
+        "code": "chevron.left.forwardslash.chevron.right", "coins": "dollarsign.circle.fill",
+        "cutlery": "fork.knife", "eye": "eye.fill", "fish": "fish.fill", "flag": "flag.fill",
         "folder": "folder.fill", "globe-1": "globe", "grid-2x2": "square.grid.2x2.fill", "grid-3x3": "square.grid.3x3.fill",
-        "inbox": "tray.fill", "key": "key.fill", "location": "location.fill", "lock-closed": "lock.fill",
-        "logo-github": "chevron.left.forwardslash.chevron.right", "logo-usd": "dollarsign.circle.fill", "mail": "envelope.fill",
-        "map": "map.fill", "megaphone": "megaphone.fill", "navigate": "location.north.fill", "page": "doc.fill",
-        "palette": "paintpalette.fill", "paw": "pawprint.fill", "people": "person.2.fill", "pizza": "fork.knife",
+        "key": "key.fill", "location": "location.fill",
+        "logo-github": "chevron.left.forwardslash.chevron.right", "logo-usd": "dollarsign.circle.fill",
+        "megaphone": "megaphone.fill", "navigate": "location.north.fill",
+        "palette": "paintpalette.fill", "paw": "pawprint.fill", "pizza": "fork.knife",
         "fast-food": "fork.knife", "planet": "globe.americas.fill", "present": "gift.fill", "shirt": "tshirt.fill",
         "square": "square.fill", "squares": "square.on.square.fill", "star-1": "star.fill", "stats-chart": "chart.bar.fill",
         "sun": "sun.max.fill", "ticket": "ticket.fill", "time": "clock.fill", "trash": "trash.fill", "triangle": "triangle.fill",

@@ -32,10 +32,23 @@ final class Folder: Identifiable {
         return colorOptions.first { $0.name == name }?.color
     }
 
+    /// Curated SF Symbols offered in the folder icon picker (paired with the default folder cell
+    /// to form a 6×6 grid).
+    static let icons: [String] = [
+        "star.fill", "heart.fill", "bookmark.fill", "bolt.fill", "sparkles", "flame.fill",
+        "house.fill", "briefcase.fill", "graduationcap.fill", "book.fill", "doc.fill", "tray.fill",
+        "terminal.fill", "hammer.fill", "wrench.and.screwdriver.fill", "flask.fill", "lightbulb.fill", "paintbrush.fill",
+        "globe", "envelope.fill", "bubble.left.fill", "person.2.fill", "newspaper.fill", "calendar",
+        "cart.fill", "creditcard.fill", "airplane", "map.fill", "cup.and.saucer.fill", "leaf.fill",
+        "music.note", "film.fill", "camera.fill", "gamecontroller.fill", "lock.fill",
+    ]
+
     let id: UUID
     var name: String
     var isOpen: Bool
     var color: String?
+    /// Optional SF Symbol name overriding the default animated folder glyph.
+    var icon: String?
     /// Ordered entries inside this folder: direct tabs and nested subfolders, mixed freely.
     var items: [PinnedItem] = []
 
@@ -72,11 +85,12 @@ final class Folder: Identifiable {
 
     var tintColor: Color? { Self.tintColor(for: color) }
 
-    init(id: UUID = UUID(), name: String, isOpen: Bool = true, color: String? = nil) {
+    init(id: UUID = UUID(), name: String, isOpen: Bool = true, color: String? = nil, icon: String? = nil) {
         self.id = id
         self.name = name
         self.isOpen = isOpen
         self.color = color
+        self.icon = icon
     }
 
     func forEachTab(_ body: (Tab) -> Void) {

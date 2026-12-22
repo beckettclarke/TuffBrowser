@@ -548,4 +548,68 @@ final class P3Tests: XCTestCase {
         XCTAssertTrue(webView.window === window, "WebKit requires the web view to be back in its window synchronously")
         XCTAssertEqual(webView.alphaValue, 1)
     }
+
+    @MainActor
+    func testFolderIconsValidateSetClearMenusAndWidth() throws {
+        // Every curated folder symbol must exist on macOS.
+        XCTAssertFalse(Folder.icons.isEmpty)
+        for symbol in Folder.icons {
+            XCTAssertNotNil(NSImage(systemSymbolName: symbol, accessibilityDescription: nil), "Missing SF Symbol: \(symbol)")
+        }
+
+        let browser = BrowserState.makeIncognito()
+        let space = browser.currentSpace
+        let tab = Tab(url: URL(string: "https://folder.example"), title: "Page")
+        tab.browser = browser
+        space.tabs = [tab]
+
+        let folder = browser.addFolder(in: space, interactive: false)
+        XCTAssertNil(folder.icon)
+
+        // Setting, trimming, and clearing icons.
+        browser.setIcon("  star.fill  ", for: folder)
+        XCTAssertEqual(folder.icon, "star.fill")
+        browser.setColor("blue", for: folder)
+
+        // Context menu exposes "Change Icon…" and reflects the custom icon in folder menus.
+        let folderItems = SidebarMenus.folder(folder, in: space, state: browser)
+        let changeIcon = try XCTUnwrap(folderItems.first { $0.title == "Change Icon…" } as? TuffMenuItem)
+        XCTAssertEqual(changeIcon.symbolName, "star.fill")
+        XCTAssertNotNil(changeIcon.symbolTint)
+        changeIcon.handler?()
+        XCTAssertEqual(browser.editingFolderIconID, folder.id)
+
+        let tabItems = SidebarMenus.tab(tab, section: .tabs, state: browser)
+        let addToFolder = try XCTUnwrap(tabItems.first { $0.title == "Add to Folder" })
+        let targetItem = try XCTUnwrap(addToFolder.submenu?.items.first as? TuffMenuItem)
+        XCTAssertEqual(targetItem.symbolName, "star.fill")
+
+        // Colored sideways pill allocates width for a custom icon and omits it when cleared.
+        let widthWithIcon = SidewaysStripFolder.headerWidth(for: folder, renaming: false)
+        browser.setIcon("   ", for: folder)
+        XCTAssertNil(folder.icon)
+        let widthWithoutIcon = SidewaysStripFolder.headerWidth(for: folder, renaming: false)
+        XCTAssertEqual(widthWithIcon - widthWithoutIcon, 18)
+
+        // Deleting a folder clears editingFolderIconID.
+        browser.editingFolderIconID = folder.id
+        browser.delete(folder)
+        XCTAssertNil(browser.editingFolderIconID)
+    }
+
+    func testFolderSnapshotPreservesIconAndDecodesLegacySnapshots() throws {
+        let folderID = UUID()
+        let snapshot = BrowserState.FolderSnapshot(
+            id: folderID, name: "Work", open: true, color: "purple", icon: "briefcase.fill", tabs: [], items: []
+        )
+        let data = try JSONEncoder().encode(snapshot)
+        let decoded = try JSONDecoder().decode(BrowserState.FolderSnapshot.self, from: data)
+        XCTAssertEqual(decoded.icon, "briefcase.fill")
+
+        let legacyJSON = """
+        {"id":"\(folderID.uuidString)","name":"Legacy","open":false,"tabs":[]}
+        """
+        let legacy = try JSONDecoder().decode(BrowserState.FolderSnapshot.self, from: Data(legacyJSON.utf8))
+        XCTAssertNil(legacy.icon)
+    }
 }

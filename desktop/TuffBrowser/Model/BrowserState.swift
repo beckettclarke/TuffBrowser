@@ -121,6 +121,8 @@ final class BrowserState {
     /// hearing of it, the drag has left them.
     @ObservationIgnored private var lastDropMouse: CGPoint = .zero
     var editingSpaceID: UUID?
+    /// The folder whose icon picker popover is currently open.
+    var editingFolderIconID: UUID?
     /// The folder whose name is being edited in the sidebar.
     var renamingFolderID: UUID?
     /// The tab whose name is being edited in the sidebar.
@@ -1832,6 +1834,14 @@ final class BrowserState {
         scheduleSave()
     }
 
+    func setIcon(_ icon: String?, for folder: Folder) {
+        let trimmed = icon?.trimmed
+        let normalized = trimmed?.isEmpty == true ? nil : trimmed
+        guard folder.icon != normalized else { return }
+        folder.icon = normalized
+        scheduleSave()
+    }
+
     func space(containing folder: Folder) -> Space? {
         spaces.first { $0.folders.contains { $0 === folder } }
     }
@@ -2011,6 +2021,7 @@ final class BrowserState {
             }
         }
         if renamingFolderID == folder.id { renamingFolderID = nil }
+        if editingFolderIconID == folder.id { editingFolderIconID = nil }
         if !isPrivate { ExtensionTabGroups.shared.folderRemoved(folder) }
         scheduleSave()
     }
@@ -2025,6 +2036,9 @@ final class BrowserState {
             animate { _ = space.removeFolder(folder) }
             if let renaming = renamingFolderID, renaming == folder.id || descendants.contains(where: { $0.id == renaming }) {
                 renamingFolderID = nil
+            }
+            if let editing = editingFolderIconID, editing == folder.id || descendants.contains(where: { $0.id == editing }) {
+                editingFolderIconID = nil
             }
             if !isPrivate {
                 for sub in descendants { ExtensionTabGroups.shared.folderRemoved(sub) }
@@ -2139,6 +2153,7 @@ final class BrowserState {
                 }
             }
             if renamingFolderID == folder.id { renamingFolderID = nil }
+            if editingFolderIconID == folder.id { editingFolderIconID = nil }
         }
         if !isPrivate { ExtensionTabGroups.shared.folderMoved(folder) }
         scheduleSave()
@@ -2757,6 +2772,7 @@ final class BrowserState {
         var name: String
         var open: Bool
         var color: String?
+        var icon: String?
         /// Every tab inside this folder (including subfolders), flat. Read only when `items` is
         /// missing (older sessions); still written so an older build keeps tabs from nested folders.
         var tabs: [TabSnapshot]
@@ -2959,7 +2975,7 @@ final class BrowserState {
                     return PinnedItemSnapshot(folder: snapFolder(sub, filterBlank: filterBlank))
                 }
             }
-            return FolderSnapshot(id: f.id, name: f.name, open: f.isOpen, color: f.color, tabs: flatTabs, items: nestedItems)
+            return FolderSnapshot(id: f.id, name: f.name, open: f.isOpen, color: f.color, icon: f.icon, tabs: flatTabs, items: nestedItems)
         }
         return SessionSnapshot(
             spaces: spaces.map { s in
@@ -3282,7 +3298,7 @@ final class BrowserState {
                 let profileID = s.profile.flatMap { known.contains($0) ? $0 : nil } ?? fallbackProfileID
                 let space = Space(id: s.id, name: s.name, icon: s.icon, colorHex: s.colorHex, profileID: profileID)
                 func restoreFolder(_ f: FolderSnapshot, allowHomeReset: Bool) -> Folder {
-                    let folder = Folder(id: f.id, name: f.name, isOpen: f.open, color: f.color)
+                    let folder = Folder(id: f.id, name: f.name, isOpen: f.open, color: f.color, icon: f.icon)
                     if let items = f.items {
                         folder.items = items.compactMap { item in
                             if let t = item.tab { return .tab(make(t, allowHomeReset: allowHomeReset)) }

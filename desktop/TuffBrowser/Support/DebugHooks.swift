@@ -478,6 +478,22 @@ enum DebugHooks {
                 let raw = parts.count > 1 ? parts[1] : ""
                 state.setColor(raw == "none" || raw.isEmpty ? nil : raw, for: folders[i])
             }
+        case "foldericon":
+            // foldericon <index> <symbol|none> — sets a folder's custom SF Symbol icon.
+            let parts = argument.split(separator: " ", maxSplits: 1).map(String.init)
+            let folders = state.currentSpace.folders
+            if let first = parts.first, let i = Int(first), folders.indices.contains(i) {
+                let raw = parts.count > 1 ? parts[1] : ""
+                state.setIcon(raw == "none" || raw.isEmpty ? nil : raw, for: folders[i])
+            }
+        case "editfoldericon":
+            // editfoldericon <index|off> — opens or closes the folder icon picker popover.
+            let folders = state.currentSpace.folders
+            if argument == "off" {
+                state.editingFolderIconID = nil
+            } else if let i = Int(argument), folders.indices.contains(i) {
+                state.editingFolderIconID = folders[i].id
+            }
         case "foldertoggle":
             // foldertoggle <index>
             let folders = state.currentSpace.folders

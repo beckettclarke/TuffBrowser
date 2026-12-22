@@ -314,4 +314,42 @@ final class SidebarSyncTests: XCTestCase {
         let tabs = server.values.filter { (SidebarSync.data($0)?["url"] as? String) == "https://work.example/" }
         XCTAssertEqual(tabs.count, 1)
     }
+
+    func testFolderIconsSyncBothWays() throws {
+        var sidebar = tuffSidebar(), server = zenServer(), memory = SidebarSync.Memory()
+        sync(&sidebar, server: &server, memory: &memory, last: nil)
+
+        // Tuff sets an icon on Labs; it uploads in Zen's selectable icon format.
+        var last = server
+        if case .folder(var labs) = sidebar.spaces[1].pinned[0] {
+            labs.icon = "flask.fill"
+            sidebar.spaces[1].pinned[0] = .folder(labs)
+        }
+        let upload = sync(&sidebar, server: &server, memory: &memory, last: last)
+        XCTAssertEqual(
+            SidebarSync.data(upload.uploads["f1"].flatMap { $0 })?["icon"] as? String,
+            "chrome://browser/skin/zen-icons/selectable/flask.svg"
+        )
+
+        // Zen changes Labs's icon to star; Tuff receives "star.fill".
+        last = server
+        var f1 = try XCTUnwrap(SidebarSync.data(server["f1"]))
+        f1["icon"] = "chrome://browser/skin/zen-icons/selectable/star.svg"
+        server["f1"] = record("f1", "folder", f1)
+        sync(&sidebar, server: &server, memory: &memory, last: last)
+        if case .folder(let labs) = sidebar.spaces[1].pinned[0] {
+            XCTAssertEqual(labs.icon, "star.fill")
+        } else {
+            XCTFail("Expected Labs folder")
+        }
+
+        // Tuff clears the icon; server receives NSNull.
+        last = server
+        if case .folder(var labs) = sidebar.spaces[1].pinned[0] {
+            labs.icon = nil
+            sidebar.spaces[1].pinned[0] = .folder(labs)
+        }
+        let cleared = sync(&sidebar, server: &server, memory: &memory, last: last)
+        XCTAssertTrue(SidebarSync.data(cleared.uploads["f1"].flatMap { $0 })?["icon"] is NSNull)
+    }
 }

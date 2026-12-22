@@ -1233,10 +1233,15 @@ struct FolderRow: View {
 
     var body: some View {
         let renaming = state.renamingFolderID == folder.id
+        let editing = state.editingFolderIconID == folder.id
+        let editingIcon = Binding<Bool>(
+            get: { state.editingFolderIconID == folder.id },
+            set: { state.editingFolderIconID = $0 ? folder.id : nil }
+        )
         let dropTargeted = state.folderDropTargetID == folder.id
         let totalTabs = folder.allTabs.count
         HStack(spacing: 10) {
-            FolderIcon(isOpen: folder.isOpen, size: 16, tint: folder.tintColor)
+            FolderIcon(isOpen: folder.isOpen, size: 16, tint: folder.tintColor, icon: folder.icon)
             if renaming {
                 InlineRenameField(
                     initial: folder.name, placeholder: "Folder name", weight: .semibold,
@@ -1267,7 +1272,7 @@ struct FolderRow: View {
                 shape.fill(accent.opacity(0.14))
                     .overlay(shape.strokeBorder(accent.opacity(0.85), lineWidth: 1.5))
             } else {
-                shape.fill(.primary.opacity(hovering && !renaming ? 0.07 : 0))
+                shape.fill(.primary.opacity((hovering || editing) && !renaming ? 0.07 : 0))
             }
         }
         .contentShape(Rectangle())
@@ -1291,6 +1296,9 @@ struct FolderRow: View {
         .animation(Motion.quick, value: dropTargeted)
         .animation(Motion.snappy, value: folder.isOpen)
         .help(folder.isOpen ? "Collapse Folder" : "Expand Folder")
+        .popover(isPresented: editingIcon, arrowEdge: .trailing) {
+            FolderIconPicker(folder: folder)
+        }
         .onDrag {
             state.beginSidebarDrag(folder: folder)
             return NSItemProvider(object: folder.id.uuidString as NSString)

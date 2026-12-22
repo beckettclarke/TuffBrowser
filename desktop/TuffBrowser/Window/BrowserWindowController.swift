@@ -405,7 +405,7 @@ final class BrowserWindowController: NSObject, @unchecked Sendable {
         let edgeDistance = onRight ? (window.frame.width - x) : x
         if !state.sidebarPeeking, edgeDistance <= 5, settings.behavior.peekSidebarOnEdge {
             state.setPeeking(true)
-        } else if state.sidebarPeeking, edgeDistance > sidebarWidth + 28, state.editingSpaceID == nil, !state.downloadsVisible {
+        } else if state.sidebarPeeking, edgeDistance > sidebarWidth + 28, state.editingSpaceID == nil, state.editingFolderIconID == nil, !state.downloadsVisible {
             state.setPeeking(false)
         }
     }

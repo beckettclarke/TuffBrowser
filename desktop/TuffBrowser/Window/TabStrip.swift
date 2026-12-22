@@ -1574,13 +1574,18 @@ struct StripFolder: View {
 
     var body: some View {
         let renaming = state.renamingFolderID == folder.id
+        let editing = state.editingFolderIconID.flatMap { folder.folder(withID: $0) } != nil
+        let editingIcon = Binding<Bool>(
+            get: { state.editingFolderIconID.flatMap { folder.folder(withID: $0) } != nil },
+            set: { if !$0 { state.editingFolderIconID = nil } }
+        )
         let dropTargeted = state.folderDropTargetID == folder.id
         let showing = folder.allTabs.first { $0.id == selectedID }
         let menuID = StripDropdownController.ID.folder(folder.id)
         let showingMenu = dropdown.open == menuID
         HStack(spacing: TabStrip.gap) {
             HStack(spacing: 6) {
-                FolderIcon(isOpen: showingMenu, size: 14, tint: folder.tintColor)
+                FolderIcon(isOpen: showingMenu, size: 14, tint: folder.tintColor, icon: folder.icon)
                     .allowsHitTesting(false)
                 if renaming {
                     InlineRenameField(
@@ -1603,7 +1608,7 @@ struct StripFolder: View {
             }
             .foregroundStyle(.primary.opacity(0.75))
             .padding(.horizontal, 10)
-            .modifier(StripTile(selected: false, hovering: hovering || showingMenu))
+            .modifier(StripTile(selected: false, hovering: hovering || showingMenu || editing))
             .overlay(
                 RoundedRectangle(cornerRadius: 9, style: .continuous)
                     .strokeBorder(accent.opacity(dropTargeted ? 0.85 : 0), lineWidth: 1.5)
@@ -1621,6 +1626,11 @@ struct StripFolder: View {
                 }
             }
             .anchorPreference(key: StripDropdownAnchorKey.self, value: .bounds) { [menuID: $0] }
+            .popover(isPresented: editingIcon, arrowEdge: .bottom) {
+                if let targetID = state.editingFolderIconID, let target = folder.folder(withID: targetID) {
+                    FolderIconPicker(folder: target)
+                }
+            }
             .onHover { hovering = $0 }
             .help(folder.name)
             .tuffContextMenu { SidebarMenus.folder(folder, in: space, state: state) }
@@ -1666,7 +1676,7 @@ struct SidewaysStripFolder: View {
         if renaming { return 110 }
         let font = NSFont.systemFont(ofSize: 12, weight: .semibold)
         let text = min(maxLabelWidth, ceil((folder.name as NSString).size(withAttributes: [.font: font]).width))
-        let icon: CGFloat = folder.tintColor == nil ? 18 : 0
+        let icon: CGFloat = (folder.tintColor == nil || folder.icon != nil) ? 18 : 0
         let count: CGFloat = (!folder.isOpen && !folder.allTabs.isEmpty) ? 18 : 0
         return text + icon + count + 18
     }
@@ -1781,6 +1791,12 @@ struct SidewaysStripFolder: View {
 
     private func headerPill(tint: Color?) -> some View {
         let renaming = state.renamingFolderID == folder.id
+        let editing = state.editingFolderIconID == folder.id
+        let editingIcon = Binding<Bool>(
+            get: { state.editingFolderIconID == folder.id },
+            set: { state.editingFolderIconID = $0 ? folder.id : nil }
+        )
+        let lit = hovering || editing
         let dropTargeted = state.folderDropTargetID == folder.id
         let collapsed = !folder.isOpen
         let totalTabs = folder.allTabs.count
@@ -1790,8 +1806,8 @@ struct SidewaysStripFolder: View {
         let shape = RoundedRectangle(cornerRadius: 7.5, style: .continuous)
 
         return HStack(spacing: 5) {
-            if tint == nil, !renaming {
-                FolderIcon(isOpen: folder.isOpen, size: 13)
+            if (tint == nil || folder.icon != nil), !renaming {
+                FolderIcon(isOpen: folder.isOpen, size: 13, icon: folder.icon)
                     .allowsHitTesting(false)
             }
             if renaming {
@@ -1820,9 +1836,9 @@ struct SidewaysStripFolder: View {
         .frame(height: Self.pillHeight)
         .background {
             if let tint {
-                shape.fill(tint.opacity(hovering ? 1 : 0.88))
+                shape.fill(tint.opacity(lit ? 1 : 0.88))
             } else {
-                shape.fill(.primary.opacity(hovering ? 0.18 : (collapsed && containsSelected ? 0.18 : 0.12)))
+                shape.fill(.primary.opacity(lit ? 0.18 : (collapsed && containsSelected ? 0.18 : 0.12)))
             }
         }
         .overlay {
@@ -1867,6 +1883,9 @@ struct SidewaysStripFolder: View {
         .accessibilityLabel(Text(folder.name))
         .accessibilityAddTraits(.isButton)
         .accessibilityAction { state.toggle(folder) }
+        .popover(isPresented: editingIcon, arrowEdge: .bottom) {
+            FolderIconPicker(folder: folder)
+        }
         .tuffContextMenu { SidebarMenus.folder(folder, in: space, state: state) }
         .preventWindowDrag()
         .onDrag {
@@ -1935,10 +1954,13 @@ private struct FolderStripMenu: View {
                 }
             }
         }
+        StripMenuRow(title: "Change Icon…", symbol: folder.icon ?? "sparkles") {
+            closeThen { state.editingFolderIconID = folder.id }
+        }
         StripMenuRow(title: "Rename…", symbol: "pencil") {
             closeThen {
                 Task { @MainActor in
-                    var prompt = Prompt(symbol: "folder.fill", title: "Rename Folder", confirmTitle: "Rename", fields: [Prompt.Field(placeholder: "Folder name", text: folder.name)])
+                    var prompt = Prompt(symbol: folder.icon ?? "folder.fill", title: "Rename Folder", confirmTitle: "Rename", fields: [Prompt.Field(placeholder: "Folder name", text: folder.name)])
                     prompt.browser = state
                     let result = await PromptPresenter.ask(prompt)
                     if result.confirmed, let name = result.fields.first { state.rename(folder, to: name) }
@@ -2003,7 +2025,7 @@ private struct FolderStripSubfolderRow: View {
             state.toggle(folder)
         } label: {
             HStack(spacing: 8) {
-                FolderIcon(isOpen: folder.isOpen, size: 13, tint: folder.tintColor)
+                FolderIcon(isOpen: folder.isOpen, size: 13, tint: folder.tintColor, icon: folder.icon)
                 Text(folder.name)
                     .font(.system(size: 12.5, weight: .semibold))
                     .lineLimit(1)

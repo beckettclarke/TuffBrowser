@@ -4,18 +4,105 @@ import SwiftUI
 /// it opens, and close back flush when collapsed. Uses an isolated `Canvas` layer with
 /// `.destinationOut` occlusion so the back plate never bleeds through the front flap, while
 /// adapting to light, dark, and tinted space surfaces.
+///
+/// When `icon` is set to an SF Symbol name, renders that symbol instead (tinted with `tint` if
+/// provided, or inheriting the surrounding foreground style).
 struct FolderIcon: View {
     let isOpen: Bool
     var size: CGFloat = 16
     var tint: Color? = nil
+    var icon: String? = nil
 
     var body: some View {
-        AnimatedFolderGlyph(openProgress: isOpen ? 1 : 0, size: size, tint: tint)
-            .frame(width: size, height: size)
-            .animation(AppSettings.shared.animationsEnabled ? Self.spring : nil, value: isOpen)
+        Group {
+            if let icon {
+                let symbol = Image(systemName: icon)
+                    .font(.system(size: size * 0.84, weight: .semibold))
+                if let tint {
+                    symbol.foregroundStyle(tint)
+                } else {
+                    symbol
+                }
+            } else {
+                AnimatedFolderGlyph(openProgress: isOpen ? 1 : 0, size: size, tint: tint)
+                    .animation(AppSettings.shared.animationsEnabled ? Self.spring : nil, value: isOpen)
+            }
+        }
+        .frame(width: size, height: size)
     }
 
     private static let spring = Animation.spring(response: 0.28, dampingFraction: 0.76)
+}
+
+/// Popover grid for choosing a folder's custom SF Symbol icon or resetting back to the default
+/// animated folder glyph.
+struct FolderIconPicker: View {
+    @Environment(BrowserState.self) private var state
+    let folder: Folder
+
+    private let columns = Array(repeating: GridItem(.fixed(30), spacing: 6), count: 6)
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("Folder Icon")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                if folder.icon != nil {
+                    Button("Reset") {
+                        withAnimation(Motion.snappy) { state.setIcon(nil, for: folder) }
+                    }
+                    .buttonStyle(.plain)
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(.secondary)
+                }
+            }
+
+            LazyVGrid(columns: columns, spacing: 6) {
+                Button {
+                    withAnimation(Motion.snappy) { state.setIcon(nil, for: folder) }
+                } label: {
+                    FolderIcon(isOpen: false, size: 15, tint: folder.tintColor)
+                        .frame(width: 30, height: 30)
+                        .background(tileBackground(selected: folder.icon == nil))
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(SquishButtonStyle())
+                .help("Default Folder")
+
+                ForEach(Folder.icons, id: \.self) { symbol in
+                    Button {
+                        withAnimation(Motion.snappy) { state.setIcon(symbol, for: folder) }
+                    } label: {
+                        let glyph = Image(systemName: symbol)
+                            .font(.system(size: 13, weight: .medium))
+                        Group {
+                            if let tint = folder.tintColor {
+                                glyph.foregroundStyle(tint)
+                            } else {
+                                glyph
+                            }
+                        }
+                        .frame(width: 30, height: 30)
+                        .background(tileBackground(selected: folder.icon == symbol))
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(SquishButtonStyle())
+                }
+            }
+        }
+        .padding(14)
+    }
+
+    private func tileBackground(selected: Bool) -> some View {
+        RoundedRectangle(cornerRadius: 8, style: .continuous)
+            .fill(.primary.opacity(selected ? 0.16 : 0.05))
+            .overlay(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .strokeBorder(.primary.opacity(selected ? 0.25 : 0), lineWidth: 1)
+            )
+    }
 }
 
 private struct AnimatedFolderGlyph: View, Animatable {

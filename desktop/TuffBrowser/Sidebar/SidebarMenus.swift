@@ -63,7 +63,7 @@ enum SidebarMenus {
             }
             var folderItems: [NSMenuItem] = availableFolders.map { folder in
                 let folderSection: TabSection = space.isTabFolder(folder) ? .tabs : .pinned
-                return TuffMenuItem(space.folderPathLabel(for: folder), symbol: "folder.fill", tint: folder.tintColor) {
+                return TuffMenuItem(space.folderPathLabel(for: folder), symbol: folder.icon ?? "folder.fill", tint: folder.tintColor) {
                     state.moveTabs(targets, to: folderSection, in: space, folder: folder)
                     state.multiSelectedTabIDs.removeAll()
                 }
@@ -120,7 +120,7 @@ enum SidebarMenus {
             var folderItems: [NSMenuItem] = space.folders.compactMap { folder in
                 guard folder !== current else { return nil }
                 let folderSection: TabSection = space.isTabFolder(folder) ? .tabs : .pinned
-                return TuffMenuItem(space.folderPathLabel(for: folder), symbol: "folder.fill", tint: folder.tintColor) {
+                return TuffMenuItem(space.folderPathLabel(for: folder), symbol: folder.icon ?? "folder.fill", tint: folder.tintColor) {
                     state.move(tab, to: folderSection, in: space, folder: folder)
                 }
             }
@@ -295,6 +295,13 @@ enum SidebarMenus {
                 state.toggle(folder)
             },
             TuffMenuItem("Rename…", symbol: "pencil") { state.renamingFolderID = folder.id },
+            TuffMenuItem(
+                "Change Icon…",
+                symbol: folder.icon ?? "sparkles",
+                tint: folder.icon != nil ? folder.tintColor : nil
+            ) {
+                state.editingFolderIconID = folder.id
+            },
         ]
 
         var colorItems: [NSMenuItem] = [
@@ -346,7 +353,7 @@ enum SidebarMenus {
         }
         if !destinationFolders.isEmpty {
             let folderTargets: [NSMenuItem] = destinationFolders.map { target in
-                TuffMenuItem(space.folderPathLabel(for: target), symbol: "folder.fill", tint: target.tintColor) {
+                TuffMenuItem(space.folderPathLabel(for: target), symbol: target.icon ?? "folder.fill", tint: target.tintColor) {
                     state.move(folder, into: target, in: space)
                 }
             }
