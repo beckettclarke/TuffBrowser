@@ -337,9 +337,9 @@ private struct TabThumbnail: View {
     }
 }
 
-/// The new search button: "the +" elsewhere in the code, though it wears Tuff's logo. The panel draws
-/// its own copy of this capsule and grows it into the address bar, from where this one is. (Taps on it
-/// while the panel is on its way back down are the panel's: `BarPanelController.catches`.)
+/// +: a new search. The panel draws its own copy of this capsule and grows it into the address bar,
+/// from where this one is. (Taps on it while the panel is on its way back down are the panel's:
+/// `BarPanelController.catches`.)
 private struct NewSearchButton: View {
     @Environment(Browser.self) private var browser
 
@@ -348,7 +348,8 @@ private struct NewSearchButton: View {
             Haptics.tap()
             browser.openSearch()
         } label: {
-            Image("TuffLogo")
+            Image(systemName: "plus")
+                .font(.system(size: 20, weight: .medium))
                 .frame(width: NewSearchButton.size.width, height: NewSearchButton.size.height)
                 .barControl(in: Capsule())
         }
@@ -359,7 +360,7 @@ private struct NewSearchButton: View {
     static let size = CGSize(width: 84, height: 40)
 }
 
-/// ^: the page menu.
+/// The page menu: "^" elsewhere in the code, though it wears Tuff's logo.
 private struct MenuButton: View {
     @Environment(Browser.self) private var browser
 
@@ -369,8 +370,7 @@ private struct MenuButton: View {
             Haptics.tap()
             browser.openPageMenu()
         } label: {
-            Image(systemName: "chevron.up")
-                .font(.system(size: 17, weight: .semibold))
+            Image("TuffLogo")
                 .frame(width: 40, height: 40)
                 .barControl(in: Circle())
         }
