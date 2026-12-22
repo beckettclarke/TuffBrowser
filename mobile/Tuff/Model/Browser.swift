@@ -13,10 +13,10 @@ enum SearchMode: String, CaseIterable, Identifiable {
     var isAvailable: Bool { self != .agentFind }
 }
 
-/// The search panel, while it's open. It always starts empty and opens what it finds in a new tab;
-/// the page's own address is edited in the page menu (`go(to:in:)`).
-struct SearchRequest: Identifiable, Equatable {
-    let id = UUID()
+/// What the bar rises to show. Either way its + widens into the address bar: the search panel's field,
+/// or the page menu's row with the page's address.
+enum BarPanel {
+    case search, menu
 }
 
 /// The whole browser: its tabs, which one is showing, and what the bars and sheets are doing.
@@ -24,20 +24,26 @@ struct SearchRequest: Identifiable, Equatable {
 @Observable
 final class Browser {
     private(set) var tabs: [WebTab] = []
-    private(set) var selectedID: UUID?
-    /// The search panel, while it's on screen (opening, open or closing); nil while it's hidden.
-    private(set) var search: SearchRequest?
-    /// Whether the panel is up (or on its way up) rather than down at the bar's +.
-    private(set) var searchShown = false
+    private(set) var selectedID: UUID? {
+        // The page menu was for the tab that showed: gone, or another took its place (a pop-up).
+        didSet { if selectedID != oldValue, showsPageMenu { closePanel() } }
+    }
+    /// What the bar has risen to show, or is on its way to; nil when it's down, or on its way there.
+    private(set) var panel: BarPanel?
+    /// The panel is on screen, moving or not. It covers the bar then, which stays hidden behind it.
+    private(set) var panelOnScreen = false
+    /// The tab whose address the search panel is editing; nil when what it finds goes in a new one.
+    @ObservationIgnored private weak var editedTab: WebTab?
+    var searchShown: Bool { panel == .search }
+    var showsPageMenu: Bool { panel == .menu }
     /// Where the bar's + is (window coordinates, page at full size): the search field grows out of
     /// it and shrinks back into it.
     var plusFrame: CGRect?
-    /// What draws and moves the search panel.
-    @ObservationIgnored weak var searchPanel: SearchPanelController?
+    /// What draws and moves the panel.
+    @ObservationIgnored weak var barPanel: BarPanelController?
     /// Searches from history, newest first, shown before anything is typed. Worked out after pages
     /// load rather than as the panel opens, so opening it does nothing that could stall its animation.
     private(set) var recentSearches: [String] = []
-    var showsPageMenu = false
     var showsTabs = false
     /// The bottom bar is tucked away while the page scrolls down.
     private(set) var barCollapsed = false
@@ -185,20 +191,41 @@ final class Browser {
 
     /// Opens the search panel, empty, for a new tab.
     func openSearch() {
-        search = SearchRequest()
-        searchShown = true
-        searchPanel?.open()
+        editedTab = nil
+        show(.search)
     }
 
-    /// Takes the keyboard and the panel down together, back into the bar's +, then removes it.
-    func closeSearch() {
-        guard searchShown else { return }
-        searchShown = false
-        guard let searchPanel else {
-            search = nil
+    /// The page menu's address was tapped: the menu becomes the search panel, starting with the
+    /// page's address, all of it selected. Where that leads opens in the same tab.
+    func editAddress() {
+        guard let tab = selectedTab, tab.url != nil else { return }
+        editedTab = tab
+        show(.search)
+    }
+
+    /// The address the search panel starts with.
+    var addressToEdit: String? { editedTab?.url?.absoluteString }
+
+    func openPageMenu() {
+        guard selectedTab?.url != nil else { return }
+        show(.menu)
+    }
+
+    private func show(_ panel: BarPanel) {
+        self.panel = panel
+        panelOnScreen = true
+        barPanel?.open()
+    }
+
+    /// Takes the panel (and the keyboard) down, back into the bar.
+    func closePanel() {
+        guard panel != nil else { return }
+        panel = nil
+        guard let barPanel else {
+            panelOnScreen = false
             return
         }
-        searchPanel.close { [weak self] in self?.search = nil }
+        barPanel.close { [weak self] in self?.panelOnScreen = false }
     }
 
     /// A page was visited: the recent searches are worked out again shortly, once things are quiet.
@@ -237,34 +264,29 @@ final class Browser {
         return components.url!
     }
 
-    /// Runs what was typed in the search panel, in a new tab, and closes the panel.
+    /// Runs what was typed in the search panel, and closes it.
     func submit(_ text: String, mode: SearchMode) {
         guard let url = destination(for: text, mode: mode) else { return }
         open(url)
     }
 
-    /// Opens `url` from the search panel (a suggestion, a favourite) in a new tab and closes the panel.
+    /// Opens `url` from the search panel (a suggestion, say) and closes it: in the tab whose address
+    /// was being edited, or else in a new one.
     func open(_ url: URL) {
-        let opener = selectedTab
-        let tab = newTab(url: url)
-        // Until the new page has drawn, the strip under the status bar keeps the page it came from.
-        tab.topColor = opener?.topColor
-        closeSearch()
-    }
-
-    /// The address typed in the page menu: loads it (or searches for it) in `tab`, and closes the
-    /// menu. False when there was nothing to go to.
-    @discardableResult
-    func go(to text: String, in tab: WebTab) -> Bool {
-        guard let url = destination(for: text, mode: .engine) else { return false }
-        tab.load(url)
-        select(tab)
-        showsPageMenu = false
-        return true
+        if let tab = editedTab, tabs.contains(where: { $0.id == tab.id }) {
+            tab.load(url)
+            select(tab)
+        } else {
+            let opener = selectedTab
+            let tab = newTab(url: url)
+            // Until the new page has drawn, the strip under the status bar keeps the page it came from.
+            tab.topColor = opener?.topColor
+        }
+        closePanel()
     }
 
     func switchTo(_ tab: WebTab) {
         select(tab)
-        closeSearch()
+        closePanel()
     }
 }

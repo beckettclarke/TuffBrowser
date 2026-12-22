@@ -23,10 +23,10 @@ final class StatusBarTests: XCTestCase {
         try await expect(.darkContent, "white page")
         browser.openSearch()
         try await expect(.lightContent, "search open")
-        browser.closeSearch()
+        browser.closePanel()
         try await expect(.darkContent, "search closed")
-        for _ in 0..<60 where browser.search != nil { try await Task.sleep(for: .milliseconds(50)) }
-        XCTAssertNil(browser.search, "the panel is gone once it has landed")
+        for _ in 0..<60 where browser.panelOnScreen { try await Task.sleep(for: .milliseconds(50)) }
+        XCTAssertFalse(browser.panelOnScreen, "the panel is gone once it has landed")
         tab.topColor = .black
         try await expect(.lightContent, "black page")
     }

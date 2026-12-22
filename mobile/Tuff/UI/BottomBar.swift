@@ -67,7 +67,7 @@ func showTabs(_ browser: Browser) {
     }
 }
 
-/// The bar's buttons: tabs, + and ^. The search panel carries a copy of the row (`plusSlot: false`:
+/// The bar's buttons: tabs, + and ^. The panel carries a copy of the row (`plusSlot: false`:
 /// it draws its own +) up with it as it opens, fading.
 struct BarRow: View {
     var plusSlot = true
@@ -183,9 +183,9 @@ private struct TabThumbnail: View {
     }
 }
 
-/// +: a new search. The search panel draws its own copy of this capsule and grows it into the
-/// field, so this one is hidden while the panel is on screen, and says where it is. (Taps on it while
-/// the panel is on its way back down are the panel's: `SearchPanelController.catches`.)
+/// +: a new search. The panel draws its own copy of this capsule and grows it into the address bar,
+/// from where this one says it is. (Taps on it while the panel is on its way back down are the
+/// panel's: `BarPanelController.catches`.)
 private struct NewSearchButton: View {
     @Environment(Browser.self) private var browser
 
@@ -200,10 +200,9 @@ private struct NewSearchButton: View {
                 .barControl(in: Capsule())
         }
         .buttonStyle(PressScale())
-        .opacity(browser.search == nil ? 1 : 0)
         .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frame in
             // Not while the panel is using it: it lands where it took off.
-            if browser.search == nil { browser.plusFrame = frame }
+            if !browser.panelOnScreen { browser.plusFrame = frame }
         }
         .accessibilityLabel("New Search")
     }
@@ -219,7 +218,7 @@ private struct MenuButton: View {
         let enabled = browser.selectedTab?.url != nil
         Button {
             Haptics.tap()
-            browser.showsPageMenu = true
+            browser.openPageMenu()
         } label: {
             Image(systemName: "chevron.up")
                 .font(.system(size: 17, weight: .semibold))

@@ -97,18 +97,38 @@ final class BrowserTests: XCTestCase {
     func testTheMenuAddressReplacesThePageButASearchOpensANewTab() {
         let browser = makeBrowser()
         let tab = browser.newTab(url: URL(string: "https://a.example")!)
-        browser.showsPageMenu = true
-        XCTAssertFalse(browser.go(to: "  ", in: tab))
+        browser.openPageMenu()
         XCTAssertTrue(browser.showsPageMenu)
-        XCTAssertTrue(browser.go(to: "b.example", in: tab))
+        browser.editAddress()
+        XCTAssertTrue(browser.searchShown)
+        XCTAssertEqual(browser.addressToEdit, "https://a.example")
+        browser.submit("  ", mode: .engine)
+        XCTAssertTrue(browser.searchShown)
+        browser.submit("b.example", mode: .engine)
         XCTAssertEqual(browser.tabs.count, 1)
         XCTAssertEqual(tab.url?.host(), "b.example")
-        XCTAssertFalse(browser.showsPageMenu)
+        XCTAssertNil(browser.panel)
 
         browser.openSearch()
+        XCTAssertNil(browser.addressToEdit)
         browser.submit("c.example", mode: .engine)
         XCTAssertEqual(browser.tabs.count, 2)
-        XCTAssertNil(browser.search)
+        XCTAssertFalse(browser.panelOnScreen)
+    }
+
+    /// The address the field starts with counts as nothing typed until it's changed.
+    func testAnUntouchedAddressIsNothingTyped() {
+        let browser = makeBrowser()
+        browser.newTab(url: URL(string: "https://a.example")!)
+        browser.editAddress()
+        let model = SearchModel()
+        model.start(browser: browser)
+        XCTAssertEqual(model.text, "https://a.example")
+        XCTAssertEqual(model.typed, "")
+        model.text = ""
+        XCTAssertEqual(model.typed, "")
+        model.text = "doom"
+        XCTAssertEqual(model.typed, "doom")
     }
 }
 

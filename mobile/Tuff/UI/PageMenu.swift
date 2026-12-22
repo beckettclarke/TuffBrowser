@@ -1,116 +1,28 @@
 import SwiftUI
 
-/// The page menu (^), from the left sketch in mobile/PLAN.md: getting around, what to do with the
-/// page, and how this site is shown.
-///
-/// A panel of Tuff's own, edge to edge at the bottom like the search panel, not a system sheet: iOS 26
-/// floats a short sheet as clear glass over the dimmed page, which came out a muddy grey, and glass
-/// buttons on it had nothing to stand out from. It's made of the same glass as the search panel
-/// (`PanelGlass`); the bar fades out from behind it, or its lower part would be darker (`RootView`).
+/// The page menu (^), from the left sketch in mobile/PLAN.md: getting around (`NavigationRow`), and
+/// under that what to do with the page and how this site is shown (`PageMenuBody`). They're two views
+/// because `BarPanelController`, which places and moves them, puts the row in the capsule that grows out
+/// of the bar's + (the search panel's field is the same one).
 ///
 /// Reader, Translate, Pin and the two blocking switches hold their places, dimmed, until the features
 /// behind them are built (steps 3, 4 and 10 of the plan): give a tile or switch an action to turn it on.
-struct PageMenu: View {
+struct PageMenuBody: View {
     @Environment(Browser.self) private var browser
-    @State private var editing = false
-    /// How far the panel has been pulled down.
-    @State private var pull: CGFloat = 0
-    @GestureState private var pulling = false
 
     var body: some View {
-        ZStack(alignment: .bottom) {
-            if browser.showsPageMenu, let tab = browser.selectedTab {
-                Color.black.opacity(PanelGlass.pageDim)
-                    .ignoresSafeArea()
-                    .onTapGesture {
-                        Haptics.select()
-                        close()
-                    }
-                    .accessibilityLabel("Close Page Menu")
-                    .accessibilityAddTraits(.isButton)
-                    .transition(.opacity)
-                panel(tab)
-                    // Moves as one piece: without it, the zoom's label (a `ViewThatFits`, laid out late)
-                    // was drawn where it would end up while the panel slid up to it.
-                    .geometryGroup()
-                    .offset(y: pull)
-                    // Further than the panel is tall, home indicator and all.
-                    .transition(.offset(y: 480))
-                    // Kept over the dimming while both go away, which SwiftUI otherwise puts on top.
-                    .zIndex(1)
-                    .onAppear {
-                        pull = 0
-                        editing = false
-                    }
-            }
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
-        .animation(Self.motion, value: browser.showsPageMenu)
-        // On its way down it takes no touches: the bar's buttons under it work at once, and ^ turns it
-        // round from wherever it has got to.
-        .allowsHitTesting(browser.showsPageMenu)
-        .onChange(of: browser.showsPageMenu) { _, shown in
-            // Caught on its way down, it's still the same panel: `onAppear` doesn't run for it.
-            guard shown else { return }
-            withAnimation(Self.motion) {
-                pull = 0
-                editing = false
-            }
-        }
-        // The tab went away or another took its place (a pop-up): the menu was for the old one.
-        .onChange(of: browser.selectedID) { close() }
-        .onChange(of: pulling) { _, now in
-            // Let go, or taken over by iOS (which ends the gesture without a word).
-            if !now, browser.showsPageMenu { withAnimation(.snappy) { pull = 0 } }
-        }
-    }
-
-    static let motion = Animation.spring(duration: 0.32, bounce: 0)
-
-    private func close() {
-        browser.showsPageMenu = false
-    }
-
-    private func panel(_ tab: WebTab) -> some View {
-        VStack(spacing: 16) {
-            NavigationRow(tab: tab, editing: $editing)
-            // While the address is edited the keyboard is up, and there's no room for the rest.
-            if !editing {
+        if let tab = browser.selectedTab {
+            VStack(spacing: 16) {
                 tiles(tab)
                 options(tab)
             }
         }
-        .frame(maxWidth: 520)
-        .padding(.horizontal, 16)
-        .padding(.top, 16)
-        .padding(.bottom, 12)
-        .frame(maxWidth: .infinity)
-        .background {
-            PanelGlassBackground()
-                .ignoresSafeArea(edges: .bottom)
-        }
-        .contentShape(Rectangle())
-        .highPriorityGesture(pullDown, including: editing ? .subviews : .all)
-        .accessibilityElement(children: .contain)
-        .accessibilityAddTraits(.isModal)
-        .accessibilityAction(.escape) { close() }
-    }
-
-    private var pullDown: some Gesture {
-        DragGesture(minimumDistance: 12, coordinateSpace: .global)
-            .updating($pulling) { _, state, _ in state = true }
-            .onChanged { pull = max(0, $0.translation.height) }
-            .onEnded { value in
-                guard value.translation.height > 90 || value.predictedEndTranslation.height > 220 else { return }
-                Haptics.select()
-                close()
-            }
     }
 
     private func tiles(_ tab: WebTab) -> some View {
         HStack(alignment: .top, spacing: 10) {
             ActionTile(title: "Find", symbol: "doc.text.magnifyingglass") {
-                close()
+                browser.closePanel()
                 tab.loadedWebView?.findInteraction?.presentFindNavigator(showingReplace: false)
             }
             ActionTile(title: "Reader", symbol: "doc.plaintext")
@@ -150,42 +62,39 @@ private extension View {
 
 private let controlShape = RoundedRectangle(cornerRadius: 18, style: .continuous)
 
-/// Back, forward, the page, copy its link, reload. Tapping the page makes the row its address, all
-/// of it selected, to edit or replace (the search panel always starts empty, for a new tab).
-private struct NavigationRow: View {
+/// Back, forward, the page, copy its link, reload. Tapping the page's address turns the menu into the
+/// search panel, with the address in it to edit or replace.
+struct NavigationRow: View {
     @Environment(Browser.self) private var browser
-    let tab: WebTab
-    @Binding var editing: Bool
-    @State private var address = ""
-    @State private var selection: TextSelection?
     /// Counts the copies: each shows a tick for a moment.
     @State private var copies = 0
     @State private var justCopied = false
-    @FocusState private var focused: Bool
 
     var body: some View {
         HStack(spacing: 0) {
-            if editing {
-                addressField
-            } else {
+            if let tab = browser.selectedTab {
                 roundButton("chevron.left", label: "Back", enabled: tab.canGoBack) { tab.loadedWebView?.goBack() }
                 roundButton("chevron.right", label: "Forward", enabled: tab.canGoForward) { tab.loadedWebView?.goForward() }
-                Button(action: startEditing) { pageLabel }
+                Button {
+                    Haptics.tap()
+                    browser.editAddress()
+                } label: { pageLabel(tab) }
                     .buttonStyle(.plain)
                     .accessibilityLabel("Address, \(tab.url?.absoluteString ?? "")")
                     .accessibilityHint("Edit")
                 roundButton(justCopied ? "checkmark" : "link", label: "Copy Link", enabled: tab.url != nil,
-                            haptic: Haptics.success, action: copyLink)
-                    .contentTransition(.symbolEffect(.replace))
+                            haptic: Haptics.success) {
+                    UIPasteboard.general.url = tab.url
+                    copies += 1
+                }
+                .contentTransition(.symbolEffect(.replace))
                 roundButton(tab.isLoading ? "xmark" : "arrow.clockwise", label: tab.isLoading ? "Stop" : "Reload", enabled: true) {
                     tab.reloadOrStop()
                 }
             }
         }
         .padding(.horizontal, 6)
-        .frame(height: 50)
-        .menuControl(in: Capsule())
-        .animation(.snappy(duration: 0.2), value: editing)
+        .frame(height: SearchField.height)
         .task(id: copies) {
             guard copies > 0 else { return }
             justCopied = true
@@ -195,7 +104,7 @@ private struct NavigationRow: View {
     }
 
     /// The search on a results page, the site anywhere else.
-    private var pageLabel: some View {
+    private func pageLabel(_ tab: WebTab) -> some View {
         HStack(spacing: 5) {
             if tab.isSecure {
                 Image(systemName: "lock.fill")
@@ -208,46 +117,6 @@ private struct NavigationRow: View {
         }
         .frame(maxWidth: .infinity, minHeight: 44)
         .contentShape(Rectangle())
-    }
-
-    private func copyLink() {
-        UIPasteboard.general.url = tab.url
-        copies += 1
-    }
-
-    private var addressField: some View {
-        HStack(spacing: 8) {
-            TextField("Search or enter address", text: $address, selection: $selection)
-                .focused($focused)
-                .keyboardType(.webSearch)
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-                .submitLabel(.go)
-                .onSubmit {
-                    if !browser.go(to: address, in: tab) { stopEditing() }
-                }
-                .font(.system(size: 16))
-                .padding(.leading, 14)
-            roundButton("xmark", label: "Cancel", enabled: true, action: stopEditing)
-        }
-        // Focused once it's on screen; losing focus (the keyboard dismissed) ends the edit.
-        .onAppear { focused = true }
-        .onChange(of: focused) { _, now in
-            // Not while the menu is closing: the rest of it would come back on the way down.
-            if !now, browser.showsPageMenu { stopEditing() }
-        }
-    }
-
-    private func startEditing() {
-        Haptics.tap()
-        address = tab.url?.absoluteString ?? ""
-        selection = TextSelection(range: address.startIndex..<address.endIndex)
-        editing = true
-    }
-
-    private func stopEditing() {
-        focused = false
-        editing = false
     }
 
     private func roundButton(_ symbol: String, label: String, enabled: Bool,

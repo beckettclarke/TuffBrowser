@@ -28,8 +28,9 @@
   `WKWebView`, made the first time the tab shows (restored tabs bring back their back / forward list from
   `SessionHistory`). The page runs under the bottom bar: `WebContainer` sets `obscuredContentInsets` and the
   minimum / maximum viewport insets. Public WebKit API only: external TestFlight review rejects private SPI.
-- **The search panel moves with UIKit animations, not SwiftUI's** (`UI/SearchPanel.swift`; its contents are SwiftUI, in
-  `SearchSheet.swift`). SwiftUI works out each frame on the main thread, which missed 120 Hz, and calling the keyboard up
+- **The search panel and the page menu are one panel** (`UI/BarPanel.swift`; `Browser.panel` says which it shows): the bar's +
+  widens into the address bar of either, and tapping the menu's address turns it into the search, address selected, in the same tab.
+  **It moves with UIKit animations, not SwiftUI's** (its contents are SwiftUI, in `SearchSheet.swift` and `PageMenu.swift`). SwiftUI works out each frame on the main thread, which missed 120 Hz, and calling the keyboard up
   blocks that thread. The panel rises by its own height on the tap; 55 ms later the keyboard's height is added, by the last
   height it had, not when it arrives (~90 ms on an iPhone 17 Pro): waiting for it made the panel stop half way and start again.
 

@@ -1,7 +1,7 @@
 import SwiftUI
 import UIKit
 
-/// How the search panel moves, tuned frame by frame. Every
+/// How the panel moves, tuned frame by frame. Every
 /// spring is critically damped (no bounce).
 enum Motion {
     /// Up: the panel's own rise, the + growing into the field, the page's crop.
@@ -14,13 +14,19 @@ enum Motion {
     static let drop: TimeInterval = 0.36
     /// …while the field, the crop and the fades go with the keyboard.
     static let shrink: TimeInterval = 0.3
+    /// The page menu, with no keyboard to go with: a little quicker up, and all together down.
+    static let menuRise: TimeInterval = 0.26
+    static let menuDrop: TimeInterval = 0.3
 }
 
-/// The search panel's place on screen and how it moves (what's in it is `SearchSheet.swift`).
+/// The panel the bar rises into, and how it moves. It has two faces (`BarPanel`): the search
+/// (`SearchSheet.swift`) and the page menu (`PageMenu.swift`).
 ///
 /// Opening, the bar itself rises and becomes the panel's top: its + widens into the
-/// field, its tabs and ^ ride up and fade, and the suggestions come up under it, while the page behind
-/// is cropped into a card. Closing runs it backwards. Two movements add up:
+/// address bar, its tabs and ^ ride up and fade, and the rest comes up under it. Closing runs it
+/// backwards, and it can be turned round at any point. Tapping the address in the menu swaps one face
+/// for the other, in place. Behind the search the page is cropped into a card; behind the menu it's
+/// only dimmed. For the search two movements add up:
 /// - the panel's own, by its height, starting the moment + is tapped (`panel`);
 /// - the keyboard's, which lifts everything by its height (`lift`). It's started on a schedule, by the
 ///   height the keyboard had last time, not when the keyboard comes: how long that takes varies, and
@@ -30,20 +36,20 @@ enum Motion {
 /// All of it is UIKit animation, not SwiftUI's: the system's render server draws it, at the screen's
 /// full rate, whatever the app is doing. SwiftUI works each frame out on the main thread, which missed
 /// 120 Hz, and calling the keyboard up holds that thread for ~90 ms just as the panel starts.
-struct SearchPanel: UIViewControllerRepresentable {
+struct BarPanelView: UIViewControllerRepresentable {
     let browser: Browser
     let statusBarHeight: CGFloat
 
-    func makeUIViewController(context: Context) -> SearchPanelController {
-        SearchPanelController(browser: browser)
+    func makeUIViewController(context: Context) -> BarPanelController {
+        BarPanelController(browser: browser)
     }
 
-    func updateUIViewController(_ controller: SearchPanelController, context: Context) {
+    func updateUIViewController(_ controller: BarPanelController, context: Context) {
         controller.statusBarHeight = statusBarHeight
     }
 }
 
-final class SearchPanelController: UIViewController {
+final class BarPanelController: UIViewController {
     private let browser: Browser
     private let model = SearchModel()
     var statusBarHeight: CGFloat = 0 {
@@ -51,10 +57,10 @@ final class SearchPanelController: UIViewController {
     }
 
     private static let inset: CGFloat = 16
-    /// The field, the list, and the room around them.
-    private static let openHeight = inset + SearchField.height + SuggestionArea.gap + SuggestionArea.height + 8
+    /// The search's field, its list, and the room around them.
+    private static let searchHeight = inset + SearchField.height + SuggestionArea.gap + SuggestionArea.height + 8
 
-    /// Everything, hidden while there's no search. Always built: building it as it opened cost the
+    /// Everything, hidden while the bar is down. Always built: building it as it opened cost the
     /// animation its first frames.
     private let stage = UIView()
     private let crop = PageCrop()
@@ -65,15 +71,23 @@ final class SearchPanelController: UIViewController {
     private let edge = UIView()
     private let capsule = UIView()
     private let capsuleEdge = UIView()
+    private let pull = UIPanGestureRecognizer()
     private let plus = UIImageView(image: UIImage(systemName: "plus", withConfiguration:
         UIImage.SymbolConfiguration(pointSize: 20, weight: .medium)))
     private lazy var field = host(SearchField(model: model))
     private lazy var list = host(SuggestionArea(model: model))
+    private lazy var menuRow = host(NavigationRow())
+    private lazy var menuBodyController = hosting(PageMenuBody())
+    private var menuBody: UIView { menuBodyController.view }
+    private var menuBodyHeight: CGFloat = 0
     private lazy var barSurface = host(BarSurface())
     private lazy var barRow = host(BarRow(plusSlot: false))
 
-    /// The panel is up, or on its way.
-    private var isUp = false
+    /// What it's showing, or on its way to; nil down at the bar.
+    private var face: BarPanel?
+    private var isUp: Bool { face != nil }
+    /// How far the menu has been pulled down by a finger.
+    private var pulled: CGFloat = 0
     /// How much of the screen's bottom the keyboard covers.
     private var keyboard: CGFloat = 0
     /// The keyboard has come up since the panel last opened.
@@ -85,7 +99,7 @@ final class SearchPanelController: UIViewController {
     init(browser: Browser) {
         self.browser = browser
         super.init(nibName: nil, bundle: nil)
-        browser.searchPanel = self
+        browser.barPanel = self
     }
 
     required init?(coder: NSCoder) { fatalError("not used") }
@@ -107,7 +121,7 @@ final class SearchPanelController: UIViewController {
         stage.addSubview(crop)
 
         catcher.isAccessibilityElement = true
-        catcher.accessibilityLabel = "Close Search"
+        catcher.accessibilityLabel = "Close"
         catcher.accessibilityTraits = .button
         catcher.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(tappedBeside)))
         catcher.onTouchDown = { [weak self] in self?.catchFalling() ?? false }
@@ -125,6 +139,7 @@ final class SearchPanelController: UIViewController {
         barSurface.isUserInteractionEnabled = false
         panel.addSubview(barSurface)
         panel.addSubview(list)
+        panel.addSubview(menuBody)
         barRow.isUserInteractionEnabled = false
         barRow.accessibilityElementsHidden = true
         panel.addSubview(barRow)
@@ -140,6 +155,10 @@ final class SearchPanelController: UIViewController {
         capsuleEdge.isUserInteractionEnabled = false
         capsuleEdge.layer.borderWidth = 1
         capsule.addSubview(capsuleEdge)
+        panel.addSubview(menuRow)
+        pull.addTarget(self, action: #selector(pulling))
+        pull.delegate = self
+        panel.addGestureRecognizer(pull)
 
         edge.isUserInteractionEnabled = false
         edge.layer.cornerCurve = .continuous
@@ -158,13 +177,15 @@ final class SearchPanelController: UIViewController {
 
     /// A SwiftUI piece in a view of its own, laid out in the frame it's given and nothing else (no
     /// safe area, no keyboard), so moving it never lays it out again.
-    private func host<Content: View>(_ content: Content) -> UIView {
+    private func host<Content: View>(_ content: Content) -> UIView { hosting(content).view }
+
+    private func hosting<Content: View>(_ content: Content) -> UIViewController & SizedByContent {
         let controller = UIHostingController(rootView: content.environment(browser))
         controller.safeAreaRegions = []
         controller.view.backgroundColor = .clear
         addChild(controller)
         controller.didMove(toParent: self)
-        return controller.view
+        return controller
     }
 
     private func colorSurfaces() {
@@ -185,9 +206,9 @@ final class SearchPanelController: UIViewController {
         openIfAsked()
     }
 
-    /// A search asked for before there was a screen to open on (at launch, or from the tab view).
+    /// A panel asked for before there was a screen to open on (at launch, or from the tab view).
     private func openIfAsked() {
-        if browser.searchShown, !isUp, view.window != nil, view.bounds.height > 0 { open() }
+        if browser.panel != nil, !isUp, view.window != nil, view.bounds.height > 0 { open() }
     }
 
     /// The keyboard's height the last time it came up, for the screen as it's turned now; 0 if none
@@ -216,15 +237,29 @@ final class SearchPanelController: UIViewController {
     }
 
     private func placeLift() {
-        lift.frame = view.bounds.offsetBy(dx: 0, dy: isUp ? -keyboard : 0)
+        lift.frame = view.bounds.offsetBy(dx: 0, dy: face == .search ? -keyboard : 0)
     }
 
     /// The panel, down on the bar or up by its own height. Its size never changes: it reaches past
     /// the bottom of the screen, far enough for the keyboard to lift it.
     private func placePanel() {
         let size = view.bounds.size
-        let top = isUp ? size.height - Self.openHeight : plusFrame.midY - BarMetrics.height / 2
+        let top = switch face {
+        case .search: size.height - Self.searchHeight
+        case .menu: size.height - menuHeight + pulled
+        case nil: plusFrame.midY - BarMetrics.height / 2
+        }
         panel.frame = CGRect(x: 0, y: top, width: size.width, height: size.height + 40)
+    }
+
+    private var menuHeight: CGFloat {
+        Self.inset + SearchField.height + 16 + menuBodyHeight + 12 + (view.window?.safeAreaInsets.bottom ?? 0)
+    }
+
+    /// The width the address bar has, open: all there is for the search, up to a point for the menu.
+    private func barWidth(_ face: BarPanel?) -> CGFloat {
+        let available = view.bounds.width - 2 * Self.inset
+        return face == .menu ? min(520, available) : available
     }
 
     /// The crop, and everything that changes inside the panel.
@@ -233,7 +268,7 @@ final class SearchPanelController: UIViewController {
         let plusFrame = plusFrame
         let barTop = plusFrame.midY - BarMetrics.height / 2
 
-        crop.place(in: view.bounds, top: statusBarHeight, cropped: isUp)
+        crop.place(in: view.bounds, top: statusBarHeight, cropped: face == .search, dimmed: isUp)
         panel.layer.cornerRadius = isUp ? PanelGlass.radius : 0
         edge.frame = panel.bounds
         edge.layer.cornerRadius = panel.layer.cornerRadius
@@ -241,9 +276,9 @@ final class SearchPanelController: UIViewController {
         barSurface.frame = panel.bounds
         barSurface.alpha = isUp ? 0 : 1
 
-        let fieldWidth = size.width - 2 * Self.inset
+        let width = barWidth(face)
         let slot = isUp
-            ? CGRect(x: Self.inset, y: Self.inset, width: fieldWidth, height: SearchField.height)
+            ? CGRect(x: (size.width - width) / 2, y: Self.inset, width: width, height: SearchField.height)
             : plusFrame.offsetBy(dx: 0, dy: -barTop)
         capsule.frame = slot
         capsule.layer.cornerRadius = slot.height / 2
@@ -253,14 +288,19 @@ final class SearchPanelController: UIViewController {
         capsuleEdge.alpha = isUp ? 0.7 : 1
         // The field's contents keep to the capsule's left end at their full width, and the capsule
         // uncovers them as it widens. The + slides there too, fading as the text comes.
-        field.frame = CGRect(x: 0, y: (slot.height - SearchField.height) / 2, width: fieldWidth, height: SearchField.height)
-        field.alpha = isUp ? 1 : 0
+        field.frame = CGRect(x: 0, y: (slot.height - SearchField.height) / 2, width: barWidth(.search), height: SearchField.height)
+        field.alpha = face == .search ? 1 : 0
         plus.bounds = CGRect(x: 0, y: 0, width: 30, height: 30)
-        plus.center = CGPoint(x: isUp ? SearchField.textInset : slot.width / 2, y: slot.height / 2)
+        plus.center = CGPoint(x: face == .search ? SearchField.textInset : slot.width / 2, y: slot.height / 2)
 
         list.frame = CGRect(x: 0, y: slot.midY + SearchField.height / 2 + SuggestionArea.gap,
                             width: size.width, height: SuggestionArea.height)
-        list.alpha = isUp ? 1 : 0
+        list.alpha = face == .search ? 1 : 0
+        // The menu is laid out where it will be from the start; the capsule widens behind its row.
+        let menuWidth = barWidth(.menu), menuX = (size.width - menuWidth) / 2
+        menuRow.frame = CGRect(x: menuX, y: slot.midY - SearchField.height / 2, width: menuWidth, height: SearchField.height)
+        menuBody.frame = CGRect(x: menuX, y: slot.midY + SearchField.height / 2 + 16, width: menuWidth, height: menuBodyHeight)
+        for piece in [menuRow, menuBody] { piece.alpha = face == .menu ? 1 : 0 }
         barRow.frame = CGRect(x: 0, y: slot.midY - BarMetrics.height / 2, width: size.width, height: BarMetrics.height)
     }
 
@@ -268,6 +308,7 @@ final class SearchPanelController: UIViewController {
     /// it has made room.
     private func fadeBar() {
         let shown = !isUp
+        guard plus.alpha != (shown ? 1 : 0) else { return }
         animate(shown ? 0.2 : 0.18, delay: shown ? 0.08 : 0) {
             for piece in [self.plus, self.barRow] { piece.alpha = shown ? 1 : 0 }
         }
@@ -275,47 +316,58 @@ final class SearchPanelController: UIViewController {
 
     // MARK: Moving
 
-    /// Raises the panel, empty, and then calls the keyboard up, which lifts it the rest of the way.
+    /// Raises the panel, or turns it from one face to the other, as `browser.panel` says. For the
+    /// search it then calls the keyboard up, which lifts it the rest of the way.
     func open() {
-        guard view.window != nil, view.bounds.height > 0 else { return }  // `openIfAsked` will.
+        guard let wanted = browser.panel, view.window != nil, view.bounds.height > 0 else { return }  // `openIfAsked` will.
         turn += 1
         let turn = turn
         UIView.performWithoutAnimation {
+            if wanted == .menu {
+                menuBodyHeight = menuBodyController.sizeThatFits(in: CGSize(width: barWidth(.menu), height: 1000)).height
+            } else {
+                model.start(browser: browser)
+            }
             if stage.isHidden { placeAll() }
             stage.isHidden = false
-            model.start(browser: browser)
             stage.layoutIfNeeded()
         }
-        isUp = true
+        face = wanted
+        pulled = 0
         view.accessibilityViewIsModal = true
         fullRate.run(for: 1)
-        animate(Motion.rise) {
+        animate(wanted == .menu ? Motion.menuRise : Motion.rise) {
             self.placePanel()
             self.placePieces()
         }
         fadeBar()
+        guard wanted == .search else {
+            animate(Motion.menuRise) { self.placeLift() }
+            return
+        }
         keyboardCame = false
         keyboard = expectedKeyboard
         animate(Motion.lift, delay: Motion.liftDelay) { self.placeLift() }
         // All of that has to be with the render server before the keyboard is asked for: that holds
         // up the main thread, and what's been handed over carries on meanwhile.
         CATransaction.flush()
-        model.textField?.becomeFirstResponder()
+        model.focus()
         // With no keyboard coming (a hardware one is connected), clear of the home indicator.
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
             guard let self, self.turn == turn, !self.keyboardCame else { return }
             self.expectedKeyboard = 0
-            self.keyboard = self.view.safeAreaInsets.bottom
+            self.keyboard = self.view.window?.safeAreaInsets.bottom ?? 0
             self.animate(Motion.rise) { self.placeLift() }
         }
     }
 
-    /// Takes the panel and the keyboard down together, back into the bar's +. `completion` runs once
-    /// it has landed, unless it's opened again first.
+    /// Takes the panel down, back into the bar, and the keyboard with it. `completion` runs once it
+    /// has landed, unless it's opened again first.
     func close(completion: @escaping () -> Void) {
         turn += 1
-        let turn = turn
-        isUp = false
+        let turn = turn, drop = face == .menu ? Motion.menuDrop : Motion.drop
+        face = nil
+        pulled = 0
         view.accessibilityViewIsModal = false
         model.stop()
         fullRate.run(for: 1.2)
@@ -326,11 +378,14 @@ final class SearchPanelController: UIViewController {
             self.placePieces()
         }
         fadeBar()
-        animate(Motion.drop, { self.placePanel() }) { [weak self] in
+        animate(drop, { self.placePanel() }) { [weak self] in
             guard let self, self.turn == turn else { return }
-            self.stage.isHidden = true
             self.keyboard = 0
             completion()
+            // Once the bar has had the chance to show again, or there'd be a frame with neither.
+            DispatchQueue.main.async {
+                if self.turn == turn { self.stage.isHidden = true }
+            }
         }
     }
 
@@ -392,7 +447,7 @@ final class SearchPanelController: UIViewController {
         // The end of a touch that caught the panel falling, which has done its work.
         guard isUp, !catcher.touchUsed else { return }
         Haptics.select()
-        browser.closeSearch()
+        browser.closePanel()
     }
 
     /// Does what the button caught on the way down does, as the finger lands: by the time it lifts,
@@ -408,7 +463,7 @@ final class SearchPanelController: UIViewController {
             showTabs(browser)
         case .menu where browser.selectedTab?.url != nil:
             Haptics.tap()
-            browser.showsPageMenu = true
+            browser.openPageMenu()
         default: break
         }
         return true
@@ -416,10 +471,47 @@ final class SearchPanelController: UIViewController {
 
     override func accessibilityPerformEscape() -> Bool {
         guard isUp else { return false }
-        browser.closeSearch()
+        browser.closePanel()
         return true
     }
+
+    // MARK: Pulling the menu down
+
+    @objc private func pulling() {
+        switch pull.state {
+        case .changed:
+            pulled = max(0, pull.translation(in: view).y)
+            placePanel()
+        case .ended, .cancelled, .failed:
+            let speed = pull.velocity(in: view).y
+            // Closed already, by something else, while the finger was down.
+            guard face == .menu else { return }
+            if pull.state == .ended, pulled > 90 || pulled + speed * 0.2 > 220 {
+                Haptics.select()
+                browser.closePanel()
+            } else {
+                pulled = 0
+                animate(Motion.menuRise) { self.placePanel() }
+            }
+        default: break
+        }
+    }
 }
+
+extension BarPanelController: UIGestureRecognizerDelegate {
+    func gestureRecognizerShouldBegin(_ gesture: UIGestureRecognizer) -> Bool {
+        guard gesture === pull else { return true }
+        let speed = pull.velocity(in: view)
+        return face == .menu && speed.y > abs(speed.x)
+    }
+}
+
+/// A hosting controller, whatever it hosts.
+private protocol SizedByContent {
+    func sizeThatFits(in size: CGSize) -> CGSize
+}
+
+extension UIHostingController: SizedByContent {}
 
 /// Takes only the touches the panel wants; while it falls they go to the catcher, never to what's
 /// in the panel.
@@ -458,9 +550,9 @@ private final class PassthroughView: UIView {
     override func point(inside point: CGPoint, with event: UIEvent?) -> Bool { true }
 }
 
-/// The page cropped into a card while the panel is up: near-black around a rounded hole, and the page a
-/// little dimmed. The page itself stays exactly where it is. The surround is one very thick border, its
-/// inner edge the hole, so only a frame and a corner radius have to be animated.
+/// The page cropped into a card while the search is up (the menu only dims it): near-black around a
+/// rounded hole, and the page a little dimmed. The page itself stays exactly where it is. The surround is
+/// one very thick border, its inner edge the hole, so only a frame and a corner radius have to be animated.
 private final class PageCrop: UIView {
     private static let border: CGFloat = 200
 
@@ -474,13 +566,13 @@ private final class PageCrop: UIView {
 
     required init?(coder: NSCoder) { fatalError("not used") }
 
-    func place(in bounds: CGRect, top: CGFloat, cropped: Bool) {
+    func place(in bounds: CGRect, top: CGFloat, cropped: Bool, dimmed: Bool) {
         let side: CGFloat = cropped ? 10 : 0
         let top = cropped ? top : 0
         let card = CGRect(x: side, y: top, width: bounds.width - 2 * side, height: bounds.height - top + 60)
         frame = card.insetBy(dx: -Self.border, dy: -Self.border)
         layer.cornerRadius = Self.border + (cropped ? 32 : 0)
-        backgroundColor = .black.withAlphaComponent(cropped ? PanelGlass.pageDim : 0)
+        backgroundColor = .black.withAlphaComponent(dimmed ? PanelGlass.pageDim : 0)
     }
 }
 

@@ -3,11 +3,15 @@ import SwiftUI
 import UIKit
 
 /// What's typed in the search panel and what's suggested for it. The field and the suggestions are
-/// views of their own (`SearchPanelController` moves them separately) that share this.
+/// views of their own (`BarPanelController` moves them separately) that share this.
 @MainActor
 @Observable
 final class SearchModel {
     var text = ""
+    /// The page's address, when that's what the field started with. Untouched, it counts as nothing
+    /// typed: the suggestions are the ones an empty field has, and deleting it changes only the field.
+    private(set) var original: String?
+    var typed: String { text == original ? "" : text }
     /// The text field itself, so the panel can ask it for the keyboard at once: by way of SwiftUI's
     /// focus the request waits for another update or two, and the keyboard comes that much later.
     @ObservationIgnored weak var textField: UITextField?
@@ -17,13 +21,22 @@ final class SearchModel {
     let suggestions = SuggestionList()
     private(set) var voice = VoiceSearch()
 
-    /// A new search: an empty field, and the suggestions for nothing typed.
+    /// A new search: a field that's empty or has the address to edit, and the suggestions for
+    /// nothing typed.
     func start(browser: Browser) {
-        text = ""
-        textField?.text = ""
+        original = browser.addressToEdit
+        text = original ?? ""
+        textField?.text = text
         voice.stop()
         voice = VoiceSearch()
         suggestions.update(for: "", browser: browser)
+    }
+
+    /// The keyboard, and all of what's in the field selected.
+    func focus() {
+        guard let textField else { return }
+        textField.becomeFirstResponder()
+        textField.selectedTextRange = textField.textRange(from: textField.beginningOfDocument, to: textField.endOfDocument)
     }
 
     func stop() {
@@ -80,9 +93,9 @@ struct SearchField: View {
         .padding(.leading, Self.textInset)
         .padding(.trailing, 15)
         .frame(height: Self.height)
-        .onChange(of: model.text) { _, new in model.suggestions.update(for: new, browser: browser) }
+        .onChange(of: model.typed) { _, new in model.suggestions.update(for: new, browser: browser) }
         .onChange(of: browser.recentSearches) {
-            if model.text.isEmpty { model.suggestions.update(for: "", browser: browser) }
+            if model.typed.isEmpty { model.suggestions.update(for: "", browser: browser) }
         }
     }
 
@@ -150,7 +163,7 @@ private struct AddressTextField: UIViewRepresentable {
 
         func textFieldDidEndEditing(_ field: UITextField) {
             // The keyboard went away by itself (dismissed on an iPad, say): so does the panel.
-            if browser.searchShown { browser.closeSearch() }
+            if browser.searchShown { browser.closePanel() }
         }
     }
 }
@@ -176,7 +189,7 @@ struct SuggestionArea: View {
                     .padding(.horizontal, 20)
                     .padding(.top, 4)
             }
-            SuggestionRows(items: model.suggestions.items, typed: model.text, onPick: open, onFill: fill)
+            SuggestionRows(items: model.suggestions.items, typed: model.typed, onPick: open, onFill: fill)
         }
         .frame(maxHeight: .infinity, alignment: .top)
     }

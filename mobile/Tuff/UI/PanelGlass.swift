@@ -43,19 +43,3 @@ final class PanelGlass: UIView {
         var gradient: CAGradientLayer? { layer as? CAGradientLayer }
     }
 }
-
-/// The glass behind a SwiftUI panel: rounded at the top, with its faint light edge.
-struct PanelGlassBackground: UIViewRepresentable {
-    func makeUIView(context: Context) -> PanelGlass {
-        let glass = PanelGlass()
-        glass.clipsToBounds = true
-        glass.layer.cornerRadius = PanelGlass.radius
-        glass.layer.cornerCurve = .continuous
-        glass.layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner]
-        glass.layer.borderWidth = 0.5
-        glass.layer.borderColor = PanelGlass.edgeColor.cgColor
-        return glass
-    }
-
-    func updateUIView(_ glass: PanelGlass, context: Context) {}
-}

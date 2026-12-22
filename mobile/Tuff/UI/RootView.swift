@@ -26,13 +26,12 @@ struct RootView: View {
         @Bindable var browser = browser
         main
         .overlay {
-            // Over everything, keyboard and all; it hides itself while there's no search. The page's
-            // crop into a card is its work too.
-            SearchPanel(browser: browser, statusBarHeight: statusBarHeight)
+            // Over everything, keyboard and all; it hides itself while the bar is down. The page's
+            // crop into a card behind the search is its work too.
+            BarPanelView(browser: browser, statusBarHeight: statusBarHeight)
                 .ignoresSafeArea()
-                .allowsHitTesting(browser.search != nil)
+                .allowsHitTesting(browser.panelOnScreen)
         }
-        .overlay { PageMenu() }
         .animation(.snappy(duration: 0.25), value: browser.barCollapsed)
         .onGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.top } action: { statusBarHeight = $0 }
         .onChange(of: browser.selectedTab?.topColor) { _, color in
@@ -76,9 +75,9 @@ struct RootView: View {
             .ignoresSafeArea(edges: .bottom)
 
             BottomBar()
-                // Behind the page menu's glass there's only page, so it's one colour all the way down.
-                .opacity(browser.showsPageMenu ? 0 : 1)
-                .animation(PageMenu.motion, value: browser.showsPageMenu)
+                // The panel starts and ends as a copy of it. Behind the panel's glass there's only
+                // page, so the glass is one colour all the way down.
+                .opacity(browser.panelOnScreen ? 0 : 1)
                 .ignoresSafeArea(.keyboard)
         }
     }
