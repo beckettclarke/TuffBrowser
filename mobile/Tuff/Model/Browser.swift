@@ -27,12 +27,13 @@ final class Browser {
     private(set) var selectedID: UUID?
     /// The search panel, while it's on screen (opening, open or closing); nil while it's hidden.
     private(set) var search: SearchRequest?
-    /// Whether the panel is up (or on its way up) rather than down at the bar's +. Animated with
-    /// `Motion.panel`; the page's crop in `RootView` follows it too.
+    /// Whether the panel is up (or on its way up) rather than down at the bar's +.
     private(set) var searchShown = false
     /// Where the bar's + is (window coordinates, page at full size): the search field grows out of
     /// it and shrinks back into it.
-    @ObservationIgnored var plusFrame: CGRect?
+    var plusFrame: CGRect?
+    /// What draws and moves the search panel.
+    @ObservationIgnored weak var searchPanel: SearchPanelController?
     /// Searches from history, newest first, shown before anything is typed. Worked out after pages
     /// load rather than as the panel opens, so opening it does nothing that could stall its animation.
     private(set) var recentSearches: [String] = []
@@ -66,8 +67,6 @@ final class Browser {
         if settings.bangs { BangStore.shared.prepare() }
         // History loads on its own thread meanwhile (`HistoryStore`); the first search waits for it.
         _ = HistoryStore.shared
-        // Listening for the keyboard's height before it first shows.
-        _ = Keyboard.shared
         openSearch()
         historyChanged()
     }
@@ -184,51 +183,22 @@ final class Browser {
 
     // MARK: Searching
 
-    /// Opens the search panel, empty, for a new tab. Its field asks for the keyboard, and the panel
-    /// rises from the bar's + when the keyboard starts to, on the same curve, so the two move as one.
-    /// Calling the keyboard up holds the main thread for ~90 ms (measured on an iPhone 17 Pro, in
-    /// optimised builds too) and the keyboard only starts moving at the end of it: a panel started
-    /// on the tap stalled in its first frames, then ran ahead of the keyboard. With no keyboard
-    /// coming (a hardware one), it goes up after a moment anyway.
+    /// Opens the search panel, empty, for a new tab.
     func openSearch() {
-        let request = SearchRequest()
-        search = request
-        pendingRaise = request.id
-        Keyboard.shared.onNextRise = { [weak self] in self?.raiseSearch(request.id) }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in self?.raiseSearch(request.id) }
-    }
-
-    /// The search whose panel is waiting for the keyboard: the fallback timer and the keyboard both
-    /// raise it, whichever is first, and a close cancels both. (Without it, a panel closed quickly
-    /// came back up when the timer went off, with no keyboard.)
-    @ObservationIgnored private var pendingRaise: UUID?
-
-    private func raiseSearch(_ id: UUID) {
-        guard pendingRaise == id, search?.id == id, !searchShown else { return }
-        pendingRaise = nil
-        Keyboard.shared.onNextRise = nil
-        withAnimation(Motion.panel) { searchShown = true }
+        search = SearchRequest()
+        searchShown = true
+        searchPanel?.open()
     }
 
     /// Takes the keyboard and the panel down together, back into the bar's +, then removes it.
     func closeSearch() {
-        guard let closing = search else { return }
-        Keyboard.shared.onNextRise = nil
-        pendingRaise = nil
-        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
-        guard searchShown else {
+        guard searchShown else { return }
+        searchShown = false
+        guard let searchPanel else {
             search = nil
             return
         }
-        // `.removed`: a spring counts as done (`.logicallyComplete`, the default) a little before it
-        // has settled, and removing the panel then made the bar jump the last few points.
-        withAnimation(Motion.panel, completionCriteria: .removed) {
-            searchShown = false
-        } completion: { [weak self] in
-            // Unless a new search opened meanwhile.
-            guard let self, self.search?.id == closing.id, !self.searchShown else { return }
-            self.search = nil
-        }
+        searchPanel.close { [weak self] in self?.search = nil }
     }
 
     /// A page was visited: the recent searches are worked out again shortly, once things are quiet.

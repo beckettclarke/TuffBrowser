@@ -91,9 +91,11 @@ struct BarRow: View {
 
 /// The bar's surface: opaque, so the page ends at its top edge, warmed a little towards the accent.
 struct BarBackdrop: View {
+    private static let topColor = Color(.secondarySystemBackground)
+    static let bottomColor = topColor.mix(with: .accentColor, by: 0.12)
+
     var body: some View {
-        let base = Color(.secondarySystemBackground)
-        LinearGradient(colors: [base, base.mix(with: .accentColor, by: 0.12)], startPoint: .top, endPoint: .bottom)
+        LinearGradient(colors: [Self.topColor, Self.bottomColor], startPoint: .top, endPoint: .bottom)
     }
 }
 
@@ -183,7 +185,7 @@ private struct TabThumbnail: View {
 
 /// +: a new search. The search panel draws its own copy of this capsule and grows it into the
 /// field, so this one is hidden while the panel is on screen, and says where it is. (Taps on it while
-/// the panel is on its way back down are the panel's: `SearchSheet.catchFalling`.)
+/// the panel is on its way back down are the panel's: `SearchPanelController.catches`.)
 private struct NewSearchButton: View {
     @Environment(Browser.self) private var browser
 
@@ -200,7 +202,7 @@ private struct NewSearchButton: View {
         .buttonStyle(PressScale())
         .opacity(browser.search == nil ? 1 : 0)
         .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frame in
-            // Only at full size: while the panel is open the page (and the bar) are shrunk.
+            // Not while the panel is using it: it lands where it took off.
             if browser.search == nil { browser.plusFrame = frame }
         }
         .accessibilityLabel("New Search")

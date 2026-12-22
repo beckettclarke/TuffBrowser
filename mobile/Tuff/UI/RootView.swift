@@ -17,25 +17,13 @@ struct RootView: View {
 
     var body: some View {
         @Bindable var browser = browser
-        // While the search panel is up, the page is cropped into a card behind it:
-        // it stays exactly where it is (shrinking it moved everything on it), and the crop is drawn
-        // over it, not a mask or a transform on the web view. (In a ZStack, which keeps to the safe
-        // area, so the status bar's height can be read below.)
-        ZStack {
-            main
-            PageCrop(amount: browser.searchShown ? 1 : 0, top: statusBarHeight)
-                .ignoresSafeArea()
-                .allowsHitTesting(false)
-        }
+        main
         .overlay {
-            // Always built, hidden while there's no search: building it as it opened cost the
-            // animation its first frames. It animates itself in and out (`Browser.searchShown`).
-            // Going down it takes taps only on what's falling (see `SearchSheet`), so the bar's
-            // buttons work before it has landed.
-            SearchSheet()
-                .opacity(browser.search == nil ? 0 : 1)
+            // Over everything, keyboard and all; it hides itself while there's no search. The page's
+            // crop into a card is its work too.
+            SearchPanel(browser: browser, statusBarHeight: statusBarHeight)
+                .ignoresSafeArea()
                 .allowsHitTesting(browser.search != nil)
-                .accessibilityHidden(browser.search == nil)
         }
         .overlay { PageMenu() }
         .animation(.snappy(duration: 0.25), value: browser.barCollapsed)
@@ -90,45 +78,6 @@ struct RootView: View {
     private var statusBarColor: Color {
         if let color = browser.selectedTab?.topColor ?? lastStripColor { return Color(color) }
         return Color(.systemBackground)
-    }
-}
-
-/// The page cropped into a card while the search panel is up: black around a rounded hole a little
-/// in from the sides with its top under the status bar, and the page a little dimmed. `amount` runs
-/// from 0 (nothing) to 1 and is animated with the panel.
-private struct PageCrop: View, Animatable {
-    var amount: CGFloat
-    let top: CGFloat
-
-    var animatableData: CGFloat {
-        get { amount }
-        set { amount = newValue }
-    }
-
-    var body: some View {
-        if amount > 0.001 {
-            GeometryReader { geometry in
-                let bounds = CGRect(origin: .zero, size: geometry.size)
-                let side = 12 * amount
-                // The top edge runs ahead of the rest: iOS colours the status bar's icons from
-                // what's behind them, a few frames late, so the black has to get under them early
-                // for them to turn white while the panel rises, not after.
-                let lead = 1 - (1 - amount) * (1 - amount)
-                let card = CGRect(x: side, y: top * lead, width: bounds.width - 2 * side,
-                                  height: bounds.height - top * lead + 60)
-                let corner = CGSize(width: 32 * amount, height: 32 * amount)
-                ZStack {
-                    Path(roundedRect: card, cornerSize: corner, style: .continuous)
-                        .fill(Color.black.opacity(0.16 * amount))
-                    Path { path in
-                        path.addRect(bounds)
-                        path.addRoundedRect(in: card, cornerSize: corner, style: .continuous)
-                    }
-                    // Solid the whole way: only the crop's size animates, never how dark it is.
-                    .fill(Color.black, style: FillStyle(eoFill: true))
-                }
-            }
-        }
     }
 }
 
