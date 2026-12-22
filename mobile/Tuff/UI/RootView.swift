@@ -10,10 +10,17 @@ enum BarMetrics {
 /// The page, the bottom bar under it, and the panels that open over both.
 struct RootView: View {
     @Environment(Browser.self) private var browser
+    @Environment(\.self) private var environment
+    /// Told whether the status bar's icons should be light, at first and when that changes.
+    private let onStatusBarChange: (Bool) -> Void
     @State private var lastStripColor: UIColor?
     /// The status bar's height, read where the safe area is still in force (inside the page's own
     /// frame, which reaches over it, the safe area reads as zero).
     @State private var statusBarHeight: CGFloat = 0
+
+    init(onStatusBarChange: @escaping (Bool) -> Void) {
+        self.onStatusBarChange = onStatusBarChange
+    }
 
     var body: some View {
         @Bindable var browser = browser
@@ -31,6 +38,7 @@ struct RootView: View {
         .onChange(of: browser.selectedTab?.topColor) { _, color in
             if let color { lastStripColor = color }
         }
+        .onChange(of: lightStatusBarIcons, initial: true) { _, light in onStatusBarChange(light) }
         .fullScreenCover(isPresented: $browser.showsTabs) {
             TabGrid()
         }
@@ -70,6 +78,14 @@ struct RootView: View {
             BottomBar()
                 .ignoresSafeArea(.keyboard)
         }
+    }
+
+    /// Light over the black around the page's card, and over a dark strip.
+    private var lightStatusBarIcons: Bool {
+        if browser.searchShown { return true }
+        let color = statusBarColor.resolve(in: environment)
+        // Perceived brightness, of the gamma-encoded components.
+        return 0.299 * color.red + 0.587 * color.green + 0.114 * color.blue < 0.5
     }
 
     /// The strip under the status bar takes the colour along the top of the page, so it reads as
