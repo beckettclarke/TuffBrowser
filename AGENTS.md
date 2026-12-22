@@ -30,7 +30,8 @@
   minimum / maximum viewport insets. Public WebKit API only: external TestFlight review rejects private SPI.
 - **The search panel moves with UIKit animations, not SwiftUI's** (`UI/SearchPanel.swift`; its contents are SwiftUI, in
   `SearchSheet.swift`). SwiftUI works out each frame on the main thread, which missed 120 Hz, and calling the keyboard up
-  holds that thread ~90 ms. The panel rises by its own height on the tap; the keyboard's notification then lifts all of it.
+  blocks that thread. The panel rises by its own height on the tap; 55 ms later the keyboard's height is added, by the last
+  height it had, not when it arrives (~90 ms on an iPhone 17 Pro): waiting for it made the panel stop half way and start again.
 
 ## Dialogs: always custom, never native
 

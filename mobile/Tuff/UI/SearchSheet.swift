@@ -8,9 +8,9 @@ import UIKit
 @Observable
 final class SearchModel {
     var text = ""
-    var selection: TextSelection?
-    /// Whether the field should have the keyboard; the field follows it and keeps it true to life.
-    var wantsFocus = false
+    /// The text field itself, so the panel can ask it for the keyboard at once: by way of SwiftUI's
+    /// focus the request waits for another update or two, and the keyboard comes that much later.
+    @ObservationIgnored weak var textField: UITextField?
     /// Where searches go. The chips that picked it (the engine, Google's AI Mode, Agent find) are
     /// out for now; git history has them (`ModeChips`).
     let mode: SearchMode = .engine
@@ -20,7 +20,7 @@ final class SearchModel {
     /// A new search: an empty field, and the suggestions for nothing typed.
     func start(browser: Browser) {
         text = ""
-        selection = nil
+        textField?.text = ""
         voice.stop()
         voice = VoiceSearch()
         suggestions.update(for: "", browser: browser)
@@ -28,7 +28,6 @@ final class SearchModel {
 
     func stop() {
         voice.stop()
-        wantsFocus = false
     }
 }
 
@@ -36,8 +35,7 @@ final class SearchModel {
 /// (the bar's + turns into it).
 struct SearchField: View {
     @Environment(Browser.self) private var browser
-    @Bindable var model: SearchModel
-    @FocusState private var focused: Bool
+    let model: SearchModel
 
     static let height: CGFloat = 48
     /// The middle of the magnifying glass, from the field's left edge.
@@ -45,17 +43,7 @@ struct SearchField: View {
 
     var body: some View {
         HStack(spacing: 8) {
-            TextField("Search or enter address", text: $model.text, selection: $model.selection)
-                .focused($focused)
-                .keyboardType(.webSearch)
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-                .submitLabel(.go)
-                .onSubmit {
-                    Haptics.tap()
-                    browser.submit(model.text, mode: model.mode)
-                }
-                .font(.system(size: 17))
+            AddressTextField(model: model, browser: browser, text: model.text)
             if !model.text.isEmpty {
                 Button {
                     Haptics.select()
@@ -79,12 +67,6 @@ struct SearchField: View {
         .padding(.leading, Self.iconCenter + 18)
         .padding(.trailing, 16)
         .frame(height: Self.height)
-        .onChange(of: model.wantsFocus) { _, wanted in focused = wanted }
-        .onChange(of: focused) { _, now in
-            model.wantsFocus = now
-            // The keyboard went away by itself (dismissed on an iPad, say): so does the panel.
-            if !now, browser.searchShown { browser.closeSearch() }
-        }
         .onChange(of: model.text) { _, new in model.suggestions.update(for: new, browser: browser) }
         .onChange(of: browser.recentSearches) {
             if model.text.isEmpty { model.suggestions.update(for: "", browser: browser) }
@@ -100,6 +82,60 @@ struct SearchField: View {
                 model.text = heard
                 browser.submit(heard, mode: model.mode)
             })
+        }
+    }
+}
+
+private struct AddressTextField: UIViewRepresentable {
+    let model: SearchModel
+    let browser: Browser
+    let text: String
+
+    func makeCoordinator() -> Coordinator { Coordinator(model: model, browser: browser) }
+
+    func makeUIView(context: Context) -> UITextField {
+        let field = UITextField()
+        field.placeholder = "Search or enter address"
+        field.font = .systemFont(ofSize: 17)
+        field.keyboardType = .webSearch
+        field.returnKeyType = .go
+        field.autocapitalizationType = .none
+        field.autocorrectionType = .no
+        field.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        field.setContentHuggingPriority(.required, for: .vertical)
+        field.delegate = context.coordinator
+        field.addTarget(context.coordinator, action: #selector(Coordinator.edited(_:)), for: .editingChanged)
+        model.textField = field
+        return field
+    }
+
+    func updateUIView(_ field: UITextField, context: Context) {
+        // Only when it was changed elsewhere (a suggestion, voice): the cursor goes to the end.
+        if field.text != text { field.text = text }
+    }
+
+    @MainActor
+    final class Coordinator: NSObject, UITextFieldDelegate {
+        private let model: SearchModel
+        private let browser: Browser
+
+        init(model: SearchModel, browser: Browser) {
+            self.model = model
+            self.browser = browser
+        }
+
+        @objc func edited(_ field: UITextField) { model.text = field.text ?? "" }
+
+        func textFieldShouldReturn(_ field: UITextField) -> Bool {
+            Haptics.tap()
+            browser.submit(model.text, mode: model.mode)
+            return false
+        }
+
+        func textFieldDidEndEditing(_ field: UITextField) {
+            // The keyboard went away by itself (dismissed on an iPad, say): so does the panel.
+            if browser.searchShown { browser.closeSearch() }
         }
     }
 }
@@ -144,7 +180,6 @@ struct SuggestionArea: View {
     private func fill(_ suggestion: Suggestion) {
         Haptics.select()
         model.text = suggestion.text + " "
-        model.selection = TextSelection(insertionPoint: model.text.endIndex)
     }
 }
 

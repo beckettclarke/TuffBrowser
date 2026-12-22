@@ -5,7 +5,11 @@ import UIKit
 /// spring is critically damped (no bounce).
 enum Motion {
     /// Up: the panel's own rise, the + growing into the field, the page's crop.
-    static let rise: TimeInterval = 0.27
+    static let rise: TimeInterval = 0.3
+    /// The keyboard's own motion, to within a few points; the panel is lifted by it…
+    static let lift: TimeInterval = 0.3
+    /// …from this long after the tap, while the panel is still on its way: one push, not two.
+    static let liftDelay: TimeInterval = 0.055
     /// Down: the panel settles a little slower than the keyboard falls away from under it…
     static let drop: TimeInterval = 0.36
     /// …while the field, the crop and the fades go with the keyboard.
@@ -18,8 +22,10 @@ enum Motion {
 /// field, its tabs and ^ ride up and fade, and the suggestions come up under it, while the page behind
 /// is cropped into a card. Closing runs it backwards. Two movements add up:
 /// - the panel's own, by its height, starting the moment + is tapped (`panel`);
-/// - the keyboard's, which lifts everything by its height on its own curve when it comes (`lift`).
-/// So the panel is always ahead of the keyboard and is pushed up by it, never covered by it.
+/// - the keyboard's, which lifts everything by its height (`lift`). It's started on a schedule, by the
+///   height the keyboard had last time, not when the keyboard comes: how long that takes varies, and
+///   whenever it was late the panel stopped half way and set off again.
+/// So the panel is always ahead of the keyboard, never covered by it.
 ///
 /// All of it is UIKit animation, not SwiftUI's: the system's render server draws it, at the screen's
 /// full rate, whatever the app is doing. SwiftUI works each frame out on the main thread, which missed
@@ -71,6 +77,8 @@ final class SearchPanelController: UIViewController {
     private var isUp = false
     /// How much of the screen's bottom the keyboard covers.
     private var keyboard: CGFloat = 0
+    /// The keyboard has come up since the panel last opened.
+    private var keyboardCame = false
     /// Counts openings and closings, so what one of them left for later knows if it's out of date.
     private var turn = 0
     private let fullRate = FullFrameRate()
@@ -181,8 +189,28 @@ final class SearchPanelController: UIViewController {
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         placeAll()
-        // Asked for before there was a screen to open on (at launch).
+        openIfAsked()
+    }
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        openIfAsked()
+    }
+
+    /// A search asked for before there was a screen to open on (at launch, or from the tab view).
+    private func openIfAsked() {
         if browser.searchShown, !isUp, view.window != nil, view.bounds.height > 0 { open() }
+    }
+
+    /// The keyboard's height the last time it came up, for the screen as it's turned now; 0 if none
+    /// did (a hardware one). The first time, a guess.
+    private var expectedKeyboard: CGFloat {
+        get { (UserDefaults.standard.object(forKey: keyboardKey) as? Double).map { CGFloat($0) } ?? 336 }
+        set { UserDefaults.standard.set(Double(newValue), forKey: keyboardKey) }
+    }
+
+    private var keyboardKey: String {
+        view.bounds.width > view.bounds.height ? "tuff.keyboardHeight.landscape" : "tuff.keyboardHeight"
     }
 
     private var plusFrame: CGRect {
@@ -196,6 +224,8 @@ final class SearchPanelController: UIViewController {
         placeLift()
         placePanel()
         placePieces()
+        glass.alpha = isUp ? 1 : 0
+        for piece in [plus, barRow] { piece.alpha = isUp ? 0 : 1 }
     }
 
     private func placeLift() {
@@ -242,21 +272,26 @@ final class SearchPanelController: UIViewController {
             icon.bounds = CGRect(x: 0, y: 0, width: 30, height: 30)
             icon.center = CGPoint(x: isUp ? SearchField.iconCenter : slot.width / 2, y: slot.height / 2)
         }
-        plus.alpha = isUp ? 0 : 1
-        glass.alpha = isUp ? 1 : 0
 
         list.frame = CGRect(x: 0, y: slot.midY + SearchField.height / 2 + SuggestionArea.gap,
                             width: size.width, height: SuggestionArea.height)
         list.alpha = isUp ? 1 : 0
         barRow.frame = CGRect(x: 0, y: slot.midY - BarMetrics.height / 2, width: size.width, height: BarMetrics.height)
-        barRow.alpha = isUp ? 0 : 1
+    }
+
+    /// What gives way to something in the same spot goes first, and the other comes after it: both
+    /// half there at once, the + and the magnifying glass made a smudge.
+    private func swapIcons() {
+        let leaving = isUp ? [plus, barRow] : [glass], coming = isUp ? [glass] : [plus, barRow]
+        animate(0.18) { leaving.forEach { $0.alpha = 0 } }
+        animate(0.2, delay: 0.08) { coming.forEach { $0.alpha = 1 } }
     }
 
     // MARK: Moving
 
     /// Raises the panel, empty, and then calls the keyboard up, which lifts it the rest of the way.
     func open() {
-        guard view.window != nil, view.bounds.height > 0 else { return }  // `viewDidLayoutSubviews` will.
+        guard view.window != nil, view.bounds.height > 0 else { return }  // `openIfAsked` will.
         turn += 1
         let turn = turn
         UIView.performWithoutAnimation {
@@ -269,20 +304,21 @@ final class SearchPanelController: UIViewController {
         view.accessibilityViewIsModal = true
         fullRate.run(for: 1)
         animate(Motion.rise) {
-            self.placeLift()
             self.placePanel()
             self.placePieces()
         }
-        // The rise has to have been handed to the render server before the keyboard is asked for:
-        // what the main thread does while it's held up only shows afterwards.
+        swapIcons()
+        keyboardCame = false
+        keyboard = expectedKeyboard
+        animate(Motion.lift, delay: Motion.liftDelay) { self.placeLift() }
+        // All of that has to be with the render server before the keyboard is asked for: that holds
+        // up the main thread, and what's been handed over carries on meanwhile.
         CATransaction.flush()
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1 / 60) { [weak self] in
-            guard let self, self.turn == turn else { return }
-            self.model.wantsFocus = true
-        }
+        model.textField?.becomeFirstResponder()
         // With no keyboard coming (a hardware one is connected), clear of the home indicator.
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
-            guard let self, self.turn == turn, self.keyboard == 0 else { return }
+            guard let self, self.turn == turn, !self.keyboardCame else { return }
+            self.expectedKeyboard = 0
             self.keyboard = self.view.safeAreaInsets.bottom
             self.animate(Motion.rise) { self.placeLift() }
         }
@@ -303,6 +339,7 @@ final class SearchPanelController: UIViewController {
             self.placeLift()
             self.placePieces()
         }
+        swapIcons()
         animate(Motion.drop, { self.placePanel() }) { [weak self] in
             guard let self, self.turn == turn else { return }
             self.stage.isHidden = true
@@ -311,8 +348,9 @@ final class SearchPanelController: UIViewController {
         }
     }
 
-    private func animate(_ duration: TimeInterval, _ changes: @escaping () -> Void, completion: (() -> Void)? = nil) {
-        UIView.animate(springDuration: duration, bounce: 0, options: [.allowUserInteraction, .beginFromCurrentState],
+    private func animate(_ duration: TimeInterval, delay: TimeInterval = 0, _ changes: @escaping () -> Void,
+                         completion: (() -> Void)? = nil) {
+        UIView.animate(springDuration: duration, bounce: 0, delay: delay, options: [.allowUserInteraction, .beginFromCurrentState],
                        animations: changes) { _ in completion?() }
     }
 
@@ -323,6 +361,11 @@ final class SearchPanelController: UIViewController {
         // Only a keyboard along the bottom edge lifts the panel: not a floating one, nor one on its way out.
         let docked = !end.isEmpty && frame.minY < view.bounds.maxY && frame.maxY >= view.bounds.maxY - 1
         keyboard = docked ? view.bounds.maxY - frame.minY : 0
+        if docked {
+            keyboardCame = true
+            // As expected, this moves nothing: the lift is already on its way there.
+            if expectedKeyboard != keyboard { expectedKeyboard = keyboard }
+        }
         let duration = note.userInfo?[UIResponder.keyboardAnimationDurationUserInfoKey] as? Double ?? 0.25
         let curve = note.userInfo?[UIResponder.keyboardAnimationCurveUserInfoKey] as? UInt ?? 7
         UIView.animate(withDuration: duration, delay: 0,
