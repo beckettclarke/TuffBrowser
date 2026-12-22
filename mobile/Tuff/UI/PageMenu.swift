@@ -29,6 +29,9 @@ struct PageMenu: View {
                     .accessibilityAddTraits(.isButton)
                     .transition(.opacity)
                 panel(tab)
+                    // Moves as one piece: without it, the zoom's label (a `ViewThatFits`, laid out late)
+                    // was drawn where it would end up while the panel slid up to it.
+                    .geometryGroup()
                     .offset(y: pull)
                     // Further than the panel is tall, home indicator and all.
                     .transition(.offset(y: 480))
