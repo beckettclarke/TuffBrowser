@@ -76,6 +76,9 @@ struct RootView: View {
             .ignoresSafeArea(edges: .bottom)
 
             BottomBar()
+                // Behind the page menu's glass there's only page, so it's one colour all the way down.
+                .opacity(browser.showsPageMenu ? 0 : 1)
+                .animation(PageMenu.motion, value: browser.showsPageMenu)
                 .ignoresSafeArea(.keyboard)
         }
     }

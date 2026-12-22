@@ -51,7 +51,6 @@ final class SearchPanelController: UIViewController {
     }
 
     private static let inset: CGFloat = 16
-    private static let radius: CGFloat = 37
     /// The field, the list, and the room around them.
     private static let openHeight = inset + SearchField.height + SuggestionArea.gap + SuggestionArea.height + 8
 
@@ -68,9 +67,6 @@ final class SearchPanelController: UIViewController {
     private let capsuleEdge = UIView()
     private let plus = UIImageView(image: UIImage(systemName: "plus", withConfiguration:
         UIImage.SymbolConfiguration(pointSize: 20, weight: .medium)))
-    private let blur = UIVisualEffectView()
-    /// Deepens the glass a little in dark mode, for white text to stand out on a white page's blur.
-    private let tint = UIView()
     private lazy var field = host(SearchField(model: model))
     private lazy var list = host(SuggestionArea(model: model))
     private lazy var barSurface = host(BarSurface())
@@ -120,11 +116,10 @@ final class SearchPanelController: UIViewController {
         panel.layer.cornerCurve = .continuous
         panel.layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner]
         lift.addSubview(panel)
-        // Frosted glass over the page, warmed towards the accent lower down. It stays solid the whole
-        // way: the bar's surface fades off the top of it.
-        fill(panel, with: blur)
-        fill(panel, with: tint)
-        fill(panel, with: AccentWash())
+        // It stays solid the whole way: the bar's surface fades off the top of it.
+        let glass = PanelGlass(frame: panel.bounds)
+        glass.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        panel.addSubview(glass)
         barSurface.isUserInteractionEnabled = false
         panel.addSubview(barSurface)
         panel.addSubview(list)
@@ -148,7 +143,7 @@ final class SearchPanelController: UIViewController {
         edge.layer.cornerCurve = .continuous
         edge.layer.maskedCorners = panel.layer.maskedCorners
         edge.layer.borderWidth = 0.5
-        edge.layer.borderColor = UIColor.white.withAlphaComponent(0.14).cgColor
+        edge.layer.borderColor = PanelGlass.edgeColor.cgColor
         panel.addSubview(edge)
 
         colorSurfaces()
@@ -170,19 +165,7 @@ final class SearchPanelController: UIViewController {
         return controller.view
     }
 
-    private func fill(_ parent: UIView, with child: UIView) {
-        child.frame = parent.bounds
-        child.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        child.isUserInteractionEnabled = false
-        parent.addSubview(child)
-    }
-
     private func colorSurfaces() {
-        // In dark mode the thinnest glass, so the page's own colours glow through it; the thicker ones
-        // are a flat near-black. In light mode that would be too dark over a dark page for black text.
-        let dark = traitCollection.userInterfaceStyle == .dark
-        blur.effect = UIBlurEffect(style: dark ? .systemUltraThinMaterialDark : .systemMaterialLight)
-        tint.backgroundColor = .black.withAlphaComponent(dark ? 0.1 : 0)
         capsuleEdge.layer.borderColor = UIColor.label.withAlphaComponent(0.14)
             .resolvedColor(with: traitCollection).cgColor
     }
@@ -249,7 +232,7 @@ final class SearchPanelController: UIViewController {
         let barTop = plusFrame.midY - BarMetrics.height / 2
 
         crop.place(in: view.bounds, top: statusBarHeight, cropped: isUp)
-        panel.layer.cornerRadius = isUp ? Self.radius : 0
+        panel.layer.cornerRadius = isUp ? PanelGlass.radius : 0
         edge.frame = panel.bounds
         edge.layer.cornerRadius = panel.layer.cornerRadius
         edge.alpha = isUp ? 1 : 0
@@ -475,24 +458,7 @@ private final class PageCrop: UIView {
         let card = CGRect(x: side, y: top, width: bounds.width - 2 * side, height: bounds.height - top + 60)
         frame = card.insetBy(dx: -Self.border, dy: -Self.border)
         layer.cornerRadius = Self.border + (cropped ? 32 : 0)
-        backgroundColor = .black.withAlphaComponent(cropped ? 0.16 : 0)
-    }
-}
-
-private final class AccentWash: UIView {
-    override class var layerClass: AnyClass { CAGradientLayer.self }
-
-    override init(frame: CGRect) {
-        super.init(frame: frame)
-        color()
-        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: Self, _: UITraitCollection) in self.color() }
-    }
-
-    required init?(coder: NSCoder) { fatalError("not used") }
-
-    private func color() {
-        let accent = UIColor(Color.accentColor).resolvedColor(with: traitCollection)
-        (layer as? CAGradientLayer)?.colors = [accent.withAlphaComponent(0).cgColor, accent.withAlphaComponent(0.12).cgColor]
+        backgroundColor = .black.withAlphaComponent(cropped ? PanelGlass.pageDim : 0)
     }
 }
 

@@ -5,7 +5,8 @@ import SwiftUI
 ///
 /// A panel of Tuff's own, edge to edge at the bottom like the search panel, not a system sheet: iOS 26
 /// floats a short sheet as clear glass over the dimmed page, which came out a muddy grey, and glass
-/// buttons on it had nothing to stand out from. The surface is the bar's (`BarBackdrop`), opaque.
+/// buttons on it had nothing to stand out from. It's made of the same glass as the search panel
+/// (`PanelGlass`); the bar fades out from behind it, or its lower part would be darker (`RootView`).
 ///
 /// Reader, Translate, Pin and the two blocking switches hold their places, dimmed, until the features
 /// behind them are built (steps 3, 4 and 10 of the plan): give a tile or switch an action to turn it on.
@@ -19,7 +20,7 @@ struct PageMenu: View {
     var body: some View {
         ZStack(alignment: .bottom) {
             if browser.showsPageMenu, let tab = browser.selectedTab {
-                Color.black.opacity(0.25)
+                Color.black.opacity(PanelGlass.pageDim)
                     .ignoresSafeArea()
                     .onTapGesture {
                         Haptics.select()
@@ -44,7 +45,7 @@ struct PageMenu: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
-        .animation(.spring(duration: 0.32, bounce: 0), value: browser.showsPageMenu)
+        .animation(Self.motion, value: browser.showsPageMenu)
         // The tab went away or another took its place (a pop-up): the menu was for the old one.
         .onChange(of: browser.selectedID) { close() }
         .onChange(of: pulling) { _, now in
@@ -52,6 +53,8 @@ struct PageMenu: View {
             if !now, browser.showsPageMenu { withAnimation(.snappy) { pull = 0 } }
         }
     }
+
+    static let motion = Animation.spring(duration: 0.32, bounce: 0)
 
     private func close() {
         browser.showsPageMenu = false
@@ -72,8 +75,7 @@ struct PageMenu: View {
         .padding(.bottom, 12)
         .frame(maxWidth: .infinity)
         .background {
-            BarBackdrop()
-                .clipShape(UnevenRoundedRectangle(topLeadingRadius: 36, topTrailingRadius: 36, style: .continuous))
+            PanelGlassBackground()
                 .ignoresSafeArea(edges: .bottom)
         }
         .contentShape(Rectangle())
@@ -131,7 +133,7 @@ struct PageMenu: View {
 private extension View {
     /// The menu's buttons: a faint fill, no edge.
     func menuControl(in shape: some Shape) -> some View {
-        background(Color.primary.opacity(0.07), in: shape).contentShape(shape)
+        background(Color.primary.opacity(0.1), in: shape).contentShape(shape)
     }
 }
 
@@ -187,7 +189,7 @@ private struct NavigationRow: View {
             if tab.isSecure {
                 Image(systemName: "lock.fill")
                     .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(PanelInk.icon)
             }
             Text(tab.url.map { SuggestionList.searchQuery(in: $0) ?? $0.displayHost } ?? tab.displayTitle)
                 .font(.system(size: 16, weight: .medium))
@@ -286,7 +288,7 @@ private struct TileLabel: View {
                 .menuControl(in: controlShape)
             Text(title)
                 .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(PanelInk.icon)
                 .lineLimit(1)
                 .minimumScaleFactor(0.8)
         }
@@ -317,7 +319,7 @@ private struct OptionSwitch: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 Image(systemName: on ? "checkmark.circle.fill" : "circle")
                     .font(.system(size: 21))
-                    .foregroundStyle(on ? AnyShapeStyle(Color.accentColor) : AnyShapeStyle(.tertiary))
+                    .foregroundStyle(on ? AnyShapeStyle(Color.accentColor) : AnyShapeStyle(PanelInk.typed))
                     .contentTransition(.symbolEffect(.replace))
             }
             .padding(.horizontal, 10)
