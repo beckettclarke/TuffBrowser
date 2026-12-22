@@ -7,7 +7,7 @@ import UIKit
 ///
 /// Scrolling down the page slides it down until only a bare strip is left, and scrolling up brings it
 /// back. It's one solid piece the whole way, only its buttons fade: under a finger it moves as far as
-/// the page does, and it glides the rest of the way when the finger lifts. That's UIKit, like
+/// the page does, and it glides the rest of the way when the finger lifts or is quick. That's UIKit, like
 /// `BarPanelController`, so it keeps to the screen's full rate.
 struct BottomBar: UIViewControllerRepresentable {
     let browser: Browser
@@ -94,10 +94,21 @@ final class BottomBarController: UIViewController {
 
     // MARK: Moving
 
-    /// The page moved `distance` under a finger (down the page is positive): the bar goes with it.
-    func follow(_ distance: CGFloat) {
+    /// The fastest the bar follows a finger, in points a second: about as fast as it gets in a glide.
+    private static let topSpeed: CGFloat = 400
+
+    /// The page moved `distance` under a finger going at `speed` points a second (down the page is
+    /// positive): the bar goes with it. A quick swipe would only make it flash past, so that starts
+    /// the glide instead, which takes its time however quick the swipe.
+    func follow(_ distance: CGFloat, speed: CGFloat) {
+        if abs(speed) > Self.topSpeed {
+            browser.setBarCollapsed(speed > 0)
+            return
+        }
         if gliding {
-            // Caught on the way: carry on from where it's drawn.
+            // On its way there already.
+            if distance == 0 || (distance > 0) == (tucked > 0) { return }
+            // Turned round: carry on from where it's drawn.
             gliding = false
             if let drawn = slider.layer.presentation() { tucked = drawn.position.y - view.bounds.midY }
             for piece in [slider, row] { piece.layer.removeAllAnimations() }
@@ -112,20 +123,16 @@ final class BottomBarController: UIViewController {
     /// it was heading.
     func release(speed: CGFloat) {
         guard tucked > 0, tucked < range else { return }
-        browser.setBarCollapsed(abs(speed) > 80 ? speed > 0 : tucked > range / 2, speed: speed)
+        browser.setBarCollapsed(abs(speed) > 80 ? speed > 0 : tucked > range / 2)
     }
 
-    func glide(tucked away: Bool, speed: CGFloat) {
+    func glide(tucked away: Bool) {
         let target = away ? range : 0
         guard tucked != target else { return }
-        let left = target - tucked
-        // As a share of what's left to go, and only if it's that way.
-        let velocity = min(max(speed / left, 0), 12)
         tucked = target
         gliding = true
-        fullRate.run(for: 0.6)
-        UIView.animate(springDuration: 0.26, bounce: 0, initialSpringVelocity: velocity, delay: 0,
-                       options: [.allowUserInteraction, .beginFromCurrentState]) {
+        fullRate.run(for: 0.7)
+        UIView.animate(springDuration: 0.32, bounce: 0, delay: 0, options: [.allowUserInteraction, .beginFromCurrentState]) {
             self.place()
         } completion: { finished in
             if finished { self.gliding = false }

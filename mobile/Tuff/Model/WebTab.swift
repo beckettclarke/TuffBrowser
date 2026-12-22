@@ -224,7 +224,9 @@ final class WebTab: Identifiable {
             return
         }
         sampleTopColor()
-        if scroll.isTracking { browser.bottomBar?.follow(delta) }
+        if scroll.isTracking {
+            browser.bottomBar?.follow(delta, speed: -scroll.panGestureRecognizer.velocity(in: scroll).y)
+        }
     }
 
     /// The finger that was scrolling lifted: the bar finishes what it started.

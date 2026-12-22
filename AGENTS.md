@@ -29,7 +29,7 @@
   `SessionHistory`). The page runs under the bottom bar: `WebContainer` sets `obscuredContentInsets` and the
   minimum / maximum viewport insets. Public WebKit API only: external TestFlight review rejects private SPI.
 - **The bottom bar slides as one solid piece** (`UI/BottomBar.swift`, UIKit too): `WebTab.scrolled` hands it the finger's movement
-  (`follow`), and it glides the rest of the way when the finger lifts (`release`). `Browser.barCollapsed` is only true tucked away.
+  (`follow`), and it glides the rest of the way when the finger lifts (`release`) or swipes faster than the glide itself. `Browser.barCollapsed` is only true tucked away.
   Where its + rests comes from `BottomBarController.plusFrame`, not SwiftUI's global frame, which moves with the bar.
 - **The search panel and the page menu are one panel** (`UI/BarPanel.swift`; `Browser.panel` says which it shows): the bar's +
   widens into the address bar of either, and tapping the menu's address turns it into the search, address selected, in the same tab.

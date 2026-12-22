@@ -184,9 +184,9 @@ final class Browser {
     }
 
     /// Slides the bar away or back, from wherever it is.
-    func setBarCollapsed(_ collapsed: Bool, speed: CGFloat = 0) {
+    func setBarCollapsed(_ collapsed: Bool) {
         if barCollapsed != collapsed { barCollapsed = collapsed }
-        bottomBar?.glide(tucked: collapsed, speed: speed)
+        bottomBar?.glide(tucked: collapsed)
     }
 
     // MARK: Searching

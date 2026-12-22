@@ -25,7 +25,7 @@ final class BottomBarTests: XCTestCase {
         XCTAssertEqual(plus.minY - barFrame.minY, 12, accuracy: 0.5)
         let range = bar.view.bounds.height - bar.tuckedHeight
 
-        bar.follow(10)
+        bar.follow(10, speed: 200)
         XCTAssertEqual(slider.frame.minY, 10)
         XCTAssertFalse(browser.barCollapsed)
         bar.release(speed: 300)
@@ -36,14 +36,23 @@ final class BottomBarTests: XCTestCase {
         XCTAssertFalse(hit.isDescendant(of: bar.view), "the page has the touches where the bar was")
         XCTAssertEqual(browser.plusFrame, plus, "the panel still lands where the bar is when it's up")
 
-        bar.follow(-range - 50)
+        bar.follow(-range - 50, speed: -200)
         XCTAssertEqual(slider.frame.minY, 0)
         XCTAssertFalse(browser.barCollapsed)
-        bar.follow(range / 4)
+        bar.follow(range / 4, speed: 200)
         bar.release(speed: 0)
         XCTAssertEqual(slider.frame.minY, 0, "let go near the top, it goes back")
 
-        browser.setBarCollapsed(true)
+        try await Task.sleep(for: .seconds(0.7))
+        bar.follow(200, speed: 3000)
+        try await Task.sleep(for: .milliseconds(50))
+        let drawn = try XCTUnwrap(slider.layer.presentation()).frame.minY
+        XCTAssertLessThan(drawn, range * 0.75, "a quick swipe doesn't hurry it")
+        bar.follow(200, speed: 100)
+        XCTAssertEqual(slider.layer.presentation()?.frame.minY ?? 0, drawn, accuracy: range * 0.3, "nor does more scrolling the same way")
+        try await Task.sleep(for: .seconds(0.8))
+        XCTAssertEqual(slider.frame.minY, range)
+
         browser.openSearch()
         XCTAssertFalse(browser.barCollapsed)
         browser.closePanel()
