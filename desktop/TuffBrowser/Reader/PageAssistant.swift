@@ -216,11 +216,14 @@ struct PageAssistantCard: View {
                                     .foregroundStyle(accent)
                                     .fixedSize(horizontal: false, vertical: true)
                             } else {
-                                Text(msg.text)
-                                    .font(.system(size: 12.5))
+                                MarkdownText(msg.text)
                                     .foregroundStyle(.primary.opacity(0.9))
-                                    .textSelection(.enabled)
-                                    .fixedSize(horizontal: false, vertical: true)
+                                    .environment(\.openURL, OpenURLAction { url in
+                                        // The answer can repeat links from the page: web pages only.
+                                        guard ["http", "https"].contains(url.scheme?.lowercased()) else { return .discarded }
+                                        state.newTab(url: url, after: tab)
+                                        return .handled
+                                    })
                                 HStack {
                                     Spacer()
                                     Button {
