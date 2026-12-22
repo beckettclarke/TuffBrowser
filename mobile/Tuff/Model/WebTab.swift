@@ -157,6 +157,7 @@ final class WebTab: Identifiable {
             view?.reload()
         }, for: .valueChanged)
         view.scrollView.refreshControl = refresh
+        view.scrollView.panGestureRecognizer.addTarget(self, action: #selector(scrollPanned))
         loadedWebView = view
         observe(view)
         return view
@@ -207,25 +208,29 @@ final class WebTab: Identifiable {
         browser?.sessionChanged()
     }
 
-    /// Scrolling down tucks the bar away and scrolling up brings it back, as in Safari. Only the
-    /// user's own scrolling counts, not a page scrolling itself.
+    /// Scrolling down tucks the bar away and scrolling up brings it back, as far as the finger moves
+    /// the page. Only the user's own scrolling counts, not a page scrolling itself.
     private func scrolled(_ scroll: UIScrollView) {
         let y = scroll.contentOffset.y
-        defer { lastScrollY = y }
-        guard scroll.isDragging || scroll.isDecelerating else { return }
+        let delta = y - lastScrollY
+        lastScrollY = y
+        guard scroll.isDragging || scroll.isDecelerating, let browser, browser.selectedID == id else { return }
         let top = -scroll.adjustedContentInset.top
-        let bottom = scroll.contentSize.height + scroll.adjustedContentInset.bottom - scroll.bounds.height
+        // Not counting what the bar covers, which changes as it comes and goes: near the end that
+        // would send it back and forth.
+        let bottom = scroll.contentSize.height - scroll.bounds.height
         if y <= top + 4 || y >= bottom - 4 {
-            browser?.setBarCollapsed(false, by: self)
+            browser.setBarCollapsed(false)
             return
         }
         sampleTopColor()
-        let delta = y - lastScrollY
-        if delta > 6 {
-            browser?.setBarCollapsed(true, by: self)
-        } else if delta < -6 {
-            browser?.setBarCollapsed(false, by: self)
-        }
+        if scroll.isTracking { browser.bottomBar?.follow(delta) }
+    }
+
+    /// The finger that was scrolling lifted: the bar finishes what it started.
+    @objc private func scrollPanned(_ pan: UIPanGestureRecognizer) {
+        guard pan.state == .ended || pan.state == .cancelled, browser?.selectedID == id else { return }
+        browser?.bottomBar?.release(speed: -pan.velocity(in: pan.view).y)
     }
 
     // MARK: Navigation events (from `WebTabHandler`)

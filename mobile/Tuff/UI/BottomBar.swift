@@ -1,28 +1,173 @@
 import SwiftUI
+import UIKit
 
 /// The bar at the bottom: a strip of its own under the page, with the tabs
 /// button, + for a new search, and ^ for the page menu (which has the page's address). Loading
 /// shows along its top edge. Swiping along it switches tabs; swiping up opens the tab view.
-struct BottomBar: View {
+///
+/// Scrolling down the page slides it down until only a bare strip is left, and scrolling up brings it
+/// back. It's one solid piece the whole way, only its buttons fade: under a finger it moves as far as
+/// the page does, and it glides the rest of the way when the finger lifts. That's UIKit, like
+/// `BarPanelController`, so it keeps to the screen's full rate.
+struct BottomBar: UIViewControllerRepresentable {
+    let browser: Browser
+    /// How much of it stays when it's tucked away.
+    let tuckedHeight: CGFloat
+
+    func makeUIViewController(context: Context) -> BottomBarController {
+        BottomBarController(browser: browser, tuckedHeight: tuckedHeight)
+    }
+
+    func updateUIViewController(_ controller: BottomBarController, context: Context) {
+        controller.tuckedHeight = tuckedHeight
+    }
+}
+
+final class BottomBarController: UIViewController {
+    private let browser: Browser
+    var tuckedHeight: CGFloat {
+        didSet { if tuckedHeight != oldValue, isViewLoaded { view.setNeedsLayout() } }
+    }
+
+    /// Surface and buttons, moved as one.
+    private let slider = UIView()
+    private lazy var surface = host(BarStrip())
+    private lazy var row = host(BarRow().contentShape(Rectangle()).barSwipes())
+    /// How far down it is, from 0 to `range`.
+    private var tucked: CGFloat = 0
+    private var gliding = false
+    private let fullRate = FullFrameRate()
+
+    private var range: CGFloat { max(0, view.bounds.height - tuckedHeight) }
+
+    init(browser: Browser, tuckedHeight: CGFloat) {
+        self.browser = browser
+        self.tuckedHeight = tuckedHeight
+        super.init(nibName: nil, bundle: nil)
+        browser.bottomBar = self
+    }
+
+    required init?(coder: NSCoder) { fatalError("not used") }
+
+    override func loadView() { view = BarRootView() }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.addSubview(slider)
+        slider.addSubview(surface)
+        slider.addSubview(row)
+    }
+
+    private func host<Content: View>(_ content: Content) -> UIView {
+        let controller = UIHostingController(rootView: content.environment(browser))
+        controller.safeAreaRegions = []
+        controller.view.backgroundColor = .clear
+        addChild(controller)
+        controller.didMove(toParent: self)
+        return controller.view
+    }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        let size = view.bounds.size
+        slider.bounds.size = size
+        surface.frame = slider.bounds
+        row.frame = CGRect(x: 0, y: 0, width: size.width, height: BarMetrics.height)
+        // Turned on its side, say: still tucked away, or still not.
+        if !gliding { tucked = browser.barCollapsed ? range : min(tucked, range) }
+        place()
+        if browser.barHeight != size.height { browser.barHeight = size.height }
+    }
+
+    /// Where + is with the bar up, wherever the bar is now.
+    var plusFrame: CGRect? {
+        guard isViewLoaded, view.window != nil, view.bounds.width > 0 else { return nil }
+        let size = NewSearchButton.size
+        return view.convert(CGRect(x: (view.bounds.width - size.width) / 2, y: (BarMetrics.height - size.height) / 2,
+                                   width: size.width, height: size.height), to: nil)
+    }
+
+    private func place() {
+        slider.center = CGPoint(x: view.bounds.midX, y: view.bounds.midY + tucked)
+        row.alpha = range > 0 ? 1 - tucked / range : 1
+    }
+
+    // MARK: Moving
+
+    /// The page moved `distance` under a finger (down the page is positive): the bar goes with it.
+    func follow(_ distance: CGFloat) {
+        if gliding {
+            // Caught on the way: carry on from where it's drawn.
+            gliding = false
+            if let drawn = slider.layer.presentation() { tucked = drawn.position.y - view.bounds.midY }
+            for piece in [slider, row] { piece.layer.removeAllAnimations() }
+        }
+        tucked = min(max(tucked + distance, 0), range)
+        UIView.performWithoutAnimation { place() }
+        if tucked == 0 { browser.barCollapsed = false }
+        if tucked == range { browser.barCollapsed = true }
+    }
+
+    /// The finger lifted, moving down the page at `speed` points a second: goes all the way, the way
+    /// it was heading.
+    func release(speed: CGFloat) {
+        guard tucked > 0, tucked < range else { return }
+        browser.setBarCollapsed(abs(speed) > 80 ? speed > 0 : tucked > range / 2, speed: speed)
+    }
+
+    func glide(tucked away: Bool, speed: CGFloat) {
+        let target = away ? range : 0
+        guard tucked != target else { return }
+        let left = target - tucked
+        // As a share of what's left to go, and only if it's that way.
+        let velocity = min(max(speed / left, 0), 12)
+        tucked = target
+        gliding = true
+        fullRate.run(for: 0.6)
+        UIView.animate(springDuration: 0.26, bounce: 0, initialSpringVelocity: velocity, delay: 0,
+                       options: [.allowUserInteraction, .beginFromCurrentState]) {
+            self.place()
+        } completion: { finished in
+            if finished { self.gliding = false }
+        }
+    }
+}
+
+/// Only what's drawn of the bar takes touches: above it while it's tucked away, they're the page's.
+private final class BarRootView: UIView {
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        let hit = super.hitTest(point, with: event)
+        return hit === self ? nil : hit
+    }
+}
+
+/// The bar without its buttons, which is all that shows of it tucked away. Tapping it then brings the
+/// bar back.
+private struct BarStrip: View {
     @Environment(Browser.self) private var browser
 
     var body: some View {
-        Group {
-            if browser.barCollapsed, let tab = browser.selectedTab {
-                CollapsedBar(tab: tab)
-            } else {
-                fullBar
+        BarBackdrop()
+            .overlay(alignment: .top) { BarEdge() }
+            .contentShape(Rectangle())
+            .onTapGesture {
+                guard browser.barCollapsed else { return }
+                Haptics.select()
+                browser.setBarCollapsed(false)
             }
-        }
-        .frame(maxWidth: .infinity)
-        .background { BarBackdrop().ignoresSafeArea(edges: .bottom) }
-        .overlay(alignment: .top) { BarEdge() }
-        .simultaneousGesture(swipe)
+            .barSwipes()
+            .accessibilityElement()
+            .accessibilityLabel("Show Toolbar")
+            .accessibilityAddTraits(.isButton)
+            .accessibilityHidden(!browser.barCollapsed)
     }
+}
 
-    private var fullBar: some View {
-        BarRow()
-            .padding(.bottom, BarMetrics.bottomPadding)
+private struct BarSwipes: ViewModifier {
+    @Environment(Browser.self) private var browser
+
+    func body(content: Content) -> some View {
+        content.simultaneousGesture(swipe)
     }
 
     private var swipe: some Gesture {
@@ -47,15 +192,17 @@ struct BottomBar: View {
                 }
             }
     }
-}
 
-extension BottomBar {
     /// A swipe's tab change, felt only if there was a tab that way.
-    fileprivate func switchTab(_ offset: Int) {
+    private func switchTab(_ offset: Int) {
         let before = browser.selectedID
         browser.selectAdjacent(offset)
         if browser.selectedID != before { Haptics.select() }
     }
+}
+
+private extension View {
+    func barSwipes() -> some View { modifier(BarSwipes()) }
 }
 
 /// Opens the tab view, after taking a fresh picture of the showing page for it.
@@ -184,7 +331,7 @@ private struct TabThumbnail: View {
 }
 
 /// +: a new search. The panel draws its own copy of this capsule and grows it into the address bar,
-/// from where this one says it is. (Taps on it while the panel is on its way back down are the
+/// from where this one is. (Taps on it while the panel is on its way back down are the
 /// panel's: `BarPanelController.catches`.)
 private struct NewSearchButton: View {
     @Environment(Browser.self) private var browser
@@ -200,10 +347,6 @@ private struct NewSearchButton: View {
                 .barControl(in: Capsule())
         }
         .buttonStyle(PressScale())
-        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frame in
-            // Not while the panel is using it: it lands where it took off.
-            if !browser.panelOnScreen { browser.plusFrame = frame }
-        }
         .accessibilityLabel("New Search")
     }
 
@@ -251,30 +394,5 @@ struct PressScale: ButtonStyle {
         configuration.label
             .scaleEffect(configuration.isPressed ? scale : 1)
             .animation(.snappy(duration: 0.18), value: configuration.isPressed)
-    }
-}
-
-/// The bar tucked away while reading: just the site, small. Tapping brings the bar back.
-private struct CollapsedBar: View {
-    @Environment(Browser.self) private var browser
-    let tab: WebTab
-
-    var body: some View {
-        HStack(spacing: 4) {
-            if tab.isSecure {
-                Image(systemName: "lock.fill").font(.system(size: 9, weight: .semibold))
-            }
-            Text(tab.url?.displayHost ?? tab.displayTitle)
-                .lineLimit(1)
-        }
-        .font(.system(size: 13, weight: .semibold))
-        .foregroundStyle(.secondary)
-        .frame(maxWidth: .infinity)
-        .frame(height: BarMetrics.collapsedHeight)
-        .contentShape(Rectangle())
-        .onTapGesture {
-            Haptics.select()
-            browser.expandBar()
-        }
     }
 }

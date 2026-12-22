@@ -224,7 +224,7 @@ final class BarPanelController: UIViewController {
 
     private var plusFrame: CGRect {
         let size = view.bounds.size
-        return browser.plusFrame ?? CGRect(x: (size.width - 84) / 2, y: size.height - 82, width: 84, height: 40)
+        return browser.plusFrame ?? CGRect(x: (size.width - 84) / 2, y: size.height - 64, width: 84, height: 40)
     }
 
     private func placeAll() {
@@ -582,28 +582,20 @@ private struct BarSurface: View {
     @Environment(Browser.self) private var browser
 
     var body: some View {
-        GeometryReader { geometry in
-            VStack(spacing: 0) {
-                // The panel is 40 points taller than the screen.
-                BarBackdrop().frame(height: barHeight(screen: geometry.size.height - 40))
-                BarBackdrop.bottomColor
-            }
+        VStack(spacing: 0) {
+            BarBackdrop().frame(height: browser.barHeight ?? BarMetrics.full(safeBottom: 34))
+            BarBackdrop.bottomColor
         }
         .overlay(alignment: .top) {
             Rectangle().fill(Color.primary.opacity(0.12)).frame(height: 0.5)
         }
     }
-
-    private func barHeight(screen: CGFloat) -> CGFloat {
-        guard let plus = browser.plusFrame else { return 87 }
-        return max(BarMetrics.height, screen - plus.midY + BarMetrics.height / 2)
-    }
 }
 
-/// Keeps a ProMotion screen at its full rate for as long as the panel moves. Left to itself, iOS may
+/// Keeps a ProMotion screen at its full rate for as long as the panel or the bar moves. Left to itself, iOS may
 /// draw an app's animations at a lower one.
 @MainActor
-private final class FullFrameRate: NSObject {
+final class FullFrameRate: NSObject {
     private var link: CADisplayLink?
     private var end: CFTimeInterval = 0
 

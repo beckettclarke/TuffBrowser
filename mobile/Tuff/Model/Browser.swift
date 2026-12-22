@@ -36,9 +36,10 @@ final class Browser {
     @ObservationIgnored private weak var editedTab: WebTab?
     var searchShown: Bool { panel == .search }
     var showsPageMenu: Bool { panel == .menu }
-    /// Where the bar's + is (window coordinates, page at full size): the search field grows out of
-    /// it and shrinks back into it.
-    var plusFrame: CGRect?
+    /// Where the bar's + is with the bar up, in the window: the panel grows out of it.
+    var plusFrame: CGRect? { bottomBar?.plusFrame }
+    /// The bar's height, up.
+    var barHeight: CGFloat?
     /// What draws and moves the panel.
     @ObservationIgnored weak var barPanel: BarPanelController?
     /// Searches from history, newest first, shown before anything is typed. Worked out after pages
@@ -46,7 +47,11 @@ final class Browser {
     private(set) var recentSearches: [String] = []
     var showsTabs = false
     /// The bottom bar is tucked away while the page scrolls down.
-    private(set) var barCollapsed = false
+    /// The bottom bar is all the way down, tucked away. Set by the bar as it gets there or leaves for
+    /// it; everyone else calls `setBarCollapsed`.
+    var barCollapsed = false
+    /// What draws and moves the bottom bar.
+    @ObservationIgnored weak var bottomBar: BottomBarController?
 
     let settings: AppSettings
     @ObservationIgnored private let sessionSaver = Debouncer(delay: 1, maximumWait: 5)
@@ -149,7 +154,7 @@ final class Browser {
         selectedID = tab.id
         tab.lastActive = Date()
         tab.sampleTopColor()
-        barCollapsed = false
+        setBarCollapsed(false)
         sessionChanged()
     }
 
@@ -178,13 +183,10 @@ final class Browser {
         sessionChanged()
     }
 
-    func setBarCollapsed(_ collapsed: Bool, by tab: WebTab) {
-        guard tab.id == selectedID, barCollapsed != collapsed else { return }
-        barCollapsed = collapsed
-    }
-
-    func expandBar() {
-        barCollapsed = false
+    /// Slides the bar away or back, from wherever it is.
+    func setBarCollapsed(_ collapsed: Bool, speed: CGFloat = 0) {
+        if barCollapsed != collapsed { barCollapsed = collapsed }
+        bottomBar?.glide(tucked: collapsed, speed: speed)
     }
 
     // MARK: Searching
@@ -214,6 +216,8 @@ final class Browser {
     private func show(_ panel: BarPanel) {
         self.panel = panel
         panelOnScreen = true
+        // The panel takes off from the bar, and lands on it, as it is when it's up.
+        setBarCollapsed(false)
         barPanel?.open()
     }
 

@@ -1,10 +1,16 @@
 import SwiftUI
 
-/// Heights of the bottom bar, above the home indicator, opened and tucked away.
+/// Heights of the bottom bar, from the bottom of the screen.
 enum BarMetrics {
-    static let height: CGFloat = 50
-    static let bottomPadding: CGFloat = 2
-    static let collapsedHeight: CGFloat = 26
+    /// The row of buttons, with the same 12 points above and below the +.
+    static let height: CGFloat = 64
+
+    /// The row reaches down beside the home indicator: clear of it by a little,
+    /// not by the whole of the safe area.
+    static func full(safeBottom: CGFloat) -> CGFloat { height + max(0, safeBottom - 22) }
+
+    /// Tucked away: the home indicator's strip, or where there's none, enough to tap.
+    static func tucked(safeBottom: CGFloat) -> CGFloat { max(20, safeBottom) }
 }
 
 /// The page, the bottom bar under it, and the panels that open over both.
@@ -32,7 +38,6 @@ struct RootView: View {
                 .ignoresSafeArea()
                 .allowsHitTesting(browser.panelOnScreen)
         }
-        .animation(.snappy(duration: 0.25), value: browser.barCollapsed)
         .onGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.top } action: { statusBarHeight = $0 }
         .onChange(of: browser.selectedTab?.topColor) { _, color in
             if let color { lastStripColor = color }
@@ -66,19 +71,18 @@ struct RootView: View {
     }
 
     private func pageAndBar(safeBottom: CGFloat) -> some View {
-        ZStack(alignment: .bottom) {
-            PageArea(
-                obscuredBottom: (browser.barCollapsed ? BarMetrics.collapsedHeight : BarMetrics.height + BarMetrics.bottomPadding) + safeBottom,
-                minimumBottom: BarMetrics.collapsedHeight + safeBottom,
-                maximumBottom: BarMetrics.height + BarMetrics.bottomPadding + safeBottom
-            )
-            .ignoresSafeArea(edges: .bottom)
+        let full = BarMetrics.full(safeBottom: safeBottom), tucked = BarMetrics.tucked(safeBottom: safeBottom)
+        return ZStack(alignment: .bottom) {
+            PageArea(obscuredBottom: browser.barCollapsed ? tucked : full, minimumBottom: tucked, maximumBottom: full)
+                .ignoresSafeArea(edges: .bottom)
 
-            BottomBar()
+            BottomBar(browser: browser, tuckedHeight: tucked)
+                .frame(height: full)
+                .frame(maxHeight: .infinity, alignment: .bottom)
                 // The panel starts and ends as a copy of it. Behind the panel's glass there's only
                 // page, so the glass is one colour all the way down.
                 .opacity(browser.panelOnScreen ? 0 : 1)
-                .ignoresSafeArea(.keyboard)
+                .ignoresSafeArea(edges: .bottom)
         }
     }
 
