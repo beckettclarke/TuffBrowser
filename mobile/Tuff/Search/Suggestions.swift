@@ -4,7 +4,9 @@ import Observation
 /// One row under the search field.
 struct Suggestion: Identifiable, Equatable {
     enum Kind: Equatable {
-        /// A search the engine suggests (or the text as typed).
+        /// What's typed, as it is.
+        case typed
+        /// A search the engine suggests, or a recent one.
         case search
         /// A page from history.
         case page(URL)
@@ -20,6 +22,7 @@ struct Suggestion: Identifiable, Equatable {
 
     var id: String {
         switch kind {
+        case .typed: "typed"
         case .search: "s:" + text
         case .page(let url): "p:" + url.absoluteString
         case .tab(let id, _): "t:" + id.uuidString
@@ -28,7 +31,7 @@ struct Suggestion: Identifiable, Equatable {
 }
 
 /// The suggestions for what's typed in the search panel: an open tab or visited site that fits,
-/// then the search engine's suggestions, then more of history. Before anything is typed
+/// then what's typed itself, the search engine's suggestions, and more of history. Before anything is typed
 /// : the tabs used last, then recent searches.
 @MainActor
 @Observable
@@ -48,7 +51,7 @@ final class SuggestionList {
         let local = localMatches(for: typed, browser: browser)
         let settings = browser.settings
         let cached = engineCache[typed.lowercased()]
-        items = Self.merge(local: local, engine: cached ?? Self.keep(items, typed: typed))
+        items = Self.merge(typed: typed, local: local, engine: cached ?? Self.keep(items, typed: typed))
         guard cached == nil, settings.searchSuggestions, SearchSuggestions.mayAsk(for: typed),
               let url = settings.searchEngine.suggestURL(for: typed) else { return }
         task = Task { [weak self] in
@@ -58,7 +61,7 @@ final class SuggestionList {
             let found = await Self.fetch(url)
             guard !Task.isCancelled, let self else { return }
             self.engineCache[typed.lowercased()] = found
-            self.items = Self.merge(local: local, engine: found)
+            self.items = Self.merge(typed: typed, local: local, engine: found)
         }
     }
 
@@ -124,9 +127,10 @@ final class SuggestionList {
         return query
     }
 
-    private static func merge(local: (top: [Suggestion], rest: [Suggestion]), engine: [String]) -> [Suggestion] {
-        let searches = engine.prefix(6).map { Suggestion(kind: .search, text: $0, detail: nil) }
-        return local.top + searches + local.rest
+    static func merge(typed: String, local: (top: [Suggestion], rest: [Suggestion]), engine: [String]) -> [Suggestion] {
+        let searches = engine.filter { $0.lowercased() != typed.lowercased() }.prefix(6)
+            .map { Suggestion(kind: .search, text: $0, detail: nil) }
+        return local.top + [Suggestion(kind: .typed, text: typed, detail: nil)] + searches + local.rest
     }
 
     /// The engine's suggestions: OpenSearch's `[query, [suggestions…]]`, or DuckDuckGo-style

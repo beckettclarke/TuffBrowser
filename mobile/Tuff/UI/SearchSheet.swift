@@ -31,15 +31,21 @@ final class SearchModel {
     }
 }
 
-/// What's in the field's capsule, after the magnifying glass, which `SearchPanelController` draws
-/// (the bar's + turns into it).
+/// The panel's greys: the text colour let through, more or less, so they take on the colour of the
+/// glass behind them. (The system's secondary colours are a fixed grey, dull on it.)
+enum PanelInk {
+    /// What was typed, repeated in a suggestion; details.
+    static let typed = Color.primary.opacity(0.55)
+    static let icon = Color.primary.opacity(0.8)
+}
+
+/// What's in the field's capsule.
 struct SearchField: View {
     @Environment(Browser.self) private var browser
     let model: SearchModel
 
     static let height: CGFloat = 48
-    /// The middle of the magnifying glass, from the field's left edge.
-    static let iconCenter: CGFloat = 26
+    static let textInset: CGFloat = 24
 
     var body: some View {
         HStack(spacing: 8) {
@@ -49,23 +55,30 @@ struct SearchField: View {
                     Haptics.select()
                     model.text = ""
                 } label: {
-                    Image(systemName: "xmark.circle.fill").foregroundStyle(.tertiary)
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 18))
+                        .foregroundStyle(PanelInk.typed)
+                        .frame(width: 30, height: 30)
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Clear")
             }
+            // Once there's something typed, there's nothing to say.
             let listening = model.voice.isListening
-            Button(action: listen) {
-                Image(systemName: listening ? "waveform" : "mic.fill")
-                    .symbolEffect(.variableColor.iterative, isActive: listening)
-                    .foregroundStyle(listening ? Color.accentColor : .primary)
-                    .frame(width: 30, height: 30)
+            if model.text.isEmpty || listening {
+                Button(action: listen) {
+                    Image(systemName: listening ? "waveform" : "mic")
+                        .font(.system(size: 18, weight: .medium))
+                        .symbolEffect(.variableColor.iterative, isActive: listening)
+                        .foregroundStyle(listening ? Color.accentColor : PanelInk.icon)
+                        .frame(width: 30, height: 30)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(listening ? "Stop Listening" : "Search by Voice")
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel(listening ? "Stop Listening" : "Search by Voice")
         }
-        .padding(.leading, Self.iconCenter + 18)
-        .padding(.trailing, 16)
+        .padding(.leading, Self.textInset)
+        .padding(.trailing, 15)
         .frame(height: Self.height)
         .onChange(of: model.text) { _, new in model.suggestions.update(for: new, browser: browser) }
         .onChange(of: browser.recentSearches) {
@@ -95,8 +108,10 @@ private struct AddressTextField: UIViewRepresentable {
 
     func makeUIView(context: Context) -> UITextField {
         let field = UITextField()
-        field.placeholder = "Search or enter address"
-        field.font = .systemFont(ofSize: 17)
+        let font = UIFont.systemFont(ofSize: 20, weight: .medium)
+        field.font = font
+        field.attributedPlaceholder = NSAttributedString(string: "Search or enter address", attributes: [
+            .font: font, .foregroundColor: UIColor.label.withAlphaComponent(0.4)])
         field.keyboardType = .webSearch
         field.returnKeyType = .go
         field.autocapitalizationType = .none
@@ -147,7 +162,8 @@ struct SuggestionArea: View {
 
     /// Always this tall, however many suggestions there are, so the panel holds still while they
     /// change under the typing; more than fit scroll.
-    static let height: CGFloat = 200
+    /// Four rows exactly, so none is cut in half by the keyboard.
+    static let height = 4 * SuggestionRows.rowHeight
     /// Between the field and the suggestions.
     static let gap: CGFloat = 6
 
@@ -157,38 +173,41 @@ struct SuggestionArea: View {
                 Text(problem)
                     .font(.footnote)
                     .foregroundStyle(.secondary)
-                    .padding(.horizontal, 8)
+                    .padding(.horizontal, 20)
                     .padding(.top, 4)
             }
             SuggestionRows(items: model.suggestions.items, typed: model.text, onPick: open, onFill: fill)
         }
-        .padding(.horizontal, 14)
         .frame(maxHeight: .infinity, alignment: .top)
     }
 
     private func open(_ suggestion: Suggestion) {
         Haptics.tap()
         switch suggestion.kind {
-        case .search: browser.submit(suggestion.text, mode: model.mode)
+        case .search, .typed: browser.submit(suggestion.text, mode: model.mode)
         case .page(let url): browser.open(url)
         case .tab(let id, _):
             if let tab = browser.tabs.first(where: { $0.id == id }) { browser.switchTo(tab) }
         }
     }
 
-    /// The arrow on a suggestion: puts it in the field to keep typing.
+    /// Touching and holding a suggested search puts it in the field to keep typing.
     private func fill(_ suggestion: Suggestion) {
         Haptics.select()
         model.text = suggestion.text + " "
     }
 }
 
-/// The suggestions: what was typed in grey, the rest of the suggestion bold, as in the sketch.
+/// The suggestions. One size and weight throughout: what was typed is told from the
+/// rest by how bright it is, not by a heavier type.
 private struct SuggestionRows: View {
     let items: [Suggestion]
     let typed: String
     let onPick: (Suggestion) -> Void
     let onFill: (Suggestion) -> Void
+
+    static let rowHeight: CGFloat = 56
+    private static let font = Font.system(size: 17, weight: .medium)
 
     var body: some View {
         ScrollView {
@@ -198,72 +217,70 @@ private struct SuggestionRows: View {
                 }
             }
         }
+        .scrollIndicators(.hidden)
         .scrollBounceBehavior(.basedOnSize)
         // The panel sits on the keyboard: dragging the list mustn't take it away.
         .scrollDismissesKeyboard(.never)
     }
 
+    @ViewBuilder
     private func row(_ item: Suggestion) -> some View {
-        HStack(spacing: 14) {
+        let content = HStack(spacing: 9) {
             leadingIcon(item.kind)
-                .frame(width: 26)
-            VStack(alignment: .leading, spacing: 2) {
+                .frame(width: 20)
+            VStack(alignment: .leading, spacing: 1) {
                 highlighted(item)
+                    .font(Self.font)
                     .lineLimit(1)
                 if let detail = item.detail {
                     Text(detail)
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(PanelInk.typed)
                         .lineLimit(1)
                 }
             }
             Spacer(minLength: 0)
-            if item.kind == .search {
-                Button { onFill(item) } label: {
-                    Image(systemName: "arrow.up.left")
-                        .font(.system(size: 15, weight: .medium))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 36, height: 36)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Edit “\(item.text)”")
-            } else if case .tab = item.kind {
+            if case .tab = item.kind {
                 Image(systemName: "square.on.square")
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(.tertiary)
-                    .frame(width: 36)
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundStyle(PanelInk.typed)
                     .accessibilityLabel("Open tab")
             }
         }
-        .padding(.vertical, 9)
-        .padding(.horizontal, 6)
+        .padding(.leading, 19)
+        .padding(.trailing, 20)
+        .frame(height: Self.rowHeight)
         .contentShape(Rectangle())
         .onTapGesture { onPick(item) }
         .accessibilityAddTraits(.isButton)
+        if item.kind == .search {
+            content
+                .onLongPressGesture { onFill(item) }
+                .accessibilityAction(named: "Edit") { onFill(item) }
+        } else {
+            content
+        }
     }
 
     /// The site's icon for a page or tab, a magnifying glass for a search.
     @ViewBuilder
     private func leadingIcon(_ kind: Suggestion.Kind) -> some View {
         switch kind {
-        case .search:
+        case .search, .typed:
             Image(systemName: "magnifyingglass")
-                .font(.system(size: 17, weight: .medium))
-                .foregroundStyle(.secondary)
+                .font(.system(size: 18, weight: .semibold))
+                .foregroundStyle(PanelInk.icon)
         case .page(let url), .tab(_, let url):
-            SiteIcon(url: url, size: 24)
+            SiteIcon(url: url, size: 20)
         }
     }
 
     private func highlighted(_ item: Suggestion) -> Text {
         let typed = self.typed.trimmed
         guard item.kind == .search, !typed.isEmpty, item.text.lowercased().hasPrefix(typed.lowercased()) else {
-            // Recent searches, before anything is typed, are plain; the engine's are bold.
-            return Text(item.text).font(.system(size: 17, weight: item.kind == .search && !typed.isEmpty ? .semibold : .regular))
+            return Text(item.text)
         }
-        let start = Text(item.text.prefix(typed.count)).foregroundStyle(.secondary)
-        let rest = Text(item.text.dropFirst(typed.count)).fontWeight(.semibold)
-        return Text("\(start)\(rest)").font(.system(size: 17))
+        let start = Text(item.text.prefix(typed.count)).foregroundStyle(PanelInk.typed)
+        return Text("\(start)\(Text(item.text.dropFirst(typed.count)))")
     }
 }

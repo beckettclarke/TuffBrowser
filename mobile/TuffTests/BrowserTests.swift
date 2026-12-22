@@ -170,3 +170,12 @@ final class SuggestionParsingTests: XCTestCase {
         XCTAssertEqual(SuggestionList.parse(data), ["cats", "cats musical"])
     }
 }
+
+final class SuggestionOrderTests: XCTestCase {
+    @MainActor
+    func testWhatWasTypedComesFirstAndOnlyOnce() {
+        let items = SuggestionList.merge(typed: "Doom", local: (top: [], rest: []), engine: ["doom", "doom eternal"])
+        XCTAssertEqual(items.map(\.text), ["Doom", "doom eternal"])
+        XCTAssertEqual(items.map(\.kind), [.typed, .search])
+    }
+}

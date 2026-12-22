@@ -50,8 +50,8 @@ final class SearchPanelController: UIViewController {
         didSet { if statusBarHeight != oldValue, isViewLoaded { view.setNeedsLayout() } }
     }
 
-    private static let inset: CGFloat = 14
-    private static let radius: CGFloat = 30
+    private static let inset: CGFloat = 16
+    private static let radius: CGFloat = 37
     /// The field, the list, and the room around them.
     private static let openHeight = inset + SearchField.height + SuggestionArea.gap + SuggestionArea.height + 8
 
@@ -66,8 +66,11 @@ final class SearchPanelController: UIViewController {
     private let edge = UIView()
     private let capsule = UIView()
     private let capsuleEdge = UIView()
-    private let plus = UIImageView(image: SearchPanelController.symbol("plus", size: 20))
-    private let glass = UIImageView(image: SearchPanelController.symbol("magnifyingglass", size: 17))
+    private let plus = UIImageView(image: UIImage(systemName: "plus", withConfiguration:
+        UIImage.SymbolConfiguration(pointSize: 20, weight: .medium)))
+    private let blur = UIVisualEffectView()
+    /// Lightens the glass a little, in dark mode.
+    private let sheen = UIView()
     private lazy var field = host(SearchField(model: model))
     private lazy var list = host(SuggestionArea(model: model))
     private lazy var barSurface = host(BarSurface())
@@ -119,7 +122,8 @@ final class SearchPanelController: UIViewController {
         lift.addSubview(panel)
         // Frosted glass over the page, warmed towards the accent lower down. It stays solid the whole
         // way: the bar's surface fades off the top of it.
-        fill(panel, with: UIVisualEffectView(effect: UIBlurEffect(style: .systemMaterial)))
+        fill(panel, with: blur)
+        fill(panel, with: sheen)
         fill(panel, with: AccentWash())
         barSurface.isUserInteractionEnabled = false
         panel.addSubview(barSurface)
@@ -131,12 +135,11 @@ final class SearchPanelController: UIViewController {
         capsule.clipsToBounds = true
         panel.addSubview(capsule)
         capsule.addSubview(field)
-        for icon in [glass, plus] {
-            icon.contentMode = .center
-            capsule.addSubview(icon)
-        }
+        capsule.layer.cornerCurve = .continuous
+        plus.contentMode = .center
         plus.tintColor = .label
-        glass.tintColor = .secondaryLabel
+        capsule.addSubview(plus)
+        capsuleEdge.layer.cornerCurve = .continuous
         capsuleEdge.isUserInteractionEnabled = false
         capsuleEdge.layer.borderWidth = 1
         capsule.addSubview(capsuleEdge)
@@ -148,17 +151,12 @@ final class SearchPanelController: UIViewController {
         edge.layer.borderColor = UIColor.white.withAlphaComponent(0.14).cgColor
         panel.addSubview(edge)
 
-        colorEdges()
+        colorSurfaces()
         registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: Self, _: UITraitCollection) in
-            self.colorEdges()
+            self.colorSurfaces()
         }
         NotificationCenter.default.addObserver(self, selector: #selector(keyboardChanges(_:)),
                                                name: UIResponder.keyboardWillChangeFrameNotification, object: nil)
-    }
-
-    private static func symbol(_ name: String, size: CGFloat) -> UIImage? {
-        UIImage(systemName: name, withConfiguration: UIImage.SymbolConfiguration(
-            pointSize: size, weight: name == "plus" ? .medium : .regular))
     }
 
     /// A SwiftUI piece in a view of its own, laid out in the frame it's given and nothing else (no
@@ -179,7 +177,12 @@ final class SearchPanelController: UIViewController {
         parent.addSubview(child)
     }
 
-    private func colorEdges() {
+    private func colorSurfaces() {
+        // In dark mode the thinnest glass, so the page's own colours glow through it; the thicker ones
+        // are a flat near-black. In light mode that would be too dark over a dark page for black text.
+        let dark = traitCollection.userInterfaceStyle == .dark
+        blur.effect = UIBlurEffect(style: dark ? .systemUltraThinMaterialDark : .systemMaterialLight)
+        sheen.backgroundColor = .white.withAlphaComponent(dark ? 0.05 : 0)
         capsuleEdge.layer.borderColor = UIColor.label.withAlphaComponent(0.14)
             .resolvedColor(with: traitCollection).cgColor
     }
@@ -224,7 +227,6 @@ final class SearchPanelController: UIViewController {
         placeLift()
         placePanel()
         placePieces()
-        glass.alpha = isUp ? 1 : 0
         for piece in [plus, barRow] { piece.alpha = isUp ? 0 : 1 }
     }
 
@@ -260,18 +262,16 @@ final class SearchPanelController: UIViewController {
             : plusFrame.offsetBy(dx: 0, dy: -barTop)
         capsule.frame = slot
         capsule.layer.cornerRadius = slot.height / 2
-        capsule.backgroundColor = .label.withAlphaComponent(isUp ? 0.08 : 0.06)
+        capsule.backgroundColor = .label.withAlphaComponent(isUp ? 0.1 : 0.06)
         capsuleEdge.frame = capsule.bounds
         capsuleEdge.layer.cornerRadius = slot.height / 2
-        capsuleEdge.alpha = isUp ? 0 : 1
+        capsuleEdge.alpha = isUp ? 0.7 : 1
         // The field's contents keep to the capsule's left end at their full width, and the capsule
-        // uncovers them as it widens. The + slides there too and turns into the magnifying glass.
+        // uncovers them as it widens. The + slides there too, fading as the text comes.
         field.frame = CGRect(x: 0, y: (slot.height - SearchField.height) / 2, width: fieldWidth, height: SearchField.height)
         field.alpha = isUp ? 1 : 0
-        for icon in [plus, glass] {
-            icon.bounds = CGRect(x: 0, y: 0, width: 30, height: 30)
-            icon.center = CGPoint(x: isUp ? SearchField.iconCenter : slot.width / 2, y: slot.height / 2)
-        }
+        plus.bounds = CGRect(x: 0, y: 0, width: 30, height: 30)
+        plus.center = CGPoint(x: isUp ? SearchField.textInset : slot.width / 2, y: slot.height / 2)
 
         list.frame = CGRect(x: 0, y: slot.midY + SearchField.height / 2 + SuggestionArea.gap,
                             width: size.width, height: SuggestionArea.height)
@@ -279,12 +279,13 @@ final class SearchPanelController: UIViewController {
         barRow.frame = CGRect(x: 0, y: slot.midY - BarMetrics.height / 2, width: size.width, height: BarMetrics.height)
     }
 
-    /// What gives way to something in the same spot goes first, and the other comes after it: both
-    /// half there at once, the + and the magnifying glass made a smudge.
-    private func swapIcons() {
-        let leaving = isUp ? [plus, barRow] : [glass], coming = isUp ? [glass] : [plus, barRow]
-        animate(0.18) { leaving.forEach { $0.alpha = 0 } }
-        animate(0.2, delay: 0.08) { coming.forEach { $0.alpha = 1 } }
+    /// The bar's buttons and its + are gone before the field widens over them, and come back once
+    /// it has made room.
+    private func fadeBar() {
+        let shown = !isUp
+        animate(shown ? 0.2 : 0.18, delay: shown ? 0.08 : 0) {
+            for piece in [self.plus, self.barRow] { piece.alpha = shown ? 1 : 0 }
+        }
     }
 
     // MARK: Moving
@@ -307,7 +308,7 @@ final class SearchPanelController: UIViewController {
             self.placePanel()
             self.placePieces()
         }
-        swapIcons()
+        fadeBar()
         keyboardCame = false
         keyboard = expectedKeyboard
         animate(Motion.lift, delay: Motion.liftDelay) { self.placeLift() }
@@ -339,7 +340,7 @@ final class SearchPanelController: UIViewController {
             self.placeLift()
             self.placePieces()
         }
-        swapIcons()
+        fadeBar()
         animate(Motion.drop, { self.placePanel() }) { [weak self] in
             guard let self, self.turn == turn else { return }
             self.stage.isHidden = true
@@ -452,8 +453,8 @@ private final class PassthroughView: UIView {
     override func point(inside point: CGPoint, with event: UIEvent?) -> Bool { true }
 }
 
-/// The page cropped into a card while the panel is up: black around a rounded hole, and the page a
-/// little dimmed. The page itself stays exactly where it is. The black is one very thick border, its
+/// The page cropped into a card while the panel is up: near-black around a rounded hole, and the page a
+/// little dimmed. The page itself stays exactly where it is. The surround is one very thick border, its
 /// inner edge the hole, so only a frame and a corner radius have to be animated.
 private final class PageCrop: UIView {
     private static let border: CGFloat = 200
@@ -461,14 +462,15 @@ private final class PageCrop: UIView {
     override init(frame: CGRect) {
         super.init(frame: frame)
         layer.borderWidth = Self.border
-        layer.borderColor = UIColor.black.cgColor
+        // A blue near-black: pure black was a hard cut against the page and the glass.
+        layer.borderColor = UIColor(red: 0.08, green: 0.075, blue: 0.125, alpha: 1).cgColor
         layer.cornerCurve = .continuous
     }
 
     required init?(coder: NSCoder) { fatalError("not used") }
 
     func place(in bounds: CGRect, top: CGFloat, cropped: Bool) {
-        let side: CGFloat = cropped ? 12 : 0
+        let side: CGFloat = cropped ? 10 : 0
         let top = cropped ? top : 0
         let card = CGRect(x: side, y: top, width: bounds.width - 2 * side, height: bounds.height - top + 60)
         frame = card.insetBy(dx: -Self.border, dy: -Self.border)
