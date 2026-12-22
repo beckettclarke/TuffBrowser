@@ -59,7 +59,7 @@ final class SearchPanelController: UIViewController {
     private let stage = UIView()
     private let crop = PageCrop()
     /// Catches taps beside the panel (closing it), and on the bar's buttons while they fall.
-    private let catcher = UIView()
+    private let catcher = TouchCatcher()
     private let lift = PassthroughView()
     private let panel = UIView()
     private let edge = UIView()
@@ -95,6 +95,7 @@ final class SearchPanelController: UIViewController {
     override func loadView() {
         let root = PanelRootView()
         root.catches = { [weak self] point in self?.catches(point) ?? false }
+        root.falling = { [weak self] in self.flatMap { $0.isUp ? nil : $0.catcher } }
         view = root
     }
 
@@ -109,6 +110,7 @@ final class SearchPanelController: UIViewController {
         catcher.accessibilityLabel = "Close Search"
         catcher.accessibilityTraits = .button
         catcher.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(tappedBeside)))
+        catcher.onTouchDown = { [weak self] in self?.catchFalling() ?? false }
         stage.addSubview(catcher)
         stage.addSubview(lift)
 
@@ -387,11 +389,16 @@ final class SearchPanelController: UIViewController {
     }
 
     @objc private func tappedBeside() {
-        if isUp {
-            Haptics.select()
-            browser.closeSearch()
-            return
-        }
+        // The end of a touch that caught the panel falling, which has done its work.
+        guard isUp, !catcher.touchUsed else { return }
+        Haptics.select()
+        browser.closeSearch()
+    }
+
+    /// Does what the button caught on the way down does, as the finger lands: by the time it lifts,
+    /// the panel would be somewhere else. True if the touch was for that.
+    private func catchFalling() -> Bool {
+        guard !isUp else { return false }
         switch caught {
         case .plus:
             Haptics.tap()
@@ -404,6 +411,7 @@ final class SearchPanelController: UIViewController {
             browser.showsPageMenu = true
         default: break
         }
+        return true
     }
 
     override func accessibilityPerformEscape() -> Bool {
@@ -417,11 +425,25 @@ final class SearchPanelController: UIViewController {
 /// in the panel.
 private final class PanelRootView: UIView {
     var catches: (CGPoint) -> Bool = { _ in false }
+    /// Who gets every touch while the panel falls.
+    var falling: () -> UIView? = { nil }
 
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
         guard catches(point) else { return nil }
+        if let catcher = falling() { return catcher }
         let hit = super.hitTest(point, with: event)
         return hit === self ? nil : hit
+    }
+}
+
+/// Offers a touch the moment it lands, and remembers whether it was used.
+private final class TouchCatcher: UIView {
+    var onTouchDown: () -> Bool = { false }
+    private(set) var touchUsed = false
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        touchUsed = onTouchDown()
+        super.touchesBegan(touches, with: event)
     }
 }
 

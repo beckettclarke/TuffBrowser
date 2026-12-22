@@ -46,6 +46,17 @@ struct PageMenu: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
         .animation(Self.motion, value: browser.showsPageMenu)
+        // On its way down it takes no touches: the bar's buttons under it work at once, and ^ turns it
+        // round from wherever it has got to.
+        .allowsHitTesting(browser.showsPageMenu)
+        .onChange(of: browser.showsPageMenu) { _, shown in
+            // Caught on its way down, it's still the same panel: `onAppear` doesn't run for it.
+            guard shown else { return }
+            withAnimation(Self.motion) {
+                pull = 0
+                editing = false
+            }
+        }
         // The tab went away or another took its place (a pop-up): the menu was for the old one.
         .onChange(of: browser.selectedID) { close() }
         .onChange(of: pulling) { _, now in
