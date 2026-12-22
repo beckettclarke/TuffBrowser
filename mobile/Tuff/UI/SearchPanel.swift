@@ -69,8 +69,8 @@ final class SearchPanelController: UIViewController {
     private let plus = UIImageView(image: UIImage(systemName: "plus", withConfiguration:
         UIImage.SymbolConfiguration(pointSize: 20, weight: .medium)))
     private let blur = UIVisualEffectView()
-    /// Lightens the glass a little, in dark mode.
-    private let sheen = UIView()
+    /// Deepens the glass a little in dark mode, for white text to stand out on a white page's blur.
+    private let tint = UIView()
     private lazy var field = host(SearchField(model: model))
     private lazy var list = host(SuggestionArea(model: model))
     private lazy var barSurface = host(BarSurface())
@@ -123,7 +123,7 @@ final class SearchPanelController: UIViewController {
         // Frosted glass over the page, warmed towards the accent lower down. It stays solid the whole
         // way: the bar's surface fades off the top of it.
         fill(panel, with: blur)
-        fill(panel, with: sheen)
+        fill(panel, with: tint)
         fill(panel, with: AccentWash())
         barSurface.isUserInteractionEnabled = false
         panel.addSubview(barSurface)
@@ -182,7 +182,7 @@ final class SearchPanelController: UIViewController {
         // are a flat near-black. In light mode that would be too dark over a dark page for black text.
         let dark = traitCollection.userInterfaceStyle == .dark
         blur.effect = UIBlurEffect(style: dark ? .systemUltraThinMaterialDark : .systemMaterialLight)
-        sheen.backgroundColor = .white.withAlphaComponent(dark ? 0.05 : 0)
+        tint.backgroundColor = .black.withAlphaComponent(dark ? 0.1 : 0)
         capsuleEdge.layer.borderColor = UIColor.label.withAlphaComponent(0.14)
             .resolvedColor(with: traitCollection).cgColor
     }
