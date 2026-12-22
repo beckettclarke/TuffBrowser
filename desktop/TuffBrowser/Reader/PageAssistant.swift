@@ -247,7 +247,7 @@ struct PageAssistantCard: View {
                         )
                     }
                     if assistant.isWorking {
-                        ThinkingIndicator(text: "Thinking on device…")
+                        ThinkingIndicator(text: "Thinking…")
                             .padding(.vertical, 4)
                     }
                 }
