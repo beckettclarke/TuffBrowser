@@ -247,13 +247,8 @@ struct PageAssistantCard: View {
                         )
                     }
                     if assistant.isWorking {
-                        HStack(spacing: 8) {
-                            ProgressView().controlSize(.small)
-                            Text("Thinking on device…")
-                                .font(.system(size: 12))
-                                .foregroundStyle(.primary.opacity(0.6))
-                        }
-                        .padding(.vertical, 4)
+                        ThinkingIndicator(text: "Thinking on device…")
+                            .padding(.vertical, 4)
                     }
                 }
             }

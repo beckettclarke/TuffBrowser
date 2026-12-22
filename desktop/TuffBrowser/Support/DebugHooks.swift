@@ -134,6 +134,11 @@ enum DebugHooks {
             delay = Double(argument) ?? 1
         case "open":
             if let url = URL(string: argument) { state.newTab(url: url) }
+        case "thinking":
+            // thinking — opens the Page Summary card as it looks while the model works, without asking it.
+            let assistant = PageAssistant(title: "", url: nil, text: "")
+            assistant.isWorking = true
+            state.selectedTab?.pageAssistant = assistant
         case "history":
             state.showHistory()
         case "bookmark":
