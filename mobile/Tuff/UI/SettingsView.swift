@@ -8,6 +8,8 @@ enum SettingsPage: Hashable {
     case bookmarks(UUID?)
     /// A bookmark or folder, to change.
     case bookmark(UUID)
+    case passwords, passwordProblems
+    case password(UUID)
     /// The open tabs of another device.
     case device(String)
 }
@@ -35,6 +37,7 @@ struct SettingsView: View {
                 Section {
                     NavigationLink("Bookmarks", value: SettingsPage.bookmarks(nil))
                     NavigationLink("History", value: SettingsPage.history)
+                    NavigationLink("Passwords", value: SettingsPage.passwords)
                 }
                 Section {
                     NavigationLink(value: SettingsPage.sync) {
@@ -97,6 +100,9 @@ struct SettingsView: View {
         case .sync: SyncSettings()
         case .bookmarks(let folder): BookmarksView(folder: folder, done: { dismiss() })
         case .bookmark(let id): BookmarkEditor(id: id)
+        case .passwords: PasswordsView()
+        case .passwordProblems: PasswordProblems()
+        case .password(let id): PasswordDetail(id: id, done: { dismiss() })
         case .device(let id): DeviceTabs(id: id, done: { dismiss() })
         }
     }

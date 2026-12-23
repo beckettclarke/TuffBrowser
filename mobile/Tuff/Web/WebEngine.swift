@@ -16,6 +16,7 @@ enum WebEngine {
     /// Off in unit tests, which would download its lists.
     static var usesBlocker = NSClassFromString("XCTestCase") == nil
 
+    @MainActor
     static func makeConfiguration(store: WKWebsiteDataStore) -> WKWebViewConfiguration {
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = store
@@ -24,6 +25,7 @@ enum WebEngine {
         // As in Safari: video may start by itself when it has no sound.
         configuration.mediaTypesRequiringUserActionForPlayback = .audio
         configuration.preferences.isElementFullscreenEnabled = true
+        PagePasswords.install(into: configuration.userContentController)
         if usesBlocker { ContentBlocker.shared.attach(configuration.userContentController) }
         return configuration
     }

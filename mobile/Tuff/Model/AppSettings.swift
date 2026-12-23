@@ -30,6 +30,11 @@ final class AppSettings {
         var loadingBackdrop = LoadingBackdrop.clear
         var loadingColor = "#1E2124"
 
+        /// Offer saved passwords in pages, and to save new ones.
+        var fillPasswords = true
+        /// Ask for Face ID before a saved password is filled in or shown.
+        var lockPasswords = true
+
         var blockAds = true
         var blockTrackers = true
         var hideCookieBanners = false

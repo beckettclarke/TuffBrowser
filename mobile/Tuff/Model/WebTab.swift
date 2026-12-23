@@ -53,6 +53,10 @@ final class WebTab: Identifiable {
     @ObservationIgnored private var lastScrollY: CGFloat = 0
     /// The http address being tried over https, with no quiet way back ("Always use https").
     @ObservationIgnored fileprivate var upgradingURL: URL?
+    /// What can be filled into the sign-in field that has the keyboard (`LoginBar`).
+    var passwordSuggestions: PasswordSuggestions?
+    /// A sign-in the page sent, to be offered for saving (`PagePasswords`).
+    @ObservationIgnored var pendingLogin: CapturedLogin?
     @ObservationIgnored private let topColorSampler = Debouncer(delay: 0.25)
 
     /// A tab to load `url`, or to bring back the back / forward list `state` saved last session.
@@ -102,6 +106,7 @@ final class WebTab: Identifiable {
         view.stopLoading()
         loadedWebView = nil
         awaitingFirstPaint = false
+        passwordSuggestions = nil
         handler = nil
         isLoading = false
         unloads += 1
@@ -236,7 +241,8 @@ final class WebTab: Identifiable {
     // MARK: Web view
 
     private func makeWebView(configuration: WKWebViewConfiguration) -> WKWebView {
-        let view = WKWebView(frame: .zero, configuration: configuration)
+        let view = PageWebView(frame: .zero, configuration: configuration)
+        view.tab = self
         let handler = WebTabHandler(tab: self)
         self.handler = handler
         view.navigationDelegate = handler
@@ -361,6 +367,7 @@ final class WebTab: Identifiable {
     fileprivate func committed(_ view: WKWebView) {
         watchFirstPaint(view)
         url = view.url
+        passwordSuggestions = nil
         failure = nil
         applyZoom()
         view.scrollView.refreshControl?.endRefreshing()
@@ -381,6 +388,7 @@ final class WebTab: Identifiable {
         view.scrollView.refreshControl?.endRefreshing()
         favicons.learn(from: view)
         sampleTopColor()
+        offerPendingLogin()
         browser?.historyChanged()
         // A fresh picture for the tabs button and the tab view, if the page is on screen.
         takeSnapshot()

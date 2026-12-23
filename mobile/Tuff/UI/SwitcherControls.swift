@@ -45,6 +45,7 @@ struct SwitcherControls: View {
                     Button("Archived Tabs", systemImage: "archivebox") { browser.showsArchive = true }
                     Button("History", systemImage: "clock") { browser.openSettings(to: .history) }
                     Button("Bookmarks", systemImage: "bookmark") { browser.openSettings(to: .bookmarks(nil)) }
+                    Button("Passwords", systemImage: "key") { browser.openSettings(to: .passwords) }
                 }
             } label: {
                 Image(systemName: "ellipsis")

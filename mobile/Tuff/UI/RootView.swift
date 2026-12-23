@@ -20,6 +20,7 @@ struct RootView: View {
     /// Told whether the status bar's icons should be light, at first and when that changes.
     private let onStatusBarChange: (Bool) -> Void
     @State private var lastStripColor: UIColor?
+    @State private var keyboardUp = false
     /// The status bar's height, read where the safe area is still in force (inside the page's own
     /// frame, which reaches over it, the safe area reads as zero).
     @State private var statusBarHeight: CGFloat = 0
@@ -42,6 +43,19 @@ struct RootView: View {
                 .ignoresSafeArea()
                 .allowsHitTesting(browser.panelOnScreen)
         }
+        .overlay(alignment: .bottom) {
+            // Over the keyboard; without one on screen, over the bar.
+            ZStack {
+                if let tab = browser.selectedTab, let suggestions = tab.passwordSuggestions, !browser.showsTabs, !browser.panelOnScreen {
+                    LoginBar(tab: tab, suggestions: suggestions)
+                        .padding(.bottom, keyboardUp ? 0 : BarMetrics.height)
+                        .transition(.opacity.combined(with: .move(edge: .bottom)))
+                }
+            }
+            .animation(.easeOut(duration: 0.2), value: browser.selectedTab?.passwordSuggestions?.id)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in keyboardUp = true }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in keyboardUp = false }
         .overlay(alignment: .top) {
             ZStack {
                 if let notice = browser.notice {
