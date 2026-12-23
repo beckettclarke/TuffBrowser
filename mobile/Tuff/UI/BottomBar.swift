@@ -359,7 +359,7 @@ private struct NewSearchButton: View {
     static let size = CGSize(width: 84, height: 40)
 }
 
-/// The page menu: "^" elsewhere in the code, though it wears Tuff's logo.
+/// ^: the page menu.
 private struct MenuButton: View {
     @Environment(Browser.self) private var browser
 
@@ -369,7 +369,8 @@ private struct MenuButton: View {
             Haptics.tap()
             browser.openPageMenu()
         } label: {
-            Image("TuffLogo")
+            Image(systemName: "chevron.up")
+                .font(.system(size: 17, weight: .semibold))
                 .frame(width: 40, height: 40)
                 .barControl(in: Circle())
         }
