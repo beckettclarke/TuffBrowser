@@ -1,0 +1,54 @@
+# Tuff for Windows
+
+Windows 11, x64 and ARM64. The plan and what's done are in [PLAN.md](PLAN.md).
+
+## Setting up a PC
+
+In a terminal (PowerShell):
+
+```powershell
+winget install --id Git.Git
+winget install --id Microsoft.DotNet.SDK.10
+winget install --id Microsoft.VisualStudio.2022.BuildTools --override "--quiet --wait --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended"
+winget install --id Swift.Toolchain --version 6.4.4
+```
+
+Close the terminal and open a new one, so that it finds them. Then:
+
+```powershell
+git clone https://github.com/beckettclarke/TuffBrowser
+cd TuffBrowser
+powershell -ExecutionPolicy Bypass -File windows\build.ps1 -Run
+```
+
+The first build takes several minutes; later ones are quick. The app ends up in `windows\dist\Release-x64` (or `-arm64`) and runs
+from there; nothing is installed. Its data is in `%LOCALAPPDATA%\Tuff`.
+
+- `build.ps1 -SkipCore -Run` builds only the C# part.
+- `build.ps1 -Debug -Run` makes a Debug build. It keeps its data apart, in `%LOCALAPPDATA%\Tuff (Debug)`.
+- `build.ps1 -Test` runs the tests. The core's are links to the Mac's, so Windows needs Developer Mode on (Settings → System →
+  For developers) and Git needs `git config core.symlinks true; git checkout -- core`.
+
+When something goes wrong, look in `%LOCALAPPDATA%\Tuff\Cache\tuff.log` (Settings → Advanced has a button for it).
+
+## How it's laid out
+
+| | |
+| --- | --- |
+| `Tuff.App` | The app: WinUI 3 and WebView2, all in C# with no XAML files, so it type-checks on a Mac too |
+| `Tuff.Model` | Tabs, spaces, session, settings, shortcuts. No Windows in it; `Tuff.Tests` runs anywhere |
+| `../core` | `tuff-core.exe`: the Mac app's Swift code for history, bookmarks, passwords, search and sync. The app starts it and talks JSON over its pipes |
+| `scripts` | `pages.py` and `icons.py` make files the app includes; `try.ps1` runs a Debug build with a debug script |
+
+On a Mac: `dotnet build -p:TypeCheck=true windows/Tuff.App` finds compile errors without Windows, `dotnet test windows/Tuff.Tests`
+runs the model's tests, and `cd core && swift test` the core's.
+
+## Trying things without hands
+
+A Debug build runs the commands in `TUFF_DEBUG_SCRIPT` (listed in `Tuff.App/Support/DebugScript.cs`), on the data in `TUFF_DATA_DIR`:
+
+```powershell
+.\windows\scripts\try.ps1 "open https://example.com; load; snap out\page.png"
+```
+
+CI does this on x64 and ARM64 for every push, and keeps the pictures.
