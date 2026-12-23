@@ -1,17 +1,12 @@
-import CoreGraphics
+import SwiftUI
 
-/// Tuff's mark (branding/TuffBrowser Logo.svg): its outline, and the straight edges it's made of.
-enum LogoMark {
+/// Tuff's mark (branding/TuffBrowser Logo.svg), as wide as its frame.
+struct LogoMark: Shape {
     static let size = CGSize(width: 175, height: 158)
 
-    /// The outline's corners, in order, in the drawing's own units.
-    static let corners: [CGPoint] = [
-        CGPoint(x: 0, y: 0), CGPoint(x: 162.5, y: 0), CGPoint(x: 175, y: 44), CGPoint(x: 112, y: 44),
-        CGPoint(x: 48, y: 158), CGPoint(x: 29.5, y: 101.5), CGPoint(x: 61, y: 44), CGPoint(x: 12.5, y: 44),
-    ]
-    static func path(scale: CGFloat) -> CGPath {
-        let path = CGMutablePath()
-        let t = CGAffineTransform(scaleX: scale, y: scale)
+    func path(in rect: CGRect) -> Path {
+        let path = CGMutablePath(), scale = rect.width / Self.size.width
+        let t = CGAffineTransform(translationX: rect.minX, y: rect.minY).scaledBy(x: scale, y: scale)
         func p(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: x, y: y) }
         path.move(to: p(174.69, 41.61), transform: t)
         path.addCurve(to: p(172.77, 44.18), control1: p(175.07, 42.89), control2: p(174.11, 44.18), transform: t)
@@ -30,6 +25,6 @@ enum LogoMark {
         path.addLine(to: p(160.77, 0), transform: t)
         path.addCurve(to: p(162.68, 1.43), control1: p(161.65, 0), control2: p(162.43, 0.58), transform: t)
         path.closeSubpath()
-        return path
+        return Path(path)
     }
 }
