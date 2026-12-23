@@ -8,6 +8,9 @@ import SQLite3
 import XCTest
 @testable import Tuff
 
+/// SQLite's header brings Windows' own along there.
+private typealias UUID = Foundation.UUID
+
 /// Importing what other browsers keep encrypted: Chromium's Keychain-keyed values, Firefox's NSS
 /// key database, Safari's binary cookies and its "Export Browsing Data" files. Each test writes
 /// the files the way the browser does, then reads them back through the importer.
