@@ -47,9 +47,13 @@
   favourites and a data store of its own. An open pinned tab's `WebTab.savedID` is its `SavedSite`'s ID. In the tab view the cards are
   the unpinned tabs; swiping up on them opens the shelf (`UI/TabShelf.swift`): favourites as a grid, pinned tabs as a list under it.
   Incognito is one more space at the end of the row, on a store kept in memory. Idle tabs go to `Model/TabArchive.swift`.
+  Pinned rows and folders (`UI/PinnedRows.swift`) are the same in the shelf and the sidebar. `FolderIcon` is a copy of the desktop's (shared code holds no
+  views); folders' colours and icons are `FolderLook`, and sync in `tuffColor`, which only a device that knew the colour may empty.
   `spaces.json` is on users' phones: new fields are optional or decoded by hand.
 - **Wide windows** (`Browser.isWide`, by the window's size, set in `RootController`) show `UI/Wide/` in place of the bottom bar, panel and tab view:
-  sidebar or tab strip, command bar, page menu as a popover. Split view: `Model/Splits.swift`, drawn by `PagePanes`, whose panes are keyed by
+  sidebar or tab strip, command bar, page menu as a popover. The sidebar follows the desktop's: favourites, then `SpacePager` (a page per space, name
+  on top; a swipe changes space as the finger lifts, `SpacePager.Swipe`), then `SpaceIcons`. Hidden, the page fills the window (`Browser.pageFillsWindow`)
+  under one button. The card's corner radius is the system's (`CornerProbe`); only a real iPad shows the right one. Split view: `Model/Splits.swift`, drawn by `PagePanes`, whose panes are keyed by
   tab, or a pane on its way out takes the web view from the one it moved to. Keyboard shortcuts and the iPad's menu bar are `App/Commands.swift`.
 - **Passwords, addresses, cards in pages:** `Passwords/PagePasswords.swift` and `PageForms.swift` answer the shared page scripts, and the
   suggestions show over the keyboard (`FillBar`). Only for a field the user has just touched (`PageWebView.lastTouch`). `OwnerCheck` asks for Face ID,
