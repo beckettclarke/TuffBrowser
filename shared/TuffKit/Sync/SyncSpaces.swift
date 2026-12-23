@@ -493,7 +493,7 @@ enum SidebarSync {
             remote[id] = record
         }
         var merged = remote
-        for (id, record) in local where !remoteChanged.contains(id) && digest(record) != lastLocal[id] {
+        for (id, record) in local where !remoteChanged.contains(id) && (digest(record) != lastLocal[id] || knowsOrder(record, missingFrom: remote[id])) {
             merged[id] = record
         }
         // Gone here since the last sync (and not something Tuff only passes along).
@@ -505,6 +505,25 @@ enum SidebarSync {
             uploads[id] = .some(merged[id])
         }
         return Merge(merged: merged, remoteChanged: remoteChanged, uploads: uploads)
+    }
+
+    /// The server's lists of what's in what can leave out things it has: two devices made theirs apart, and one's list
+    /// came to stand for both. Then the device that has them in an order says so, or the others would each make one up.
+    /// A device that made it up itself (`plan`: what's listed, then the rest by ID) has nothing to say.
+    private static func knowsOrder(_ record: Record, missingFrom server: Record?) -> Bool {
+        guard let server else { return false }
+        func lists(_ record: Record) -> [String: [String]] {
+            let d = data(record) ?? [:]
+            var lists = (d["essentials"] as? [String: Any] ?? [:]).compactMapValues { $0 as? [String] }
+            lists["children"] = d["children"] as? [String]
+            lists["spaces"] = d["spaces"] as? [String]
+            return lists
+        }
+        let theirs = lists(server)
+        return lists(record).contains { key, mine in
+            let listed = theirs[key] ?? [], missing = Set(mine).subtracting(listed)
+            return !missing.isEmpty && mine != listed.filter(mine.contains) + missing.sorted()
+        }
     }
 
     // MARK: Records → Tuff

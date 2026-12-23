@@ -350,6 +350,45 @@ final class SidebarSyncTests: XCTestCase {
         XCTAssertEqual(ZenTheme.hex(theme), "#01081D")
     }
 
+    /// A new device leaves an account with one space listed, and the Mac that joins it next has more: its order has to
+    /// get to the server, or other devices can only guess where those go. One that guessed doesn't make it the order.
+    func testTheOrderOfSpacesReachesOtherDevices() throws {
+        struct Device { var sidebar: SidebarSnapshot; var memory = SidebarSync.Memory(); var base: [String: Record] = [:] }
+        var server: [String: Record] = [:]
+        func sync(_ device: inout Device) -> Int {
+            var incoming: [String: Record?] = [:]
+            for (id, r) in server where SidebarSync.digest(r) != SidebarSync.digest(device.base[id]) { incoming[id] = .some(r) }
+            if device.base.isEmpty { SidebarSync.match(device.sidebar, remote: server, memory: &device.memory, options: options) }
+            let local = SidebarSync.project(device.sidebar, remote: server, memory: &device.memory, options: options)
+            let merge = SidebarSync.merge(base: device.base, incoming: incoming, local: local, lastLocal: device.base.isEmpty ? [:] : device.memory.local, includeTabs: false)
+            if !merge.remoteChanged.isEmpty,
+               let plan = SidebarSync.plan(merge.merged, current: device.sidebar, memory: &device.memory, changed: merge.remoteChanged, options: options) { device.sidebar = plan }
+            server = merge.merged
+            device.base = server
+            SidebarSync.remember(device.sidebar, in: &device.memory)
+            device.memory.local = SidebarSync.project(device.sidebar, remote: server, memory: &device.memory, options: options).compactMapValues { SidebarSync.digest($0) }
+            return merge.uploads.count
+        }
+        func home(_ names: [String]) -> SidebarSnapshot {
+            SidebarSnapshot(profiles: [.init(id: personal, name: "Personal", icon: "person.fill", favorites: [])], spaces: names.map {
+                .init(id: UUID(), name: $0, icon: "globe", colorHex: "#111827", profile: personal, pinned: [], tabs: [])
+            })
+        }
+        let names = ["Home", "One", "Two", "Three", "Four", "Five", "Six"]
+        var phone = Device(sidebar: home(["Home"])), mac = Device(sidebar: home(names))
+        _ = sync(&phone)
+        _ = sync(&mac)
+        // The phone comes by before the Mac does again, and guesses.
+        _ = sync(&phone)
+        XCTAssertEqual(Set(phone.sidebar.spaces.map(\.name)), Set(names))
+        XCTAssertEqual(sync(&phone), 0, "its guess stays its own")
+        _ = sync(&mac)
+        _ = sync(&phone)
+        XCTAssertEqual(mac.sidebar.spaces.map(\.name), names)
+        XCTAssertEqual(phone.sidebar.spaces.map(\.name), names)
+        XCTAssertEqual([sync(&mac), sync(&phone)], [0, 0], "it settles")
+    }
+
     /// A folder's colour goes along in a field Zen doesn't have. A Tuff that got the record before it knew of the
     /// field picks it up, and never takes it away by not knowing it.
     func testFolderColoursSync() throws {
