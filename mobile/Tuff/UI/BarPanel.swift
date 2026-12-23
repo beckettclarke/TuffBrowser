@@ -132,7 +132,7 @@ final class BarPanelController: UIViewController {
         panel.layer.cornerCurve = .continuous
         panel.layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner]
         lift.addSubview(panel)
-        // It stays solid the whole way: the bar's surface fades off the top of it.
+        // The bar is made of it too, so it's there the whole way.
         let glass = PanelGlass(frame: panel.bounds)
         glass.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         panel.addSubview(glass)
@@ -330,6 +330,7 @@ final class BarPanelController: UIViewController {
             }
             if stage.isHidden { placeAll() }
             stage.isHidden = false
+            browser.bottomBar?.isCovered = true
             stage.layoutIfNeeded()
         }
         face = wanted
@@ -381,11 +382,10 @@ final class BarPanelController: UIViewController {
         animate(drop, { self.placePanel() }) { [weak self] in
             guard let self, self.turn == turn else { return }
             self.keyboard = 0
+            // In one go, or there'd be a frame with both, or neither.
+            self.browser.bottomBar?.isCovered = false
+            self.stage.isHidden = true
             completion()
-            // Once the bar has had the chance to show again, or there'd be a frame with neither.
-            DispatchQueue.main.async {
-                if self.turn == turn { self.stage.isHidden = true }
-            }
         }
     }
 
@@ -576,16 +576,18 @@ private final class PageCrop: UIView {
     }
 }
 
-/// The bar's surface, carried up on the panel and fading: the bar's own gradient over the bar's
-/// height, and on in its last colour below, so there's no edge across the panel.
+/// What sets the bar's glass apart from the panel's, carried up on the panel and fading: its
+/// shade, the accent over the bar's own height (on at full strength below), and the hairline along its top.
 private struct BarSurface: View {
     @Environment(Browser.self) private var browser
 
     var body: some View {
         VStack(spacing: 0) {
-            BarBackdrop().frame(height: browser.barHeight ?? BarMetrics.full(safeBottom: 34))
-            BarBackdrop.bottomColor
+            LinearGradient(colors: [.accentColor.opacity(0), .accentColor.opacity(PanelGlass.wash)], startPoint: .top, endPoint: .bottom)
+                .frame(height: browser.barHeight ?? BarMetrics.full(safeBottom: 34))
+            Color.accentColor.opacity(PanelGlass.wash)
         }
+        .background(PanelGlass.barShade)
         .overlay(alignment: .top) {
             Rectangle().fill(Color.primary.opacity(0.12)).frame(height: 0.5)
         }

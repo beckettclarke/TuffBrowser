@@ -31,6 +31,7 @@ final class BottomBarController: UIViewController {
 
     /// Surface and buttons, moved as one.
     private let slider = UIView()
+    private let glass = PanelGlass()
     private lazy var surface = host(BarStrip())
     private lazy var row = host(BarRow().contentShape(Rectangle()).barSwipes())
     /// How far down it is, from 0 to `range`.
@@ -54,6 +55,7 @@ final class BottomBarController: UIViewController {
     override func viewDidLoad() {
         super.viewDidLoad()
         view.addSubview(slider)
+        slider.addSubview(glass)
         slider.addSubview(surface)
         slider.addSubview(row)
     }
@@ -71,6 +73,7 @@ final class BottomBarController: UIViewController {
         super.viewDidLayoutSubviews()
         let size = view.bounds.size
         slider.bounds.size = size
+        glass.frame = slider.bounds
         surface.frame = slider.bounds
         row.frame = CGRect(x: 0, y: 0, width: size.width, height: BarMetrics.height)
         // Turned on its side, say: still tucked away, or still not.
@@ -90,6 +93,12 @@ final class BottomBarController: UIViewController {
     private func place() {
         slider.center = CGPoint(x: view.bounds.midX, y: view.bounds.midY + tucked)
         row.alpha = range > 0 ? 1 - tucked / range : 1
+    }
+
+    /// The panel, which starts and ends as a copy of the bar, is standing in for it. Both are glass:
+    /// one over the other would be darker than either.
+    var isCovered = false {
+        didSet { slider.isHidden = isCovered }
     }
 
     // MARK: Moving
@@ -148,13 +157,13 @@ private final class BarRootView: UIView {
     }
 }
 
-/// The bar without its buttons, which is all that shows of it tucked away. Tapping it then brings the
+/// The bar without its buttons, over its glass, which is all that shows of it tucked away. Tapping it then brings the
 /// bar back.
 private struct BarStrip: View {
     @Environment(Browser.self) private var browser
 
     var body: some View {
-        BarBackdrop()
+        PanelGlass.barShade
             .overlay(alignment: .top) { BarEdge() }
             .contentShape(Rectangle())
             .onTapGesture {
@@ -240,16 +249,6 @@ struct BarRow: View {
         }
         .padding(.horizontal, 22)
         .frame(height: BarMetrics.height)
-    }
-}
-
-/// The bar's surface: opaque, so the page ends at its top edge, warmed a little towards the accent.
-struct BarBackdrop: View {
-    private static let topColor = Color(.secondarySystemBackground)
-    static let bottomColor = topColor.mix(with: .accentColor, by: 0.12)
-
-    var body: some View {
-        LinearGradient(colors: [Self.topColor, Self.bottomColor], startPoint: .top, endPoint: .bottom)
     }
 }
 

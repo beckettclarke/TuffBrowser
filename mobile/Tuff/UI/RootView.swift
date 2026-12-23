@@ -79,9 +79,6 @@ struct RootView: View {
             BottomBar(browser: browser, tuckedHeight: tucked)
                 .frame(height: full)
                 .frame(maxHeight: .infinity, alignment: .bottom)
-                // The panel starts and ends as a copy of it. Behind the panel's glass there's only
-                // page, so the glass is one colour all the way down.
-                .opacity(browser.panelOnScreen ? 0 : 1)
                 .ignoresSafeArea(edges: .bottom)
         }
     }
