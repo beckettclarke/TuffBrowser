@@ -1116,7 +1116,8 @@ extension Tab {
 
     /// The background colour of the topmost painted element across the top of the page, or "".
     /// An element with a background image there (a photo header) gives "" too: no flat colour
-    /// would match it.
+    /// would match it. A site's own loading bar (a thin strip floating over the top edge, as on
+    /// GitHub) is looked past, to the header under it. A strip that's part of the page's flow counts.
     static let headerColorScript = """
     (() => {
       const solid = (c) => {
@@ -1124,6 +1125,12 @@ extension Tab {
         if (!m) return false;
         const p = m[1].split(/[\\s,\\/]+/).filter(Boolean).map(Number);
         return p.length < 4 || p[3] >= 0.6;
+      };
+      const loadingBar = (el) => {
+        for (; el && el.getBoundingClientRect().height <= 6; el = el.parentElement) {
+          if (/^(fixed|absolute)$/.test(getComputedStyle(el).position)) return true;
+        }
+        return false;
       };
       const paint = (el) => {
         for (; el && el.nodeType === 1; el = el.parentElement) {
@@ -1136,7 +1143,7 @@ extension Tab {
       const w = innerWidth;
       const seen = [];
       for (const x of [w * 0.5, w * 0.2, w * 0.8]) {
-        const c = paint(document.elementFromPoint(x, 1));
+        const c = paint(document.elementsFromPoint(x, 1).find((el) => !loadingBar(el)));
         if (c === '') return '';
         if (c) seen.push(c);
       }
