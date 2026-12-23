@@ -37,6 +37,9 @@ final class AppSettings {
         /// Ask for Face ID before a saved password is filled in or shown.
         var lockPasswords = true
 
+        /// How to translate from a language that isn't on this device.
+        var translationFallback = TranslationFallback.ask
+
         var blockAds = true
         var blockTrackers = true
         var hideCookieBanners = false

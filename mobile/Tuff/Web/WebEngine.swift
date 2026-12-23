@@ -26,6 +26,7 @@ enum WebEngine {
         configuration.mediaTypesRequiringUserActionForPlayback = .audio
         configuration.preferences.isElementFullscreenEnabled = true
         PagePasswords.install(into: configuration.userContentController)
+        PageTranslator.install(into: configuration.userContentController) { ($0 as? PageWebView)?.tab }
         if usesBlocker { ContentBlocker.shared.attach(configuration.userContentController) }
         return configuration
     }

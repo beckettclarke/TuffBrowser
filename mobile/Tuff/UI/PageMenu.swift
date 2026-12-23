@@ -5,8 +5,7 @@ import SwiftUI
 /// because `BarPanelController`, which places and moves them, puts the row in the capsule that grows out
 /// of the bar's + (the search panel's field is the same one).
 ///
-/// Reader and Translate hold their places, dimmed, until the features
-/// behind them are built (step 10 of the plan): give a tile an action to turn it on.
+/// Reader holds its place, dimmed, until it's built (step 10 of the plan): give a tile an action to turn it on.
 struct PageMenuBody: View {
     @Environment(Browser.self) private var browser
 
@@ -26,7 +25,10 @@ struct PageMenuBody: View {
                 tab.loadedWebView?.findInteraction?.presentFindNavigator(showingReplace: false)
             }
             ActionTile(title: "Reader", symbol: "doc.plaintext")
-            ActionTile(title: "Translate", symbol: "translate")
+            ActionTile(title: tab.translation == nil ? "Translate" : "Original", symbol: "translate", on: tab.translation != nil) {
+                browser.closePanel()
+                tab.toggleTranslation()
+            }
             PinTile(tab: tab)
             if let url = tab.url {
                 share(url, title: tab.displayTitle)
@@ -191,6 +193,7 @@ struct NavigationRow: View {
 private struct ActionTile: View {
     let title: String
     let symbol: String
+    var on = false
     var action: (() -> Void)?
 
     var body: some View {
@@ -198,7 +201,7 @@ private struct ActionTile: View {
             Haptics.tap()
             action?()
         } label: {
-            TileLabel(title: title, symbol: symbol)
+            TileLabel(title: title, symbol: symbol, on: on)
         }
         .buttonStyle(PressScale())
         .modifier(ComingSoon(active: action == nil))
@@ -269,11 +272,13 @@ private struct PinTile: View {
 private struct TileLabel: View {
     let title: String
     let symbol: String
+    var on = false
 
     var body: some View {
         VStack(spacing: 6) {
             Image(systemName: symbol)
                 .font(.system(size: 22, weight: .medium))
+                .foregroundStyle(on ? AnyShapeStyle(Color.accentColor) : AnyShapeStyle(.primary))
                 .frame(maxWidth: .infinity)
                 .frame(height: 62)
                 .menuControl(in: controlShape)

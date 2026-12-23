@@ -58,6 +58,13 @@ struct SettingsView: View {
                         ForEach(AppSettings.archiveChoices, id: \.self) { Text(ArchiveView.label($0)).tag($0) }
                     }
                 }
+                Section {
+                    Picker("New Languages", selection: $settings.translationFallback) {
+                        ForEach(TranslationFallback.allCases, id: \.self) { Text($0.label).tag($0) }
+                    }
+                } header: { Text("Translation") } footer: {
+                    Text("Pages are translated on your device once a language has been downloaded. Google Translate needs no download, but is sent the page’s text.")
+                }
                 Section("Privacy") {
                     Toggle("Block Ads", isOn: $settings.blockAds)
                     Toggle("Block Trackers", isOn: $settings.blockTrackers)

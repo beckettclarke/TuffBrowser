@@ -59,6 +59,13 @@ final class WebTab: Identifiable {
     var passwordSuggestions: PasswordSuggestions?
     /// A sign-in the page sent, to be offered for saving (`PagePasswords`).
     @ObservationIgnored var pendingLogin: CapturedLogin?
+    /// Its page is being translated, or has been (`TranslatableTab`).
+    var translation: PageTranslation?
+    @ObservationIgnored var keepTranslating: (source: Locale.Language, target: Locale.Language, engine: PageTranslation.Engine, site: String?)?
+    @ObservationIgnored var translationRun: Task<Void, Never>?
+    @ObservationIgnored var translationMore: AsyncStream<Void>.Continuation?
+    @ObservationIgnored var translationPageGeneration = 0
+    @ObservationIgnored var translationStarting = false
     @ObservationIgnored private let topColorSampler = Debouncer(delay: 0.25)
 
     /// A tab to load `url`, or to bring back the back / forward list `state` saved last session.
@@ -109,6 +116,7 @@ final class WebTab: Identifiable {
         loadedWebView = nil
         awaitingFirstPaint = false
         passwordSuggestions = nil
+        translationPageDidCommit()
         handler = nil
         isLoading = false
         unloads += 1
@@ -371,6 +379,7 @@ final class WebTab: Identifiable {
         url = view.url
         passwordSuggestions = nil
         failure = nil
+        translationPageDidCommit()
         applyZoom()
         view.scrollView.refreshControl?.endRefreshing()
         if let url = view.url, browser?.recordsHistory(of: self) == true {
@@ -391,6 +400,7 @@ final class WebTab: Identifiable {
         favicons.learn(from: view)
         sampleTopColor()
         offerPendingLogin()
+        translationPageDidFinish()
         browser?.historyChanged()
         // A fresh picture for the tabs button and the tab view, if the page is on screen.
         takeSnapshot()

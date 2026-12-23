@@ -25,6 +25,8 @@ struct Prompt: Identifiable {
     var confirmTitle: String
     /// nil for a notice with a single button.
     var cancelTitle: String? = "Cancel"
+    /// A second way to go ahead, under the main one; nil for none.
+    var alternateTitle: String?
     var destructive = false
     var fields: [Field] = []
     /// A choice above the buttons (e.g. "Don’t let this page ask again"); nil for none.
@@ -34,6 +36,8 @@ struct Prompt: Identifiable {
 
 struct PromptResult {
     var confirmed: Bool
+    /// The prompt's other choice (`alternateTitle`) was picked; `confirmed` is false.
+    var alternate = false
     /// The text of each of the prompt's `fields`, in order.
     var fields: [String]
     var checked: Bool
@@ -127,11 +131,11 @@ final class PromptModel {
         self.prompt = prompt
     }
 
-    func answer(_ confirmed: Bool) {
+    func answer(_ confirmed: Bool, alternate: Bool = false) {
         guard !answered else { return }
         answered = true
         UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
-        let result = PromptResult(confirmed: confirmed, fields: prompt.fields.map(\.text), checked: prompt.checked)
+        let result = PromptResult(confirmed: confirmed, alternate: alternate, fields: prompt.fields.map(\.text), checked: prompt.checked)
         withAnimation(.easeOut(duration: 0.16)) { shown = false }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.16) { self.onAnswer(result) }
     }
@@ -268,20 +272,42 @@ private struct PromptCard: View {
         .accessibilityValue(prompt.checked ? "On" : "Off")
     }
 
+    @ViewBuilder
     private var buttons: some View {
-        HStack(spacing: 10) {
-            if let cancel = prompt.cancelTitle {
-                button(cancel, hint: "esc", fill: Color.primary.opacity(0.1), text: .primary) {
-                    Haptics.select()
-                    model.answer(false)
+        if let alternate = prompt.alternateTitle {
+            // Three don't fit side by side.
+            VStack(spacing: 10) {
+                confirmButton
+                button(alternate, hint: "", fill: Color.primary.opacity(0.1), text: .primary) {
+                    Haptics.tap()
+                    model.answer(false, alternate: true)
                 }
-                .keyboardShortcut(.cancelAction)
+                cancelButton
             }
-            // A destructive action takes ⌘↩, so a stray Return can't confirm it.
-            button(prompt.confirmTitle, hint: prompt.destructive ? "⌘↩" : "↩", fill: prompt.destructive ? .red : .accentColor,
-                   text: .white, action: confirm)
-                .keyboardShortcut(prompt.destructive ? KeyboardShortcut(.return, modifiers: .command) : .defaultAction)
+        } else {
+            HStack(spacing: 10) {
+                cancelButton
+                confirmButton
+            }
         }
+    }
+
+    @ViewBuilder
+    private var cancelButton: some View {
+        if let cancel = prompt.cancelTitle {
+            button(cancel, hint: "esc", fill: Color.primary.opacity(0.1), text: .primary) {
+                Haptics.select()
+                model.answer(false)
+            }
+            .keyboardShortcut(.cancelAction)
+        }
+    }
+
+    /// A destructive action takes ⌘↩, so a stray Return can't confirm it.
+    private var confirmButton: some View {
+        button(prompt.confirmTitle, hint: prompt.destructive ? "⌘↩" : "↩", fill: prompt.destructive ? .red : .accentColor,
+               text: .white, action: confirm)
+            .keyboardShortcut(prompt.destructive ? KeyboardShortcut(.return, modifiers: .command) : .defaultAction)
     }
 
     private func confirm() {
@@ -297,7 +323,7 @@ private struct PromptCard: View {
                     .lineLimit(1)
                     .minimumScaleFactor(0.7)
                 // The keys are only worth showing with a keyboard to press them on.
-                if GCKeyboard.coalesced != nil { KeyHint(keys: hint) }
+                if !hint.isEmpty, GCKeyboard.coalesced != nil { KeyHint(keys: hint) }
             }
             .foregroundStyle(text)
             .padding(.horizontal, 10)

@@ -154,6 +154,7 @@ private struct PageArea: View {
                     }
                 }
                 .animation(.easeOut(duration: 0.15), value: tab.awaitingFirstPaint)
+                .background { TranslationHost(tab: tab).id(tab.id) }
                 .overlay {
                     if let failure = tab.failure {
                         LoadFailure(problem: failure, tab: tab)
