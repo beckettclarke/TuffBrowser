@@ -74,7 +74,7 @@ struct RootView: View {
     private func pageAndBar(safeBottom: CGFloat) -> some View {
         let full = BarMetrics.full(safeBottom: safeBottom), tucked = BarMetrics.tucked(safeBottom: safeBottom)
         return ZStack(alignment: .bottom) {
-            PageArea(obscuredBottom: browser.barCollapsed ? tucked : full, minimumBottom: tucked, maximumBottom: full)
+            PageArea(topInset: statusBarHeight, obscuredBottom: browser.barCollapsed ? tucked : full, minimumBottom: tucked, maximumBottom: full)
                 .ignoresSafeArea(edges: .bottom)
 
             BottomBar(browser: browser, tuckedHeight: tucked)
@@ -96,6 +96,7 @@ struct RootView: View {
     /// part of the page. A tab whose page hasn't been looked at yet keeps the last colour shown,
     /// rather than flashing the plain background until it is.
     private var statusBarColor: Color {
+        if browser.selectedTab == nil { return StartScreen.topColor }
         if let color = browser.selectedTab?.topColor ?? lastStripColor { return Color(color) }
         return Color(.systemBackground)
     }
@@ -104,6 +105,7 @@ struct RootView: View {
 /// The showing tab's page, or the start screen when no tab is open.
 private struct PageArea: View {
     @Environment(Browser.self) private var browser
+    let topInset: CGFloat
     let obscuredBottom: CGFloat
     let minimumBottom: CGFloat
     let maximumBottom: CGFloat
@@ -117,28 +119,10 @@ private struct PageArea: View {
                     }
                 }
         } else {
-            StartScreen()
+            StartScreen(barHeight: maximumBottom)
+                // Up behind the status bar too, over its strip.
+                .padding(.top, -topInset)
         }
-    }
-}
-
-/// Shown when no tab is open.
-private struct StartScreen: View {
-    @Environment(Browser.self) private var browser
-
-    var body: some View {
-        VStack(spacing: 10) {
-            Image(systemName: "magnifyingglass")
-                .font(.system(size: 34, weight: .medium))
-                .foregroundStyle(.tertiary)
-            Text("Search or enter an address")
-                .font(.headline)
-                .foregroundStyle(.secondary)
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Color(.systemBackground))
-        .contentShape(Rectangle())
-        .onTapGesture { browser.openSearch() }
     }
 }
 
