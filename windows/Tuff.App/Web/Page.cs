@@ -1,0 +1,340 @@
+using System.Runtime.InteropServices.WindowsRuntime;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.Web.WebView2.Core;
+using Tuff.Model;
+using Windows.Storage.Streams;
+
+namespace Tuff;
+
+/// <summary>A tab's web view, and what happens in it. It stays the tab's until the tab closes, sleeps, or goes between a website
+/// and one of Tuff's own pages.</summary>
+public sealed class Page
+{
+    public Tab Tab { get; }
+    public MainWindow Window { get; }
+    public WebView2 View { get; } = new();
+    public PageCard Card { get; }
+    public CoreWebView2? Core { get; private set; }
+    /// <summary>One of Tuff's own pages, which may ask the app things.</summary>
+    public bool IsInternal { get; }
+    /// <summary>The address it failed to load, while its error shows.</summary>
+    public string? Failed { get; private set; }
+
+    private readonly Profile _profile;
+    private readonly TaskCompletionSource<CoreWebView2?> _ready = new();
+    private bool _closed;
+    private string? _recorded, _zoomScript;
+    private double _zoom = 1;
+
+    public Task<CoreWebView2?> Ready => _ready.Task;
+
+    public Page(MainWindow window, Tab tab)
+    {
+        (Window, Tab, _profile) = (window, tab, window.Browser.ProfileOf(tab));
+        IsInternal = InternalPages.Name(tab.Url) is not null;
+        View.DefaultBackgroundColor = window.Theme.PageColor;
+        Card = new PageCard(this);
+        tab.Page = this;
+        tab.IsAwake = true;
+        tab.HasCrashed = false;
+        tab.Title = tab.Title;
+    }
+
+    /// <summary>Makes the web view, and opens `url` in it unless something else will (a page's `window.open`).</summary>
+    public async Task Start(string? url)
+    {
+        try
+        {
+            var environment = await App.Engine.Environment;
+            if (_closed) return;
+            await View.EnsureCoreWebView2Async(environment, Engine.Options(environment, _profile));
+            if (_closed || View.CoreWebView2 is not { } core) { _ready.TrySetResult(null); return; }
+            Core = core;
+            Engine.Configure(core, IsInternal);
+            Listen(core);
+            if (IsInternal) InternalView.Attach(this, core);
+            else await core.AddScriptToExecuteOnDocumentCreatedAsync(PageScripts.Keys);
+            if (_closed) return;
+            core.IsMuted = Tab.IsMuted;
+            _ready.TrySetResult(core);
+            if (url is not null) Navigate(url);
+        }
+        catch (Exception e)
+        {
+            Log.Write($"A web view couldn’t start: {e.Message}");
+            _ready.TrySetResult(null);
+            if (!_closed) Card.ShowError("exclamationmark.triangle.fill", "This page couldn’t open", Engine.InstalledVersion is null
+                ? "Tuff needs Microsoft Edge WebView2, which this PC doesn’t have. Get it from Microsoft, then reload." : e.Message, "Try Again", () => Window.Reopen(Tab));
+        }
+    }
+
+    public void Navigate(string url)
+    {
+        if (Core is not { } core) return;
+        Failed = null;
+        Card.HideError();
+        try { core.Navigate(url); }
+        catch (ArgumentException) { ShowFailure(url, CoreWebView2WebErrorStatus.Unknown); }
+    }
+
+    public void Reload(bool fromOrigin = false)
+    {
+        if (Failed is { } failed) { Navigate(failed); return; }
+        if (Core is not { } core) return;
+        if (fromOrigin) _ = Devtools("Page.reload", "{\"ignoreCache\":true}");
+        else core.Reload();
+    }
+
+    public void Stop() => Core?.Stop();
+    public void Back() { if (Core?.CanGoBack == true) Core.GoBack(); }
+    public void Forward() { if (Core?.CanGoForward == true) Core.GoForward(); }
+    public void SetMuted(bool muted) { Tab.IsMuted = muted; if (Core is { } core) core.IsMuted = muted; }
+
+    public async Task<string?> Devtools(string method, string parameters = "{}")
+    {
+        if (Core is not { } core) return null;
+        try { return await core.CallDevToolsProtocolMethodAsync(method, parameters); }
+        catch (Exception e) { Log.Write($"{method}: {e.Message}"); return null; }
+    }
+
+    public async Task<JsonNode?> Run(string script)
+    {
+        if (Core is not { } core) return null;
+        try { return JsonNode.Parse(await core.ExecuteScriptAsync(script)); }
+        catch (Exception e) when (e is JsonException or System.Runtime.InteropServices.COMException or InvalidOperationException) { return null; }
+    }
+
+    public void Close()
+    {
+        if (_closed) return;
+        _closed = true;
+        _ready.TrySetResult(null);
+        Tab.Page = null;
+        Tab.IsAwake = Tab.IsLoading = Tab.IsPlaying = false;
+        Tab.Status = null;
+        try { View.Close(); }
+        catch (Exception e) { Log.Write($"Closing a web view: {e.Message}"); }
+    }
+
+    // What the page does
+
+    private void Listen(CoreWebView2 core)
+    {
+        core.NavigationStarting += (_, e) => Starting(e);
+        core.SourceChanged += (_, e) => SourceChanged(core, e.IsNewDocument);
+        core.NavigationCompleted += (_, e) => Completed(core, e);
+        core.HistoryChanged += (_, _) => { Tab.CanGoBack = core.CanGoBack; Tab.CanGoForward = core.CanGoForward; };
+        core.DocumentTitleChanged += (_, _) =>
+        {
+            if (Failed is not null) return;
+            Tab.Title = core.DocumentTitle == core.Source ? "" : core.DocumentTitle;
+            if (_recorded is { } url && !_profile.IsPrivate) App.Core.Tell("history.title", new() { ["url"] = url, ["title"] = Tab.Title, ["profile"] = _profile.Id.ToString() });
+        };
+        core.FaviconChanged += async (_, _) => await TakeIcon(core);
+        core.StatusBarTextChanged += (_, _) => Tab.Status = App.Settings.Current.Advanced.LinkPreviews ? core.StatusBarText : null;
+        core.IsDocumentPlayingAudioChanged += (_, _) => Tab.IsPlaying = core.IsDocumentPlayingAudio;
+        core.IsMutedChanged += (_, _) => Tab.IsMuted = core.IsMuted;
+        core.ContainsFullScreenElementChanged += (_, _) => Window.PageFullScreen(this, core.ContainsFullScreenElement);
+        core.WindowCloseRequested += (_, _) => Window.Browser.Close(Tab, record: false);
+        core.ProcessFailed += (_, e) => ProcessFailed(e);
+        core.NewWindowRequested += (_, e) => NewWindow(e);
+        core.ScriptDialogOpening += async (_, e) => await PageDialogs.Script(this, e);
+        core.PermissionRequested += async (_, e) => await PageDialogs.Permission(this, e);
+        core.BasicAuthenticationRequested += async (_, e) => await PageDialogs.SignIn(this, e);
+        core.LaunchingExternalUriScheme += async (_, e) => await PageDialogs.OpenApp(this, e);
+        core.ServerCertificateErrorDetected += (_, e) =>
+        {
+            if (Uri.TryCreate(e.RequestUri, UriKind.Absolute, out var uri) && App.TrustedHosts.Contains(uri.Authority)) e.Action = CoreWebView2ServerCertificateErrorAction.AlwaysAllow;
+        };
+        core.DownloadStarting += (_, e) => App.Downloads.Take(this, e);
+        core.ContextMenuRequested += (_, e) => PageMenu.Show(this, e);
+        if (!IsInternal) core.WebMessageReceived += (_, e) => Message(e);
+        core.FrameCreated += (_, e) => Listen(e.Frame);
+    }
+
+    private void Listen(CoreWebView2Frame frame)
+    {
+        frame.WebMessageReceived += (_, e) => Message(e);
+        frame.FrameCreated += (_, e) => Listen(e.Frame);
+    }
+
+    private static void Message(CoreWebView2WebMessageReceivedEventArgs e)
+    {
+        // Pages can send this too; it only ever answers for a key the user really pressed (`Keyboard`).
+        if (JsonNode.Parse(e.WebMessageAsJson) is JsonObject message && message["tuff"] is JsonValue kind && kind.TryGetValue<string>(out var name) && name == "key")
+            Keyboard.PageAnswered(message["taken"] is JsonValue taken && taken.TryGetValue<bool>(out var was) && was);
+    }
+
+    private void Starting(CoreWebView2NavigationStartingEventArgs e)
+    {
+        var isInternal = InternalPages.Name(e.Uri) is not null;
+        if (isInternal != IsInternal && e.Uri != "about:blank")
+        {
+            e.Cancel = true;
+            // A page of Tuff's opening a website gets a web view without its privileges. A website can't open Tuff's pages.
+            if (IsInternal) App.OnUi(() => Window.Navigate(Tab, e.Uri));
+            return;
+        }
+        Failed = null;
+        Card.HideError();
+        Tab.IsLoading = true;
+        Tab.HasCrashed = false;
+    }
+
+    private void SourceChanged(CoreWebView2 core, bool isNewDocument)
+    {
+        if (Failed is not null || core.Source is "about:blank" or "") return;
+        Tab.Url = core.Source;
+        // Pages that change their address without loading (most web apps) are visits as well.
+        if (!isNewDocument) Record(core);
+        Window.Browser.Edited();
+    }
+
+    private void Completed(CoreWebView2 core, CoreWebView2NavigationCompletedEventArgs e)
+    {
+        Tab.IsLoading = false;
+        if (!e.IsSuccess && e.WebErrorStatus is not (CoreWebView2WebErrorStatus.OperationCanceled or CoreWebView2WebErrorStatus.Unknown or CoreWebView2WebErrorStatus.ConnectionAborted)
+            && e.HttpStatusCode == 0)
+        {
+            ShowFailure(core.Source, e.WebErrorStatus);
+            return;
+        }
+        if (e.IsSuccess) Record(core);
+        SetZoom(App.Sites.ZoomFor(core.Source));
+        // A page with no icon of its own keeps the last site's otherwise.
+        if (string.IsNullOrEmpty(core.FaviconUri)) Tab.FaviconUrl = null;
+    }
+
+    private void Record(CoreWebView2 core)
+    {
+        if (_profile.IsPrivate || IsInternal || core.Source is not ("" or null) && !core.Source.StartsWith("http", StringComparison.Ordinal)) return;
+        if (_recorded == core.Source) return;
+        _recorded = core.Source;
+        App.Core.Tell("history.record", new() { ["url"] = core.Source, ["title"] = core.DocumentTitle, ["profile"] = _profile.Id.ToString() });
+    }
+
+    private async Task TakeIcon(CoreWebView2 core)
+    {
+        var url = core.FaviconUri;
+        if (string.IsNullOrEmpty(url)) { Tab.FaviconUrl = null; return; }
+        try
+        {
+            using var stream = await core.GetFaviconAsync(CoreWebView2FaviconImageFormat.Png);
+            if (stream is { Size: > 0 })
+            {
+                var buffer = new Windows.Storage.Streams.Buffer((uint)stream.Size);
+                await stream.ReadAsync(buffer, (uint)stream.Size, InputStreamOptions.None);
+                Favicons.Keep(url, buffer.ToArray());
+            }
+        }
+        catch (Exception e) { Log.Write($"A site’s icon: {e.Message}"); }
+        Tab.FaviconUrl = url;
+        if (!_profile.IsPrivate) Favicons.SetHost(core.Source, url);
+        Window.Browser.Edited();
+    }
+
+    // Errors
+
+    private void ShowFailure(string url, CoreWebView2WebErrorStatus status)
+    {
+        Failed = url;
+        Tab.IsLoading = false;
+        Tab.Url = url;
+        Tab.Title = "";
+        var host = Uri.TryCreate(url, UriKind.Absolute, out var uri) ? uri.Host : url;
+        var (symbol, title, text) = status switch
+        {
+            CoreWebView2WebErrorStatus.HostNameNotResolved => ("magnifyingglass", "Can’t find this site", $"There’s no site at {host}. Check the address for a typing mistake."),
+            CoreWebView2WebErrorStatus.Disconnected or CoreWebView2WebErrorStatus.ServerUnreachable => ("network", "You’re offline", "Check your internet connection, then try again."),
+            CoreWebView2WebErrorStatus.CannotConnect or CoreWebView2WebErrorStatus.ConnectionReset => ("network", "Can’t connect to this site", $"{host} didn’t answer. It may be down for now."),
+            CoreWebView2WebErrorStatus.Timeout => ("clock", "This site took too long", $"{host} didn’t answer in time."),
+            CoreWebView2WebErrorStatus.RedirectFailed => ("arrow.uturn.backward", "This page goes in circles", $"{host} keeps sending you somewhere else. Clearing its cookies may help."),
+            CoreWebView2WebErrorStatus.CertificateCommonNameIsIncorrect or CoreWebView2WebErrorStatus.CertificateExpired or CoreWebView2WebErrorStatus.CertificateIsInvalid
+                or CoreWebView2WebErrorStatus.CertificateRevoked or CoreWebView2WebErrorStatus.ClientCertificateContainsErrors =>
+                ("lock.open", "This connection isn’t private", status switch
+                {
+                    CoreWebView2WebErrorStatus.CertificateExpired => $"{host}’s certificate has expired, so Tuff can’t tell if this is really that site.",
+                    CoreWebView2WebErrorStatus.CertificateCommonNameIsIncorrect => $"The certificate here belongs to another site, not {host}. Someone may be pretending to be it.",
+                    _ => $"{host}’s certificate can’t be trusted. Someone may be trying to read what you send.",
+                }),
+            _ => ("exclamationmark.triangle.fill", "This page couldn’t load", $"Something went wrong opening {host}."),
+        };
+        if (symbol == "lock.open" && uri is not null)
+            Card.ShowError(symbol, title, text, "Go Back", () => { if (Core?.CanGoBack == true) Back(); else Window.Browser.Close(Tab); }, "Visit Anyway", () => { App.TrustedHosts.Add(uri.Authority); Navigate(url); });
+        else Card.ShowError(symbol, title, text, "Try Again", () => Navigate(url));
+    }
+
+    private void ProcessFailed(CoreWebView2ProcessFailedEventArgs e)
+    {
+        Log.Write($"Process failed: {e.ProcessFailedKind} {e.Reason}");
+        if (e.ProcessFailedKind == CoreWebView2ProcessFailedKind.RenderProcessUnresponsive)
+        {
+            App.OnUi(async () =>
+            {
+                if (await Window.Prompts.Present(new Prompt { Symbol = "clock", Title = "This page isn’t responding", Message = $"{Tab.DisplayTitle} has stopped answering. You can reload it or keep waiting.", Confirm = "Reload", Cancel = "Wait" }))
+                    Window.Reopen(Tab);
+            });
+            return;
+        }
+        if (e.ProcessFailedKind != CoreWebView2ProcessFailedKind.RenderProcessExited) return;
+        Tab.HasCrashed = true;
+        Tab.IsLoading = false;
+        Card.ShowError("exclamationmark.triangle.fill", "This page crashed", "Reload it to carry on.", "Reload", () => Window.Reopen(Tab));
+    }
+
+    // Zoom
+
+    public static readonly double[] ZoomSteps = [0.25, 0.33, 0.5, 0.67, 0.75, 0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2, 2.5, 3, 4, 5];
+
+    public void ZoomBy(int steps)
+    {
+        var at = Array.FindIndex(ZoomSteps, s => s >= Tab.Zoom - 0.001);
+        ChooseZoom(ZoomSteps[Math.Clamp((at < 0 ? ZoomSteps.Length - 1 : at) + steps, 0, ZoomSteps.Length - 1)]);
+    }
+
+    public void ChooseZoom(double zoom)
+    {
+        App.Sites.SetZoom(Tab.Url, zoom);
+        foreach (var page in App.Pages.Where(p => Addresses.Origin(p.Tab.Url) == Addresses.Origin(Tab.Url))) page.SetZoom(zoom);
+        Card.ShowBubble($"{Math.Round(zoom * 100)}%");
+    }
+
+    private async void SetZoom(double zoom)
+    {
+        Tab.Zoom = zoom;
+        if (_zoom == zoom || Core is not { } core || IsInternal) return;
+        _zoom = zoom;
+        var script = PageScripts.Zoom(zoom);
+        await core.ExecuteScriptAsync(script);
+        if (_zoomScript is { } old) core.RemoveScriptToExecuteOnDocumentCreated(old);
+        // For the next pages of this site, before they draw.
+        _zoomScript = zoom == 1 ? null : await core.AddScriptToExecuteOnDocumentCreatedAsync(script);
+    }
+
+    // Pages it opens
+
+    private async void NewWindow(CoreWebView2NewWindowRequestedEventArgs e)
+    {
+        if (!e.IsUserInitiated && App.Settings.Current.Privacy.BlockPopups && !App.Sites.Allows(Tab.Url, "popups"))
+        {
+            e.Handled = true;
+            Window.Toast("macwindow", "Pop-up blocked", "Allow", () => { App.Sites.Set(Tab.Url, "popups", "allow"); if (Addresses.IsWebPage(e.Uri)) Window.Browser.NewTab(e.Uri, opener: Tab); });
+            return;
+        }
+        var deferral = e.GetDeferral();
+        try
+        {
+            // A click with Ctrl or the middle button opens behind; with Shift as well, in front.
+            var behind = (Views.IsCtrlDown || Keyboard.MiddleClickedJustNow) != App.Settings.Current.Tabs.ForegroundLinks
+                ? !Views.IsShiftDown && !e.WindowFeatures.HasSize && (Views.IsCtrlDown || Keyboard.MiddleClickedJustNow) : false;
+            var tab = Window.Browser.NewTab(e.Uri is "about:blank" or "" ? null : e.Uri, select: !behind, opener: Tab);
+            var page = Window.Wake(tab, navigate: false);
+            if (await page.Ready is { } core) e.NewWindow = core;
+            e.Handled = true;
+        }
+        finally { deferral.Complete(); }
+    }
+}

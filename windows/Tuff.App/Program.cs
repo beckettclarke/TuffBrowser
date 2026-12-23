@@ -1,0 +1,57 @@
+using Microsoft.UI.Dispatching;
+using Microsoft.UI.Xaml;
+using Microsoft.Windows.AppLifecycle;
+using Windows.ApplicationModel.Activation;
+
+namespace Tuff;
+
+public static class Program
+{
+    /// <summary>Links and files Tuff was started with.</summary>
+    public static string[] Opened { get; private set; } = [];
+
+    [STAThread]
+    public static void Main(string[] args)
+    {
+        Opened = args;
+        AppDomain.CurrentDomain.UnhandledException += (_, e) => Log.Write($"Unhandled: {e.ExceptionObject}");
+        WinRT.ComWrappersSupport.InitializeComWrappers();
+        // One Tuff per data folder: a second start hands its links to the first.
+        var instance = AppInstance.FindOrRegisterForKey("tuff:" + Paths.Data.ToLowerInvariant().Replace('\\', '/'));
+        if (!instance.IsCurrent)
+        {
+            var data = AppInstance.GetCurrent().GetActivatedEventArgs();
+            Task.Run(() => instance.RedirectActivationToAsync(data).AsTask()).Wait();
+            return;
+        }
+        instance.Activated += (_, e) => App.OnUi(() => App.Reactivate(Arguments(e)));
+        Application.Start(start =>
+        {
+            SynchronizationContext.SetSynchronizationContext(new DispatcherQueueSynchronizationContext(DispatcherQueue.GetForCurrentThread()));
+            new App();
+        });
+    }
+
+    private static string[] Arguments(AppActivationArguments e) => e.Data switch
+    {
+        ILaunchActivatedEventArgs launch => Split(launch.Arguments),
+        IProtocolActivatedEventArgs link => [link.Uri.AbsoluteUri],
+        IFileActivatedEventArgs files => [.. files.Files.Select(f => f.Path)],
+        _ => [],
+    };
+
+    /// <summary>A command line's parts, without the program's own path.</summary>
+    private static string[] Split(string line)
+    {
+        List<string> parts = [];
+        var part = new System.Text.StringBuilder();
+        var quoted = false;
+        foreach (var c in line + " ")
+        {
+            if (c == '"') quoted = !quoted;
+            else if (c == ' ' && !quoted) { if (part.Length > 0) parts.Add(part.ToString()); part.Clear(); }
+            else part.Append(c);
+        }
+        return [.. parts.Where(p => !p.EndsWith("Tuff.exe", StringComparison.OrdinalIgnoreCase) && !p.EndsWith("Tuff.dll", StringComparison.OrdinalIgnoreCase))];
+    }
+}

@@ -1,0 +1,51 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <AssemblyName>Tuff</AssemblyName>
+    <RootNamespace>Tuff</RootNamespace>
+    <TargetFramework>net10.0-windows10.0.26100.0</TargetFramework>
+    <TargetPlatformMinVersion>10.0.22000.0</TargetPlatformMinVersion>
+    <Platforms>x64;ARM64</Platforms>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <!-- All of the interface is C#, with no XAML files, so the project type-checks on a Mac too. -->
+    <UseWinUI>true</UseWinUI>
+    <WindowsPackageType>None</WindowsPackageType>
+    <WindowsAppSDKSelfContained>true</WindowsAppSDKSelfContained>
+    <DisableXamlGeneratedMain>true</DisableXamlGeneratedMain>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+    <SelfContained>true</SelfContained>
+    <InvariantGlobalization>false</InvariantGlobalization>
+    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+    <ApplicationIcon>Tuff.ico</ApplicationIcon>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <Version>0.1.0</Version>
+    <Product>Tuff</Product>
+    <Company>Tuff</Company>
+    <NoWarn>$(NoWarn);CA1416</NoWarn>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Platform)' == 'ARM64'"><RuntimeIdentifier>win-arm64</RuntimeIdentifier></PropertyGroup>
+  <PropertyGroup Condition="'$(Platform)' != 'ARM64'"><RuntimeIdentifier>win-x64</RuntimeIdentifier></PropertyGroup>
+  <!-- `dotnet build -p:TypeCheck=true` compiles against the packages without their Windows-only build steps. -->
+  <PropertyGroup Condition="'$(TypeCheck)' == 'true'">
+    <SelfContained>false</SelfContained>
+    <RuntimeIdentifier />
+    <UseAppHost>false</UseAppHost>
+    <WindowsAppSDKSelfContained>false</WindowsAppSDKSelfContained>
+    <NoBuildSteps>build;buildTransitive;native;runtime</NoBuildSteps>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.WindowsAppSDK.WinUI" Version="2.7.2" ExcludeAssets="$(NoBuildSteps)" />
+    <PackageReference Include="Microsoft.WindowsAppSDK.Foundation" Version="2.7.2" ExcludeAssets="$(NoBuildSteps)" />
+    <PackageReference Include="Microsoft.WindowsAppSDK.InteractiveExperiences" Version="2.7.2" ExcludeAssets="$(NoBuildSteps)" />
+    <PackageReference Include="Microsoft.WindowsAppSDK.Base" Version="2.7.2" ExcludeAssets="$(NoBuildSteps)" />
+    <PackageReference Include="Microsoft.WindowsAppSDK.Runtime" Version="2.7.2" ExcludeAssets="$(NoBuildSteps)" Condition="'$(TypeCheck)' != 'true'" />
+    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4402.50" ExcludeAssets="$(NoBuildSteps)" />
+    <Reference Include="$(NuGetPackageRoot)/microsoft.web.webview2/1.0.4402.50/lib_manual/net8.0-windows10.0.17763.0/Microsoft.Web.WebView2.Core.Projection.dll" Condition="'$(TypeCheck)' == 'true'" />
+    <Content Include="Pages\*.html" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="Tuff.ico" CopyToOutputDirectory="PreserveNewest" />
+    <ProjectReference Include="..\Tuff.Model\Tuff.Model.csproj" />
+  </ItemGroup>
+</Project>

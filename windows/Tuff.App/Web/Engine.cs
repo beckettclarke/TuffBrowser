@@ -1,0 +1,86 @@
+using Microsoft.Web.WebView2.Core;
+using Tuff.Model;
+
+namespace Tuff;
+
+/// <summary>The browser process every tab shares, and how web views are set up. One WebView2 profile per Tuff profile.</summary>
+public sealed class Engine
+{
+    private Task<CoreWebView2Environment>? _environment;
+
+    /// <summary>The browser process went away, and every page with it.</summary>
+    public event Action? Lost;
+
+    public Task<CoreWebView2Environment> Environment => _environment ??= Create();
+
+    public static string? InstalledVersion
+    {
+        get
+        {
+            try { return CoreWebView2Environment.GetAvailableBrowserVersionString(); }
+            catch (Exception) { return null; }  // WebView2 isn't installed.
+        }
+    }
+
+    private async Task<CoreWebView2Environment> Create()
+    {
+        var options = new CoreWebView2EnvironmentOptions { AreBrowserExtensionsEnabled = true, ExclusiveUserDataFolderAccess = true };
+        // Tuff's own pages. Only the views made for them answer it (`InternalView`), so a website that tries gets nothing.
+        options.CustomSchemeRegistrations.Add(new CoreWebView2CustomSchemeRegistration(InternalPages.Scheme) { HasAuthorityComponent = true, TreatAsSecure = 1 });
+        if (App.Settings.Current.Privacy.Autoplay == AutoplayPolicy.Allow) options.AdditionalBrowserArguments = "--autoplay-policy=no-user-gesture-required";
+        if (System.Environment.GetEnvironmentVariable("TUFF_BROWSER_ARGS") is { Length: > 0 } more) options.AdditionalBrowserArguments += " " + more;
+        var environment = await CoreWebView2Environment.CreateWithOptionsAsync(null, Paths.Browser, options);
+        environment.BrowserProcessExited += (_, e) =>
+        {
+            Log.Write($"The browser process left: {e.BrowserProcessExitKind}");
+            _environment = null;
+            if (e.BrowserProcessExitKind == CoreWebView2BrowserProcessExitKind.Failed) Lost?.Invoke();
+        };
+        Log.Write($"WebView2 {environment.BrowserVersionString}");
+        return environment;
+    }
+
+    /// <summary>`ProfileName` is the profile's ID, so renaming one keeps its cookies.</summary>
+    public static CoreWebView2ControllerOptions Options(CoreWebView2Environment environment, Profile profile)
+    {
+        var options = environment.CreateCoreWebView2ControllerOptions();
+        options.ProfileName = profile.Id.ToString("N");
+        options.IsInPrivateModeEnabled = profile.IsPrivate;
+        // Keys reach this app's message loop before the page (`Keyboard`), or shortcuts would stop working in pages.
+        options.AllowHostInputProcessing = true;
+        return options;
+    }
+
+    public static void Configure(CoreWebView2 core, bool isInternal)
+    {
+        var settings = App.Settings.Current;
+        var s = core.Settings;
+        s.AreBrowserAcceleratorKeysEnabled = false;
+        s.AreDefaultScriptDialogsEnabled = false;
+        s.IsStatusBarEnabled = false;
+        s.IsBuiltInErrorPageEnabled = false;
+        s.IsPasswordAutosaveEnabled = false;
+        s.IsGeneralAutofillEnabled = false;
+        s.AreHostObjectsAllowed = false;
+        s.IsSwipeNavigationEnabled = settings.Advanced.SwipeNavigation && !isInternal;
+        s.AreDevToolsEnabled = settings.Advanced.WebInspector;
+        s.IsScriptEnabled = settings.Privacy.JavaScript || isInternal;
+        s.IsReputationCheckingRequired = settings.Privacy.FraudWarnings;
+        if (settings.Advanced.CustomUserAgent is { Length: > 0 } agent) s.UserAgent = agent;
+        Style(core);
+    }
+
+    /// <summary>Settings that belong to the profile, and can change while pages are open.</summary>
+    public static void Style(CoreWebView2 core)
+    {
+        var settings = App.Settings.Current;
+        core.Profile.PreferredColorScheme = settings.Theme.Appearance switch
+        {
+            AppearanceMode.Light => CoreWebView2PreferredColorScheme.Light,
+            AppearanceMode.Dark => CoreWebView2PreferredColorScheme.Dark,
+            _ => CoreWebView2PreferredColorScheme.Auto,
+        };
+        core.Profile.PreferredTrackingPreventionLevel = settings.Privacy.BlockCrossSiteCookies
+            ? CoreWebView2TrackingPreventionLevel.Balanced : CoreWebView2TrackingPreventionLevel.None;
+    }
+}

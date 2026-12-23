@@ -1,0 +1,225 @@
+using System.Text.Json.Nodes;
+using Microsoft.UI.Windowing;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media;
+using Tuff.Model;
+using Windows.ApplicationModel.DataTransfer;
+
+namespace Tuff;
+
+/// <summary>What the commands do (`Commands.All`): the menus, shortcuts and command bar all end up here.</summary>
+public sealed partial class MainWindow
+{
+    public async void Run(string id)
+    {
+        var (browser, tab, page) = (Browser, Browser.SelectedTab, SelectedPage);
+        OpenMenu?.Hide();
+        if (id.StartsWith("tab", StringComparison.Ordinal) && int.TryParse(id[3..], out var number)) { browser.SelectNumber(number); return; }
+        if (id.StartsWith("space", StringComparison.Ordinal) && int.TryParse(id[5..], out number)) { browser.SwitchSpace(number - 1); return; }
+        switch (id)
+        {
+            case "newTab": _bar.Open(BarMode.NewTab); break;
+            case "openLocation": _bar.Open(tab is null ? BarMode.NewTab : BarMode.EditCurrent); break;
+            case "split": _bar.Open(BarMode.SplitTab); break;
+            case "newWindow": App.NewWindow(); break;
+            case "newIncognito": App.NewWindow(isPrivate: true); break;
+            case "newSpace": SpaceEditor.Show(this, browser.AddSpace()); break;
+            case "newFolder": { var folder = browser.AddFolder(); App.WhenIdle(() => Rename(folder)); break; }
+            case "openFile": if (await Pickers.Open(this) is { } file) browser.NewTab(new Uri(file).AbsoluteUri); break;
+            case "closeTab": if (tab is null) Close(); else browser.Close(tab); break;
+            case "closeWindow": Close(); break;
+            case "reopenTab": if (browser.ReopenClosedTab() is null) Toast("arrow.uturn.backward", "No closed tabs to reopen"); break;
+            case "savePage": if (page?.Core is { } saved) await saved.ShowSaveAsUIAsync(); break;
+            case "import": OpenSettings("import"); break;
+            case "print": page?.Core?.ShowPrintUI(Microsoft.Web.WebView2.Core.CoreWebView2PrintDialogKind.Browser); break;
+
+            case "find": page?.Card.Find(); break;
+            case "findNext": page?.Card.Find(1); break;
+            case "findPrevious": page?.Card.Find(-1); break;
+            case "copyLink": if (tab?.Url is { } link) { PageMenu.Copy(link); Toast("link", "Link copied"); } break;
+            case "copyMarkdown": if (tab?.Url is { } url) { PageMenu.Copy($"[{tab.DisplayTitle.Replace("[", "\\[").Replace("]", "\\]")}]({url})"); Toast("link", "Markdown link copied"); } break;
+            case "pasteAndGo": await PasteAndGo(); break;
+
+            case "toggleSidebar":
+                if (IsHorizontal) break;
+                browser.SidebarVisible = !browser.SidebarVisible;
+                _peeking = false;
+                ArrangeChrome();
+                browser.Edited();
+                break;
+            case "toggleLayout": App.Settings.Update(s => { if (browser.IsPrivate) s.Tabs.IncognitoLayout = Other(s.Tabs.IncognitoLayout); else s.Tabs.Layout = Other(s.Tabs.Layout); }); break;
+            case "splitFocus": browser.FocusOtherPane(); break;
+            case "splitSwap": browser.SwapSplit(); break;
+            case "splitClose": browser.CloseSplit(); break;
+            case "reload": if (page is null && tab is { IsBlank: false }) Wake(tab); else page?.Reload(); break;
+            case "reloadHard": page?.Reload(fromOrigin: true); break;
+            case "stop": page?.Stop(); break;
+            case "viewSource": if (Addresses.IsWebPage(tab?.Url)) browser.NewTab("view-source:" + tab!.Url, opener: tab); break;
+            case "zoomReset": page?.ChooseZoom(App.Settings.Current.Advanced.DefaultZoom); break;
+            case "zoomIn": page?.ZoomBy(1); break;
+            case "zoomOut": page?.ZoomBy(-1); break;
+            case "fullScreen":
+                var isFull = AppWindow.Presenter.Kind == AppWindowPresenterKind.FullScreen;
+                AppWindow.SetPresenter(isFull ? AppWindowPresenterKind.Overlapped : AppWindowPresenterKind.FullScreen);
+                break;
+            case "screenshot": await Screenshot(); break;
+            case "pictureInPicture": await Float(); break;
+            case "devTools": if (App.Settings.Current.Advanced.WebInspector) page?.Core?.OpenDevToolsWindow(); break;
+
+            case "back": page?.Back(); break;
+            case "forward": page?.Forward(); break;
+            case "history": case "downloads": case "bookmarks": OpenOwn(id); break;
+            case "clearHistory": await ClearHistory(browser.CurrentProfile.Id.ToString()); break;
+            case "bookmark": await BookmarkActions.BookmarkPage(this); break;
+            case "bookmarksBar": App.Settings.Update(s => s.Tabs.ShowBookmarksBar = !s.Tabs.ShowBookmarksBar); break;
+
+            case "nextTab": browser.SelectAdjacent(1); break;
+            case "previousTab": browser.SelectAdjacent(-1); break;
+            case "pin": if (tab is not null) browser.TogglePin(tab); break;
+            case "favorite": if (tab is not null) browser.Move(tab, Section.Favorites); break;
+            case "duplicate": if (tab is { IsBlank: false }) browser.Duplicate(tab); break;
+            case "mute": page?.SetMuted(!page.Tab.IsMuted); break;
+            case "rename": if (tab is not null) Rename(tab); break;
+            case "closeDuplicates":
+                var extra = browser.DuplicatesToClose();
+                browser.Batch(() => { foreach (var one in extra) browser.Close(one); });
+                Toast("square.on.square", extra.Count == 0 ? "No duplicate tabs" : extra.Count == 1 ? "Closed 1 duplicate tab" : $"Closed {extra.Count} duplicate tabs");
+                break;
+            case "nextSpace": browser.SwitchSpaceBy(1); break;
+            case "previousSpace": browser.SwitchSpaceBy(-1); break;
+
+            case "settings": OpenSettings(null); break;
+            case "about": OpenSettings("about"); break;
+            case "taskManager": page?.Core?.OpenTaskManagerWindow(); break;
+            case "quit": foreach (var window in App.Windows.ToList()) window.Close(); break;
+            default: Toast("info.circle", $"{Commands.Get(id).Title.TrimEnd('…')} isn’t in Tuff for Windows yet"); break;
+        }
+    }
+
+    private static TabLayout Other(TabLayout layout) => layout == TabLayout.Vertical ? TabLayout.Horizontal : TabLayout.Vertical;
+
+    /// <summary>Opens one of Tuff's own pages, or goes to it if it's open in this space.</summary>
+    public void OpenOwn(string name)
+    {
+        if (Browser.CurrentSpace.Tabs.FirstOrDefault(t => InternalPages.Name(t.Url) == name) is { } open) Browser.Select(open);
+        else Browser.NewTab(InternalPages.Url(name));
+    }
+
+    public void Rename(Tab tab)
+    {
+        if (!IsHorizontal && Browser.SidebarVisible && Browser.CurrentSpace.AllTabs.Contains(tab)) { _sidebar.Rename(tab); return; }
+        _ = Ask();
+        async Task Ask()
+        {
+            var result = await Prompts.Ask(new Prompt { Symbol = "pencil", IconUrl = tab.FaviconUrl, Title = "Rename tab", Confirm = "Rename", Fields = [new("Name", tab.DisplayTitle)] });
+            if (!result.Confirmed) return;
+            tab.CustomTitle = result.Fields[0] == tab.Title ? null : result.Fields[0];
+            Browser.Edited();
+        }
+    }
+
+    public void Rename(Folder folder) => _sidebar.Rename(folder);
+
+    private async Task PasteAndGo()
+    {
+        var data = Clipboard.GetContent();
+        if (!data.Contains(StandardDataFormats.Text) || (await data.GetTextAsync()).Trim() is not { Length: > 0 } text) return;
+        var url = await Resolve(text);
+        if (Browser.SelectedTab is { } tab) Navigate(tab, url); else Open(url);
+    }
+
+    /// <summary>The address typed text names, or a search for it.</summary>
+    public static async Task<string> Resolve(string text)
+    {
+        var settings = App.Settings.Current;
+        var found = await App.Core.Try("search.resolve", new() { ["text"] = text, ["engine"] = settings.General.SearchEngine, ["template"] = settings.Search.CustomTemplate, ["bangs"] = settings.Mods.Bangs });
+        if (found is JsonValue value && value.TryGetValue<string>(out var url)) return url;
+        // Without the core, only the plain cases.
+        if (Uri.TryCreate(text, UriKind.Absolute, out var uri) && uri.Scheme is "http" or "https" or "file" or "tuff") return uri.AbsoluteUri;
+        return !text.Contains(' ') && text.Contains('.') ? "https://" + text : "https://www.google.com/search?q=" + Uri.EscapeDataString(text);
+    }
+
+    public async Task<bool> ClearHistory(string profile)
+    {
+        if (!await Prompts.Present(new Prompt { Symbol = "clock.fill", Title = "Clear all history?", Message = "Every page in this profile’s history is removed, along with recently closed and archived tabs. Your open tabs stay. This can’t be undone.", Confirm = "Clear History", Destructive = true })) return false;
+        await App.Core.Try("history.clear", new() { ["profile"] = profile });
+        Browser.ClosedTabs.RemoveAll(t => t.ProfileId?.ToString() == profile);
+        Browser.ArchivedTabs.RemoveAll(t => t.ProfileId?.ToString() == profile);
+        Browser.Edited();
+        return true;
+    }
+
+    /// <summary>Saves the whole page as a picture, past the edge of the window too.</summary>
+    private async Task Screenshot()
+    {
+        if (SelectedPage is not { Core: not null } page) return;
+        if (await page.Devtools("Page.captureScreenshot", """{"format":"png","captureBeyondViewport":true}""") is not { } answer || JsonNode.Parse(answer)?["data"]?.GetValue<string>() is not { } data)
+        {
+            Toast("exclamationmark.triangle.fill", "This page can’t be captured");
+            return;
+        }
+        var name = string.Concat($"{page.Tab.DisplayTitle} {DateTime.Now:yyyy-MM-dd HH.mm}".Split(Path.GetInvalidFileNameChars()));
+        var file = Downloads.Free(Path.Combine(Downloads.Folder, (name.Length > 100 ? name[..100] : name) + ".png"));
+        await File.WriteAllBytesAsync(file, Convert.FromBase64String(data));
+        Toast("camera", "Screenshot saved", "Show", () => Downloads.Reveal(file));
+    }
+
+    private async Task Float()
+    {
+        // Playing first, then the biggest: the video someone would mean.
+        if (SelectedPage?.Core is not { } core) return;
+        await core.CallDevToolsProtocolMethodAsync("Runtime.evaluate", new JsonObject
+        {
+            ["userGesture"] = true, ["awaitPromise"] = true,
+            ["expression"] = """
+                (async () => {
+                  if (document.pictureInPictureElement) return document.exitPictureInPicture();
+                  const v = [...document.querySelectorAll('video')].filter(v => v.readyState > 0 && !v.disablePictureInPicture)
+                    .sort((a, b) => (a.paused - b.paused) || b.clientWidth * b.clientHeight - a.clientWidth * a.clientHeight)[0];
+                  if (v) await v.requestPictureInPicture();
+                })()
+                """,
+        }.ToJsonString());
+    }
+
+    // Cards over the window
+
+    /// <summary>Shows something on a card until a click outside it or Esc.</summary>
+    public void ShowCard(FrameworkElement content)
+    {
+        var card = new Border
+        {
+            Child = content, Background = Theme.Panel(), BorderBrush = Theme.Ink(0.14), BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(16), Padding = new Thickness(16),
+            HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center,
+        };
+        card.PointerPressed += (_, e) => e.Handled = true;
+        var scrim = new Grid { Background = Theme.Fixed(default, 0.2), Children = { card } };
+        void End() { _root.Children.Remove(scrim); DragAreaChanged(); FocusPage(); }
+        scrim.PointerPressed += (_, e) => { e.Handled = true; End(); };
+        scrim.PreviewKeyDown += (_, e) => { if (e.Key == global::Windows.System.VirtualKey.Escape) { e.Handled = true; End(); } };
+        _root.Children.Insert(_root.Children.IndexOf(_toasts), scrim);
+        Views.Appear(card, fromY: 6, fromScale: 0.96);
+        if (content is Panel panel) content.Loaded += (_, _) => panel.Children.OfType<Control>().FirstOrDefault()?.Focus(FocusState.Programmatic);
+    }
+
+    /// <summary>Everything a profile's sites left: cookies, storage, files.</summary>
+    public async Task DeleteProfileData(Profile profile)
+    {
+        foreach (var tab in Browser.AllTabs.Where(t => Browser.ProfileOf(t) == profile).ToList()) Release(tab);
+        // Only a web view of the profile can reach its data.
+        var view = new Microsoft.UI.Xaml.Controls.WebView2 { Width = 1, Height = 1, Opacity = 0, IsHitTestVisible = false };
+        _root.Children.Insert(0, view);
+        try
+        {
+            var environment = await App.Engine.Environment;
+            await view.EnsureCoreWebView2Async(environment, Engine.Options(environment, profile));
+            await view.CoreWebView2.Profile.ClearBrowsingDataAsync();
+            view.CoreWebView2.Profile.Delete();
+        }
+        catch (Exception e) { Log.Write($"Deleting a profile: {e.Message}"); }
+        _root.Children.Remove(view);
+    }
+
+    public void OpenSettings(string? section) => SettingsWindow.Open(section);
+}

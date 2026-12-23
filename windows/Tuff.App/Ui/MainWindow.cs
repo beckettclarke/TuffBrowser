@@ -1,0 +1,461 @@
+using Microsoft.UI;
+using Microsoft.UI.Composition.SystemBackdrops;
+using Microsoft.UI.Input;
+using Microsoft.UI.Windowing;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Media;
+using Tuff.Model;
+using Windows.Foundation;
+using Windows.Graphics;
+
+namespace Tuff;
+
+/// <summary>A browser window: the sidebar (or tab strip), the pages, and what opens over them.</summary>
+public sealed partial class MainWindow : Window
+{
+    public const double StripHeight = 36;
+
+    public Browser Browser { get; }
+    public Theme Theme { get; } = new();
+    public PromptHost Prompts { get; }
+    public nint Handle { get; }
+    public Microsoft.UI.Xaml.Controls.Primitives.FlyoutBase? OpenMenu { get; set; }
+    /// <summary>Set while Settings → Shortcuts waits for the user to press keys: gets them in place of the commands.</summary>
+    public Action<string>? Recorder { get; set; }
+
+    private readonly Grid _root = new(), _content = new(), _strip = new(), _drag = new();
+    private readonly Border _tint = new(), _peekPlate = new(), _edge = new();
+    private readonly PageArea _pages;
+    private readonly Sidebar _sidebar;
+    private readonly TabStrip _tabs;
+    private readonly CommandBar _bar;
+    private readonly Toasts _toasts;
+    private readonly PlainButton _stripTitle;
+    private readonly SiteIcon _stripIcon;
+    private readonly TextBlock _stripText;
+    private readonly PlainButton _showSidebar;
+    private readonly FrameworkElement _empty;
+    private Page? _fullScreen;
+    private bool _peeking, _refreshing;
+
+    public MainWindow(Browser browser)
+    {
+        Browser = browser;
+        Handle = WinRT.Interop.WindowNative.GetWindowHandle(this);
+        Title = "Tuff";
+        ExtendsContentIntoTitleBar = true;
+        AppWindow.SetIcon(Paths.Beside("Tuff.ico"));
+
+        Prompts = new PromptHost(Theme, FocusPage);
+        _pages = new PageArea(this);
+        _sidebar = new Sidebar(this);
+        _tabs = new TabStrip(this);
+        _bar = new CommandBar(this);
+        _toasts = new Toasts(Theme);
+
+        _stripIcon = new SiteIcon(Theme, 13);
+        _stripText = Views.Text("", 12, Theme.Ink(0.6));
+        _stripTitle = new PlainButton { Content = Views.Row(6, _stripIcon, _stripText), HorizontalAlignment = HorizontalAlignment.Center, IsHitTestVisible = false, IsTabStop = false, MaxWidth = 460 };
+        _showSidebar = Views.IconButton(Theme, "sidebar.left", "Show Sidebar", () => Run("toggleSidebar"));
+        _showSidebar.HorizontalAlignment = HorizontalAlignment.Left;
+        _strip.Children.Add(_stripTitle);
+        _strip.Children.Add(_showSidebar.At(left: 4));
+        _strip.Children.Add(_tabs);
+
+        _empty = Empty();
+        _content.RowDefinitions.Add(new RowDefinition { Height = new GridLength(StripHeight) });
+        _content.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        _content.RowDefinitions.Add(new RowDefinition());
+        var area = new Grid { Children = { _empty, _pages } };
+        Grid.SetRow(area, 2);
+        Grid.SetRow(_tabs.Toolbar, 1);
+        _content.Children.Add(_strip);
+        _content.Children.Add(_tabs.Toolbar);
+        _content.Children.Add(area);
+
+        _drag.Height = StripHeight;
+        _drag.VerticalAlignment = VerticalAlignment.Top;
+        _drag.Background = Theme.Clear;
+        _peekPlate.Visibility = Visibility.Collapsed;
+        _peekPlate.CornerRadius = new CornerRadius(12);
+        _peekPlate.Background = Theme.Panel();
+        _peekPlate.BorderBrush = Theme.Ink(0.14);
+        _peekPlate.BorderThickness = new Thickness(1);
+        _peekPlate.PointerExited += (_, e) => { if (e.GetCurrentPoint(_peekPlate).Position is var p && (p.X > _peekPlate.ActualWidth || p.X < -40 || p.Y < 0 || p.Y > _peekPlate.ActualHeight)) Peek(false); };
+        _edge.Width = 6;
+        _edge.Background = Theme.Clear;
+        _edge.PointerEntered += (_, _) => { if (App.Settings.Current.Behavior.PeekSidebarOnEdge) Peek(true); };
+
+        _tint.Background = Theme.TintAt(0.74);
+        foreach (var child in new FrameworkElement[] { _tint, _drag, _content, _edge, _sidebar, _peekPlate, _bar, _toasts, Prompts }) _root.Children.Add(child);
+        Content = _root;
+        SetTitleBar(_drag);
+        _root.SizeChanged += (_, _) => PlaceDragArea();
+        _root.Loaded += (_, _) => PlaceDragArea();
+
+        Place();
+        App.Windows.Add(this);
+        App.ActiveWindow ??= this;
+        Browser.Changed += Refresh;
+        Browser.SelectionChanged += Selected;
+        Browser.Released += tab => Release(tab);
+        Activated += (_, e) =>
+        {
+            if (e.WindowActivationState == WindowActivationState.Deactivated) return;
+            App.ActiveWindow = this;
+            App.Core.Tell("app.active", new() { ["on"] = true });
+        };
+        Closed += (_, _) => WindowClosed();
+        AppWindow.Closing += Closing;
+        App.Downloads.Began += DownloadBegan;
+        Prompts.RegisterPropertyChangedCallback(UIElement.VisibilityProperty, (_, _) => PlaceDragArea());
+        SettingsChanged();
+        Selected(null);
+    }
+
+    // Look
+
+    public void SettingsChanged()
+    {
+        ApplyTheme();
+        ArrangeChrome();
+        _sidebar.Refresh();
+        _tabs.Refresh();
+        ShowPages();
+    }
+
+    private void ApplyTheme()
+    {
+        var theme = App.Settings.Current.Theme;
+        var tint = Browser.IsPrivate ? new Rgb(24, 20, 32) : Rgb.Parse(theme.UseSpaceColors ? Browser.CurrentSpace.Color : theme.TintHex, new(14, 26, 28));
+        var pagesDark = theme.Appearance switch { AppearanceMode.Dark => true, AppearanceMode.Light => false, _ => Application.Current.RequestedTheme == ApplicationTheme.Dark };
+        Theme.Apply(tint, pagesDark);
+        _root.RequestedTheme = Theme.ElementTheme;
+        var isClear = theme.Style is BackgroundStyle.Glass or BackgroundStyle.Vibrancy;
+        // Windows draws these itself; a window with neither costs nothing extra to draw.
+        if (theme.Style == BackgroundStyle.Glass) { if (SystemBackdrop is not DesktopAcrylicBackdrop) SystemBackdrop = new DesktopAcrylicBackdrop(); }
+        else if (theme.Style == BackgroundStyle.Vibrancy) { if (SystemBackdrop is not MicaBackdrop) SystemBackdrop = new MicaBackdrop { Kind = MicaKind.BaseAlt }; }
+        else SystemBackdrop = null;
+        _tint.Background = Theme.TintAt(isClear ? theme.TintOpacity : 1);
+        var bar = AppWindow.TitleBar;
+        bar.ButtonBackgroundColor = bar.ButtonInactiveBackgroundColor = Colors.Transparent;
+        bar.ButtonForegroundColor = Theme.InkColor;
+        bar.ButtonInactiveForegroundColor = global::Windows.UI.Color.FromArgb(140, Theme.InkColor.R, Theme.InkColor.G, Theme.InkColor.B);
+        bar.ButtonHoverForegroundColor = Theme.InkColor;
+        bar.ButtonHoverBackgroundColor = global::Windows.UI.Color.FromArgb(30, Theme.InkColor.R, Theme.InkColor.G, Theme.InkColor.B);
+        bar.ButtonPressedBackgroundColor = global::Windows.UI.Color.FromArgb(50, Theme.InkColor.R, Theme.InkColor.G, Theme.InkColor.B);
+        bar.ButtonPressedForegroundColor = Theme.InkColor;
+    }
+
+    private bool IsHorizontal => (Browser.IsPrivate ? App.Settings.Current.Tabs.IncognitoLayout : App.Settings.Current.Tabs.Layout) == TabLayout.Horizontal;
+    private static bool OnRight => App.Settings.Current.Tabs.SidebarSide == SidebarSide.Right;
+    private static double SidebarWidth => Math.Clamp(App.Settings.Current.General.SidebarWidth, 200, 420);
+
+    /// <summary>Puts the sidebar and the pages where settings, full screen and peeking say.</summary>
+    private void ArrangeChrome()
+    {
+        var theme = App.Settings.Current.Theme;
+        var isFull = _fullScreen is not null;
+        var hasSidebar = !IsHorizontal && Browser.SidebarVisible && !isFull;
+        var inset = isFull || theme.Style == BackgroundStyle.Seamless ? 0 : theme.CardInset;
+        var beside = hasSidebar ? SidebarWidth : inset;
+        _content.Margin = OnRight ? new Thickness(inset, 0, beside, inset) : new Thickness(beside, 0, inset, inset);
+        _content.RowDefinitions[0].Height = new GridLength(isFull ? 0 : StripHeight);
+        _strip.Visibility = isFull ? Visibility.Collapsed : Visibility.Visible;
+        _tabs.Visibility = IsHorizontal && !isFull ? Visibility.Visible : Visibility.Collapsed;
+        _tabs.Toolbar.Visibility = _tabs.Visibility;
+        _stripTitle.Visibility = IsHorizontal ? Visibility.Collapsed : Visibility.Visible;
+        _showSidebar.Visibility = !IsHorizontal && !hasSidebar ? Visibility.Visible : Visibility.Collapsed;
+
+        if (hasSidebar) _peeking = false;
+        // The same sidebar shows in its place or, hidden, on a card over the page.
+        if (_sidebar.Parent is Panel panel) panel.Children.Remove(_sidebar);
+        if (_peekPlate.Child == _sidebar) _peekPlate.Child = null;
+        _sidebar.Width = SidebarWidth;
+        _peekPlate.Visibility = _peeking ? Visibility.Visible : Visibility.Collapsed;
+        var side = OnRight ? HorizontalAlignment.Right : HorizontalAlignment.Left;
+        _sidebar.HorizontalAlignment = _peekPlate.HorizontalAlignment = _edge.HorizontalAlignment = side;
+        if (_peeking) { _peekPlate.Child = _sidebar; _peekPlate.Margin = new Thickness(6); }
+        else if (hasSidebar) _root.Children.Insert(_root.Children.IndexOf(_peekPlate), _sidebar);
+        _edge.Visibility = !IsHorizontal && !hasSidebar && !isFull ? Visibility.Visible : Visibility.Collapsed;
+        PlaceDragArea();
+    }
+
+    private void Peek(bool on)
+    {
+        if (_peeking == on || on && Browser.SidebarVisible) return;
+        _peeking = on;
+        ArrangeChrome();
+        if (on) Views.Appear(_peekPlate, fromY: 0, fromScale: 1, milliseconds: 120);
+    }
+
+    /// <summary>Tells Windows which parts of the top of the window are buttons, not somewhere to drag it by.</summary>
+    private void PlaceDragArea() => App.WhenIdle(() =>
+    {
+        if (_root.XamlRoot is not { } root) return;
+        var scale = root.RasterizationScale;
+        var rects = new List<RectInt32>();
+        void Add(FrameworkElement element)
+        {
+            if (element.Visibility != Visibility.Visible || element.ActualWidth == 0 || element.XamlRoot is null) return;
+            try
+            {
+                var r = element.TransformToVisual(_root).TransformBounds(new Rect(0, 0, element.ActualWidth, element.ActualHeight));
+                rects.Add(new RectInt32((int)(r.X * scale), (int)(r.Y * scale), (int)(r.Width * scale), (int)(r.Height * scale)));
+            }
+            catch (ArgumentException) { }  // Not in the window at the moment.
+        }
+        if (Prompts.Visibility == Visibility.Visible || _bar.Visibility == Visibility.Visible) Add(_root);
+        else
+        {
+            if (_showSidebar.Visibility == Visibility.Visible) Add(_showSidebar);
+            if (_sidebar.XamlRoot is not null) foreach (var button in _sidebar.TopButtons) Add(button);
+            if (_tabs.Visibility == Visibility.Visible) foreach (var element in _tabs.Interactive) Add(element);
+        }
+        InputNonClientPointerSource.GetForWindowId(AppWindow.Id).SetRegionRects(NonClientRegionKind.Passthrough, [.. rects]);
+    });
+
+    public void DragAreaChanged() => PlaceDragArea();
+
+    private void Place()
+    {
+        var area = DisplayArea.GetFromWindowId(AppWindow.Id, DisplayAreaFallback.Nearest).WorkArea;
+        var parts = (SessionKeeper.Placement ?? "").Split(' ');
+        var numbers = parts[0].Split(',').Select(p => int.TryParse(p, out var n) ? n : int.MinValue).ToArray();
+        if (Browser == App.MainBrowser && numbers.Length == 4 && !numbers.Contains(int.MinValue) && numbers[2] >= 400 && numbers[3] >= 300)
+        {
+            var saved = new RectInt32(numbers[0], numbers[1], numbers[2], numbers[3]);
+            // A screen it was on may be gone.
+            var on = DisplayArea.GetFromRect(saved, DisplayAreaFallback.Nearest).WorkArea;
+            saved.Width = Math.Min(saved.Width, on.Width);
+            saved.Height = Math.Min(saved.Height, on.Height);
+            saved.X = Math.Clamp(saved.X, on.X, on.X + on.Width - saved.Width);
+            saved.Y = Math.Clamp(saved.Y, on.Y, on.Y + on.Height - saved.Height);
+            AppWindow.MoveAndResize(saved);
+            if (parts.Length > 1 && AppWindow.Presenter is OverlappedPresenter p) p.Maximize();
+        }
+        else
+        {
+            int width = Math.Min(area.Width * 5 / 6, 2200), height = area.Height * 5 / 6;
+            AppWindow.MoveAndResize(new RectInt32(area.X + (area.Width - width) / 2, area.Y + (area.Height - height) / 2, width, height));
+        }
+        if (AppWindow.Presenter is OverlappedPresenter presenter) (presenter.PreferredMinimumWidth, presenter.PreferredMinimumHeight) = (560, 400);
+        AppWindow.Changed += (_, e) =>
+        {
+            if (Browser != App.MainBrowser || !e.DidPositionChange && !e.DidSizeChange && !e.DidPresenterChange || AppWindow.Presenter is not OverlappedPresenter now || now.State == OverlappedPresenterState.Minimized) return;
+            if (now.State == OverlappedPresenterState.Maximized) SessionKeeper.Placement = (SessionKeeper.Placement ?? "").Split(' ')[0] + " max";
+            else SessionKeeper.Placement = $"{AppWindow.Position.X},{AppWindow.Position.Y},{AppWindow.Size.Width},{AppWindow.Size.Height}";
+        };
+    }
+
+    private FrameworkElement Empty()
+    {
+        var column = Views.Column(14, new Icon("macwindow", 34, Theme.Ink(0.25)) { HorizontalAlignment = HorizontalAlignment.Center }, Views.Text("No tab open", 14, Theme.Ink(0.45)));
+        column.HorizontalAlignment = HorizontalAlignment.Center;
+        column.VerticalAlignment = VerticalAlignment.Center;
+        var button = new PlainButton { Content = column, Rest = Theme.Ink(0.04), Hover = Theme.Ink(0.06), HorizontalAlignment = HorizontalAlignment.Stretch, VerticalAlignment = VerticalAlignment.Stretch, CornerRadius = new CornerRadius(12) };
+        button.Click += (_, _) => Run("newTab");
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(button, "New Tab");
+        return button;
+    }
+
+    // Tabs
+
+    /// <summary>Redraws what the browser changed, once for any number of changes in a row.</summary>
+    public void Refresh()
+    {
+        if (_refreshing) return;
+        _refreshing = true;
+        App.OnUi(() =>
+        {
+            _refreshing = false;
+            ApplyTheme();
+            _sidebar.Refresh();
+            _tabs.Refresh();
+            ShowPages();
+        });
+    }
+
+    private Tab? _titled;
+
+    private void Selected(Tab? previous)
+    {
+        if (Browser.SelectedTab is { } tab && tab.Page is null && !tab.IsBlank) Wake(tab);
+        if (previous?.Page is Page { Card.IsFinding: true } old && !Browser.VisibleTabs.Contains(previous)) old.Card.CloseFind();
+        if (_titled is not null) _titled.PropertyChanged -= TitleChanged;
+        _titled = Browser.SelectedTab;
+        if (_titled is not null) _titled.PropertyChanged += TitleChanged;
+        ShowTitle();
+        ShowPages();
+        Refresh();
+        if (_bar.Visibility != Visibility.Visible) FocusPage();
+    }
+
+    private void TitleChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName is nameof(Tab.DisplayTitle) or nameof(Tab.FaviconUrl)) ShowTitle();
+    }
+
+    private void ShowTitle()
+    {
+        var tab = Browser.SelectedTab;
+        Title = tab is null ? "Tuff" : $"{tab.DisplayTitle} – Tuff";
+        _stripText.Text = tab?.DisplayTitle ?? "";
+        _stripIcon.Visibility = tab is null ? Visibility.Collapsed : Visibility.Visible;
+        _stripIcon.Show(tab?.FaviconUrl, tab?.Url);
+    }
+
+    private void ShowPages()
+    {
+        var visible = Browser.VisibleTabs.Where(t => !t.IsBlank || t.Page is not null).ToList();
+        foreach (var tab in visible) if (tab.Page is null) Wake(tab);
+        var pages = visible.Select(t => t.Page).OfType<Page>().ToList();
+        if (_fullScreen is { } full) pages = [full];
+        var split = Browser.CurrentSpace.Split;
+        var theme = App.Settings.Current.Theme;
+        _pages.Show(pages, pages.Count > 1 && split is not null ? split.Weights : [1], _fullScreen is not null || theme.Style == BackgroundStyle.Seamless ? 0 : theme.CardRadius);
+        foreach (var page in pages) page.Card.IsOutlined = pages.Count > 1 && page.Tab == Browser.SelectedTab;
+        _empty.Visibility = pages.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    /// <summary>Gives a tab its web view.</summary>
+    public Page Wake(Tab tab, bool navigate = true)
+    {
+        if (tab.Page is Page known) return known;
+        var page = new Page(this, tab);
+        _pages.Add(page.Card);
+        _ = page.Start(navigate ? tab.Url : null);
+        return page;
+    }
+
+    private void Release(Tab tab)
+    {
+        if (tab.Page is not Page page) return;
+        if (_fullScreen == page) PageFullScreen(page, false);
+        page.Close();
+        _pages.Remove(page.Card);
+    }
+
+    /// <summary>Lets a tab's page go to free its memory. The tab stays, and loads again when it's next shown.</summary>
+    public void Sleep(Tab tab)
+    {
+        if (tab.Page is Page { Failed: { } failed }) tab.Url = failed;
+        Release(tab);
+        Refresh();
+    }
+
+    /// <summary>Starts a tab's page again in a new web view, after a crash or when the old one can't show what's next.</summary>
+    public void Reopen(Tab tab)
+    {
+        Release(tab);
+        Wake(tab);
+        ShowPages();
+    }
+
+    public void Navigate(Tab tab, string url)
+    {
+        var page = tab.Page as Page;
+        if (page is not null && page.Core is not null && page.IsInternal == InternalPages.Name(url) is not null) { page.Navigate(url); }
+        else { tab.Url = url; tab.Title = ""; tab.FaviconUrl = null; Reopen(tab); }
+        if (Browser.VisibleTabs.Contains(tab)) (tab.Page as Page)?.View.Focus(FocusState.Programmatic);
+    }
+
+    /// <summary>Opens an address in a new tab in front.</summary>
+    public void Open(string url) => Browser.NewTab(url);
+
+    public void OpenBeside(string url)
+    {
+        var tab = Browser.NewTab(url, select: false, opener: Browser.SelectedTab);
+        if (!Browser.SplitWith(tab)) Browser.Select(tab);
+    }
+
+    /// <summary>Links and files given to Tuff from outside.</summary>
+    public void OpenAll(IEnumerable<string> items)
+    {
+        foreach (var item in items)
+        {
+            if (item.StartsWith('-')) continue;
+            // Never one of Tuff's own pages: any app or website can start Tuff with a link.
+            if (File.Exists(item)) Browser.NewTab(new Uri(Path.GetFullPath(item)).AbsoluteUri);
+            else if (Uri.TryCreate(item, UriKind.Absolute, out var uri) && uri.Scheme is "http" or "https") Browser.NewTab(uri.AbsoluteUri);
+        }
+    }
+
+    /// <summary>Fetches an address as a file. A tab that turns out to be a download closes itself (`Downloads.Take`).</summary>
+    public void Download(string url) => Wake(Browser.NewTab(url, select: false));
+
+    public Page? SelectedPage => Browser.SelectedTab?.Page as Page;
+
+    /// <summary>The page that has the keyboard, if one does.</summary>
+    public Page? FocusedPage =>
+        _root.XamlRoot is { } root && FocusManager.GetFocusedElement(root) is WebView2 view ? Browser.VisibleTabs.Select(t => t.Page).OfType<Page>().FirstOrDefault(p => p.View == view) : null;
+
+    public void FocusPage()
+    {
+        if (_bar.Visibility == Visibility.Visible || Prompts.Visibility == Visibility.Visible) return;
+        SelectedPage?.View.Focus(FocusState.Programmatic);
+    }
+
+    public void PageFullScreen(Page page, bool on)
+    {
+        if (on == (_fullScreen is not null)) return;
+        _fullScreen = on ? page : null;
+        AppWindow.SetPresenter(on ? AppWindowPresenterKind.FullScreen : AppWindowPresenterKind.Overlapped);
+        ArrangeChrome();
+        ShowPages();
+        if (on) Toast("arrow.up.left.and.arrow.down.right", $"{Addresses.DisplayHost(page.Tab.Url ?? "")} is full screen. Press Esc to leave.");
+    }
+
+    // The window
+
+    public void BringForward()
+    {
+        if (AppWindow.Presenter is OverlappedPresenter { State: OverlappedPresenterState.Minimized } presenter) presenter.Restore();
+        Activate();
+        SetForegroundWindow(Handle);
+    }
+
+    [System.Runtime.InteropServices.LibraryImport("user32.dll")]
+    [return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)]
+    private static partial bool SetForegroundWindow(nint window);
+
+    private bool _mayClose;
+
+    private async void Closing(AppWindow sender, AppWindowClosingEventArgs e)
+    {
+        if (_mayClose) return;
+        var isLast = App.Windows.Count == 1;
+        var downloads = isLast && App.Downloads.IsBusy;
+        if (!downloads && !(isLast && App.Settings.Current.Behavior.ConfirmQuit)) return;
+        e.Cancel = true;
+        if (Prompts.Current is not null) return;
+        var count = App.Downloads.Items.Count(i => i.State == DownloadState.Running);
+        var sure = await Prompts.Present(downloads
+            ? new Prompt { Symbol = "arrow.down.circle.fill", Title = "Quit while downloading?", Message = count == 1 ? "A download is still going. Quitting stops it." : $"{count} downloads are still going. Quitting stops them.", Confirm = "Quit", Destructive = true }
+            : new Prompt { Symbol = "power", Title = "Quit Tuff?", Message = App.Settings.Current.General.RestoreSession ? "Your tabs come back next time." : "Your open tabs will close.", Confirm = "Quit" });
+        if (!sure) return;
+        _mayClose = true;
+        Close();
+    }
+
+    private void WindowClosed()
+    {
+        App.Windows.Remove(this);
+        App.Downloads.Began -= DownloadBegan;
+        Browser.Changed -= Refresh;
+        Browser.SelectionChanged -= Selected;
+        foreach (var tab in Browser.AllTabs.ToList()) (tab.Page as Page)?.Close();
+        if (App.ActiveWindow == this) App.ActiveWindow = App.Windows.FirstOrDefault();
+        if (Browser.IsPrivate && !App.Windows.Any(w => w.Browser.IsPrivate)) App.Downloads.ForgetPrivate();
+        if (App.Windows.Count == 0) App.Quit();
+    }
+
+    private void DownloadBegan(DownloadItem item, MainWindow window)
+    {
+        if (window == this && App.Settings.Current.Downloads.ShowPanelOnStart) Toast("arrow.down.to.line", $"Downloading {item.Name}", "Show", () => Run("downloads"));
+    }
+
+    public void Toast(string symbol, string text, string? action = null, Action? run = null) => _toasts.Show(symbol, text, action, run);
+}

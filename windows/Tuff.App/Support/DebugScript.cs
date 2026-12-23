@@ -1,0 +1,163 @@
+using System.Runtime.InteropServices;
+using System.Text.Json;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media.Imaging;
+using Tuff.Model;
+
+namespace Tuff;
+
+/// <summary>Runs `TUFF_DEBUG_SCRIPT`: commands split by ";" or new lines, for trying a build without hands on it (the Mac's is
+/// Support/DebugHooks.swift). What they find goes in the log, and to `TUFF_DEBUG_LOG` if it's set. Debug builds only: it can do
+/// anything the user can.
+///
+///   wait 2            seconds
+///   load              until the page showing has loaded (10 s at most)
+///   open &lt;url&gt;        a new tab
+///   go &lt;url&gt;          in this tab
+///   run &lt;command&gt;     one of `Commands.All`, by ID
+///   type &lt;text&gt;       real key presses, to whatever has the keyboard
+///   key Ctrl+T        a real key press
+///   js &lt;script&gt;       in the page
+///   prompt yes|no     answers the card on screen
+///   set &lt;json&gt;        changes settings, as an export has them
+///   snap &lt;file&gt;       a picture of the window as it is on the screen
+///   dump              the tabs and spaces
+///   quit</summary>
+public static partial class DebugScript
+{
+    private static StreamWriter? s_log;
+
+    public static void Start(MainWindow window)
+    {
+#if DEBUG
+        if (Environment.GetEnvironmentVariable("TUFF_DEBUG_SCRIPT") is not { Length: > 0 } script) return;
+        if (Environment.GetEnvironmentVariable("TUFF_DEBUG_LOG") is { Length: > 0 } file) s_log = new StreamWriter(file) { AutoFlush = true };
+        _ = Run(window, script);
+#endif
+    }
+
+    private static void Say(string text)
+    {
+        Log.Write("script: " + text);
+        s_log?.WriteLine(text);
+    }
+
+    private static async Task Run(MainWindow first, string script)
+    {
+        await Task.Delay(500);
+        foreach (var line in script.Split(['\n', ';'], StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
+        {
+            Say("> " + line);
+            var space = line.IndexOf(' ');
+            var (command, rest) = space < 0 ? (line, "") : (line[..space], line[(space + 1)..].Trim());
+            try { await Do(App.ActiveWindow ?? first, command, rest); }
+            catch (Exception e) { Say("FAILED: " + e); }
+        }
+        Say("done");
+    }
+
+    private static async Task Do(MainWindow window, string command, string rest)
+    {
+        var browser = window.Browser;
+        switch (command)
+        {
+            case "wait": await Task.Delay((int)(double.Parse(rest, System.Globalization.CultureInfo.InvariantCulture) * 1000)); break;
+            case "load":
+                for (var i = 0; i < 100; i++)
+                {
+                    await Task.Delay(100);
+                    if (browser.SelectedTab is { IsLoading: false, Page: Page { Core: not null } } && i > 3) break;
+                }
+                Say($"loaded {browser.SelectedTab?.Url} “{browser.SelectedTab?.Title}”{(window.SelectedPage?.Failed is { } failed ? " FAILED " + failed : "")}");
+                break;
+            case "open": window.Open(rest); break;
+            case "go": if (browser.SelectedTab is { } tab) window.Navigate(tab, rest); break;
+            case "run": window.Run(rest); break;
+            case "js": Say((await (window.SelectedPage?.Run(rest) ?? Task.FromResult<System.Text.Json.Nodes.JsonNode?>(null)))?.ToJsonString() ?? "null"); break;
+            case "prompt": Say(window.Prompts.Current?.Title ?? "no prompt"); window.Prompts.Resolve(rest == "yes"); break;
+            case "set": App.Settings.Import("{\"theme\":{}," + rest.TrimStart('{')); break;
+            case "type": foreach (var c in rest) { Press(0, c); await Task.Delay(12); } break;
+            case "key": Chord(rest); break;
+            case "snap": await Snap(window, rest); break;
+            case "focus": Say(window.FocusedPage is null ? "not in a page" : "in the page"); break;
+            case "dump":
+                Say(JsonSerializer.Serialize(Session.Take(browser, true), ModelJson.Default.SessionSnapshot));
+                break;
+            case "core": Say((await App.Core.Try(rest.Split(' ')[0], rest.Contains(' ') ? System.Text.Json.Nodes.JsonNode.Parse(rest[rest.IndexOf(' ')..]) as System.Text.Json.Nodes.JsonObject : null))?.ToJsonString() ?? "null"); break;
+            case "quit": foreach (var w in App.Windows.ToList()) w.Close(); break;
+            default: Say("no such command"); break;
+        }
+    }
+
+    // Keys, as the keyboard sends them
+
+    [StructLayout(LayoutKind.Sequential)] private struct KeyInput { public uint Type; public ushort Key, Scan; public uint Flags, Time; public nint Extra; public long Pad; }
+    [LibraryImport("user32.dll")] private static unsafe partial uint SendInput(uint count, KeyInput* inputs, int size);
+
+    private static unsafe void Press(ushort key, char character = '\0', bool up = true, bool down = true)
+    {
+        var input = new KeyInput { Type = 1, Key = key, Scan = character, Flags = character == 0 ? 0u : 4u };
+        if (down && SendInput(1, &input, 40) == 0) Say("the key couldn’t be sent");
+        input.Flags |= 2;
+        if (up) SendInput(1, &input, 40);
+    }
+
+    private static void Chord(string keys)
+    {
+        var parts = keys.Split('+');
+        ushort Code(string name) => name switch
+        {
+            "Ctrl" => 0x11, "Alt" => 0x12, "Shift" => 0x10, "Tab" => 0x09, "Enter" => 0x0D, "Escape" => 0x1B, "Left" => 0x25, "Up" => 0x26, "Right" => 0x27, "Down" => 0x28, "Back" => 0x08,
+            { Length: > 1 } f when f[0] == 'F' => (ushort)(0x6F + int.Parse(f[1..])), _ => char.ToUpperInvariant(name[0]),
+        };
+        foreach (var part in parts) Press(Code(part), up: false);
+        foreach (var part in parts.Reverse()) Press(Code(part), down: false);
+    }
+
+    // Pictures
+
+    [LibraryImport("user32.dll")] [return: MarshalAs(UnmanagedType.Bool)] private static partial bool PrintWindow(nint window, nint context, uint flags);
+    [LibraryImport("user32.dll")] private static partial nint GetDC(nint window);
+    [LibraryImport("user32.dll")] private static partial int ReleaseDC(nint window, nint context);
+    [LibraryImport("gdi32.dll")] private static partial nint CreateCompatibleDC(nint context);
+    [LibraryImport("gdi32.dll")] private static partial nint CreateCompatibleBitmap(nint context, int width, int height);
+    [LibraryImport("gdi32.dll")] private static partial nint SelectObject(nint context, nint item);
+    [LibraryImport("gdi32.dll")] [return: MarshalAs(UnmanagedType.Bool)] private static partial bool DeleteObject(nint item);
+    [LibraryImport("gdi32.dll")] [return: MarshalAs(UnmanagedType.Bool)] private static partial bool DeleteDC(nint context);
+    [LibraryImport("gdi32.dll")] private static unsafe partial int GetDIBits(nint context, nint bitmap, uint start, uint lines, byte* bits, BitmapInfo* info, uint usage);
+    [StructLayout(LayoutKind.Sequential)] private struct BitmapInfo { public uint Size; public int Width, Height; public ushort Planes, Bits; public uint Compression, ImageSize; public int X, Y; public uint Used, Important, Color; }
+
+    private static async Task Snap(MainWindow window, string file)
+    {
+        var (width, height) = (window.AppWindow.Size.Width, window.AppWindow.Size.Height);
+        var pixels = Draw(window.Handle, width, height);
+        for (var i = 3; i < pixels.Length; i += 4) pixels[i] = 255;
+        Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(file))!);
+        using var stream = new Windows.Storage.Streams.InMemoryRandomAccessStream();
+        var encoder = await Windows.Graphics.Imaging.BitmapEncoder.CreateAsync(Windows.Graphics.Imaging.BitmapEncoder.PngEncoderId, stream);
+        encoder.SetPixelData(Windows.Graphics.Imaging.BitmapPixelFormat.Bgra8, Windows.Graphics.Imaging.BitmapAlphaMode.Ignore, (uint)width, (uint)height, 96, 96, pixels);
+        await encoder.FlushAsync();
+        stream.Seek(0);
+        await using var target = File.Create(file);
+        await stream.AsStreamForRead().CopyToAsync(target);
+        Say($"saved {file} ({width}×{height})");
+    }
+
+    private static unsafe byte[] Draw(nint window, int width, int height)
+    {
+        var screen = GetDC(0);
+        var context = CreateCompatibleDC(screen);
+        var bitmap = CreateCompatibleBitmap(screen, width, height);
+        var old = SelectObject(context, bitmap);
+        // 2: what the compositor has for the window, which is the only place pages are drawn.
+        PrintWindow(window, context, 2);
+        SelectObject(context, old);
+        var pixels = new byte[width * height * 4];
+        var info = new BitmapInfo { Size = 40, Width = width, Height = -height, Planes = 1, Bits = 32 };
+        fixed (byte* p = pixels) GetDIBits(context, bitmap, 0, (uint)height, p, &info, 0);
+        DeleteObject(bitmap);
+        DeleteDC(context);
+        ReleaseDC(0, screen);
+        return pixels;
+    }
+}

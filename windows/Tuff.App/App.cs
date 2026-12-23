@@ -1,0 +1,135 @@
+using System.Text.Json.Nodes;
+using Microsoft.UI.Dispatching;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Markup;
+using Microsoft.UI.Xaml.XamlTypeInfo;
+using Tuff.Model;
+
+namespace Tuff;
+
+/// <summary>What the windows share: settings, tuff-core, the browser engine, downloads. All of the interface is made in C#, so the
+/// app stands in for the type information XAML files would have made.</summary>
+public sealed partial class App : Application, IXamlMetadataProvider
+{
+    private readonly XamlControlsXamlMetaDataProvider _types = new();
+    public IXamlType GetXamlType(Type type) => _types.GetXamlType(type);
+    public IXamlType GetXamlType(string fullName) => _types.GetXamlType(fullName);
+    public XmlnsDefinition[] GetXmlnsDefinitions() => _types.GetXmlnsDefinitions();
+
+    public static SettingsStore Settings { get; } = new(Paths.Data);
+    public static CoreClient Core { get; private set; } = null!;
+    public static Engine Engine { get; } = new();
+    public static Sites Sites { get; } = new();
+    public static Downloads Downloads { get; private set; } = null!;
+    public static Shortcuts Shortcuts { get; private set; } = new(Settings.Current.WindowsShortcuts);
+    /// <summary>Sites whose bad certificate the user let through, until Tuff quits.</summary>
+    public static HashSet<string> TrustedHosts { get; } = [];
+
+    public static List<MainWindow> Windows { get; } = [];
+    public static MainWindow? ActiveWindow { get; set; }
+    /// <summary>The tabs and spaces that are kept: the main window's, whether or not it's open.</summary>
+    public static Browser MainBrowser { get; private set; } = null!;
+    public static IEnumerable<Page> Pages => Windows.SelectMany(w => w.Browser.AllTabs).Select(t => t.Page).OfType<Page>();
+
+    private static DispatcherQueue s_queue = null!;
+    private static SessionKeeper s_session = null!;
+
+    public static void OnUi(Action action) => s_queue.TryEnqueue(() => action());
+    /// <summary>After everything that's waiting to be drawn.</summary>
+    public static void WhenIdle(Action action) => s_queue.TryEnqueue(DispatcherQueuePriority.Low, () => action());
+
+    protected override void OnLaunched(Microsoft.UI.Xaml.LaunchActivatedEventArgs args)
+    {
+        s_queue = DispatcherQueue.GetForCurrentThread();
+        Resources.MergedDictionaries.Add(new XamlControlsResources());
+        // A mistake somewhere shouldn't take the user's tabs with it.
+        UnhandledException += (_, e) => { Log.Write($"Unhandled: {e.Exception}"); e.Handled = true; };
+
+        Core = new CoreClient(Environment.GetEnvironmentVariable("TUFF_CORE") ?? Paths.Beside(@"core\tuff-core.exe"), Paths.Data, Paths.Cache, OnUi);
+        Core.Log += line => Log.Write("core: " + line);
+        Core.Event += CoreSays;
+        Core.Restarted += TellCore;
+        if (Core.Start()) TellCore();
+
+        Downloads = new Downloads();
+        MainBrowser = new Browser(() => Settings.Current);
+        s_session = new SessionKeeper(MainBrowser);
+        s_session.Restore();
+        Settings.Changed += SettingsChanged;
+        Keyboard.Start();
+        var window = new MainWindow(MainBrowser);
+        window.Activate();
+        window.OpenAll(Program.Opened);
+        if (MainBrowser.AllTabs.All(t => t.IsBlank)) window.Run("newTab");
+        Housekeeping.Start();
+        DebugScript.Start(window);
+    }
+
+    public static MainWindow NewWindow(bool isPrivate = false)
+    {
+        // The main window's tabs come back before anything new, if it was closed while another stayed.
+        var browser = isPrivate || Windows.Any(w => w.Browser == MainBrowser) ? new Browser(() => Settings.Current, isPrivate) : MainBrowser;
+        if (!isPrivate && browser != MainBrowser)
+        {
+            // Another window of the same profile: signed in to the same sites, with tabs of its own that aren't kept.
+            var (profile, space) = (MainBrowser.CurrentProfile, MainBrowser.CurrentSpace);
+            browser.Profiles.Clear();
+            browser.Profiles.Add(new Profile { Id = profile.Id, Name = profile.Name, Icon = profile.Icon });
+            browser.CurrentSpace.ProfileId = profile.Id;
+            (browser.CurrentSpace.Name, browser.CurrentSpace.Icon, browser.CurrentSpace.Color) = (space.Name, space.Icon, space.Color);
+        }
+        var window = new MainWindow(browser);
+        window.Activate();
+        return window;
+    }
+
+    /// <summary>Tuff was started again while it's running.</summary>
+    public static void Reactivate(string[] opened)
+    {
+        var window = Windows.FirstOrDefault(w => w == ActiveWindow && !w.Browser.IsPrivate) ?? Windows.FirstOrDefault(w => !w.Browser.IsPrivate) ?? NewWindow();
+        window.BringForward();
+        window.OpenAll(opened);
+    }
+
+    /// <summary>The last window has closed.</summary>
+    public static void Quit()
+    {
+        s_session.Save();
+        Core.Tell("host.save");
+        Core.Dispose();
+        Current.Exit();
+    }
+
+    private static void SettingsChanged()
+    {
+        Shortcuts = new Shortcuts(Settings.Current.WindowsShortcuts);
+        foreach (var page in Pages) if (page.Core is { } core) Engine.Style(core);
+        foreach (var window in Windows) window.SettingsChanged();
+        TellCore();
+    }
+
+    // The core
+
+    private static void TellCore()
+    {
+        Core.Tell("host.settings", new() { ["savesHistory"] = Settings.Current.Privacy.SaveHistory });
+        Core.Tell("search.prepare");
+        if (MainBrowser is not null) s_session.TellSync();
+    }
+
+    private static void CoreSays(string name, JsonObject data)
+    {
+        string Text(string key) => data[key]?.GetValue<string>() ?? "";
+        var window = ActiveWindow ?? Windows.FirstOrDefault();
+        switch (name)
+        {
+            case "sidebar.apply": s_session.Apply(data); break;
+            case "tabs.open": MainBrowser.NewTab(Text("url")); break;
+            case "toast": window?.Toast(Text("symbol"), Text("text")); break;
+            case "sync.signIn": s_session.OpenSignIn(Text("url"), Text("tab")); break;
+            case "data.damaged": window?.Toast("exclamationmark.triangle.fill", $"Part of {Text("title").ToLowerInvariant()} couldn’t be read. The old file was kept."); break;
+            case "data.saveFailed": window?.Toast("exclamationmark.triangle.fill", $"Couldn’t save {Text("title").ToLowerInvariant()}: {Text("error")}"); break;
+        }
+    }
+}
