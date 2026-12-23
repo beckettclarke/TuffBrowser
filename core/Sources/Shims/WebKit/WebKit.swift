@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
 
 // The names of WebKit's that shared files mention beside code tuff-core uses. Nothing here shows a page: the Windows app
 // runs the same scripts in WebView2 itself.
