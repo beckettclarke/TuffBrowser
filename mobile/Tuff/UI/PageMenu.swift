@@ -6,21 +6,56 @@ import SwiftUI
 /// of the bar's + (the search panel's field is the same one).
 struct PageMenuBody: View {
     @Environment(Browser.self) private var browser
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
 
     var body: some View {
         if let tab = browser.selectedTab {
-            VStack(spacing: 16) {
+            // On its side a phone is only just tall enough.
+            let short = verticalSizeClass == .compact
+            VStack(spacing: short ? 10 : 16) {
                 tiles(tab)
                 options(tab)
-                if tab.video.hasPlayed, tab.reader == nil {
-                    wideButton(tab.video.isFloating ? "Leave Picture in Picture" : "Picture in Picture", symbol: tab.video.isFloating ? "pip.exit" : "pip.enter") {
-                        browser.closePanel()
-                        tab.togglePictureInPicture()
+                let last = short ? AnyLayout(HStackLayout(spacing: 10)) : AnyLayout(VStackLayout(spacing: 16))
+                last {
+                    if tab.video.hasPlayed, tab.reader == nil {
+                        wideButton(tab.video.isFloating ? "Leave Picture in Picture" : "Picture in Picture", symbol: tab.video.isFloating ? "pip.exit" : "pip.enter") {
+                            browser.closePanel()
+                            tab.togglePictureInPicture()
+                        }
                     }
+                    // Wide windows have these in the menu beside this one.
+                    if browser.isWide { splitButtons } else { shortcuts }
                 }
-                if browser.isWide { splitButtons }
             }
         }
+    }
+
+    /// Tuff's own pages, as icons alone.
+    private var shortcuts: some View {
+        HStack(spacing: 8) {
+            shortcut("Passwords", symbol: "key") { browser.openSettings(to: .passwords) }
+            shortcut("Downloads", symbol: "arrow.down.circle") { browser.openSettings(to: .downloads) }
+            shortcut("Bookmarks", symbol: "bookmark") { browser.openSettings(to: .bookmarks(nil)) }
+            shortcut("History", symbol: "clock") { browser.openSettings(to: .history) }
+            shortcut("Archived Tabs", symbol: "archivebox") { browser.showsArchive = true }
+            shortcut("Settings", symbol: "gearshape") { browser.openSettings() }
+        }
+    }
+
+    private func shortcut(_ title: String, symbol: String, action: @escaping () -> Void) -> some View {
+        Button {
+            Haptics.tap()
+            browser.closePanel()
+            action()
+        } label: {
+            Image(systemName: symbol)
+                .font(.system(size: 17, weight: .medium))
+                .frame(maxWidth: .infinity)
+                .frame(height: 46)
+                .menuControl(in: controlShape)
+        }
+        .buttonStyle(PressScale())
+        .accessibilityLabel(title)
     }
 
     private var splitButtons: some View {
