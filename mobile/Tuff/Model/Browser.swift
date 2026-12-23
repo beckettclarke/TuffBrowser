@@ -71,7 +71,13 @@ final class Browser {
     /// The showing space's tab.
     private(set) var selectedID: UUID? {
         // The page menu was for the tab that showed: gone, or another took its place (a pop-up).
-        didSet { if selectedID != oldValue, showsPageMenu { closePanel() } }
+        didSet {
+            guard selectedID != oldValue else { return }
+            if showsPageMenu { closePanel() }
+            // Not in split view, where the page may still be showing.
+            if let left = allTabs.first(where: { $0.id == oldValue }), shownSplit?.split.contains(left.id) != true { left.leftScreen() }
+            selectedTab?.cameOnScreen()
+        }
     }
     /// What the bar has risen to show, or is on its way to; nil when it's down, or on its way there.
     private(set) var panel: BarPanel?
@@ -417,7 +423,10 @@ final class Browser {
     func close(_ tab: WebTab) {
         guard let index = allTabs.firstIndex(where: { $0.id == tab.id }) else { return }
         remember([tab])
-        tab.loadedWebView?.stopLoading()
+        if let view = tab.loadedWebView {
+            view.stopLoading()
+            tab.stopStayingBehind(view)
+        }
         let beside = isWide ? partner(of: tab)?.id : nil
         allTabs.remove(at: index)
         splits.removeAll { $0.contains(tab.id) }
@@ -462,7 +471,10 @@ final class Browser {
 
     /// Closes the showing space's tabs.
     func closeAll() {
-        for tab in tabs { TabPictures.remove(tab.id) }
+        for tab in tabs {
+            TabPictures.remove(tab.id)
+            if let view = tab.loadedWebView { tab.stopStayingBehind(view) }
+        }
         remember(tabs)
         let shownID = shownID
         if pageBehindTabs?.spaceID == shownID { pageBehindTabs = nil }

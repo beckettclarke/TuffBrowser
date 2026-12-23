@@ -68,6 +68,7 @@ final class WebTab: Identifiable {
     @ObservationIgnored fileprivate(set) var frames: [WKFrameInfo?] = []
     /// A sign-in the page sent, to be offered for saving (`PagePasswords`).
     @ObservationIgnored var pendingLogin: CapturedLogin?
+    var video = TabVideo()
     /// The page's article, shown in its place (`openReader`).
     private(set) var reader: Reader?
     /// Its page is being translated, or has been (`TranslatableTab`).
@@ -149,6 +150,8 @@ final class WebTab: Identifiable {
     /// Lets go of the web view. The page loads again, where it was, when the tab next shows.
     func unload() {
         guard let view = loadedWebView else { return }
+        stopStayingBehind(view)
+        video = TabVideo()
         closeReader()
         pendingState = view.interactionState as? Data
         pendingURL = url
@@ -423,6 +426,7 @@ final class WebTab: Identifiable {
         watchFirstPaint(view)
         url = view.url
         frames = []
+        video = TabVideo()
         passwordSuggestions = nil
         formSuggestions = nil
         failure = nil

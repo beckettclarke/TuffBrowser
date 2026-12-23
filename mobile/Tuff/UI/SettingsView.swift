@@ -71,6 +71,11 @@ struct SettingsView: View {
                     }
                 }
                 Section {
+                    Toggle("Picture in Picture", isOn: $settings.autoPictureInPicture)
+                } header: { Text("Video") } footer: {
+                    Text("A video playing with sound keeps playing in a floating window when you go to another tab, and goes back when you return.")
+                }
+                Section {
                     Picker("New Languages", selection: $settings.translationFallback) {
                         ForEach(TranslationFallback.allCases, id: \.self) { Text($0.label).tag($0) }
                     }

@@ -23,6 +23,8 @@ final class AppSettings {
         /// Tabs left unviewed this long go to the archive; 0 for never. Shorter than the desktop's: phones gather
         /// tabs faster.
         var archiveAfterHours = 24
+        /// A video playing with sound goes into picture in picture when its tab is left for another.
+        var autoPictureInPicture = true
         /// The first profile, whose cookies and sign-ins are the app's own (`Browser.dataStore`).
         var profileID = UUID()
 

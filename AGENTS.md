@@ -58,6 +58,9 @@
 - **Passwords, addresses, cards in pages:** `Passwords/PagePasswords.swift` and `PageForms.swift` answer the shared page scripts, and the
   suggestions show over the keyboard (`FillBar`). Only for a field the user has just touched (`PageWebView.lastTouch`). `OwnerCheck` asks for Face ID,
   for a card every time (`always`). The shared code's rules for cards (Passwords and translation, below) hold here too.
+- **Picture in picture** (`Web/PictureInPicture.swift`; the page script is shared, `shared/TuffKit/Web/PictureInPictureScript.swift`): from the page menu, and by
+  itself when a tab with a video playing is left. While its video floats the web view stays in the window behind everything (`stayBehind`): off it, WebKit
+  takes the page for hidden and pauses it. A tab whose video floats isn't archived.
 - Settings' pages are `SettingsPage` values; `Browser.openSettings(to:)` opens one from anywhere.
 - Downloads: `Tuff/Downloads`. `BackgroundDownloads` hands what `HTTPTransfer` hasn't fetched to a background `URLSession` when Tuff is left.
 - Dialogs: `Prompt` / `PromptPresenter` like desktop's (`UI/Prompt.swift`), never `.alert`.

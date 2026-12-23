@@ -25,6 +25,8 @@ enum WebEngine {
         // As in Safari: video may start by itself when it has no sound.
         configuration.mediaTypesRequiringUserActionForPlayback = .audio
         configuration.preferences.isElementFullscreenEnabled = true
+        configuration.allowsPictureInPictureMediaPlayback = true
+        PictureInPicture.install(into: configuration.userContentController)
         PagePasswords.install(into: configuration.userContentController)
         PageForms.install(into: configuration.userContentController)
         PageTranslator.install(into: configuration.userContentController) { ($0 as? PageWebView)?.tab }

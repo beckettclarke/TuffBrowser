@@ -6,7 +6,7 @@ enum AppCommand: String, CaseIterable {
     case settings
     case newTab, newIncognitoTab, newSpace, openLocation, closeTab, reopenTab, share, print
     case find, findNext, findPrevious
-    case toggleSidebar, split, otherSide, swapSides, reload, reloadFromOrigin, stop, zoomReset, zoomIn, zoomOut, reader, translate, downloads
+    case toggleSidebar, split, otherSide, swapSides, reload, reloadFromOrigin, stop, zoomReset, zoomIn, zoomOut, reader, translate, pictureInPicture, downloads
     case back, forward, history
     case bookmark, bookmarks, bookmarksBar
     case nextTab, previousTab, nextTabByArrow, previousTabByArrow, pin, duplicate, copyLink
@@ -39,6 +39,7 @@ enum AppCommand: String, CaseIterable {
         case .zoomOut: ("Zoom Out", "-", .command)
         case .reader: ("Reader Mode", "r", [.command, .alternate])
         case .translate: ("Translate Page", "t", [.command, .alternate])
+        case .pictureInPicture: ("Picture in Picture", "p", [.command, .control])
         case .downloads: ("Show Downloads", "l", [.command, .alternate])
         case .back: ("Back", "[", .command)
         case .forward: ("Forward", "]", .command)
@@ -68,6 +69,7 @@ enum AppCommand: String, CaseIterable {
         case .otherSide, .swapSides: return browser.shownSplit != nil
         case .bookmarksBar: return browser.isWide && browser.settings.tabLayout == .horizontal
         case .closeTab: return tab != nil
+        case .pictureInPicture: return tab?.video.hasPlayed == true
         case .reopenTab: return !browser.closedTabs.isEmpty
         case .stop: return tab?.isLoading == true
         case .back: return tab?.canGoBack == true
@@ -87,6 +89,7 @@ enum AppCommand: String, CaseIterable {
         case .split where browser.shownSplit != nil: return "Leave Split View"
         case .reader where tab?.reader != nil: return "Leave Reader Mode"
         case .translate where tab?.translation != nil: return "Show Original"
+        case .pictureInPicture where tab?.video.isFloating == true: return "Leave Picture in Picture"
         case .pin where browser.place(of: tab?.savedID) == .pinned: return "Unpin Tab"
         case .bookmark where tab.flatMap(browser.bookmark(of:)) != nil: return "Edit Bookmark…"
         case .bookmarksBar where browser.settings.showsBookmarksBar: return "Hide Bookmarks Bar"
@@ -127,6 +130,7 @@ enum AppCommand: String, CaseIterable {
             tab?.applyZoom()
         case .reader: tab?.toggleReader()
         case .translate: tab?.toggleTranslation()
+        case .pictureInPicture: tab?.togglePictureInPicture()
         case .downloads: browser.openSettings(to: .downloads)
         case .back: tab?.loadedWebView?.goBack()
         case .forward: tab?.loadedWebView?.goForward()
@@ -191,7 +195,7 @@ extension AppDelegate {
         }
         builder.insertChild(group(.find, .findNext, .findPrevious), atEndOfMenu: .edit)
         builder.insertChild(group(.copyLink), atEndOfMenu: .edit)
-        builder.insertChild(group(.reader, .translate, .downloads), atStartOfMenu: .view)
+        builder.insertChild(group(.reader, .translate, .pictureInPicture, .downloads), atStartOfMenu: .view)
         builder.insertChild(group(.zoomReset, .zoomIn, .zoomOut), atStartOfMenu: .view)
         builder.insertChild(group(.reload, .reloadFromOrigin, .stop), atStartOfMenu: .view)
         builder.insertChild(group(.toggleSidebar, .split, .otherSide, .swapSides), atStartOfMenu: .view)

@@ -24,7 +24,7 @@ extension Browser {
         let cutoff = now.addingTimeInterval(-Double(settings.archiveAfterHours) * 3600)
         let idle = allTabs.filter {
             $0.lastActive < cutoff && $0.savedID == nil && !$0.isPrivate && $0.id != selectedID && $0.id != sessionFile.selected
-                && !isShowing($0)
+                && !isShowing($0) && !$0.video.isFloating
         }
         guard !idle.isEmpty else { return }
         for tab in idle {

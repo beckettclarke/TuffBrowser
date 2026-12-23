@@ -12,6 +12,12 @@ struct PageMenuBody: View {
             VStack(spacing: 16) {
                 tiles(tab)
                 options(tab)
+                if tab.video.hasPlayed, tab.reader == nil {
+                    wideButton(tab.video.isFloating ? "Leave Picture in Picture" : "Picture in Picture", symbol: tab.video.isFloating ? "pip.exit" : "pip.enter") {
+                        browser.closePanel()
+                        tab.togglePictureInPicture()
+                    }
+                }
                 if browser.isWide { splitButtons }
             }
         }
