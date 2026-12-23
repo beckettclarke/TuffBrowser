@@ -86,8 +86,9 @@ final class TabSwitcherTests: XCTestCase {
         window.makeKeyAndVisible()
         defer { window.isHidden = true }
         let tab = browser.newTab(url: page("One", "red"))
-        try await Task.sleep(for: .seconds(1))
         let file = TabPictures.file(for: tab.id)
+        // A busy Mac can take a while to load the page.
+        for _ in 0..<100 where !FileManager.default.fileExists(atPath: file.path) { try await Task.sleep(for: .milliseconds(50)) }
         XCTAssertTrue(FileManager.default.fileExists(atPath: file.path), "taken when it loaded")
         // Changed since: only the picture taken on the way out shows this.
         _ = try await tab.webView.evaluateJavaScript("document.body.style.background = 'blue'; 1")
