@@ -8,7 +8,7 @@ struct TabShelf: View {
     static let inset: CGFloat = 20
 
     var body: some View {
-        let favourites = browser.favourites, pinned = browser.pinned
+        let favourites = browser.favourites, pinned = browser.pinnedItems
         VStack(alignment: .leading, spacing: 22) {
             if favourites.isEmpty && pinned.isEmpty {
                 empty
@@ -23,7 +23,7 @@ struct TabShelf: View {
             if !pinned.isEmpty {
                 section("Pinned") {
                     VStack(spacing: 4) {
-                        ForEach(pinned) { PinnedRow(site: $0) }
+                        PinnedRows(items: pinned)
                     }
                 }
             }
@@ -83,6 +83,95 @@ private struct FavouriteTile: View {
         .savedSite(site, in: .favourites, tab: tab, shape: shape)
         .accessibilityLabel(site.displayTitle)
         .accessibilityValue(tab == nil ? "" : "Open")
+    }
+}
+
+/// A pinned list, or what's in one of its folders.
+private struct PinnedRows: View {
+    let items: [PinnedItem]
+    var depth = 0
+
+    var body: some View {
+        ForEach(items) { item in
+            switch item {
+            case .site(let site):
+                PinnedRow(site: site).padding(.leading, CGFloat(min(depth, 4)) * 18)
+            case .folder(let folder):
+                FolderRow(folder: folder).padding(.leading, CGFloat(min(depth, 4)) * 18)
+                if folder.isOpen { AnyView(PinnedRows(items: folder.items, depth: depth + 1)) }
+            }
+        }
+    }
+}
+
+private struct FolderRow: View {
+    @Environment(Browser.self) private var browser
+    let folder: SavedFolder
+    @State private var targeted = false
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
+        Button {
+            Haptics.select()
+            withAnimation(.snappy(duration: 0.25)) { browser.updateFolder(folder.id) { $0.isOpen.toggle() } }
+        } label: {
+            HStack(spacing: 13) {
+                Image(systemName: folder.icon ?? "folder.fill")
+                    .font(.system(size: 17, weight: .medium))
+                    .opacity(0.8)
+                    .frame(width: 24)
+                Text(folder.name)
+                    .font(.system(size: 17, weight: .medium))
+                    .lineLimit(1)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 13, weight: .bold))
+                    .opacity(0.5)
+                    .rotationEffect(.degrees(folder.isOpen ? 90 : 0))
+            }
+            .padding(.horizontal, 14)
+            .frame(height: 52)
+            .background(.white.opacity(0.05), in: shape)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .overlay(shape.stroke(.white.opacity(targeted ? 0.7 : 0), lineWidth: 2))
+        .contentShape(.contextMenuPreview, shape)
+        .contentShape(.dragPreview, shape)
+        .contextMenu {
+            Button("Rename…", systemImage: "pencil") { Task { await rename() } }
+            Section {
+                Button("Remove Folder", systemImage: "folder.badge.minus") { browser.deleteFolder(folder.id, keepingTabs: true) }
+                Button("Delete Folder and Tabs…", systemImage: "trash", role: .destructive) { Task { await delete() } }
+            }
+        }
+        .draggable(folder.id.uuidString)
+        .dropDestination(for: String.self) { dropped, _ in
+            guard let id = dropped.first.flatMap(UUID.init(uuidString:)), id != folder.id else { return false }
+            Haptics.select()
+            withAnimation(.snappy(duration: 0.25)) { browser.move(id, intoFolder: folder.id) }
+            return true
+        } isTargeted: { targeted = $0 }
+        .accessibilityLabel("\(folder.name), folder")
+        .accessibilityValue(folder.isOpen ? "Open" : "Closed")
+    }
+
+    private func rename() async {
+        let answer = await PromptPresenter.ask(Prompt(symbol: folder.icon ?? "folder.fill", title: "Rename Folder", confirmTitle: "Rename",
+                                                      fields: [.init(placeholder: "Folder", text: folder.name)]))
+        guard answer.confirmed, let name = answer.fields.first?.trimmed, !name.isEmpty else { return }
+        browser.updateFolder(folder.id) { $0.name = name }
+    }
+
+    private func delete() async {
+        let count = folder.items.sites.count
+        if count > 0 {
+            guard await PromptPresenter.present(Prompt(
+                symbol: "trash.fill", title: "Delete “\(folder.name)”?",
+                message: "The \(count == 1 ? "pinned tab" : "\(count) pinned tabs") in it will be deleted too. This can’t be undone.",
+                confirmTitle: "Delete", destructive: true)) else { return }
+        }
+        browser.deleteFolder(folder.id, keepingTabs: false)
     }
 }
 
@@ -153,9 +242,13 @@ private struct SavedSiteActions: ViewModifier {
             .contextMenu { menu }
             .draggable(site.id.uuidString)
             .dropDestination(for: String.self) { dropped, _ in
-                guard let id = dropped.first.flatMap(UUID.init(uuidString:)), browser.place(of: id) != nil else { return false }
+                guard let id = dropped.first.flatMap(UUID.init(uuidString:)) else { return false }
+                let isFolder = browser.place(of: id) == nil
+                guard !isFolder || place == .pinned else { return false }
                 Haptics.select()
-                withAnimation(.snappy(duration: 0.25)) { browser.moveSaved(id, to: place, before: site.id) }
+                withAnimation(.snappy(duration: 0.25)) {
+                    if isFolder { browser.moveFolder(id, before: site.id) } else { browser.moveSaved(id, to: place, before: site.id) }
+                }
                 return true
             } isTargeted: { targeted = $0 }
     }
@@ -172,6 +265,16 @@ private struct SavedSiteActions: ViewModifier {
             Button("Close Tab", systemImage: "minus") { browser.close(tab) }
         }
         Button("Copy Link", systemImage: "link") { UIPasteboard.general.url = site.url }
+        Button("Rename…", systemImage: "pencil") { Task { await rename() } }
+        if place == .pinned {
+            let folders = browser.space.items.folders
+            Menu("Move to Folder", systemImage: "folder") {
+                ForEach(folders) { folder in
+                    Button(folder.name, systemImage: folder.icon ?? "folder") { browser.move(site.id, intoFolder: folder.id) }
+                }
+                Button("New Folder…", systemImage: "folder.badge.plus") { Task { await makeFolder() } }
+            }
+        }
         Section {
             switch place {
             case .pinned:
@@ -182,5 +285,17 @@ private struct SavedSiteActions: ViewModifier {
                 Button("Remove from Favourites", systemImage: "star.slash") { browser.unsave(site.id) }
             }
         }
+    }
+
+    private func rename() async {
+        let answer = await PromptPresenter.ask(Prompt(symbol: "pencil", title: "Rename “\(site.displayTitle)”", confirmTitle: "Rename",
+                                                      fields: [.init(placeholder: site.title.isEmpty ? site.url.displayHost : site.title, text: site.displayTitle)]))
+        if answer.confirmed { browser.rename(site, to: answer.fields.first ?? "") }
+    }
+
+    private func makeFolder() async {
+        let answer = await PromptPresenter.ask(Prompt(symbol: "folder.fill", title: "New Folder", confirmTitle: "Make Folder",
+                                                      fields: [.init(placeholder: "Folder name")]))
+        if answer.confirmed { browser.makeFolder(named: answer.fields.first ?? "", around: site.id) }
     }
 }

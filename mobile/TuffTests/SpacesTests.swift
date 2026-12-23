@@ -126,6 +126,43 @@ final class SpacesTests: XCTestCase {
         XCTAssertTrue(browser.favourites.isEmpty)
     }
 
+    func testFoldersOfPinnedTabs() throws {
+        let browser = makeBrowser()
+        for name in ["a", "b", "c"] { browser.save(browser.newTab(url: URL(string: "https://\(name).example")), in: .pinned) }
+        let pins = browser.pinned
+        let folder = try XCTUnwrap(browser.makeFolder(named: "Reading", around: pins[1].id))
+        XCTAssertEqual(browser.pinnedItems.map(\.id), [pins[0].id, folder, pins[2].id])
+        browser.move(pins[0].id, intoFolder: folder)
+        XCTAssertEqual(browser.pinned.map(\.id), [pins[1].id, pins[0].id, pins[2].id])
+        XCTAssertNotNil(browser.openTab(of: pins[0]), "its page stays open")
+        XCTAssertEqual(browser.place(of: pins[0].id), .pinned)
+
+        let inner = try XCTUnwrap(browser.makeFolder(named: "Later", around: pins[0].id))
+        browser.move(folder, intoFolder: inner)
+        XCTAssertEqual(browser.space.items.folders.map(\.id), [folder, inner], "a folder can’t go inside itself")
+        browser.moveFolder(folder, before: pins[0].id)
+        XCTAssertEqual(browser.space.items.folders.map(\.id), [folder, inner])
+        browser.moveFolder(folder, before: nil)
+        XCTAssertEqual(browser.pinnedItems.map(\.id), [pins[2].id, folder])
+
+        let space = try JSONDecoder().decode(Space.self, from: JSONEncoder().encode(browser.space))
+        XCTAssertEqual(space, browser.space)
+        browser.deleteFolder(folder, keepingTabs: true)
+        XCTAssertEqual(browser.pinnedItems.map(\.id), [pins[2].id, pins[1].id, inner])
+        browser.deleteFolder(inner, keepingTabs: false)
+        XCTAssertEqual(browser.pinned.map(\.id), [pins[2].id, pins[1].id])
+        XCTAssertNotNil(browser.openTabs.first { $0.url == pins[0].url }, "an open page isn't lost")
+
+        browser.rename(pins[1], to: " Bee ")
+        XCTAssertEqual(browser.pinned[1].displayTitle, "Bee")
+    }
+
+    /// The pinned list as it was before folders.
+    func testOldPinnedTabsAreKept() throws {
+        let old = Data(##"{"id":"\##(UUID())","name":"Home","icon":"globe","colorHex":"#111827","profileID":"\##(UUID())","pinned":[{"id":"\##(UUID())","url":"https://a.example","title":"A"}]}"##.utf8)
+        XCTAssertEqual(try JSONDecoder().decode(Space.self, from: old).pinned.map(\.title), ["A"])
+    }
+
     /// Private tabs are on a store of their own, and leave nothing in the session or once closed.
     func testIncognito() {
         let browser = makeBrowser()

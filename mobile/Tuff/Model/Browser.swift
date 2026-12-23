@@ -108,6 +108,8 @@ final class Browser {
     var openTabs: [WebTab] { tabs.filter { $0.savedID == nil } }
 
     var pinned: [SavedSite] { isIncognito ? [] : space.pinned }
+    /// The pinned tabs as they're listed, in their folders.
+    var pinnedItems: [PinnedItem] { isIncognito ? [] : space.items }
     var favourites: [SavedSite] { isIncognito ? [] : profile.favourites }
 
     var space: Space { spaces.first { $0.id == spaceID } ?? spaces[0] }
@@ -384,22 +386,87 @@ final class Browser {
         savedChanged()
     }
 
-    private func removeSaved(_ id: UUID) {
-        for index in spaces.indices { spaces[index].pinned.removeAll { $0.id == id } }
-        for index in profiles.indices { profiles[index].favourites.removeAll { $0.id == id } }
+    @discardableResult
+    private func removeSaved(_ id: UUID) -> PinnedItem? {
+        for index in spaces.indices { if let item = spaces[index].items.take(id) { return item } }
+        for index in profiles.indices {
+            if let at = profiles[index].favourites.firstIndex(where: { $0.id == id }) { return .site(profiles[index].favourites.remove(at: at)) }
+        }
+        return nil
+    }
+
+    func rename(_ site: SavedSite, to name: String) {
+        let name = name.trimmed.isEmpty || name.trimmed == site.title ? nil : name.trimmed
+        for index in spaces.indices {
+            spaces[index].items.update(site.id) { item in
+                guard case .site(var site) = item else { return }
+                site.name = name
+                item = .site(site)
+            }
+        }
+        for index in profiles.indices {
+            if let at = profiles[index].favourites.firstIndex(where: { $0.id == site.id }) { profiles[index].favourites[at].name = name }
+        }
+        savedChanged()
+    }
+
+    // MARK: Folders of pinned tabs
+
+    /// Makes a folder where a pinned tab is, with it inside, open.
+    @discardableResult
+    func makeFolder(named name: String, around id: UUID) -> UUID? {
+        guard let index = spaces.firstIndex(where: { $0.id == spaceID }), spaces[index].pinned.contains(where: { $0.id == id }) else { return nil }
+        let folder = SavedFolder(name: name.trimmed.isEmpty ? "Folder" : name.trimmed, isOpen: true)
+        _ = spaces[index].items.insert(.folder(folder), before: id)
+        move(id, intoFolder: folder.id)
+        return folder.id
+    }
+
+    /// Puts a pinned tab, a favourite or a folder in a folder of the showing space, at the end.
+    func move(_ id: UUID, intoFolder folder: UUID) {
+        guard id != folder, let index = spaces.firstIndex(where: { $0.id == spaceID }),
+              spaces[index].items.folders.contains(where: { $0.id == folder }),
+              // Not in itself, nor in one it holds.
+              !spaces[index].items.folders.contains(where: { $0.id == id && $0.items.folders.contains { $0.id == folder } }),
+              let item = removeSaved(id) else { return }
+        spaces[index].items.updateFolder(folder) { $0.items.append(item) }
+        savedChanged()
+    }
+
+    /// Puts a folder before another line of the showing space's pinned list, or at its end.
+    func moveFolder(_ id: UUID, before other: UUID?) {
+        guard id != other, let index = spaces.firstIndex(where: { $0.id == spaceID }),
+              let folder = spaces[index].items.folders.first(where: { $0.id == id }),
+              other.map({ other in !folder.items.sites.contains { $0.id == other } && !folder.items.folders.contains { $0.id == other } }) ?? true,
+              let item = spaces[index].items.take(id) else { return }
+        if other.map({ spaces[index].items.insert(item, before: $0) }) != true { spaces[index].items.append(item) }
+        savedChanged()
+    }
+
+    func updateFolder(_ id: UUID, _ change: (inout SavedFolder) -> Void) {
+        for index in spaces.indices { spaces[index].items.updateFolder(id, change) }
+        savedChanged()
+    }
+
+    /// Takes a folder away. What's in it stays pinned, where the folder was, or goes too.
+    func deleteFolder(_ id: UUID, keepingTabs: Bool) {
+        guard let index = spaces.firstIndex(where: { $0.items.folders.contains { $0.id == id } }),
+              let folder = spaces[index].items.folders.first(where: { $0.id == id }) else { return }
+        if keepingTabs { for item in folder.items { _ = spaces[index].items.insert(item, before: id) } }
+        _ = spaces[index].items.take(id)
+        if !keepingTabs { folder.items.sites.forEach { unlink($0.id) } }
+        savedChanged()
     }
 
     private func insert(_ site: SavedSite, in place: SavedPlace, before other: UUID?) {
-        func insert(into list: inout [SavedSite]) {
-            list.insert(site, at: list.firstIndex { $0.id == other } ?? list.count)
-        }
         switch place {
         case .pinned:
             guard let index = spaces.firstIndex(where: { $0.id == spaceID }) else { return }
-            insert(into: &spaces[index].pinned)
+            if other.map({ spaces[index].items.insert(.site(site), before: $0) }) != true { spaces[index].items.append(.site(site)) }
         case .favourites:
             guard let index = profiles.firstIndex(where: { $0.id == space.profileID }) else { return }
-            insert(into: &profiles[index].favourites)
+            let list = profiles[index].favourites
+            profiles[index].favourites.insert(site, at: list.firstIndex { $0.id == other } ?? list.count)
         }
     }
 
@@ -494,7 +561,7 @@ final class Browser {
         }
         if let index = spaces.firstIndex(where: { $0.id == space.id }) {
             // Not the editor's to change: something may have been pinned since it opened.
-            space.pinned = spaces[index].pinned
+            space.items = spaces[index].items
             let moved = spaces[index].profileID != space.profileID
             spaces[index] = space
             // Its open pages are signed in as the old profile: they load again as the new one.
@@ -561,10 +628,8 @@ final class Browser {
         let selected = selectedID == tab.id
         // A pinned tab goes along; a favourite stays where it is, and its page goes as an ordinary tab.
         if let saved = tab.savedID, let index = spaces.firstIndex(where: { $0.id == from.id }),
-           let pin = spaces[index].pinned.firstIndex(where: { $0.id == saved }),
-           let other = spaces.firstIndex(where: { $0.id == id }) {
-            let site = spaces[index].pinned.remove(at: pin)
-            spaces[other].pinned.append(site)
+           let other = spaces.firstIndex(where: { $0.id == id }), let pin = spaces[index].items.take(saved) {
+            spaces[other].items.append(pin)
             saveSpaces()
         } else {
             tab.savedID = nil

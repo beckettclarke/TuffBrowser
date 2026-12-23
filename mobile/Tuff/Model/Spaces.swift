@@ -5,8 +5,102 @@ struct SavedSite: Codable, Identifiable, Equatable {
     var id = UUID()
     var url: URL
     var title: String
+    /// What the user calls it, instead of its title.
+    var name: String?
 
-    var displayTitle: String { title.isEmpty ? url.displayHost : title }
+    var displayTitle: String { name ?? (title.isEmpty ? url.displayHost : title) }
+}
+
+/// Pinned tabs kept together, with folders inside it perhaps.
+struct SavedFolder: Codable, Identifiable, Equatable {
+    var id = UUID()
+    var name: String
+    /// An SF Symbol of its own.
+    var icon: String?
+    var items: [PinnedItem] = []
+    var isOpen = false
+}
+
+/// One line of a space's pinned list.
+enum PinnedItem: Codable, Identifiable, Equatable {
+    case site(SavedSite)
+    case folder(SavedFolder)
+
+    var id: UUID {
+        switch self {
+        case .site(let site): site.id
+        case .folder(let folder): folder.id
+        }
+    }
+}
+
+extension [PinnedItem] {
+    /// Every pinned tab, in folders or not, in order.
+    var sites: [SavedSite] {
+        flatMap { item in
+            switch item {
+            case .site(let site): [site]
+            case .folder(let folder): folder.items.sites
+            }
+        }
+    }
+
+    /// Every folder, those in others too.
+    var folders: [SavedFolder] {
+        flatMap { item -> [SavedFolder] in
+            guard case .folder(let folder) = item else { return [] }
+            return [folder] + folder.items.folders
+        }
+    }
+
+    /// Takes an item out, wherever it is.
+    mutating func take(_ id: UUID) -> PinnedItem? {
+        if let index = firstIndex(where: { $0.id == id }) { return remove(at: index) }
+        for index in indices {
+            guard case .folder(var folder) = self[index], let item = folder.items.take(id) else { continue }
+            self[index] = .folder(folder)
+            return item
+        }
+        return nil
+    }
+
+    /// Puts an item before another, wherever that is. False if it isn't here.
+    mutating func insert(_ item: PinnedItem, before other: UUID) -> Bool {
+        if let index = firstIndex(where: { $0.id == other }) {
+            insert(item, at: index)
+            return true
+        }
+        for index in indices {
+            guard case .folder(var folder) = self[index], folder.items.insert(item, before: other) else { continue }
+            self[index] = .folder(folder)
+            return true
+        }
+        return false
+    }
+
+    /// Changes an item, wherever it is. False if it isn't here.
+    @discardableResult
+    mutating func update(_ id: UUID, _ change: (inout PinnedItem) -> Void) -> Bool {
+        for index in indices {
+            if self[index].id == id {
+                change(&self[index])
+                return true
+            }
+            guard case .folder(var folder) = self[index], folder.items.update(id, change) else { continue }
+            self[index] = .folder(folder)
+            return true
+        }
+        return false
+    }
+
+    @discardableResult
+    mutating func updateFolder(_ id: UUID, _ change: (inout SavedFolder) -> Void) -> Bool {
+        update(id) { item in
+            guard case .folder(var folder) = item else { return }
+            change(&folder)
+            item = .folder(folder)
+        }
+    }
 }
 
 /// The two places a page can be kept, above the cards in importance and out of their way (`TabShelf`).
@@ -27,8 +121,10 @@ struct Space: Codable, Identifiable, Equatable {
     var colorHex: String
     /// The profile whose cookies, sign-ins and history its tabs use.
     var profileID: UUID
-    /// The pinned tabs, in order.
-    var pinned: [SavedSite] = []
+    /// The pinned list: tabs, and folders of them.
+    var items: [PinnedItem] = []
+    /// The pinned tabs, in folders or not.
+    var pinned: [SavedSite] { items.sites }
 
     /// Behind the cards: the space's colour, always dark enough for white text and for a page to stand out.
     var backdrop: UIColor {
@@ -39,10 +135,28 @@ struct Space: Codable, Identifiable, Equatable {
     }
 }
 
+extension Space {
+    private enum OldKeys: CodingKey { case pinned }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(UUID.self, forKey: .id)
+        name = try container.decode(String.self, forKey: .name)
+        icon = try container.decode(String.self, forKey: .icon)
+        colorHex = try container.decode(String.self, forKey: .colorHex)
+        profileID = try container.decode(UUID.self, forKey: .profileID)
+        // Before there were folders it was a list of tabs, `pinned`.
+        items = try container.decodeIfPresent([PinnedItem].self, forKey: .items)
+            ?? decoder.container(keyedBy: OldKeys.self).decodeIfPresent([SavedSite].self, forKey: .pinned)?.map(PinnedItem.site) ?? []
+    }
+}
+
 /// A set of cookies, sign-ins and history of its own, which spaces share by being on it ("Home", "School").
 struct Profile: Codable, Identifiable, Equatable {
     var id = UUID()
     var name: String
+    /// An SF Symbol, which the desktop app shows (sync brings it).
+    var icon: String?
     var favourites: [SavedSite] = []
 }
 
