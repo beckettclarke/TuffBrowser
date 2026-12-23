@@ -5,6 +5,9 @@ XCBUILD := $(ROOT_DIR)/desktop/scripts/xcbuild.py --root .
 # ("Designed for iPad"). Signing uses the Apple Development certificate of the team in project.yml.
 MAC := 'platform=macOS,arch=arm64,variant=Designed for iPad'
 XCODEBUILD := xcodebuild -project TuffMobile.xcodeproj -scheme Tuff -derivedDataPath $(BUILD_DIR) -allowProvisioningUpdates
+# On the Mac, an identity of its own: macOS won't start an iPad app while another with the same one is running,
+# and desktop's Debug build has that one too.
+ON_MAC := -destination $(MAC) TUFF_ID_SUFFIX=.mac
 APP := $(BUILD_DIR)/Build/Products/Debug-iphoneos/Tuff.app
 BUNDLE_ID := ca.beckettclarke.TuffBrowser.debug
 # The iPhone or iPad `device` installs on: its name or identifier from `xcrun devicectl list devices`.
@@ -18,7 +21,7 @@ gen:
 
 ## Debug build for this Mac (the full log is build/ios-debug-build.log)
 build:
-	@$(XCBUILD) --label "iOS debug build" --gen -- $(XCODEBUILD) -destination $(MAC) -configuration Debug build
+	@$(XCBUILD) --label "iOS debug build" --gen -- $(XCODEBUILD) $(ON_MAC) -configuration Debug build
 
 ## Build for iPhone / iPad, then install and open it on DEVICE (e.g. make device DEVICE="Beckett’s iPhone 17 Pro 1TB")
 device:
@@ -29,7 +32,7 @@ device:
 
 ## Unit tests (TuffTests), run on this Mac
 test:
-	@$(XCBUILD) --label "iOS unit tests" --gen --tests -- $(XCODEBUILD) -destination $(MAC) -configuration Debug test
+	@$(XCBUILD) --label "iOS unit tests" --gen --tests -- $(XCODEBUILD) $(ON_MAC) -configuration Debug test
 
 clean:
 	rm -rf $(BUILD_DIR) TuffMobile.xcodeproj

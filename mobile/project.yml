@@ -68,7 +68,7 @@ targets:
       configs:
         Debug:
           # Its own identity, so a Debug build never shares data with a Release build on the same device.
-          PRODUCT_BUNDLE_IDENTIFIER: ca.beckettclarke.TuffBrowser.debug
+          PRODUCT_BUNDLE_IDENTIFIER: ca.beckettclarke.TuffBrowser.debug$(TUFF_ID_SUFFIX)
           SWIFT_OPTIMIZATION_LEVEL: -Onone
         Release:
           SWIFT_OPTIMIZATION_LEVEL: -O
