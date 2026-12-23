@@ -9,9 +9,9 @@ enum WebEngine {
         return "Version/\(version.majorVersion).\(version.minorVersion) Mobile/15E148 Safari/604.1"
     }()
 
-    static func makeConfiguration() -> WKWebViewConfiguration {
+    static func makeConfiguration(store: WKWebsiteDataStore) -> WKWebViewConfiguration {
         let configuration = WKWebViewConfiguration()
-        configuration.websiteDataStore = .default()
+        configuration.websiteDataStore = store
         configuration.applicationNameForUserAgent = applicationName
         configuration.allowsInlineMediaPlayback = true
         // As in Safari: video may start by itself when it has no sound.

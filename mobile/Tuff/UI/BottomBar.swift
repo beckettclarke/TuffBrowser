@@ -285,42 +285,6 @@ private struct ProgressLine: View {
     }
 }
 
-/// The bar's buttons in the tab view: + where it always is, and ^ turned round, back to the page.
-struct SwitcherControls: View {
-    @Environment(Browser.self) private var browser
-
-    var body: some View {
-        HStack(spacing: 0) {
-            Color.clear.frame(maxWidth: .infinity)
-            Button {
-                Haptics.tap()
-                browser.searchFromTabs()
-            } label: {
-                Image(systemName: "plus")
-                    .font(.system(size: 20, weight: .medium))
-                    .frame(width: NewSearchButton.size.width, height: NewSearchButton.size.height)
-                    .barControl(in: Capsule())
-            }
-            .accessibilityLabel("New Tab")
-            Button {
-                Haptics.tap()
-                browser.hideTabs()
-            } label: {
-                Image(systemName: "chevron.down")
-                    .font(.system(size: 17, weight: .semibold))
-                    .frame(width: 40, height: 40)
-                    .barControl(in: Circle())
-            }
-            .accessibilityLabel("Back to Page")
-            .frame(maxWidth: .infinity, alignment: .trailing)
-        }
-        .buttonStyle(PressScale())
-        .foregroundStyle(.white)
-        .padding(.horizontal, 22)
-        .frame(height: BarMetrics.height)
-    }
-}
-
 /// The tabs button: the pictures of the two tabs used before the showing one, fanned out. The tab view's
 /// cards fly out of them (`TabSwitcherController.picture`). With no tabs, two blank ones, which shake when tapped.
 struct TabsButton: View {
@@ -404,7 +368,7 @@ private struct TabThumbnail: View {
 /// +: a new search. The panel draws its own copy of this capsule and grows it into the address bar,
 /// from where this one is. (Taps on it while the panel is on its way back down are the panel's:
 /// `BarPanelController.catches`.)
-private struct NewSearchButton: View {
+struct NewSearchButton: View {
     @Environment(Browser.self) private var browser
 
     var body: some View {
@@ -447,7 +411,7 @@ private struct MenuButton: View {
     }
 }
 
-private extension View {
+extension View {
     /// The bar's buttons: a faint fill with a thin edge.
     func barControl<S: InsettableShape>(in shape: S) -> some View {
         self

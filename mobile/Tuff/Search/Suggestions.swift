@@ -80,7 +80,7 @@ final class SuggestionList {
             return Suggestion(kind: .tab(tab.id, url), text: tab.displayTitle, detail: url.displayHost)
         }
         let openURLs = Set(browser.tabs.compactMap(\.url))
-        let pages = HistoryStore.shared.search(typed, limit: 4, profileID: browser.settings.profileID)
+        let pages = HistoryStore.shared.search(typed, limit: 4, profileID: browser.space.profileID)
             .filter { !openURLs.contains($0.url) }
             .map { Suggestion(kind: .page($0.url), text: $0.title.isEmpty ? $0.url.displayHost : $0.title,
                               detail: $0.url.displayHost) }

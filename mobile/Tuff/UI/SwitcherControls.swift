@@ -1,0 +1,151 @@
+import SwiftUI
+
+/// What the tab view has at the bottom: the row of spaces, and under it the bar's buttons, + where it always
+/// is and ^ turned round, back to the page. Swiping along either goes from space to space.
+struct SwitcherControls: View {
+    @Environment(Browser.self) private var browser
+    static let spacesHeight: CGFloat = 46
+
+    var body: some View {
+        VStack(spacing: 0) {
+            SpacesRow()
+                .frame(height: Self.spacesHeight)
+            buttons
+        }
+        .foregroundStyle(.white)
+        .contentShape(Rectangle())
+        .simultaneousGesture(swipe)
+    }
+
+    private var buttons: some View {
+        HStack(spacing: 0) {
+            Color.clear.frame(maxWidth: .infinity)
+            Button {
+                Haptics.tap()
+                browser.searchFromTabs()
+            } label: {
+                Image(systemName: "plus")
+                    .font(.system(size: 20, weight: .medium))
+                    .frame(width: NewSearchButton.size.width, height: NewSearchButton.size.height)
+                    .barControl(in: Capsule())
+            }
+            .accessibilityLabel("New Tab")
+            Button {
+                Haptics.tap()
+                browser.hideTabs()
+            } label: {
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 17, weight: .semibold))
+                    .frame(width: 40, height: 40)
+                    .barControl(in: Circle())
+            }
+            .accessibilityLabel("Back to Page")
+            .frame(maxWidth: .infinity, alignment: .trailing)
+        }
+        .buttonStyle(PressScale())
+        .padding(.horizontal, 22)
+        .frame(height: BarMetrics.height)
+    }
+
+    private var swipe: some Gesture {
+        DragGesture(minimumDistance: 24).onEnded { value in
+            let dx = value.translation.width
+            guard abs(dx) > 50, abs(dx) > abs(value.translation.height) else { return }
+            if browser.switchSpace(by: dx < 0 ? 1 : -1) { Haptics.select() }
+        }
+    }
+}
+
+/// The spaces, as their icons; the showing one has its name too, and tapping that opens its menu.
+private struct SpacesRow: View {
+    @Environment(Browser.self) private var browser
+
+    var body: some View {
+        GeometryReader { geometry in
+            ScrollViewReader { scroller in
+                ScrollView(.horizontal) {
+                    HStack(spacing: 4) {
+                        ForEach(browser.spaces) { space in
+                            item(space).id(space.id)
+                        }
+                        Button {
+                            Haptics.tap()
+                            browser.startSpace()
+                        } label: {
+                            icon("plus").opacity(0.5)
+                        }
+                        .accessibilityLabel("New Space")
+                    }
+                    .buttonStyle(PressScale())
+                    .padding(.horizontal, 16)
+                    .frame(minWidth: geometry.size.width, minHeight: geometry.size.height)
+                    .animation(.snappy(duration: 0.26), value: browser.spaceID)
+                }
+                .scrollIndicators(.hidden)
+                .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+                .onChange(of: browser.spaceID) { _, id in withAnimation(.snappy(duration: 0.26)) { scroller.scrollTo(id) } }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func item(_ space: Space) -> some View {
+        if space.id == browser.spaceID {
+            Menu { SpaceMenu(space: space).environment(browser) } label: {
+                HStack(spacing: 7) {
+                    Image(systemName: space.icon).font(.system(size: 14, weight: .semibold))
+                    Text(space.name)
+                        .font(.system(size: 15, weight: .semibold))
+                        .lineLimit(1)
+                        .frame(maxWidth: 160)
+                        .fixedSize()
+                }
+                .padding(.horizontal, 13)
+                .frame(height: 34)
+                .background(.white.opacity(0.14), in: Capsule())
+                .contentShape(Capsule())
+            }
+            .accessibilityLabel("\(space.name), current space")
+        } else {
+            Button {
+                Haptics.select()
+                browser.switchSpace(to: space.id)
+            } label: {
+                icon(space.icon).opacity(0.6)
+            }
+            .contextMenu { SpaceMenu(space: space).environment(browser) }
+            .accessibilityLabel("\(space.name), space")
+        }
+    }
+
+    private func icon(_ symbol: String) -> some View {
+        Image(systemName: symbol)
+            .font(.system(size: 15, weight: .semibold))
+            .frame(width: 38, height: 38)
+            .contentShape(Circle())
+    }
+}
+
+private struct SpaceMenu: View {
+    @Environment(Browser.self) private var browser
+    let space: Space
+
+    var body: some View {
+        Button("Edit Space…", systemImage: "pencil") {
+            browser.editedSpace = SpaceDraft(space: space, isNew: false)
+        }
+        if browser.spaces.count > 1 {
+            Section {
+                Button("Move Left", systemImage: "arrow.left") { browser.moveSpace(space.id, by: -1) }
+                    .disabled(space.id == browser.spaces.first?.id)
+                Button("Move Right", systemImage: "arrow.right") { browser.moveSpace(space.id, by: 1) }
+                    .disabled(space.id == browser.spaces.last?.id)
+            }
+            Section {
+                Button("Delete Space…", systemImage: "trash", role: .destructive) {
+                    Task { await browser.askToDeleteSpace(space.id) }
+                }
+            }
+        }
+    }
+}

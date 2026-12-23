@@ -10,10 +10,15 @@ struct SessionFile: Codable, Equatable {
         var lastActive: Date
         /// `WebTab.topColor` as "RRGGBB", so the strip under the status bar is right at launch.
         var topColor: String?
+        var space: UUID?
     }
 
     var tabs: [TabRecord]
+    /// The showing tab, and the space it's in.
     var selected: UUID?
+    var space: UUID?
+    /// The tab each other space was left on.
+    var selections: [UUID: UUID]?
 
     static let url = Paths.appSupport.appendingPathComponent("session.json")
 

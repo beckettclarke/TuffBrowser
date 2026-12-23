@@ -2,8 +2,8 @@ import SwiftUI
 import UIKit
 import WebKit
 
-/// The open tabs as a row of overlapping cards, the most recent on the right. Spaces,
-/// pinned tabs and favourites come in step 3 of mobile/PLAN.md.
+/// The showing space's open tabs as a row of overlapping cards, the most recent on the right
+/// , over the row of spaces (`SwitcherControls`), which slides from one space's cards to another's.
 ///
 /// Opening, the showing page itself shrinks and slides off to the right, and the tabs button's little
 /// pictures fly up out of the bar and grow into the cards. Picking a card grows it into the page, while
@@ -60,6 +60,8 @@ final class TabSwitcherController: UIViewController {
     /// The blank picture behind a lone tab's in the tabs button, which stays there as that one flies out.
     private lazy var blank = host(TabPlaceholder(front: false))
     private lazy var controls = host(SwitcherControls())
+    /// Said in place of the cards.
+    private let emptyLabel = UILabel()
 
     private(set) var cards: [TabCard] = []
     private(set) var isOpen = false
@@ -84,8 +86,14 @@ final class TabSwitcherController: UIViewController {
         super.viewDidLoad()
         stage.isHidden = true
         view.addSubview(stage)
-        backdrop.backgroundColor = PanelGlass.surround
+        backdrop.backgroundColor = browser.space.backdrop
         stage.addSubview(backdrop)
+        emptyLabel.text = "No open tabs"
+        emptyLabel.font = .systemFont(ofSize: 17, weight: .medium)
+        emptyLabel.textColor = .white.withAlphaComponent(0.45)
+        emptyLabel.textAlignment = .center
+        emptyLabel.alpha = 0
+        stage.addSubview(emptyLabel)
         stage.addSubview(deck)
         deck.addSubview(glass)
         deck.addSubview(barSurface)
@@ -95,6 +103,7 @@ final class TabSwitcherController: UIViewController {
         scroller.alwaysBounceHorizontal = true
         scroller.contentInsetAdjustmentBehavior = .never
         scroller.scrollsToTop = false
+        for effect in [scroller.topEdgeEffect, scroller.bottomEdgeEffect] { effect.isHidden = true }
         stage.addSubview(scroller)
         scroller.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(tapped)))
         closePull.addTarget(self, action: #selector(pulling))
@@ -130,9 +139,13 @@ final class TabSwitcherController: UIViewController {
     /// A page's own size: all of the screen under the status bar.
     private var pageSize: CGSize { CGSize(width: view.bounds.width, height: max(1, view.bounds.height - statusBarHeight)) }
 
+    /// The cards have what's between these two: under the status bar, and over the row of spaces.
+    private var cardsTop: CGFloat { statusBarHeight }
+    private var cardsBottom: CGFloat { barTop - SwitcherControls.spacesHeight }
+
     /// How big a page is as a card: 0.69 of its size, or what fits (on its side, say).
     private var cardScale: CGFloat {
-        let room = barTop - statusBarHeight - TabCard.headerHeight - 24
+        let room = cardsBottom - cardsTop - TabCard.headerHeight - 24
         return max(0.1, min(0.694, room / pageSize.height))
     }
 
@@ -152,7 +165,7 @@ final class TabSwitcherController: UIViewController {
         let behind = max(0, -distance)
         let x = front + (distance >= 0 ? distance * step : -card.width * 0.366 * (1 - pow(0.3, behind)))
         let shrink = 1 - 0.022 * min(behind, 3)
-        let middle = (statusBarHeight + barTop + TabCard.headerHeight) / 2
+        let middle = (cardsTop + cardsBottom + TabCard.headerHeight) / 2
         return TabCard.Placement(center: CGPoint(x: x + card.width * shrink / 2, y: middle), size: pageSize,
                                  scale: cardScale * shrink, radius: 22 / cardScale, dim: min(0.6, 0.22 * behind))
     }
@@ -191,7 +204,8 @@ final class TabSwitcherController: UIViewController {
         let row = CGRect(x: 0, y: barTop, width: size.width, height: BarMetrics.height)
         barSurface.frame = glass.frame
         barRow.frame = row
-        controls.frame = row
+        controls.frame = CGRect(x: 0, y: cardsBottom, width: size.width, height: SwitcherControls.spacesHeight + BarMetrics.height)
+        emptyLabel.frame = CGRect(x: 0, y: (cardsTop + cardsBottom) / 2 - 20, width: size.width, height: 40)
         pictures.bounds.size = CGSize(width: 60, height: BarMetrics.height)
         pictures.center = CGPoint(x: 52, y: row.midY)
         blank.bounds.size = pictures.bounds.size
@@ -242,11 +256,12 @@ final class TabSwitcherController: UIViewController {
         let barShown = !browser.barCollapsed
         UIView.performWithoutAnimation {
             cards.forEach { $0.removeFromSuperview() }
-            let others = browser.tabs.filter { $0.id != selected?.id }.sorted { $0.lastActive < $1.lastActive }
-            cards = (others + [selected].compactMap { $0 }).map { makeCard($0) }
+            cards = orderedTabs.map { makeCard($0) }
             stage.isHidden = false
             stage.alpha = 1
             backdrop.alpha = 1
+            backdrop.backgroundColor = browser.space.backdrop
+            emptyLabel.alpha = cards.isEmpty ? 1 : 0
             placeFixed()
             // The tab used before this one is in front.
             sizeScroller(front: CGFloat(selected == nil ? cards.count - 1 : cards.count - 2))
@@ -311,6 +326,12 @@ final class TabSwitcherController: UIViewController {
         // For later: the card as it grows back into the page, and the tabs button.
         selected?.takeSnapshot()
         UIAccessibility.post(notification: .screenChanged, argument: cards.last { $0.isFront })
+    }
+
+    /// By last use, the showing one at the end.
+    private var orderedTabs: [WebTab] {
+        let selected = browser.selectedTab
+        return browser.tabs.filter { $0.id != selected?.id }.sorted { $0.lastActive < $1.lastActive } + [selected].compactMap { $0 }
     }
 
     private func stackCards() {
@@ -392,7 +413,8 @@ final class TabSwitcherController: UIViewController {
         stage.isHidden = true
         cards.forEach { $0.removeFromSuperview() }
         cards = []
-        for tab in browser.tabs.sorted(by: { $0.lastActive > $1.lastActive }).dropFirst(6) { tab.releasePicture() }
+        let kept = Set(browser.tabs.sorted { $0.lastActive > $1.lastActive }.prefix(6).map(\.id))
+        for tab in browser.allTabs where !kept.contains(tab.id) { tab.releasePicture() }
         if !browser.panelOnScreen { browser.bottomBar?.isCovered = false }
     }
 
@@ -440,7 +462,7 @@ final class TabSwitcherController: UIViewController {
             deck.addSubview(card)
             UIView.performWithoutAnimation { card.place(resting(cards.count - 1)) }
         }
-        guard !cards.isEmpty else {
+        guard !browser.hasNoTabsToShow else {
             close()
             return
         }
@@ -448,7 +470,50 @@ final class TabSwitcherController: UIViewController {
         animate(SwitcherMotion.fan) {
             self.sizeScroller(front: front)
             self.placeCards()
+            self.emptyLabel.alpha = self.cards.isEmpty ? 1 : 0
         }
+    }
+
+    // MARK: Spaces
+
+    /// The cards of the space that was showing slide off to one side, and the new one's come in from the other,
+    /// its latest tab in front.
+    func spaceChanged(forward: Bool) {
+        guard isOpen else { return }
+        settling.stop()
+        fullRate.run(for: 0.8)
+        let width = view.bounds.width * (forward ? 1 : -1)
+        pulledCard = nil
+        let leaving = cards
+        UIView.performWithoutAnimation {
+            cards = orderedTabs.map { makeCard($0) }
+            sizeScroller(front: CGFloat(cards.count - 1))
+            for (index, card) in cards.enumerated() {
+                var place = resting(index)
+                place.center.x += width
+                card.place(place)
+                deck.addSubview(card)
+            }
+        }
+        let still = UIAccessibility.isReduceMotionEnabled
+        UIView.animate(springDuration: SwitcherMotion.fan, bounce: 0, delay: 0, options: [.allowUserInteraction, .beginFromCurrentState]) {
+            for card in leaving {
+                if still { card.alpha = 0; continue }
+                var place = card.placement
+                place.center.x -= width
+                card.place(place)
+            }
+            self.placeCards()
+            self.backdrop.backgroundColor = self.browser.space.backdrop
+            self.emptyLabel.alpha = self.cards.isEmpty ? 1 : 0
+        } completion: { _ in
+            leaving.forEach { $0.removeFromSuperview() }
+        }
+    }
+
+    /// The showing space's tint, maybe, was changed.
+    func spaceEdited() {
+        UIView.animate(withDuration: 0.25) { self.backdrop.backgroundColor = self.browser.space.backdrop }
     }
 
     // MARK: Touches

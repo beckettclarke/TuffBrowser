@@ -42,6 +42,9 @@ struct RootView: View {
                 .ignoresSafeArea()
                 .allowsHitTesting(browser.panelOnScreen)
         }
+        .sheet(item: Bindable(browser).editedSpace) { draft in
+            SpaceEditor(draft: draft).environment(browser)
+        }
         .onGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.top } action: { statusBarHeight = $0 }
         .onChange(of: browser.selectedTab?.topColor) { _, color in
             if let color { lastStripColor = color }
@@ -110,7 +113,7 @@ private struct PageArea: View {
     let maximumBottom: CGFloat
 
     var body: some View {
-        if let tab = browser.selectedTab {
+        if let tab = browser.shownTab {
             WebContainer(tab: tab, obscuredBottom: obscuredBottom, minimumBottom: minimumBottom, maximumBottom: maximumBottom)
                 .overlay {
                     if let failure = tab.failure {

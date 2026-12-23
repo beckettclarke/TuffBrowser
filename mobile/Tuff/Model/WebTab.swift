@@ -28,11 +28,15 @@ final class WebTab: Identifiable {
     /// tab from the last session, or one not used for a while, has it read from there when it's needed.
     private(set) var snapshot: UIImage?
     var lastActive: Date
+    /// Set as the browser takes the tab in.
+    var spaceID = UUID()
 
     @ObservationIgnored weak var browser: Browser?
     @ObservationIgnored private var pendingState: Data?
     @ObservationIgnored private var pendingURL: URL?
     @ObservationIgnored private(set) var loadedWebView: WKWebView?
+    /// Counts how often the web view was let go of, so that whatever shows it gets the new one.
+    private var unloads = 0
     @ObservationIgnored private var observations: [NSKeyValueObservation] = []
     @ObservationIgnored private var handler: WebTabHandler?
     @ObservationIgnored private var pictureSaved = false
@@ -60,8 +64,9 @@ final class WebTab: Identifiable {
     }
 
     var webView: WKWebView {
+        _ = unloads
         if let loadedWebView { return loadedWebView }
-        let view = makeWebView(configuration: WebEngine.makeConfiguration())
+        let view = makeWebView(configuration: WebEngine.makeConfiguration(store: browser?.dataStore(for: self) ?? .default()))
         if let pendingState {
             view.interactionState = pendingState
         } else if let pendingURL {
@@ -73,6 +78,19 @@ final class WebTab: Identifiable {
     }
 
     var isLoaded: Bool { loadedWebView != nil }
+
+    /// Lets go of the web view. The page loads again, where it was, when the tab next shows.
+    func unload() {
+        guard let view = loadedWebView else { return }
+        pendingState = view.interactionState as? Data
+        pendingURL = url
+        observations = []
+        view.stopLoading()
+        loadedWebView = nil
+        handler = nil
+        isLoading = false
+        unloads += 1
+    }
 
     /// The back / forward list, to bring the tab back next launch (`SessionHistory`).
     var interactionState: Data? {
@@ -123,7 +141,7 @@ final class WebTab: Identifiable {
         loadedWebView.takeSnapshot(with: configuration) { [weak self] image, _ in
             MainActor.assumeIsolated {
                 // Closed meanwhile: its picture has been deleted, and stays so.
-                guard let self, let image, self.browser?.tabs.contains(where: { $0 === self }) == true else {
+                guard let self, let image, self.browser?.allTabs.contains(where: { $0 === self }) == true else {
                     completion()
                     return
                 }
@@ -242,7 +260,7 @@ final class WebTab: Identifiable {
         guard newTitle != title else { return }
         title = newTitle
         if let url, !newTitle.isEmpty, browser?.recordsHistory == true {
-            HistoryStore.shared.updateTitle(url: url, title: newTitle, profileID: AppSettings.shared.profileID)
+            HistoryStore.shared.updateTitle(url: url, title: newTitle, profileID: browser?.profileID(of: self))
         }
         browser?.sessionChanged()
     }
@@ -286,7 +304,7 @@ final class WebTab: Identifiable {
         applyZoom()
         view.scrollView.refreshControl?.endRefreshing()
         if let url = view.url, browser?.recordsHistory == true {
-            HistoryStore.shared.record(url: url, title: view.title ?? "", profileID: AppSettings.shared.profileID)
+            HistoryStore.shared.record(url: url, title: view.title ?? "", profileID: browser?.profileID(of: self))
         }
         browser?.sessionChanged()
         // The new page's colour, once it has had a moment to draw.

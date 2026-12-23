@@ -15,8 +15,7 @@ final class AppSettings {
     /// `!yt cats` searches YouTube (DuckDuckGo's bangs, resolved here, not at DuckDuckGo).
     var bangs = true { didSet { save() } }
     var saveHistory = true { didSet { save() } }
-    /// The profile history and data belong to. One for now; profiles (mobile/PLAN.md step 3) keep
-    /// this one as the first.
+    /// The first profile, whose cookies and sign-ins are the app's own (`Browser.dataStore`).
     private(set) var profileID = UUID()
 
     @ObservationIgnored private let defaults: UserDefaults

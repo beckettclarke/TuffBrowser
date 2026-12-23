@@ -23,7 +23,17 @@ enum BarPanel {
 @MainActor
 @Observable
 final class Browser {
-    private(set) var tabs: [WebTab] = []
+    /// Every space's tabs.
+    private(set) var allTabs: [WebTab] = []
+    private(set) var profiles: [Profile]
+    private(set) var spaces: [Space]
+    /// The space that's showing.
+    private(set) var spaceID: UUID
+    /// The tab each of the other spaces was left on.
+    @ObservationIgnored private var selections: [UUID: UUID] = [:]
+    /// The space the editor is open for.
+    var editedSpace: SpaceDraft?
+    /// The showing space's tab.
     private(set) var selectedID: UUID? {
         // The page menu was for the tab that showed: gone, or another took its place (a pop-up).
         didSet { if selectedID != oldValue, showsPageMenu { closePanel() } }
@@ -47,6 +57,9 @@ final class Browser {
     private(set) var recentSearches: [String] = []
     /// The tab view is up, or on its way there.
     private(set) var showsTabs = false
+    /// The page that was showing when the tab view opened. It stays behind it whatever is picked there, until
+    /// the tab view closes: going from space to space mustn't load a page in each.
+    private(set) var pageBehindTabs: WebTab?
     /// How often the tab view was asked for with no tabs to show: the tabs button shakes at each.
     private(set) var refusedTabs = 0
     /// What draws and moves the tab view.
@@ -64,11 +77,23 @@ final class Browser {
 
     init(settings: AppSettings = .shared) {
         self.settings = settings
+        let initial = SpacesFile.initial(profileID: settings.profileID)
+        profiles = initial.profiles
+        spaces = initial.spaces
+        spaceID = initial.spaces[0].id
     }
 
+    /// The showing space's tabs.
+    var tabs: [WebTab] { allTabs.filter { $0.spaceID == spaceID } }
+
+    var space: Space { spaces.first { $0.id == spaceID } ?? spaces[0] }
+
     var selectedTab: WebTab? {
-        selectedID.flatMap { id in tabs.first { $0.id == id } }
+        selectedID.flatMap { id in allTabs.first { $0.id == id } }
     }
+
+    /// What's on screen under the bars and panels.
+    var shownTab: WebTab? { showsTabs ? pageBehindTabs : selectedTab }
 
     var recordsHistory: Bool { settings.saveHistory }
 
@@ -78,7 +103,7 @@ final class Browser {
     func launch() {
         guard !launched, NSClassFromString("XCTestCase") == nil else { return }
         launched = true
-        restore()
+        restore(spaces: SpacesFile.load())
         if settings.bangs { BangStore.shared.prepare() }
         // History loads on its own thread meanwhile (`HistoryStore`); the first search waits for it.
         _ = HistoryStore.shared
@@ -86,24 +111,37 @@ final class Browser {
         historyChanged()
     }
 
-    func restore(from session: SessionFile? = SessionFile.load()) {
+    func restore(from session: SessionFile? = SessionFile.load(), spaces saved: SpacesFile? = nil) {
+        if let saved = saved?.repaired(mainProfile: settings.profileID) {
+            profiles = saved.profiles
+            spaces = saved.spaces
+        }
+        spaceID = session?.space.flatMap { id in spaces.contains { $0.id == id } ? id : nil } ?? spaces[0].id
         guard let session else { return }
-        tabs = session.tabs.map { record in
+        allTabs = session.tabs.map { record in
             let tab = WebTab(id: record.id, url: record.url, title: record.title,
                              restoring: SessionHistory.read(record.id), lastActive: record.lastActive)
             tab.topColor = record.topColor.flatMap { PageColor.color(hex: $0) }
             tab.browser = self
+            // A tab from before there were spaces, or of one that's gone, goes in the first.
+            tab.spaceID = record.space.flatMap { id in spaces.contains { $0.id == id } ? id : nil } ?? spaces[0].id
             return tab
         }
+        selections = session.selections ?? [:]
+        let tabs = tabs
         selectedID = session.selected.flatMap { id in tabs.contains { $0.id == id } ? id : nil } ?? tabs.last?.id
-        // For the tabs button, and the cards the tab view opens on.
+        loadPictures()
+    }
+
+    /// For the tabs button, and the cards the tab view opens on.
+    private func loadPictures() {
         for tab in tabs.sorted(by: { $0.lastActive > $1.lastActive }).prefix(4) { tab.loadPicture() }
     }
 
     var sessionFile: SessionFile {
-        SessionFile(tabs: tabs.map { .init(id: $0.id, url: $0.url, title: $0.title, lastActive: $0.lastActive,
-                                           topColor: $0.topColor.map(PageColor.hex)) },
-                    selected: selectedID)
+        SessionFile(tabs: allTabs.map { .init(id: $0.id, url: $0.url, title: $0.title, lastActive: $0.lastActive,
+                                              topColor: $0.topColor.map(PageColor.hex), space: $0.spaceID) },
+                    selected: selectedID, space: spaceID, selections: selections)
     }
 
     /// Something worth keeping changed (a tab, an address, a title): saved within a few seconds.
@@ -115,11 +153,17 @@ final class Browser {
         sessionSaver.cancel()
         sessionFile.save()
         guard withHistories else { return }
-        for tab in tabs where tab.isLoaded {
+        for tab in allTabs where tab.isLoaded {
             if let state = tab.interactionState { try? SessionHistory.write(state, for: tab.id) }
         }
-        SessionHistory.sweep(keeping: Set(tabs.map(\.id)))
-        TabPictures.sweep(keeping: Set(tabs.map(\.id)))
+        SessionHistory.sweep(keeping: Set(allTabs.map(\.id)))
+        TabPictures.sweep(keeping: Set(allTabs.map(\.id)))
+    }
+
+    /// The spaces are the user's own work, unlike the open tabs: saved at once.
+    private func saveSpaces() {
+        guard launched else { return }
+        SpacesFile(profiles: profiles, spaces: spaces).save()
     }
 
     /// The app is leaving the foreground: everything goes to disk.
@@ -161,10 +205,11 @@ final class Browser {
 
     private func insert(_ tab: WebTab, after opener: WebTab? = nil, select: Bool) {
         tab.browser = self
-        if let opener, let index = tabs.firstIndex(where: { $0.id == opener.id }) {
-            tabs.insert(tab, at: index + 1)
+        tab.spaceID = opener?.spaceID ?? spaceID
+        if let opener, let index = allTabs.firstIndex(where: { $0.id == opener.id }) {
+            allTabs.insert(tab, at: index + 1)
         } else {
-            tabs.append(tab)
+            allTabs.append(tab)
         }
         if select { self.select(tab) }
         tabSwitcher?.tabsChanged()
@@ -172,9 +217,10 @@ final class Browser {
     }
 
     func select(_ tab: WebTab) {
-        guard tabs.contains(where: { $0.id == tab.id }) else { return }
+        guard allTabs.contains(where: { $0.id == tab.id }) else { return }
         // The page being left, as it was left. From the tab view, that has just been done.
         if selectedID != tab.id, !showsTabs { selectedTab?.takeSnapshot(leaving: true) }
+        showSpace(tab.spaceID)
         selectedID = tab.id
         tab.lastActive = Date()
         tab.sampleTopColor()
@@ -184,6 +230,7 @@ final class Browser {
 
     /// The tab before (-1) or after (+1) the showing one, as a swipe along the bar asks.
     func selectAdjacent(_ offset: Int) {
+        let tabs = tabs
         guard let current = selectedID, let index = tabs.firstIndex(where: { $0.id == current }) else { return }
         let next = index + offset
         guard tabs.indices.contains(next) else { return }
@@ -191,9 +238,10 @@ final class Browser {
     }
 
     func close(_ tab: WebTab) {
-        guard let index = tabs.firstIndex(where: { $0.id == tab.id }) else { return }
+        guard let index = allTabs.firstIndex(where: { $0.id == tab.id }) else { return }
         tab.loadedWebView?.stopLoading()
-        tabs.remove(at: index)
+        allTabs.remove(at: index)
+        if pageBehindTabs === tab { pageBehindTabs = nil }
         TabPictures.remove(tab.id)
         if selectedID == tab.id {
             // The most recently used of the rest, as Safari does.
@@ -203,9 +251,11 @@ final class Browser {
         sessionChanged()
     }
 
+    /// Closes the showing space's tabs.
     func closeAll() {
         for tab in tabs { TabPictures.remove(tab.id) }
-        tabs.removeAll()
+        if pageBehindTabs?.spaceID == spaceID { pageBehindTabs = nil }
+        allTabs.removeAll { $0.spaceID == spaceID }
         selectedID = nil
         tabSwitcher?.tabsChanged()
         sessionChanged()
@@ -216,16 +266,160 @@ final class Browser {
         Array(tabs.filter { $0.id != selectedID }.sorted { $0.lastActive > $1.lastActive }.prefix(2))
     }
 
+    // MARK: Spaces
+
+    /// Leaves the showing space on its tab, and goes to `id` as that was left.
+    private func showSpace(_ id: UUID) {
+        guard id != spaceID, spaces.contains(where: { $0.id == id }) else { return }
+        selections[spaceID] = selectedID
+        spaceID = id
+        let tabs = tabs
+        selectedID = selections[id].flatMap { id in tabs.contains { $0.id == id } ? id : nil }
+            ?? tabs.max { $0.lastActive < $1.lastActive }?.id
+        loadPictures()
+        historyChanged()
+        sessionChanged()
+    }
+
+    func switchSpace(to id: UUID) {
+        guard let from = spaces.firstIndex(where: { $0.id == spaceID }), let to = spaces.firstIndex(where: { $0.id == id }),
+              from != to else { return }
+        if !showsTabs { selectedTab?.takeSnapshot(leaving: true) }
+        showSpace(id)
+        tabSwitcher?.spaceChanged(forward: to > from)
+    }
+
+    /// The space before (-1) or after (+1) the showing one. False if there's none that way.
+    @discardableResult
+    func switchSpace(by offset: Int) -> Bool {
+        guard let index = spaces.firstIndex(where: { $0.id == spaceID }), spaces.indices.contains(index + offset) else { return false }
+        switchSpace(to: spaces[index + offset].id)
+        return true
+    }
+
+    /// Opens the editor on a new space, with an icon and a tint no other has.
+    func startSpace() {
+        let icon = SpaceLook.icons.first { icon in !spaces.contains { $0.icon == icon } } ?? "sparkles"
+        let color = SpaceLook.palette.first { color in !spaces.contains { $0.colorHex == color } }
+            ?? SpaceLook.palette[spaces.count % SpaceLook.palette.count]
+        editedSpace = SpaceDraft(space: Space(name: "", icon: icon, colorHex: color, profileID: space.profileID), isNew: true)
+    }
+
+    /// Keeps what the editor was closed with. A new space goes after the showing one, and shows.
+    func save(_ draft: SpaceDraft) {
+        var space = draft.space
+        space.name = space.name.trimmed.isEmpty ? "Space" : space.name.trimmed
+        if let name = draft.newProfile?.trimmed, !name.isEmpty {
+            let profile = Profile(name: name)
+            profiles.append(profile)
+            space.profileID = profile.id
+        }
+        if let index = spaces.firstIndex(where: { $0.id == space.id }) {
+            let moved = spaces[index].profileID != space.profileID
+            spaces[index] = space
+            // Its open pages are signed in as the old profile: they load again as the new one.
+            if moved { for tab in allTabs where tab.spaceID == space.id { tab.unload() } }
+            tabSwitcher?.spaceEdited()
+        } else {
+            let index = (spaces.firstIndex { $0.id == spaceID } ?? spaces.count - 1) + 1
+            spaces.insert(space, at: index)
+            switchSpace(to: space.id)
+        }
+        saveSpaces()
+    }
+
+    /// Moves a space one place along the row of them.
+    func moveSpace(_ id: UUID, by offset: Int) {
+        guard let index = spaces.firstIndex(where: { $0.id == id }), spaces.indices.contains(index + offset) else { return }
+        spaces.swapAt(index, index + offset)
+        saveSpaces()
+    }
+
+    /// Asks, then deletes a space and closes its tabs. Its profile stays, for other spaces.
+    func askToDeleteSpace(_ id: UUID) async {
+        guard spaces.count > 1, let space = spaces.first(where: { $0.id == id }) else { return }
+        let count = allTabs.filter { $0.spaceID == id }.count
+        let contents = switch count {
+        case 0: "It has no open tabs."
+        case 1: "Its open tab closes."
+        default: "Its \(count) open tabs close."
+        }
+        guard await PromptPresenter.present(Prompt(symbol: "trash.fill", title: "Delete “\(space.name)”?",
+                                                   message: contents + " This can’t be undone.", confirmTitle: "Delete", destructive: true))
+        else { return }
+        deleteSpace(id)
+    }
+
+    func deleteSpace(_ id: UUID) {
+        guard spaces.count > 1, let index = spaces.firstIndex(where: { $0.id == id }) else { return }
+        if id == spaceID { switchSpace(to: spaces[index == 0 ? 1 : index - 1].id) }
+        for tab in allTabs where tab.spaceID == id { TabPictures.remove(tab.id) }
+        if pageBehindTabs?.spaceID == id { pageBehindTabs = nil }
+        allTabs.removeAll { $0.spaceID == id }
+        spaces.removeAll { $0.id == id }
+        selections[id] = nil
+        saveSpaces()
+        sessionChanged()
+    }
+
+    /// Puts a tab in another space, where it stays the showing tab.
+    func move(_ tab: WebTab, to id: UUID) {
+        guard let from = spaces.first(where: { $0.id == tab.spaceID }), let to = spaces.first(where: { $0.id == id }), from.id != to.id
+        else { return }
+        if from.profileID != to.profileID { tab.unload() }
+        let selected = selectedID == tab.id
+        tab.spaceID = id
+        if selected {
+            // The space it leaves goes back to the tab used before it.
+            selectedID = tabs.max { $0.lastActive < $1.lastActive }?.id
+            select(tab)
+        }
+        sessionChanged()
+    }
+
+    // MARK: Profiles
+
+    func profileID(of tab: WebTab) -> UUID {
+        spaces.first { $0.id == tab.spaceID }?.profileID ?? settings.profileID
+    }
+
+    /// Where a tab's cookies, sign-ins and site storage live: the first profile's are the app's own, every
+    /// other one has a store to itself.
+    func dataStore(for tab: WebTab) -> WKWebsiteDataStore {
+        let profile = profileID(of: tab)
+        return profile == settings.profileID ? .default() : WKWebsiteDataStore(forIdentifier: profile)
+    }
+
+    /// Whether a profile can go: not the first one, nor one a space is on.
+    func canDelete(_ profile: Profile) -> Bool {
+        profile.id != settings.profileID && !spaces.contains { $0.profileID == profile.id }
+    }
+
+    func askToDelete(_ profile: Profile) async {
+        guard canDelete(profile), await PromptPresenter.present(Prompt(
+            symbol: "person.crop.circle.badge.xmark", title: "Delete the “\(profile.name)” profile?",
+            message: "Its cookies, sign-ins and history are deleted. This can’t be undone.", confirmTitle: "Delete", destructive: true)),
+            canDelete(profile) else { return }
+        profiles.removeAll { $0.id == profile.id }
+        saveSpaces()
+        HistoryStore.shared.clear(profileID: profile.id)
+        try? await WKWebsiteDataStore.remove(forIdentifier: profile.id)
+    }
+
     // MARK: The tab view
+
+    /// There's nothing in the tab view to look at or go to.
+    var hasNoTabsToShow: Bool { tabs.isEmpty && spaces.count == 1 }
 
     func showTabs() {
         guard !showsTabs, let tabSwitcher else { return }
-        guard !tabs.isEmpty else {
+        guard !hasNoTabsToShow else {
             Haptics.refuse()
             refusedTabs += 1
             return
         }
         Haptics.tap()
+        pageBehindTabs = selectedTab
         showsTabs = true
         barPanel?.fadeIfFalling()
         tabSwitcher.open()
@@ -243,7 +437,10 @@ final class Browser {
     }
 
     /// Told by the tab view as it starts closing.
-    func tabsClosed() { showsTabs = false }
+    func tabsClosed() {
+        showsTabs = false
+        pageBehindTabs = nil
+    }
 
     /// Slides the bar away or back, from wherever it is.
     func setBarCollapsed(_ collapsed: Bool) {
@@ -303,7 +500,7 @@ final class Browser {
 
     func refreshRecentSearches() {
         let visits = settings.saveHistory
-            ? HistoryStore.shared.browse(HistoryStore.Filter(), offset: 0, limit: 80, profileID: settings.profileID).items
+            ? HistoryStore.shared.browse(HistoryStore.Filter(), offset: 0, limit: 80, profileID: space.profileID).items
             : []
         let found = SuggestionList.recentSearches(in: visits, limit: 6)
         if found != recentSearches { recentSearches = found }
