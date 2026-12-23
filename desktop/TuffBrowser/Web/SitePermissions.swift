@@ -190,12 +190,7 @@ final class SitePermissions {
 
     /// The key permissions are kept under for a page's address, or nil for a page that isn't
     /// on the web.
-    static func origin(of url: URL?) -> String? {
-        guard let url, let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https",
-              let host = url.host(percentEncoded: false)?.lowercased(), !host.isEmpty else { return nil }
-        let port = url.port.flatMap { $0 != (scheme == "https" ? 443 : 80) ? ":\($0)" : nil } ?? ""
-        return "\(scheme)://\(host)\(port)"
-    }
+    static func origin(of url: URL?) -> String? { url?.webOrigin }
 
     /// The key permissions are kept under for a page's or frame's origin.
     static func origin(of origin: WKSecurityOrigin) -> String {

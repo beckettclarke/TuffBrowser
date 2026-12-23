@@ -419,18 +419,7 @@ final class Tab: NSObject, Identifiable {
 
     /// Two addresses for the same page: ignores the #fragment, a trailing slash, "www." and
     /// http vs https.
-    static func samePage(_ a: URL, _ b: URL) -> Bool {
-        func key(_ url: URL) -> String? {
-            guard var parts = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return nil }
-            parts.fragment = nil
-            if parts.scheme?.lowercased() == "http" { parts.scheme = "https" }
-            if let host = parts.host?.lowercased() { parts.host = host.hasPrefix("www.") ? String(host.dropFirst(4)) : host }
-            while parts.path.count > 1, parts.path.hasSuffix("/") { parts.path.removeLast() }
-            if parts.path == "/" { parts.path = "" }
-            return parts.string
-        }
-        return key(a) ?? a.absoluteString == key(b) ?? b.absoluteString
-    }
+    static func samePage(_ a: URL, _ b: URL) -> Bool { a.isSamePage(as: b) }
 
     /// Takes a pinned tab back to the page it was pinned on.
     func returnHome() {

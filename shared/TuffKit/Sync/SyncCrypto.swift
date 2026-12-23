@@ -35,6 +35,22 @@ enum SyncGUID {
     static func make() -> String { Data.secureRandom(9).base64URL }
 }
 
+/// IDs for new things to sync, so that both stores call a thing by the same one even when they come
+/// across it at the same moment.
+enum SyncIDs {
+    private static let lock = NSLock()
+    private static var made: [String: String] = [:]
+
+    static func id(for key: String, make: () -> String) -> String {
+        lock.withLock {
+            if let id = made[key] { return id }
+            let id = make()
+            made[key] = id
+            return id
+        }
+    }
+}
+
 // MARK: - Records
 
 /// An encryption key and an HMAC key: the account's sync key (which only opens crypto/keys), or
