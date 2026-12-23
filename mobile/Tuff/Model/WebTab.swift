@@ -350,6 +350,8 @@ private final class WebTabHandler: NSObject, WKNavigationDelegate, WKUIDelegate 
     }
 
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        pageDialogs = 0
+        pageDialogsBlocked = false
         tab?.committed(webView)
     }
 
@@ -378,6 +380,62 @@ private final class WebTabHandler: NSObject, WKNavigationDelegate, WKUIDelegate 
     func webViewDidClose(_ webView: WKWebView) {
         guard let tab, let browser = tab.browser else { return }
         browser.close(tab)
+    }
+
+    // MARK: The page's own dialogs
+
+    /// How many cards this page has shown, and whether the user has had enough of them.
+    private var pageDialogs = 0
+    private var pageDialogsBlocked = false
+
+    func webView(_ webView: WKWebView, runJavaScriptAlertPanelWithMessage message: String,
+                 initiatedByFrame frame: WKFrameInfo) async {
+        _ = await ask(message, from: frame, cancel: nil)
+    }
+
+    func webView(_ webView: WKWebView, runJavaScriptConfirmPanelWithMessage message: String,
+                 initiatedByFrame frame: WKFrameInfo) async -> Bool {
+        await ask(message, from: frame)?.confirmed ?? false
+    }
+
+    func webView(_ webView: WKWebView, runJavaScriptTextInputPanelWithPrompt prompt: String, defaultText: String?,
+                 initiatedByFrame frame: WKFrameInfo) async -> String? {
+        let result = await ask(prompt, from: frame, fields: [Prompt.Field(placeholder: "", text: defaultText ?? "")])
+        return result?.confirmed == true ? result?.fields.first ?? "" : nil
+    }
+
+    /// A page's question, on Tuff's card. One in the background can't ask (nil, as if cancelled): it would
+    /// look like the showing page's.
+    private func ask(_ message: String, from frame: WKFrameInfo, cancel: String? = "Cancel",
+                     fields: [Prompt.Field] = []) async -> PromptResult? {
+        guard let tab, let browser = tab.browser, browser.selectedID == tab.id, !browser.showsTabs, !pageDialogsBlocked else { return nil }
+        pageDialogs += 1
+        // Who's asking comes from WebKit, never from the page.
+        let host = frame.securityOrigin.host
+        let result = await PromptPresenter.ask(Prompt(
+            icon: Favicons.shared.icon(for: tab.url), symbol: "globe",
+            title: host.isEmpty ? "This page says" : "\(host) says", message: message, confirmTitle: "OK", cancelTitle: cancel,
+            fields: fields, checkbox: pageDialogs > 1 ? "Don’t let this page ask again" : nil))
+        if result.checked { pageDialogsBlocked = true }
+        return result
+    }
+
+    func webView(_ webView: WKWebView, respondTo challenge: URLAuthenticationChallenge)
+        async -> (URLSession.AuthChallengeDisposition, URLCredential?) {
+        let space = challenge.protectionSpace
+        let methods = [NSURLAuthenticationMethodHTTPBasic, NSURLAuthenticationMethodHTTPDigest, NSURLAuthenticationMethodNTLM]
+        guard methods.contains(space.authenticationMethod), let tab, tab.browser?.selectedID == tab.id
+        else { return (.performDefaultHandling, nil) }
+        let result = await PromptPresenter.ask(Prompt(
+            symbol: "lock.fill", title: "Sign in to \(space.host)",
+            message: challenge.previousFailureCount > 0 ? "That username or password didn’t work. Try again." : space.realm,
+            note: space.receivesCredentialSecurely ? nil
+                : "This connection isn’t secure, so your password could be seen by others on the network.",
+            confirmTitle: "Sign In",
+            fields: [Prompt.Field(placeholder: "Username", text: challenge.proposedCredential?.user ?? ""),
+                     Prompt.Field(placeholder: "Password", secure: true)]))
+        guard result.confirmed else { return (.cancelAuthenticationChallenge, nil) }
+        return (.useCredential, URLCredential(user: result.fields[0], password: result.fields[1], persistence: .forSession))
     }
 }
 
