@@ -402,38 +402,6 @@ struct AdvancedSettings: Codable, Equatable {
     }
 }
 
-/// What a page's card shows before the page has drawn anything (a tab just opened or woken),
-/// in place of WebKit's blank white.
-enum LoadingBackdrop: String, Codable, CaseIterable, Identifiable {
-    /// WebKit's own empty page, as before: white, or dark grey in dark mode.
-    case blank
-    /// The window shows through, as on the New Tab page.
-    case clear
-    /// A colour the user picks (`Theme.loadingColorHex`).
-    case color
-    /// Tuff's mark, as on the New Tab page, with a glowing stretch of light running round its edge.
-    case logoGlow
-    /// Tuff's mark with a wide band of colour sweeping through it, like a skeleton loader.
-    case logoShimmer
-    /// Tuff's mark filling from the bottom as the page loads.
-    case logoFill
-    /// Tuff's mark slowly brightening and dimming.
-    case logoBreathe
-    var id: String { rawValue }
-    var label: String {
-        switch self {
-        case .blank: "Blank"
-        case .clear: "Transparent"
-        case .color: "Colour"
-        case .logoGlow: "Glow"
-        case .logoShimmer: "Shimmer"
-        case .logoFill: "Fill"
-        case .logoBreathe: "Breathe"
-        }
-    }
-    var showsLogo: Bool { self == .logoGlow || self == .logoShimmer || self == .logoFill || self == .logoBreathe }
-}
-
 struct Theme: Codable, Equatable {
     var style: BackgroundStyle = .glass
     /// Window tint when "space colours" is off.
