@@ -1,0 +1,78 @@
+import XCTest
+@testable import Tuff
+
+/// Requests as the Windows app sends them, answered as it reads them.
+@MainActor
+final class ProtocolTests: XCTestCase {
+    private let profile = UUID().uuidString
+
+    private func ask(_ method: String, _ params: [String: Any] = [:]) async throws -> Any {
+        // Through JSON, as the pipe does it.
+        let sent = try JSONSerialization.jsonObject(with: JSONSerialization.data(withJSONObject: params)) as! [String: Any]
+        let answer = await CoreServer.answer(method, Params(values: sent))
+        XCTAssertTrue(JSONSerialization.isValidJSONObject(answer), method)
+        if let error = answer["error"] { throw CoreError("\(error)") }
+        return answer["result"]!
+    }
+
+    func testUnknownMethodsAndMissingParametersAreErrors() async {
+        let unknown = await CoreServer.answer("no.such", Params(values: [:]))
+        XCTAssertNotNil(unknown["error"])
+        let missing = await CoreServer.answer("history.record", Params(values: ["url": "https://example.com"]))
+        XCTAssertNotNil(missing["error"])
+    }
+
+    func testAddressesAndSearches() async throws {
+        let site = try await ask("search.resolve", ["text": "example.com", "engine": "google"]) as? String
+        XCTAssertEqual(site, "https://example.com")
+        let search = try await ask("search.resolve", ["text": "tuff browser", "engine": "duckduckgo"]) as? String
+        XCTAssertEqual(search, "https://duckduckgo.com/?q=tuff%20browser")
+        let bang = try await ask("search.resolve", ["text": "!w swift", "engine": "google"]) as? String
+        XCTAssertEqual(bang.flatMap(URL.init(string:))?.host?.hasSuffix("wikipedia.org"), true, bang ?? "")
+    }
+
+    func testVisitedPagesAreSuggestedAndCompleted() async throws {
+        for _ in 0..<3 {
+            _ = try await ask("history.record", ["url": "https://www.tuff-suggestions.example/page", "title": "A page to find", "profile": profile])
+        }
+        let found = try await ask("search.suggest", ["text": "page to f", "engine": "google", "profile": profile]) as! [String: Any]
+        let items = found["items"] as! [[String: Any]]
+        XCTAssertEqual(items.first?["kind"] as? String, "search")
+        XCTAssertTrue(items.contains { $0["url"] as? String == "https://www.tuff-suggestions.example/page" }, "\(items)")
+        let typed = try await ask("search.suggest", ["text": "tuff-sugg", "engine": "google", "profile": profile]) as! [String: Any]
+        XCTAssertEqual(typed["completion"] as? String, "tuff-suggestions.example")
+        // Another profile's history stays its own.
+        let other = try await ask("search.suggest", ["text": "page to f", "engine": "google", "profile": UUID().uuidString]) as! [String: Any]
+        XCTAssertEqual((other["items"] as! [[String: Any]]).count, 1)
+        _ = try await ask("history.clear", ["profile": profile])
+    }
+
+    func testSumsAreAnswered() async throws {
+        let found = try await ask("search.suggest", ["text": "12*7.5", "engine": "google", "profile": profile]) as! [String: Any]
+        XCTAssertEqual((found["items"] as? [[String: Any]])?.first?["value"] as? String, "90")
+    }
+
+    func testPasswordsOnlyFillTheirOwnSite() async throws {
+        let saved = try await ask("passwords.save", ["origin": "https://login.example.com", "username": "me", "password": "s3cret"]) as! [String: Any]
+        defer { PasswordStore.shared.remove(UUID(uuidString: saved["id"] as! String)!) }
+        XCTAssertNil(saved["password"])
+        let filled = try await ask("passwords.fill", ["id": saved["id"]!, "origin": "https://login.example.com"]) as! [String: Any]
+        XCTAssertEqual(filled["password"] as? String, "s3cret")
+        do {
+            _ = try await ask("passwords.fill", ["id": saved["id"]!, "origin": "https://evil.example"])
+            XCTFail("It was filled into another site")
+        } catch {}
+    }
+
+    func testSidebarSurvivesThePipe() throws {
+        let tab = SidebarSnapshot.Tab(id: UUID(), url: "https://example.com", title: "Example", customTitle: "Mine")
+        let inner = SidebarSnapshot.Folder(id: UUID(), name: "Inner", icon: "star.fill", color: "blue", items: [.tab(tab)])
+        let profile = SidebarSnapshot.Profile(id: UUID(), name: "Me", icon: "person", favorites: [tab])
+        let sidebar = SidebarSnapshot(profiles: [profile], spaces: [
+            .init(id: UUID(), name: "Home", icon: "house.fill", colorHex: "#111827", profile: profile.id,
+                  pinned: [.folder(.init(id: UUID(), name: "Outer", items: [.folder(inner), .tab(tab)]))], tabs: [tab]),
+        ])
+        let sent = try JSONSerialization.data(withJSONObject: SidebarJSON.object(sidebar))
+        XCTAssertEqual(SidebarJSON.snapshot(try JSONSerialization.jsonObject(with: sent) as! [String: Any]), sidebar)
+    }
+}
