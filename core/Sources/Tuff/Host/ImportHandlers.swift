@@ -67,7 +67,7 @@ extension CoreHandlers {
             answer["cookies"] = cookies.map { c in
                 ["name": c.name, "value": c.value, "domain": c.domain, "path": c.path.isEmpty ? "/" : c.path, "expires": json(c.expires?.timeIntervalSince1970),
                  "secure": c.isSecure, "httpOnly": c.isHTTPOnly,
-                 "sameSite": c.sameSite == .sameSiteStrict ? "strict" : c.sameSite == .sameSiteLax ? "lax" : ""] as [String: Any]
+                 "sameSite": c.sameSite?.rawValue ?? ""] as [String: Any]
             }
         }
         if let open = bundle.openTabs {

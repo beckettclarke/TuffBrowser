@@ -21,6 +21,23 @@ extension BrowserSource {
     var bundledIcon: NSImage? { NSImage(named: "Browser-\(familyID)") }
 }
 
+extension ImportedCookie {
+    var httpCookie: HTTPCookie? {
+        guard !name.isEmpty, !domain.isEmpty else { return nil }
+        var props: [HTTPCookiePropertyKey: Any] = [
+            .name: name,
+            .value: value,
+            .domain: domain,
+            .path: path.isEmpty ? "/" : path,
+        ]
+        if let expires { props[.expires] = expires } else { props[.discard] = "TRUE" }
+        if isSecure { props[.secure] = "TRUE" }
+        if isHTTPOnly { props[HTTPCookiePropertyKey("HttpOnly")] = "TRUE" }
+        if let sameSite { props[.sameSitePolicy] = sameSite == .lax ? HTTPCookieStringPolicy.sameSiteLax : .sameSiteStrict }
+        return HTTPCookie(properties: props)
+    }
+}
+
 extension BrowserImporter {
     /// Where an import goes, decided when it starts: reading can take a while (and wait on a
     /// Keychain or Primary Password prompt), and switching profile or space meanwhile mustn't

@@ -92,7 +92,7 @@ extension BrowserImporter {
             cookies.append(ImportedCookie(
                 name: row.text(1), value: value, domain: host, path: row.text(4),
                 expires: expires, isSecure: row.int(6) != 0, isHTTPOnly: row.int(7) != 0,
-                sameSite: row.int(8) == 1 ? .sameSiteLax : row.int(8) == 2 ? .sameSiteStrict : nil
+                sameSite: row.int(8) == 1 ? .lax : row.int(8) == 2 ? .strict : nil
             ))
         }
         if cookies.isEmpty, undecryptable > 0 { throw ImportProblem.unreadable(ChromiumKey.wrongKey) }

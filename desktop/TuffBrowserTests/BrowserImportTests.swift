@@ -84,7 +84,7 @@ final class BrowserImportTests: XCTestCase {
         let cookies = try BrowserImporter.chromiumCookies(folder, key: key)
         XCTAssertEqual(cookies.map(\.name), ["sid", "plain"])
         XCTAssertEqual(cookies.first?.value, "session-token")
-        XCTAssertEqual(cookies.first?.sameSite, .sameSiteLax)
+        XCTAssertEqual(cookies.first?.sameSite, .lax)
         XCTAssertTrue(cookies.first?.isHTTPOnly == true && cookies.first?.isSecure == true)
         XCTAssertNil(cookies.last?.expires, "no expiry date is a session cookie")
     }

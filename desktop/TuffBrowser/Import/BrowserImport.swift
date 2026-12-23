@@ -2,9 +2,6 @@
 import Compression
 #endif
 import Foundation
-#if canImport(FoundationNetworking)
-import FoundationNetworking
-#endif
 import SQLite3
 
 // Brings history, bookmarks, passwords, cookies, addresses, cards and spaces over from other
@@ -203,22 +200,9 @@ struct ImportedCookie {
     var expires: Date?
     var isSecure: Bool
     var isHTTPOnly: Bool
-    var sameSite: HTTPCookieStringPolicy?
+    var sameSite: SameSite?
 
-    var httpCookie: HTTPCookie? {
-        guard !name.isEmpty, !domain.isEmpty else { return nil }
-        var props: [HTTPCookiePropertyKey: Any] = [
-            .name: name,
-            .value: value,
-            .domain: domain,
-            .path: path.isEmpty ? "/" : path,
-        ]
-        if let expires { props[.expires] = expires } else { props[.discard] = "TRUE" }
-        if isSecure { props[.secure] = "TRUE" }
-        if isHTTPOnly { props[HTTPCookiePropertyKey("HttpOnly")] = "TRUE" }
-        if let sameSite { props[.sameSitePolicy] = sameSite }
-        return HTTPCookie(properties: props)
-    }
+    enum SameSite: String { case lax, strict }
 }
 
 /// Everything read from one browser profile. A kind that couldn't be read is nil and has its
@@ -1011,9 +995,9 @@ enum BrowserImporter {
             } else {
                 expires = nil
             }
-            let sameSite: HTTPCookieStringPolicy? = switch sameSiteRaw {
-            case 1: .sameSiteLax
-            case 2: .sameSiteStrict
+            let sameSite: ImportedCookie.SameSite? = switch sameSiteRaw {
+            case 1: .lax
+            case 2: .strict
             default: nil
             }
             out.append(ImportedCookie(
