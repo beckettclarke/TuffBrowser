@@ -19,8 +19,9 @@ final class TabSwitcherTests: XCTestCase {
         window.rootViewController = UIHostingController(rootView: RootView(onStatusBarChange: { _ in }).environment(browser))
         window.makeKeyAndVisible()
         defer { window.isHidden = true }
-        for (name, color) in [("One", "gold"), ("Two", "pink"), ("Three", "white"), ("Four", "teal")] {
+        for (index, (name, color)) in [("One", "gold"), ("Two", "pink"), ("Three", "white"), ("Four", "teal")].enumerated() {
             browser.newTab(url: page(name, color))
+            XCTAssertEqual(browser.recentTabs.count, min(index, 2), "the tabs button never shows the showing tab")
             try await Task.sleep(for: .seconds(0.7))
         }
         let switcher = try XCTUnwrap(browser.tabSwitcher)

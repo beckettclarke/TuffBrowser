@@ -57,6 +57,8 @@ final class TabSwitcherController: UIViewController {
     private lazy var barSurface = host(BarShade())
     private lazy var barRow = host(BarRow(tabsSlot: false))
     private lazy var pictures = host(TabsButton())
+    /// The blank picture behind a lone tab's in the tabs button, which stays there as that one flies out.
+    private lazy var blank = host(TabPlaceholder(front: false))
     private lazy var controls = host(SwitcherControls())
 
     private(set) var cards: [TabCard] = []
@@ -104,6 +106,9 @@ final class TabSwitcherController: UIViewController {
         barRow.accessibilityElementsHidden = true
         pictures.isUserInteractionEnabled = false
         pictures.accessibilityElementsHidden = true
+        blank.isUserInteractionEnabled = false
+        blank.accessibilityElementsHidden = true
+        blank.alpha = 0
         controls.overrideUserInterfaceStyle = .dark
         for piece in [barRow, pictures, controls] { stage.addSubview(piece) }
     }
@@ -189,6 +194,8 @@ final class TabSwitcherController: UIViewController {
         controls.frame = row
         pictures.bounds.size = CGSize(width: 60, height: BarMetrics.height)
         pictures.center = CGPoint(x: 52, y: row.midY)
+        blank.bounds.size = pictures.bounds.size
+        blank.center = pictures.center
     }
 
     private func sizeScroller(front: CGFloat) {
@@ -253,13 +260,15 @@ final class TabSwitcherController: UIViewController {
             glass.isClear = !barShown
             deck.addSubview(glass)
             deck.addSubview(barSurface)
+            deck.addSubview(blank)
+            blank.alpha = barShown && ranked.count == 1 ? 1 : 0
             for (index, card) in ranked.enumerated() {
                 card.place(picture(ranked.count - 1 - index))
                 deck.addSubview(card)
             }
             for piece in [barSurface, barRow] { piece.alpha = barShown ? 1 : 0 }
             controls.alpha = 0
-            // The cards stand in for them; a lone tab's picture is of the page itself, and only fades.
+            // The cards stand in for them; with no other tabs they're both blank, and only fade.
             pictures.transform = .identity
             pictures.alpha = barShown && ranked.isEmpty ? 1 : 0
             stage.layoutIfNeeded()
@@ -273,6 +282,7 @@ final class TabSwitcherController: UIViewController {
                 glass.isClear = true
                 for piece in [barSurface, barRow] { piece.alpha = 0 }
                 pictures.alpha = 0
+                blank.alpha = 0
                 controls.alpha = 1
                 stage.alpha = 0
             }
@@ -288,6 +298,7 @@ final class TabSwitcherController: UIViewController {
                 self.glass.isClear = true
                 for piece in [self.barSurface, self.barRow] { piece.alpha = 0 }
                 self.pictures.alpha = 0
+                self.blank.alpha = 0
                 self.controls.alpha = 1
             }
         }

@@ -211,11 +211,9 @@ final class Browser {
         sessionChanged()
     }
 
-    /// The tabs the tabs button shows: the last two used besides the showing one, the latest first. With
-    /// no others, the showing one.
+    /// The tabs the tabs button shows: the last two used besides the showing one, the latest first.
     var recentTabs: [WebTab] {
-        let others = tabs.filter { $0.id != selectedID }.sorted { $0.lastActive > $1.lastActive }
-        return others.isEmpty ? tabs : Array(others.prefix(2))
+        Array(tabs.filter { $0.id != selectedID }.sorted { $0.lastActive > $1.lastActive }.prefix(2))
     }
 
     // MARK: The tab view

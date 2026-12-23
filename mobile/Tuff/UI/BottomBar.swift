@@ -332,11 +332,9 @@ struct TabsButton: View {
         } label: {
             ZStack {
                 let recent = Array(browser.recentTabs.reversed())
-                if recent.isEmpty {
-                    ForEach([false, true], id: \.self) { front in
-                        TabPlaceholder(front: front).fanned(front: front)
-                    }
-                }
+                // Always two: blank ones stand in for tabs there aren't.
+                if recent.count < 2 { TabPlaceholder(front: false) }
+                if recent.isEmpty { TabPlaceholder(front: true) }
                 ForEach(Array(recent.enumerated()), id: \.element.id) { index, tab in
                     let front = index == recent.count - 1
                     TabThumbnail(tab: tab)
@@ -366,8 +364,8 @@ private extension View {
     }
 }
 
-/// Stands in for a tab in the tabs button when there are none.
-private struct TabPlaceholder: View {
+/// Stands in for a tab in the tabs button when there aren't two to show.
+struct TabPlaceholder: View {
     let front: Bool
 
     var body: some View {
@@ -377,6 +375,7 @@ private struct TabPlaceholder: View {
             .overlay(shape.strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.75))
             .frame(width: TabsButton.picture.width, height: TabsButton.picture.height)
             .shadow(color: .black.opacity(0.18), radius: 1.5, y: 1)
+            .fanned(front: front)
     }
 }
 
