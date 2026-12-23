@@ -41,8 +41,8 @@ desktop app. Until then the Agent find chip says *Coming soon*.
     to quick access.
   - Desktop site, zoom − / +.
   - Adblock and Block Trackers switches, for this site only (app-wide ones are in Settings).
-- Tab view: each space is a page to swipe between; pinned tabs and favourites on top, open tabs in a
-  grid, space picker at the bottom. Each space belongs to a profile.
+- Tab view: each space is a page to swipe between; pinned tabs and favourites on top, open tabs as
+  a row of overlapping cards (built), space picker at the bottom. Each space belongs to a profile.
 - Old unpinned tabs archive themselves, on a mobile-only setting with a shorter default than desktop.
 - Long-press on a link or image: the native iOS menu with a preview.
 

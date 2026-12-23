@@ -330,6 +330,7 @@ final class BarPanelController: UIViewController {
             }
             if stage.isHidden { placeAll() }
             stage.isHidden = false
+            stage.alpha = 1
             browser.bottomBar?.isCovered = true
             stage.layoutIfNeeded()
         }
@@ -387,6 +388,12 @@ final class BarPanelController: UIViewController {
             self.stage.isHidden = true
             completion()
         }
+    }
+
+    /// The tab view is opening while the panel still falls: it gets out of the way.
+    func fadeIfFalling() {
+        guard !isUp, !stage.isHidden else { return }
+        UIView.animate(withDuration: 0.12, delay: 0, options: .beginFromCurrentState) { self.stage.alpha = 0 }
     }
 
     private func animate(_ duration: TimeInterval, delay: TimeInterval = 0, _ changes: @escaping () -> Void,
@@ -460,7 +467,7 @@ final class BarPanelController: UIViewController {
             browser.openSearch()
         case .tabs:
             Haptics.tap()
-            showTabs(browser)
+            browser.showTabs()
         case .menu where browser.selectedTab?.url != nil:
             Haptics.tap()
             browser.openPageMenu()
@@ -559,8 +566,7 @@ private final class PageCrop: UIView {
     override init(frame: CGRect) {
         super.init(frame: frame)
         layer.borderWidth = Self.border
-        // A blue near-black: pure black was a hard cut against the page and the glass.
-        layer.borderColor = UIColor(red: 0.08, green: 0.075, blue: 0.125, alpha: 1).cgColor
+        layer.borderColor = PanelGlass.surround.cgColor
         layer.cornerCurve = .continuous
     }
 

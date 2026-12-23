@@ -45,8 +45,10 @@ final class Browser {
     /// Searches from history, newest first, shown before anything is typed. Worked out after pages
     /// load rather than as the panel opens, so opening it does nothing that could stall its animation.
     private(set) var recentSearches: [String] = []
-    var showsTabs = false
-    /// The bottom bar is tucked away while the page scrolls down.
+    /// The tab view is up, or on its way there.
+    private(set) var showsTabs = false
+    /// What draws and moves the tab view.
+    @ObservationIgnored weak var tabSwitcher: TabSwitcherController?
     /// The bottom bar is all the way down, tucked away. Set by the bar as it gets there or leaves for
     /// it; everyone else calls `setBarCollapsed`.
     var barCollapsed = false
@@ -146,6 +148,7 @@ final class Browser {
             tabs.append(tab)
         }
         if select { self.select(tab) }
+        tabSwitcher?.tabsChanged()
         sessionChanged()
     }
 
@@ -174,14 +177,46 @@ final class Browser {
             // The most recently used of the rest, as Safari does.
             selectedID = tabs.max { $0.lastActive < $1.lastActive }?.id
         }
+        tabSwitcher?.tabsChanged()
         sessionChanged()
     }
 
     func closeAll() {
         tabs.removeAll()
         selectedID = nil
+        tabSwitcher?.tabsChanged()
         sessionChanged()
     }
+
+    /// The tabs the tabs button shows: the last two used besides the showing one, the latest first. With
+    /// no others, the showing one.
+    var recentTabs: [WebTab] {
+        let others = tabs.filter { $0.id != selectedID }.sorted { $0.lastActive > $1.lastActive }
+        return others.isEmpty ? tabs : Array(others.prefix(2))
+    }
+
+    // MARK: The tab view
+
+    func showTabs() {
+        guard !showsTabs, let tabSwitcher else { return }
+        showsTabs = true
+        barPanel?.fadeIfFalling()
+        tabSwitcher.open()
+        // Behind it: the bar is there again when the tab view closes.
+        setBarCollapsed(false)
+    }
+
+    /// Back to the page that was showing.
+    func hideTabs() { tabSwitcher?.close() }
+
+    /// + in the tab view: back to the page, and the search over it, in one go.
+    func searchFromTabs() {
+        tabSwitcher?.close(searching: true)
+        openSearch()
+    }
+
+    /// Told by the tab view as it starts closing.
+    func tabsClosed() { showsTabs = false }
 
     /// Slides the bar away or back, from wherever it is.
     func setBarCollapsed(_ collapsed: Bool) {

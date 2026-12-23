@@ -29,8 +29,12 @@ struct RootView: View {
     }
 
     var body: some View {
-        @Bindable var browser = browser
         main
+        .overlay {
+            TabSwitcherView(browser: browser, statusBarHeight: statusBarHeight)
+                .ignoresSafeArea()
+                .allowsHitTesting(browser.showsTabs)
+        }
         .overlay {
             // Over everything, keyboard and all; it hides itself while the bar is down. The page's
             // crop into a card behind the search is its work too.
@@ -43,9 +47,6 @@ struct RootView: View {
             if let color { lastStripColor = color }
         }
         .onChange(of: lightStatusBarIcons, initial: true) { _, light in onStatusBarChange(light) }
-        .fullScreenCover(isPresented: $browser.showsTabs) {
-            TabGrid()
-        }
     }
 
     /// The page and the bar under it.
@@ -83,9 +84,9 @@ struct RootView: View {
         }
     }
 
-    /// Light over the black around the page's card, and over a dark strip.
+    /// Light over the black around the page's card and in the tab view, and over a dark strip.
     private var lightStatusBarIcons: Bool {
-        if browser.searchShown { return true }
+        if browser.searchShown || browser.showsTabs { return true }
         let color = statusBarColor.resolve(in: environment)
         // Perceived brightness, of the gamma-encoded components.
         return 0.299 * color.red + 0.587 * color.green + 0.114 * color.blue < 0.5

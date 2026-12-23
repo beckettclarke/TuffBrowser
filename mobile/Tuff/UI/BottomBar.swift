@@ -163,8 +163,7 @@ private struct BarStrip: View {
     @Environment(Browser.self) private var browser
 
     var body: some View {
-        PanelGlass.barShade
-            .overlay(alignment: .top) { BarEdge() }
+        BarShade()
             .contentShape(Rectangle())
             .onTapGesture {
                 guard browser.barCollapsed else { return }
@@ -176,6 +175,14 @@ private struct BarStrip: View {
             .accessibilityLabel("Show Toolbar")
             .accessibilityAddTraits(.isButton)
             .accessibilityHidden(!browser.barCollapsed)
+    }
+}
+
+/// What the bar has over its glass, besides the buttons.
+struct BarShade: View {
+    var body: some View {
+        PanelGlass.barShade
+            .overlay(alignment: .top) { BarEdge() }
     }
 }
 
@@ -204,7 +211,7 @@ private struct BarSwipes: ViewModifier {
                     }
                 } else if dy < -50, abs(dy) > abs(dx) {
                     Haptics.tap()
-                    showTabs(browser)
+                    browser.showTabs()
                 }
             }
     }
@@ -221,23 +228,18 @@ private extension View {
     func barSwipes() -> some View { modifier(BarSwipes()) }
 }
 
-/// Opens the tab view, after taking a fresh picture of the showing page for it.
-@MainActor
-func showTabs(_ browser: Browser) {
-    Task {
-        await browser.selectedTab?.takeSnapshot()
-        browser.showsTabs = true
-    }
-}
-
 /// The bar's buttons: tabs, + and ^. The panel carries a copy of the row (`plusSlot: false`:
-/// it draws its own +) up with it as it opens, fading.
+/// it draws its own +) up with it as it opens, fading. The tab view fades one
+/// too (`tabsSlot: false`: its cards come out of the tabs button).
 struct BarRow: View {
     var plusSlot = true
+    var tabsSlot = true
 
     var body: some View {
         HStack(spacing: 0) {
-            TabsButton()
+            Group {
+                if tabsSlot { TabsButton() } else { Color.clear }
+            }
                 .frame(maxWidth: .infinity, alignment: .leading)
             if plusSlot {
                 NewSearchButton()
@@ -284,17 +286,54 @@ private struct ProgressLine: View {
     }
 }
 
-/// The tabs button: the two most recent tabs' pictures, fanned out.
-private struct TabsButton: View {
+/// The bar's buttons in the tab view: + where it always is, and ^ turned round, back to the page.
+struct SwitcherControls: View {
+    @Environment(Browser.self) private var browser
+
+    var body: some View {
+        HStack(spacing: 0) {
+            Color.clear.frame(maxWidth: .infinity)
+            Button {
+                Haptics.tap()
+                browser.searchFromTabs()
+            } label: {
+                Image(systemName: "plus")
+                    .font(.system(size: 20, weight: .medium))
+                    .frame(width: NewSearchButton.size.width, height: NewSearchButton.size.height)
+                    .barControl(in: Capsule())
+            }
+            .accessibilityLabel("New Tab")
+            Button {
+                Haptics.tap()
+                browser.hideTabs()
+            } label: {
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 17, weight: .semibold))
+                    .frame(width: 40, height: 40)
+                    .barControl(in: Circle())
+            }
+            .accessibilityLabel("Back to Page")
+            .frame(maxWidth: .infinity, alignment: .trailing)
+        }
+        .buttonStyle(PressScale())
+        .foregroundStyle(.white)
+        .padding(.horizontal, 22)
+        .frame(height: BarMetrics.height)
+    }
+}
+
+/// The tabs button: the pictures of the two tabs used before the showing one, fanned out. The tab view's
+/// cards fly out of them (`TabSwitcherController.picture`).
+struct TabsButton: View {
     @Environment(Browser.self) private var browser
 
     var body: some View {
         Button {
             Haptics.tap()
-            showTabs(browser)
+            browser.showTabs()
         } label: {
             ZStack {
-                let recent = Array(browser.tabs.sorted { $0.lastActive > $1.lastActive }.prefix(2).reversed())
+                let recent = Array(browser.recentTabs.reversed())
                 if recent.isEmpty {
                     TabThumbnail(tab: nil).rotationEffect(.degrees(-6))
                 }
@@ -312,6 +351,8 @@ private struct TabsButton: View {
         .accessibilityLabel("Tabs")
         .accessibilityValue("\(browser.tabs.count) open")
     }
+
+    static let picture = CGSize(width: 27, height: 36)
 }
 
 /// A tab's picture, small, for the tabs button.
@@ -331,7 +372,7 @@ private struct TabThumbnail: View {
             }
             .clipShape(shape)
             .overlay(shape.strokeBorder(Color.primary.opacity(0.18), lineWidth: 0.75))
-            .frame(width: 27, height: 36)
+            .frame(width: TabsButton.picture.width, height: TabsButton.picture.height)
             .shadow(color: .black.opacity(0.18), radius: 1.5, y: 1)
     }
 }

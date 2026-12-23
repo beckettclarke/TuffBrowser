@@ -1,0 +1,643 @@
+import SwiftUI
+import UIKit
+import WebKit
+
+/// The open tabs as a row of overlapping cards, the most recent on the right. Spaces,
+/// pinned tabs and favourites come in step 3 of mobile/PLAN.md.
+///
+/// Opening, the showing page itself shrinks and slides off to the right, and the tabs button's little
+/// pictures fly up out of the bar and grow into the cards. Picking a card grows it into the page, while
+/// its neighbours slide off to the sides and the bar comes back over it. It opens on the tab used before the
+/// showing one, so two taps go back and forth between two pages.
+///
+/// UIKit animations, for the same reason as `BarPanelController`'s.
+struct TabSwitcherView: UIViewControllerRepresentable {
+    let browser: Browser
+    let statusBarHeight: CGFloat
+
+    func makeUIViewController(context: Context) -> TabSwitcherController {
+        TabSwitcherController(browser: browser)
+    }
+
+    func updateUIViewController(_ controller: TabSwitcherController, context: Context) {
+        controller.statusBarHeight = statusBarHeight
+    }
+}
+
+/// Timings tuned frame by frame; critically damped, like the panel's.
+private enum SwitcherMotion {
+    /// The page shrinking out of the way…
+    static let shrink: TimeInterval = 0.24
+    /// …and the other cards rising out of the bar, a little slower.
+    static let fan: TimeInterval = 0.32
+    /// A card growing into the page.
+    static let grow: TimeInterval = 0.27
+    /// When it has got there, to within a fraction of a point.
+    static let landed: TimeInterval = 0.36
+    /// The card's picture giving way to the page itself.
+    static let handOver: TimeInterval = 0.12
+}
+
+final class TabSwitcherController: UIViewController {
+    private let browser: Browser
+    var statusBarHeight: CGFloat = 0
+
+    /// Everything, hidden while the tab view is closed.
+    private let stage = UIView()
+    private let backdrop = UIView()
+    /// The cards, and the bar's glass among them.
+    private let deck = UIView()
+    private let glass = PanelGlass()
+    private let scroller = UIScrollView()
+    private let closePull = UIPanGestureRecognizer()
+    /// The bar as it is over a page, and what its buttons turn into here.
+    private lazy var barSurface = host(BarShade())
+    private lazy var barRow = host(BarRow(tabsSlot: false))
+    private lazy var pictures = host(TabsButton())
+    private lazy var controls = host(SwitcherControls())
+
+    private(set) var cards: [TabCard] = []
+    private(set) var isOpen = false
+    private var pulledCard: TabCard?
+    private var laidOutSize: CGSize = .zero
+    /// Counts openings and closings, so what one of them left for later knows if it's out of date.
+    private var turn = 0
+    private let fullRate = FullFrameRate()
+
+    init(browser: Browser) {
+        self.browser = browser
+        super.init(nibName: nil, bundle: nil)
+        browser.tabSwitcher = self
+    }
+
+    required init?(coder: NSCoder) { fatalError("not used") }
+
+    // MARK: Building
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        stage.isHidden = true
+        view.addSubview(stage)
+        backdrop.backgroundColor = PanelGlass.surround
+        stage.addSubview(backdrop)
+        stage.addSubview(deck)
+        deck.addSubview(glass)
+        deck.addSubview(barSurface)
+
+        scroller.delegate = self
+        scroller.showsHorizontalScrollIndicator = false
+        scroller.alwaysBounceHorizontal = true
+        scroller.contentInsetAdjustmentBehavior = .never
+        scroller.scrollsToTop = false
+        stage.addSubview(scroller)
+        scroller.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(tapped)))
+        closePull.addTarget(self, action: #selector(pulling))
+        closePull.delegate = self
+        scroller.addGestureRecognizer(closePull)
+        scroller.panGestureRecognizer.require(toFail: closePull)
+
+        barRow.isUserInteractionEnabled = false
+        barRow.accessibilityElementsHidden = true
+        pictures.isUserInteractionEnabled = false
+        pictures.accessibilityElementsHidden = true
+        controls.overrideUserInterfaceStyle = .dark
+        for piece in [barRow, pictures, controls] { stage.addSubview(piece) }
+    }
+
+    private func host<Content: View>(_ content: Content) -> UIView {
+        let controller = UIHostingController(rootView: content.environment(browser))
+        controller.safeAreaRegions = []
+        controller.view.backgroundColor = .clear
+        addChild(controller)
+        controller.didMove(toParent: self)
+        return controller.view
+    }
+
+    // MARK: Placing
+
+    private var barHeight: CGFloat { browser.barHeight ?? BarMetrics.full(safeBottom: view.window?.safeAreaInsets.bottom ?? 0) }
+    private var barTop: CGFloat { view.bounds.height - barHeight }
+
+    /// A page's own size: all of the screen under the status bar.
+    private var pageSize: CGSize { CGSize(width: view.bounds.width, height: max(1, view.bounds.height - statusBarHeight)) }
+
+    /// How big a page is as a card: 0.69 of its size, or what fits (on its side, say).
+    private var cardScale: CGFloat {
+        let room = barTop - statusBarHeight - TabCard.headerHeight - 24
+        return max(0.1, min(0.694, room / pageSize.height))
+    }
+
+    private var cardSize: CGSize { CGSize(width: pageSize.width * cardScale, height: pageSize.height * cardScale) }
+
+    /// How far apart the cards to the right are, and how far a swipe goes per card.
+    private var step: CGFloat { cardSize.width * 0.806 }
+
+    /// Which card is in front, counting between them while scrolling.
+    private var progress: CGFloat { step > 0 ? scroller.contentOffset.x / step : 0 }
+
+    /// Where the card at `index` rests. The one in front sits right of the middle; the ones after it lie
+    /// over it, each a step on; the ones before it bunch up to the left, smaller and darker.
+    private func resting(_ index: Int) -> TabCard.Placement {
+        let size = view.bounds.size, card = cardSize, distance = CGFloat(index) - progress
+        let front = (size.width - card.width) * (cards.count > 1 && size.width < 600 ? 0.68 : 0.5)
+        let behind = max(0, -distance)
+        let x = front + (distance >= 0 ? distance * step : -card.width * 0.366 * (1 - pow(0.3, behind)))
+        let shrink = 1 - 0.022 * min(behind, 3)
+        let middle = (statusBarHeight + barTop + TabCard.headerHeight) / 2
+        return TabCard.Placement(center: CGPoint(x: x + card.width * shrink / 2, y: middle), size: pageSize,
+                                 scale: cardScale * shrink, radius: 22 / cardScale, dim: min(0.6, 0.22 * behind))
+    }
+
+    /// The page, filling the screen, with the strip of its colour under the status bar.
+    private var filling: TabCard.Placement {
+        TabCard.Placement(center: CGPoint(x: view.bounds.midX, y: view.bounds.midY), size: view.bounds.size,
+                          contentTop: statusBarHeight, header: 0)
+    }
+
+    /// One of the tabs button's pictures, the first or second (`TabsButton` draws them there). Those
+    /// further back start from behind the second.
+    private func picture(_ rank: Int) -> TabCard.Placement {
+        let front = rank == 0, scale = TabsButton.picture.width / pageSize.width
+        return TabCard.Placement(center: CGPoint(x: 52 + (front ? 6 : -6), y: barTop + BarMetrics.height / 2 + (front ? -1 : 2)),
+                                 size: CGSize(width: pageSize.width, height: TabsButton.picture.height / scale), scale: scale,
+                                 angle: (front ? 9 : -9) * .pi / 180, radius: 5 / scale, header: 0, alpha: rank < 2 ? 1 : 0)
+    }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        guard laidOutSize != view.bounds.size else { return }
+        let front = progress.rounded()
+        laidOutSize = view.bounds.size
+        placeFixed()
+        guard isOpen else { return }
+        sizeScroller(front: front)
+        placeCards()
+    }
+
+    private func placeFixed() {
+        let size = view.bounds.size
+        stage.frame = view.bounds
+        for piece in [backdrop, deck, scroller] { piece.frame = stage.bounds }
+        glass.frame = CGRect(x: 0, y: barTop, width: size.width, height: barHeight)
+        let row = CGRect(x: 0, y: barTop, width: size.width, height: BarMetrics.height)
+        barSurface.frame = glass.frame
+        barRow.frame = row
+        controls.frame = row
+        pictures.bounds.size = CGSize(width: 60, height: BarMetrics.height)
+        pictures.center = CGPoint(x: 52, y: row.midY)
+    }
+
+    private func sizeScroller(front: CGFloat) {
+        let last = CGFloat(max(0, cards.count - 1))
+        scroller.contentSize = CGSize(width: view.bounds.width + last * step, height: view.bounds.height)
+        scroller.contentOffset = CGPoint(x: min(max(0, front), last) * step, y: 0)
+    }
+
+    private func placeCards() {
+        for (index, card) in cards.enumerated() where card !== pulledCard {
+            card.place(resting(index))
+            card.isFront = abs(CGFloat(index) - progress) < 0.5
+        }
+    }
+
+    // MARK: Opening and closing
+
+    func open() {
+        guard !isOpen, view.window != nil, view.bounds.height > 0 else { return }
+        turn += 1
+        let turn = turn, selected = browser.selectedTab
+        isOpen = true
+        view.window?.endEditing(true)
+        fullRate.run(for: 0.8)
+        // The page's own picture for its card, drawn by the render server: there at once, and sharp.
+        let page = selected?.loadedWebView.flatMap { $0.window == nil ? nil : $0.snapshotView(afterScreenUpdates: false) }
+        let barShown = !browser.barCollapsed
+        UIView.performWithoutAnimation {
+            cards.forEach { $0.removeFromSuperview() }
+            let others = browser.tabs.filter { $0.id != selected?.id }.sorted { $0.lastActive < $1.lastActive }
+            cards = (others + [selected].compactMap { $0 }).map { makeCard($0) }
+            stage.isHidden = false
+            stage.alpha = 1
+            backdrop.alpha = 1
+            placeFixed()
+            // The tab used before this one is in front.
+            sizeScroller(front: CGFloat(selected == nil ? cards.count - 1 : cards.count - 2))
+            // Under the glass of the bar, which the others start from on top of.
+            var ranked = cards
+            if selected != nil, let card = ranked.popLast() {
+                card.show(page)
+                card.place(filling)
+                deck.addSubview(card)
+            }
+            glass.isClear = !barShown
+            deck.addSubview(glass)
+            deck.addSubview(barSurface)
+            for (index, card) in ranked.enumerated() {
+                card.place(picture(ranked.count - 1 - index))
+                deck.addSubview(card)
+            }
+            for piece in [barSurface, barRow] { piece.alpha = barShown ? 1 : 0 }
+            controls.alpha = 0
+            // The cards stand in for them; a lone tab's picture is of the page itself, and only fades.
+            pictures.transform = .identity
+            pictures.alpha = barShown && ranked.isEmpty ? 1 : 0
+            stage.layoutIfNeeded()
+        }
+        stage.accessibilityViewIsModal = true
+        stage.isUserInteractionEnabled = true
+
+        if UIAccessibility.isReduceMotionEnabled {
+            UIView.performWithoutAnimation {
+                placeCards()
+                glass.isClear = true
+                for piece in [barSurface, barRow] { piece.alpha = 0 }
+                pictures.alpha = 0
+                controls.alpha = 1
+                stage.alpha = 0
+            }
+            UIView.animate(withDuration: 0.2) { self.stage.alpha = 1 }
+        } else {
+            let resting = cards.indices.map { self.resting($0) }
+            for (index, card) in cards.enumerated() {
+                card.isFront = abs(CGFloat(index) - progress) < 0.5
+                animate(card.tab === selected ? SwitcherMotion.shrink : SwitcherMotion.fan) { card.place(resting[index]) }
+            }
+            UIView.animate(withDuration: 0.16) {
+                self.glass.isClear = true
+                for piece in [self.barSurface, self.barRow] { piece.alpha = 0 }
+                self.pictures.alpha = 0
+                self.controls.alpha = 1
+            }
+        }
+        // The page goes over the cards before it, where it belongs, once it's clear of them all.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in
+            guard let self, self.turn == turn else { return }
+            self.stackCards()
+        }
+        // For later: the card as it grows back into the page, and the tabs button.
+        Task { await selected?.takeSnapshot() }
+        UIAccessibility.post(notification: .screenChanged, argument: cards.last { $0.isFront })
+    }
+
+    private func stackCards() {
+        for card in cards { deck.bringSubviewToFront(card) }
+    }
+
+    /// Back to a page: `tab`, or without one the page that was showing. With the search on its way up, that
+    /// draws the bar.
+    func close(to tab: WebTab? = nil, searching: Bool = false) {
+        guard isOpen else { return }
+        turn += 1
+        let turn = turn
+        let target = tab ?? browser.selectedTab
+        isOpen = false
+        pulledCard = nil
+        // Stops it where it is.
+        scroller.setContentOffset(scroller.contentOffset, animated: false)
+        stage.accessibilityViewIsModal = false
+        stage.isUserInteractionEnabled = false
+        fullRate.run(for: 0.8)
+
+        guard let chosen = cards.firstIndex(where: { $0.tab === target }), !UIAccessibility.isReduceMotionEnabled else {
+            if let target { browser.select(target) }
+            browser.tabsClosed()
+            UIView.animate(withDuration: 0.2) { self.stage.alpha = 0 } completion: { _ in self.finish(turn) }
+            return
+        }
+        UIView.performWithoutAnimation {
+            stackCards()
+            deck.bringSubviewToFront(glass)
+            deck.bringSubviewToFront(barSurface)
+            pictures.transform = CGAffineTransform(translationX: 0, y: barHeight)
+            pictures.alpha = searching ? 0 : 1
+        }
+        animate(SwitcherMotion.grow) {
+            for (index, card) in self.cards.enumerated() {
+                var place = index == chosen ? self.filling : self.resting(index)
+                if index != chosen {
+                    place.center.x += index < chosen ? -self.view.bounds.width : self.view.bounds.width
+                    place.header = 0
+                }
+                card.place(place)
+            }
+        }
+        UIView.animate(withDuration: 0.18, delay: 0.04) {
+            self.controls.alpha = 0
+            if !searching {
+                self.glass.isClear = false
+                for piece in [self.barSurface, self.barRow] { piece.alpha = 1 }
+            }
+        }
+        if !searching {
+            animate(SwitcherMotion.fan, delay: 0.06) { self.pictures.transform = .identity }
+        }
+        // Handed over before the page is put in place: making a web view holds up the main thread.
+        CATransaction.flush()
+        if let target { browser.select(target) }
+        browser.tabsClosed()
+
+        DispatchQueue.main.asyncAfter(deadline: .now() + SwitcherMotion.landed) { [weak self] in
+            guard let self, self.turn == turn else { return }
+            // Now the page itself is right behind its picture. The bar's copy stands in until that's gone.
+            self.backdrop.alpha = 0
+            for (index, card) in self.cards.enumerated() where index != chosen { card.isHidden = true }
+            if !self.browser.panelOnScreen { self.browser.bottomBar?.isCovered = true }
+            UIView.animate(withDuration: SwitcherMotion.handOver) {
+                self.cards[chosen].alpha = 0
+            } completion: { _ in self.finish(turn) }
+        }
+    }
+
+    private func finish(_ turn: Int) {
+        guard self.turn == turn else { return }
+        stage.isHidden = true
+        cards.forEach { $0.removeFromSuperview() }
+        cards = []
+        if !browser.panelOnScreen { browser.bottomBar?.isCovered = false }
+    }
+
+    private func animate(_ duration: TimeInterval, delay: TimeInterval = 0, _ changes: @escaping () -> Void) {
+        UIView.animate(springDuration: duration, bounce: 0, delay: delay, options: [.allowUserInteraction, .beginFromCurrentState],
+                       animations: changes)
+    }
+
+    // MARK: Tabs coming and going
+
+    private func makeCard(_ tab: WebTab) -> TabCard {
+        let card = TabCard(tab: tab)
+        card.onOpen = { [weak self] in self?.pick(tab) }
+        card.onClose = { [weak self] in self?.closeTab(tab) }
+        return card
+    }
+
+    private func pick(_ tab: WebTab) {
+        Haptics.tap()
+        close(to: tab)
+    }
+
+    private func closeTab(_ tab: WebTab) {
+        Haptics.thud()
+        browser.close(tab)
+    }
+
+    /// The browser's tabs changed: closed from here, or by a page itself.
+    func tabsChanged() {
+        guard isOpen else { return }
+        var front = progress.rounded()
+        for (index, card) in cards.enumerated().reversed() where !browser.tabs.contains(where: { $0 === card.tab }) {
+            cards.remove(at: index)
+            if pulledCard === card { pulledCard = nil }
+            if CGFloat(index) < front { front -= 1 }
+            UIView.animate(withDuration: 0.22, delay: 0, options: [.curveEaseOut, .beginFromCurrentState]) {
+                card.center.y -= card.placement.center.y + self.view.bounds.height / 2
+                card.alpha = 0
+            } completion: { _ in card.removeFromSuperview() }
+        }
+        for tab in browser.tabs where !cards.contains(where: { $0.tab === tab }) {
+            let card = makeCard(tab)
+            cards.append(card)
+            deck.addSubview(card)
+            UIView.performWithoutAnimation { card.place(resting(cards.count - 1)) }
+        }
+        guard !cards.isEmpty else {
+            close()
+            return
+        }
+        fullRate.run(for: 0.8)
+        animate(SwitcherMotion.fan) {
+            self.sizeScroller(front: front)
+            self.placeCards()
+        }
+    }
+
+    // MARK: Touches
+
+    private func card(at point: CGPoint) -> TabCard? {
+        cards.last { $0.contains(point) }
+    }
+
+    @objc private func tapped(_ tap: UITapGestureRecognizer) {
+        let point = tap.location(in: stage)
+        guard let card = card(at: point) else {
+            Haptics.select()
+            close()
+            return
+        }
+        if card.closeButtonContains(point) { closeTab(card.tab) } else { pick(card.tab) }
+    }
+
+    /// A card flicked up is closed, as in the iPhone's app switcher.
+    @objc private func pulling() {
+        switch closePull.state {
+        case .began:
+            let now = closePull.location(in: stage), moved = closePull.translation(in: stage)
+            pulledCard = card(at: CGPoint(x: now.x - moved.x, y: now.y - moved.y))
+        case .changed:
+            guard let card = pulledCard, let index = cards.firstIndex(where: { $0 === card }) else { return }
+            let distance = closePull.translation(in: stage).y
+            var place = resting(index)
+            place.center.y += distance < 0 ? distance : distance * 0.15
+            place.alpha = 1 - 0.5 * min(1, max(0, -distance) / 400)
+            card.place(place)
+        case .ended, .cancelled, .failed:
+            guard let card = pulledCard else { return }
+            pulledCard = nil
+            let distance = closePull.translation(in: stage).y, speed = closePull.velocity(in: stage).y
+            if closePull.state == .ended, distance < 0, distance + speed * 0.2 < -180 {
+                closeTab(card.tab)
+            } else {
+                animate(SwitcherMotion.fan) { self.placeCards() }
+            }
+        default: break
+        }
+    }
+
+    override func accessibilityPerformEscape() -> Bool {
+        guard isOpen else { return false }
+        close()
+        return true
+    }
+}
+
+extension TabSwitcherController: UIScrollViewDelegate, UIGestureRecognizerDelegate {
+    func scrollViewDidScroll(_ scrollView: UIScrollView) {
+        guard isOpen, scrollView.isTracking || scrollView.isDecelerating || scrollView.isDragging else { return }
+        placeCards()
+    }
+
+    /// Always comes to rest with a card in front.
+    func scrollViewWillEndDragging(_ scrollView: UIScrollView, withVelocity velocity: CGPoint,
+                                   targetContentOffset target: UnsafeMutablePointer<CGPoint>) {
+        guard step > 0 else { return }
+        let last = CGFloat(max(0, cards.count - 1))
+        target.pointee.x = min(max(0, (target.pointee.x / step).rounded()), last) * step
+    }
+
+    func gestureRecognizerShouldBegin(_ gesture: UIGestureRecognizer) -> Bool {
+        guard gesture === closePull else { return true }
+        let speed = closePull.velocity(in: view)
+        return speed.y < 0 && abs(speed.y) > abs(speed.x)
+    }
+}
+
+/// One tab: its page's picture, and above that its icon and title. It covers the whole screen, so that its two
+/// parts go under and over other cards together.
+final class TabCard: UIView {
+    static let headerHeight: CGFloat = 30
+
+    /// Where a card is, by its page. The page is always laid out at its full size and scaled down.
+    struct Placement {
+        var center: CGPoint
+        /// How much of the page shows, before scaling.
+        var size: CGSize
+        var scale: CGFloat = 1
+        var angle: CGFloat = 0
+        var radius: CGFloat = 0
+        /// Room above the page for the strip under the status bar.
+        var contentTop: CGFloat = 0
+        var dim: CGFloat = 0
+        var header: CGFloat = 1
+        var alpha: CGFloat = 1
+    }
+
+    let tab: WebTab
+    var onOpen: () -> Void = {}
+    var onClose: () -> Void = {}
+    private(set) var placement = Placement(center: .zero, size: .zero)
+    /// Only the card in front has a close button: the others' are covered.
+    var isFront = false {
+        didSet { if isFront != oldValue { closeButton.alpha = isFront ? 1 : 0 } }
+    }
+
+    private let body = ActivatedView()
+    private let picture = UIImageView()
+    /// Stands in for the picture while there's only this one of the page.
+    private var livePicture: UIView?
+    private let shade = UIView()
+    private let emptyIcon = UIImageView()
+    private let header = UIView()
+    private let icon = UIImageView()
+    private let title = UILabel()
+    private let closeButton = UIImageView(image: UIImage(systemName: "xmark", withConfiguration:
+        UIImage.SymbolConfiguration(pointSize: 11, weight: .bold)))
+
+    init(tab: WebTab) {
+        self.tab = tab
+        super.init(frame: .zero)
+        isUserInteractionEnabled = false
+        body.clipsToBounds = true
+        body.layer.cornerCurve = .continuous
+        body.backgroundColor = tab.topColor ?? .systemBackground
+        addSubview(body)
+        for piece in [emptyIcon, picture, shade] { body.addSubview(piece) }
+        shade.backgroundColor = .black
+        emptyIcon.contentMode = .scaleAspectFit
+        emptyIcon.tintColor = .tertiaryLabel
+
+        addSubview(header)
+        for piece in [icon, title, closeButton] { header.addSubview(piece) }
+        icon.contentMode = .scaleAspectFit
+        icon.tintColor = .white.withAlphaComponent(0.7)
+        icon.clipsToBounds = true
+        icon.layer.cornerRadius = 5
+        icon.layer.cornerCurve = .continuous
+        title.font = .systemFont(ofSize: 14, weight: .medium)
+        title.textColor = .white
+        title.text = tab.displayTitle
+        closeButton.contentMode = .center
+        closeButton.tintColor = .white.withAlphaComponent(0.6)
+        closeButton.alpha = 0
+        showIcon()
+        showPicture()
+
+        body.isAccessibilityElement = true
+        body.accessibilityLabel = tab.displayTitle
+        body.accessibilityTraits = .button
+        body.onActivate = { [weak self] in self?.onOpen() }
+        body.accessibilityCustomActions = [UIAccessibilityCustomAction(name: "Close Tab") { [weak self] _ in
+            self?.onClose()
+            return true
+        }]
+    }
+
+    required init?(coder: NSCoder) { fatalError("not used") }
+
+    private func showIcon() {
+        // Icons come from disk or the site a moment after they're first asked for.
+        let image = withObservationTracking { Favicons.shared.icon(for: tab.url) } onChange: { [weak self] in
+            DispatchQueue.main.async { self?.showIcon() }
+        }
+        for view in [icon, emptyIcon] { view.image = image ?? UIImage(systemName: "globe") }
+    }
+
+    private func showPicture() {
+        let image = withObservationTracking { tab.snapshot } onChange: { [weak self] in
+            DispatchQueue.main.async { self?.showPicture() }
+        }
+        guard let image else { return }
+        picture.image = image
+        emptyIcon.isHidden = true
+        layoutPicture()
+    }
+
+    /// Shows `view`, of the page as it is right now, over the picture taken some time ago.
+    func show(_ view: UIView?) {
+        guard let view else { return }
+        livePicture = view
+        body.insertSubview(view, belowSubview: shade)
+        emptyIcon.isHidden = true
+    }
+
+    private func layoutPicture() {
+        guard let size = picture.image?.size, size.width > 0 else { return }
+        let width = placement.size.width
+        picture.frame = CGRect(x: 0, y: placement.contentTop, width: width, height: width * size.height / size.width)
+    }
+
+    func place(_ new: Placement) {
+        placement = new
+        alpha = new.alpha
+        body.transform = .identity
+        body.bounds = CGRect(origin: .zero, size: new.size)
+        body.center = new.center
+        body.transform = CGAffineTransform(rotationAngle: new.angle).scaledBy(x: new.scale, y: new.scale)
+        body.layer.cornerRadius = new.radius
+        shade.frame = body.bounds
+        shade.alpha = new.dim
+        layoutPicture()
+        livePicture?.frame.origin = CGPoint(x: 0, y: new.contentTop)
+        emptyIcon.bounds.size = CGSize(width: 72, height: 72)
+        emptyIcon.center = CGPoint(x: new.size.width / 2, y: new.size.height * 0.42)
+
+        // As wide as shows of the card in front, beside the next one.
+        let width = new.size.width * new.scale, height = new.size.height * new.scale
+        let room = max(60, width * 0.806 - 24)
+        header.bounds = CGRect(x: 0, y: 0, width: room, height: Self.headerHeight)
+        header.center = CGPoint(x: new.center.x - width / 2 + 17 + room / 2, y: new.center.y - height / 2 - Self.headerHeight / 2 - 2)
+        header.alpha = new.header
+        icon.frame = CGRect(x: 0, y: 5, width: 20, height: 20)
+        closeButton.frame = CGRect(x: room - 24, y: 0, width: 24, height: Self.headerHeight)
+        title.frame = CGRect(x: 27, y: 0, width: max(0, room - 27 - 28), height: Self.headerHeight)
+        // The cards bunched up behind the front one show only their icons.
+        title.alpha = 1 - min(1, new.dim / 0.15)
+    }
+
+    func contains(_ point: CGPoint) -> Bool {
+        body.frame.contains(point) || (isFront && header.frame.insetBy(dx: -8, dy: -8).contains(point))
+    }
+
+    func closeButtonContains(_ point: CGPoint) -> Bool {
+        isFront && closeButton.convert(closeButton.bounds, to: self).insetBy(dx: -10, dy: -10).contains(point)
+    }
+}
+
+/// Does its work itself on VoiceOver's double tap, which would otherwise be a tap wherever its middle is,
+/// maybe under another card.
+private final class ActivatedView: UIView {
+    var onActivate: () -> Void = {}
+
+    override func accessibilityActivate() -> Bool {
+        onActivate()
+        return true
+    }
+}
