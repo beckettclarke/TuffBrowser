@@ -9,16 +9,23 @@ enum TabLayout: String, Codable, CaseIterable, Identifiable {
 }
 
 /// A wide window (an iPad's, unless it's a narrow one): laid out like the Mac app. The page is a card, with the
-/// tabs in a sidebar beside it or in a strip above, and the command bar comes over both.
+/// tabs in a sidebar beside it or in a strip above, and the command bar comes over both. With the sidebar put away
+/// there's only the page, and a button over its corner to bring it back.
 struct WideRoot: View {
     @Environment(Browser.self) private var browser
 
     static let margin: CGFloat = 8
     private static let sidebarWidth: CGFloat = 280
 
+    private var stripColour: some View {
+        let colour = browser.stripColour
+        return Color(colour).animation(.easeOut(duration: 0.2), value: colour)
+    }
+
     var body: some View {
         let settings = browser.settings, look = browser.barLook
         let hasSidebar = settings.tabLayout == .sidebar, showsSidebar = hasSidebar && settings.showsSidebar
+        let fills = browser.pageFillsWindow
         HStack(spacing: 0) {
             if showsSidebar {
                 WideSidebar()
@@ -27,25 +34,58 @@ struct WideRoot: View {
                     .transition(.move(edge: .leading).combined(with: .opacity))
             }
             VStack(spacing: 0) {
-                VStack(spacing: 0) {
-                    if !hasSidebar { TabStrip() }
-                    if !showsSidebar { WideToolbar(hasSidebar: hasSidebar) }
-                    if !hasSidebar, settings.showsBookmarksBar { BookmarksBar() }
+                if !hasSidebar {
+                    VStack(spacing: 0) {
+                        TabStrip()
+                        WideToolbar()
+                        if settings.showsBookmarksBar { BookmarksBar() }
+                    }
+                    .chromeStyle(look)
                 }
-                .chromeStyle(look)
                 PagePanes()
-                    .padding(.leading, showsSidebar ? 0 : Self.margin)
-                    .padding(.trailing, Self.margin)
-                    .padding(.top, showsSidebar ? Self.margin : 2)
-                    .padding(.bottom, Self.margin)
+                    .padding(.leading, showsSidebar || fills ? 0 : Self.margin)
+                    .padding(.trailing, fills ? 0 : Self.margin)
+                    .padding(.top, fills ? 0 : hasSidebar ? Self.margin : 2)
+                    .padding(.bottom, fills ? 0 : Self.margin)
                     .ignoresSafeArea(edges: .bottom)
             }
         }
-        .background { ChromeBackground(look: look).ignoresSafeArea() }
+        // Behind the status bar, the page's own colour once there's nothing of Tuff's beside it.
+        .background { (fills ? AnyView(stripColour) : AnyView(ChromeBackground(look: look))).ignoresSafeArea() }
+        .overlay(alignment: .topLeading) {
+            if hasSidebar, !showsSidebar {
+                ShowSidebarButton()
+                    .padding(.leading, 12)
+                    .padding(.top, 8)
+                    .modifier(BesideWindowControls())
+                    .transition(.scale(scale: 0.6, anchor: .topLeading).combined(with: .opacity))
+            }
+        }
         .animation(.snappy(duration: 0.28), value: showsSidebar)
         // The page makes room for the keyboard itself.
         .ignoresSafeArea(.keyboard)
         .overlay { CommandBar() }
+    }
+}
+
+/// All there is of Tuff while the sidebar is away.
+private struct ShowSidebarButton: View {
+    @Environment(Browser.self) private var browser
+
+    var body: some View {
+        Button {
+            Haptics.tap()
+            browser.settings.showsSidebar = true
+        } label: {
+            Image(systemName: "sidebar.leading")
+                .font(.system(size: 16, weight: .medium))
+                .frame(width: 42, height: 42)
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .glassEffect(.regular.interactive(), in: .circle)
+        .hoverEffect(.highlight)
+        .accessibilityLabel("Show Sidebar")
     }
 }
 
@@ -240,47 +280,37 @@ private struct PageMenuButton: View {
     }
 }
 
-/// Over the page when there's no sidebar beside it.
+/// Over the page in the horizontal layout.
 private struct WideToolbar: View {
     @Environment(Browser.self) private var browser
-    /// It's only put away.
-    let hasSidebar: Bool
 
     var body: some View {
         HStack(spacing: 6) {
-            if hasSidebar { SidebarButton() }
             NavigationButtons()
             Spacer(minLength: 0)
             AddressPill(centred: true)
                 .frame(maxWidth: 680)
                 .layoutPriority(1)
             Spacer(minLength: 0)
-            if !hasSidebar { BookmarkStar() }
+            BookmarkStar()
             ChromeButton(symbol: "plus", label: "New Tab") { browser.openSearch() }
             MoreButton()
         }
         .padding(.horizontal, WideRoot.margin)
-        .modifier(BesideWindowControls(applies: hasSidebar))
         .frame(height: 52)
     }
 }
 
 /// The window's own buttons are in its corner, when it isn't the whole screen.
 struct BesideWindowControls: ViewModifier {
-    var applies = true
-
-    func body(content: Content) -> some View {
-        if applies { content.containerCornerOffset(.leading, sizeToFit: true) } else { content }
-    }
+    func body(content: Content) -> some View { content.containerCornerOffset(.leading, sizeToFit: true) }
 }
 
 struct SidebarButton: View {
     @Environment(Browser.self) private var browser
 
     var body: some View {
-        ChromeButton(symbol: "sidebar.leading", label: browser.settings.showsSidebar ? "Hide Sidebar" : "Show Sidebar") {
-            browser.settings.showsSidebar.toggle()
-        }
+        ChromeButton(symbol: "sidebar.leading", label: "Hide Sidebar") { browser.settings.showsSidebar = false }
     }
 }
 

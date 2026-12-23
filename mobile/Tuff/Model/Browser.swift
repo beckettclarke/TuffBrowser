@@ -114,6 +114,15 @@ final class Browser {
     /// The window is wide enough to be laid out like the Mac app (`WideRoot`): no bottom bar, panel or tab view.
     private(set) var isWide = false
 
+    /// The wide layout's sidebar is put away, and one page is all there is.
+    var pageFillsWindow: Bool { isWide && settings.tabLayout == .sidebar && !settings.showsSidebar && shownSplit == nil }
+
+    /// Under the status bar when the page reaches up to it.
+    var stripColour: UIColor {
+        guard let tab = selectedTab else { return .systemBackground }
+        return tab.awaitingFirstPaint ? color(of: settings.loadingBackdrop) : tab.pageColor ?? .systemBackground
+    }
+
     /// Tabs shown in pairs (`TabSplit`). Some may be of tabs closed since: `split(of:)` knows.
     var splits: [TabSplit] = []
     /// What the search panel leads to goes beside the showing page.

@@ -37,7 +37,7 @@ struct PagePanes: View {
     }
 
     private func pane(_ tab: WebTab?, inSplit: Bool) -> some View {
-        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: browser.pageFillsWindow ? 0 : radius, style: .continuous)
         let selected = inSplit && tab?.id == browser.selectedID
         return PageArea(tab: tab, obscuredBottom: 0, minimumBottom: 0, maximumBottom: 0)
             .clipShape(shape)

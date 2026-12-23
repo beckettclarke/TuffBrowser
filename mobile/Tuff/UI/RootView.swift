@@ -135,13 +135,13 @@ struct RootView: View {
     /// Light over the black around the page's card and in the tab view, and over a dark strip.
     private var lightStatusBarIcons: Bool {
         if browser.showsWelcome { return true }
-        if browser.isWide {
+        if browser.isWide, !browser.pageFillsWindow {
             // Over the window's own surface.
             let look = browser.barLook
             if look.style != .unspecified { return look.style == .dark }
             return colorScheme == .dark
         }
-        if browser.searchShown || browser.showsTabs { return true }
+        if !browser.isWide, browser.searchShown || browser.showsTabs { return true }
         let color = statusBarColor.resolve(in: environment)
         // Perceived brightness, of the gamma-encoded components.
         return 0.299 * color.red + 0.587 * color.green + 0.114 * color.blue < 0.5
