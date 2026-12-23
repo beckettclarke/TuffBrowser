@@ -33,7 +33,7 @@ const calls = {
   },
   async zoom({ target, factor }) {
     const tab = await tabOf(target);
-    await chrome.tabs.setZoomSettings(tab, { mode: 'automatic', scope: 'per-tab' });
+    // Chromium keeps it for the site, in every tab of the profile, and has it before the next page draws.
     await chrome.tabs.setZoom(tab, factor);
     return await chrome.tabs.getZoom(tab);
   },

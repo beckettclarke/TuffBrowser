@@ -77,6 +77,15 @@ public sealed class SessionKeeper
         SignInId = id;
     }
 
+    public static async void FinishSignIn(Browser browser, string url)
+    {
+        var (tab, id) = (SignInTab, SignInId);
+        if (tab is null || (await App.Core.Try("sync.redirect", new() { ["url"] = url, ["tab"] = id }))?.GetValue<bool>() != true) return;
+        SignInTab = null;
+        browser.Close(tab, record: false);
+        SettingsWindow.Open("sync");
+    }
+
     public static Tab? SignInTab { get; private set; }
     public static string? SignInId { get; private set; }
 }

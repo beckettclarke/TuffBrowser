@@ -181,6 +181,13 @@ public sealed class Page
             if (IsInternal) App.OnUi(() => Window.Navigate(Tab, e.Uri));
             return;
         }
+        // Mozilla's sign-in ends at an address that's only there to be caught.
+        if (Tab == SessionKeeper.SignInTab && e.Uri.StartsWith("https://accounts.firefox.com/oauth/success/", StringComparison.Ordinal))
+        {
+            e.Cancel = true;
+            SessionKeeper.FinishSignIn(Window.Browser, e.Uri);
+            return;
+        }
         Failed = null;
         Card.HideError();
         Card.CloseSuggestions();
@@ -311,6 +318,8 @@ public sealed class Page
         Tab.Zoom = zoom;
         if (_zoom == zoom || Core is not { } core || IsInternal) return;
         _zoom = zoom;
+        if (_zoomScript is null && await App.Shield.Ask(this, "zoom", new() { ["factor"] = zoom }) is not null) return;
+        // Without Tuff Shield, the page is told to draw itself larger.
         var script = PageScripts.Zoom(zoom);
         await core.ExecuteScriptAsync(script);
         if (_zoomScript is { } old) core.RemoveScriptToExecuteOnDocumentCreated(old);
