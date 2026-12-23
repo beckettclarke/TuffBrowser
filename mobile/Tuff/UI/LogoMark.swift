@@ -1,7 +1,6 @@
-import UIKit
+import CoreGraphics
 
-/// Tuff's mark as a solid object, for the start screen's toys: its outline (branding/TuffBrowser Logo.svg),
-/// its corners for collisions, and a picture of it in the app icon's brushed metal.
+/// Tuff's mark (branding/TuffBrowser Logo.svg): its outline, and the straight edges it's made of.
 enum LogoMark {
     static let size = CGSize(width: 175, height: 158)
 
@@ -10,23 +9,6 @@ enum LogoMark {
         CGPoint(x: 0, y: 0), CGPoint(x: 162.5, y: 0), CGPoint(x: 175, y: 44), CGPoint(x: 112, y: 44),
         CGPoint(x: 48, y: 158), CGPoint(x: 29.5, y: 101.5), CGPoint(x: 61, y: 44), CGPoint(x: 12.5, y: 44),
     ]
-    /// The sharp end.
-    static let tip = CGPoint(x: 48, y: 158)
-    /// Which way the sharp end points, with the mark upright.
-    static let tipDirection = CGVector(dx: -0.106, dy: 0.994)
-
-    /// Where it would balance.
-    static let centroid: CGPoint = {
-        var area: CGFloat = 0, x: CGFloat = 0, y: CGFloat = 0
-        for (a, b) in zip(corners, corners.dropFirst() + corners.prefix(1)) {
-            let cross = a.x * b.y - b.x * a.y
-            area += cross
-            x += (a.x + b.x) * cross
-            y += (a.y + b.y) * cross
-        }
-        return CGPoint(x: x / (3 * area), y: y / (3 * area))
-    }()
-
     static func path(scale: CGFloat) -> CGPath {
         let path = CGMutablePath()
         let t = CGAffineTransform(scaleX: scale, y: scale)
@@ -50,46 +32,4 @@ enum LogoMark {
         path.closeSubpath()
         return path
     }
-
-    /// The mark in metal. `lit` shades it from top to bottom; without, it's even, for a toy that
-    /// turns it and lights it itself.
-    static func image(scale: CGFloat, lit: Bool = true) -> UIImage {
-        let size = CGSize(width: size.width * scale, height: size.height * scale)
-        return UIGraphicsImageRenderer(size: size).image { renderer in
-            let context = renderer.cgContext
-            let path = path(scale: scale)
-            context.addPath(path)
-            context.clip()
-            let shades: [CGFloat] = lit ? [0.84, 0.95, 0.88, 0.56] : [0.8, 0.8, 0.8, 0.8]
-            let gradient = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(),
-                                      colors: shades.map { UIColor(white: $0, alpha: 1).cgColor } as CFArray,
-                                      locations: [0, 0.13, 0.42, 1])!
-            context.drawLinearGradient(gradient, start: .zero, end: CGPoint(x: 0, y: size.height), options: [])
-            // Darker towards the edges, as if they were rounded off: the shadow of everything outside.
-            context.saveGState()
-            context.setShadow(offset: .zero, blur: 9 * scale, color: UIColor(white: 0, alpha: 0.5).cgColor)
-            context.addRect(CGRect(origin: .zero, size: size).insetBy(dx: -40, dy: -40))
-            context.addPath(path)
-            context.setFillColor(UIColor.black.cgColor)
-            context.fillPath(using: .evenOdd)
-            context.restoreGState()
-            context.addPath(path)
-            context.setStrokeColor(UIColor(white: 1, alpha: 0.75).cgColor)
-            context.setLineWidth(1.5)
-            context.strokePath()
-        }
-    }
-}
-
-extension CGPoint {
-    static func + (a: CGPoint, b: CGPoint) -> CGPoint { CGPoint(x: a.x + b.x, y: a.y + b.y) }
-    static func - (a: CGPoint, b: CGPoint) -> CGPoint { CGPoint(x: a.x - b.x, y: a.y - b.y) }
-    static func * (a: CGPoint, s: CGFloat) -> CGPoint { CGPoint(x: a.x * s, y: a.y * s) }
-    var length: CGFloat { hypot(x, y) }
-    func dot(_ b: CGPoint) -> CGFloat { x * b.x + y * b.y }
-    func cross(_ b: CGPoint) -> CGFloat { x * b.y - y * b.x }
-    func rotated(_ angle: CGFloat) -> CGPoint {
-        CGPoint(x: x * cos(angle) - y * sin(angle), y: x * sin(angle) + y * cos(angle))
-    }
-    func limited(to longest: CGFloat) -> CGPoint { length > longest ? self * (longest / length) : self }
 }

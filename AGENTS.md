@@ -37,9 +37,9 @@
   of the bar's glass and buttons, handed over to the real ones once a picked card has landed. `Browser.showTabs` / `hideTabs`.
   Pages' pictures are kept on disk (`Model/TabPictures.swift`), taken when a page loads, is left or the app is; only those of recent
   tabs and cards near the front stay in memory (~10 MB each).
-- **The start screen** (no tab open, `UI/StartScreen.swift`) is a toy made of Tuff's mark: three rough ones to choose from
-  (`TossToy`, `SpinToy`, `SmashToy`), switched on the page. `LogoToy` gives them a 240 Hz step on a display link that stops once
-  all is still, so an idle page costs nothing; tests move them on with `advance(by:)`.
+- **The start screen** (no tab open, `UI/StartScreen.swift`) is Tuff's mark in iron filings that a finger pushes aside
+  (`UI/Filings.swift`). Moving and drawing them is all on the GPU, and the clock stops once they've settled, so an idle page costs
+  nothing. The shaders are a string compiled on the phone, off the main thread: this Mac has no Metal toolchain for `.metal` files.
 - **The search panel and the page menu are one panel** (`UI/BarPanel.swift`; `Browser.panel` says which it shows): the bar's +
   widens into the address bar of either, and tapping the menu's address turns it into the search, address selected, in the same tab.
   **It moves with UIKit animations, not SwiftUI's** (its contents are SwiftUI, in `SearchSheet.swift` and `PageMenu.swift`). SwiftUI works out each frame on the main thread, which missed 120 Hz, and calling the keyboard up
