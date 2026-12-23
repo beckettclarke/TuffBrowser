@@ -114,7 +114,7 @@ private struct SettingsIcon: View {
 
     var body: some View {
         Image(systemName: symbol)
-            .font(.system(size: side * 0.52, weight: .medium))
+            .font(.system(size: side * 0.43, weight: .medium))
             .foregroundStyle(.white)
             .frame(width: side, height: side)
             .background(color.gradient, in: RoundedRectangle(cornerRadius: side * 0.25, style: .continuous))
