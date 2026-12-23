@@ -6,6 +6,9 @@ struct PagePanes: View {
     /// Where the divider was as a finger took hold of it.
     @State private var grabbed: Double?
 
+    /// The cards' corners go round with the screen's, as far in as they are (`CornerProbe`).
+    @State private var radius = CornerProbe.minimum
+
     static let gap: CGFloat = 10
 
     var body: some View {
@@ -24,6 +27,7 @@ struct PagePanes: View {
                 }
             }
         }
+        .background { CornerProbe { radius = $0 } }
         .overlay { if browser.isDraggingTab, browser.selectedTab?.url != nil { zones } }
     }
 
@@ -33,7 +37,7 @@ struct PagePanes: View {
     }
 
     private func pane(_ tab: WebTab?, inSplit: Bool) -> some View {
-        let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
         let selected = inSplit && tab?.id == browser.selectedID
         return PageArea(tab: tab, obscuredBottom: 0, minimumBottom: 0, maximumBottom: 0)
             .clipShape(shape)
@@ -81,9 +85,9 @@ struct PagePanes: View {
     private var zones: some View {
         GeometryReader { geometry in
             HStack(spacing: 0) {
-                DropZone(leading: true).frame(width: geometry.size.width * 0.3)
+                DropZone(leading: true, radius: radius).frame(width: geometry.size.width * 0.3)
                 Spacer(minLength: 0)
-                DropZone(leading: false).frame(width: geometry.size.width * 0.3)
+                DropZone(leading: false, radius: radius).frame(width: geometry.size.width * 0.3)
             }
         }
     }
@@ -91,10 +95,11 @@ struct PagePanes: View {
     private struct DropZone: View {
         @Environment(Browser.self) private var browser
         let leading: Bool
+        let radius: CGFloat
         @State private var targeted = false
 
         var body: some View {
-            let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
+            let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
             shape
                 .fill(.thinMaterial)
                 .overlay { shape.strokeBorder(Color(browser.space.tint), lineWidth: 2) }
@@ -105,6 +110,37 @@ struct PagePanes: View {
                 .takesTabs { browser.dropBesidePage($0, leading: leading) } isTargeted: { targeted = $0 }
                 // Left over from a drag: out of the way.
                 .onTapGesture { browser.isDraggingTab = false }
+        }
+    }
+}
+
+/// Finds the radius that makes the corner it's in concentric with the screen's (or the window's, when it isn't the
+/// whole screen). Only the system knows those, and it tells views, not shapes that can be stroked.
+private struct CornerProbe: UIViewRepresentable {
+    let found: (CGFloat) -> Void
+    static let minimum: CGFloat = 14
+
+    func makeUIView(context: Context) -> Probe {
+        let view = Probe()
+        view.isUserInteractionEnabled = false
+        view.cornerConfiguration = .uniformCorners(radius: .containerConcentric(minimum: Self.minimum))
+        return view
+    }
+
+    func updateUIView(_ view: Probe, context: Context) { view.found = found }
+
+    final class Probe: UIView {
+        var found: ((CGFloat) -> Void)?
+        private var last = CornerProbe.minimum
+
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            // Asked for here, it's asked for again whenever it changes.
+            let radius = max(effectiveRadius(corner: .bottomRight), CornerProbe.minimum).rounded()
+            guard radius != last else { return }
+            last = radius
+            // Not while SwiftUI is laying out.
+            DispatchQueue.main.async { [weak self] in self?.found?(radius) }
         }
     }
 }
