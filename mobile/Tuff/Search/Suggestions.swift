@@ -32,8 +32,8 @@ struct Suggestion: Identifiable, Equatable {
 }
 
 /// The suggestions for what's typed in the search panel: an open tab or visited site that fits,
-/// then what's typed itself, the search engine's suggestions, and more of history. Before anything is typed
-/// : the tabs used last, then recent searches.
+/// then what's typed itself, the search engine's suggestions, and more of history. Before anything is typed:
+/// the tabs used last, then recent searches.
 @MainActor
 @Observable
 final class SuggestionList {

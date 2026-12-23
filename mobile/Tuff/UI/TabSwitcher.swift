@@ -2,8 +2,8 @@ import SwiftUI
 import UIKit
 import WebKit
 
-/// The showing space's ordinary tabs as a row of overlapping cards, the most recent on the right
-/// , over the row of spaces (`SwitcherControls`), which slides from one space's cards to another's.
+/// The showing space's ordinary tabs as a row of overlapping cards, the most recent on the right,
+/// over the row of spaces (`SwitcherControls`), which slides from one space's cards to another's.
 ///
 /// Opening, the showing page itself shrinks and slides off to the right, and the tabs button's little
 /// pictures fly up out of the bar and grow into the cards. Picking a card grows it into the page, while
@@ -27,7 +27,7 @@ struct TabSwitcherView: UIViewControllerRepresentable {
     }
 }
 
-/// Timings tuned frame by frame; critically damped, like the panel's.
+/// Tuned frame by frame; critically damped, like the panel's.
 private enum SwitcherMotion {
     /// The page shrinking out of the way…
     static let shrink: TimeInterval = 0.24

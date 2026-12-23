@@ -18,8 +18,8 @@ final class WebTab: Identifiable {
     private(set) var themeColor: UIColor?
     /// Its web view hasn't drawn anything yet: the loading backdrop shows in its place.
     private(set) var awaitingFirstPaint = false
-    /// The colour along the top of the page as it's drawn, for the strip under the status bar
-    /// . Not `themeColor`: sites declare one that often isn't their page's (Google's
+    /// The colour along the top of the page as it's drawn, for the strip under the status bar.
+    /// Not `themeColor`: sites declare one that often isn't their page's (Google's
     /// is black over a grey page).
     var topColor: UIColor? {
         didSet { if topColor != oldValue { browser?.sessionChanged() } }
