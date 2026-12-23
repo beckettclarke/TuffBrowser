@@ -293,6 +293,7 @@ enum SettingsSearch {
         .row("Share anonymous usage statistics", .privacy, in: "Analytics", "analytics telemetry tracking posthog usage data statistics"),
 
         // Sync
+        .row("Sync with iCloud", .sync, in: "iCloud", "sync icloud apple account cloud iphone ipad mac devices"),
         .row("Sign in to sync", .sync, in: "Mozilla account", "sync mozilla firefox zen account sign in cloud"),
         .group("What to sync", .sync, named: "What to sync", "sync bookmarks history passwords open tabs devices spaces sidebar pinned favorites essentials workspaces zen"),
         .group("Google account", .sync, named: "Google account", "chrome google sync account"),

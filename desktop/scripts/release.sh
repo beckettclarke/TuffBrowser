@@ -19,6 +19,7 @@
 #      Settings → Accounts → Manage Certificates → + ) so it sits in the login keychain.
 #   2. xcrun notarytool store-credentials tuff-notary --apple-id <id> --team-id <TEAMID> \
 #        --password <app-specific password from appleid.apple.com>
+#   3. scripts/icloud-sign.sh --setup, for iCloud sync. Without it the release has no iCloud sync.
 #   MARKETING_VERSION        overrides project.yml's version for this build. Nightlies carry a
 #                            sortable suffix and count up to the *next* version: 0.2.0-nightly.<date>
 #   PUBLISH                  if set, creates the GitHub release v<version> with the zip, which Flint
@@ -69,6 +70,8 @@ fi
 scripts/xcbuild.py --label "Release build" --gen -- xcodebuild "${ARGS[@]}" build
 
 APP="$ROOT/build/Build/Products/Release/Tuff.app"
+# iCloud sync needs a provisioning profile, added after the build (see the script; it warns without one).
+if [ -n "$DEVELOPER_ID" ]; then scripts/icloud-sign.sh "$APP" --options runtime --timestamp; fi
 # Xcode never updates the .app folder's own date, and macOS caches icons by it: a stale date
 # makes an updated app keep showing an older build's icon.
 touch "$APP"

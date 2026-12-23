@@ -287,6 +287,25 @@ Examples:
 
 ## Sync
 
+- Two stores, either or both at once, each with its own `SyncManager` (`.shared` is Mozilla's, `.icloud`) and state file;
+  the rest of the app asks `Sync`, which joins them. The records and merging are the same; only the `SyncServer` differs.
+- **Both on:** what one store brings in, the other sees as a local change and passes on. Two rules keep that from doubling
+  or undoing things: a new item's ID comes from the other store's map or `SyncIDs`, never straight from `SyncGUID.make()`,
+  and a change the other store just applied waits longer (`relayedChanges`), so its own device uploads it first.
+- **iCloud** (`shared/TuffKit/Sync/CloudStorage.swift` over `CloudKitDatabase.swift`; container `iCloud.ca.beckettclarke.TuffBrowser`,
+  private database, a zone per collection, one record type `Item`: `payload` encrypted, `ttl`). CloudKit gives out change tokens, not
+  times: `CloudStorage` makes up times and remembers their tokens (`Cursor`); a lost one only means reading everything again.
+  One request covers every collection; silent pushes bring other devices' changes (never to the Mac that made them, so two copies
+  on one Mac can't test it). Passwords have a key of their own in iCloud Keychain (`CloudPasswordsKey`): without it they
+  wait and the rest syncs. A missing `meta` record after a first sync means the user deleted the data: sync turns off, it never re-uploads.
+- iCloud records say icons and colours exactly (`SidebarSync.Options.exact`), beside Zen's approximations, which don't round-trip.
+- **The iCloud entitlements are added after the build** by `desktop/scripts/icloud-sign.sh` (from `make release` / `install` and
+  `release.sh`), with a Developer ID profile that `make -C desktop icloud-setup` makes. Never put them in `project.yml`: without a
+  profile macOS kills the app at launch. A build without them hides iCloud (`TuffCloud.isAvailable`); web apps never have it.
+  Developer ID builds use CloudKit's Production: a new record field has to be saved once from a Development build
+  (`make build ICLOUD=1`), then deployed in the CloudKit Console. Debug: `sync icloud|icloudoff|iclouddelete`.
+- The iPhone app doesn't sync yet. It needs the same container with `icloud-container-environment` set to Production even in Debug
+  builds, or it won't see what an installed Tuff on the Mac writes.
 - `Sync/`: Firefox Sync with a Mozilla account, so Tuff syncs with Firefox, Zen and other Tuffs
   (bookmarks, history, passwords, open tabs, Zen's spaces, Send Tab; not extensions). Settings → Sync (`SyncSettings.swift`).
 - Sign-in is Mozilla's own page in a tab, as the Firefox for iOS OAuth client (Mozilla registers no

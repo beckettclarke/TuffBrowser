@@ -278,6 +278,22 @@ enum SyncError: LocalizedError {
     case partialUpload(Int)
     /// Sync's saved state couldn't be read; the user chooses the profile to sync again.
     case chooseProfile
+    /// iCloud said no, in words for the user, with how long it wants to be left alone if it said.
+    case cloud(String, retryAfter: Double? = nil)
+    /// The synced data was deleted from iCloud, on another device or in System Settings.
+    case cloudDeleted
+    /// The iCloud account was reset, and what it held can't be opened by anyone any more.
+    case cloudKeysReset
+    /// A different iCloud account is signed in than the one this device synced with.
+    case cloudAccountChanged
+
+    /// Tuff stops syncing with iCloud until the user turns it on again.
+    var endsCloudSync: Bool {
+        switch self {
+        case .cloudDeleted, .cloudAccountChanged: true
+        default: false
+        }
+    }
 
     var errorDescription: String? {
         switch self {
@@ -290,6 +306,10 @@ enum SyncError: LocalizedError {
         case .conflict: "Another device was syncing at the same time. Tuff will try again in a moment."
         case .newerStorage: "Your account’s sync data is in a newer format than this version of Tuff understands. Update Tuff."
         case .chooseProfile: "Choose a profile in Sync settings to resume syncing."
+        case .cloud(let message, _): message
+        case .cloudDeleted: "iCloud sync was turned off, because Tuff’s data was deleted from iCloud. Everything on this device is still here."
+        case .cloudKeysReset: "Your iCloud encryption was reset. Tuff is uploading your data again."
+        case .cloudAccountChanged: "iCloud sync was turned off, because a different Apple Account is signed in now."
         case .partialUpload(let count): count == 1 ? "1 item couldn’t be uploaded. Tuff will try again at the next sync." : "\(count) items couldn’t be uploaded. Tuff will try again at the next sync."
         }
     }

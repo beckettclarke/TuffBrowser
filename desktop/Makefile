@@ -16,16 +16,18 @@ XCODEBUILD := xcodebuild -project TuffBrowser.xcodeproj -scheme $(SCHEME) -deriv
 # app icons by path and that date, so without a touch every rebuild shows the first build's icon.
 LSREGISTER := /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
 
-.PHONY: gen build test test-full run release install install-fast copy-to-applications size icon clean
+.PHONY: icloud-setup gen build test test-full run release install install-fast copy-to-applications size icon clean
 
 ## Generate the Xcode project from project.yml (needs `brew install xcodegen`)
 gen:
 	xcodegen generate
 
-## Debug build, with a progress bar and the total time (scripts/xcbuild.py; the full log is build/debug-build.log)
+## Debug build, with a progress bar and the total time (scripts/xcbuild.py; the full log is build/debug-build.log).
+## ICLOUD=1 signs it for iCloud sync, in CloudKit's Development environment.
 build:
 	@scripts/xcbuild.py --label "Debug build" --gen -- $(XCODEBUILD) -configuration Debug build
 	@touch $(DEBUG_APP)
+	@$(if $(ICLOUD),ICLOUD_SIGN_KIND="Apple Development" scripts/icloud-sign.sh $(DEBUG_APP))
 
 ## Unit tests (TuffBrowserTests), without those that only wait on a timer. Hosted in a Tuff that
 ## opens no windows and loads no profile.
@@ -44,6 +46,7 @@ run: build
 ## Optimised build
 release:
 	@scripts/xcbuild.py --label "Release build" --gen -- $(XCODEBUILD) -configuration Release build
+	@scripts/icloud-sign.sh $(RELEASE_APP)
 	@touch $(RELEASE_APP)
 	@$(MAKE) size
 
@@ -57,6 +60,7 @@ install-fast:
 	@scripts/xcbuild.py --label "Fast release build" --gen -- \
 		xcodebuild -project TuffBrowser.xcodeproj -scheme $(SCHEME) -derivedDataPath $(FAST_DIR) $(SIGNING) \
 		-configuration Release SWIFT_COMPILATION_MODE=incremental DEBUG_INFORMATION_FORMAT=dwarf build
+	@scripts/icloud-sign.sh $(FAST_APP)
 	@touch $(FAST_APP)
 	@$(MAKE) copy-to-applications APP=$(FAST_APP)
 
@@ -66,6 +70,10 @@ copy-to-applications:
 	@touch "/Applications/$(APP_NAME).app"
 	@$(LSREGISTER) -f "/Applications/$(APP_NAME).app"
 	@codesign -dv "/Applications/$(APP_NAME).app" 2>&1 | grep -E "^(Authority|TeamIdentifier|Signature)" | head -3
+
+## Make the provisioning profiles that let Developer ID builds use iCloud (once per Mac)
+icloud-setup:
+	@scripts/icloud-sign.sh --setup
 
 ## Show how big the release app is
 size:

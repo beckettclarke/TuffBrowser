@@ -247,11 +247,11 @@ final class TuffWebView: WKWebView {
             enabled: reading || tab.canUseReader
         ) { [weak tab] in tab?.toggleReader() })
         items.append(.separator())
-        if ["http", "https"].contains(url.scheme?.lowercased() ?? ""), !SyncManager.shared.sendTargets.isEmpty {
-            let targets = SyncManager.shared.sendTargets.map { target in
+        if ["http", "https"].contains(url.scheme?.lowercased() ?? ""), !Sync.sendTargets.isEmpty {
+            let targets = Sync.sendTargets.map { target in
                 TuffMenuItem(target.name, symbol: target.symbol) { [weak tab] in
                     guard let tab, let url = tab.url else { return }
-                    SyncManager.shared.send(url, title: tab.displayTitle, to: target)
+                    Sync.send(url, title: tab.displayTitle, to: target)
                 }
             }
             items.append(TuffMenuItem(submenu: "Send to Device", symbol: "paperplane", items: targets))

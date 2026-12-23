@@ -1204,22 +1204,38 @@ enum DebugHooks {
             log("autofill card=\(card.map { "\($0.field) to=\($0.siteName) page=\($0.pageName) crossSite=\($0.crossSite) cards=\($0.cards.map(\.label)) interactive=\($0.isInteractive)" } ?? "none")")
             log("autofill contact=\(contact.map { "\($0.field) sources=\($0.sources.map(\.title)) only=\($0.fieldValue ?? "-") interactive=\($0.isInteractive)" } ?? "none")")
         case "sync":
+            // sync icloud|icloudoff|iclouddelete — syncing with iCloud: on, off here, and its data deleted;
+            // sync bookmark <url>|send <url> — a bookmark made here, a page
+            // sent to the first other device.
             // sync signin|fake|now|status|dump|sidebar|opentabs — Settings → Sync's sign-in tab,
             // signing in to scripts/fake-sync-server.py (TUFF_SYNC_SERVER), a sync, where sync is
             // at, this profile's bookmarks as a tree, the spaces / favourites, or turning on
             // sidebar sync's open tabs.
             MainActor.assumeIsolated {
                 let sync = SyncManager.shared
-                switch argument {
+                let words = argument.split(separator: " ").map(String.init)
+                switch words.first ?? "" {
+                case "icloud": SyncManager.icloud.turnOnCloud()
+                case "icloudoff": SyncManager.icloud.signOut()
+                case "iclouddelete":
+                    Task { @MainActor in
+                        do { try await SyncManager.icloud.deleteCloudData(); log("iCloud data deleted") } catch { log("iCloud delete failed \(error.localizedDescription)") }
+                    }
+                case "bookmark":
+                    if let profile = state.profiles.first?.id, let address = words.last, let url = URL(string: address) {
+                        BookmarkStore.shared.replaceAll(BookmarkStore.shared.items(for: profile) + [Bookmark(title: address, url: url)], profile: profile)
+                    }
+                case "send":
+                    if let target = Sync.sendTargets.first, let address = words.last, let url = URL(string: address) { Sync.send(url, title: "", to: target) }
                 case "signin": sync.beginSignIn()
                 case "fake": sync.debugSignIn(syncKey: "dHVmZi1mYWtlLXN5bmMta2V5LWZvci10ZXN0aW5nLW9ubHktMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYg")
                 case "dump":
                     func lines(_ items: [Bookmark], _ depth: Int) -> [String] {
                         items.flatMap { [String(repeating: "  ", count: depth) + $0.displayTitle] + lines($0.children, depth + 1) }
                     }
-                    let profile = sync.profileID ?? state.profiles.first?.id
+                    let profile = Sync.lead.profileID ?? state.profiles.first?.id
                     log("bookmarks " + lines(profile.map { BookmarkStore.shared.items(for: $0) } ?? [], 0).joined(separator: " | "))
-                case "now": sync.syncNow()
+                case "now": Sync.managers.forEach { $0.syncNow() }
                 case "opentabs": sync.includesOpenTabs = true
                 case "sidebar":
                     func tab(_ t: Tab) -> String { (t.customTitle ?? t.homeURL?.host() ?? t.url?.host() ?? "?") }
@@ -1238,7 +1254,10 @@ enum DebugHooks {
                         log("space \(space.name) (\(profile), \(space.icon), \(space.colorHex)) pinned=\(pinned) tabs=\(space.tabs.map(tab))")
                     }
                 default:
-                    log("sync signedIn=\(sync.isSignedIn) status=\(sync.status) last=\(sync.lastSynced.map { "\($0)" } ?? "-") devices=\(sync.devices.map { "\($0.name):\($0.tabs.count)" })")
+for (name, sync) in [("mozilla", sync), ("icloud", SyncManager.icloud)] {
+                        log("sync \(name) signedIn=\(sync.isSignedIn) status=\(sync.status) last=\(sync.lastSynced.map { "\($0)" } ?? "-") passwordsWait=\(sync.waitingForPasswordsKey)")
+                    }
+                    log("sync devices=\(Sync.devices.map { "\($0.name):\($0.tabs.map(\.url.absoluteString))" }) targets=\(Sync.sendTargets.map { "\($0.name) \($0.store)" })")
                 }
             }
         case "backup":

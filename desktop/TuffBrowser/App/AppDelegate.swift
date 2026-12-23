@@ -615,7 +615,7 @@ extension AppDelegate: NSApplicationDelegate {
         } else {
             Onboarding.shared.showIfNeeded()
             WhatsNew.shared.showIfNeeded()
-            SyncManager.shared.start()
+            Sync.start()
             AutomaticBackups.shared.start()
         }
         // Web apps made by an older Tuff are made again from this one.
@@ -869,6 +869,16 @@ extension AppDelegate: NSApplicationDelegate {
         DownloadManager.shared.saveNow(quitting: true)
         if !sessionCookiesCleared { SiteSettings.shared.clearSessionOnlyCookies() }
         TorrentSession.shared.shutdown()
+    }
+
+    /// iCloud: another device synced something.
+    func application(_ application: NSApplication, didReceiveRemoteNotification userInfo: [String: Any]) {
+        guard TuffCloud.isSyncNotification(userInfo) else { return }
+        MainActor.assumeIsolated { SyncManager.icloud.remoteChanged() }
+    }
+
+    func application(_ application: NSApplication, didFailToRegisterForRemoteNotificationsWithError error: Error) {
+        NSLog("Tuff: iCloud can't push changes here, so sync asks for them instead: \(error.localizedDescription)")
     }
 
     func application(

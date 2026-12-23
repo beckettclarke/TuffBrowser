@@ -175,7 +175,7 @@ private enum DamageNotice {
     private static var scheduled = false
 
     static func add(_ item: BackupItem, dropped: Int, resync: Bool) {
-        if resync { SyncManager.shared.localDataUnreadable(item) }
+        if resync { Sync.localDataUnreadable(item) }
         guard [.bookmarks, .passwords, .history].contains(item), !told.contains(item) else { return }
         told.insert(item)
         pending.append((item, dropped, resync))
@@ -208,8 +208,8 @@ private enum DamageNotice {
         var message = "Tuff kept the damaged files in its data folder, marked “unreadable”, and went on without what it couldn’t read."
         if !shown.contains(where: { $0.resync }) {
             message = "Tuff left the files as they are and will try again when something changes."
-        } else if SyncManager.shared.account != nil {
-            message += " Sync will bring back what your Mozilla account has."
+        } else if Sync.isSignedIn {
+            message += " Sync will bring back what your \(SyncManager.shared.isSignedIn ? "Mozilla account" : "iCloud") has."
         }
         Task {
             await PromptPresenter.present(Prompt(

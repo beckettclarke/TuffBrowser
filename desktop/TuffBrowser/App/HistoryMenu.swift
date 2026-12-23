@@ -58,9 +58,8 @@ final class HistoryMenuFiller: NSObject, NSMenuDelegate {
         closedHolder.submenu = closedMenu
         added.append(mark(closedHolder))
 
-        // Tabs open on the Mozilla account's other devices (Settings → Sync).
-        let sync = MainActor.assumeIsolated { SyncManager.shared }
-        let devices = MainActor.assumeIsolated { sync.isSignedIn && sync.isEnabled(.tabs) ? sync.devices : nil }
+        // Tabs open on the other devices that sync (Settings → Sync).
+        let devices = MainActor.assumeIsolated { Sync.isSignedIn && Sync.lead.isEnabled(.tabs) ? Sync.devices : nil }
         if let devices {
             let devicesMenu = NSMenu(title: "Tabs from Other Devices")
             if devices.isEmpty {

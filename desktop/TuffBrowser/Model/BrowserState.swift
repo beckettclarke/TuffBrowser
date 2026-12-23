@@ -2283,7 +2283,7 @@ final class BrowserState {
             state.removeProfile(local, fallback: fallback)
         }
         if !isPrivate {
-            SyncManager.shared.profileDeleted(profile.id)
+            Sync.profileDeleted(profile.id)
             BookmarkStore.shared.moveAll(from: profile.id, to: fallback.id)
             if let destination {
                 AutofillStore.shared.moveAll(from: profile.id, to: destination)

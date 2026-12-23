@@ -49,6 +49,13 @@ struct SidebarSnapshot: Equatable {
     enum Item: Equatable {
         case tab(Tab)
         case folder(Folder)
+
+        var allIDs: [UUID] {
+            switch self {
+            case .tab(let tab): [tab.id]
+            case .folder(let folder): [folder.id] + folder.items.flatMap(\.allIDs)
+            }
+        }
     }
 
     struct Space: Equatable {
@@ -124,7 +131,16 @@ enum SidebarSync {
         var syncProfile: UUID
         /// Open tabs too, not only pinned tabs and favourites (Zen's "Include unpinned tabs").
         var includeTabs: Bool
+        /// Say exactly which icon and colour things have here, beside Zen's nearest: for iCloud, which
+        /// only Tuff reads. Zen's version of a colour doesn't come back the same, and with both stores
+        /// on the two would keep correcting each other.
+        var exact = false
+        /// The other store's record IDs for Tuff's things, for those this one hasn't got yet.
+        var known: [UUID: String] = [:]
     }
+
+    /// `Options.exact`'s fields.
+    static let exactIcon = "tuffIcon", exactColor = "tuffColor"
 
     /// What the engine keeps between syncs.
     struct Memory: Codable {
@@ -186,9 +202,13 @@ enum SidebarSync {
     ) -> [String: Record] {
         let stamp = Int64(now.timeIntervalSince1970 * 1000)
         var out: [String: Record] = [:]
+        let live = Set(sidebar.profiles.map(\.id) + sidebar.profiles.flatMap { $0.favorites.map(\.id) } + sidebar.spaces.flatMap { [$0.id] + $0.tabs.map(\.id) + $0.pinned.flatMap(\.allIDs) })
+        var used = Set(memory.ids.lazy.filter { live.contains($0.key) }.map(\.value))
         func id(_ uuid: UUID, _ make: () -> String) -> String {
             if let id = memory.ids[uuid] { return id }
-            let new = make()
+            let new: String
+            if let id = options.known[uuid], !used.contains(id) { new = id } else { new = SyncIDs.id(for: uuid.uuidString, make: make) }
+            used.insert(new)
             memory.ids[uuid] = new
             return new
         }
@@ -203,6 +223,7 @@ enum SidebarSync {
             var d = template(guid) ?? [:]
             d["guid"] = guid
             d["name"] = profile.name
+            if options.exact { d[exactIcon] = profile.icon }
             d["icon"] = ZenIcons.container[profile.icon] ?? string(d["icon"]) ?? "fingerprint"
             d["color"] = string(d["color"]) ?? ZenIcons.containerColors[profile.name.unicodeScalars.reduce(0) { $0 + Int($1.value) } % ZenIcons.containerColors.count]
             put(guid, "container", d)
@@ -269,6 +290,7 @@ enum SidebarSync {
                         d["icon"] = NSNull()
                     }
                     if d["icon"] == nil { d["icon"] = NSNull() }
+                    if options.exact { d[exactIcon] = folder.icon ?? "" }
                     d["workspaceUuid"] = sid
                     d["parentFolderId"] = parentFolderID.map { $0 as Any } ?? NSNull()
                     if d["live"] == nil { d["live"] = NSNull() }
@@ -298,6 +320,10 @@ enum SidebarSync {
                 d["theme"] = theme
             }
             if d["theme"] == nil { d["theme"] = NSNull() }
+            if options.exact {
+                d[exactIcon] = space.icon
+                d[exactColor] = space.colorHex
+            }
             if old == nil || profile(ofContainer: old?["containerGuid"]) != space.profile { d["containerGuid"] = container(space.profile) }
             put(sid, "space", d)
         }
@@ -366,6 +392,10 @@ enum SidebarSync {
     /// by page), so a sidebar imported from Zen earlier isn't doubled.
     static func match(_ sidebar: SidebarSnapshot, remote: [String: Record], memory: inout Memory, options: Options) {
         var taken = Set(memory.ids.values)
+        // What the other store already pairs with one of these records needs no guessing.
+        for (uuid, rid) in options.known where memory.ids[uuid] == nil && remote[rid] != nil && taken.insert(rid).inserted {
+            memory.ids[uuid] = rid
+        }
         func claim(_ uuid: UUID, _ candidates: [String]) -> String? {
             guard memory.ids[uuid] == nil, let rid = candidates.sorted().first(where: { !taken.contains($0) }) else { return memory.ids[uuid] }
             memory.ids[uuid] = rid
@@ -523,7 +553,7 @@ enum SidebarSync {
                 reverse[guid] = match.id
                 return match.id
             }
-            let new = SidebarSnapshot.Profile(id: UUID(), name: name, icon: ZenIcons.symbol(forContainer: string(record?["icon"])) ?? "person.fill", favorites: [])
+            let new = SidebarSnapshot.Profile(id: UUID(), name: name, icon: string(record?[exactIcon]) ?? ZenIcons.symbol(forContainer: string(record?["icon"])) ?? "person.fill", favorites: [])
             profiles.append(new)
             memory.ids[new.id] = guid
             reverse[guid] = new.id
@@ -612,7 +642,9 @@ enum SidebarSync {
             let mine = currentFolders[id]
             let fresh = mine == nil || changed.contains(fid)
             let name = fresh ? string(r["name"]) ?? mine?.name ?? "Folder" : mine!.name
-            let icon: String? = if fresh {
+            let icon: String? = if fresh, let exact = r[exactIcon] as? String {
+                exact.isEmpty ? nil : exact
+            } else if fresh {
                 if let raw = string(r["icon"]) {
                     ZenIcons.symbol(forZen: raw) ?? mine?.icon
                 } else {
@@ -637,8 +669,8 @@ enum SidebarSync {
             let mine = currentSpaces[id]
             let fresh = mine == nil || changed.contains(sid)
             let name = fresh ? string(r["name"]) ?? mine?.name ?? "Space" : mine!.name
-            let icon = fresh ? ZenIcons.symbol(forZen: string(r["icon"])) ?? mine?.icon ?? "sparkles" : mine!.icon
-            var color = fresh ? ZenTheme.hex(r["theme"]) ?? mine?.colorHex : mine!.colorHex
+            let icon = fresh ? string(r[exactIcon]) ?? ZenIcons.symbol(forZen: string(r["icon"])) ?? mine?.icon ?? "sparkles" : mine!.icon
+            var color = fresh ? string(r[exactColor]) ?? ZenTheme.hex(r["theme"]) ?? mine?.colorHex : mine!.colorHex
             if color == nil {
                 color = Space.palette.first { !usedColors.contains($0.lowercased()) } ?? Space.palette[spaces.count % Space.palette.count]
                 usedColors.insert(color!.lowercased())

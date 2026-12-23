@@ -1,4 +1,5 @@
 import AppKit
+import CloudKit
 import CryptoKit
 import Observation
 
@@ -28,6 +29,18 @@ enum SyncKind: String, CaseIterable, Identifiable, Codable {
         case .tabs: "See the tabs open on your other devices in the History menu, and let them see yours."
         case .spaces: "Your spaces, pinned tabs, folders and favorites, kept the same as Zen’s sidebar. Zen’s containers match profiles by name."
         case .extensionStorage: "Settings extensions save in storage.sync, kept in sync across your devices."
+        }
+    }
+
+    /// `detail` for iCloud, which only other copies of Tuff share.
+    var cloudDetail: String {
+        switch self {
+        case .bookmarks: "Everything in your bookmarks bar and its folders."
+        case .history: "Pages you visit. Clearing all history here doesn’t clear it on other devices."
+        case .passwords: "Saved sign-ins, end-to-end encrypted with a key only your iCloud Keychain has."
+        case .tabs: detail
+        case .spaces: "Your spaces, pinned tabs, folders and favorites. Profiles match by name."
+        case .extensionStorage: detail
         }
     }
 
@@ -82,6 +95,7 @@ struct SendTarget: Identifiable, Equatable {
     var type: String
     /// Its key, as the device list has it (`SendTab.receiver`).
     var commandData: String
+    var store = SyncManager.Store.mozilla
 
     var symbol: String {
         switch type {
@@ -183,9 +197,27 @@ struct SyncState: Codable {
     }
 }
 
-/// Firefox Sync: Tuff's bookmarks, history, passwords, open tabs and (with Zen) spaces,
-/// end-to-end encrypted on Mozilla's servers, shared with Firefox, Zen and every other browser
-/// signed in to the same Mozilla account (and other Macs running Tuff).
+/// Syncing with iCloud, as kept between launches.
+struct CloudAccountState: Codable, Equatable {
+    /// iCloud's ID for the user in Tuff's container. Another one means another Apple Account.
+    var userID: String
+    /// iCloud was asked to push other devices' changes.
+    var subscribed: Bool?
+    /// The passwords key in iCloud Keychain (`CloudPasswordsKey`), to delete with the rest.
+    var passwordsKey: String?
+}
+
+/// Syncs Tuff's bookmarks, history, passwords, open tabs and spaces through one of two stores, each
+/// with a manager of its own (the user may turn on either or both): Firefox Sync, end-to-end encrypted on Mozilla's servers and shared
+/// with Firefox, Zen and every other browser signed in to the same Mozilla account; or the user's own
+/// iCloud (`CloudStorage`), shared with Tuff on their other Macs and iPhones. The records and the
+/// merging are the same for both. iCloud needs no account made, is asked about everything in one
+/// request, and pushes other devices' changes.
+///
+/// With both on, neither knows of the other's records: what one brings in, the other sees as a change
+/// made here and passes on. So that a thing arriving both ways is one thing, they use the same ID
+/// for it (`other`'s, or `SyncIDs`), and a change that came from the other store waits a while, to give
+/// the device it was made on the time to send it there itself.
 ///
 /// Syncs a little after launch, every ten minutes, when Tuff comes forward after a while, and
 /// shortly after bookmarks, passwords or the sidebar change. One profile's bookmarks, history and
@@ -193,7 +225,14 @@ struct SyncState: Codable {
 @MainActor
 @Observable
 final class SyncManager {
-    static let shared = SyncManager()
+    /// Firefox Sync.
+    static let shared = SyncManager(.mozilla)
+    static let icloud = SyncManager(.icloud)
+
+    enum Store { case mozilla, icloud }
+
+    let store: Store
+    private var other: SyncManager { store == .mozilla ? .icloud : .shared }
 
     enum Status: Equatable {
         case idle
@@ -202,6 +241,10 @@ final class SyncManager {
     }
 
     private(set) var account: MozillaAccountState?
+    /// Set while Tuff syncs with iCloud (only ever `icloud`'s, as `account` is only `shared`'s).
+    private(set) var cloud: CloudAccountState?
+    /// The account syncs passwords, but iCloud Keychain hasn't brought their key here.
+    private(set) var waitingForPasswordsKey = false
     private(set) var status: Status = .idle
     private(set) var lastSynced: Date?
     /// The sign-in tab finished and Tuff is setting the account up.
@@ -221,29 +264,51 @@ final class SyncManager {
     @ObservationIgnored private var state = SyncState()
     @ObservationIgnored private var signIn: MozillaAccount.SignIn?
     @ObservationIgnored private var signInTabID: UUID?
-    @ObservationIgnored private var storage: SyncStorage?
+    @ObservationIgnored private var storage: (any SyncServer)?
+    /// The iCloud account was checked against `cloud` since launch or since it last changed.
+    @ObservationIgnored private var cloudChecked = false
+    @ObservationIgnored private let cloudPushes = Debouncer(delay: 0.5, maximumWait: 3)
+    @ObservationIgnored private let openTabChanges = Debouncer(delay: 6, maximumWait: 30)
+    /// Mozilla's device IDs → client IDs, which are the same in both stores.
+    @ObservationIgnored fileprivate private(set) var clientIDs: [String: String] = [:]
+    /// Sent pages already opened, in case taking them off this device's record fails.
+    @ObservationIgnored private var handledPages: Set<String> = []
     @ObservationIgnored private var limitsLoaded = false
     @ObservationIgnored private var timer: Timer?
     @ObservationIgnored private var started = false
     @ObservationIgnored private var running = false
     @ObservationIgnored private var runAgain = false
     /// Set while sync itself changes the stores, so those changes don't start another sync.
-    @ObservationIgnored private var applying = false
-    @ObservationIgnored private let changes = Debouncer(delay: 15)
+    @ObservationIgnored private var applying = false {
+        didSet { if !applying { lastApplied = Date() } }
+    }
+    @ObservationIgnored private var lastApplied = Date.distantPast
+    /// iCloud pushes what other devices change, so changes here go there quickly too.
+    @ObservationIgnored private let changes: Debouncer
+    /// For changes `other` brought in.
+    @ObservationIgnored private let relayedChanges: Debouncer
     @ObservationIgnored private var sidebarCache: [String: SidebarSync.Record]?
     /// Device IDs → names, for "Opened a tab from …".
     @ObservationIgnored private var deviceNames: [String: String] = [:]
     @ObservationIgnored private var commandTimer: Timer?
     @ObservationIgnored private var receiving = false
     @ObservationIgnored private let vault = SealedFolder(folder: Paths.appSupport.appendingPathComponent("Sync", isDirectory: true))
-    private static let stateWriter = DispatchQueue(label: "Tuff.Sync.state", qos: .utility)
+    nonisolated private static let stateWriter = DispatchQueue(label: "Tuff.Sync.state", qos: .utility)
 
     nonisolated private static let accountFile = "account.sealed"
-    nonisolated private static let stateFile = "state.sealed"
+    nonisolated private static let cloudFile = "icloud.sealed"
+    nonisolated private static let stateFiles: [Store: String] = [.mozilla: "state.sealed", .icloud: "icloud-state.sealed"]
+    nonisolated private static let cursorsFile = "icloud-cursors.sealed"
     /// Clients and tabs records expire after three weeks without a refresh, as Firefox's do.
     private static let recordTTL = 21 * 24 * 3600
 
-    private init() {}
+    private init(_ store: Store) {
+        self.store = store
+        changes = store == .mozilla ? Debouncer(delay: 15) : Debouncer(delay: 2, maximumWait: 10)
+        relayedChanges = store == .mozilla ? Debouncer(delay: 45, maximumWait: 180) : Debouncer(delay: 8, maximumWait: 30)
+    }
+
+    private var stateFile: String { Self.stateFiles[store]! }
 
     /// Resets the Sync engines whose backing files were replaced by a backup restore, before
     /// `start()` loads `state.sealed`.
@@ -252,11 +317,11 @@ final class SyncManager {
         folder: URL = Paths.appSupport.appendingPathComponent("Sync", isDirectory: true)
     ) {
         let vault = SealedFolder(folder: folder)
-        guard let data = vault.read(Self.stateFile),
-              var saved = try? JSONDecoder().decode(SyncState.self, from: data) else { return }
-        saved.resetForRestore(items)
-        if let encoded = try? JSONEncoder().encode(saved) {
-            vault.write(encoded, to: Self.stateFile)
+        for file in stateFiles.values {
+            guard let data = vault.read(file),
+                  var saved = try? JSONDecoder().decode(SyncState.self, from: data) else { continue }
+            saved.resetForRestore(items)
+            if let encoded = try? JSONEncoder().encode(saved) { vault.write(encoded, to: file) }
         }
     }
 
@@ -269,52 +334,64 @@ final class SyncManager {
         let center = NotificationCenter.default
         for name in [BookmarkStore.didChange, PasswordStore.didChange, ExtensionSyncStorage.didChange] {
             center.addObserver(forName: name, object: nil, queue: .main) { _ in
-                MainActor.assumeIsolated { SyncManager.shared.localChanged() }
+                MainActor.assumeIsolated { self.localChanged() }
             }
         }
         center.addObserver(forName: HistoryStore.pagesRemoved, object: nil, queue: .main) { note in
             let urls = note.userInfo?["urls"] as? [URL] ?? []
             let profile = note.userInfo?["profileID"] as? UUID
-            MainActor.assumeIsolated { SyncManager.shared.historyRemoved(urls, profile: profile) }
+            MainActor.assumeIsolated { self.historyRemoved(urls, profile: profile) }
         }
         center.addObserver(forName: HistoryStore.visitsRemoved, object: nil, queue: .main) { note in
             let urls = note.userInfo?["urls"] as? [URL] ?? []
             let profile = note.userInfo?["profileID"] as? UUID
-            MainActor.assumeIsolated { SyncManager.shared.historyTrimmed(urls, profile: profile) }
+            MainActor.assumeIsolated { self.historyTrimmed(urls, profile: profile) }
         }
         center.addObserver(forName: BrowserState.didSave, object: BrowserState.shared, queue: .main) { note in
-            MainActor.assumeIsolated { SyncManager.shared.sidebarSaved(dirty: note.userInfo?["sidebar"] as? Bool ?? true) }
+            MainActor.assumeIsolated { self.sidebarSaved(dirty: note.userInfo?["sidebar"] as? Bool ?? true) }
         }
         center.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { _ in
             MainActor.assumeIsolated {
-                let manager = SyncManager.shared
+                let manager = self
                 manager.startCommandTimerIfNeeded()
-                if (manager.lastSynced ?? .distantPast).timeIntervalSinceNow < -5 * 60 { manager.syncNow() } else { manager.receiveTabs() }
+                let wait: TimeInterval = manager.cloud == nil ? 5 * 60 : 15
+                if (manager.lastSynced ?? .distantPast).timeIntervalSinceNow < -wait { manager.syncNow() } else { manager.receiveTabs() }
             }
         }
         center.addObserver(forName: NSApplication.didResignActiveNotification, object: nil, queue: .main) { _ in
-            MainActor.assumeIsolated { SyncManager.shared.stopCommandTimer() }
+            MainActor.assumeIsolated { self.stopCommandTimer() }
+        }
+        if store == .icloud {
+            center.addObserver(forName: .CKAccountChanged, object: nil, queue: .main) { _ in
+                MainActor.assumeIsolated {
+                    self.cloudChecked = false
+                    self.remoteChanged()
+                }
+            }
         }
         timer = Timer.scheduledTimer(withTimeInterval: 10 * 60, repeats: true) { _ in
-            MainActor.assumeIsolated { SyncManager.shared.syncNow() }
+            MainActor.assumeIsolated { self.syncNow() }
         }
         timer?.tolerance = 90
         // Mozilla would push sent tabs to Firefox; Tuff asks for them every couple of minutes
         // while active (`didBecomeActive` catches up when Tuff comes back to the foreground).
         if NSApp.isActive { startCommandTimerIfNeeded() }
-        let vault = vault
+        let vault = vault, store = store, file = stateFile
         Task.detached(priority: .userInitiated) {
-            let account = vault.read(Self.accountFile).flatMap { try? JSONDecoder().decode(MozillaAccountState.self, from: $0) }
-            let state = account.flatMap { _ in
-                vault.read(Self.stateFile).flatMap { try? JSONDecoder().decode(SyncState.self, from: $0) }
-            }
+            let account = store != .mozilla ? nil : vault.read(Self.accountFile).flatMap { try? JSONDecoder().decode(MozillaAccountState.self, from: $0) }
+            // A build that can't use iCloud leaves its sync as it is, for one that can.
+            let cloud = store == .icloud && TuffCloud.isAvailable
+                ? vault.read(Self.cloudFile).flatMap { try? JSONDecoder().decode(CloudAccountState.self, from: $0) } : nil
+            let signedIn = account != nil || cloud != nil
+            let state = signedIn ? vault.read(file).flatMap { try? JSONDecoder().decode(SyncState.self, from: $0) } : nil
             // There but unreadable: kept aside, and the user picks the profile again.
-            let stateFile = vault.folder.appendingPathComponent(Self.stateFile)
-            let stateLost = account != nil && state == nil && FileManager.default.fileExists(atPath: stateFile.path)
+            let stateFile = vault.folder.appendingPathComponent(file)
+            let stateLost = signedIn && state == nil && FileManager.default.fileExists(atPath: stateFile.path)
             if stateLost { DataFile.setAside(stateFile, keepingOriginal: true) }
             await MainActor.run {
-                guard self.account == nil, let account else { return }
+                guard !self.isSignedIn, signedIn else { return }
                 self.account = account
+                self.cloud = cloud
                 if let state { self.state = state }
                 self.needsProfile = stateLost
                 if !self.freshMerges.isEmpty {
@@ -323,7 +400,8 @@ final class SyncManager {
                 }
                 self.lastSynced = self.state.lastSynced
                 self.revision += 1
-                DispatchQueue.main.asyncAfter(deadline: .now() + 4) { self.syncNow() }
+                if cloud != nil { NSApp.registerForRemoteNotifications() }
+                DispatchQueue.main.asyncAfter(deadline: .now() + (cloud == nil ? 4 : 1.5)) { self.syncNow() }
             }
         }
     }
@@ -339,12 +417,12 @@ final class SyncManager {
         // Written before going on (a rare path), so it holds even if Tuff quits straight away:
         // the store saves its smaller copy soon, and a sync from the old state would then
         // upload the difference as deletions.
-        if account != nil {
+        if isSignedIn {
             state.resetForRestore([item])
             let snapshot = state
-            let vault = vault
+            let vault = vault, file = stateFile
             Self.stateWriter.sync {
-                if let data = try? JSONEncoder().encode(snapshot) { vault.write(data, to: Self.stateFile) }
+                if let data = try? JSONEncoder().encode(snapshot) { vault.write(data, to: file) }
             }
         } else {
             // Not read yet (or signed out): on disk, and again once it is read (`start`).
@@ -357,7 +435,8 @@ final class SyncManager {
         let t = Timer.scheduledTimer(withTimeInterval: 2 * 60, repeats: true) { _ in
             MainActor.assumeIsolated {
                 guard NSApp.isActive else { return }
-                SyncManager.shared.receiveTabs()
+                // iCloud's pushes are only a promise; asking it costs one small request.
+                if self.cloud != nil { self.syncNow() } else { self.receiveTabs() }
             }
         }
         t.tolerance = 20
@@ -370,16 +449,35 @@ final class SyncManager {
     }
 
     private func localChanged() {
-        guard account != nil, !applying else { return }
-        changes.schedule { SyncManager.shared.syncNow() }
+        guard isSignedIn, !applying else { return }
+        let relayed = other.isSignedIn && (other.applying || other.lastApplied.timeIntervalSinceNow > -5)
+        (relayed ? relayedChanges : changes).schedule { self.syncNow() }
+    }
+
+    /// iCloud says another device changed something.
+    func remoteChanged() {
+        guard cloud != nil else { return }
+        cloudPushes.schedule { self.syncNow() }
+    }
+
+    /// With iCloud, the tabs open here show on other devices within seconds, not at the next timed sync.
+    private func openTabsMayHaveChanged() {
+        guard cloud != nil, !applying, isEnabled(.tabs) else { return }
+        openTabChanges.schedule {
+            let sync = self
+            guard sync.cloud != nil, let profile = sync.state.profileID,
+                  Self.tabsHash(Self.openTabs(in: BrowserState.all, profile: profile)) != sync.state.tabsHash else { return }
+            sync.syncNow()
+        }
     }
 
     /// The session was saved: syncs soon if the sidebar is different from the last sync.
     private func sidebarSaved(dirty: Bool) {
-        guard dirty, account != nil, !applying, isEnabled(.spaces), !skipped.contains(.spaces), let memory = state.sidebar,
+        openTabsMayHaveChanged()
+        guard dirty, isSignedIn, !applying, isEnabled(.spaces), !skipped.contains(.spaces), let memory = state.sidebar,
               !memory.mirror.isEmpty, let profile = state.profileID else { return }
         let snapshot = WindowSidebars().snapshot
-        let options = SidebarSync.Options(syncProfile: profile, includeTabs: includesOpenTabs)
+        let options = sidebarOptions(profile)
         let cached = sidebarCache
         let previous = memory.local
         Task.detached(priority: .utility) {
@@ -390,13 +488,13 @@ final class SyncManager {
             let local = SidebarSync.project(snapshot, remote: remote, memory: &memory, options: options)
             let digests = local.compactMapValues { SidebarSync.digest($0) }
             if digests != previous {
-                await MainActor.run { SyncManager.shared.localChanged() }
+                await MainActor.run { self.localChanged() }
             }
         }
     }
 
     private func historyRemoved(_ urls: [URL], profile: UUID?) {
-        guard account != nil, !applying, profile == state.profileID, isEnabled(.history) else { return }
+        guard isSignedIn, !applying, profile == state.profileID, isEnabled(.history) else { return }
         let guids = urls.compactMap { state.historyGUIDs[$0.absoluteString] }
         guard !guids.isEmpty else { return }
         state.historyRemoved += guids
@@ -411,7 +509,7 @@ final class SyncManager {
     /// Pages that lost some visits are sent again with the visits they have left. (Other
     /// devices merge visits, so they keep theirs, as with Firefox.)
     private func historyTrimmed(_ urls: [URL], profile: UUID?) {
-        guard account != nil, !applying, profile == state.profileID, isEnabled(.history) else { return }
+        guard isSignedIn, !applying, profile == state.profileID, isEnabled(.history) else { return }
         let known = urls.map(\.absoluteString).filter { state.historyGUIDs[$0] != nil }
         guard !known.isEmpty else { return }
         for address in known { state.historySynced[address] = 0 }
@@ -421,7 +519,7 @@ final class SyncManager {
 
     // MARK: Settings
 
-    var isSignedIn: Bool { account != nil }
+    var isSignedIn: Bool { account != nil || cloud != nil }
 
     func isEnabled(_ kind: SyncKind) -> Bool {
         _ = revision
@@ -536,6 +634,7 @@ final class SyncManager {
             let enabled = state.enabled
             state = SyncState()
             state.enabled = enabled
+            adoptChoices()
             sidebarCache = nil
             lastSynced = nil
             needsProfile = false
@@ -555,11 +654,109 @@ final class SyncManager {
     }
     #endif
 
+    // MARK: iCloud
+
+    /// Starts syncing with the iCloud account this Mac is signed in to. What's here and what's there are
+    /// merged. Syncing with a Mozilla account goes on as it was.
+    func turnOnCloud() {
+        guard store == .icloud, TuffCloud.isAvailable, cloud == nil, !finishingSignIn else { return }
+        finishingSignIn = true
+        status = .idle
+        Task { @MainActor in
+            defer { finishingSignIn = false }
+            do {
+                let userID = try await TuffCloud.userID()
+                await finishRunning()
+                state = SyncState()
+                sidebarCache = nil
+                needsProfile = false
+                adoptChoices()
+                state.profileID = state.profileID ?? BrowserState.shared.profiles.first?.id
+                cloud = CloudAccountState(userID: userID)
+                cloudChecked = true
+                storage = nil
+                saveCloud()
+                saveState()
+                revision += 1
+                NSApp.registerForRemoteNotifications()
+                finishingSignIn = false
+                syncNow()
+            } catch {
+                status = .failed(error.localizedDescription)
+            }
+        }
+    }
+
+    /// Deletes what Tuff keeps in iCloud and stops syncing with it, here and (once they notice) on
+    /// every other device. What's on them stays.
+    func deleteCloudData() async throws {
+        guard let cloud, let storage = server() as? CloudStorage else { return }
+        try await storage.deleteEverything()
+        if let key = cloud.passwordsKey { CloudPasswordsKey.remove(key) }
+        signOut()
+    }
+
+    /// Waits for a sync that's under way: what it still writes down belongs to the account it began with.
+    /// `finishingSignIn` keeps the next one from starting.
+    private func finishRunning() async {
+        while running { try? await Task.sleep(for: .milliseconds(100)) }
+    }
+
+    private func saveCloud() {
+        guard let cloud else { return }
+        let vault = vault
+        Self.stateWriter.async {
+            guard let data = try? JSONEncoder().encode(cloud) else { return }
+            vault.write(data, to: Self.cloudFile)
+        }
+    }
+
+    /// Makes sure iCloud is still signed in to the account Tuff synced with, and that it pushes.
+    private func checkCloud() async throws {
+        guard let expected = cloud?.userID, !cloudChecked || cloud?.subscribed != true else { return }
+        guard try await TuffCloud.userID() == expected else { throw SyncError.cloudAccountChanged }
+        cloudChecked = true
+        guard cloud?.subscribed != true else { return }
+        do {
+            try await TuffCloud.subscribe()
+            cloud?.subscribed = true
+            saveCloud()
+        } catch {
+            // Syncing works without; it's asked for again next time.
+            NSLog("Tuff: iCloud push: \(error.localizedDescription)")
+        }
+    }
+
+    /// The store the signed-in account syncs with.
+    private func server() -> (any SyncServer)? {
+        if let storage { return storage }
+        if let account {
+            storage = SyncStorage(account: account)
+        } else if cloud != nil {
+            let vault = vault
+            let cursors = Self.stateWriter.sync { vault.read(Self.cursorsFile) }
+                .flatMap { try? JSONDecoder().decode([String: [CloudStorage.Cursor]].self, from: $0) }
+            storage = CloudStorage(database: CloudKitDatabase(), device: state.clientID, cursors: cursors ?? [:]) { cursors in
+                Self.stateWriter.async {
+                    // One last write from a sync that was turned off meanwhile isn't kept.
+                    guard FileManager.default.fileExists(atPath: vault.folder.appendingPathComponent(Self.cloudFile).path),
+                          let data = try? JSONEncoder().encode(cursors) else { return }
+                    vault.write(data, to: Self.cursorsFile)
+                }
+            }
+        }
+        return storage
+    }
+
     /// Forgets the account on this Mac and takes this browser off its device list. What was
     /// synced stays.
     func signOut() {
         if let account { Task { await MozillaAccount.signOut(account) } }
+        if let storage = storage as? CloudStorage { Task { await storage.removeDevice() } }
         account = nil
+        cloud = nil
+        cloudChecked = false
+        waitingForPasswordsKey = false
         storage = nil
         signIn = nil
         signInTabID = nil
@@ -573,7 +770,9 @@ final class SyncManager {
         needsProfile = false
         Self.stateWriter.sync {
             vault.remove(Self.accountFile)
-            vault.remove(Self.stateFile)
+            vault.remove(Self.cloudFile)
+            vault.remove(Self.cursorsFile)
+            vault.remove(stateFile)
         }
         revision += 1
     }
@@ -595,7 +794,7 @@ final class SyncManager {
     // MARK: Syncing
 
     func syncNow() {
-        guard account != nil, !needsSignIn, !finishingSignIn else { return }
+        guard isSignedIn, !needsSignIn, !finishingSignIn else { return }
         if running {
             runAgain = true
             return
@@ -613,7 +812,22 @@ final class SyncManager {
                 } catch SyncError.conflict {
                     // Someone else was writing; go again in a moment.
                     status = .idle
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 20) { SyncManager.shared.syncNow() }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + (cloud == nil ? 20 : 4)) { self.syncNow() }
+                } catch SyncError.cloudKeysReset {
+                    // Nobody can read what's there any more: this device's copy takes its place.
+                    status = .idle
+                    if let storage = storage as? CloudStorage, (try? await storage.deleteEverything()) != nil {
+                        state.globalSyncID = nil
+                        runAgain = true
+                    } else {
+                        status = .failed(SyncError.cloudKeysReset.localizedDescription)
+                    }
+                } catch let error as SyncError where error.endsCloudSync {
+                    if cloud != nil { signOut() }
+                    status = .failed(error.localizedDescription)
+                } catch SyncError.cloud(let message, let wait) {
+                    status = .failed(message)
+                    if let wait { DispatchQueue.main.asyncAfter(deadline: .now() + min(max(wait, 5), 600)) { self.syncNow() } }
                 } catch SyncError.signedOut {
                     needsSignIn = true
                     status = .failed(SyncError.signedOut.localizedDescription)
@@ -621,38 +835,39 @@ final class SyncManager {
                     status = .failed(error.localizedDescription)
                 }
                 saveState()
-            } while runAgain && account != nil && !needsSignIn
+            } while runAgain && isSignedIn && !needsSignIn && !finishingSignIn
             running = false
         }
     }
 
     private func saveState() {
-        guard account != nil else { return }
+        guard isSignedIn else { return }
         let snapshot = state
-        let vault = vault
+        let vault = vault, file = stateFile
         Self.stateWriter.async {
             guard let data = try? JSONEncoder().encode(snapshot) else { return }
-            vault.write(data, to: Self.stateFile)
+            vault.write(data, to: file)
         }
     }
 
     /// Everything one sync does.
     private func run() async throws {
-        guard let account else { return }
-        let storage = self.storage ?? SyncStorage(account: account)
-        self.storage = storage
+        guard let storage = server() else { return }
+        if cloud != nil { try await checkCloud() }
         if !limitsLoaded {
             await storage.loadLimits()
             limitsLoaded = true
         }
-        let info = try await storage.collections()
-        let (keys, prepared) = try await prepare(storage, account: account)
+        var positions: [String: Double] = [:]
+        for kind in SyncKind.allCases where isEnabled(kind) { positions[kind.rawValue] = engine(kind).lastSync }
+        let info = try await storage.collections(since: positions)
+        let (keys, prepared) = try await prepare(storage)
         let session = Session(storage: storage, keys: keys, info: info)
 
         await refreshSendTab()
         let clients = try await syncClients(session)
         let browser = BrowserState.shared
-        guard browser.restored else { return }
+        guard browser.restored, isSignedIn else { return }
         let profile: UUID
         do {
             guard let id = try state.syncProfile(available: browser.profiles.filter { !$0.isPrivate }.map(\.id),
@@ -693,14 +908,16 @@ final class SyncManager {
         return result
     }
 
-    /// The keys that open each collection, from crypto/keys.
+    /// The keys that open each collection, from crypto/keys. With iCloud only passwords have one;
+    /// the rest is left to iCloud's own encryption.
     struct Keys {
-        var fallback: SyncKeyBundle
+        var fallback: SyncKeyBundle?
         var collections: [String: SyncKeyBundle] = [:]
-        func bundle(for collection: String) -> SyncKeyBundle { collections[collection] ?? fallback }    }
+        func bundle(for collection: String) -> SyncKeyBundle? { collections[collection] ?? fallback }
+    }
 
     private struct Session {
-        let storage: SyncStorage
+        let storage: any SyncServer
         let keys: Keys
         let info: [String: Double]
 
@@ -712,7 +929,8 @@ final class SyncManager {
         }
 
         nonisolated func decrypt(_ record: SyncRecord, _ collection: String) -> [String: Any]? {
-            guard let data = try? keys.bundle(for: collection).decrypt(record.payload) else { return nil }
+            let bundle = keys.bundle(for: collection)
+            guard let data = bundle == nil ? Data(record.payload.utf8) : try? bundle?.decrypt(record.payload) else { return nil }
             return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
         }
 
@@ -727,7 +945,8 @@ final class SyncManager {
         }
 
         nonisolated func encrypt(_ cleartext: [String: Any], _ collection: String) throws -> String {
-            try keys.bundle(for: collection).encrypt(JSONSerialization.data(withJSONObject: cleartext))
+            let data = try JSONSerialization.data(withJSONObject: cleartext)
+            return try keys.bundle(for: collection)?.encrypt(data) ?? String(decoding: data, as: UTF8.self)
         }
 
         nonisolated func encrypted(_ cleartext: [String: Any], _ collection: String) async throws -> String {
@@ -751,9 +970,14 @@ final class SyncManager {
     /// Reads (or, for an account that has never synced, creates) meta/global and crypto/keys,
     /// starts over any kind another device reset, and adds the kinds this device syncs that the
     /// account doesn't have yet.
-    private func prepare(_ storage: SyncStorage, account: MozillaAccountState) async throws -> (Keys, Set<SyncKind>) {
-        guard let syncKey = Data(base64URL: account.syncKey).flatMap(SyncKeyBundle.init(syncKey:)) else { throw SyncError.wrongKey }
+    private func prepare(_ storage: any SyncServer) async throws -> (Keys, Set<SyncKind>) {
+        // iCloud has no account key, and so no crypto/keys.
+        let syncKey = self.syncKey
+        if cloud == nil, syncKey == nil { throw SyncError.wrongKey }
+        waitingForPasswordsKey = false
         guard let metaRecord = try await storage.record("meta", "global") else {
+            // It was there before: deleted on purpose, and not to be put back without asking.
+            if cloud != nil, state.globalSyncID != nil { throw SyncError.cloudDeleted }
             return try await freshStart(storage, syncKey: syncKey)
         }
         guard var meta = (try? JSONSerialization.jsonObject(with: Data(metaRecord.payload.utf8))) as? [String: Any] else {
@@ -762,12 +986,15 @@ final class SyncManager {
         let version = (meta["storageVersion"] as? NSNumber)?.intValue ?? 0
         if version > 5 { throw SyncError.newerStorage }
         if version < 5 { return try await freshStart(storage, syncKey: syncKey) }
-        guard let keysRecord = try await storage.record("crypto", "keys") else {
-            return try await freshStart(storage, syncKey: syncKey)
+        var keys = Keys()
+        if let syncKey {
+            guard let keysRecord = try await storage.record("crypto", "keys") else {
+                return try await freshStart(storage, syncKey: syncKey)
+            }
+            keys = try await Task.detached(priority: .userInitiated) {
+                try Self.keys(from: keysRecord, syncKey: syncKey)
+            }.value
         }
-        let keys = try await Task.detached(priority: .userInitiated) {
-            try Self.keys(from: keysRecord, syncKey: syncKey)
-        }.value
 
         let syncID = meta["syncID"] as? String
         if syncID != state.globalSyncID {
@@ -785,6 +1012,12 @@ final class SyncManager {
             // The first time, follow what the account's other devices chose.
             if state.enabled[kind.rawValue] == nil { state.enabled[kind.rawValue] = !declined.contains(kind.rawValue) }
             guard isEnabled(kind) else { continue }
+            if cloud != nil, kind == .passwords {
+                let known = meta["passwordsKey"] as? String
+                guard let bundle = cloudPasswordsKey(in: &meta) else { continue }
+                keys.collections[kind.rawValue] = bundle
+                if known == nil { changed = true }
+            }
             if let entry = engines[kind.rawValue] as? [String: Any] {
                 if ((entry["version"] as? NSNumber)?.intValue ?? 0) > kind.version {
                     skipped.insert(kind)
@@ -819,6 +1052,30 @@ final class SyncManager {
         return (keys, prepared)
     }
 
+    /// The key passwords are encrypted with in iCloud, made now if the account has none yet. Nil until
+    /// iCloud Keychain brings it here: passwords wait, and the rest syncs.
+    private func cloudPasswordsKey(in meta: inout [String: Any]) -> SyncKeyBundle? {
+        var bundle: SyncKeyBundle?
+        if let id = meta["passwordsKey"] as? String {
+            bundle = CloudPasswordsKey.load(id)
+            // One made here while another device set the account up first: nothing uses it.
+            if let unused = cloud?.passwordsKey, unused != id { CloudPasswordsKey.remove(unused) }
+        } else if let id = cloud?.passwordsKey, let key = CloudPasswordsKey.load(id) {
+            // Made by a sync that then failed.
+            meta["passwordsKey"] = id
+            bundle = key
+        } else if let made = CloudPasswordsKey.make() {
+            meta["passwordsKey"] = made.id
+            bundle = made.key
+        }
+        waitingForPasswordsKey = bundle == nil
+        if let id = meta["passwordsKey"] as? String, cloud?.passwordsKey != id {
+            cloud?.passwordsKey = id
+            saveCloud()
+        }
+        return bundle
+    }
+
     nonisolated private static func keys(from record: SyncRecord, syncKey: SyncKeyBundle) throws -> Keys {
         let data = try syncKey.decrypt(record.payload)
         guard let object = try JSONSerialization.jsonObject(with: data) as? [String: Any],
@@ -830,17 +1087,23 @@ final class SyncManager {
         return keys
     }
 
-    /// An account with nothing usable on the server: clears it, then sets it up with new keys.
-    private func freshStart(_ storage: SyncStorage, syncKey: SyncKeyBundle) async throws -> (Keys, Set<SyncKind>) {
-        try await storage.wipe()
-        let keys = Keys(fallback: .random())
-        let keysPayload = try await Task.detached(priority: .userInitiated) {
-            try syncKey.encrypt(JSONSerialization.data(withJSONObject: [
-                "id": "keys", "collection": "crypto", "default": keys.fallback.base64Pair, "collections": [String: Any](),
-            ]))
-        }.value
-        try await storage.put("crypto", SyncUpload(id: "keys", payload: keysPayload))
+    /// An account with nothing usable on the server: clears it, then sets it up with new keys. In iCloud
+    /// there's nothing to clear, and if two devices do this at once, the second gets `.conflict`.
+    private func freshStart(_ storage: any SyncServer, syncKey: SyncKeyBundle?) async throws -> (Keys, Set<SyncKind>) {
+        var keys = Keys()
+        if let syncKey, let server = storage as? SyncStorage {
+            try await server.wipe()
+            let fallback = SyncKeyBundle.random()
+            keys.fallback = fallback
+            let keysPayload = try await Task.detached(priority: .userInitiated) {
+                try syncKey.encrypt(JSONSerialization.data(withJSONObject: [
+                    "id": "keys", "collection": "crypto", "default": fallback.base64Pair, "collections": [String: Any](),
+                ]))
+            }.value
+            try await storage.put("crypto", SyncUpload(id: "keys", payload: keysPayload))
+        }
 
+        var meta: [String: Any] = [:]
         let syncID = SyncGUID.make()
         var engines: [String: Any] = ["clients": ["version": 1, "syncID": SyncGUID.make()]]
         var declined: [String] = []
@@ -848,6 +1111,10 @@ final class SyncManager {
         for kind in SyncKind.allCases {
             reset(kind)
             if isEnabled(kind) {
+                if cloud != nil, kind == .passwords {
+                    guard let bundle = cloudPasswordsKey(in: &meta) else { continue }
+                    keys.collections[kind.rawValue] = bundle
+                }
                 let engineID = SyncGUID.make()
                 engines[kind.rawValue] = ["version": kind.version, "syncID": engineID]
                 state.engines[kind.rawValue] = SyncState.Engine(syncID: engineID)
@@ -857,7 +1124,7 @@ final class SyncManager {
                 declined.append(kind.rawValue)
             }
         }
-        let meta: [String: Any] = ["syncID": syncID, "storageVersion": 5, "engines": engines, "declined": declined]
+        meta.merge(["syncID": syncID, "storageVersion": 5, "engines": engines, "declined": declined]) { $1 }
         let payload = String(decoding: try JSONSerialization.data(withJSONObject: meta), as: UTF8.self)
         try await storage.put("meta", SyncUpload(id: "global", payload: payload))
         state.globalSyncID = syncID
@@ -865,6 +1132,16 @@ final class SyncManager {
         skipped = []
         revision += 1
         return (keys, prepared)
+    }
+
+    /// Turned on beside the other store: the same choices, and the same ID for this device, so it's
+    /// one device to the others whichever way they hear of it.
+    private func adoptChoices() {
+        guard other.isSignedIn else { return }
+        state.clientID = other.state.clientID
+        state.enabled = other.state.enabled
+        state.sidebarTabs = other.state.sidebarTabs
+        state.profileID = other.state.profileID
     }
 
     /// Forgets a kind's progress, so its next sync merges everything (IDs already matched stay).
@@ -1015,6 +1292,7 @@ final class SyncManager {
 
     /// Sends a page to another device's browser.
     func send(_ url: URL, title: String, to target: SendTarget) {
+        if cloud != nil { return sendByCloud(url, title: title, to: target) }
         guard let current = account, let syncKey else { return }
         Task { @MainActor in
             do {
@@ -1024,6 +1302,32 @@ final class SyncManager {
             } catch {
                 BrowserState.shared.show(Toast(symbol: "exclamationmark.triangle.fill", text: "Couldn’t send to \(target.name)"))
             }
+        }
+    }
+
+    /// With iCloud, a page goes in the other device's own record, which the push has it read.
+    private func sendByCloud(_ url: URL, title: String, to target: SendTarget) {
+        guard let storage = server() else { return }
+        let command: [String: Any] = ["command": "displayURI", "args": [url.absoluteString, state.clientID, title], "flowID": SyncGUID.make()]
+        Task { @MainActor in
+            for attempt in 0..<4 {
+                do {
+                    if attempt > 0 { try await Task.sleep(for: .seconds(1)) }
+                    _ = try await storage.collections(since: [:])
+                    guard let current = try await storage.record("clients", target.id),
+                          var record = (try? JSONSerialization.jsonObject(with: Data(current.payload.utf8))) as? [String: Any] else { break }
+                    record["commands"] = (record["commands"] as? [[String: Any]] ?? []) + [command]
+                    let payload = String(decoding: try JSONSerialization.data(withJSONObject: record), as: UTF8.self)
+                    try await storage.put("clients", SyncUpload(id: target.id, payload: payload, ttl: Self.recordTTL), ifUnmodifiedSince: current.modified)
+                    BrowserState.shared.show(Toast(symbol: "paperplane.fill", text: "Sent to \(target.name)"))
+                    return
+                } catch SyncError.conflict {
+                    continue
+                } catch {
+                    break
+                }
+            }
+            BrowserState.shared.show(Toast(symbol: "exclamationmark.triangle.fill", text: "Couldn’t send to \(target.name)"))
         }
     }
 
@@ -1044,14 +1348,20 @@ final class SyncManager {
             }
             let name = object["name"] as? String ?? "Unnamed device"
             others[record.id] = SyncDevice(id: record.id, name: name, type: object["type"] as? String ?? "desktop")
+            if let device = object["fxaDeviceId"] as? String { clientIDs[device] = record.id }
         }
 
         for command in commands where command["command"] as? String == "displayURI" {
+            if let id = command["flowID"] as? String, !handledPages.insert(id).inserted { continue }
             let args = command["args"] as? [Any] ?? []
             if let address = args.first as? String, let url = URL(string: address), ["http", "https"].contains(url.scheme?.lowercased() ?? "") {
                 BrowserState.shared.newTab(url: url, select: false)
-                BrowserState.shared.show(Toast(symbol: "arrow.down.forward.and.arrow.up.backward", text: "Opened a tab sent from another device"))
+                BrowserState.shared.show(Toast(symbol: "arrow.down.forward.and.arrow.up.backward", text: (args.dropFirst().first as? String).flatMap { others[$0]?.name }.map { "Opened a tab from \($0)" } ?? "Opened a tab sent from another device"))
             }
+        }
+        if cloud != nil {
+            sendTargets = others.values.map { SendTarget(id: $0.id, name: $0.name, type: $0.type, commandData: "", store: .icloud) }
+                .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
         }
 
         let info = Bundle.main.infoDictionary
@@ -1109,6 +1419,11 @@ final class SyncManager {
             }
     }
 
+    /// Changes at least weekly, so the record is sent again well before it expires.
+    private static func tabsHash(_ tabs: [[String: Any]]) -> String {
+        hash([tabs, Int(Date().timeIntervalSince1970 / (7 * 24 * 3600))])
+    }
+
     private func syncTabs(_ session: Session, profile: UUID, clients: [String: SyncDevice]) async throws {
         let (records, _) = try await session.storage.records("tabs", newer: nil)
         let objects = await session.decrypted(records, "tabs")
@@ -1129,8 +1444,7 @@ final class SyncManager {
         devices = found.sorted { ($0.tabs.first?.lastUsed ?? .distantPast) > ($1.tabs.first?.lastUsed ?? .distantPast) }
 
         let tabs = Self.openTabs(in: BrowserState.all, profile: profile)
-        // Sent again at least weekly, well before the record expires.
-        let hash = Self.hash([tabs, Int(Date().timeIntervalSince1970 / (7 * 24 * 3600))])
+        let hash = Self.tabsHash(tabs)
         guard hash != state.tabsHash else { return }
         let record: [String: Any] = ["id": state.clientID, "clientName": MozillaAccount.deviceName, "tabs": tabs]
         let upload = SyncUpload(id: state.clientID, payload: try await session.encrypted(record, "tabs"), ttl: Self.recordTTL)
@@ -1165,7 +1479,7 @@ final class SyncManager {
 
         let current = store.items(for: profile)
         var ids = state.bookmarkIDs
-        var local = BookmarkMerge.localTree(current, base: base, ids: &ids)
+        var local = BookmarkMerge.localTree(current, base: base, ids: &ids, elsewhere: other.state.bookmarkIDs)
         let renames = BookmarkMerge.duplicates(base: base, local: local, remote: remote)
         if !renames.isEmpty {
             local = BookmarkMerge.renamed(local, renames)
@@ -1258,7 +1572,7 @@ final class SyncManager {
         // Pages visited here since the server last heard about them, found off the main thread
         // (up to 20,000 pages to filter and sort). Only this sync changes the maps it reads.
         let changes = await Self.historyChanges(
-            HistoryStore.shared.entries(profileID: profile), synced: state.historySynced, guids: state.historyGUIDs
+            HistoryStore.shared.entries(profileID: profile), synced: state.historySynced, guids: state.historyGUIDs, known: other.state.historyGUIDs
         )
         var outgoing = changes.0
         let assigned = changes.1
@@ -1286,7 +1600,7 @@ final class SyncManager {
     /// The records to upload for pages visited since the server last heard about them (newest
     /// 5,000), and the (address, GUID, last visit) each one settles once uploaded.
     nonisolated private static func historyChanges(
-        _ entries: [HistoryEntry], synced: [String: Double], guids: [String: String]
+        _ entries: [HistoryEntry], synced: [String: Double], guids: [String: String], known: [String: String]
     ) async -> ([Session.Outgoing], [(String, String, Double)]) {
         await Task.detached(priority: .userInitiated) {
             let changed = entries
@@ -1298,7 +1612,7 @@ final class SyncManager {
             for entry in changed {
                 let address = entry.url.absoluteString
                 guard address.utf8.count <= 65536 else { continue }
-                let guid = guids[address] ?? SyncGUID.make()
+                let guid = guids[address] ?? known[address] ?? SyncIDs.id(for: address, make: SyncGUID.make)
                 let visits = entry.visitDates.sorted(by: >).prefix(20).map { ["date": Int64($0.timeIntervalSince1970 * 1_000_000), "type": 1] }
                 let record: [String: Any] = ["id": guid, "histUri": address, "title": String(entry.title.prefix(2000)), "visits": Array(visits)]
                 outgoing.append(Session.Outgoing(id: guid, cleartext: record))
@@ -1380,6 +1694,10 @@ final class SyncManager {
         }.value
     }
 
+    private func sidebarOptions(_ profile: UUID) -> SidebarSync.Options {
+        SidebarSync.Options(syncProfile: profile, includeTabs: includesOpenTabs, exact: store == .icloud, known: other.state.sidebar?.ids ?? [:])
+    }
+
     /// Zen's sidebar sync (`SidebarSync`): spaces, pinned tabs, folders and favourites.
     private func syncSpaces(_ session: Session, profile: UUID) async throws {
         let browser = BrowserState.shared
@@ -1388,7 +1706,7 @@ final class SyncManager {
         let progress = engine(.spaces)
         let savedMemory = state.sidebar ?? SidebarSync.Memory()
         let (records, modified) = try await session.storage.records(SidebarSync.collection, newer: progress.lastSync)
-        let options = SidebarSync.Options(syncProfile: profile, includeTabs: includesOpenTabs)
+        var options = sidebarOptions(profile)
         // The plan is made from a snapshot while other work waits (decrypting, icons), and
         // applying it closes every tab it doesn't list. So the sidebar is looked at again right
         // before applying, with no wait in between: if the user changed it meanwhile, plan again.
@@ -1397,6 +1715,8 @@ final class SyncManager {
         var attempts = 0
         while true {
             let current = WindowSidebars()
+            // Read along with the sidebar: the other store may have just added to both.
+            options.known = other.state.sidebar?.ids ?? [:]
             let iconImages = current.windows.flatMap(\.allTabs).reduce(into: [UUID: NSImage]()) { result, tab in
                 if let image = tab.favicon { result[tab.id] = image }
             }
@@ -1426,7 +1746,7 @@ final class SyncManager {
             if attempts >= 3 {
                 // Still changing: leave Spaces for a moment rather than apply an old picture.
                 NSLog("Tuff: the sidebar kept changing during sync; trying Spaces again shortly")
-                DispatchQueue.main.asyncAfter(deadline: .now() + 30) { SyncManager.shared.syncNow() }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 30) { self.syncNow() }
                 return
             }
         }
@@ -1502,7 +1822,7 @@ final class SyncManager {
             attempts += 1
             if attempts >= 3 {
                 NSLog("Tuff: passwords kept changing during sync; trying again shortly")
-                DispatchQueue.main.asyncAfter(deadline: .now() + 30) { SyncManager.shared.syncNow() }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 30) { self.syncNow() }
                 return
             }
         }
@@ -1762,7 +2082,7 @@ final class SyncManager {
             let (merged, needsUpload) = ExtensionSyncStorage.merge(base: base, local: local, remote: remote)
             if !merged.isEmpty { mergedAll[extID] = merged }
 
-            let guid = guidsByExt[extID] ?? SyncGUID.make()
+            let guid = guidsByExt[extID] ?? other.state.extensionStorageGUIDs?[extID] ?? SyncIDs.id(for: extID, make: SyncGUID.make)
             guidsByExt[extID] = guid
 
             if merged.isEmpty {
@@ -1799,5 +2119,71 @@ final class SyncManager {
         }
         lastSync = self.lastSync(lastSync, collection, records: records, decrypted: Set(objects.keys), previous: progress.lastSync)
         state.engines[collection] = SyncState.Engine(syncID: progress.syncID, lastSync: lastSync)
+    }
+}
+
+// MARK: - Both stores
+
+/// Sync as the rest of Tuff sees it: Firefox Sync and iCloud together.
+@MainActor
+enum Sync {
+    static var managers: [SyncManager] { [.shared, .icloud] }
+    private static var active: [SyncManager] { managers.filter(\.isSignedIn) }
+
+    static var isSignedIn: Bool { !active.isEmpty }
+
+    static func start() { managers.forEach { $0.start() } }
+
+    static func localDataUnreadable(_ item: BackupItem) { managers.forEach { $0.localDataUnreadable(item) } }
+
+    static func profileDeleted(_ id: UUID) { active.forEach { $0.profileDeleted(id) } }
+
+    // What syncs is one choice for both.
+
+    /// The manager whose choices are shown.
+    static var lead: SyncManager { SyncManager.shared.isSignedIn ? .shared : .icloud }
+
+    static func setEnabled(_ kind: SyncKind, _ on: Bool) { active.forEach { $0.setEnabled(kind, on) } }
+    static func setIncludesOpenTabs(_ on: Bool) { active.forEach { $0.includesOpenTabs = on } }
+    static func setProfile(_ id: UUID) { active.forEach { $0.profileID = id } }
+    static var needsProfile: Bool { active.contains(where: \.needsProfile) }
+
+    /// The other devices with their open tabs. One reached both ways is listed once, with its newer tabs.
+    static var devices: [SyncDevice] { merged(active.map(\.devices)) }
+
+    nonisolated static func merged(_ lists: [[SyncDevice]]) -> [SyncDevice] {
+        func used(_ device: SyncDevice) -> Date { device.tabs.first?.lastUsed ?? .distantPast }
+        var found: [String: SyncDevice] = [:]
+        for device in lists.joined() where found[device.id].map({ used($0) < used(device) }) ?? true { found[device.id] = device }
+        return found.values.sorted { used($0) > used($1) }
+    }
+
+    /// Devices a tab can be sent to, by iCloud (which gets there sooner) when it reaches them.
+    static var sendTargets: [SendTarget] {
+        let cloud = SyncManager.icloud.sendTargets, reached = Set(cloud.map(\.id))
+        let mozilla = SyncManager.shared.sendTargets.filter { target in
+            SyncManager.shared.clientIDs[target.id].map { !reached.contains($0) } ?? true
+        }
+        return (cloud + mozilla).sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+    }
+
+    static func send(_ url: URL, title: String, to target: SendTarget) {
+        (target.store == .icloud ? SyncManager.icloud : .shared).send(url, title: title, to: target)
+    }
+}
+
+/// IDs for new things to sync, so that both stores call a thing by the same one even when they come
+/// across it at the same moment.
+enum SyncIDs {
+    private static let lock = NSLock()
+    private static var made: [String: String] = [:]
+
+    static func id(for key: String, make: () -> String) -> String {
+        lock.withLock {
+            if let id = made[key] { return id }
+            let id = make()
+            made[key] = id
+            return id
+        }
     }
 }

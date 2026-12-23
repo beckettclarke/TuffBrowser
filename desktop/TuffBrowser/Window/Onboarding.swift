@@ -77,7 +77,7 @@ final class Onboarding {
         switch step {
         case .importData: !browsers.isEmpty
         // Only for people with a Firefox or Zen to sync with, who aren't signed in already.
-        case .sync: browsers.contains { $0.engine == .firefox } && MainActor.assumeIsolated { SyncManager.shared.account == nil }
+        case .sync: browsers.contains { $0.engine == .firefox } && MainActor.assumeIsolated { !SyncManager.shared.isSignedIn }
         default: true
         }
     }
@@ -127,7 +127,7 @@ final class Onboarding {
         animate(.easeOut(duration: 0.25)) { isShowing = false }
         MainActor.assumeIsolated { Analytics.start() }
         let state = BrowserState.shared
-        if signInToSync, MainActor.assumeIsolated({ SyncManager.shared.account == nil }) {
+        if signInToSync, MainActor.assumeIsolated({ !SyncManager.shared.isSignedIn }) {
             signInToSync = false
             MainActor.assumeIsolated { SyncManager.shared.beginSignIn() }
         } else if state.selectedTab == nil {

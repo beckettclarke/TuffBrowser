@@ -1464,11 +1464,11 @@ final class ExtensionAPIBridge {
 
     // MARK: sessions on other devices
 
-    /// Open tabs on the other devices of the Firefox account (Settings → Sync), as Chrome's
+    /// Open tabs on the other devices that sync (Settings → Sync), as Chrome's
     /// `sessions.Device`: each device has one window holding its tabs, most recent first.
     @MainActor
     private static func syncedDevices(maxResults: Int) -> [[String: Any]] {
-        SyncManager.shared.devices.map { device in
+        Sync.devices.map { device in
             let tabs: [[String: Any]] = device.tabs.prefix(max(1, maxResults)).enumerated().map { index, tab in
                 [
                     "index": index, "windowId": -1, "url": tab.url.absoluteString, "title": tab.title,
@@ -1496,7 +1496,7 @@ final class ExtensionAPIBridge {
         let parts = sessionID.split(separator: ":", omittingEmptySubsequences: false)
         guard parts.count >= 2, let index = Int(parts.last!) else { return nil }
         let deviceID = parts.dropLast().joined(separator: ":")
-        guard let device = SyncManager.shared.devices.first(where: { $0.id == deviceID }), device.tabs.indices.contains(index) else { return nil }
+        guard let device = Sync.devices.first(where: { $0.id == deviceID }), device.tabs.indices.contains(index) else { return nil }
         return device.tabs[index]
     }
 

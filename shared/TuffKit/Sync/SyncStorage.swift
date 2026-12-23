@@ -19,9 +19,38 @@ struct SyncUpload {
     var ttl: Int?
 }
 
+/// Where synced records live: Mozilla's storage server (`SyncStorage`) or the user's own iCloud
+/// (`CloudStorage`). Times are the store's own, only ever compared with each other.
+protocol SyncServer: AnyObject, Sendable {
+    func loadLimits() async
+    /// When each collection last changed. `positions` is how far this device has read each
+    /// collection it's about to ask for, so a store that can fetch them all at once does.
+    func collections(since positions: [String: Double]) async throws -> [String: Double]
+    /// One record, or nil if the store has none.
+    func record(_ collection: String, _ id: String) async throws -> SyncRecord?
+    /// Records changed after `newer` (all of them for nil), at most `limit` (the newest), and the
+    /// time to ask from next.
+    func records(_ collection: String, newer: Double?, limit: Int?) async throws -> (records: [SyncRecord], modified: Double)
+    @discardableResult
+    func put(_ collection: String, _ record: SyncUpload, ifUnmodifiedSince: Double?) async throws -> Double
+    /// Fails with `.conflict` if another device changed the collection meanwhile.
+    func upload(_ collection: String, _ records: [SyncUpload], ifUnmodifiedSince: Double?) async throws -> SyncStorage.UploadResult
+}
+
+extension SyncServer {
+    func records(_ collection: String, newer: Double?) async throws -> (records: [SyncRecord], modified: Double) {
+        try await records(collection, newer: newer, limit: nil)
+    }
+
+    @discardableResult
+    func put(_ collection: String, _ record: SyncUpload) async throws -> Double {
+        try await put(collection, record, ifUnmodifiedSince: nil)
+    }
+}
+
 /// The Sync 1.5 storage server for one signed-in account: gets a token from the token server
 /// (with an access token from the account), then signs each request with it (Hawk).
-final class SyncStorage {
+final class SyncStorage: SyncServer, @unchecked Sendable {
     private struct Token {
         let id: String
         let key: String
@@ -179,7 +208,7 @@ final class SyncStorage {
     // MARK: Info
 
     /// When each collection last changed.
-    func collections() async throws -> [String: Double] {
+    func collections(since positions: [String: Double]) async throws -> [String: Double] {
         let (data, response) = try await send("GET", "info/collections")
         guard response.statusCode == 200 else { return [:] }
         let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
@@ -211,7 +240,7 @@ final class SyncStorage {
 
     /// Records changed after `newer` (all of them for nil), newest first, at most `limit`.
     /// Also returns the collection's last-modified time.
-    func records(_ collection: String, newer: Double?, limit: Int? = nil) async throws -> (records: [SyncRecord], modified: Double) {
+    func records(_ collection: String, newer: Double?, limit: Int?) async throws -> (records: [SyncRecord], modified: Double) {
         var all: [SyncRecord] = []
         var offset: String?
         var modified = 0.0
@@ -242,7 +271,7 @@ final class SyncStorage {
 
     /// Replaces one record. Returns the server's new time for it.
     @discardableResult
-    func put(_ collection: String, _ record: SyncUpload, ifUnmodifiedSince: Double? = nil) async throws -> Double {
+    func put(_ collection: String, _ record: SyncUpload, ifUnmodifiedSince: Double?) async throws -> Double {
         var headers: [String: String] = [:]
         if let ifUnmodifiedSince { headers["X-If-Unmodified-Since"] = Self.timestamp(ifUnmodifiedSince) }
         let body = try JSONSerialization.data(withJSONObject: Self.object(record))

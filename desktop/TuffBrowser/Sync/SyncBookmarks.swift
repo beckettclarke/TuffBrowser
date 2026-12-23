@@ -237,9 +237,9 @@ enum BookmarkMerge {
     static let rootNames = ["menu": "Bookmarks Menu", "unfiled": "Other Bookmarks", "mobile": "Mobile Bookmarks"]
 
     /// Tuff's bookmarks as a tree. `ids` maps Tuff's bookmark IDs to GUIDs and gains one for
-    /// each new bookmark. Items of kinds Tuff can't show are carried over from `base` into the
+    /// each new bookmark: `elsewhere`'s (the other store's), if it has one. Items of kinds Tuff can't show are carried over from `base` into the
     /// folders they were in, so they don't look deleted.
-    static func localTree(_ list: [Bookmark], base: SyncBookmarkTree, ids: inout [UUID: String]) -> SyncBookmarkTree {
+    static func localTree(_ list: [Bookmark], base: SyncBookmarkTree, ids: inout [UUID: String], elsewhere: [UUID: String] = [:]) -> SyncBookmarkTree {
         var tree = SyncBookmarkTree()
         // Items Tuff has had. A separator in the base that isn't one of them was never shown
         // here (older versions kept the server's separators hidden), so it isn't deleted.
@@ -258,7 +258,11 @@ enum BookmarkMerge {
 
         func add(_ item: Bookmark, parent: String) -> String {
             // A top-level folder's GUID on a folder moved into another one: it isn't that any more.
-            var guid = ids[item.id] ?? SyncGUID.make()
+            var guid = ids[item.id] ?? {
+                // The other store's ID for it, unless that's something else here.
+                if let id = elsewhere[item.id], !roots.contains(id), !known.contains(id) { return id }
+                return SyncIDs.id(for: item.id.uuidString, make: SyncGUID.make)
+            }()
             if roots.contains(guid) { guid = SyncGUID.make() }
             ids[item.id] = guid
             if item.isSeparator {
