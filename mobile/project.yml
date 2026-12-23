@@ -57,6 +57,11 @@ targets:
           - CFBundleURLName: $(PRODUCT_BUNDLE_IDENTIFIER)
             CFBundleTypeRole: Viewer
             CFBundleURLSchemes: [$(TUFF_SCHEME)]
+          # Web pages, which a default browser has to say it opens. iOS only sends them once Tuff has the
+          # default-browser entitlement (com.apple.developer.web-browser, by request from Apple).
+          - CFBundleURLName: Web pages
+            CFBundleTypeRole: Viewer
+            CFBundleURLSchemes: [http, https]
         # Dragging a tab, within Tuff (`DraggedTab`).
         UTExportedTypeDeclarations:
           - UTTypeIdentifier: ca.beckettclarke.tuffbrowser.tab
