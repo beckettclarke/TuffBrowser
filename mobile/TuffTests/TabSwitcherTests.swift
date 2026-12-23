@@ -107,4 +107,34 @@ final class TabSwitcherTests: XCTestCase {
         for _ in 0..<40 where FileManager.default.fileExists(atPath: file.path) { try await Task.sleep(for: .milliseconds(50)) }
         XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
     }
+
+    /// A swipe comes to rest on a card, quickly, and of many tabs only the few that show are drawn.
+    func testSwipesSettleQuicklyOnACard() async throws {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let browser = Browser()
+        for _ in 0..<40 { browser.newTab(url: nil) }
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 402, height: 874)
+        window.rootViewController = UIHostingController(rootView: RootView(onStatusBarChange: { _ in }).environment(browser))
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+        try await Task.sleep(for: .seconds(0.5))
+        browser.showTabs()
+        try await Task.sleep(for: .seconds(0.6))
+        let switcher = try XCTUnwrap(browser.tabSwitcher)
+        let scroller = try XCTUnwrap(switcher.view.subviews.first?.subviews.compactMap { $0 as? UIScrollView }.first)
+        let step = (scroller.contentSize.width - 402) / 39
+        XCTAssertEqual(scroller.contentOffset.x, 38 * step, accuracy: 1)
+        XCTAssertLessThan(switcher.cards.filter { !$0.isHidden }.count, 8)
+
+        // A short flick back, let go part of the way to the card before.
+        scroller.contentOffset.x -= 40
+        var target = scroller.contentOffset
+        switcher.scrollViewWillEndDragging(scroller, withVelocity: CGPoint(x: -0.5, y: 0), targetContentOffset: &target)
+        XCTAssertEqual(target, scroller.contentOffset, "the scroll view leaves it to the spring")
+        try await Task.sleep(for: .seconds(0.45))
+        XCTAssertEqual(scroller.contentOffset.x, 37 * step, accuracy: 2)
+        XCTAssertEqual(switcher.cards.firstIndex(where: \.isFront), 37)
+        browser.closeAll()
+    }
 }

@@ -34,6 +34,9 @@ private enum SwitcherMotion {
     static let grow: TimeInterval = 0.27
     /// When it has got there, to within a fraction of a point.
     static let landed: TimeInterval = 0.36
+    /// The row coming to rest on a card after a swipe. Ours, not the scroll view's: that creeps onto a card
+    /// for a second or two.
+    static let settle: TimeInterval = 0.36
     /// The card's picture giving way to the page itself.
     static let handOver: TimeInterval = 0.12
 }
@@ -63,6 +66,7 @@ final class TabSwitcherController: UIViewController {
     /// Counts openings and closings, so what one of them left for later knows if it's out of date.
     private var turn = 0
     private let fullRate = FullFrameRate()
+    private let settling = SpringRun()
 
     init(browser: Browser) {
         self.browser = browser
@@ -195,10 +199,18 @@ final class TabSwitcherController: UIViewController {
 
     private func placeCards() {
         for (index, card) in cards.enumerated() where card !== pulledCard {
-            card.place(resting(index))
             card.isFront = abs(CGFloat(index) - progress) < 0.5
+            card.isHidden = !isDrawn(index)
+            if !card.isHidden { card.place(resting(index)) }
         }
         managePictures()
+    }
+
+    /// Whether the card at `index` is worth drawing: not one past the right edge, or bunched up behind three
+    /// others. With many tabs those cost more to draw than all that shows.
+    private func isDrawn(_ index: Int) -> Bool {
+        let distance = CGFloat(index) - progress
+        return distance > -3.6 && distance < max(2.5, view.bounds.width / max(1, step) + 1)
     }
 
     /// Pictures are in memory only for the cards near the front one.
@@ -268,6 +280,7 @@ final class TabSwitcherController: UIViewController {
         } else {
             let resting = cards.indices.map { self.resting($0) }
             for (index, card) in cards.enumerated() {
+                card.isHidden = !isDrawn(index)
                 card.isFront = abs(CGFloat(index) - progress) < 0.5
                 animate(card.tab === selected ? SwitcherMotion.shrink : SwitcherMotion.fan) { card.place(resting[index]) }
             }
@@ -303,6 +316,7 @@ final class TabSwitcherController: UIViewController {
         isOpen = false
         pulledCard = nil
         // Stops it where it is.
+        settling.stop()
         scroller.setContentOffset(scroller.contentOffset, animated: false)
         stage.accessibilityViewIsModal = false
         stage.isUserInteractionEnabled = false
@@ -316,6 +330,10 @@ final class TabSwitcherController: UIViewController {
         }
         UIView.performWithoutAnimation {
             stackCards()
+            if cards[chosen].isHidden {
+                cards[chosen].isHidden = false
+                cards[chosen].place(resting(chosen))
+            }
             deck.bringSubviewToFront(glass)
             deck.bringSubviewToFront(barSurface)
             pictures.transform = CGAffineTransform(translationX: 0, y: barHeight)
@@ -394,6 +412,7 @@ final class TabSwitcherController: UIViewController {
     /// The browser's tabs changed: closed from here, or by a page itself.
     func tabsChanged() {
         guard isOpen else { return }
+        settling.stop()
         var front = progress.rounded()
         for (index, card) in cards.enumerated().reversed() where !browser.tabs.contains(where: { $0 === card.tab }) {
             cards.remove(at: index)
@@ -424,7 +443,7 @@ final class TabSwitcherController: UIViewController {
     // MARK: Touches
 
     private func card(at point: CGPoint) -> TabCard? {
-        cards.last { $0.contains(point) }
+        cards.last { !$0.isHidden && $0.contains(point) }
     }
 
     @objc private func tapped(_ tap: UITapGestureRecognizer) {
@@ -472,22 +491,81 @@ final class TabSwitcherController: UIViewController {
 
 extension TabSwitcherController: UIScrollViewDelegate, UIGestureRecognizerDelegate {
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
-        guard isOpen, scrollView.isTracking || scrollView.isDecelerating || scrollView.isDragging else { return }
+        guard isOpen, scrollView.isTracking || scrollView.isDecelerating || scrollView.isDragging || settling.isRunning
+        else { return }
+        fullRate.run(for: 0.3)
         placeCards()
     }
 
-    /// Always comes to rest with a card in front.
+    func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
+        settling.stop()
+    }
+
+    /// Always comes to rest with a card in front: as far as the swipe would have carried it, and with any
+    /// flick at least the next one.
     func scrollViewWillEndDragging(_ scrollView: UIScrollView, withVelocity velocity: CGPoint,
                                    targetContentOffset target: UnsafeMutablePointer<CGPoint>) {
         guard step > 0 else { return }
         let last = CGFloat(max(0, cards.count - 1))
-        target.pointee.x = min(max(0, (target.pointee.x / step).rounded()), last) * step
+        let from = progress
+        var card = (target.pointee.x / step).rounded()
+        if velocity.x > 0.2 { card = max(card, from.rounded(.up)) }
+        if velocity.x < -0.2 { card = min(card, from.rounded(.down)) }
+        // The scroll view stays put, and the spring takes over at the finger's speed.
+        target.pointee = scrollView.contentOffset
+        settling.run(from: scrollView.contentOffset.x, to: min(max(0, card), last) * step, speed: velocity.x * 1000,
+                     duration: SwitcherMotion.settle) { [weak scrollView] x in
+            scrollView?.contentOffset = CGPoint(x: x, y: 0)
+        }
     }
 
     func gestureRecognizerShouldBegin(_ gesture: UIGestureRecognizer) -> Bool {
         guard gesture === closePull else { return true }
         let speed = closePull.velocity(in: view)
         return speed.y < 0 && abs(speed.y) > abs(speed.x)
+    }
+}
+
+/// Moves a number along a critically damped spring, frame by frame, until it's there or stopped.
+@MainActor
+final class SpringRun: NSObject {
+    private var link: CADisplayLink?
+    private var update: (CGFloat) -> Void = { _ in }
+    private var target: CGFloat = 0, distance: CGFloat = 0, speed: CGFloat = 0, rate: CGFloat = 0
+    private var start: CFTimeInterval = 0
+
+    var isRunning: Bool { link != nil }
+
+    /// `speed` is in points a second; `duration` as in `UIView.animate(springDuration:)`.
+    func run(from: CGFloat, to: CGFloat, speed: CGFloat, duration: TimeInterval, update: @escaping (CGFloat) -> Void) {
+        stop()
+        target = to
+        distance = from - to
+        self.speed = speed
+        rate = 2 * .pi / duration
+        self.update = update
+        start = CACurrentMediaTime()
+        let link = CADisplayLink(target: self, selector: #selector(tick))
+        link.preferredFrameRateRange = CAFrameRateRange(minimum: 80, maximum: 120, preferred: 120)
+        link.add(to: .main, forMode: .common)
+        self.link = link
+    }
+
+    func stop() {
+        link?.invalidate()
+        link = nil
+    }
+
+    @objc private func tick(_ link: CADisplayLink) {
+        let time = max(0, link.targetTimestamp - start)
+        let left = (distance + (speed + rate * distance) * time) * exp(-rate * time)
+        if time * rate > 4, abs(left) < 0.3 {
+            // Still running for the last step, so that it's followed.
+            update(target)
+            stop()
+        } else {
+            update(target + left)
+        }
     }
 }
 
@@ -586,6 +664,10 @@ final class TabCard: UIView {
             DispatchQueue.main.async { self?.showPicture() }
         }
         picture.image = image
+        if image != nil {
+            livePicture?.removeFromSuperview()
+            livePicture = nil
+        }
         emptyIcon.isHidden = image != nil || livePicture != nil
         layoutPicture()
     }
