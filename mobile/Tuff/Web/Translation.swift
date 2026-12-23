@@ -13,7 +13,7 @@ extension WebTab: TranslatableTab {
     }
 
     func chooseEngine(source: Locale.Language, target: Locale.Language, canDownload: Bool) async -> PageTranslation.Engine? {
-        guard let browser, browser.selectedID == id, !browser.showsTabs else { return nil }
+        guard let browser, browser.isShowing(self) else { return nil }
         let settings = browser.settings
         if settings.translationFallback == .download, canDownload { return .device }
         if settings.translationFallback == .google, !isPrivate { return .google }

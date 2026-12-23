@@ -52,6 +52,44 @@ final class BrowserTests: XCTestCase {
         XCTAssertFalse(browser.dropAmongTabs(DraggedTab(url: URL(string: "file:///etc/hosts")), before: nil))
     }
 
+    func testSplitView() throws {
+        let browser = Browser()
+        browser.setWide(true)
+        let tabs = (1...3).map { browser.newTab(url: URL(string: "https://\($0).example")) }
+        browser.select(tabs[0])
+        browser.openInSplit(tabs[1])
+        XCTAssertEqual(browser.shownSplit?.leading.id, tabs[0].id)
+        XCTAssertEqual(browser.selectedID, tabs[1].id)
+        XCTAssertTrue(browser.isShowing(tabs[0]))
+        // Another on the leading side takes the first's place.
+        XCTAssertTrue(browser.dropBesidePage(DraggedTab(id: tabs[2].id), leading: true))
+        XCTAssertEqual(browser.shownSplit?.split, TabSplit(leading: tabs[2].id, trailing: tabs[1].id))
+        XCTAssertFalse(browser.isShowing(tabs[0]))
+        browser.resizeSplit(to: 0.9)
+        XCTAssertEqual(browser.shownSplit?.split.fraction, 0.75)
+        browser.swapSplit()
+        XCTAssertEqual(browser.shownSplit?.split, TabSplit(leading: tabs[1].id, trailing: tabs[2].id, fraction: 0.25))
+        // It's there again after a relaunch.
+        let data = try JSONEncoder().encode(browser.sessionFile), next = Browser()
+        next.restore(from: try JSONDecoder().decode(SessionFile.self, from: data))
+        next.setWide(true)
+        XCTAssertEqual(next.shownSplit?.split, browser.shownSplit?.split)
+        // Narrow, only the one page shows.
+        next.setWide(false)
+        XCTAssertNil(next.shownSplit)
+        // Closing one leaves the other.
+        browser.select(tabs[1])
+        browser.close(tabs[1])
+        XCTAssertEqual(browser.selectedID, tabs[2].id)
+        XCTAssertNil(browser.shownSplit)
+        XCTAssertEqual(browser.sessionFile.splits, [])
+        browser.select(tabs[0])
+        browser.askForSplit()
+        browser.open(URL(string: "https://new.example")!)
+        XCTAssertEqual(browser.shownSplit?.leading.id, tabs[0].id)
+        XCTAssertFalse(browser.searchShown)
+    }
+
     func testReopeningAClosedTab() {
         let browser = Browser()
         let first = browser.newTab(url: URL(string: "about:blank#1")), second = browser.newTab(url: URL(string: "about:blank#2"))

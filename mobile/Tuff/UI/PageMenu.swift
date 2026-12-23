@@ -12,8 +12,38 @@ struct PageMenuBody: View {
             VStack(spacing: 16) {
                 tiles(tab)
                 options(tab)
+                if browser.isWide { splitButtons }
             }
         }
+    }
+
+    private var splitButtons: some View {
+        HStack(spacing: 10) {
+            if browser.shownSplit == nil {
+                wideButton("Split View", symbol: "rectangle.split.2x1") { AppCommand.split.run(in: browser) }
+            } else {
+                wideButton("Swap Sides", symbol: "arrow.left.arrow.right") { browser.swapSplit() }
+                wideButton("Leave Split View", symbol: "rectangle") {
+                    browser.closePanel()
+                    browser.leaveSplit()
+                }
+            }
+        }
+    }
+
+    private func wideButton(_ title: String, symbol: String, action: @escaping () -> Void) -> some View {
+        Button {
+            Haptics.tap()
+            action()
+        } label: {
+            Label(title, systemImage: symbol)
+                .font(.system(size: 14, weight: .medium))
+                .lineLimit(1)
+                .frame(maxWidth: .infinity)
+                .frame(height: 46)
+                .menuControl(in: controlShape)
+        }
+        .buttonStyle(PressScale(scale: 0.97))
     }
 
     private func tiles(_ tab: WebTab) -> some View {

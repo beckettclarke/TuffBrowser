@@ -6,7 +6,7 @@ enum AppCommand: String, CaseIterable {
     case settings
     case newTab, newIncognitoTab, newSpace, openLocation, closeTab, reopenTab, share, print
     case find, findNext, findPrevious
-    case toggleSidebar, reload, reloadFromOrigin, stop, zoomReset, zoomIn, zoomOut, reader, translate, downloads
+    case toggleSidebar, split, otherSide, swapSides, reload, reloadFromOrigin, stop, zoomReset, zoomIn, zoomOut, reader, translate, downloads
     case back, forward, history
     case bookmark, bookmarks, bookmarksBar
     case nextTab, previousTab, nextTabByArrow, previousTabByArrow, pin, duplicate, copyLink
@@ -28,6 +28,9 @@ enum AppCommand: String, CaseIterable {
         case .findNext: ("Find Next", "g", .command)
         case .findPrevious: ("Find Previous", "g", [.command, .shift])
         case .toggleSidebar: ("Toggle Sidebar", "s", .command)
+        case .split: ("New Split View…", "\\", .command)
+        case .otherSide: ("Switch Split Side", "\\", [.command, .alternate])
+        case .swapSides: ("Swap Split Sides", "\\", [.command, .shift])
         case .reload: ("Reload Page", "r", .command)
         case .reloadFromOrigin: ("Reload From Origin", "r", [.command, .shift])
         case .stop: ("Stop", ".", .command)
@@ -61,6 +64,8 @@ enum AppCommand: String, CaseIterable {
         switch self {
         case .settings, .newTab, .newIncognitoTab, .newSpace, .openLocation, .downloads, .history, .bookmarks: return true
         case .toggleSidebar: return browser.isWide && browser.settings.tabLayout == .sidebar
+        case .split: return browser.isWide && hasPage
+        case .otherSide, .swapSides: return browser.shownSplit != nil
         case .bookmarksBar: return browser.isWide && browser.settings.tabLayout == .horizontal
         case .closeTab: return tab != nil
         case .reopenTab: return !browser.closedTabs.isEmpty
@@ -79,6 +84,7 @@ enum AppCommand: String, CaseIterable {
     func title(in browser: Browser) -> String {
         let tab = browser.selectedTab
         switch self {
+        case .split where browser.shownSplit != nil: return "Leave Split View"
         case .reader where tab?.reader != nil: return "Leave Reader Mode"
         case .translate where tab?.translation != nil: return "Show Original"
         case .pin where browser.place(of: tab?.savedID) == .pinned: return "Unpin Tab"
@@ -107,6 +113,9 @@ enum AppCommand: String, CaseIterable {
         case .findNext: tab?.shownWebView?.findInteraction?.findNext()
         case .findPrevious: tab?.shownWebView?.findInteraction?.findPrevious()
         case .toggleSidebar: browser.settings.showsSidebar.toggle()
+        case .split: if browser.shownSplit == nil { browser.askForSplit() } else { browser.leaveSplit() }
+        case .otherSide: if let other = tab.flatMap(browser.partner(of:)) { browser.select(other) }
+        case .swapSides: browser.swapSplit()
         case .reload: tab?.loadedWebView?.reload()
         case .reloadFromOrigin: tab?.reloadFromOrigin()
         case .stop: tab?.loadedWebView?.stopLoading()
@@ -185,7 +194,7 @@ extension AppDelegate {
         builder.insertChild(group(.reader, .translate, .downloads), atStartOfMenu: .view)
         builder.insertChild(group(.zoomReset, .zoomIn, .zoomOut), atStartOfMenu: .view)
         builder.insertChild(group(.reload, .reloadFromOrigin, .stop), atStartOfMenu: .view)
-        builder.insertChild(group(.toggleSidebar), atStartOfMenu: .view)
+        builder.insertChild(group(.toggleSidebar, .split, .otherSide, .swapSides), atStartOfMenu: .view)
         let numbered = (1...9).map { (number: Int) in
             UIKeyCommand(title: number == 9 ? "Last Tab" : "Tab \(number)", action: #selector(selectNumberedTab), input: "\(number)",
                          modifierFlags: .command, propertyList: number)

@@ -110,6 +110,13 @@ final class Browser {
     /// The window is wide enough to be laid out like the Mac app (`WideRoot`): no bottom bar, panel or tab view.
     private(set) var isWide = false
 
+    /// Tabs shown in pairs (`TabSplit`). Some may be of tabs closed since: `split(of:)` knows.
+    var splits: [TabSplit] = []
+    /// What the search panel leads to goes beside the showing page.
+    @ObservationIgnored var splitAsked = false
+    /// A tab is being dragged about: the page's edges take it.
+    var isDraggingTab = false
+
     let settings: AppSettings
     @ObservationIgnored private let sessionSaver = Debouncer(delay: 1, maximumWait: 5)
     @ObservationIgnored private var launched = false
@@ -200,6 +207,7 @@ final class Browser {
             return tab
         }
         selections = session.selections ?? [:]
+        splits = session.splits ?? []
         let tabs = tabs
         selectedID = session.selected.flatMap { id in tabs.contains { $0.id == id } ? id : nil } ?? tabs.last?.id
         loadPictures()
@@ -216,7 +224,8 @@ final class Browser {
         left[Self.incognitoID] = nil
         return SessionFile(tabs: keptTabs.map { .init(id: $0.id, url: $0.url, title: $0.title, lastActive: $0.lastActive,
                                               topColor: $0.topColor.map(PageColor.hex), space: $0.spaceID, saved: $0.savedID) },
-                    selected: isIncognito ? left[spaceID] : selectedID, space: spaceID, selections: left)
+                    selected: isIncognito ? left[spaceID] : selectedID, space: spaceID, selections: left,
+                    splits: splits.filter { split in self.split(of: split.leading) == split && !allTabs.contains { $0.isPrivate && split.contains($0.id) } })
     }
 
     /// The tabs that may go to disk.
@@ -347,12 +356,13 @@ final class Browser {
     func select(_ tab: WebTab) {
         guard allTabs.contains(where: { $0.id == tab.id }) else { return }
         // The page being left, as it was left. From the tab view, that has just been done.
-        if selectedID != tab.id, !showsTabs { selectedTab?.takeSnapshot(leaving: true) }
+        if selectedID != tab.id, !showsTabs, !isShowing(tab) { selectedTab?.takeSnapshot(leaving: true) }
         // Viewed until now, however long ago it was picked.
         if selectedID != tab.id { selectedTab?.lastActive = Date() }
         showSpace(tab.spaceID)
         selectedID = tab.id
         tab.lastActive = Date()
+        if isWide { partner(of: tab)?.lastActive = Date() }
         tab.sampleTopColor()
         setBarCollapsed(false)
         sessionChanged()
@@ -392,12 +402,14 @@ final class Browser {
         guard let index = allTabs.firstIndex(where: { $0.id == tab.id }) else { return }
         remember([tab])
         tab.loadedWebView?.stopLoading()
+        let beside = isWide ? partner(of: tab)?.id : nil
         allTabs.remove(at: index)
+        splits.removeAll { $0.contains(tab.id) }
         if pageBehindTabs === tab { pageBehindTabs = nil }
         TabPictures.remove(tab.id)
         if selectedID == tab.id {
-            // The most recently used of the rest, as Safari does.
-            selectedID = tabs.max { $0.lastActive < $1.lastActive }?.id
+            // The one beside it, or the most recently used of the rest, as Safari does.
+            selectedID = beside ?? tabs.max { $0.lastActive < $1.lastActive }?.id
         }
         forgetPrivateSession()
         tabSwitcher?.tabsChanged()
@@ -1002,6 +1014,7 @@ final class Browser {
     /// Opens the search panel, empty, for a new tab.
     func openSearch() {
         editedTab = nil
+        splitAsked = false
         show(.search)
     }
 
@@ -1010,6 +1023,7 @@ final class Browser {
     func editAddress() {
         guard let tab = selectedTab, tab.url != nil else { return }
         editedTab = tab
+        splitAsked = false
         show(.search)
     }
 
@@ -1090,7 +1104,9 @@ final class Browser {
     /// Opens `url` from the search panel (a suggestion, say) and closes it: in the tab whose address
     /// was being edited, or else in a new one.
     func open(_ url: URL) {
-        if let tab = editedTab, tabs.contains(where: { $0.id == tab.id }) {
+        if splitAsked, selectedTab != nil {
+            openInSplit(newTab(url: url, select: false))
+        } else if let tab = editedTab, tabs.contains(where: { $0.id == tab.id }) {
             tab.load(url)
             select(tab)
         } else {
@@ -1110,7 +1126,7 @@ final class Browser {
     }
 
     func switchTo(_ tab: WebTab) {
-        select(tab)
+        if splitAsked, searchShown, tab.id != selectedID { openInSplit(tab) } else { select(tab) }
         closePanel()
     }
 }

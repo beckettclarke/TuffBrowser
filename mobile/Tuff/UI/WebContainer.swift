@@ -17,6 +17,10 @@ struct WebContainer: UIViewRepresentable {
     func updateUIView(_ host: WebHostView, context: Context) {
         let webView = tab.reader?.view ?? tab.webView
         host.show(webView)
+        host.onTouch = { [weak tab] in
+            guard let tab, let browser = tab.browser, browser.selectedID != tab.id, browser.isShowing(tab) else { return }
+            browser.select(tab)
+        }
         let insets = UIEdgeInsets(top: 0, left: 0, bottom: obscuredBottom, right: 0)
         if webView.obscuredContentInsets != insets {
             webView.obscuredContentInsets = insets
@@ -30,10 +34,19 @@ struct WebContainer: UIViewRepresentable {
 /// Holds whichever web view is showing; switching tabs swaps it.
 final class WebHostView: UIView {
     private weak var current: WKWebView?
+    /// A finger, or a click, came down on the page.
+    var onTouch: () -> Void = {}
+
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        let view = super.hitTest(point, with: event)
+        if view != nil, event?.type == .touches { DispatchQueue.main.async { self.onTouch() } }
+        return view
+    }
 
     func show(_ webView: WKWebView) {
-        guard current !== webView else { return }
-        current?.removeFromSuperview()
+        guard current !== webView || webView.superview !== self else { return }
+        // Unless it's in the other pane by now.
+        if current?.superview === self { current?.removeFromSuperview() }
         webView.frame = bounds
         webView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         addSubview(webView)

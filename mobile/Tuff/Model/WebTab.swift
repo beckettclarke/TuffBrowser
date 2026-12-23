@@ -630,6 +630,13 @@ private final class WebTabHandler: NSObject, WKNavigationDelegate, WKUIDelegate 
                     Haptics.success()
                 },
             ]
+            if browser.isWide, browser.isShowing(tab) {
+                opening.append(UIAction(title: "Open in Split View", image: UIImage(systemName: "rectangle.split.2x1")) { _ in
+                    // Beside this page, whichever of two it is.
+                    browser.select(tab)
+                    browser.openInSplit(browser.openLink(url, from: tab), leading: browser.split(of: tab.id)?.trailing == tab.id)
+                })
+            }
             opening.append(UIAction(title: "Download", image: UIImage(systemName: "arrow.down.circle")) { _ in Downloads.shared.start(url, from: tab) })
             if !tab.isPrivate {
                 opening.insert(UIAction(title: "Open in Incognito", image: UIImage(systemName: "sunglasses")) { _ in
@@ -682,7 +689,7 @@ private final class WebTabHandler: NSObject, WKNavigationDelegate, WKUIDelegate 
     /// look like the showing page's.
     private func ask(_ message: String, from frame: WKFrameInfo, cancel: String? = "Cancel",
                      fields: [Prompt.Field] = []) async -> PromptResult? {
-        guard let tab, let browser = tab.browser, browser.selectedID == tab.id, !browser.showsTabs, !pageDialogsBlocked else { return nil }
+        guard let tab, let browser = tab.browser, browser.isShowing(tab), !pageDialogsBlocked else { return nil }
         pageDialogs += 1
         // Who's asking comes from WebKit, never from the page.
         let host = frame.securityOrigin.host
@@ -707,7 +714,7 @@ private final class WebTabHandler: NSObject, WKNavigationDelegate, WKUIDelegate 
         let options = tab.siteOptions, answers = kinds.map { options.allows($0, on: site) }
         if answers.contains(false) { return .deny }
         if answers.allSatisfy({ $0 == true }) { return .grant }
-        guard tab.browser?.selectedID == tab.id, tab.browser?.showsTabs == false else { return .deny }
+        guard tab.browser?.isShowing(tab) == true else { return .deny }
         let what = kinds.count > 1 ? "camera and microphone" : kinds == [.camera] ? "camera" : "microphone"
         let result = await PromptPresenter.ask(Prompt(
             symbol: kinds.contains(.camera) ? "video.fill" : "mic.fill", title: "Let \(origin.host) use the \(what)?",
@@ -720,7 +727,7 @@ private final class WebTabHandler: NSObject, WKNavigationDelegate, WKUIDelegate 
         async -> (URLSession.AuthChallengeDisposition, URLCredential?) {
         let space = challenge.protectionSpace
         let methods = [NSURLAuthenticationMethodHTTPBasic, NSURLAuthenticationMethodHTTPDigest, NSURLAuthenticationMethodNTLM]
-        guard methods.contains(space.authenticationMethod), let tab, tab.browser?.selectedID == tab.id
+        guard methods.contains(space.authenticationMethod), let tab, tab.browser?.isShowing(tab) == true
         else { return (.performDefaultHandling, nil) }
         let result = await PromptPresenter.ask(Prompt(
             symbol: "lock.fill", title: "Sign in to \(space.host)",

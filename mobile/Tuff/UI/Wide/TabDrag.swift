@@ -21,8 +21,40 @@ extension UTType {
     static let tuffTab = UTType(exportedAs: "ca.beckettclarke.tuffbrowser.tab")
 }
 
+/// While it's dragged, the page's edges take it too (`PagePanes`).
+private struct DragsTab: ViewModifier {
+    @Environment(Browser.self) private var browser
+    let tab: DraggedTab
+
+    func body(content: Content) -> some View {
+        content.onDrag { [weak browser] in
+            let provider = NSItemProvider()
+            provider.register(tab)
+            if tab.url != nil {
+                browser?.isDraggingTab = true
+                // iOS 26 doesn't say when a drag is over, but lets go of what was dragged then.
+                let end = DragEnd { browser?.isDraggingTab = false }
+                objc_setAssociatedObject(provider, &DragEnd.key, end, .OBJC_ASSOCIATION_RETAIN)
+            }
+            return provider
+        }
+    }
+
+    private final class DragEnd {
+        nonisolated(unsafe) static var key = 0
+        let action: @MainActor () -> Void
+
+        init(action: @escaping @MainActor () -> Void) { self.action = action }
+
+        deinit {
+            let action = action
+            DispatchQueue.main.async { action() }
+        }
+    }
+}
+
 extension View {
-    func dragsTab(_ tab: DraggedTab) -> some View { draggable(tab) }
+    func dragsTab(_ tab: DraggedTab) -> some View { modifier(DragsTab(tab: tab)) }
 
     /// Takes tabs, and links, dropped on it. `action` says whether it could use one.
     func takesTabs(_ action: @escaping (DraggedTab) -> Bool, isTargeted: @escaping (Bool) -> Void) -> some View {
@@ -56,6 +88,17 @@ extension Browser {
             guard let tab = tabs.first(where: { $0.id == id }), tab.url != nil else { return false }
             save(tab, in: place, before: other)
         }
+        return true
+    }
+
+    /// Opens what was dropped at one of the page's edges beside it.
+    func dropBesidePage(_ dropped: DraggedTab, leading: Bool) -> Bool {
+        isDraggingTab = false
+        var tab = tabs.first { $0.id == dropped.id }
+        if tab == nil { tab = (favourites + pinned).first { $0.id == dropped.id }.map(self.tab(for:)) }
+        if tab == nil, let url = dropped.url, ["http", "https"].contains(url.scheme?.lowercased() ?? "") { tab = newTab(url: url, select: false) }
+        guard let tab, tab.id != selectedID || split(of: tab.id) != nil else { return false }
+        openInSplit(tab, leading: leading)
         return true
     }
 

@@ -110,7 +110,8 @@ struct TabRow: View {
             .accessibilityAddTraits(selected ? .isSelected : [])
             CloseTabButton(tab: tab).opacity(selected ? 0.7 : 0.35)
         }
-        .background(Color.primary.opacity(selected ? 0.12 : 0), in: Self.shape)
+        // Fainter for the one beside the showing page.
+        .background(Color.primary.opacity(selected ? 0.12 : browser.isShowing(tab) ? 0.05 : 0), in: Self.shape)
         .contentShape(.hoverEffect, Self.shape)
         .hoverEffect(.highlight)
         .overlay(alignment: .top) { Capsule().fill(Color.accentColor).frame(height: 2).opacity(targeted ? 1 : 0) }
@@ -166,6 +167,16 @@ struct TabMenu: View {
     var body: some View {
         Button("Copy Link", systemImage: "link") { UIPasteboard.general.url = tab.url }
         Button("Duplicate", systemImage: "plus.square.on.square") { browser.duplicate(tab) }
+        if browser.isWide {
+            if browser.split(of: tab.id) != nil {
+                Button("Leave Split View", systemImage: "rectangle") {
+                    browser.select(tab)
+                    browser.leaveSplit()
+                }
+            } else if tab.id != browser.selectedID, browser.selectedTab != nil {
+                Button("Open in Split View", systemImage: "rectangle.split.2x1") { browser.openInSplit(tab) }
+            }
+        }
         if !tab.isPrivate {
             Section {
                 Button("Pin to \(browser.space.name)", systemImage: "pin") { browser.save(tab, in: .pinned) }

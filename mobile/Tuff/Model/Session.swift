@@ -21,6 +21,7 @@ struct SessionFile: Codable, Equatable {
     var space: UUID?
     /// The tab each other space was left on.
     var selections: [UUID: UUID]?
+    var splits: [TabSplit]?
 
     static let url = Paths.appSupport.appendingPathComponent("session.json")
 

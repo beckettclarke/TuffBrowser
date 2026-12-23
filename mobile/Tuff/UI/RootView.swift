@@ -116,7 +116,7 @@ struct RootView: View {
     private func pageAndBar(safeBottom: CGFloat) -> some View {
         let full = BarMetrics.full(safeBottom: safeBottom), tucked = BarMetrics.tucked(safeBottom: safeBottom)
         return ZStack(alignment: .bottom) {
-            PageArea(obscuredBottom: browser.barCollapsed ? tucked : full, minimumBottom: tucked, maximumBottom: full)
+            PageArea(tab: browser.shownTab, obscuredBottom: browser.barCollapsed ? tucked : full, minimumBottom: tucked, maximumBottom: full)
                 .ignoresSafeArea(edges: .bottom)
 
             BottomBar(browser: browser, tuckedHeight: tucked)
@@ -152,15 +152,16 @@ struct RootView: View {
     }
 }
 
-/// The showing tab's page, or the start screen when no tab is open.
+/// A tab's page, or the start screen when no tab is open.
 struct PageArea: View {
     @Environment(Browser.self) private var browser
+    let tab: WebTab?
     let obscuredBottom: CGFloat
     let minimumBottom: CGFloat
     let maximumBottom: CGFloat
 
     var body: some View {
-        if let tab = browser.shownTab {
+        if let tab {
             WebContainer(tab: tab, obscuredBottom: obscuredBottom, minimumBottom: minimumBottom, maximumBottom: maximumBottom)
                 .overlay {
                     // Over the page, which goes on underneath: WebKit doesn't draw a hidden one.

@@ -33,7 +33,7 @@ struct WideRoot: View {
                     if !hasSidebar, settings.showsBookmarksBar { BookmarksBar() }
                 }
                 .chromeStyle(look)
-                PageCard()
+                PagePanes()
                     .padding(.leading, showsSidebar ? 0 : Self.margin)
                     .padding(.trailing, Self.margin)
                     .padding(.top, showsSidebar ? Self.margin : 2)
@@ -75,16 +75,6 @@ private struct ChromeBackground: View {
                 }
             }
             .animation(.easeOut(duration: 0.2), value: fill)
-    }
-}
-
-private struct PageCard: View {
-    var body: some View {
-        let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
-        PageArea(obscuredBottom: 0, minimumBottom: 0, maximumBottom: 0)
-            .clipShape(shape)
-            // Of the shape, not of the page: that would be worked out from its pixels in every frame.
-            .background { shape.fill(Color(.systemBackground)).shadow(color: .black.opacity(0.14), radius: 6, y: 1) }
     }
 }
 
