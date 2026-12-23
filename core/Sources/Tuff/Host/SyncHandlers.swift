@@ -179,7 +179,12 @@ extension CoreHandlers {
             if first { Sync.start() }
             return nil
         },
-        "sidebar.profileDeleted": { p in Sync.profileDeleted(try p.uuid("id")); return nil },
+        "sidebar.profileDeleted": { p in
+            let id = try p.uuid("id")
+            AutofillStore.shared.removeAll(for: id)
+            Sync.profileDeleted(id)
+            return nil
+        },
         "app.active": { p in
             let on = p.bool("on", or: true)
             HostState.shared.update { $0.isActive = on }

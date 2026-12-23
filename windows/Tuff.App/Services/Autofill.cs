@@ -5,15 +5,79 @@ using Tuff.Model;
 
 namespace Tuff;
 
-/// <summary>Saved passwords in pages: the list under a sign-in field, and the offer to save what was just typed. Which site is
-/// asking is the browser's word (`Shield.Message.Origin`), and the core gives a password only for that site.</summary>
+/// <summary>Saved passwords, addresses and cards in pages: the list under a field, and the offer to save a sign-in that was just
+/// typed. Which site is asking is the browser's word (`Shield.Message.Origin`), and the core gives a password only for that site.</summary>
 public static class Autofill
 {
     private sealed record Pending(string Origin, string Username, string Password);
     private static readonly Dictionary<Tab, Pending> s_pending = [];
     private static readonly HashSet<Tab> s_asking = [];
 
-    public static void Start() => App.Shield.Said += message => { if (message.Kind == "passwords" && App.Settings.Current.Privacy.Passwords) _ = Passwords(message); };
+    public static void Start() => App.Shield.Said += message =>
+    {
+        if (message.Kind == "passwords") { if (App.Settings.Current.Privacy.Passwords) _ = Passwords(message); }
+        else if (message.Kind == "contacts") _ = Forms(message);
+    };
+
+    /// <summary>Only after a real key or click: a page can put the keyboard in a field by itself.</summary>
+    private static bool TheUserDidIt => DateTime.UtcNow - Keyboard.LastInput <= TimeSpan.FromSeconds(1);
+
+    /// <summary>Whose addresses and cards: Incognito has the main window's, as with passwords.</summary>
+    private static string ProfileFor(Page page) => (page.Window.Browser.IsPrivate ? App.MainBrowser.CurrentProfile : page.Window.Browser.ProfileOf(page.Tab)).Id.ToString();
+
+    /// <summary>A click on the list takes the keyboard from the page too; that's no reason to close it.</summary>
+    private static async Task Left<T>(PageCard card, Shield.Message from) where T : SuggestionList
+    {
+        await Task.Delay(180);
+        if (card.Suggestions is T { IsPointerOver: false } list && list.From.Document == from.Document) card.CloseSuggestions();
+    }
+
+    private static async Task Forms(Shield.Message message)
+    {
+        var card = message.Page.Card;
+        var type = message.Body["type"]?.GetValue<string>();
+        if (type == "blur") { await Left<FormList>(card, message); return; }
+        // On a sign-in form, passwords go first.
+        if (type is not ("focus" or "card") || !TheUserDidIt || card.Suggestions is PasswordList) return;
+        if (type == "focus" && !App.Settings.Current.Privacy.ContactAutofill) return;
+        var pageOrigin = Addresses.Origin(message.Page.Core?.Source);
+        var ask = new JsonObject { ["profile"] = ProfileFor(message.Page), ["field"] = message.Body["field"]?.GetValue<string>() ?? "", ["origin"] = message.Origin, ["page"] = pageOrigin };
+        var found = await App.Core.Try(type == "card" ? "cards.matches" : "contacts.matches", ask) as JsonObject;
+        if (card.Suggestions is PasswordList) return;
+        if (found is null) { card.CloseSuggestions(); return; }
+        card.ShowSuggestions(type == "card" ? new CardList(message, pageOrigin!, found) : new AddressList(message, ask["field"]!.GetValue<string>(), found), message.IsMainFrame ? message.Body["rect"] as JsonArray : null);
+    }
+
+    /// <summary>Fills the form from an address, or only the field the user is in.</summary>
+    public static async Task FillAddress(Shield.Message to, string id, string? onlyField)
+    {
+        to.Page.Card.CloseSuggestions();
+        to.Page.View.Focus(FocusState.Programmatic);
+        if (await App.Core.Try("contacts.fill", new() { ["id"] = id, ["field"] = onlyField, ["private"] = to.Page.Window.Browser.IsPrivate }) is not JsonObject values) return;
+        await App.Shield.Call(to, "contacts", "fill", to.Origin, values.DeepClone(), onlyField is null);
+    }
+
+    /// <summary>A card goes to the site the list named, in the user's own form and in that site's other frames (payment forms often
+    /// have one per field). The page around them, which wasn't named, gets the name on it for its own name box and no more.</summary>
+    public static async Task FillCard(Shield.Message to, string pageOrigin, string id, string label, string site)
+    {
+        var page = to.Page;
+        page.Card.CloseSuggestions();
+        if (!await OwnerCheck.Pass(WinRT.Interop.WindowNative.GetWindowHandle(page.Window), $"Fill your card {label} on {site}", always: true)) return;
+        page.View.Focus(FocusState.Programmatic);
+        // The page may have moved on while Windows asked.
+        if (page.Core is not { } core || to.Document is null || Addresses.Origin(core.Source) != pageOrigin) return;
+        if (await App.Core.Try("cards.fill", new() { ["id"] = id, ["origin"] = to.Origin, ["private"] = page.Window.Browser.IsPrivate }) is not JsonObject card) return;
+        var (whole, name) = (card["whole"]!, card["name"]!);
+        await App.Shield.Call(page, to.Document, to.Origin, "contacts", "fillCard", to.Origin, whole.DeepClone(), true);
+        foreach (var frame in await App.Shield.Frames(page))
+        {
+            // The user's own form in the page was done above; not the page's other forms.
+            if (frame.Id == 0 && to.IsMainFrame) continue;
+            if (!frame.Origin.StartsWith("https://") || frame.Origin != to.Origin && frame.Origin != pageOrigin) continue;
+            await App.Shield.Call(page, frame.Document, frame.Origin, "contacts", "fillCard", frame.Origin, (frame.Origin == to.Origin ? whole : name).DeepClone(), false);
+        }
+    }
 
     private static async Task Passwords(Shield.Message message)
     {
@@ -21,17 +85,14 @@ public static class Autofill
         switch (message.Body["type"]?.GetValue<string>())
         {
             case "focus":
-                // Only after a real key or click: a page can put the keyboard in a field by itself.
-                if (DateTime.UtcNow - Keyboard.LastInput > TimeSpan.FromSeconds(1)) return;
+                if (!TheUserDidIt) return;
                 var field = message.Body["field"]?.GetValue<string>() ?? "";
                 var found = await App.Core.Try("passwords.matches", new() { ["field"] = field, ["origin"] = message.Origin }) as JsonObject;
                 if (found is null) { card.CloseSuggestions(); return; }
                 card.ShowSuggestions(new PasswordList(message, field, found), message.IsMainFrame ? message.Body["rect"] as JsonArray : null);
                 break;
             case "blur":
-                // A click on the list takes the keyboard from the page too; that's no reason to close it.
-                await Task.Delay(180);
-                if (card.Suggestions is PasswordList { IsPointerOver: false } list && list.From.Document == message.Document) card.CloseSuggestions();
+                await Left<PasswordList>(card, message);
                 break;
             case "submit":
                 if (message.Body["password"]?.GetValue<string>() is not { Length: > 0 } password) return;
@@ -92,6 +153,7 @@ public static class Autofill
 /// <summary>A list under a field in a page. The arrows and Enter work it while the page keeps the keyboard.</summary>
 public abstract partial class SuggestionList : Grid
 {
+    public Shield.Message From { get; }
     protected readonly Theme Theme;
     protected readonly StackPanel Rows = new() { Spacing = 2 };
     private readonly List<(PlainButton Button, Action Run)> _choices = [];
@@ -100,9 +162,10 @@ public abstract partial class SuggestionList : Grid
     private DateTime _ready = DateTime.UtcNow.AddMilliseconds(400);
     public bool IsPointerOver { get; private set; }
 
-    protected SuggestionList(Theme theme)
+    protected SuggestionList(Shield.Message from)
     {
-        Theme = theme;
+        From = from;
+        var theme = Theme = from.Page.Window.Theme;
         (Width, Padding, CornerRadius, BorderThickness) = (280, new Thickness(5), new CornerRadius(11), new Thickness(1));
         (Background, BorderBrush) = (theme.Panel(), theme.Ink(0.14));
         Children.Add(Rows);
@@ -154,13 +217,7 @@ public abstract partial class SuggestionList : Grid
 
 public sealed partial class PasswordList : SuggestionList
 {
-    public Shield.Message From { get; }
-
-    public PasswordList(Shield.Message from, string field, JsonObject found) : base(from.Page.Window.Theme)
-    {
-        From = from;
-        Fill(field, found, showRelated: false);
-    }
+    public PasswordList(Shield.Message from, string field, JsonObject found) : base(from) => Fill(field, found, showRelated: false);
 
     private void Fill(string field, JsonObject found, bool showRelated)
     {
@@ -179,5 +236,52 @@ public sealed partial class PasswordList : SuggestionList
         if (found["strong"]?.GetValue<string>() is { } strong) Choice("key.fill", "Use Strong Password", strong, () => _ = Autofill.Fill(From, null, strong, isCode: false));
         Line();
         Small("Manage Passwords…", () => { From.Page.Card.CloseSuggestions(); SettingsWindow.Open("passwords"); });
+    }
+}
+
+/// <summary>What shows under a field of a form that isn't a sign-in.</summary>
+public abstract partial class FormList(Shield.Message from) : SuggestionList(from)
+{
+    protected static string Said(JsonNode? item, string key) => item?[key]?.GetValue<string>() ?? "";
+    protected static IEnumerable<JsonObject> Each(JsonNode? list) => (list as JsonArray)?.OfType<JsonObject>() ?? [];
+
+    protected void Manage(string title)
+    {
+        Line();
+        Small(title, () => { From.Page.Card.CloseSuggestions(); SettingsWindow.Open("autofill"); });
+    }
+}
+
+public sealed partial class AddressList : FormList
+{
+    public AddressList(Shield.Message from, string field, JsonObject found) : base(from)
+    {
+        var last = "";
+        foreach (var address in Each(found["addresses"]))
+        {
+            var id = last = Said(address, "id");
+            Choice("house.fill", Said(address, "title"), Said(address, "detail"), () => _ = Autofill.FillAddress(From, id, null));
+        }
+        if (found["only"] is JsonObject only) Choice(Said(only, "symbol"), $"Fill {Said(only, "label")} only", Said(only, "value"), () => _ = Autofill.FillAddress(From, last, field));
+        Manage("Manage Addresses…");
+    }
+}
+
+/// <summary>Names the site that gets the card, and says so plainly when it's a payment provider's form in the page.</summary>
+public sealed partial class CardList : FormList
+{
+    public CardList(Shield.Message from, string pageOrigin, JsonObject found) : base(from)
+    {
+        var (site, page, isOther) = (Said(found, "site"), Said(found, "page"), found["isOtherSite"]!.GetValue<bool>());
+        var note = Views.Columns("16,*", new Icon(isOther ? "exclamationmark.triangle.fill" : "lock.fill", 11, isOther ? Theme.Fixed(new Rgb(0xE8, 0x8A, 0x1A)) : Theme.Ink(0.5)) { VerticalAlignment = VerticalAlignment.Top }.At(top: 2),
+            Views.Text(isOther ? $"Your card goes to {site}, the payment form on {page}." : $"Your card goes to {site}.", 11, Theme.Ink(0.65), wrap: true));
+        note.Padding = new Thickness(8, 4, 8, 3);
+        Rows.Children.Add(note);
+        foreach (var card in Each(found["cards"]))
+        {
+            var (id, label, name) = (Said(card, "id"), Said(card, "label"), Said(card, "name"));
+            Choice("creditcard.fill", label, $"Expires {Said(card, "expiry")}" + (name.Length > 0 ? $" · {name}" : ""), () => _ = Autofill.FillCard(From, pageOrigin, id, label, site));
+        }
+        Manage("Manage Cards…");
     }
 }

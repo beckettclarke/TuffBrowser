@@ -7,6 +7,8 @@
   const objects = { passwords: () => window.__tuffPasswords, contacts: () => window.__tuffContacts };
   chrome.runtime.onMessage.addListener((message, sender, answer) => {
     if (sender.id !== chrome.runtime.id) return;
+    // A card is for one site: a frame at its address that's sandboxed away from it isn't that site.
+    if (message.origin && self.origin !== message.origin) return answer(null);
     const target = objects[message.on]?.();
     answer(target && Object.hasOwn(target, message.call) ? target[message.call](...message.arguments) : null);
   });

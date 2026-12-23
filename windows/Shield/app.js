@@ -27,9 +27,14 @@ chrome.runtime.onMessage.addListener((message, sender) => {
 
 const calls = {
   // Something in a page's scripts: `document` is the one that asked, so a page that has moved on gets nothing.
-  async page({ target, document, on, call, arguments: list }) {
+  async page({ target, document, origin, on, call, arguments: list }) {
     const tab = await tabOf(target);
-    return await chrome.tabs.sendMessage(tab, { on, call, arguments: list }, document ? { documentId: document } : { frameId: 0 });
+    return await chrome.tabs.sendMessage(tab, { on, call, origin, arguments: list }, document ? { documentId: document } : { frameId: 0 });
+  },
+  // Every document in a page now, by its address.
+  async frames({ target }) {
+    const frames = await chrome.webNavigation.getAllFrames({ tabId: await tabOf(target) }) ?? [];
+    return frames.map(frame => ({ frame: frame.frameId, document: frame.documentId, url: frame.url }));
   },
   async zoom({ target, factor }) {
     const tab = await tabOf(target);

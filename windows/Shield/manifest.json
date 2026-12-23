@@ -9,7 +9,8 @@
     "debugger",
     "declarativeNetRequest",
     "scripting",
-    "tabs"
+    "tabs",
+    "webNavigation"
   ],
   "host_permissions": [
     "<all_urls>"

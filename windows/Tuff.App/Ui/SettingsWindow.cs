@@ -16,7 +16,7 @@ public sealed partial class SettingsWindow : Window
     private static readonly (string Id, string Title, string Symbol)[] s_sections =
     [
         ("general", "General", "gearshape.fill"), ("theme", "Appearance", "paintbrush.fill"), ("tabs", "Tabs", "square.on.square"), ("spaces", "Spaces & Profiles", "square.stack.3d.up"),
-        ("search", "Search", "magnifyingglass"), ("privacy", "Privacy", "hand.raised.fill"), ("passwords", "Passwords", "key.fill"), ("websites", "Websites", "globe"), ("downloads", "Downloads", "arrow.down.circle.fill"),
+        ("search", "Search", "magnifyingglass"), ("privacy", "Privacy", "hand.raised.fill"), ("passwords", "Passwords", "key.fill"), ("autofill", "Addresses & Cards", "creditcard.fill"), ("websites", "Websites", "globe"), ("downloads", "Downloads", "arrow.down.circle.fill"),
         ("import", "Import", "square.and.arrow.down.on.square"), ("sync", "Sync", "arrow.triangle.2.circlepath"), ("shortcuts", "Shortcuts", "keyboard"), ("advanced", "Advanced", "slider.horizontal.3"), ("about", "About", "info.circle.fill"),
     ];
 
@@ -103,6 +103,7 @@ public sealed partial class SettingsWindow : Window
             case "search": Search(); break;
             case "privacy": Privacy(); break;
             case "passwords": Passwords(); break;
+            case "autofill": AddressesAndCards(); break;
             case "websites": Websites(); break;
             case "downloads": DownloadsPage(); break;
             case "import": Import(); break;

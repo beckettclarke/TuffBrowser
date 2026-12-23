@@ -158,6 +158,9 @@ flame.fill fire f
 tray.fill mail_inbox f
 lightbulb.fill lightbulb f
 envelope.fill mail f
+phone.fill call f
+building.2.fill building f
+mappin.and.ellipse location
 envelope mail
 bubble.left.fill chat f
 newspaper.fill news f

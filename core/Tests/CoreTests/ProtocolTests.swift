@@ -92,4 +92,21 @@ final class ProtocolTests: XCTestCase {
         let sources = try await ask("import.sources")
         XCTAssertNotNil(sources as? [[String: Any]])
     }
+
+    func testCardsOnlyGoToSecurePagesAndListsHideTheirNumber() async throws {
+        _ = try await ask("cards.save", ["profile": profile, "number": "4111 1111 1111 1111", "expiry": "01/88", "name": "Ada Lovelace"])
+        defer { AutofillStore.shared.removeAll(for: UUID(uuidString: profile)!) }
+        let shop = ["profile": profile, "field": "cc-number", "page": "https://shop.example", "origin": "https://pay.example.net"]
+        let found = try await ask("cards.matches", shop) as! [String: Any]
+        XCTAssertEqual(found["isOtherSite"] as? Bool, true)
+        let card = (found["cards"] as! [[String: Any]])[0]
+        XCTAssertFalse("\(card)".contains("411111"))
+        for insecure in [["origin": "http://pay.example.net"], ["page": "http://shop.example"]] {
+            let none = try await ask("cards.matches", shop.merging(insecure) { $1 })
+            XCTAssertTrue(none is NSNull)
+        }
+        let filled = try await ask("cards.fill", ["id": card["id"]!, "origin": "https://pay.example.net"]) as! [String: Any]
+        XCTAssertEqual((filled["whole"] as? [String: Any])?["cc-number"] as? String, "4111111111111111")
+        XCTAssertNil((filled["name"] as? [String: Any])?["cc-number"])
+    }
 }

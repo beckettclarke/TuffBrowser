@@ -148,6 +148,17 @@ public sealed class Shield
     public Task<JsonNode?> Call(Message from, string on, string call, params JsonNode?[] arguments) =>
         Ask(from.Page, "page", new() { ["document"] = from.Document, ["on"] = on, ["call"] = call, ["arguments"] = new JsonArray(arguments) });
 
+    public sealed record Frame(string Document, int Id, string Origin);
+
+    /// <summary>The documents in a page's frames, by the address each was loaded from.</summary>
+    public async Task<Frame[]> Frames(Page page) => [.. ((await Ask(page, "frames", [])) as JsonArray ?? []).OfType<JsonObject>()
+        .Select(f => (Document: f["document"]?.GetValue<string>(), Id: f["frame"]?.GetValue<int>() ?? 0, Origin: Addresses.Origin(f["url"]?.GetValue<string>())))
+        .Where(f => f is { Document: not null, Origin: not null }).Select(f => new Frame(f.Document!, f.Id, f.Origin!))];
+
+    /// <summary>Calls one of its scripts in a frame, if the document there is still that one and really is of that origin.</summary>
+    public Task<JsonNode?> Call(Page page, string document, string origin, string on, string call, params JsonNode?[] arguments) =>
+        Ask(page, "page", new() { ["document"] = document, ["origin"] = origin, ["on"] = on, ["call"] = call, ["arguments"] = new JsonArray(arguments) });
+
     public Task<JsonNode?> Call(Page page, string on, string call) => Ask(page, "page", new() { ["on"] = on, ["call"] = call, ["arguments"] = new JsonArray() });
 
     // Request rules
