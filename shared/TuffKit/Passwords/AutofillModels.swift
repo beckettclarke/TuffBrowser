@@ -86,11 +86,13 @@ struct SavedAddress: Codable, Identifiable, Equatable {
     var nameParts: (given: String, family: String) {
         let trimmed = name.trimmed
         guard !trimmed.isEmpty else { return ("", "") }
+        #if canImport(Darwin)
         if let parts = PersonNameComponentsFormatter().personNameComponents(from: trimmed),
            let given = parts.givenName, !given.isEmpty {
             let family = [parts.middleName, parts.familyName].compactMap { $0 }.joined(separator: " ")
             return (given, family)
         }
+        #endif
         let words = trimmed.split(separator: " ").map(String.init)
         return (words.first ?? "", words.dropFirst().joined(separator: " "))
     }

@@ -35,11 +35,11 @@ final class ProtectedKeyBackend: VaultKeyBackend {
         run(data) { input, output in CryptUnprotectData(input, nil, nil, nil, nil, DWORD(CRYPTPROTECT_UI_FORBIDDEN), output) }
     }
 
-    private static func run(_ data: Data, _ call: (UnsafeMutablePointer<DATA_BLOB>, UnsafeMutablePointer<DATA_BLOB>) -> WindowsBool) -> Data? {
+    private static func run(_ data: Data, _ call: (UnsafeMutablePointer<DATA_BLOB>, UnsafeMutablePointer<DATA_BLOB>) -> Bool) -> Data? {
         var bytes = [UInt8](data)
         return bytes.withUnsafeMutableBufferPointer { buffer -> Data? in
             var input = DATA_BLOB(cbData: DWORD(buffer.count), pbData: buffer.baseAddress), output = DATA_BLOB()
-            guard call(&input, &output).boolValue, let out = output.pbData else { return nil }
+            guard call(&input, &output), let out = output.pbData else { return nil }
             defer { LocalFree(out) }
             return Data(bytes: out, count: Int(output.cbData))
         }
