@@ -30,6 +30,10 @@ enum CoreHandlers {
     }
 
     static let search: [String: CoreServer.Handler] = [
+        "links.tracking": { _ in
+            ["prefixes": TrackingParameters.globalPrefixes, "names": Array(TrackingParameters.globalExact),
+             "hosts": TrackingParameters.hostSpecific.map { ["host": $0.suffix, "names": Array($0.params)] as [String: Any] }] as [String: Any]
+        },
         "search.engines": { _ in SearchEngine.allCases.map { ["id": $0.rawValue, "label": $0.label] } },
         /// The address that typed text names, or a search for it. A bang in it wins.
         "search.resolve": { p in

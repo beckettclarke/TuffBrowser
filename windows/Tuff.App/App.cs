@@ -25,6 +25,8 @@ public sealed partial class App : Application, IXamlMetadataProvider
     public static Sites Sites { get; } = new();
     public static Downloads Downloads { get; private set; } = null!;
     public static Shortcuts Shortcuts { get; private set; } = new(Settings.Current.WindowsShortcuts);
+    public static LinkCleaner Cleaner { get; } = new();
+    public static SecureLinks SecureLinks { get; } = new();
     /// <summary>Sites whose bad certificate the user let through, until Tuff quits.</summary>
     public static HashSet<string> TrustedHosts { get; } = [];
 
@@ -53,6 +55,7 @@ public sealed partial class App : Application, IXamlMetadataProvider
         Core.Event += CoreSays;
         Core.Restarted += TellCore;
         if (Core.Start()) TellCore();
+        LoadLinks();
 
         Blocker.Start();
         Autofill.Start();
@@ -115,6 +118,8 @@ public sealed partial class App : Application, IXamlMetadataProvider
     }
 
     // The core
+
+    private static async void LoadLinks() { if (await Core.Try("links.tracking") is JsonObject list) Cleaner.Load(list); }
 
     private static void TellCore()
     {

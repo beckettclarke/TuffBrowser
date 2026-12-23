@@ -128,6 +128,7 @@ public sealed class Page
     {
         core.NavigationStarting += (_, e) => Starting(e);
         core.SourceChanged += (_, e) => SourceChanged(core, e.IsNewDocument);
+        core.ContentLoading += (_, e) => { if (!e.IsErrorPage) _upgraded = null; };
         core.NavigationCompleted += (_, e) => Completed(core, e);
         core.HistoryChanged += (_, _) => { Tab.CanGoBack = core.CanGoBack; Tab.CanGoForward = core.CanGoForward; };
         core.DocumentTitleChanged += (_, _) =>
@@ -188,11 +189,75 @@ public sealed class Page
             SessionKeeper.FinishSignIn(Window.Browser, e.Uri);
             return;
         }
+        if (Better(e) is { } better)
+        {
+            e.Cancel = true;
+            _sentTo = better;
+            App.OnUi(() => Navigate(better));
+            return;
+        }
+        if (_upgraded is { } upgraded && !e.IsRedirected)
+        {
+            if (e.Uri == upgraded.To) FallBackSoon(upgraded); else _upgraded = null;
+        }
         Failed = null;
         Card.HideError();
         Card.CloseSuggestions();
         Tab.IsLoading = true;
         Tab.HasCrashed = false;
+    }
+
+    /// <summary>What was opened in place of an address, so it isn't changed again.</summary>
+    private string? _sentTo;
+    private (string From, string To)? _upgraded;
+
+    /// <summary>The address a link should go to instead: without tracking parameters, and over https.</summary>
+    private string? Better(CoreWebView2NavigationStartingEventArgs e)
+    {
+        var sentTo = _sentTo;
+        _sentTo = null;
+        // A form that's being sent can't be sent again from here.
+        if (IsInternal || e.IsRedirected || e.Uri == sentTo || e.NavigationKind != CoreWebView2NavigationKind.NewDocument || e.RequestHeaders.Contains("Content-Type")) return null;
+        var privacy = App.Settings.Current.Privacy;
+        var url = e.IsUserInitiated && App.Settings.Current.Mods.StripTrackingParams ? App.Cleaner.Clean(e.Uri) : null;
+        if (App.SecureLinks.Upgrade(url ?? e.Uri, privacy.UpgradeToHttps, privacy.HttpsOnly) is { } secure)
+        {
+            _upgraded = (url ?? e.Uri, secure);
+            url = secure;
+        }
+        return url;
+    }
+
+    /// <summary>A site that never answers on https shouldn't be waited for as long as one that's only slow.</summary>
+    private async void FallBackSoon((string From, string To) upgraded)
+    {
+        if (App.Settings.Current.Privacy.HttpsOnly) return;
+        await Task.Delay(5000);
+        if (_upgraded != upgraded || _closed || !Tab.IsLoading) return;
+        Core?.Stop();
+        FallBack(upgraded.From);
+    }
+
+    private void FallBack(string url)
+    {
+        _upgraded = null;
+        App.SecureLinks.HasNone(url);
+        Navigate(url);
+    }
+
+    /// <summary>An https address tried in place of an http one didn't work. Says whether that's dealt with.</summary>
+    private bool HadNoHttps(CoreWebView2WebErrorStatus status)
+    {
+        if (_upgraded is not { } upgraded) return false;
+        _upgraded = null;
+        // Not about https: there's no such site, or no connection.
+        if (status is CoreWebView2WebErrorStatus.HostNameNotResolved or CoreWebView2WebErrorStatus.Disconnected) return false;
+        if (!App.Settings.Current.Privacy.HttpsOnly) { FallBack(upgraded.From); return true; }
+        var host = Addresses.DisplayHost(upgraded.From);
+        (Failed, Tab.Url, Tab.Title) = (upgraded.From, upgraded.From, "");
+        Card.ShowError("lock.open", $"{host} doesn’t support a secure connection", "Tuff tried to open it over HTTPS and couldn’t. If you continue, anyone on your network could see or change what you send to it, such as passwords or card numbers.",
+            "Go Back", () => { if (Core?.CanGoBack == true) Back(); else Window.Browser.Close(Tab); }, "Continue to Site", () => { App.SecureLinks.Allow(upgraded.From); Navigate(upgraded.From); });
+        return true;
     }
 
     private void SourceChanged(CoreWebView2 core, bool isNewDocument)
@@ -210,9 +275,10 @@ public sealed class Page
         if (!e.IsSuccess && e.WebErrorStatus is not (CoreWebView2WebErrorStatus.OperationCanceled or CoreWebView2WebErrorStatus.Unknown or CoreWebView2WebErrorStatus.ConnectionAborted)
             && e.HttpStatusCode == 0)
         {
-            ShowFailure(core.Source, e.WebErrorStatus);
+            if (!HadNoHttps(e.WebErrorStatus)) ShowFailure(core.Source, e.WebErrorStatus);
             return;
         }
+        _upgraded = null;
         if (e.IsSuccess) Record(core);
         SetZoom(App.Sites.ZoomFor(core.Source));
         // A page with no icon of its own keeps the last site's otherwise.

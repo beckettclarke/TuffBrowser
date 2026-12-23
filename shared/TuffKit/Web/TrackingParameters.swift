@@ -4,12 +4,12 @@ import Foundation
 /// etc.) from web URLs, both on main-frame link navigations and on "Copy Clean Link".
 enum TrackingParameters {
     /// Parameter prefixes stripped on every `http`/`https` site.
-    private static let globalPrefixes: [String] = [
+    static let globalPrefixes: [String] = [
         "utm_", "mtm_", "pk_", "hsa_", "mc_", "oly_", "vero_", "_hs", "fb_action_",
     ]
 
     /// Exact lowercase parameter names stripped on every `http`/`https` site.
-    private static let globalExact: Set<String> = [
+    static let globalExact: Set<String> = [
         // Meta / Facebook / Instagram
         "fbclid", "fb_source", "fb_ref", "igshid", "igsh",
         // Google Ads / Analytics
@@ -24,7 +24,7 @@ enum TrackingParameters {
     ]
 
     /// Host-scoped parameters that are tracking on specific domains but meaningful elsewhere.
-    private static let hostSpecific: [(suffix: String, params: Set<String>)] = [
+    static let hostSpecific: [(suffix: String, params: Set<String>)] = [
         ("youtube.com", ["si", "pp", "feature", "kw"]),
         ("youtu.be", ["si", "feature"]),
         ("spotify.com", ["si", "pt", "nd"]),

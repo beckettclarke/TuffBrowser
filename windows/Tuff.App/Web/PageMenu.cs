@@ -38,6 +38,7 @@ public static class PageMenu
                 .Item("Open Link in Incognito Window", "eyeglasses", () => App.NewWindow(isPrivate: true).Open(link), enabled: !browser.IsPrivate || true)
                 .Line()
                 .Item("Copy Link", "link", () => Copy(link));
+            if (App.Cleaner.Clean(link) is { } clean) menu.Item("Copy Clean Link", "link", () => Copy(clean));
             if (target.HasLinkText && target.LinkText is { Length: > 0 } words) menu.Item("Copy Link Text", "textformat", () => Copy(words));
             menu.Line();
         }

@@ -283,6 +283,10 @@ public sealed partial class SettingsWindow : Window
         MyFilterRules();
         Group("Tracking and safety",
             Switch("Block tracking cookies", "Stops known trackers from following you between sites.", Now.Privacy.BlockCrossSiteCookies, (s, on) => s.Privacy.BlockCrossSiteCookies = on),
+            Switch("Remove tracking from links", "Takes out the parts of an address that only tell sites where you came from.", Now.Mods.StripTrackingParams, (s, on) => s.Mods.StripTrackingParams = on),
+            Switch("Upgrade to HTTPS", "Tries a secure connection first, and uses HTTP if the site has none.", Now.Privacy.UpgradeToHttps, (s, on) => s.Privacy.UpgradeToHttps = on),
+            Switch("Always use secure connections", "Warns you before opening a site that has no HTTPS.", Now.Privacy.HttpsOnly, (s, on) => s.Privacy.HttpsOnly = on),
+            Switch("Ask sites not to sell or share my data", "Sends the Global Privacy Control signal.", Now.Privacy.GlobalPrivacyControl, (s, on) => s.Privacy.GlobalPrivacyControl = on),
             Switch("Warn about dangerous sites", "Uses Microsoft Defender SmartScreen. Applies to tabs you open from now on.", Now.Privacy.FraudWarnings, (s, on) => s.Privacy.FraudWarnings = on));
         Group("What pages may do",
             Switch("Block pop-ups", null, Now.Privacy.BlockPopups, (s, on) => s.Privacy.BlockPopups = on),
