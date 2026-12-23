@@ -24,6 +24,10 @@ struct Notice: Identifiable, Equatable {
     let id = UUID()
     var symbol: String
     var text: String
+    /// What tapping it does.
+    var action: (@MainActor () -> Void)?
+
+    static func == (a: Notice, b: Notice) -> Bool { a.id == b.id }
 }
 
 /// The whole browser: its tabs, which one is showing, and what the bars and sheets are doing.
@@ -396,8 +400,8 @@ final class Browser {
     }
 
     /// Shows a line at the top of the screen for a moment.
-    func tell(_ symbol: String, _ text: String) {
-        let notice = Notice(symbol: symbol, text: text)
+    func tell(_ symbol: String, _ text: String, action: (@MainActor () -> Void)? = nil) {
+        let notice = Notice(symbol: symbol, text: text, action: action)
         self.notice = notice
         Task {
             try? await Task.sleep(for: .seconds(2.6))
@@ -809,8 +813,12 @@ final class Browser {
             privateStore = store
             return store
         }
-        let profile = profileID(of: tab)
-        return profile == settings.profileID ? .default() : WKWebsiteDataStore(forIdentifier: profile)
+        return dataStore(profile: profileID(of: tab))
+    }
+
+    func dataStore(profile: UUID?) -> WKWebsiteDataStore {
+        guard let profile, profile != settings.profileID else { return .default() }
+        return WKWebsiteDataStore(forIdentifier: profile)
     }
 
     /// Whether a profile can go: not the first one, nor one a space is on.

@@ -56,6 +56,8 @@ targets:
           - UIInterfaceOrientationLandscapeRight
         NSAppTransportSecurity:
           NSAllowsArbitraryLoadsInWebContent: true
+          # The download engine's own connections, to a NAS at home, say.
+          NSAllowsLocalNetworking: true
         NSCameraUsageDescription: A website you opened in Tuff wants to use your camera.
         NSMicrophoneUsageDescription: Tuff listens when you search by voice, and when a website you opened asks to use your microphone.
         NSFaceIDUsageDescription: Tuff checks that it’s you before it shows or fills in your saved passwords.
@@ -64,6 +66,11 @@ targets:
         NSPhotoLibraryAddUsageDescription: Tuff saves images you choose to your photo library.
         # iCloud's silent pushes: another device changed something (Settings → Sync). And listening to an article (`Reader`).
         UIBackgroundModes: [remote-notification, audio]
+        # A long download goes on when Tuff is left (`LongDownloads`).
+        BGTaskSchedulerPermittedIdentifiers: [$(PRODUCT_BUNDLE_IDENTIFIER).downloads]
+        # Downloads show in the Files app, in Tuff's folder.
+        UIFileSharingEnabled: true
+        LSSupportsOpeningDocumentsInPlace: true
         # Whether this build is signed for iCloud; asking CloudKit without that ends the app (`TuffCloud.isAvailable`).
         TuffICloud: $(TUFF_ICLOUD)
     entitlements:

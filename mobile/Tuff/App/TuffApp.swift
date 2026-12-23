@@ -8,6 +8,7 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
     func application(_ application: UIApplication, didFinishLaunchingWithOptions options: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
         // iOS tells an app only the kind of device, not the name the user gave it.
         MozillaAccount.deviceName = "Tuff on \(UIDevice.current.name)"
+        LongDownloads.register()
         MozillaAccount.deviceType = UIDevice.current.userInterfaceIdiom == .pad ? "tablet" : "mobile"
         return true
     }
@@ -21,6 +22,12 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
             await SyncHost.finish(within: 20)
             done(.newData)
         }
+    }
+
+    /// Downloads iOS went on with have arrived, while Tuff wasn't open.
+    func application(_ application: UIApplication, handleEventsForBackgroundURLSession identifier: String, completionHandler: @escaping () -> Void) {
+        BackgroundDownloads.shared.finished = completionHandler
+        BackgroundDownloads.shared.connect()
     }
 
     func application(_ application: UIApplication, configurationForConnecting session: UISceneSession,
@@ -53,6 +60,7 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     func sceneDidEnterBackground(_ scene: UIScene) {
         browser.saveEverything()
         SyncHost.finishInBackground()
+        Downloads.shared.enteredBackground()
         // iOS keeps a picture of the app for its switcher: not one of a private page.
         if browser.isIncognito, let window {
             let cover = UIView(frame: window.bounds)
@@ -67,6 +75,7 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         cover?.removeFromSuperview()
         cover = nil
         browser.archiveIdleTabs()
+        Downloads.shared.enteringForeground()
     }
 }
 

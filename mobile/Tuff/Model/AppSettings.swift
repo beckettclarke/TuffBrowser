@@ -37,6 +37,9 @@ final class AppSettings {
         /// Ask for Face ID before a saved password is filled in or shown.
         var lockPasswords = true
 
+        /// How many connections a big download uses at once; 1 leaves it to WebKit.
+        var downloadConnections = 8
+
         /// How to translate from a language that isn't on this device.
         var translationFallback = TranslationFallback.ask
 

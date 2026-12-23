@@ -191,7 +191,11 @@ private struct NoticeView: View {
             .glassEffect(.regular, in: .capsule)
             .padding(.horizontal, 20)
             .padding(.top, 6)
-            .allowsHitTesting(false)
+            .onTapGesture {
+                Haptics.tap()
+                notice.action?()
+            }
+            .allowsHitTesting(notice.action != nil)
             .onAppear { UIAccessibility.post(notification: .announcement, argument: notice.text) }
     }
 }

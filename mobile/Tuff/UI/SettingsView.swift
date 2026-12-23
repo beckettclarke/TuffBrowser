@@ -3,7 +3,7 @@ import WebKit
 
 /// The pages of Settings.
 enum SettingsPage: Hashable {
-    case loading, searchEngine, blocking, websites, connections, history, clearData, sync
+    case loading, searchEngine, blocking, websites, connections, history, clearData, sync, downloads
     /// A folder of bookmarks, or those not in one.
     case bookmarks(UUID?)
     /// A bookmark or folder, to change.
@@ -37,6 +37,7 @@ struct SettingsView: View {
                 Section {
                     NavigationLink("Bookmarks", value: SettingsPage.bookmarks(nil))
                     NavigationLink("History", value: SettingsPage.history)
+                    NavigationLink("Downloads", value: SettingsPage.downloads)
                     NavigationLink("Passwords", value: SettingsPage.passwords)
                 }
                 Section {
@@ -105,6 +106,7 @@ struct SettingsView: View {
         case .history: HistoryView(done: { dismiss() })
         case .clearData: ClearDataView()
         case .sync: SyncSettings()
+        case .downloads: DownloadsView(settings: settings)
         case .bookmarks(let folder): BookmarksView(folder: folder, done: { dismiss() })
         case .bookmark(let id): BookmarkEditor(id: id)
         case .passwords: PasswordsView()

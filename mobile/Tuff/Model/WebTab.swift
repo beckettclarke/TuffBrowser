@@ -510,6 +510,7 @@ private final class WebTabHandler: NSObject, WKNavigationDelegate, WKUIDelegate 
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
                  preferences: WKWebpagePreferences) async -> (WKNavigationActionPolicy, WKWebpagePreferences) {
         guard let url = action.request.url else { return (.allow, preferences) }
+        if action.shouldPerformDownload { return (.download, preferences) }
         if let scheme = url.scheme?.lowercased(), !Self.webSchemes.contains(scheme) {
             // Only a link the user tapped may leave for another app; a page can't send them off by itself.
             if action.navigationType == .linkActivated {
@@ -551,6 +552,22 @@ private final class WebTabHandler: NSObject, WKNavigationDelegate, WKUIDelegate 
         blocker.prepare(controller, for: url, allowingAds: !options.blocks(.ads, on: url),
                         allowingTrackers: !options.blocks(.trackers, on: url))
         return (.allow, preferences)
+    }
+
+    func webView(_ webView: WKWebView, decidePolicyFor response: WKNavigationResponse) async -> WKNavigationResponsePolicy {
+        let disposition = (response.response as? HTTPURLResponse)?.value(forHTTPHeaderField: "Content-Disposition")?.lowercased() ?? ""
+        return !response.canShowMIMEType || disposition.hasPrefix("attachment") ? .download : .allow
+    }
+
+    func webView(_ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) { became(download, webView) }
+    func webView(_ webView: WKWebView, navigationResponse: WKNavigationResponse, didBecome download: WKDownload) { became(download, webView) }
+
+    private func became(_ download: WKDownload, _ webView: WKWebView) {
+        goingElsewhere = false
+        guard let tab else { return download.cancel { _ in } }
+        Downloads.shared.take(download, from: tab)
+        // Opened only for that: there's no page in it.
+        if webView.backForwardList.currentItem == nil, tab.browser?.selectedTab === tab { tab.browser?.close(tab) }
     }
 
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
@@ -613,11 +630,12 @@ private final class WebTabHandler: NSObject, WKNavigationDelegate, WKUIDelegate 
                     Haptics.success()
                 },
             ]
+            opening.append(UIAction(title: "Download", image: UIImage(systemName: "arrow.down.circle")) { _ in Downloads.shared.start(url, from: tab) })
             if !tab.isPrivate {
-                opening.append(UIAction(title: "Open in Incognito", image: UIImage(systemName: "sunglasses")) { _ in
+                opening.insert(UIAction(title: "Open in Incognito", image: UIImage(systemName: "sunglasses")) { _ in
                     browser.setIncognito(true)
                     browser.showPage(url)
-                })
+                }, at: 2)
             }
             return UIMenu(children: [UIMenu(options: .displayInline, children: opening)] + suggested.filter { item in
                 !spare.contains((item as? UIAction)?.identifier.rawValue ?? "")
