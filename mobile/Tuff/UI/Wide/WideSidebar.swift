@@ -29,7 +29,7 @@ struct WideSidebar: View {
 /// slides them.
 private struct SpacePager: View {
     @Environment(Browser.self) private var browser
-    @State private var page: UUID?
+    @State private var position: ScrollPosition
     /// The private tabs have a page, after the last space's: while they're on, and until that's out of sight.
     @State private var hasPrivatePage: Bool
     @State private var swipe = Swipe()
@@ -37,12 +37,12 @@ private struct SpacePager: View {
     fileprivate final class Swipe: @unchecked Sendable {
         /// The page the scroll view last said it would come to rest on.
         var target = 0
-        /// The space a swipe has gone to, while its page is still sliding in.
-        var landing: UUID?
+        /// The page in view, or most of it.
+        var page = 0
     }
 
     init(shown: UUID) {
-        _page = State(initialValue: shown)
+        _position = State(initialValue: ScrollPosition(id: shown))
         _hasPrivatePage = State(initialValue: shown == Browser.incognitoID)
     }
 
@@ -61,24 +61,32 @@ private struct SpacePager: View {
                 }
                 .scrollTargetLayout()
             }
-            .scrollPosition(id: $page)
+            .scrollPosition($position)
             .scrollTargetBehavior(OnePage(swipe: swipe))
         }
         .scrollIndicators(.hidden)
         .scrollEdgeEffectHidden()
         .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+        .onScrollGeometryChange(for: Int.self) { geometry in
+            geometry.containerSize.width > 0 ? Int((geometry.contentOffset.x / geometry.containerSize.width).rounded()) : 0
+        } action: { _, page in swipe.page = page }
         .onScrollPhaseChange { old, phase in
-            // As the finger lifts, not once the page has come to rest.
-            if old == .interacting, pages.indices.contains(swipe.target) { go(to: pages[swipe.target]) }
+            // The finger has lifted. The rest of the way takes as long however gentle the swipe was: left to the scroll
+            // view, a light one crept there.
+            if old == .interacting, pages.indices.contains(swipe.target) {
+                let id = pages[swipe.target]
+                slide(to: id)
+                go(to: id)
+            }
             if phase == .idle {
-                swipe.landing = nil
                 hasPrivatePage = browser.isIncognito
-                if page != browser.shownID { slide(to: browser.shownID) }
+                if pages.firstIndex(of: browser.shownID) != swipe.page { slide(to: browser.shownID) }
             }
         }
         .onChange(of: shown) { _, id in
             if id == Browser.incognitoID { hasPrivatePage = true }
-            if page != id, swipe.landing != id { slide(to: id) }
+            // After a swipe it's on its way there already.
+            if swipe.target != pages.firstIndex(of: id) { slide(to: id) }
         }
     }
 
@@ -89,22 +97,25 @@ private struct SpacePager: View {
     private func go(to id: UUID) {
         guard id != browser.shownID else { return }
         Haptics.select()
-        swipe.landing = id
         if id == Browser.incognitoID { browser.setIncognito(true) } else { browser.switchSpace(to: id) }
     }
 
-    private func slide(to id: UUID) { withAnimation(.spring(response: 0.36, dampingFraction: 0.9)) { page = id } }
+    private func slide(to id: UUID) {
+        if let index = pages.firstIndex(of: id) { swipe.target = index }
+        withAnimation(.spring(response: 0.3, dampingFraction: 0.95)) { position.scrollTo(id: id) }
+    }
 }
 
-/// A swipe goes one page at the most.
+/// A swipe goes one page at the most, and a nudge is enough to.
 private struct OnePage: ScrollTargetBehavior {
     let swipe: SpacePager.Swipe
 
     func updateTarget(_ target: inout ScrollTarget, context: TargetContext) {
         let width = context.containerSize.width
         guard width > 0 else { return }
-        let from = (context.originalTarget.rect.minX / width).rounded(), last = max((context.contentSize.width / width).rounded() - 1, 0)
-        let to = min(max((target.rect.minX / width).rounded(), from - 1), from + 1)
+        let start = context.originalTarget.rect.minX / width, moved = target.rect.minX / width - start
+        let from = start.rounded(), last = max((context.contentSize.width / width).rounded() - 1, 0)
+        let to = abs(moved) > 0.15 ? from + (moved > 0 ? 1 : -1) : from
         let page = min(max(to, 0), last)
         target.rect.origin.x = page * width
         swipe.target = Int(page)
