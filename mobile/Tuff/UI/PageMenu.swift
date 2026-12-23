@@ -347,7 +347,7 @@ private struct OptionSwitch: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 Image(systemName: on ? "checkmark.circle.fill" : "circle")
                     .font(.system(size: 21))
-                    .foregroundStyle(on ? AnyShapeStyle(Color.accentColor) : AnyShapeStyle(PanelInk.typed))
+                    .foregroundStyle(on ? AnyShapeStyle(.primary) : AnyShapeStyle(PanelInk.typed))
                     .contentTransition(.symbolEffect(.replace))
             }
             .padding(.horizontal, 10)
