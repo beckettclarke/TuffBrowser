@@ -3,7 +3,7 @@ import WebKit
 
 /// The pages of Settings.
 enum SettingsPage: Hashable {
-    case appearance, loading, search, tabs, blocking, websites, connections, browsingData, history, sync, downloads
+    case appearance, search, tabs, blocking, websites, connections, browsingData, history, sync, downloads
     /// A folder of bookmarks, or those not in one.
     case bookmarks(UUID?)
     /// A bookmark or folder, to change.
@@ -79,7 +79,6 @@ struct SettingsView: View {
         let settings = browser.settings
         switch page {
         case .appearance: AppearanceSettings(settings: settings)
-        case .loading: LoadingSettings(settings: settings)
         case .search: SearchSettings(settings: settings)
         case .tabs: TabSettings(settings: settings)
         case .blocking: BlockingSettings(settings: settings)
@@ -123,39 +122,6 @@ private struct SettingsIcon: View {
     }
 }
 
-private struct AppearanceSettings: View {
-    @Bindable var settings: AppSettings
-
-    var body: some View {
-        List {
-            Section {
-                Picker("Appearance", selection: $settings.appearance) {
-                    ForEach(Appearance.allCases) { Text($0.title).tag($0) }
-                }
-                Picker("Bars", selection: $settings.barStyle) {
-                    ForEach(BarStyle.allCases) { Text($0.title).tag($0) }
-                }
-            } footer: { Text(settings.barStyle.summary) }
-            // Where a window can be wide enough.
-            if UIDevice.current.userInterfaceIdiom == .pad {
-                Section {
-                    Picker("Tabs", selection: $settings.tabLayout) {
-                        ForEach(TabLayout.allCases) { Text($0.title).tag($0) }
-                    }
-                    if settings.tabLayout == .horizontal { Toggle("Bookmarks Bar", isOn: $settings.showsBookmarksBar) }
-                }
-            }
-            Section {
-                NavigationLink(value: SettingsPage.loading) {
-                    LabeledContent("While Pages Load", value: settings.loadingBackdrop.title)
-                }
-            }
-        }
-        .navigationTitle("Appearance")
-        .navigationBarTitleDisplayMode(.inline)
-    }
-}
-
 /// What happens to tabs left alone, and what Tuff does with the pages in them.
 private struct TabSettings: View {
     @Bindable var settings: AppSettings
@@ -182,57 +148,6 @@ private struct TabSettings: View {
         }
         .navigationTitle("Tabs and Pages")
         .navigationBarTitleDisplayMode(.inline)
-    }
-}
-
-extension LoadingBackdrop {
-    /// What `clear` lets through on a phone is the space's colour.
-    var title: String { self == .clear ? "Space’s Colour" : label }
-}
-
-/// What a page shows until it has drawn something, each as it looks.
-private struct LoadingSettings: View {
-    @Environment(Browser.self) private var browser
-    @Bindable var settings: AppSettings
-
-    var body: some View {
-        List {
-            Section {
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 96), spacing: 14)], spacing: 16) {
-                    ForEach(LoadingBackdrop.allCases) { sample($0) }
-                }
-                .padding(.vertical, 8)
-            }
-            if settings.loadingBackdrop == .color {
-                ColorPicker("Colour", selection: Binding {
-                    Color(PageColor.color(hex: settings.loadingColor) ?? .black)
-                } set: { settings.loadingColor = "#" + PageColor.hex(UIColor($0)) }, supportsOpacity: false)
-            }
-        }
-        .navigationTitle("While Pages Load")
-        .navigationBarTitleDisplayMode(.inline)
-    }
-
-    private func sample(_ backdrop: LoadingBackdrop) -> some View {
-        let selected = settings.loadingBackdrop == backdrop, shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
-        return Button {
-            Haptics.select()
-            settings.loadingBackdrop = backdrop
-        } label: {
-            VStack(spacing: 7) {
-                LoadingBackdropView(backdrop: backdrop, logoWidth: 44, preview: true)
-                    .frame(height: 120)
-                    .clipShape(shape)
-                    .overlay(shape.strokeBorder(selected ? Color.accentColor : .primary.opacity(0.15), lineWidth: selected ? 2.5 : 1))
-                Text(backdrop.title)
-                    .font(.system(size: 13, weight: selected ? .semibold : .regular))
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.8)
-            }
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
 

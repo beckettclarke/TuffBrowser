@@ -65,12 +65,17 @@ extension Browser {
         case .system: return .unspecified
         case .light: return .light
         case .dark: return .dark
-        case .matchSpace: return PageColor.color(hex: space.colorHex).map { PageColor.brightness($0) < 0.5 ? .dark : .light } ?? .unspecified
+        case .matchSpace: return space.interfaceStyle
         }
     }
 }
 
 extension Space {
+    /// Dark for a dark colour, light for a light one: what "Match Space" goes by.
+    var interfaceStyle: UIUserInterfaceStyle {
+        PageColor.color(hex: colorHex).map { PageColor.brightness($0) < 0.5 ? .dark : .light } ?? .unspecified
+    }
+
     /// The space's colour, bright enough to tell on glass or a white page.
     var tint: UIColor { shade(saturation: 0.7, brightness: 0.95) ?? UIColor(Color.accentColor) }
 
