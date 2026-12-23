@@ -245,7 +245,8 @@ private struct ActionTile: View {
     }
 }
 
-/// Keeps the page: pinned in this space, or a favourite in all of the profile's. Its tab can go to another space too.
+/// Keeps the page: pinned in this space, or a favourite in all of the profile's; or on a phone among its own pins, which are
+/// apart from the spaces'. Its tab can go to another space too.
 private struct PinTile: View {
     @Environment(Browser.self) private var browser
     let tab: WebTab
@@ -253,11 +254,13 @@ private struct PinTile: View {
     var body: some View {
         let place = browser.place(of: tab.savedID)
         Menu {
-            if place != .pinned {
-                Button("Pin to \(browser.space.name)", systemImage: "pin") { save(in: .pinned) }
-            }
-            if place != .favourites {
-                Button("Add to Favourites", systemImage: "star") { save(in: .favourites) }
+            if browser.pinPlace(of: tab) == .own {
+                if place == nil {
+                    Button("Pin on This iPhone", systemImage: "pin") { save(in: .own) }
+                    Menu("Keep in \(browser.space.name)", systemImage: browser.space.icon) { spaceChoices(place) }
+                }
+            } else {
+                spaceChoices(place)
             }
             if browser.bookmark(of: tab) != nil {
                 Button("Edit Bookmark…", systemImage: "bookmark.fill") {
@@ -272,7 +275,7 @@ private struct PinTile: View {
                 }
             }
             if let place, let id = tab.savedID {
-                Button(place == .pinned ? "Unpin" : "Remove from Favourites", systemImage: place == .pinned ? "pin.slash" : "star.slash") {
+                Button(place == .favourites ? "Remove from Favourites" : "Unpin", systemImage: place == .favourites ? "star.slash" : "pin.slash") {
                     Haptics.thud()
                     browser.unsave(id)
                 }
@@ -280,7 +283,7 @@ private struct PinTile: View {
             MoveTabItems(tab: tab)
         } label: {
             switch place {
-            case .pinned: TileLabel(title: "Pinned", symbol: "pin.fill")
+            case .pinned, .own: TileLabel(title: "Pinned", symbol: "pin.fill")
             case .favourites: TileLabel(title: "Favourite", symbol: "star.fill")
             case nil: TileLabel(title: "Pin", symbol: "pin")
             }
@@ -289,6 +292,16 @@ private struct PinTile: View {
         // Keeping it would leave a trace of it.
         .disabled(tab.isPrivate)
         .opacity(tab.isPrivate ? 0.35 : 1)
+    }
+
+    @ViewBuilder
+    private func spaceChoices(_ place: SavedPlace?) -> some View {
+        if place != .pinned {
+            Button("Pin to \(browser.space.name)", systemImage: "pin") { save(in: .pinned) }
+        }
+        if place != .favourites {
+            Button("Add to Favourites", systemImage: "star") { save(in: .favourites) }
+        }
     }
 
     private func save(in place: SavedPlace) {

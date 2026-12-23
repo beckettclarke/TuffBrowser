@@ -90,7 +90,7 @@ enum AppCommand: String, CaseIterable {
         case .reader where tab?.reader != nil: return "Leave Reader Mode"
         case .translate where tab?.translation != nil: return "Show Original"
         case .pictureInPicture where tab?.video.isFloating == true: return "Leave Picture in Picture"
-        case .pin where browser.place(of: tab?.savedID) == .pinned: return "Unpin Tab"
+        case .pin where tab.map(browser.isPinned) == true: return "Unpin Tab"
         case .bookmark where tab.flatMap(browser.bookmark(of:)) != nil: return "Edit Bookmark…"
         case .bookmarksBar where browser.settings.showsBookmarksBar: return "Hide Bookmarks Bar"
         default: return item?.title ?? ""
@@ -144,7 +144,7 @@ enum AppCommand: String, CaseIterable {
         case .previousTab, .previousTabByArrow: browser.selectNext(-1)
         case .pin:
             guard let tab else { return }
-            if browser.place(of: tab.savedID) == .pinned, let id = tab.savedID { browser.unsave(id) } else { browser.save(tab, in: .pinned) }
+            if browser.isPinned(tab), let id = tab.savedID { browser.unsave(id) } else { browser.save(tab, in: browser.pinPlace(of: tab)) }
         case .duplicate: if let tab { browser.duplicate(tab) }
         case .copyLink:
             UIPasteboard.general.url = tab?.url

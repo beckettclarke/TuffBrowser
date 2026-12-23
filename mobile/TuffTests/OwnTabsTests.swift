@@ -107,6 +107,39 @@ final class OwnTabsTests: XCTestCase {
         XCTAssertNotNil(upgraded.openTab(of: upgraded.pinned[0], in: home))
     }
 
+    /// Pinning on the phone and in a space are two things.
+    func testThePhoneHasPinsOfItsOwn() throws {
+        let browser = makeBrowser(), (_, work) = fill(browser)
+        let before = browser.sidebarSnapshot(), spacePins = browser.pinned
+        let own = browser.openLink(page("own"), from: browser.openTabs(in: work)[0]), profile = browser.profileID(of: own)
+        browser.showPage(own)
+        AppCommand.pin.run(in: browser)
+        let pin = try XCTUnwrap(browser.ownPins.first)
+        XCTAssertEqual(browser.place(of: own.savedID), .own)
+        XCTAssertEqual(own.spaceID, Browser.ownID)
+        XCTAssertTrue(browser.openTabs.isEmpty, "a pin is no card")
+        XCTAssertEqual(browser.pinned, spacePins)
+        XCTAssertEqual(browser.sidebarSnapshot(), before, "never synced")
+        browser.applySidebar(before, includeTabs: true, icons: [:])
+        XCTAssertEqual(browser.ownPins, [pin])
+        XCTAssertEqual(browser.selectedID, own.id)
+        XCTAssertFalse(browser.drop(DraggedTab(id: pin.id), in: .pinned, before: nil))
+        XCTAssertFalse(browser.drop(DraggedTab(id: spacePins[0].id), in: .own, before: nil))
+
+        // Closed, and back in the next launch, it opens signed in as it was, whichever space the sidebar is on.
+        browser.close(own)
+        let next = makeBrowser()
+        next.restore(from: browser.sessionFile, spaces: try JSONDecoder().decode(SpacesFile.self, from: JSONEncoder().encode(browser.spacesFile)))
+        XCTAssertEqual(next.ownPins, [pin])
+        next.showFromShelf(pin)
+        XCTAssertEqual(next.selectedTab?.spaceID, Browser.ownID)
+        XCTAssertEqual(next.selectedTab.map(next.profileID(of:)), profile)
+        XCTAssertTrue(next.openTab(of: pin) === next.selectedTab)
+        AppCommand.pin.run(in: next)
+        XCTAssertTrue(next.ownPins.isEmpty)
+        XCTAssertEqual(next.openTabs.map(\.id), [next.selectedID], "unpinned, it's a card")
+    }
+
     func testClosedArchivedAndPrivateTabs() {
         let browser = makeBrowser(), (home, work) = fill(browser)
         let own = browser.newTab(url: page("own"))
@@ -147,6 +180,12 @@ final class OwnTabsTests: XCTestCase {
         try await Task.sleep(for: .seconds(0.8))
         let switcher = try XCTUnwrap(browser.tabSwitcher)
         XCTAssertEqual(switcher.cards.map(\.tab.displayTitle), ["One", "Two", "Three"])
+        let two = switcher.cards[1].tab
+        for name in ["a", "b"] { browser.save(WebTab(url: page(name)), in: .own) }
+        browser.save(two, in: .own)
+        XCTAssertEqual(switcher.cards.map(\.tab.displayTitle), ["One", "Three"])
+        browser.unsave(two.id)
+        XCTAssertEqual(switcher.cards.count, 3)
         XCTAssertFalse(browser.switchSpace(by: -1))
         XCTAssertTrue(browser.switchSpace(by: 1))
         XCTAssertTrue(browser.showsShelf)

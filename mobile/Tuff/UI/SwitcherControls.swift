@@ -100,6 +100,28 @@ struct MoreMenuItems: View {
     }
 }
 
+/// A phone's own pinned tabs, under its cards. Not the spaces': those are in their sidebars.
+struct OwnPinsRow: View {
+    @Environment(Browser.self) private var browser
+    static let height: CGFloat = 62
+
+    var body: some View {
+        GeometryReader { geometry in
+            ScrollView(.horizontal) {
+                HStack(spacing: 8) {
+                    ForEach(browser.ownPins) { SavedTile(site: $0, place: .own).frame(width: 58) }
+                }
+                .padding(.horizontal, 20)
+                .frame(minWidth: geometry.size.width, minHeight: geometry.size.height)
+                .animation(.snappy(duration: 0.24), value: browser.ownPins.map(\.id))
+            }
+            .scrollIndicators(.hidden)
+            .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+        }
+        .foregroundStyle(.white)
+    }
+}
+
 /// Swiping sideways goes from space to space.
 enum SpaceSwipe {
     @MainActor

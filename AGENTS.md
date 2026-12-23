@@ -50,6 +50,8 @@
   they're in no space (`WebTab.spaceID` is `Browser.ownID`), never sync, and are the only cards in the tab view. The spaces, with the tabs other devices
   have open in them, are in the shelf; a page of theirs can be the showing one without being a card. `shownID` is where new tabs go, `sidebarID` the space
   the sidebar is on. What a space's page opens is the phone's own, on that page's profile (`ownProfileID`). "Same Open Tabs" is on from the start there.
+  Its pins are its own too (`Browser.ownPins`, `SavedPlace.own`, kept in `spaces.json`): tiles under the cards (`OwnPinsRow`), never synced, never cards, and
+  not mixed with the spaces' pinned tabs or favourites. Pinning one of the phone's tabs pins it there; "Keep in <space>" in the page menu sends it to a space.
 - Incognito is one more space at the end of the row, on a store kept in memory. Idle tabs go to `Model/TabArchive.swift`.
   Pinned rows and folders (`UI/PinnedRows.swift`) are the same in the shelf and the sidebar. `FolderIcon` is a copy of the desktop's (shared code holds no
   views); folders' colours and icons are `FolderLook`, and sync in `tuffColor`, which only a device that knew the colour may empty.

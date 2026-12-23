@@ -343,7 +343,8 @@ struct MoveTabItems: View {
 
     var body: some View {
         let others = browser.spaces.filter { $0.id != tab.spaceID }
-        if !others.isEmpty {
+        // A phone's own pin stays on it.
+        if !others.isEmpty, browser.place(of: tab.savedID) != .own {
             Menu("Move to Space", systemImage: "square.stack.3d.up") {
                 ForEach(others) { space in
                     Button(space.name, systemImage: space.icon) { move(to: space.id) }

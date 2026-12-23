@@ -7,6 +7,8 @@ struct SavedSite: Codable, Identifiable, Equatable {
     var title: String
     /// What the user calls it, instead of its title.
     var name: String?
+    /// For a phone's own pin, which is in no space to have one from: the profile it opens on. Nil is the first.
+    var profileID: UUID?
 
     var displayTitle: String { name ?? (title.isEmpty ? url.displayHost : title) }
 }
@@ -124,12 +126,14 @@ extension [PinnedItem] {
     }
 }
 
-/// The two places a page can be kept, above the cards in importance and out of their way (`TabShelf`).
+/// The places a page can be kept, above the cards in importance and out of their way (`TabShelf`).
 enum SavedPlace {
     /// The space's own list.
     case pinned
     /// The grid, shared by every space on the same profile.
     case favourites
+    /// A phone's own pins, in its tab view (`OwnPinsRow`): in no space, and on no other device.
+    case own
 }
 
 /// A group of tabs with a name, an icon and a tint. The tab view shows one space at a time.
@@ -185,6 +189,8 @@ struct Profile: Codable, Identifiable, Equatable {
 struct SpacesFile: Codable, Equatable {
     var profiles: [Profile]
     var spaces: [Space]
+    /// A phone's own.
+    var ownPins: [SavedSite]?
 
     static let url = Paths.appSupport.appendingPathComponent("spaces.json")
 

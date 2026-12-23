@@ -79,13 +79,15 @@ extension Browser {
             save(newTab(url: url, select: false), in: place, before: other)
             return true
         }
-        if self.place(of: id) != nil {
+        if let from = self.place(of: id) {
+            // A phone's own pins and the spaces' don't mix.
+            guard (from == .own) == (place == .own) else { return false }
             moveSaved(id, to: place, before: other)
         } else if space.items.folders.contains(where: { $0.id == id }) {
             guard place == .pinned else { return false }
             moveFolder(id, before: other)
         } else {
-            guard let tab = openTabs(in: sidebarID).first(where: { $0.id == id }), tab.url != nil else { return false }
+            guard let tab = openTabs(in: place == .own ? Self.ownID : sidebarID).first(where: { $0.id == id }), tab.url != nil else { return false }
             save(tab, in: place, before: other)
         }
         return true
@@ -103,7 +105,7 @@ extension Browser {
     }
 
     func drop(_ dropped: DraggedTab, intoFolder folder: UUID) -> Bool {
-        if let id = dropped.id, id == folder { return false }
+        if let id = dropped.id, id == folder || place(of: id) == .own { return false }
         if let id = dropped.id, place(of: id) != nil || space.items.folders.contains(where: { $0.id == id }) {
             move(id, intoFolder: folder)
             return true

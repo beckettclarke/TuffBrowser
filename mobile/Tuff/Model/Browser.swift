@@ -40,6 +40,8 @@ final class Browser {
     private(set) var allTabs: [WebTab] = []
     private(set) var profiles: [Profile]
     private(set) var spaces: [Space]
+    /// A phone's own pinned tabs, apart from the spaces'. They don't sync.
+    private(set) var ownPins: [SavedSite] = []
     /// The space that's showing.
     private(set) var spaceID: UUID
     /// The private tabs show, instead of a space's.
@@ -185,6 +187,9 @@ final class Browser {
     var pinnedItems: [PinnedItem] { isIncognito ? [] : space.items }
     var favourites: [SavedSite] { isIncognito ? [] : profile.favourites }
 
+    /// What the search panel offers to go straight to.
+    var quickSites: [SavedSite] { isIncognito ? [] : ownPins + favourites }
+
     var space: Space { spaces.first { $0.id == spaceID } ?? spaces[0] }
 
     /// The showing space's.
@@ -240,6 +245,7 @@ final class Browser {
         if let saved = saved?.repaired(mainProfile: settings.profileID) {
             profiles = saved.profiles
             spaces = saved.spaces
+            ownPins = saved.ownPins ?? []
         }
         spaceID = session?.space.flatMap { id in spaces.contains { $0.id == id } ? id : nil } ?? spaces[0].id
         guard let session else { return }
@@ -309,10 +315,12 @@ final class Browser {
         TabPictures.sweep(keeping: Set(kept.map(\.id)))
     }
 
+    var spacesFile: SpacesFile { SpacesFile(profiles: profiles, spaces: spaces, ownPins: hasOwnTabs ? ownPins : nil) }
+
     /// The spaces are the user's own work, unlike the open tabs: saved at once.
     private func saveSpaces() {
         guard launched else { return }
-        SpacesFile(profiles: profiles, spaces: spaces).save()
+        spacesFile.save()
         WidgetSites.update(self)
         Sync.sessionSaved(sidebarChanged: true)
     }
@@ -446,8 +454,8 @@ final class Browser {
         select(tabs[next])
     }
 
-    /// The showing space's tabs as they're listed: open favourites and pinned tabs, then the others.
-    var orderedTabs: [WebTab] { (favourites + pinned).compactMap(openTab(of:)) + openTabs }
+    /// The showing space's tabs (or a phone's own) as they're listed: open favourites and pinned tabs, then the others.
+    var orderedTabs: [WebTab] { (hasOwnTabs ? isIncognito ? [] : ownPins : favourites + pinned).compactMap(openTab(of:)) + openTabs }
 
     /// The tab before (-1) or after (+1) the showing one in that list, going round at its ends.
     func selectNext(_ offset: Int) {
@@ -634,17 +642,25 @@ final class Browser {
     // MARK: Pinned tabs and favourites
 
     private func site(_ id: UUID) -> SavedSite? {
-        spaces.lazy.flatMap(\.pinned).first { $0.id == id } ?? profiles.lazy.flatMap(\.favourites).first { $0.id == id }
+        ownPins.first { $0.id == id } ?? spaces.lazy.flatMap(\.pinned).first { $0.id == id } ?? profiles.lazy.flatMap(\.favourites).first { $0.id == id }
     }
 
     func place(of id: UUID?) -> SavedPlace? {
         guard let id else { return nil }
+        if ownPins.contains(where: { $0.id == id }) { return .own }
         if spaces.contains(where: { $0.pinned.contains { $0.id == id } }) { return .pinned }
         return profiles.contains { $0.favourites.contains { $0.id == id } } ? .favourites : nil
     }
 
-    /// The open tab of a pinned tab or favourite, in the sidebar's space.
-    func openTab(of site: SavedSite) -> WebTab? { openTab(of: site, in: sidebarID) }
+    /// Where pinning a tab puts it: a phone's own stay on it.
+    func pinPlace(of tab: WebTab) -> SavedPlace { tab.spaceID == Self.ownID ? .own : .pinned }
+
+    func isPinned(_ tab: WebTab) -> Bool { place(of: tab.savedID).map { $0 != .favourites } ?? false }
+
+    /// The open tab of a pinned tab or favourite, in the sidebar's space, or of a phone's own.
+    func openTab(of site: SavedSite) -> WebTab? { openTab(of: site, in: home(of: site)) }
+
+    private func home(of site: SavedSite) -> UUID { place(of: site.id) == .own ? Self.ownID : sidebarID }
 
     /// The same in any space.
     func openTab(of site: SavedSite, in space: UUID) -> WebTab? { allTabs.first { $0.savedID == site.id && $0.spaceID == space } }
@@ -682,7 +698,8 @@ final class Browser {
         let tab = WebTab(url: site.url, title: site.title)
         tab.savedID = site.id
         tab.openingSaved = true
-        insert(tab, in: sidebarID, select: false)
+        tab.ownProfileID = profiles.contains { $0.id == site.profileID } ? site.profileID : nil
+        insert(tab, in: home(of: site), select: false)
         return tab
     }
 
@@ -700,10 +717,12 @@ final class Browser {
         }
         guard let url = tab.url else { return }
         // As the tab was, so that to other devices it's the same tab, moved.
-        let site = SavedSite(id: self.place(of: tab.id) == nil ? tab.id : UUID(), url: url, title: tab.title)
+        var site = SavedSite(id: self.place(of: tab.id) == nil ? tab.id : UUID(), url: url, title: tab.title)
+        if place == .own { site.profileID = profileID(of: tab) }
         insert(site, in: place, before: other)
-        // A phone's own goes to the space with it.
-        if hasOwnTabs, tab.spaceID != spaceID { put(tab, in: spaceID) }
+        // It's where its pin is: on a phone, in a space or among its own.
+        let home = place == .own ? Self.ownID : spaceID
+        if hasOwnTabs, tab.spaceID != home { put(tab, in: home) }
         tab.savedID = site.id
         savedChanged()
     }
@@ -725,6 +744,7 @@ final class Browser {
 
     @discardableResult
     private func removeSaved(_ id: UUID) -> PinnedItem? {
+        if let index = ownPins.firstIndex(where: { $0.id == id }) { return .site(ownPins.remove(at: index)) }
         for index in spaces.indices { if let item = spaces[index].items.take(id) { return item } }
         for index in profiles.indices {
             if let at = profiles[index].favourites.firstIndex(where: { $0.id == id }) { return .site(profiles[index].favourites.remove(at: at)) }
@@ -734,6 +754,7 @@ final class Browser {
 
     func rename(_ site: SavedSite, to name: String) {
         let name = name.trimmed.isEmpty || name.trimmed == site.title ? nil : name.trimmed
+        if let index = ownPins.firstIndex(where: { $0.id == site.id }) { ownPins[index].name = name }
         for index in spaces.indices {
             spaces[index].items.update(site.id) { item in
                 guard case .site(var site) = item else { return }
@@ -863,6 +884,8 @@ final class Browser {
             guard let index = profiles.firstIndex(where: { $0.id == space.profileID }) else { return }
             let list = profiles[index].favourites
             profiles[index].favourites.insert(site, at: list.firstIndex { $0.id == other } ?? list.count)
+        case .own:
+            ownPins.insert(site, at: ownPins.firstIndex { $0.id == other } ?? ownPins.count)
         }
     }
 
@@ -1187,6 +1210,7 @@ final class Browser {
             tab.unload()
             tab.ownProfileID = nil
         }
+        for index in ownPins.indices where ownPins[index].profileID == profile.id { ownPins[index].profileID = nil }
         saveSpaces()
         HistoryStore.shared.clear(profileID: profile.id)
         // Its bookmarks aren't lost with it.
@@ -1218,7 +1242,7 @@ final class Browser {
     // MARK: The tab view
 
     /// There's nothing in the tab view to look at or go to.
-    var hasNoTabsToShow: Bool { !isIncognito && openTabs.isEmpty && openTabs(in: spaceID).isEmpty && spaces.count == 1 && pinned.isEmpty && favourites.isEmpty }
+    var hasNoTabsToShow: Bool { !isIncognito && openTabs.isEmpty && openTabs(in: spaceID).isEmpty && spaces.count == 1 && pinned.isEmpty && favourites.isEmpty && ownPins.isEmpty }
 
     func showTabs() {
         guard !showsTabs, let tabSwitcher else { return }

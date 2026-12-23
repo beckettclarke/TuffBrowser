@@ -63,6 +63,8 @@ final class TabSwitcherController: UIViewController {
     /// The blank picture behind a lone tab's in the tabs button, which stays there as that one flies out.
     private lazy var blank = host(TabPlaceholder(front: false))
     private lazy var controls = host(SwitcherControls())
+    /// Under the shelf, which comes up over them as over the cards.
+    private lazy var pins = host(OwnPinsRow())
     /// Said in place of the cards.
     private let emptyLabel = UILabel()
 
@@ -136,6 +138,9 @@ final class TabSwitcherController: UIViewController {
         closePull.delegate = self
         scroller.addGestureRecognizer(closePull)
         scroller.panGestureRecognizer.require(toFail: closePull)
+        pins.overrideUserInterfaceStyle = .dark
+        pins.alpha = 0
+        stage.addSubview(pins)
         buildShelf()
 
         barRow.isUserInteractionEnabled = false
@@ -196,9 +201,13 @@ final class TabSwitcherController: UIViewController {
     /// A page's own size: all of the screen under the status bar.
     private var pageSize: CGSize { CGSize(width: view.bounds.width, height: max(1, view.bounds.height - statusBarHeight)) }
 
-    /// The cards have what's between these two: under the status bar, and over the row of spaces.
+    /// The top of the row of spaces.
+    private var controlsTop: CGFloat { barTop - SwitcherControls.spacesHeight }
+    private var showsPins: Bool { !browser.isIncognito && !browser.ownPins.isEmpty }
+
+    /// The cards have what's between these two: under the status bar, and over the row of spaces, or a phone's own pins.
     private var cardsTop: CGFloat { statusBarHeight }
-    private var cardsBottom: CGFloat { barTop - SwitcherControls.spacesHeight }
+    private var cardsBottom: CGFloat { controlsTop - (showsPins ? OwnPinsRow.height : 0) }
 
     /// How big a page is as a card: 0.69 of its size, or what fits (on its side, say).
     private var cardScale: CGFloat {
@@ -269,13 +278,23 @@ final class TabSwitcherController: UIViewController {
         let row = CGRect(x: 0, y: barTop, width: size.width, height: BarMetrics.height)
         barSurface.frame = glass.frame
         barRow.frame = row
-        controls.frame = CGRect(x: 0, y: cardsBottom, width: size.width, height: SwitcherControls.spacesHeight + BarMetrics.height)
+        controls.frame = CGRect(x: 0, y: controlsTop, width: size.width, height: SwitcherControls.spacesHeight + BarMetrics.height)
+        pins.frame = CGRect(x: 0, y: controlsTop - OwnPinsRow.height, width: size.width, height: OwnPinsRow.height)
         placeShelf()
-        emptyLabel.frame = CGRect(x: 0, y: (cardsTop + cardsBottom) / 2 - 20, width: size.width, height: 40)
+        placeEmptyLabel()
         pictures.bounds.size = CGSize(width: 60, height: BarMetrics.height)
         pictures.center = CGPoint(x: 52, y: row.midY)
         blank.bounds.size = pictures.bounds.size
         blank.center = pictures.center
+    }
+
+    private func placeEmptyLabel() {
+        emptyLabel.frame = CGRect(x: 0, y: (cardsTop + cardsBottom) / 2 - 20, width: view.bounds.width, height: 40)
+    }
+
+    private func showPins() {
+        pins.alpha = showsPins ? 1 : 0
+        placeEmptyLabel()
     }
 
     private func sizeScroller(front: CGFloat) {
@@ -359,6 +378,7 @@ final class TabSwitcherController: UIViewController {
             }
             for piece in [barSurface, barRow] { piece.alpha = barShown ? 1 : 0 }
             controls.alpha = 0
+            pins.alpha = 0
             // The cards stand in for them; with no other tabs they're both blank, and only fade.
             pictures.transform = .identity
             pictures.alpha = barShown && ranked.isEmpty ? 1 : 0
@@ -376,6 +396,7 @@ final class TabSwitcherController: UIViewController {
                 blank.alpha = 0
                 strayCard?.alpha = 0
                 controls.alpha = 1
+                showPins()
                 stage.alpha = 0
             }
             UIView.animate(withDuration: 0.2) { self.stage.alpha = 1 }
@@ -396,11 +417,12 @@ final class TabSwitcherController: UIViewController {
                 self.pictures.alpha = 0
                 self.blank.alpha = 0
                 self.controls.alpha = 1
+                self.showPins()
             }
         }
         managePictures()
         // With only those there, they're what it was opened for.
-        if cards.isEmpty, !browser.pinned.isEmpty || !browser.favourites.isEmpty || !browser.openTabs(in: browser.sidebarID).isEmpty { setShelf(up: true) }
+        if cards.isEmpty, !showsPins, !browser.pinned.isEmpty || !browser.favourites.isEmpty || !browser.openTabs(in: browser.sidebarID).isEmpty { setShelf(up: true) }
         // The page goes over the cards before it, where it belongs, once it's clear of them all.
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in
             guard let self, self.turn == turn else { return }
@@ -485,6 +507,7 @@ final class TabSwitcherController: UIViewController {
         }
         UIView.animate(withDuration: 0.18, delay: 0.04) {
             self.controls.alpha = 0
+            self.pins.alpha = 0
             if !searching {
                 self.glass.isClear = false
                 for piece in [self.barSurface, self.barRow] { piece.alpha = 1 }
@@ -576,6 +599,7 @@ final class TabSwitcherController: UIViewController {
             self.sizeScroller(front: front)
             self.placeCards()
             self.showEmptyLabel()
+            self.showPins()
         }
     }
 
@@ -592,11 +616,11 @@ final class TabSwitcherController: UIViewController {
         // Further down than it need be, so that nothing shows under it if it's pulled past its height.
         shelf.frame = CGRect(x: 0, y: size.height - height * shelfProgress, width: size.width, height: height + 60)
         shelfHandle.frame = CGRect(x: size.width / 2 - 19, y: 9, width: 38, height: 5)
-        shelfWindow.frame = CGRect(x: 0, y: 0, width: size.width, height: max(1, height - (size.height - cardsBottom)))
+        shelfWindow.frame = CGRect(x: 0, y: 0, width: size.width, height: max(1, height - (size.height - controlsTop)))
         shelfContent.frame = shelfWindow.bounds
         // Nothing shows behind the handle.
         // On its way up, nor behind the row of spaces and the buttons, which stay where they are.
-        let showing = CGRect(x: 0, y: 0, width: size.width, height: max(0, cardsBottom - shelf.frame.minY))
+        let showing = CGRect(x: 0, y: 0, width: size.width, height: max(0, controlsTop - shelf.frame.minY))
         shelfFade.place(in: showing, clearTop: 20, top: shelfTop, bottom: shelfFoot)
         shelfShade.frame = stage.bounds
         shelfShade.alpha = 0.45 * min(1, shelfProgress)
@@ -678,6 +702,7 @@ final class TabSwitcherController: UIViewController {
             self.placeCards()
             self.colour()
             self.showEmptyLabel()
+            self.showPins()
             self.placeShelf()
         } completion: { _ in
             leaving.forEach { $0.removeFromSuperview() }

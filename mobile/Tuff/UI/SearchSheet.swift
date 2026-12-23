@@ -284,7 +284,7 @@ struct SuggestionArea: View {
                     .padding(.top, 4)
             }
             // The wide layout has them in sight already.
-            if model.typed.isEmpty, !browser.favourites.isEmpty, !browser.isWide { FavouritesRow() }
+            if model.typed.isEmpty, !browser.quickSites.isEmpty, !browser.isWide { FavouritesRow() }
             SuggestionRows(items: model.suggestions.items, typed: model.typed, highlighted: model.highlighted, onPick: open, onFill: fill)
         }
         .frame(maxHeight: .infinity, alignment: .top)
@@ -303,14 +303,14 @@ struct SuggestionArea: View {
     }
 }
 
-/// The favourites, for going straight to one. It takes the room of one suggestion.
+/// The favourites, after a phone's own pins, for going straight to one. It takes the room of one suggestion.
 private struct FavouritesRow: View {
     @Environment(Browser.self) private var browser
 
     var body: some View {
         ScrollView(.horizontal) {
             HStack(spacing: 10) {
-                ForEach(browser.favourites) { site in
+                ForEach(browser.quickSites) { site in
                     Button {
                         Haptics.tap()
                         browser.show(site)

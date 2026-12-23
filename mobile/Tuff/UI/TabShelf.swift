@@ -27,7 +27,7 @@ struct FavouritesGrid: View {
     var body: some View {
         let favourites = browser.favourites
         LazyVGrid(columns: columns(for: favourites.count), spacing: 6) {
-            ForEach(favourites) { FavouriteTile(site: $0) }
+            ForEach(favourites) { SavedTile(site: $0, place: .favourites) }
         }
     }
 
@@ -37,9 +37,11 @@ struct FavouritesGrid: View {
     }
 }
 
-private struct FavouriteTile: View {
+/// A page that's kept, as its icon.
+struct SavedTile: View {
     @Environment(Browser.self) private var browser
     let site: SavedSite
+    let place: SavedPlace
 
     var body: some View {
         let tab = browser.openTab(of: site)
@@ -57,7 +59,7 @@ private struct FavouriteTile: View {
                 .hoverEffect(.highlight)
         }
         .buttonStyle(PressScale(scale: 0.94))
-        .savedSite(site, in: .favourites, tab: tab, shape: shape)
+        .savedSite(site, in: place, tab: tab, shape: shape)
         .accessibilityLabel(site.displayTitle)
         .accessibilityValue(tab == nil ? "" : "Open")
     }
@@ -92,7 +94,7 @@ private struct SavedSiteActions: ViewModifier {
     private var menu: some View {
         if let tab {
             if browser.hasLeft(site, in: tab) {
-                Button("Back to \(place == .pinned ? "Pinned Page" : "Favourite")", systemImage: "arrow.uturn.backward") {
+                Button("Back to \(place == .favourites ? "Favourite" : "Pinned Page")", systemImage: "arrow.uturn.backward") {
                     browser.goBack(to: site, in: tab)
                 }
             }
@@ -111,6 +113,8 @@ private struct SavedSiteActions: ViewModifier {
             switch place {
             case .pinned:
                 Button("Add to Favourites", systemImage: "star") { browser.moveSaved(site.id, to: .favourites) }
+                Button("Unpin", systemImage: "pin.slash") { browser.unsave(site.id) }
+            case .own:
                 Button("Unpin", systemImage: "pin.slash") { browser.unsave(site.id) }
             case .favourites:
                 Button("Pin to \(browser.space.name)", systemImage: "pin") { browser.moveSaved(site.id, to: .pinned) }
