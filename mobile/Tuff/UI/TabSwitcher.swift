@@ -106,9 +106,8 @@ final class TabSwitcherController: UIViewController {
         super.viewDidLoad()
         stage.isHidden = true
         view.addSubview(stage)
-        backdrop.backgroundColor = browser.space.backdrop
+        backdrop.backgroundColor = browser.backdrop
         stage.addSubview(backdrop)
-        emptyLabel.text = "No open tabs"
         emptyLabel.font = .systemFont(ofSize: 17, weight: .medium)
         emptyLabel.textColor = .white.withAlphaComponent(0.45)
         emptyLabel.textAlignment = .center
@@ -320,8 +319,8 @@ final class TabSwitcherController: UIViewController {
             stage.isHidden = false
             stage.alpha = 1
             backdrop.alpha = 1
-            backdrop.backgroundColor = browser.space.backdrop
-            emptyLabel.alpha = cards.isEmpty ? 1 : 0
+            backdrop.backgroundColor = browser.backdrop
+            showEmptyLabel()
             placeFixed()
             // The tab used before this one is in front.
             sizeScroller(front: CGFloat(cards.last?.tab === selected ? cards.count - 2 : cards.count - 1))
@@ -408,6 +407,11 @@ final class TabSwitcherController: UIViewController {
         let selected = browser.selectedTab
         let tabs = browser.openTabs.sorted { $0.lastActive < $1.lastActive }
         return tabs.filter { $0 !== selected } + tabs.filter { $0 === selected }
+    }
+
+    private func showEmptyLabel() {
+        emptyLabel.text = browser.isIncognito ? "No private tabs" : "No open tabs"
+        emptyLabel.alpha = cards.isEmpty ? 1 : 0
     }
 
     private func stackCards() {
@@ -562,7 +566,7 @@ final class TabSwitcherController: UIViewController {
         animate(SwitcherMotion.fan) {
             self.sizeScroller(front: front)
             self.placeCards()
-            self.emptyLabel.alpha = self.cards.isEmpty ? 1 : 0
+            self.showEmptyLabel()
             // It may have more or less in it now.
             self.placeShelf()
         }
@@ -597,7 +601,7 @@ final class TabSwitcherController: UIViewController {
     }
 
     func setShelf(up: Bool) {
-        guard isOpen || !up else { return }
+        guard isOpen && !browser.isIncognito || !up else { return }
         shelfUp = up
         shelfProgress = up ? 1 : 0
         if up { shelfScroller.contentOffset = .zero }
@@ -643,6 +647,8 @@ final class TabSwitcherController: UIViewController {
         guard isOpen else { return }
         settling.stop()
         fullRate.run(for: 0.8)
+        // Private tabs have none.
+        if browser.isIncognito, shelfUp { setShelf(up: false) }
         let width = view.bounds.width * (forward ? 1 : -1)
         pulledCard = nil
         let leaving = cards
@@ -665,8 +671,8 @@ final class TabSwitcherController: UIViewController {
                 card.place(place)
             }
             self.placeCards()
-            self.backdrop.backgroundColor = self.browser.space.backdrop
-            self.emptyLabel.alpha = self.cards.isEmpty ? 1 : 0
+            self.backdrop.backgroundColor = self.browser.backdrop
+            self.showEmptyLabel()
             self.placeShelf()
         } completion: { _ in
             leaving.forEach { $0.removeFromSuperview() }
@@ -675,7 +681,7 @@ final class TabSwitcherController: UIViewController {
 
     /// The showing space's tint, maybe, was changed.
     func spaceEdited() {
-        UIView.animate(withDuration: 0.25) { self.backdrop.backgroundColor = self.browser.space.backdrop }
+        UIView.animate(withDuration: 0.25) { self.backdrop.backgroundColor = self.browser.backdrop }
     }
 
     // MARK: Touches
@@ -768,7 +774,7 @@ extension TabSwitcherController: UIScrollViewDelegate, UIGestureRecognizerDelega
         }
         // Up: a card goes away, and anywhere else the shelf comes.
         let onCard = start.y < cardsBottom && card(at: start) != nil
-        return speed.y < 0 && onCard == (pan === closePull)
+        return speed.y < 0 && onCard == (pan === closePull) && (onCard || !browser.isIncognito)
     }
 }
 
@@ -899,7 +905,7 @@ final class TabCard: UIView {
 
     private func showIcon() {
         // Icons come from disk or the site a moment after they're first asked for.
-        let image = withObservationTracking { Favicons.shared.icon(for: tab.url) } onChange: { [weak self] in
+        let image = withObservationTracking { tab.favicons.icon(for: tab.url) } onChange: { [weak self] in
             DispatchQueue.main.async { self?.showIcon() }
         }
         for view in [icon, emptyIcon] { view.image = image ?? UIImage(systemName: "globe") }

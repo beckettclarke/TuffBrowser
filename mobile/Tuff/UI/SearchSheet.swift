@@ -32,6 +32,14 @@ final class SearchModel {
         suggestions.update(for: "", browser: browser)
     }
 
+    /// The private tabs were turned on or off with the panel up: what was typed stays, an untouched address goes
+    /// (its tab isn't there any more).
+    func incognitoChanged(browser: Browser) {
+        if text == original { text = "" }
+        original = nil
+        suggestions.update(for: typed, browser: browser)
+    }
+
     /// The keyboard, and all of what's in the field selected.
     func focus() {
         guard let textField else { return }
@@ -89,11 +97,26 @@ struct SearchField: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel(listening ? "Stop Listening" : "Search by Voice")
             }
+            Button {
+                Haptics.tap()
+                browser.setIncognito(!browser.isIncognito)
+            } label: {
+                Image(systemName: browser.isIncognito ? "sunglasses.fill" : "sunglasses")
+                    .font(.system(size: 17, weight: .medium))
+                    .foregroundStyle(browser.isIncognito ? Color.primary : PanelInk.icon)
+                    .frame(width: 34, height: 30)
+                    .background(Color.primary.opacity(browser.isIncognito ? 0.22 : 0), in: Capsule())
+                    .contentTransition(.symbolEffect(.replace))
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Incognito")
+            .accessibilityValue(browser.isIncognito ? "On" : "Off")
         }
         .padding(.leading, Self.textInset)
         .padding(.trailing, 15)
         .frame(height: Self.height)
         .onChange(of: model.typed) { _, new in model.suggestions.update(for: new, browser: browser) }
+        .onChange(of: browser.isIncognito) { model.incognitoChanged(browser: browser) }
         .onChange(of: browser.recentSearches) {
             if model.typed.isEmpty { model.suggestions.update(for: "", browser: browser) }
         }
@@ -243,6 +266,7 @@ private struct FavouritesRow: View {
 /// The suggestions. One size and weight throughout: what was typed is told from the
 /// rest by how bright it is, not by a heavier type.
 private struct SuggestionRows: View {
+    @Environment(Browser.self) private var browser
     let items: [Suggestion]
     let typed: String
     let onPick: (Suggestion) -> Void
@@ -312,8 +336,10 @@ private struct SuggestionRows: View {
             Image(systemName: "magnifyingglass")
                 .font(.system(size: 18, weight: .semibold))
                 .foregroundStyle(PanelInk.icon)
-        case .page(let url), .tab(_, let url):
+        case .page(let url):
             SiteIcon(url: url, size: 20)
+        case .tab(_, let url):
+            SiteIcon(url: url, size: 20, icons: browser.isIncognito ? .incognito : .shared)
         }
     }
 

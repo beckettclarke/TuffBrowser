@@ -38,9 +38,9 @@ struct PageMenuBody: View {
     private func options(_ tab: WebTab) -> some View {
         Grid(horizontalSpacing: 10, verticalSpacing: 10) {
             GridRow {
-                let desktop = SiteOptions.shared.wantsDesktop(tab.url)
+                let desktop = tab.siteOptions.wantsDesktop(tab.url)
                 OptionSwitch(title: "Desktop", symbol: "laptopcomputer", on: desktop) {
-                    SiteOptions.shared.setDesktop(!desktop, for: tab.url)
+                    tab.siteOptions.setDesktop(!desktop, for: tab.url)
                     tab.reloadFromOrigin()
                 }
                 ZoomControl(tab: tab)
@@ -193,6 +193,9 @@ private struct PinTile: View {
             }
         }
         .buttonStyle(PressScale())
+        // Keeping it would leave a trace of it.
+        .disabled(tab.isPrivate)
+        .opacity(tab.isPrivate ? 0.35 : 1)
     }
 
     private func save(in place: SavedPlace) {
@@ -311,7 +314,7 @@ private struct ZoomControl: View {
     }
 
     private var percent: some View {
-        Text(SiteOptions.shared.zoom(for: tab.url), format: .percent.precision(.fractionLength(0)))
+        Text(tab.siteOptions.zoom(for: tab.url), format: .percent.precision(.fractionLength(0)))
             .monospacedDigit()
             .lineLimit(1)
     }
@@ -319,7 +322,7 @@ private struct ZoomControl: View {
     private func step(_ symbol: String, zoomIn: Bool) -> some View {
         Button {
             Haptics.select()
-            _ = SiteOptions.shared.stepZoom(for: tab.url, in: zoomIn)
+            _ = tab.siteOptions.stepZoom(for: tab.url, in: zoomIn)
             tab.applyZoom()
         } label: {
             Image(systemName: symbol)

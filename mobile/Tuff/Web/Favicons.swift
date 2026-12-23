@@ -13,20 +13,28 @@ import WebKit
 @Observable
 final class Favicons {
     static let shared = Favicons()
+    /// Private tabs' icons, in memory only: the ones on disk say which sites were visited.
+    static let incognito = Favicons(folder: nil)
 
     private var icons: [String: UIImage] = [:]
     @ObservationIgnored private var asked: Set<String> = []
     @ObservationIgnored private var learnedThisRun: Set<String> = []
-    @ObservationIgnored private let folder: URL
+    @ObservationIgnored private let folder: URL?
 
     /// Pixels on the long side of a stored icon.
     private nonisolated static let size: CGFloat = 96
     /// A stored icon older than this is looked for again when one of its site's pages loads.
     private static let refreshAfter: TimeInterval = 7 * 24 * 3600
 
-    init(folder: URL = Paths.caches.appendingPathComponent("favicons", isDirectory: true)) {
+    init(folder: URL? = Paths.caches.appendingPathComponent("favicons", isDirectory: true)) {
         self.folder = folder
-        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        if let folder { try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true) }
+    }
+
+    func forget() {
+        if !icons.isEmpty { icons = [:] }
+        asked = []
+        learnedThisRun = []
     }
 
     static func siteKey(for url: URL) -> String? {
@@ -43,7 +51,7 @@ final class Favicons {
         if asked.insert(key).inserted {
             let file = file(for: key)
             Task {
-                if let image = await Self.readImage(file) {
+                if let file, let image = await Self.readImage(file) {
                     icons[key] = image
                 } else if !learnedThisRun.contains(key), let fallback = URL(string: "/favicon.ico", relativeTo: url)?.absoluteURL {
                     await download([fallback], key: key)
@@ -58,7 +66,7 @@ final class Favicons {
         guard let page = webView.url, let key = Self.siteKey(for: page), !learnedThisRun.contains(key) else { return }
         learnedThisRun.insert(key)
         let file = file(for: key)
-        if let modified = try? file.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate,
+        if let file, let modified = try? file.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate,
            Date().timeIntervalSince(modified) < Self.refreshAfter {
             asked.insert(key)
             if icons[key] == nil { Task { icons[key] = await Self.readImage(file) } }
@@ -95,14 +103,14 @@ final class Favicons {
         for candidate in candidates {
             guard let image = await Self.fetch(candidate) else { continue }
             icons[key] = image
-            let file = file(for: key)
+            guard let file = file(for: key) else { return }
             Task.detached(priority: .utility) { try? image.pngData()?.write(to: file, options: .atomic) }
             return
         }
     }
 
-    private func file(for key: String) -> URL {
-        folder.appendingPathComponent(key.replacingOccurrences(of: ":", with: "_") + ".png")
+    private func file(for key: String) -> URL? {
+        folder?.appendingPathComponent(key.replacingOccurrences(of: ":", with: "_") + ".png")
     }
 
     /// No cookies either way: the site learns its icon was asked for, not by whom.
@@ -150,9 +158,10 @@ final class Favicons {
 struct SiteIcon: View {
     let url: URL?
     var size: CGFloat = 24
+    var icons = Favicons.shared
 
     var body: some View {
-        if let image = Favicons.shared.icon(for: url) {
+        if let image = icons.icon(for: url) {
             Image(uiImage: image)
                 .resizable()
                 .interpolation(.high)

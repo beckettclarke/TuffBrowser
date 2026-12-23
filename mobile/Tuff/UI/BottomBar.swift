@@ -355,7 +355,7 @@ private struct TabThumbnail: View {
                 if let image = tab.snapshot {
                     Image(uiImage: image).resizable().scaledToFill()
                 } else {
-                    SiteIcon(url: tab.url, size: 16).frame(maxHeight: .infinity)
+                    SiteIcon(url: tab.url, size: 16, icons: tab.favicons).frame(maxHeight: .infinity)
                 }
             }
             .clipShape(shape)

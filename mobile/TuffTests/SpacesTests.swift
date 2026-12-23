@@ -126,6 +126,38 @@ final class SpacesTests: XCTestCase {
         XCTAssertTrue(browser.favourites.isEmpty)
     }
 
+    /// Private tabs are on a store of their own, and leave nothing in the session or once closed.
+    func testIncognito() {
+        let browser = makeBrowser()
+        let a = browser.newTab(url: URL(string: "https://a.example"))
+        browser.setIncognito(true)
+        XCTAssertTrue(browser.tabs.isEmpty)
+        let secret = browser.newTab(url: URL(string: "https://secret.example"))
+        XCTAssertTrue(secret.isPrivate)
+        XCTAssertFalse(browser.recordsHistory(of: secret))
+        let store = browser.dataStore(for: secret)
+        XCTAssertFalse(store.isPersistent)
+        XCTAssertTrue(browser.dataStore(for: secret) === store)
+        secret.siteOptions.setDesktop(true, for: secret.url)
+        XCTAssertFalse(SiteOptions.shared.wantsDesktop(secret.url))
+
+        let session = browser.sessionFile
+        XCTAssertEqual(session.tabs.map(\.id), [a.id])
+        XCTAssertEqual(session.selected, a.id)
+        XCTAssertNil(session.selections?[Browser.incognitoID])
+
+        XCTAssertFalse(browser.switchSpace(by: 1))
+        XCTAssertTrue(browser.switchSpace(by: -1))
+        XCTAssertFalse(browser.isIncognito)
+        XCTAssertEqual(browser.selectedID, a.id)
+        browser.setIncognito(true)
+        XCTAssertEqual(browser.selectedID, secret.id, "they stay open meanwhile")
+        browser.close(secret)
+        let next = browser.newTab(url: nil)
+        XCTAssertFalse(browser.dataStore(for: next) === store, "a new session starts clean")
+        XCTAssertFalse(next.siteOptions.wantsDesktop(secret.url))
+    }
+
     func testDamagedSpacesAreMadeUsable() {
         let main = UUID()
         let file = SpacesFile(profiles: [], spaces: [Space(name: "Lost", icon: "globe", colorHex: "#111827", profileID: UUID())])

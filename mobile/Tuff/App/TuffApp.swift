@@ -16,6 +16,7 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
 final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     var window: UIWindow?
     private let browser = Browser()
+    private var cover: UIView?
 
     func scene(_ scene: UIScene, willConnectTo session: UISceneSession, options: UIScene.ConnectionOptions) {
         guard let scene = scene as? UIWindowScene else { return }
@@ -33,6 +34,19 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     /// Leaving the foreground: everything goes to disk now, as iOS may end the app unannounced.
     func sceneDidEnterBackground(_ scene: UIScene) {
         browser.saveEverything()
+        // iOS keeps a picture of the app for its switcher: not one of a private page.
+        if browser.isIncognito, let window {
+            let cover = UIView(frame: window.bounds)
+            cover.backgroundColor = PanelGlass.surround
+            cover.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            window.addSubview(cover)
+            self.cover = cover
+        }
+    }
+
+    func sceneWillEnterForeground(_ scene: UIScene) {
+        cover?.removeFromSuperview()
+        cover = nil
     }
 }
 
@@ -69,5 +83,14 @@ final class RootController: UIViewController {
         host.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         view.addSubview(host.view)
         host.didMove(toParent: self)
+        matchIncognito()
+    }
+
+    /// Everything is dark while the private tabs show, pages too.
+    private func matchIncognito() {
+        let on = withObservationTracking { browser.isIncognito } onChange: { [weak self] in
+            DispatchQueue.main.async { self?.matchIncognito() }
+        }
+        overrideUserInterfaceStyle = on ? .dark : .unspecified
     }
 }

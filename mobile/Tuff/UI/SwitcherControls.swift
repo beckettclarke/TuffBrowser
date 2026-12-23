@@ -31,8 +31,9 @@ struct SwitcherControls: View {
         }
         .buttonStyle(.plain)
         // Up, the shelf has the handle at its own top edge.
-        .opacity(browser.showsShelf ? 0 : 1)
+        .opacity(browser.showsShelf || browser.isIncognito ? 0 : 1)
         .animation(.easeOut(duration: 0.15), value: browser.showsShelf)
+        .disabled(browser.isIncognito)
         .accessibilityLabel(browser.showsShelf ? "Hide Favourites and Pinned Tabs" : "Show Favourites and Pinned Tabs")
     }
 
@@ -87,6 +88,7 @@ private struct SpacesRow: View {
                         ForEach(browser.spaces) { space in
                             item(space).id(space.id)
                         }
+                        incognito.id(Browser.incognitoID)
                         Button {
                             Haptics.tap()
                             browser.startSpace()
@@ -98,32 +100,55 @@ private struct SpacesRow: View {
                     .buttonStyle(PressScale())
                     .padding(.horizontal, 16)
                     .frame(minWidth: geometry.size.width, minHeight: geometry.size.height)
-                    .animation(.snappy(duration: 0.26), value: browser.spaceID)
+                    .animation(.snappy(duration: 0.26), value: shownID)
                 }
                 .scrollIndicators(.hidden)
                 .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
-                .onChange(of: browser.spaceID) { _, id in withAnimation(.snappy(duration: 0.26)) { scroller.scrollTo(id) } }
+                .onChange(of: shownID) { _, id in withAnimation(.snappy(duration: 0.26)) { scroller.scrollTo(id) } }
             }
         }
     }
 
+    private var shownID: UUID { browser.isIncognito ? Browser.incognitoID : browser.spaceID }
+
+    @ViewBuilder
+    private var incognito: some View {
+        if browser.isIncognito {
+            Menu {
+                Button("Turn Off Incognito", systemImage: "sunglasses") { browser.setIncognito(false) }
+                Button("Close Private Tabs", systemImage: "xmark", role: .destructive) { browser.closeAll() }
+                    .disabled(browser.tabs.isEmpty)
+            } label: { shown("Incognito", symbol: "sunglasses.fill") }
+        } else {
+            Button {
+                Haptics.select()
+                browser.setIncognito(true)
+            } label: {
+                icon("sunglasses").opacity(0.6)
+            }
+            .accessibilityLabel("Incognito")
+        }
+    }
+
+    private func shown(_ name: String, symbol: String) -> some View {
+        HStack(spacing: 7) {
+            Image(systemName: symbol).font(.system(size: 14, weight: .semibold))
+            Text(name)
+                .font(.system(size: 15, weight: .semibold))
+                .lineLimit(1)
+                .frame(maxWidth: 160)
+                .fixedSize()
+        }
+        .padding(.horizontal, 13)
+        .frame(height: 34)
+        .background(.white.opacity(0.14), in: Capsule())
+        .contentShape(Capsule())
+    }
+
     @ViewBuilder
     private func item(_ space: Space) -> some View {
-        if space.id == browser.spaceID {
-            Menu { SpaceMenu(space: space).environment(browser) } label: {
-                HStack(spacing: 7) {
-                    Image(systemName: space.icon).font(.system(size: 14, weight: .semibold))
-                    Text(space.name)
-                        .font(.system(size: 15, weight: .semibold))
-                        .lineLimit(1)
-                        .frame(maxWidth: 160)
-                        .fixedSize()
-                }
-                .padding(.horizontal, 13)
-                .frame(height: 34)
-                .background(.white.opacity(0.14), in: Capsule())
-                .contentShape(Capsule())
-            }
+        if space.id == shownID {
+            Menu { SpaceMenu(space: space).environment(browser) } label: { shown(space.name, symbol: space.icon) }
             .accessibilityLabel("\(space.name), current space")
         } else {
             Button {

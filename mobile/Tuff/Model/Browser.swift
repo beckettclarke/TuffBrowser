@@ -29,6 +29,13 @@ final class Browser {
     private(set) var spaces: [Space]
     /// The space that's showing.
     private(set) var spaceID: UUID
+    /// The private tabs show, instead of a space's.
+    private(set) var isIncognito = false
+    /// Stands in for a space's ID on private tabs.
+    nonisolated static let incognitoID = UUID(uuidString: "00000000-0000-0000-0000-000000000001")!
+    /// The private tabs' cookies and site choices, in memory only: forgotten once the last of them closes.
+    @ObservationIgnored private var privateStore: WKWebsiteDataStore?
+    @ObservationIgnored private(set) var privateOptions = SiteOptions(copying: .shared)
     /// The tab each of the other spaces was left on.
     @ObservationIgnored private var selections: [UUID: UUID] = [:]
     /// The space the editor is open for.
@@ -86,13 +93,16 @@ final class Browser {
     }
 
     /// The showing space's tabs, those of its pinned tabs and favourites among them.
-    var tabs: [WebTab] { allTabs.filter { $0.spaceID == spaceID } }
+    var tabs: [WebTab] { allTabs.filter { $0.spaceID == shownID } }
+
+    /// The showing space, or the private tabs.
+    private var shownID: UUID { isIncognito ? Self.incognitoID : spaceID }
 
     /// The ordinary ones: the cards in the tab view.
     var openTabs: [WebTab] { tabs.filter { $0.savedID == nil } }
 
-    var pinned: [SavedSite] { space.pinned }
-    var favourites: [SavedSite] { profile.favourites }
+    var pinned: [SavedSite] { isIncognito ? [] : space.pinned }
+    var favourites: [SavedSite] { isIncognito ? [] : profile.favourites }
 
     var space: Space { spaces.first { $0.id == spaceID } ?? spaces[0] }
 
@@ -106,7 +116,10 @@ final class Browser {
     /// What's on screen under the bars and panels.
     var shownTab: WebTab? { showsTabs ? pageBehindTabs : selectedTab }
 
-    var recordsHistory: Bool { settings.saveHistory }
+    func recordsHistory(of tab: WebTab) -> Bool { settings.saveHistory && !tab.isPrivate }
+
+    /// Behind the cards in the tab view.
+    var backdrop: UIColor { isIncognito ? UIColor(white: 0.075, alpha: 1) : space.backdrop }
 
     // MARK: Launch and saving
 
@@ -152,10 +165,16 @@ final class Browser {
     }
 
     var sessionFile: SessionFile {
-        SessionFile(tabs: allTabs.map { .init(id: $0.id, url: $0.url, title: $0.title, lastActive: $0.lastActive,
+        // Nothing of the private tabs, not even that there were any.
+        var left = selections
+        left[Self.incognitoID] = nil
+        return SessionFile(tabs: keptTabs.map { .init(id: $0.id, url: $0.url, title: $0.title, lastActive: $0.lastActive,
                                               topColor: $0.topColor.map(PageColor.hex), space: $0.spaceID, saved: $0.savedID) },
-                    selected: selectedID, space: spaceID, selections: selections)
+                    selected: isIncognito ? left[spaceID] : selectedID, space: spaceID, selections: left)
     }
+
+    /// The tabs that may go to disk.
+    private var keptTabs: [WebTab] { allTabs.filter { !$0.isPrivate } }
 
     /// Something worth keeping changed (a tab, an address, a title): saved within a few seconds.
     func sessionChanged() {
@@ -166,11 +185,12 @@ final class Browser {
         sessionSaver.cancel()
         sessionFile.save()
         guard withHistories else { return }
-        for tab in allTabs where tab.isLoaded {
+        let kept = keptTabs
+        for tab in kept where tab.isLoaded {
             if let state = tab.interactionState { try? SessionHistory.write(state, for: tab.id) }
         }
-        SessionHistory.sweep(keeping: Set(allTabs.map(\.id)))
-        TabPictures.sweep(keeping: Set(allTabs.map(\.id)))
+        SessionHistory.sweep(keeping: Set(kept.map(\.id)))
+        TabPictures.sweep(keeping: Set(kept.map(\.id)))
     }
 
     /// The spaces are the user's own work, unlike the open tabs: saved at once.
@@ -218,7 +238,7 @@ final class Browser {
 
     private func insert(_ tab: WebTab, after opener: WebTab? = nil, select: Bool) {
         tab.browser = self
-        tab.spaceID = opener?.spaceID ?? spaceID
+        tab.spaceID = opener?.spaceID ?? shownID
         if let opener, let index = allTabs.firstIndex(where: { $0.id == opener.id }) {
             allTabs.insert(tab, at: index + 1)
         } else {
@@ -262,6 +282,7 @@ final class Browser {
             // The most recently used of the rest, as Safari does.
             selectedID = tabs.max { $0.lastActive < $1.lastActive }?.id
         }
+        forgetPrivateSession()
         tabSwitcher?.tabsChanged()
         sessionChanged()
     }
@@ -269,9 +290,11 @@ final class Browser {
     /// Closes the showing space's tabs.
     func closeAll() {
         for tab in tabs { TabPictures.remove(tab.id) }
-        if pageBehindTabs?.spaceID == spaceID { pageBehindTabs = nil }
-        allTabs.removeAll { $0.spaceID == spaceID }
+        let shownID = shownID
+        if pageBehindTabs?.spaceID == shownID { pageBehindTabs = nil }
+        allTabs.removeAll { $0.spaceID == shownID }
         selectedID = nil
+        forgetPrivateSession()
         tabSwitcher?.tabsChanged()
         sessionChanged()
     }
@@ -372,9 +395,10 @@ final class Browser {
 
     /// Leaves the showing space on its tab, and goes to `id` as that was left.
     private func showSpace(_ id: UUID) {
-        guard id != spaceID, spaces.contains(where: { $0.id == id }) else { return }
-        selections[spaceID] = selectedID
-        spaceID = id
+        guard id != shownID, id == Self.incognitoID || spaces.contains(where: { $0.id == id }) else { return }
+        selections[shownID] = selectedID
+        isIncognito = id == Self.incognitoID
+        if !isIncognito { spaceID = id }
         let tabs = tabs
         selectedID = selections[id].flatMap { id in tabs.contains { $0.id == id } ? id : nil }
             ?? tabs.max { $0.lastActive < $1.lastActive }?.id
@@ -384,6 +408,7 @@ final class Browser {
     }
 
     func switchSpace(to id: UUID) {
+        if isIncognito { return leaveIncognito(for: id) }
         guard let from = spaces.firstIndex(where: { $0.id == spaceID }), let to = spaces.firstIndex(where: { $0.id == id }),
               from != to else { return }
         if !showsTabs { selectedTab?.takeSnapshot(leaving: true) }
@@ -394,9 +419,41 @@ final class Browser {
     /// The space before (-1) or after (+1) the showing one. False if there's none that way.
     @discardableResult
     func switchSpace(by offset: Int) -> Bool {
+        if isIncognito {
+            // They're past the last space.
+            if offset < 0 { leaveIncognito(for: spaceID) }
+            return offset < 0
+        }
         guard let index = spaces.firstIndex(where: { $0.id == spaceID }), spaces.indices.contains(index + offset) else { return false }
         switchSpace(to: spaces[index + offset].id)
         return true
+    }
+
+    /// Switches the whole app to the private tabs, or back to the space it was on. The private tabs stay open
+    /// meanwhile, until they're closed or the app is.
+    func setIncognito(_ on: Bool) {
+        guard on != isIncognito else { return }
+        guard on else { return leaveIncognito(for: spaceID) }
+        if !showsTabs { selectedTab?.takeSnapshot(leaving: true) }
+        editedTab = nil
+        showSpace(Self.incognitoID)
+        tabSwitcher?.spaceChanged(forward: true)
+    }
+
+    private func leaveIncognito(for id: UUID) {
+        if !showsTabs { selectedTab?.takeSnapshot(leaving: true) }
+        editedTab = nil
+        showSpace(id)
+        tabSwitcher?.spaceChanged(forward: false)
+    }
+
+    /// With the last private tab gone, so is all it left behind.
+    private func forgetPrivateSession() {
+        guard !allTabs.contains(where: \.isPrivate) else { return }
+        privateStore = nil
+        privateOptions = SiteOptions(copying: .shared)
+        selections[Self.incognitoID] = nil
+        Favicons.incognito.forget()
     }
 
     /// Opens the editor on a new space, with an icon and a tint no other has.
@@ -511,6 +568,11 @@ final class Browser {
     /// Where a tab's cookies, sign-ins and site storage live: the first profile's are the app's own, every
     /// other one has a store to itself.
     func dataStore(for tab: WebTab) -> WKWebsiteDataStore {
+        if tab.isPrivate {
+            let store = privateStore ?? .nonPersistent()
+            privateStore = store
+            return store
+        }
         let profile = profileID(of: tab)
         return profile == settings.profileID ? .default() : WKWebsiteDataStore(forIdentifier: profile)
     }
@@ -534,7 +596,7 @@ final class Browser {
     // MARK: The tab view
 
     /// There's nothing in the tab view to look at or go to.
-    var hasNoTabsToShow: Bool { openTabs.isEmpty && spaces.count == 1 && pinned.isEmpty && favourites.isEmpty }
+    var hasNoTabsToShow: Bool { !isIncognito && openTabs.isEmpty && spaces.count == 1 && pinned.isEmpty && favourites.isEmpty }
 
     func showTabs() {
         guard !showsTabs, let tabSwitcher else { return }

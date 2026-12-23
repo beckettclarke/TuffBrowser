@@ -30,6 +30,11 @@ final class WebTab: Identifiable {
     var lastActive: Date
     /// Set as the browser takes the tab in.
     var spaceID = UUID()
+    /// Nothing of it may reach the disk.
+    var isPrivate: Bool { spaceID == Browser.incognitoID }
+    var favicons: Favicons { isPrivate ? .incognito : .shared }
+    /// What the user chose for its site.
+    var siteOptions: SiteOptions { isPrivate ? browser?.privateOptions ?? .shared : .shared }
     /// The pinned tab or favourite this is the open tab of; nil for an ordinary tab, which is a card in the tab view.
     var savedID: UUID?
 
@@ -127,7 +132,7 @@ final class WebTab: Identifiable {
     }
 
     func applyZoom() {
-        loadedWebView?.pageZoom = SiteOptions.shared.zoom(for: url)
+        loadedWebView?.pageZoom = siteOptions.zoom(for: url)
     }
 
     /// Takes a new picture of the page and saves it. `leaving`: the page is about to go off screen, so it's
@@ -149,6 +154,10 @@ final class WebTab: Identifiable {
                 }
                 self.snapshot = image
                 self.pictureSaved = false
+                guard !self.isPrivate else {
+                    completion()
+                    return
+                }
                 TabPictures.write(image, for: self.id) { [weak self] saved in
                     if let self, self.snapshot === image { self.pictureSaved = saved }
                     completion()
@@ -261,7 +270,7 @@ final class WebTab: Identifiable {
     private func titleChanged(_ newTitle: String) {
         guard newTitle != title else { return }
         title = newTitle
-        if let url, !newTitle.isEmpty, browser?.recordsHistory == true {
+        if let url, !newTitle.isEmpty, browser?.recordsHistory(of: self) == true {
             HistoryStore.shared.updateTitle(url: url, title: newTitle, profileID: browser?.profileID(of: self))
         }
         browser?.sessionChanged()
@@ -305,7 +314,7 @@ final class WebTab: Identifiable {
         failure = nil
         applyZoom()
         view.scrollView.refreshControl?.endRefreshing()
-        if let url = view.url, browser?.recordsHistory == true {
+        if let url = view.url, browser?.recordsHistory(of: self) == true {
             HistoryStore.shared.record(url: url, title: view.title ?? "", profileID: browser?.profileID(of: self))
         }
         browser?.sessionChanged()
@@ -319,7 +328,7 @@ final class WebTab: Identifiable {
 
     fileprivate func finished(_ view: WKWebView) {
         view.scrollView.refreshControl?.endRefreshing()
-        Favicons.shared.learn(from: view)
+        favicons.learn(from: view)
         sampleTopColor()
         browser?.historyChanged()
         // A fresh picture for the tabs button and the tab view, if the page is on screen.
@@ -360,7 +369,7 @@ private final class WebTabHandler: NSObject, WKNavigationDelegate, WKUIDelegate 
             return (.cancel, preferences)
         }
         if action.targetFrame?.isMainFrame ?? true {
-            preferences.preferredContentMode = SiteOptions.shared.wantsDesktop(url) ? .desktop : .recommended
+            preferences.preferredContentMode = (tab?.siteOptions ?? .shared).wantsDesktop(url) ? .desktop : .recommended
         }
         return (.allow, preferences)
     }
@@ -433,7 +442,7 @@ private final class WebTabHandler: NSObject, WKNavigationDelegate, WKUIDelegate 
         // Who's asking comes from WebKit, never from the page.
         let host = frame.securityOrigin.host
         let result = await PromptPresenter.ask(Prompt(
-            icon: Favicons.shared.icon(for: tab.url), symbol: "globe",
+            icon: tab.favicons.icon(for: tab.url), symbol: "globe",
             title: host.isEmpty ? "This page says" : "\(host) says", message: message, confirmTitle: "OK", cancelTitle: cancel,
             fields: fields, checkbox: pageDialogs > 1 ? "Don’t let this page ask again" : nil))
         if result.checked { pageDialogsBlocked = true }

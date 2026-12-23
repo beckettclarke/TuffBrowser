@@ -16,12 +16,19 @@ final class SiteOptions {
     static let zoomSteps: [Double] = [0.5, 0.75, 0.85, 1, 1.15, 1.25, 1.5, 1.75, 2, 2.5, 3]
 
     private(set) var entries: [String: Entry]
-    @ObservationIgnored private let file: URL
+    /// None for private tabs' choices, which aren't kept.
+    @ObservationIgnored private let file: URL?
     @ObservationIgnored private let saver = Debouncer(delay: 1)
 
     init(file: URL = Paths.appSupport.appendingPathComponent("site-options.json")) {
         self.file = file
         entries = DataFile.load([String: Entry].self, from: file).value ?? [:]
+    }
+
+    /// Starts from the choices in `other`; what's changed here stays here.
+    init(copying other: SiteOptions) {
+        file = nil
+        entries = other.entries
     }
 
     static func key(for url: URL?) -> String? {
@@ -60,7 +67,7 @@ final class SiteOptions {
 
     func save() {
         saver.cancel()
-        guard let data = try? JSONEncoder().encode(entries) else { return }
+        guard let file, let data = try? JSONEncoder().encode(entries) else { return }
         DataFile.write(data, to: file, item: .sites)
     }
 }
