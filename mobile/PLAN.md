@@ -41,8 +41,9 @@ desktop app. Until then the Agent find chip says *Coming soon*.
     to quick access.
   - Desktop site, zoom − / +.
   - Adblock and Block Trackers switches, for this site only (app-wide ones are in Settings).
-- Tab view: each space is a page to swipe between; pinned tabs and favourites on top, open tabs as
-  a row of overlapping cards (built), space picker at the bottom. Each space belongs to a profile.
+- Tab view: the space's ordinary tabs as a row of overlapping cards (built), space picker
+  at the bottom with incognito last. Swiping up on the cards opens the shelf: the favourites as a grid, the
+  pinned tabs in their folders as a list below. Each space belongs to a profile.
 - Old unpinned tabs archive themselves, on a mobile-only setting with a shorter default than desktop.
 - Long-press on a link or image: the native iOS menu with a preview.
 
@@ -85,13 +86,15 @@ desktop app. Until then the Agent find chip says *Coming soon*.
 
 ## Sync, first launch, settings
 
-- Firefox Sync: bookmarks, history, passwords, open tabs, Send Tab. Spaces sync can follow later.
+- iCloud, a Mozilla account (Firefox, Zen), or both: bookmarks, history, passwords, open tabs, spaces, Send Tab.
 - First launch: welcome (theme, search engine, ad blocking) → Sync sign-in → offer to become the
   default browser.
 - Settings: a shorter iOS-style list.
 - Bookmarks: `tuff://bookmarks` page, search results, a Bookmark action, the iPad bookmarks bar.
 
 ## Build order
+
+Done so far: 1–4, 5 but for the welcome screen, and 8 (with iCloud).
 
 1. `shared/TuffKit`: move the shared code out of desktop, desktop unchanged, tests passing.
 2. iPhone basics: one tab, bottom bar, gestures, search sheet, page menu, history, session restore.
@@ -100,7 +103,7 @@ desktop app. Until then the Agent find chip says *Coming soon*.
 5. Look: styles, themes, `Prompt`, Settings, welcome.
 6. Wide layout: sidebar or tab bar, command bar, shortcuts, split view, right-click card.
 7. Passwords and the AutoFill extension.
-8. Firefox Sync.
+8. Sync: iCloud and Firefox Sync.
 9. Downloads and bookmarks pages.
 10. Reader, Translate, share action, widgets, Shortcuts, Control Center control.
 11. TestFlight (needs a paid Apple Developer membership; external betas are reviewed).

@@ -37,6 +37,12 @@
   of the bar's glass and buttons, handed over to the real ones once a picked card has landed. `Browser.showTabs` / `hideTabs`.
   Pages' pictures are kept on disk (`Model/TabPictures.swift`), taken when a page loads, is left or the app is; only those of recent
   tabs and cards near the front stay in memory (~10 MB each).
+- **Spaces** (`Model/Spaces.swift`): a space has `items` (pinned tabs, in folders that nest) and is on a `Profile`, which has the
+  favourites and a data store of its own. An open pinned tab's `WebTab.savedID` is its `SavedSite`'s ID. In the tab view the cards are
+  the unpinned tabs; swiping up on them opens the shelf (`UI/TabShelf.swift`): favourites as a grid, pinned tabs as a list under it.
+  Incognito is one more space at the end of the row, on a store kept in memory. Idle tabs go to `Model/TabArchive.swift`.
+  `spaces.json` is on users' phones: new fields are optional or decoded by hand.
+- Dialogs: `Prompt` / `PromptPresenter` like desktop's (`UI/Prompt.swift`), never `.alert`.
 - **The search panel and the page menu are one panel** (`UI/BarPanel.swift`; `Browser.panel` says which it shows): the bar's +
   widens into the address bar of either, and tapping the menu's address turns it into the search, address selected, in the same tab.
   **It moves with UIKit animations, not SwiftUI's** (its contents are SwiftUI, in `SearchSheet.swift` and `PageMenu.swift`). SwiftUI works out each frame on the main thread, which missed 120 Hz, and calling the keyboard up
@@ -304,9 +310,12 @@ Examples:
   profile macOS kills the app at launch. A build without them hides iCloud (`TuffCloud.isAvailable`); web apps never have it.
   Developer ID builds use CloudKit's Production: a new record field has to be saved once from a Development build
   (`make build ICLOUD=1`), then deployed in the CloudKit Console. Debug: `sync icloud|icloudoff|iclouddelete`.
-- The iPhone app doesn't sync yet. It needs the same container with `icloud-container-environment` set to Production even in Debug
-  builds, or it won't see what an installed Tuff on the Mac writes.
-- `Sync/`: Firefox Sync with a Mozilla account, so Tuff syncs with Firefox, Zen and other Tuffs
+- The engine is in `shared/TuffKit/Sync` (`SyncManager`, `SidebarSync`); what each app adds is `SyncHost` and `SyncSidebar`
+  (desktop `Sync/SyncHost.swift` + `SyncSpaces+Browser.swift`, mobile `Sync/SyncHost.swift`), per `shared/HostContract.swift`.
+- The iPhone app's entitlements (`mobile/project.yml`) say Production even in Debug builds, or it wouldn't see what an installed
+  Tuff on the Mac writes. `TUFF_ICLOUD=NO` (builds run on this Mac) leaves them out and hides iCloud. While open tabs sync, the
+  iPhone app doesn't archive idle tabs: that would close them on the Mac.
+- Firefox Sync with a Mozilla account with a Mozilla account: Tuff syncs with Firefox, Zen and other Tuffs
   (bookmarks, history, passwords, open tabs, Zen's spaces, Send Tab; not extensions). Settings → Sync (`SyncSettings.swift`).
 - Sign-in is Mozilla's own page in a tab, as the Firefox for iOS OAuth client (Mozilla registers no
   clients for other browsers): `Tab+Web` hands the redirect to `SyncManager.handleRedirect`, and the
