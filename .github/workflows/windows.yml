@@ -1,0 +1,56 @@
+name: Windows
+
+# Builds and tests tuff-core and the Windows app (windows/PLAN.md). Publishes nothing.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "windows/**"
+      - "!windows/*.md"
+      - "core/**"
+      - "shared/**"
+      - ".github/workflows/windows.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  SWIFT_VERSION: "6.4.4"
+
+jobs:
+  core:
+    name: Core (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: x64, runner: windows-2025, swift: amd64 }
+          - { arch: arm64, runner: windows-11-arm, swift: arm64 }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    steps:
+      # core/Sources/Tuff reaches the shared code through links.
+      - run: git config --global core.symlinks true
+      - uses: actions/checkout@v4
+      - uses: compnerd/gha-setup-swift@9ff1ee4c44888c5817fc14d1b257ac8cabb4935f # v0.5.1
+        with:
+          swift-version: swift-${{ env.SWIFT_VERSION }}-release
+          swift-build: ${{ env.SWIFT_VERSION }}-RELEASE
+          build_arch: ${{ matrix.swift }}
+      - uses: actions/cache@v4
+        with:
+          path: core/.build
+          key: core-${{ matrix.arch }}-${{ env.SWIFT_VERSION }}-${{ hashFiles('core/**/*.swift', 'shared/TuffKit/**') }}
+          restore-keys: core-${{ matrix.arch }}-${{ env.SWIFT_VERSION }}-
+      - name: Test
+        working-directory: core
+        shell: pwsh
+        run: |
+          $env:TUFF_PUBLIC_SUFFIXES = "$PWD\..\shared\Resources\public_suffix_list.dat"
+          swift test
