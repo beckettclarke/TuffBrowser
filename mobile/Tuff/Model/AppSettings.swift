@@ -15,6 +15,10 @@ final class AppSettings {
     /// `!yt cats` searches YouTube (DuckDuckGo's bangs, resolved here, not at DuckDuckGo).
     var bangs = true { didSet { save() } }
     var saveHistory = true { didSet { save() } }
+    /// Tabs left unviewed this long go to the archive; 0 for never. Shorter than the desktop's: phones gather
+    /// tabs faster.
+    var archiveAfterHours = 24 { didSet { save() } }
+    static let archiveChoices = [12, 24, 7 * 24, 30 * 24, 0]
     /// The first profile, whose cookies and sign-ins are the app's own (`Browser.dataStore`).
     private(set) var profileID = UUID()
 
@@ -28,6 +32,7 @@ final class AppSettings {
         var searchSuggestions: Bool?
         var bangs: Bool?
         var saveHistory: Bool?
+        var archiveAfterHours: Int?
         var profileID: UUID?
     }
 
@@ -41,6 +46,7 @@ final class AppSettings {
             searchSuggestions = stored.searchSuggestions ?? searchSuggestions
             bangs = stored.bangs ?? bangs
             saveHistory = stored.saveHistory ?? saveHistory
+            archiveAfterHours = stored.archiveAfterHours ?? archiveAfterHours
             profileID = stored.profileID ?? profileID
         }
         loading = false
@@ -51,7 +57,7 @@ final class AppSettings {
         guard !loading else { return }
         let stored = Stored(searchEngine: searchEngine, customSearchTemplate: customSearchTemplate,
                             searchSuggestions: searchSuggestions, bangs: bangs, saveHistory: saveHistory,
-                            profileID: profileID)
+                            archiveAfterHours: archiveAfterHours, profileID: profileID)
         if let data = try? JSONEncoder().encode(stored) { defaults.set(data, forKey: Self.defaultsKey) }
     }
 

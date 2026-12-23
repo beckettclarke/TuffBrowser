@@ -178,6 +178,7 @@ private struct SpaceMenu: View {
         Button("Edit Space…", systemImage: "pencil") {
             browser.editedSpace = SpaceDraft(space: space, isNew: false)
         }
+        Button("Archived Tabs…", systemImage: "archivebox") { browser.showsArchive = true }
         if browser.spaces.count > 1 {
             Section {
                 Button("Move Left", systemImage: "arrow.left") { browser.moveSpace(space.id, by: -1) }

@@ -47,6 +47,7 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     func sceneWillEnterForeground(_ scene: UIScene) {
         cover?.removeFromSuperview()
         cover = nil
+        browser.archiveIdleTabs()
     }
 }
 

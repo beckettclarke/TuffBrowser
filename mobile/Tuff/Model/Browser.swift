@@ -38,6 +38,9 @@ final class Browser {
     @ObservationIgnored private(set) var privateOptions = SiteOptions(copying: .shared)
     /// The tab each of the other spaces was left on.
     @ObservationIgnored private var selections: [UUID: UUID] = [:]
+    /// Tabs closed for being left unviewed, oldest first (`TabArchive`).
+    var archivedTabs: [ArchivedTab] = []
+    var showsArchive = false
     /// The space the editor is open for.
     var editedSpace: SpaceDraft?
     /// The showing space's tab.
@@ -127,7 +130,9 @@ final class Browser {
     func launch() {
         guard !launched, NSClassFromString("XCTestCase") == nil else { return }
         launched = true
+        archivedTabs = TabArchive.load()
         restore(spaces: SpacesFile.load())
+        archiveIdleTabs()
         if settings.bangs { BangStore.shared.prepare() }
         // History loads on its own thread meanwhile (`HistoryStore`); the first search waits for it.
         _ = HistoryStore.shared
@@ -199,8 +204,13 @@ final class Browser {
         SpacesFile(profiles: profiles, spaces: spaces).save()
     }
 
+    func archiveChanged() {
+        if launched { TabArchive.save(archivedTabs) }
+    }
+
     /// The app is leaving the foreground: everything goes to disk.
     func saveEverything() {
+        selectedTab?.lastActive = Date()
         saveSession(withHistories: true)
         SiteOptions.shared.save()
         HistoryStore.shared.saveNow()
@@ -236,6 +246,9 @@ final class Browser {
         return tab
     }
 
+    /// Takes in a tab, in the showing space, without going to it.
+    func adopt(_ tab: WebTab) { insert(tab, select: false) }
+
     private func insert(_ tab: WebTab, after opener: WebTab? = nil, select: Bool) {
         tab.browser = self
         tab.spaceID = opener?.spaceID ?? shownID
@@ -253,6 +266,8 @@ final class Browser {
         guard allTabs.contains(where: { $0.id == tab.id }) else { return }
         // The page being left, as it was left. From the tab view, that has just been done.
         if selectedID != tab.id, !showsTabs { selectedTab?.takeSnapshot(leaving: true) }
+        // Viewed until now, however long ago it was picked.
+        if selectedID != tab.id { selectedTab?.lastActive = Date() }
         showSpace(tab.spaceID)
         selectedID = tab.id
         tab.lastActive = Date()
@@ -397,6 +412,7 @@ final class Browser {
     private func showSpace(_ id: UUID) {
         guard id != shownID, id == Self.incognitoID || spaces.contains(where: { $0.id == id }) else { return }
         selections[shownID] = selectedID
+        selectedTab?.lastActive = Date()
         isIncognito = id == Self.incognitoID
         if !isIncognito { spaceID = id }
         let tabs = tabs

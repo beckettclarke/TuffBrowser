@@ -158,6 +158,31 @@ final class SpacesTests: XCTestCase {
         XCTAssertFalse(next.siteOptions.wantsDesktop(secret.url))
     }
 
+    func testIdleTabsAreArchivedAndComeBack() {
+        let browser = makeBrowser()
+        let old = Date().addingTimeInterval(-25 * 3600)
+        let idle = browser.newTab(url: URL(string: "https://idle.example"))
+        let pinned = browser.newTab(url: URL(string: "https://pinned.example"))
+        browser.save(pinned, in: .pinned)
+        let recent = browser.newTab(url: URL(string: "https://recent.example"))
+        let home = browser.spaceID
+        let showing = browser.newTab(url: URL(string: "https://showing.example"))
+        for tab in [idle, pinned, showing] { tab.lastActive = old }
+        browser.settings.archiveAfterHours = 0
+        browser.archiveIdleTabs()
+        XCTAssertTrue(browser.archivedTabs.isEmpty)
+        browser.settings.archiveAfterHours = 24
+        browser.archiveIdleTabs()
+        XCTAssertEqual(browser.archivedTabs.map(\.url), [URL(string: "https://idle.example")!])
+        XCTAssertEqual(browser.allTabs.map(\.id), [pinned.id, recent.id, showing.id])
+
+        _ = addSpace("Work", to: browser)
+        browser.restore(browser.archivedTabs[0])
+        XCTAssertEqual(browser.spaceID, home)
+        XCTAssertEqual(browser.selectedTab?.url?.host(), "idle.example")
+        XCTAssertTrue(browser.archivedTabs.isEmpty)
+    }
+
     func testDamagedSpacesAreMadeUsable() {
         let main = UUID()
         let file = SpacesFile(profiles: [], spaces: [Space(name: "Lost", icon: "globe", colorHex: "#111827", profileID: UUID())])
