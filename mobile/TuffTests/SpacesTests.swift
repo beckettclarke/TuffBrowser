@@ -171,6 +171,38 @@ final class SpacesTests: XCTestCase {
         XCTAssertEqual(browser.pinned[1].displayTitle, "Bee")
     }
 
+    func testFoldersAreMovedAbout() throws {
+        let browser = makeBrowser()
+        for name in ["a", "b"] { browser.save(browser.newTab(url: URL(string: "https://\(name).example")), in: .pinned) }
+        let pins = browser.pinned.map(\.id)
+        let outer = try XCTUnwrap(browser.newFolder(named: " Work ")), inner = try XCTUnwrap(browser.newFolder(named: "", in: outer))
+        XCTAssertEqual(browser.pinnedItems.map(\.id), pins + [outer])
+        XCTAssertEqual(browser.space.items.folders.map(\.name), ["Work", "Folder"])
+        browser.updateFolder(outer) { $0.color = "blue" }
+        XCTAssertEqual(browser.space.items.folders.first?.tint?.label, "Blue")
+        XCTAssertEqual(browser.space.items.folders.map { browser.space.items.path(to: $0) }, ["Work", "Work › Folder"])
+
+        browser.shift(outer, by: -1)
+        XCTAssertEqual(browser.pinnedItems.map(\.id), [pins[0], outer, pins[1]])
+        browser.shift(pins[0], by: -1)
+        XCTAssertEqual(browser.pinnedItems.map(\.id), [pins[0], outer, pins[1]], "it's first already")
+
+        browser.move(pins[1], intoFolder: inner)
+        browser.takeOutOfFolder(inner)
+        XCTAssertEqual(browser.pinnedItems.map(\.id), [pins[0], outer, inner])
+
+        let home = browser.spaceID, other = Space(name: "Other", icon: "globe", colorHex: "#111827", profileID: browser.space.profileID)
+        browser.save(SpaceDraft(space: other, isNew: true))
+        browser.switchSpace(to: home)
+        let moved = try XCTUnwrap(browser.allTabs.first { $0.savedID == pins[1] })
+        browser.select(moved)
+        browser.moveItem(inner, toSpace: other.id)
+        XCTAssertEqual(moved.spaceID, other.id, "its open tab goes along")
+        XCTAssertNotEqual(browser.selectedID, moved.id)
+        XCTAssertEqual(browser.spaces.first { $0.id == other.id }?.pinned.map(\.id), [pins[1]])
+        XCTAssertEqual(browser.space(with: pins[1])?.id, other.id)
+    }
+
     /// The pinned list as it was before folders.
     func testOldPinnedTabsAreKept() throws {
         let old = Data(##"{"id":"\##(UUID())","name":"Home","icon":"globe","colorHex":"#111827","profileID":"\##(UUID())","pinned":[{"id":"\##(UUID())","url":"https://a.example","title":"A"}]}"##.utf8)

@@ -548,6 +548,17 @@ final class Browser {
     /// The open tab of a pinned tab or favourite, in the showing space.
     func openTab(of site: SavedSite) -> WebTab? { tabs.first { $0.savedID == site.id } }
 
+    /// The same in any space.
+    func openTab(of site: SavedSite, in space: UUID) -> WebTab? { allTabs.first { $0.savedID == site.id && $0.spaceID == space } }
+
+    /// The tab a space is on, or was left on.
+    func selectedID(in space: UUID) -> UUID? { space == shownID ? selectedID : selections[space] }
+
+    /// The pinned tab or favourite that tab is the open one of.
+    func selectedSite(in space: UUID) -> UUID? {
+        selectedID(in: space).flatMap { id in allTabs.first { $0.id == id }?.savedID }
+    }
+
     /// The site's open tab, or a new one on its page. Not shown yet.
     func tab(for site: SavedSite) -> WebTab {
         if let tab = openTab(of: site) { return tab }
@@ -646,6 +657,65 @@ final class Browser {
               other.map({ other in !folder.items.sites.contains { $0.id == other } && !folder.items.folders.contains { $0.id == other } }) ?? true,
               let item = spaces[index].items.take(id) else { return }
         if other.map({ spaces[index].items.insert(item, before: $0) }) != true { spaces[index].items.append(item) }
+        savedChanged()
+    }
+
+    /// Makes an empty folder at the end of the showing space's pinned list, or in another folder, which opens.
+    @discardableResult
+    func newFolder(named name: String, in parent: UUID? = nil) -> UUID? {
+        let folder = SavedFolder(name: name.trimmed.isEmpty ? "Folder" : name.trimmed, isOpen: true)
+        if let parent {
+            guard let index = index(ofSpaceWith: parent) else { return nil }
+            spaces[index].items.updateFolder(parent) {
+                $0.items.append(.folder(folder))
+                $0.isOpen = true
+            }
+        } else {
+            guard let index = spaces.firstIndex(where: { $0.id == spaceID }) else { return nil }
+            spaces[index].items.append(.folder(folder))
+        }
+        savedChanged()
+        return folder.id
+    }
+
+    private func index(ofSpaceWith item: UUID) -> Int? {
+        spaces.firstIndex { $0.items.contains { $0.id == item } || $0.items.folder(around: item) != nil }
+    }
+
+    /// The space whose pinned list an item is in.
+    func space(with item: UUID) -> Space? { index(ofSpaceWith: item).map { spaces[$0] } }
+
+    /// Moves a pinned tab or a folder one place up (-1) or down (+1) the list it's in.
+    func shift(_ id: UUID, by offset: Int) {
+        guard let index = index(ofSpaceWith: id) else { return }
+        spaces[index].items.updateList(around: id) { list, at in
+            if list.indices.contains(at + offset) { list.swapAt(at, at + offset) }
+        }
+        savedChanged()
+    }
+
+    /// Takes a pinned tab or a folder out of the folder it's in, to just after that.
+    func takeOutOfFolder(_ id: UUID) {
+        guard let index = index(ofSpaceWith: id), let folder = spaces[index].items.folder(around: id),
+              let item = spaces[index].items.take(id) else { return }
+        spaces[index].items.updateList(around: folder.id) { list, at in list.insert(item, at: at + 1) }
+        savedChanged()
+    }
+
+    /// Puts a pinned tab or a folder at the end of another space's pinned list. Open tabs in it go along.
+    func moveItem(_ id: UUID, toSpace other: UUID) {
+        guard let from = index(ofSpaceWith: id), let to = spaces.firstIndex(where: { $0.id == other }), from != to,
+              let item = spaces[from].items.take(id) else { return }
+        spaces[to].items.append(item)
+        let moved = Set([item].sites.map(\.id)), newProfile = spaces[from].profileID != spaces[to].profileID
+        for tab in allTabs where tab.savedID.map(moved.contains) == true && tab.spaceID == spaces[from].id {
+            if newProfile { tab.unload() }
+            tab.spaceID = other
+        }
+        // The showing page may have been one of them.
+        if let selectedID, !tabs.contains(where: { $0.id == selectedID }) {
+            self.selectedID = tabs.max { $0.lastActive < $1.lastActive }?.id
+        }
         savedChanged()
     }
 

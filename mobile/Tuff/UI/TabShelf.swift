@@ -29,7 +29,7 @@ struct TabShelf: View {
             if !pinned.isEmpty {
                 section("Pinned") {
                     VStack(spacing: inSidebar ? 2 : 4) {
-                        PinnedRows(items: pinned)
+                        PinnedRows(items: pinned, space: browser.space)
                     }
                 }
             }
@@ -97,139 +97,6 @@ private struct FavouriteTile: View {
     }
 }
 
-/// A pinned list, or what's in one of its folders.
-private struct PinnedRows: View {
-    let items: [PinnedItem]
-    var depth = 0
-
-    var body: some View {
-        ForEach(items) { item in
-            switch item {
-            case .site(let site):
-                PinnedRow(site: site).padding(.leading, CGFloat(min(depth, 4)) * 18)
-            case .folder(let folder):
-                FolderRow(folder: folder).padding(.leading, CGFloat(min(depth, 4)) * 18)
-                if folder.isOpen { AnyView(PinnedRows(items: folder.items, depth: depth + 1)) }
-            }
-        }
-    }
-}
-
-private struct FolderRow: View {
-    @Environment(Browser.self) private var browser
-    @Environment(\.inSidebar) private var inSidebar
-    let folder: SavedFolder
-    @State private var targeted = false
-
-    var body: some View {
-        let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
-        Button {
-            Haptics.select()
-            withAnimation(.snappy(duration: 0.25)) { browser.updateFolder(folder.id) { $0.isOpen.toggle() } }
-        } label: {
-            HStack(spacing: inSidebar ? 11 : 13) {
-                Image(systemName: folder.icon ?? "folder.fill")
-                    .font(.system(size: inSidebar ? 14 : 17, weight: .medium))
-                    .opacity(0.8)
-                    .frame(width: inSidebar ? 20 : 24)
-                Text(folder.name)
-                    .font(.system(size: inSidebar ? 15 : 17, weight: .medium))
-                    .lineLimit(1)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                Image(systemName: "chevron.right")
-                    .font(.system(size: 13, weight: .bold))
-                    .opacity(0.5)
-                    .rotationEffect(.degrees(folder.isOpen ? 90 : 0))
-            }
-            .padding(.horizontal, inSidebar ? 10 : 14)
-            .frame(height: inSidebar ? TabRow.height : 52)
-            .background(Color.primary.opacity(inSidebar ? 0 : 0.05), in: shape)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .overlay(shape.stroke(Color.primary.opacity(targeted ? 0.7 : 0), lineWidth: 2))
-        .contentShape(.contextMenuPreview, shape)
-        .contentShape(.dragPreview, shape)
-        .contextMenu {
-            Button("Rename…", systemImage: "pencil") { Task { await rename() } }
-            Section {
-                Button("Remove Folder", systemImage: "folder.badge.minus") { browser.deleteFolder(folder.id, keepingTabs: true) }
-                Button("Delete Folder and Tabs…", systemImage: "trash", role: .destructive) { Task { await delete() } }
-            }
-        }
-        .dragsTab(DraggedTab(id: folder.id))
-        .takesTabs { browser.drop($0, intoFolder: folder.id) } isTargeted: { targeted = $0 }
-        .accessibilityLabel("\(folder.name), folder")
-        .accessibilityValue(folder.isOpen ? "Open" : "Closed")
-    }
-
-    private func rename() async {
-        let answer = await PromptPresenter.ask(Prompt(symbol: folder.icon ?? "folder.fill", title: "Rename Folder", confirmTitle: "Rename",
-                                                      fields: [.init(placeholder: "Folder", text: folder.name)]))
-        guard answer.confirmed, let name = answer.fields.first?.trimmed, !name.isEmpty else { return }
-        browser.updateFolder(folder.id) { $0.name = name }
-    }
-
-    private func delete() async {
-        let count = folder.items.sites.count
-        if count > 0 {
-            guard await PromptPresenter.present(Prompt(
-                symbol: "trash.fill", title: "Delete “\(folder.name)”?",
-                message: "The \(count == 1 ? "pinned tab" : "\(count) pinned tabs") in it will be deleted too. This can’t be undone.",
-                confirmTitle: "Delete", destructive: true)) else { return }
-        }
-        browser.deleteFolder(folder.id, keepingTabs: false)
-    }
-}
-
-private struct PinnedRow: View {
-    @Environment(Browser.self) private var browser
-    @Environment(\.inSidebar) private var inSidebar
-    let site: SavedSite
-
-    var body: some View {
-        let tab = browser.openTab(of: site)
-        let shape = RoundedRectangle(cornerRadius: inSidebar ? 12 : 16, style: .continuous)
-        let selected = inSidebar && tab != nil && tab?.id == browser.selectedID, height = inSidebar ? TabRow.height : 52
-        HStack(spacing: 0) {
-            Button {
-                Haptics.tap()
-                browser.showFromShelf(site)
-            } label: {
-                HStack(spacing: inSidebar ? 11 : 13) {
-                    SiteIcon(url: site.url, size: inSidebar ? 20 : 24)
-                    Text(site.displayTitle)
-                        .font(.system(size: inSidebar ? 15 : 17, weight: .medium))
-                        .lineLimit(1)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                .padding(.leading, inSidebar ? 10 : 14)
-                .frame(height: height)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            if let tab {
-                Button {
-                    Haptics.thud()
-                    browser.close(tab)
-                } label: {
-                    Image(systemName: "minus")
-                        .font(.system(size: inSidebar ? 11 : 13, weight: .bold))
-                        .opacity(0.6)
-                        .frame(width: inSidebar ? 38 : 48, height: height)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(PressScale())
-                .accessibilityLabel("Close \(site.displayTitle)")
-            }
-        }
-        .background(Color.primary.opacity(inSidebar ? (selected ? 0.12 : 0) : tab == nil ? 0.05 : 0.15), in: shape)
-        .contentShape(.hoverEffect, shape)
-        .hoverEffect(.highlight)
-        .savedSite(site, in: .pinned, tab: tab, shape: shape)
-    }
-}
-
 extension View {
     func savedSite(_ site: SavedSite, in place: SavedPlace, tab: WebTab?, shape: some Shape) -> some View {
         modifier(SavedSiteActions(site: site, place: place, tab: tab, shape: AnyShape(shape)))
@@ -269,13 +136,11 @@ private struct SavedSiteActions: ViewModifier {
         Button("Copy Link", systemImage: "link") { UIPasteboard.general.url = site.url }
         Button("Rename…", systemImage: "pencil") { Task { await rename() } }
         if place == .pinned {
-            let folders = browser.space.items.folders
             Menu("Move to Folder", systemImage: "folder") {
-                ForEach(folders) { folder in
-                    Button(folder.name, systemImage: folder.icon ?? "folder") { browser.move(site.id, intoFolder: folder.id) }
-                }
+                FolderChoices(of: site.id)
                 Button("New Folder…", systemImage: "folder.badge.plus") { Task { await makeFolder() } }
             }
+            MoveOutItems(id: site.id)
         }
         Section {
             switch place {

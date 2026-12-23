@@ -55,6 +55,25 @@ extension [PinnedItem] {
         }
     }
 
+    /// The folder an item is in, if it's in one.
+    func folder(around id: UUID) -> SavedFolder? { folders.first { $0.items.contains { $0.id == id } } }
+
+    /// A folder's name after those of the folders it's in.
+    func path(to folder: SavedFolder) -> String {
+        self.folder(around: folder.id).map { path(to: $0) + " › " + folder.name } ?? folder.name
+    }
+
+    /// Changes the list an item is in: this one, or a folder's.
+    mutating func updateList(around id: UUID, _ change: (inout [PinnedItem], Int) -> Void) {
+        if let index = firstIndex(where: { $0.id == id }) {
+            change(&self, index)
+        } else if let folder = folder(around: id) {
+            updateFolder(folder.id) { folder in
+                if let index = folder.items.firstIndex(where: { $0.id == id }) { change(&folder.items, index) }
+            }
+        }
+    }
+
     /// Takes an item out, wherever it is.
     mutating func take(_ id: UUID) -> PinnedItem? {
         if let index = firstIndex(where: { $0.id == id }) { return remove(at: index) }
