@@ -5,7 +5,7 @@
 - `desktop/` — macOS browser app (`TuffBrowser/`, `TuffBrowserTests/`, `Vendor/Flint`, `project.yml`, `scripts/`, `Makefile`).
 - `website/` — static multi-page website (`index.html`, `features.html`, `extensions.html`, `privacy.html`, `download.html`, `downloaded.html`, `styles.css`, `site.js`, `assets/`). Run locally with `make web`.
 - `branding/` — shared brand artwork (`TuffBrowser Logo.svg`, `TuffBrowser Icon 1k.png`, `TuffBrowser Icon 556p.png`, `favicon.png`). Sync copies to the website with `make website-assets`.
-- `mobile/` — the iPhone / iPad app, being built: `mobile/PLAN.md` has the plan and what was decided.
+- `mobile/` — the iPhone / iPad app: `mobile/PLAN.md` has the plan and what was decided.
 - `shared/TuffKit/` — Swift files both apps compile into their own target (a source folder, not a
   module: nothing needs `public`). Shared code uses Foundation, WebKit, CryptoKit and the like, never
   AppKit, UIKit or SwiftUI views, and nothing from one app except what `shared/HostContract.swift`
@@ -22,8 +22,14 @@
   and `make mobile-test` build and run the tests on this Mac itself, as a "Designed for iPad" app; the tests take
   seconds. `make mobile-device DEVICE="<name from xcrun devicectl list devices>"` installs a Debug build on a
   phone or iPad: always on the user's iPhone once a mobile change is done, on the iPad only when asked. Signing: team QPRA5J4957, automatic (`-allowProvisioningUpdates`).
-- One target, `Tuff`, set up by `mobile/project.yml` (XcodeGen), compiling `mobile/Tuff`, `shared/TuffKit` and
-  `shared/Resources`. Its side of the host contract is `Tuff/App/Host.swift`.
+- The app is the target `Tuff` in `mobile/project.yml` (XcodeGen), compiling `mobile/Tuff`, `shared/TuffKit` and
+  `shared/Resources`. Its side of the host contract is `Tuff/App/Host.swift` and the `*Host.swift` files. Builds run on this Mac have
+  the ID suffix `.mac` (`TUFF_ID_SUFFIX`) and no entitlements; tests keep their data in a temporary folder.
+- **Extensions:** `AutoFill/` (passwords in other apps), `Widgets/` (also the Control Center / Action button controls), `Action/` ("Open in
+  Tuff" in the share sheet). `Outside/` is compiled into all that ask Tuff for something: an `Arrival` comes as a link in Tuff's own scheme
+  (`TUFF_SCHEME`) or from an App Intent, and `Browser.receive` does it. Any website can send such a link, so nothing
+  that listens or changes things may be one. AutoFill reads a copy of the sealed passwords in the App Group (`SharedVault`, written by
+  `AutoFillCopy`); its target lists the shared files it leaves out, so a new file in `shared/TuffKit/Passwords` may need adding there.
 - `Browser` (`Model/Browser.swift`) holds the tabs, the selection and which sheet is open; `WebTab` owns a
   `WKWebView`, made the first time the tab shows (restored tabs bring back their back / forward list from
   `SessionHistory`). The page runs under the bottom bar: `WebContainer` sets `obscuredContentInsets` and the
@@ -42,6 +48,14 @@
   the unpinned tabs; swiping up on them opens the shelf (`UI/TabShelf.swift`): favourites as a grid, pinned tabs as a list under it.
   Incognito is one more space at the end of the row, on a store kept in memory. Idle tabs go to `Model/TabArchive.swift`.
   `spaces.json` is on users' phones: new fields are optional or decoded by hand.
+- **Wide windows** (`Browser.isWide`, by the window's size, set in `RootController`) show `UI/Wide/` in place of the bottom bar, panel and tab view:
+  sidebar or tab strip, command bar, page menu as a popover. Split view: `Model/Splits.swift`, drawn by `PagePanes`, whose panes are keyed by
+  tab, or a pane on its way out takes the web view from the one it moved to. Keyboard shortcuts and the iPad's menu bar are `App/Commands.swift`.
+- **Passwords, addresses, cards in pages:** `Passwords/PagePasswords.swift` and `PageForms.swift` answer the shared page scripts, and the
+  suggestions show over the keyboard (`FillBar`). Only for a field the user has just touched (`PageWebView.lastTouch`). `OwnerCheck` asks for Face ID,
+  for a card every time (`always`). The shared code's rules for cards (Passwords and translation, below) hold here too.
+- Settings' pages are `SettingsPage` values; `Browser.openSettings(to:)` opens one from anywhere.
+- Downloads: `Tuff/Downloads`. `BackgroundDownloads` hands what `HTTPTransfer` hasn't fetched to a background `URLSession` when Tuff is left.
 - Dialogs: `Prompt` / `PromptPresenter` like desktop's (`UI/Prompt.swift`), never `.alert`.
 - **The search panel and the page menu are one panel** (`UI/BarPanel.swift`; `Browser.panel` says which it shows): the bar's +
   widens into the address bar of either, and tapping the menu's address turns it into the search, address selected, in the same tab.
@@ -123,7 +137,7 @@ Every frame of every page pays for what Tuff injects, on top of what WebKit cost
   document-wide MutationObserver in pages (`LiveFavicon` watches only `<head>`).
 - **Content blocker, generic hiding:** hiding by a class, an id or the site a link goes to (12,800 of the
   lists' ~13,500 generic selectors, and those with per-site exceptions) is applied by a script where a
-  document uses them (`Web/GenericHiding.swift`, a table of hashes searched in place), not by a rule
+  document uses them (`shared/TuffKit/Web/GenericHiding.swift`, a table of hashes searched in place), not by a rule
   list. As one style sheet WebKit indexed every selector again for each document: 13–17 ms in every
   frame of every page, and a page with 24 frames loaded in 550 ms instead of 220 (bare WebKit: 160).
   The script uses no MutationObserver: it looks before each frame while the document loads, then when
@@ -140,7 +154,7 @@ Every frame of every page pays for what Tuff injects, on top of what WebKit cost
   all three bundles (+14 ms before the first paint; now +3). Checking a change to the guard: run the
   bundle with the guard and with it forced true over a few thousand hosts and compare the calls made.
   The scripts keep their big data arrays as `JSON.parse` strings (`compactingDataLiterals`).
-- **The user's own rules** (`Web/UserFilters.swift`, Settings → Privacy → My filter rules) are a rule list
+- **The user's own rules** (`shared/TuffKit/Web/UserFilters.swift`, Settings → Privacy → My filter rules) are a rule list
   of their own, but their `@@` / `#@#` lines also go into every other list: an `ignore-previous-rules`
   only reaches rules in its own list, so an exception left only in the user's list undoes nothing built in.
 - **Site-bound hiding rules fire on document loads only** (`"resource-type": ["document"]`,
@@ -241,8 +255,8 @@ Examples:
 
 ## Bookmarks
 
-- `Model/Bookmarks.swift`: `BookmarkStore` keeps each profile's bookmarks (folders nest) in
-  `bookmarks.json`; Incognito windows use the main window's. The `BrowserState` extension there has
+- `shared/TuffKit/Model/Bookmarks.swift`: `BookmarkStore` keeps each profile's bookmarks (folders nest) in
+  `bookmarks.json`; Incognito windows use the main window's. The `BrowserState` extension (`Model/Bookmarks+Browser.swift`) has
   the actions (⇧⌘D bookmark / edit, open, edit, delete), all through `Prompt`.
 - "Same bookmarks in every profile" (Settings → Spaces & Profiles, `BookmarkStore.setShared`) keeps one
   list under `BookmarkStore.sharedKey` in place of the profiles'; the file decides the mode, so there's
@@ -258,18 +272,18 @@ Examples:
 
 ## Passwords and translation
 
-- Passwords (`Passwords/`): `PasswordStore` keeps saved logins globally (shared across all profiles) AES-GCM encrypted in
+- Passwords (`Passwords/`; the store and page scripts are in `shared/TuffKit/Passwords`): `PasswordStore` keeps saved logins globally (shared across all profiles) AES-GCM encrypted in
   `passwords.sealed`, key in `passwords.key`. Deliberately not the keychain: Tuff is signed ad hoc, so
   the keychain treats every update as a new app and asks for the login password. The same reason
   `Web/WebCryptoKey.swift` hands WebKit its WebCrypto key from a file. `PasswordAutofill` runs in Tuff's
   content world (`WebEngine.scriptWorld`, out of the page's reach); trust the frame's `securityOrigin`, never what the page posts.
-  Which logins count as the same site comes from the Public Suffix List (`Support/PublicSuffix.swift`,
+  Which logins count as the same site comes from the Public Suffix List (`shared/TuffKit/Support/PublicSuffix.swift`,
   `scripts/update-public-suffixes.sh`), never `URL.hostParts`, which is for display only.
-- Addresses and cards (`Passwords/AutofillStore.swift`, `ContactAutofill`, `CardAutofill`) are sealed in `autofill.sealed`
+- Addresses and cards (`shared/TuffKit/Passwords/Autofill*.swift`, desktop's `ContactAutofill`, `CardAutofill`) are sealed in `autofill.sealed`
   / `autofill.key` like passwords; both kinds of field share one page script. Cards: https frames only (from
   `securityOrigin`), Touch ID before every fill, never the security code, and never a number in a log (`SavedCard`
   prints itself masked). A field the user can't see is never filled (`looksVisible` in the script).
-- Translate (`Web/PageTranslation.swift`): Apple's Translation framework through `.translationTask`
+- Translate (`shared/TuffKit/Web/PageTranslation.swift`; desktop's `PageTranslation+Tab`, mobile's `Web/Translation.swift`): Apple's Translation framework through `.translationTask`
   (`TranslationHost` in `WebCard`), or Google's keyless endpoint when the user picks it. Never send a
   page to Google without the user's choice (Settings or the card); Incognito always asks.
 
@@ -343,7 +357,7 @@ Examples:
 
 ## Data files
 
-- Read Tuff's own JSON files with `DataFile.load` / `loadList` (`Support/DataFile.swift`), never
+- Read Tuff's own JSON files with `DataFile.load` / `loadList` (`shared/TuffKit/Support/DataFile.swift`), never
   `try? decode … ?? []`: a missing file is empty, a damaged one is set aside as `<name>-unreadable-<date>`
   before the next save can overwrite it, and lists lose only their bad entries. For data that syncs, call
   `DataFile.reportDamage` so that kind's next sync merges afresh instead of uploading the gap as deletions.

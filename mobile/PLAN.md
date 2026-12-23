@@ -53,7 +53,7 @@ desktop app. Until then the Agent find chip says *Coming soon*.
   favourites. The horizontal layout has the bookmarks bar.
 - Command bar on ⌘T / ⌘L; desktop's keyboard shortcuts with the same default keys.
 - Split view: drag a tab to the left or right edge, "Open in Split View" in the menus, or the shortcut.
-- Right-click with a trackpad or mouse opens Tuff's own card, like desktop's.
+- Right-click with a trackpad or mouse: iOS's own menu with Tuff's items (desktop's card needs private WebKit API).
 
 ## Look
 
@@ -94,7 +94,9 @@ desktop app. Until then the Agent find chip says *Coming soon*.
 
 ## Build order
 
-Done so far: 1–4, 5 but for the welcome screen, and 8 (with iCloud).
+Done so far: 1–10, but for the right-click card: WebKit has no public way to put another menu in place of its own, so
+the iPad shows WebKit's with Tuff's items added. Left: the default-browser entitlement and 11, which both need the
+Apple account.
 
 1. `shared/TuffKit`: move the shared code out of desktop, desktop unchanged, tests passing.
 2. iPhone basics: one tab, bottom bar, gestures, search sheet, page menu, history, session restore.
