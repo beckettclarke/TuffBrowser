@@ -8,6 +8,10 @@ import FoundationNetworking
 
 public final class WKFrameInfo {}
 
+public final class WKSecurityOrigin {
+    public let `protocol` = "", host = "", port = 0
+}
+
 public final class WKContentWorld: @unchecked Sendable {
     public static let page = WKContentWorld(), defaultClient = WKContentWorld()
     public static func world(name: String) -> WKContentWorld { WKContentWorld() }

@@ -263,7 +263,7 @@ enum CommandBarCalculator {
             case .ident(let name):
                 pos += 1
                 if name == "pi" { return Double.pi }
-                if name == "e" { return M_E }
+                if name == "e" { return exp(1) }
                 guard current == .lparen else { return nil }
                 pos += 1
                 guard let arg = parseAddSub(), current == .rparen else { return nil }

@@ -54,7 +54,7 @@ jobs:
         run: |
           $env:TUFF_PUBLIC_SUFFIXES = "$PWD\..\shared\Resources\public_suffix_list.dat"
           # The runner's Visual Studio is newer than Swift's Clang, which its headers object to but work with.
-          swift test -Xcxx -D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH
+          swift test -Xcxx -D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH -Xswiftc -continue-building-after-errors
 
   model:
     name: Model
