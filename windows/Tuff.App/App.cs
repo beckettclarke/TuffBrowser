@@ -21,6 +21,7 @@ public sealed partial class App : Application, IXamlMetadataProvider
     public static CoreClient Core { get; private set; } = null!;
     public static Engine Engine { get; } = new();
     public static Blocker Blocker { get; } = new();
+    public static Shield Shield { get; } = new();
     public static Sites Sites { get; } = new();
     public static Downloads Downloads { get; private set; } = null!;
     public static Shortcuts Shortcuts { get; private set; } = new(Settings.Current.WindowsShortcuts);
@@ -54,6 +55,8 @@ public sealed partial class App : Application, IXamlMetadataProvider
         if (Core.Start()) TellCore();
 
         Blocker.Start();
+        Autofill.Start();
+        Engine.Lost += Shield.Reset;
         Downloads = new Downloads();
         MainBrowser = new Browser(() => Settings.Current);
         s_session = new SessionKeeper(MainBrowser);

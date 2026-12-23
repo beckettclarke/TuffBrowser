@@ -13,7 +13,7 @@ namespace Tuff;
 /// and the command runs if not. A page that can't answer (an error, a PDF, one that hangs) loses its go after a moment.</summary>
 public static partial class Keyboard
 {
-    private const int WH_GETMESSAGE = 3, WM_KEYDOWN = 0x100, WM_SYSKEYDOWN = 0x104, WM_MBUTTONUP = 0x208, WM_POINTERUP = 0x247, WM_NULL = 0;
+    private const int WH_GETMESSAGE = 3, WM_KEYDOWN = 0x100, WM_SYSKEYDOWN = 0x104, WM_MBUTTONUP = 0x208, WM_POINTERUP = 0x247, WM_LBUTTONDOWN = 0x201, WM_POINTERDOWN = 0x246, WM_NULL = 0;
     private static readonly TimeSpan PageMayTake = TimeSpan.FromMilliseconds(250);
 
     [StructLayout(LayoutKind.Sequential)]
@@ -32,6 +32,9 @@ public static partial class Keyboard
 
     public static bool MiddleClickedJustNow => DateTime.UtcNow - s_middle < TimeSpan.FromMilliseconds(700);
 
+    /// <summary>The last real key or click, in the window or a page.</summary>
+    public static DateTime LastInput { get; private set; }
+
     public static void Start()
     {
         s_hook = Seen;
@@ -47,6 +50,7 @@ public static partial class Keyboard
         {
             var message = (Message*)l;
             if (message->Id == WM_MBUTTONUP || message->Id == WM_POINTERUP && (message->W >> 16 & 0x40) != 0) s_middle = DateTime.UtcNow;
+            if (message->Id is WM_KEYDOWN or WM_SYSKEYDOWN or WM_LBUTTONDOWN or WM_POINTERDOWN) LastInput = DateTime.UtcNow;
             if (message->Id is WM_KEYDOWN or WM_SYSKEYDOWN && Pressed((int)message->W, (message->L & 0x40000000) != 0)) message->Id = WM_NULL;
         }
         return CallNextHookEx(0, code, w, l);
@@ -61,6 +65,7 @@ public static partial class Keyboard
         // AltGr is Ctrl+Alt, and types characters.
         if (ctrl && alt) return false;
         if (window.Recorder is { } recorder) { recorder((ctrl ? "Ctrl+" : "") + (alt ? "Alt+" : "") + (shift ? "Shift+" : "") + name); return true; }
+        if (!ctrl && !alt && window.FocusedPage?.Card is { Suggestions: { } list } card) return list.Key(name, card.CloseSuggestions);
         if (!ctrl && !alt && !(name[0] == 'F' && name.Length > 1) && name is not ("Escape" or "BrowserBack" or "BrowserForward")) return false;
         var keys = (ctrl ? "Ctrl+" : "") + (alt ? "Alt+" : "") + (shift ? "Shift+" : "") + name;
         if (App.Shortcuts.Find(keys) is not { } command) return false;

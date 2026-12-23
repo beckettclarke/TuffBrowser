@@ -1,0 +1,33 @@
+{
+  "manifest_version": 3,
+  "name": "Tuff Shield",
+  "version": "1.0",
+  "description": "Tuff's own part inside pages: passwords and addresses, privacy rules and zoom.",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAtpaHski3iYjuQR/vm/QVL9+GluC7NoGzwepFgFjb65hqisEwe5RMtOykTq+Qop2NQO8lWnO27vZVPNJgp83xPq3lr2EE2d426Fizx+fYOQuEiaDJpOYpVKsR8jSVqYKx7z3AQAlIwlWPkeZAWTchkhQ5tI19nh4E9GWiryI8bDGSwa0GFeBjUl8yqavV+M3DWbDvAJmCUJKAj/sT5EeQRBZEGLQtFY94SiFW3AgTD2wIbaltA0BoU3hLu4AZqs+bRWOwxS19h6GKL8NBtqliEKroeoxCNX3QFJenMm63EVV8cVu/MQcK/rWYdMOD5PALKu/DOM/QFAbDF2Kje4L2owIDAQAB",
+  "minimum_chrome_version": "128",
+  "permissions": [
+    "debugger",
+    "declarativeNetRequest",
+    "scripting",
+    "tabs"
+  ],
+  "host_permissions": [
+    "<all_urls>"
+  ],
+  "content_scripts": [
+    {
+      "matches": [
+        "http://*/*",
+        "https://*/*"
+      ],
+      "match_about_blank": true,
+      "all_frames": true,
+      "run_at": "document_end",
+      "js": [
+        "bridge.js",
+        "passwords.js",
+        "forms.js"
+      ]
+    }
+  ]
+}

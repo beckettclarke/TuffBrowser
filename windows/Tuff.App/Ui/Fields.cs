@@ -19,11 +19,11 @@ public static class Fields
         return box;
     }
 
-    public static PasswordBox Secret(Theme theme, string placeholder, double size)
+    public static PasswordBox Secret(Theme theme, string placeholder, double size, string text = "")
     {
         var box = new PasswordBox
         {
-            PlaceholderText = placeholder, FontSize = size, FontFamily = Views.Font, Foreground = theme.Ink(), Background = Theme.Clear,
+            PlaceholderText = placeholder, Password = text, FontSize = size, FontFamily = Views.Font, Foreground = theme.Ink(), Background = Theme.Clear,
             BorderThickness = new Thickness(0), Padding = new Thickness(0, 2, 0, 2), MinHeight = 0, MinWidth = 0, VerticalAlignment = VerticalAlignment.Center,
         };
         Bare(box.Resources, "TextControl", theme);

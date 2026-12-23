@@ -81,6 +81,37 @@ public sealed partial class PageCard : Grid
         _bubbleTimer.Start();
     }
 
+    // Suggestions under a field
+
+    public SuggestionList? Suggestions { get; private set; }
+
+    /// <summary>`rect` is the field in the page's own pixels; without one (a field in a frame) the list is at the top.</summary>
+    public void ShowSuggestions(SuggestionList list, System.Text.Json.Nodes.JsonArray? rect)
+    {
+        CloseSuggestions();
+        Suggestions = list;
+        var (x, y) = (12.0, 12.0);
+        list.Measure(new Size(280, 2000));
+        if (rect is { Count: 4 })
+        {
+            var zoom = _page.Tab.Zoom;
+            double At(int i) => rect[i]!.GetValue<double>() * zoom;
+            x = Math.Clamp(At(0), 8, Math.Max(8, ActualWidth - 288));
+            y = At(1) + At(3) + 6;
+            // No room under the field: over it.
+            if (y + list.DesiredSize.Height > ActualHeight - 8 && At(1) - list.DesiredSize.Height - 6 > 8) y = At(1) - list.DesiredSize.Height - 6;
+        }
+        list.Margin = new Thickness(x, y, 0, 0);
+        Children.Add(list);
+    }
+
+    public void CloseSuggestions()
+    {
+        if (Suggestions is null) return;
+        Children.Remove(Suggestions);
+        Suggestions = null;
+    }
+
     // Find
 
     public void Find(int move = 0)

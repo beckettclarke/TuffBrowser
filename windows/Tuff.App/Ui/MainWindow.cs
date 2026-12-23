@@ -445,6 +445,7 @@ public sealed partial class MainWindow : Window
     private void WindowClosed()
     {
         App.Windows.Remove(this);
+        App.Shield.WindowClosing(this);
         App.Downloads.Began -= DownloadBegan;
         Browser.Changed -= Refresh;
         Browser.SelectionChanged -= Selected;

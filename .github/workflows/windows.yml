@@ -85,6 +85,6 @@ jobs:
           dotnet-version: 10.0.x
       - name: Test
         run: dotnet test windows/Tuff.Tests
-      # The pages are the Mac's, taken out of its Swift files.
-      - name: Pages are up to date
-        run: python windows/scripts/pages.py --check
+      # The pages and page scripts are the Mac's, taken out of its Swift files.
+      - name: Pages and scripts are up to date
+        run: python windows/scripts/pages.py --check && python windows/scripts/shield.py --check

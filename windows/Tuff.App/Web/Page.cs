@@ -20,6 +20,8 @@ public sealed class Page
     public CoreWebView2? Core { get; private set; }
     /// <summary>One of Tuff's own pages, which may ask the app things.</summary>
     public bool IsInternal { get; }
+    /// <summary>What DevTools, and through it Tuff Shield, calls this page.</summary>
+    public string? Target { get; set; }
     /// <summary>The address it failed to load, while its error shows.</summary>
     public string? Failed { get; private set; }
 
@@ -57,7 +59,7 @@ public sealed class Page
             Listen(core);
             if (IsInternal) InternalView.Attach(this, core);
             else await core.AddScriptToExecuteOnDocumentCreatedAsync(PageScripts.Keys);
-            if (!IsInternal) await App.Blocker.Prepare(this);
+            if (!IsInternal) await Task.WhenAll(App.Blocker.Prepare(this), App.Shield.Prepare(this));
             if (_closed) return;
             core.IsMuted = Tab.IsMuted;
             _ready.TrySetResult(core);
@@ -181,6 +183,7 @@ public sealed class Page
         }
         Failed = null;
         Card.HideError();
+        Card.CloseSuggestions();
         Tab.IsLoading = true;
         Tab.HasCrashed = false;
     }

@@ -84,10 +84,11 @@ public static class PageMenu
         menu.Item(label, s_symbols.GetValueOrDefault(item.Name), () => choose(id), item.ShortcutKeyDescription is { Length: > 0 } keys ? keys : null, item.IsEnabled, isTicked);
     }
 
-    public static void Copy(string text)
+    /// <param name="isSecret">Kept out of Windows' clipboard history and other devices.</param>
+    public static void Copy(string text, bool isSecret = false)
     {
         var data = new DataPackage();
         data.SetText(text);
-        Clipboard.SetContent(data);
+        Clipboard.SetContentWithOptions(data, new ClipboardContentOptions { IsAllowedInHistory = !isSecret, IsRoamable = !isSecret });
     }
 }

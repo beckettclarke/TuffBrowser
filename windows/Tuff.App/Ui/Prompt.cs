@@ -135,7 +135,7 @@ public sealed partial class PromptHost : Grid
         }
         foreach (var field in p.Fields)
         {
-            FrameworkElement box = field.Secure ? Fields.Secret(_theme, field.Placeholder, 13) : Fields.Box(_theme, field.Placeholder, 13, field.Text);
+            FrameworkElement box = field.Secure ? Fields.Secret(_theme, field.Placeholder, 13, field.Text) : Fields.Box(_theme, field.Placeholder, 13, field.Text);
             _fields.Add(box);
             column.Children.Add(Fields.Framed(_theme, box));
         }

@@ -1,0 +1,62 @@
+// The page Tuff keeps open, unseen, in every profile. What the scripts in pages say goes through here to the app, with the
+// tab, frame and origin as the browser knows them, never as the page tells them; what the app asks comes back.
+const app = chrome.webview;
+
+// The app knows a page by its DevTools target, extensions by its tab.
+const targets = new Map();
+async function targetOf(tab) {
+  if (!targets.has(tab)) for (const t of await chrome.debugger.getTargets()) if (t.tabId !== undefined) targets.set(t.tabId, t.id);
+  return targets.get(tab);
+}
+async function tabOf(target) {
+  for (const refresh of [false, true]) {
+    if (refresh) targets.clear();
+    if (refresh) await targetOf(-1);
+    for (const [tab, id] of targets) if (id === target) return tab;
+  }
+  throw new Error('no such page');
+}
+chrome.tabs.onRemoved.addListener(tab => targets.delete(tab));
+
+chrome.runtime.onMessage.addListener((message, sender) => {
+  if (sender.id !== chrome.runtime.id || !sender.tab) return;
+  targetOf(sender.tab.id).then(target => app.postMessage({
+    kind: message.kind, body: message.body, target, origin: sender.origin ?? null, document: sender.documentId ?? null, frame: sender.frameId ?? 0,
+  }));
+});
+
+const calls = {
+  // Something in a page's scripts: `document` is the one that asked, so a page that has moved on gets nothing.
+  async page({ target, document, on, call, arguments: list }) {
+    const tab = await tabOf(target);
+    return await chrome.tabs.sendMessage(tab, { on, call, arguments: list }, document ? { documentId: document } : { frameId: 0 });
+  },
+  async zoom({ target, factor }) {
+    const tab = await tabOf(target);
+    await chrome.tabs.setZoomSettings(tab, { mode: 'automatic', scope: 'per-tab' });
+    await chrome.tabs.setZoom(tab, factor);
+    return await chrome.tabs.getZoom(tab);
+  },
+  // Rules for requests (Sec-GPC, tracking parameters, https), in place of the ones before.
+  async rules({ rules }) {
+    const old = (await chrome.declarativeNetRequest.getDynamicRules()).map(rule => rule.id);
+    await chrome.declarativeNetRequest.updateDynamicRules({ removeRuleIds: old, addRules: rules });
+    return rules.length;
+  },
+  // Scripts for pages' own world, by name.
+  async scripts({ names }) {
+    const old = (await chrome.scripting.getRegisteredContentScripts()).map(script => script.id);
+    if (old.length) await chrome.scripting.unregisterContentScripts({ ids: old });
+    if (names.length) await chrome.scripting.registerContentScripts(names.map(name => ({
+      id: name, js: [name + '.js'], matches: ['http://*/*', 'https://*/*'], allFrames: true, matchOriginAsFallback: true, runAt: 'document_start', world: 'MAIN',
+    })));
+    return names;
+  },
+  async tabs() { return { tabs: await chrome.tabs.query({}), targets: await chrome.debugger.getTargets() }; },
+};
+
+app.addEventListener('message', async ({ data }) => {
+  try { app.postMessage({ answer: data.id, value: await calls[data.call](data.with ?? {}) ?? null }); }
+  catch (error) { app.postMessage({ answer: data.id, error: String(error?.message ?? error) }); }
+});
+app.postMessage({ ready: chrome.runtime.id });
