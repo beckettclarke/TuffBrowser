@@ -203,6 +203,25 @@ final class SidebarSyncTests: XCTestCase {
         XCTAssertFalse(merge.uploads.keys.contains("t-open"))
     }
 
+    /// A new Tuff's one empty space becomes the account's first, not one more.
+    func testANewTuffsSpaceStandsForTheFirst() throws {
+        var full = tuffSidebar()
+        full.spaces = [full.spaces[1], full.spaces[0]]
+        full.spaces[0].name = "Everything"
+        full.spaces[1].name = "Other"
+        full.spaces[0].profile = personal
+        full.spaces[1].profile = personal
+        var server: [String: Record] = [:], first = SidebarSync.Memory()
+        sync(&full, server: &server, memory: &first, last: nil)
+
+        let start = SidebarSnapshot.Space(id: UUID(), name: "Home", icon: "bookmark.fill", colorHex: "#111827", profile: personal, pinned: [], tabs: [])
+        var new = SidebarSnapshot(profiles: [.init(id: personal, name: "Personal", icon: "person.fill", favorites: [])], spaces: [start])
+        var memory = SidebarSync.Memory()
+        sync(&new, server: &server, memory: &memory, last: nil)
+        XCTAssertEqual(new.spaces.map(\.name), ["Everything", "Other"])
+        XCTAssertEqual(new.spaces.first?.id, start.id)
+    }
+
     func testANextSyncWithNoChangesSendsNothing() {
         var sidebar = tuffSidebar(), server = zenServer(), memory = SidebarSync.Memory()
         sync(&sidebar, server: &server, memory: &memory, last: nil)

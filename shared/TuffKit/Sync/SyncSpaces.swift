@@ -435,6 +435,15 @@ enum SidebarSync {
                 }
             }
         }
+        // The space a new Tuff starts with stands for the account's first, rather than being one more there.
+        if sidebar.spaces.count == 1, let start = sidebar.spaces.first, memory.ids[start.id] == nil, start.pinned.isEmpty,
+           sameName(start.name, "Home") {
+            let order = data(remote[layoutID])?["spaces"] as? [String] ?? []
+            let here = spaces.filter { profile(ofContainer: $0.1["containerGuid"]) == start.profile }.map(\.0)
+            if !spaces.contains(where: { sameName($0.1["name"], start.name) }), let first = order.first(where: here.contains) ?? here.min() {
+                _ = claim(start.id, [first])
+            }
+        }
         for space in sidebar.spaces {
             guard let sid = claim(space.id, spaces.filter { sameName($0.1["name"], space.name) && profile(ofContainer: $0.1["containerGuid"]) == space.profile }.map(\.0)) else { continue }
             let pinned = tabs.filter { string($0.1["workspaceUuid"]) == sid && $0.1["essential"] as? Bool != true && $0.1["pinned"] as? Bool != false }
