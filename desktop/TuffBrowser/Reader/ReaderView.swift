@@ -2,6 +2,13 @@ import AppKit
 import SwiftUI
 import WebKit
 
+extension ReaderTheme {
+    func background(systemDark: Bool) -> Color {
+        let color = backgroundRGB(systemDark: systemDark)
+        return Color(red: color.red, green: color.green, blue: color.blue)
+    }
+}
+
 /// Reader mode over the page: the reader's web view, with its type controls floating top right.
 struct ReaderOverlay: View {
     @Environment(BrowserState.self) private var state
