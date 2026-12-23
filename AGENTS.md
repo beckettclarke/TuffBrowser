@@ -21,7 +21,7 @@
 - **Never use the iOS Simulator** (or the device tools that boot one): this Mac can't handle it. `make mobile-build`
   and `make mobile-test` build and run the tests on this Mac itself, as a "Designed for iPad" app; the tests take
   seconds. `make mobile-device DEVICE="<name from xcrun devicectl list devices>"` installs a Debug build on a
-  phone or iPad, only when the user asks. Signing: team QPRA5J4957, automatic (`-allowProvisioningUpdates`).
+  phone or iPad: always on the user's iPhone once a mobile change is done, on the iPad only when asked. Signing: team QPRA5J4957, automatic (`-allowProvisioningUpdates`).
 - One target, `Tuff`, set up by `mobile/project.yml` (XcodeGen), compiling `mobile/Tuff`, `shared/TuffKit` and
   `shared/Resources`. Its side of the host contract is `Tuff/App/Host.swift`.
 - `Browser` (`Model/Browser.swift`) holds the tabs, the selection and which sheet is open; `WebTab` owns a
