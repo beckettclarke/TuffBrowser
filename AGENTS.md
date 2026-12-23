@@ -67,6 +67,8 @@
 - **Picture in picture** (`Web/PictureInPicture.swift`; the page script is shared, `shared/TuffKit/Web/PictureInPictureScript.swift`): from the page menu, and by
   itself when a tab with a video playing is left. While its video floats the web view stays in the window behind everything (`stayBehind`): off it, WebKit
   takes the page for hidden and pauses it. A tab whose video floats isn't archived.
+  WebKit won't float a video in a page as the app is left, and iOS cancels one asked for less than ~0.1 s before the app stops being active (measured on an
+  iPhone 17 Pro), so `TuffApplication` (`App/Application.swift`) asks as a finger starts up from the bottom edge; `sceneWillResignActive` is too late.
 - Settings' pages are `SettingsPage` values; `Browser.openSettings(to:)` opens one from anywhere.
 - Downloads: `Tuff/Downloads`. `BackgroundDownloads` hands what `HTTPTransfer` hasn't fetched to a background `URLSession` when Tuff is left.
 - Dialogs: `Prompt` / `PromptPresenter` like desktop's (`UI/Prompt.swift`), never `.alert`.

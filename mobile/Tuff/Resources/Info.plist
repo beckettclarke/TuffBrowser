@@ -62,6 +62,8 @@
 	<string>Tuff listens when you search by voice, and when a website you opened asks to use your microphone.</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>
 	<string>Tuff saves images you choose to your photo library.</string>
+	<key>NSPrincipalClass</key>
+	<string>TuffApplication</string>
 	<key>NSSpeechRecognitionUsageDescription</key>
 	<string>Tuff turns what you say into a search when you search by voice.</string>
 	<key>TuffICloud</key>

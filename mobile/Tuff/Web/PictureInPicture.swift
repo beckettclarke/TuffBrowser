@@ -2,8 +2,10 @@ import UIKit
 import WebKit
 
 /// Picture in picture for page video: from the page menu, and by itself when a tab with a video playing is left for
-/// another (the script and the rules are the Mac app's, `PictureInPictureScript`). A video that's full screen goes
-/// into it when Tuff is left; WebKit does that.
+/// another, or Tuff is for the Home Screen (the script and the rules are the Mac app's, `PictureInPictureScript`).
+///
+/// WebKit doesn't float a video in a page as the app is left, and iOS takes the window away again if the app stops being
+/// active within about 0.1 s of asking for it. So it's asked for as the finger sets off (`TuffApplication`).
 ///
 /// A page off the screen is taken for hidden: WebKit pauses its video, which has nowhere to come back to either. So
 /// while its video floats, the web view stays in the window, behind everything (`WebTab.stayBehind`).
@@ -42,6 +44,8 @@ struct TabVideo {
     var floatingFrame: WKFrameInfo?
     /// It floats because its tab was left, so it goes back when the tab is shown again.
     var floatsByItself = false
+    /// Asked to float, for a swipe to the Home Screen.
+    var isLeaving = false
 }
 
 extension WebTab {
@@ -74,6 +78,17 @@ extension WebTab {
             video.floatsByItself = true
             // Back on it before the video had left.
             if browser?.isShowing(self) == true { cameOnScreen() }
+        }
+    }
+
+    /// A swipe to the Home Screen may have begun.
+    func floatOnLeaving() {
+        guard video.hasPlayed, !video.isFloating, !video.isLeaving else { return }
+        video.isLeaving = true
+        Task {
+            let outcome = await runPictureInPicture(.auto)
+            video.isLeaving = false
+            if outcome == .entered { video.floatsByItself = true }
         }
     }
 
@@ -130,5 +145,25 @@ extension WebTab {
     /// Out of the window, unless a pane has taken it back.
     func stopStayingBehind(_ view: WKWebView) {
         if let root = view.window?.rootViewController?.view, view.superview === root { view.removeFromSuperview() }
+    }
+}
+
+extension Browser {
+    /// A finger is on its way up from the bottom edge.
+    func startedLeaving() {
+        guard settings.autoPictureInPicture, let tab = selectedTab, isShowing(tab) else { return }
+        tab.floatOnLeaving()
+    }
+
+    /// That finger has lifted, or iOS has taken the swipe over. If Tuff is still there after all, the video goes back.
+    func mayHaveStayed() {
+        Task {
+            try? await Task.sleep(for: .seconds(0.6))
+            if UIApplication.shared.applicationState == .active { cameBack() }
+        }
+    }
+
+    func cameBack() {
+        if let tab = selectedTab, isShowing(tab) { tab.cameOnScreen() }
     }
 }

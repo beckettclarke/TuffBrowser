@@ -62,6 +62,10 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         browser.pictureShowingPage()
     }
 
+    func sceneDidBecomeActive(_ scene: UIScene) {
+        browser.cameBack()
+    }
+
     /// Leaving the foreground: everything goes to disk now, as iOS may end the app unannounced.
     func sceneDidEnterBackground(_ scene: UIScene) {
         browser.saveEverything()

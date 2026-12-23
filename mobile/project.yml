@@ -85,6 +85,7 @@ targets:
         NSLocationWhenInUseUsageDescription: A website you opened in Tuff wants to use your location.
         NSPhotoLibraryAddUsageDescription: Tuff saves images you choose to your photo library.
         # iCloud's silent pushes: another device changed something (Settings → Sync). And listening to an article (`Reader`).
+        NSPrincipalClass: TuffApplication
         UIBackgroundModes: [remote-notification, audio]
         # A long download goes on when Tuff is left (`LongDownloads`).
         BGTaskSchedulerPermittedIdentifiers: [$(PRODUCT_BUNDLE_IDENTIFIER).downloads]
