@@ -193,13 +193,7 @@ final class SitePermissions {
     static func origin(of url: URL?) -> String? { url?.webOrigin }
 
     /// The key permissions are kept under for a page's or frame's origin.
-    static func origin(of origin: WKSecurityOrigin) -> String {
-        let scheme = origin.protocol.lowercased()
-        let host = origin.host.lowercased()
-        let defaultPort = scheme == "https" ? 443 : scheme == "http" ? 80 : 0
-        let port = origin.port != 0 && origin.port != defaultPort ? ":\(origin.port)" : ""
-        return "\(scheme)://\(host)\(port)"
-    }
+    static func origin(of origin: WKSecurityOrigin) -> String { origin.webOrigin }
 
     private static func parseSessionKey(_ key: String) -> (profileID: UUID?, origin: String, kind: SitePermissionKind)? {
         let parts = key.split(separator: "|", omittingEmptySubsequences: false)

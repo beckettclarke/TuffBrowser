@@ -263,7 +263,7 @@ extension PasswordStoreTests {
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
         config.userContentController.addUserScript(WKUserScript(
-            source: PasswordAutofill.script, injectionTime: .atDocumentEnd, forMainFrameOnly: false, in: WebEngine.scriptWorld
+            source: PasswordForms.script, injectionTime: .atDocumentEnd, forMainFrameOnly: false, in: WebEngine.scriptWorld
         ))
         let spy = ScriptSpy()
         config.userContentController.add(spy, contentWorld: WebEngine.scriptWorld, name: PasswordAutofill.handlerName)
