@@ -27,7 +27,7 @@ struct CommandBar: View {
 
         var body: some View {
             let shape = RoundedRectangle(cornerRadius: 26, style: .continuous)
-            let rows = model.typed.isEmpty ? CGFloat(min(6, max(1, model.suggestions.items.count))) : 6
+            let rows = model.isEmpty ? CGFloat(min(6, max(1, model.suggestions.items.count))) : 6
             GeometryReader { geometry in
                 VStack(spacing: 0) {
                     SearchField(model: model)

@@ -144,6 +144,52 @@ final class BrowserTests: XCTestCase {
         XCTAssertEqual(browser.destination(for: "!yt cats", mode: .engine)?.host(), "www.google.com")
     }
 
+    func testABangAndASpaceBecomeAChip() {
+        let browser = makeBrowser(), model = SearchModel()
+        model.start(browser: browser)
+        model.edited("!yt", browser: browser)
+        XCTAssertNil(model.chip)
+        model.edited("!yt ", browser: browser)
+        XCTAssertEqual(model.chip?.trigger, "yt")
+        XCTAssertEqual(model.text, "")
+        model.typedChanged(browser: browser)
+        XCTAssertEqual(model.suggestions.items.map(\.text), ["YouTube"])
+        model.edited("cats", browser: browser)
+        model.typedChanged(browser: browser)
+        XCTAssertEqual(model.suggestions.items.first?.detail, "Search YouTube")
+        model.submit(browser: browser)
+        XCTAssertEqual(browser.tabs.last?.url?.absoluteString, "https://www.youtube.com/results?search_query=cats")
+    }
+
+    func testDeletingAChipGivesTheBangBack() {
+        let browser = makeBrowser(), model = SearchModel()
+        XCTAssertFalse(model.removeChip())
+        model.edited("!yt ", browser: browser)
+        XCTAssertTrue(model.removeChip())
+        XCTAssertNil(model.chip)
+        XCTAssertEqual(model.text, "!yt")
+        model.edited("!yt cats", browser: browser)
+        XCTAssertTrue(model.removeChip())
+        XCTAssertEqual(model.text, "cats")
+    }
+
+    func testASuggestedSearchGoesToTheBangTypedAfterIt() {
+        let browser = makeBrowser(), model = SearchModel()
+        model.edited("cats !yt", browser: browser)
+        XCTAssertEqual(model.bang(browser: browser)?.position, .trailing)
+        model.pick(Suggestion(kind: .search, text: "cats musical", detail: nil), browser: browser)
+        XCTAssertEqual(browser.tabs.last?.url?.host(), "www.youtube.com")
+    }
+
+    func testBangsTurnedOffStayText() {
+        let browser = makeBrowser(), model = SearchModel()
+        browser.settings.bangs = false
+        model.edited("!yt cats", browser: browser)
+        XCTAssertNil(model.chip)
+        XCTAssertNil(model.bang(browser: browser))
+        XCTAssertEqual(model.text, "!yt cats")
+    }
+
     func testTheEngineSettingPicksTheSearch() {
         let browser = makeBrowser()
         browser.settings.searchEngine = .duckduckgo

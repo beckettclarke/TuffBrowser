@@ -42,9 +42,15 @@ final class SuggestionList {
     @ObservationIgnored private var task: Task<Void, Never>?
     @ObservationIgnored private var engineCache: [String: [String]] = [:]
 
-    func update(for text: String, browser: Browser) {
+    /// With a `bang`, the suggestions are for what's typed beside it; on its own, it's its site that's suggested.
+    func update(for text: String, bang: BangMatch? = nil, browser: Browser) {
         task?.cancel()
-        let typed = text.trimmed
+        let typed = bang?.query ?? text.trimmed
+        let site = bang?.bang.name
+        if typed.isEmpty, let bang = bang?.bang, let home = bang.homeURL {
+            items = [Suggestion(kind: .page(home), text: bang.name, detail: bang.domain)]
+            return
+        }
         guard !typed.isEmpty else {
             items = recent(browser: browser)
             return
@@ -52,7 +58,7 @@ final class SuggestionList {
         let local = localMatches(for: typed, browser: browser)
         let settings = browser.settings
         let cached = engineCache[typed.lowercased()]
-        items = Self.merge(typed: typed, local: local, engine: cached ?? Self.keep(items, typed: typed))
+        items = Self.merge(typed: typed, local: local, engine: cached ?? Self.keep(items, typed: typed), site: site)
         guard cached == nil, settings.searchSuggestions, SearchSuggestions.mayAsk(for: typed),
               let url = settings.searchEngine.suggestURL(for: typed) else { return }
         task = Task { [weak self] in
@@ -62,7 +68,7 @@ final class SuggestionList {
             let found = await Self.fetch(url)
             guard !Task.isCancelled, let self else { return }
             self.engineCache[typed.lowercased()] = found
-            self.items = Self.merge(typed: typed, local: local, engine: found)
+            self.items = Self.merge(typed: typed, local: local, engine: found, site: site)
         }
     }
 
@@ -131,9 +137,13 @@ final class SuggestionList {
         return query
     }
 
-    static func merge(typed: String, local: (top: [Suggestion], rest: [Suggestion]), engine: [String]) -> [Suggestion] {
+    /// `site` is the one a bang searches: then the search goes before anything else.
+    static func merge(typed: String, local: (top: [Suggestion], rest: [Suggestion]), engine: [String], site: String? = nil) -> [Suggestion] {
         let searches = engine.filter { $0.lowercased() != typed.lowercased() }.prefix(6)
             .map { Suggestion(kind: .search, text: $0, detail: nil) }
+        if let site {
+            return [Suggestion(kind: .typed, text: typed, detail: "Search \(site)")] + searches + local.top + local.rest
+        }
         return local.top + [Suggestion(kind: .typed, text: typed, detail: nil)] + searches + local.rest
     }
 
