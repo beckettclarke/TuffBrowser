@@ -10,6 +10,9 @@ enum SettingsPage: Hashable {
     case bookmark(UUID)
     case passwords, passwordProblems
     case password(UUID)
+    case forms
+    /// One to change, or nil for a new one.
+    case address(UUID?), card(UUID?)
     /// The open tabs of another device.
     case device(String)
 }
@@ -46,6 +49,7 @@ struct SettingsView: View {
                     NavigationLink("History", value: SettingsPage.history)
                     NavigationLink("Downloads", value: SettingsPage.downloads)
                     NavigationLink("Passwords", value: SettingsPage.passwords)
+                    NavigationLink("Addresses and Cards", value: SettingsPage.forms)
                 }
                 Section {
                     NavigationLink(value: SettingsPage.sync) {
@@ -119,6 +123,9 @@ struct SettingsView: View {
         case .passwords: PasswordsView()
         case .passwordProblems: PasswordProblems()
         case .password(let id): PasswordDetail(id: id, done: { dismiss() })
+        case .forms: FormSettings(settings: settings)
+        case .address(let id): AddressEditor(id: id).id(id)
+        case .card(let id): CardEditor(id: id).id(id)
         case .device(let id): DeviceTabs(id: id, done: { dismiss() })
         }
     }

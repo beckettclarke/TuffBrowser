@@ -41,6 +41,8 @@ final class AppSettings {
         var fillPasswords = true
         /// Ask for Face ID before a saved password is filled in or shown.
         var lockPasswords = true
+        /// Offer saved addresses and cards in forms.
+        var fillForms = true
 
         /// How many connections a big download uses at once; 1 leaves it to WebKit.
         var downloadConnections = 8

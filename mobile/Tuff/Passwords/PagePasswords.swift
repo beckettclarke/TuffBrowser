@@ -78,10 +78,10 @@ final class PageWebView: WKWebView {
 
 extension WebTab {
     /// The field with the suggestions still has the keyboard (the script also says "blur" when the page scrolls).
-    fileprivate func keepsFocus(in frame: WKFrameInfo) async -> Bool {
+    func keepsFocus(in frame: WKFrameInfo) async -> Bool {
         guard let view = loadedWebView else { return false }
         let result = try? await view.callAsyncJavaScript(
-            "const e = document.activeElement; return document.hasFocus() && !!e && (e instanceof HTMLInputElement || !!e.shadowRoot)",
+            "const e = document.activeElement; return document.hasFocus() && !!e && (/^(INPUT|SELECT|TEXTAREA)$/.test(e.tagName) || !!e.shadowRoot)",
             arguments: [:], in: frame, contentWorld: WebEngine.scriptWorld)
         return result as? Bool == true
     }
@@ -145,48 +145,23 @@ struct LoginBar: View {
     let suggestions: PasswordSuggestions
 
     var body: some View {
-        HStack(spacing: 0) {
-            ScrollView(.horizontal) {
-                HStack(spacing: 8) {
-                    ForEach(suggestions.visibleLogins) { login in
-                        choice(symbol: suggestions.field == .oneTimeCode ? "number" : "key.fill", title: title(login), detail: detail(login)) {
-                            Task { await PagePasswords.fill(suggestions, login: login, in: tab) }
-                        }
-                    }
-                    if !suggestions.otherOriginLogins.isEmpty, !suggestions.showOtherOrigins {
-                        choice(symbol: "ellipsis", title: "Related Sites", detail: "\(suggestions.otherOriginLogins.count) saved") {
-                            tab.passwordSuggestions?.showOtherOrigins = true
-                        }
-                    }
-                    if let strong = suggestions.strongPassword {
-                        choice(symbol: "key.viewfinder", title: "Use Strong Password", detail: strong) {
-                            Task { await PagePasswords.fill(suggestions, login: nil, newPassword: strong, in: tab) }
-                        }
-                    }
+        FillBar(close: { tab.passwordSuggestions = nil }) {
+            ForEach(suggestions.visibleLogins) { login in
+                FillChoice(symbol: suggestions.field == .oneTimeCode ? "number" : "key.fill", title: title(login), detail: detail(login)) {
+                    Task { await PagePasswords.fill(suggestions, login: login, in: tab) }
                 }
-                .padding(.horizontal, 8)
             }
-            .scrollIndicators(.hidden)
-            .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
-            Button {
-                Haptics.tap()
-                tab.passwordSuggestions = nil
-            } label: {
-                Image(systemName: "xmark")
-                    .font(.system(size: 13, weight: .bold))
-                    .foregroundStyle(.secondary)
-                    .frame(width: 44, height: 56)
-                    .contentShape(Rectangle())
+            if !suggestions.otherOriginLogins.isEmpty, !suggestions.showOtherOrigins {
+                FillChoice(symbol: "ellipsis", title: "Related Sites", detail: "\(suggestions.otherOriginLogins.count) saved") {
+                    tab.passwordSuggestions?.showOtherOrigins = true
+                }
             }
-            .buttonStyle(PressScale())
-            .accessibilityLabel("Hide Passwords")
+            if let strong = suggestions.strongPassword {
+                FillChoice(symbol: "key.viewfinder", title: "Use Strong Password", detail: strong) {
+                    Task { await PagePasswords.fill(suggestions, login: nil, newPassword: strong, in: tab) }
+                }
+            }
         }
-        .frame(height: 60)
-        // Not Liquid Glass: over a white page in dark mode it's too pale for the white names on it.
-        .background(.thickMaterial, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
-        .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
-        .padding(.horizontal, 10)
-        .padding(.bottom, 8)
         .id(suggestions.origin + suggestions.field.rawValue)
     }
 
@@ -199,8 +174,62 @@ struct LoginBar: View {
         if suggestions.field == .oneTimeCode { return login.username.isEmpty ? login.displayName : login.username }
         return login.origin == suggestions.origin ? "••••••••" : login.displayName
     }
+}
 
-    private func choice(symbol: String, title: String, detail: String, action: @escaping () -> Void) -> some View {
+/// The bar over the keyboard that what can be filled in is on.
+struct FillBar<Choices: View>: View {
+    var caption: String?
+    var warns = false
+    let close: () -> Void
+    @ViewBuilder let choices: Choices
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            if let caption {
+                Label(caption, systemImage: warns ? "exclamationmark.triangle.fill" : "lock.fill")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(warns ? AnyShapeStyle(.orange) : AnyShapeStyle(.secondary))
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 16)
+                    .padding(.top, 9)
+            }
+            HStack(spacing: 0) {
+                ScrollView(.horizontal) {
+                    HStack(spacing: 8) { choices }.padding(.horizontal, 8)
+                }
+                .scrollIndicators(.hidden)
+                .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+                Button {
+                    Haptics.tap()
+                    close()
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 13, weight: .bold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 44, height: 56)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(PressScale())
+                .accessibilityLabel("Hide Suggestions")
+            }
+            .frame(height: 60)
+        }
+        // Not Liquid Glass: over a white page in dark mode it's too pale for the white names on it.
+        .background(.thickMaterial, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .padding(.horizontal, 10)
+        .padding(.bottom, 8)
+    }
+}
+
+struct FillChoice: View {
+    let symbol: String
+    let title: String
+    let detail: String
+    let action: () -> Void
+
+    var body: some View {
         Button {
             Haptics.tap()
             action()

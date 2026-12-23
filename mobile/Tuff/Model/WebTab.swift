@@ -57,6 +57,10 @@ final class WebTab: Identifiable {
     @ObservationIgnored fileprivate var upgradingURL: URL?
     /// What can be filled into the sign-in field that has the keyboard (`LoginBar`).
     var passwordSuggestions: PasswordSuggestions?
+    /// The same for an address or card field (`FormBar`).
+    var formSuggestions: FormSuggestions?
+    /// The page's frames inside it, as they came, for a card form spread over several (`PageForms`).
+    @ObservationIgnored fileprivate(set) var frames: [WKFrameInfo?] = []
     /// A sign-in the page sent, to be offered for saving (`PagePasswords`).
     @ObservationIgnored var pendingLogin: CapturedLogin?
     /// The page's article, shown in its place (`openReader`).
@@ -148,6 +152,7 @@ final class WebTab: Identifiable {
         loadedWebView = nil
         awaitingFirstPaint = false
         passwordSuggestions = nil
+        formSuggestions = nil
         translationPageDidCommit()
         handler = nil
         isLoading = false
@@ -411,7 +416,9 @@ final class WebTab: Identifiable {
     fileprivate func committed(_ view: WKWebView) {
         watchFirstPaint(view)
         url = view.url
+        frames = []
         passwordSuggestions = nil
+        formSuggestions = nil
         failure = nil
         translationPageDidCommit()
         closeReader()
@@ -521,7 +528,10 @@ private final class WebTabHandler: NSObject, WKNavigationDelegate, WKUIDelegate 
         let blocker = ContentBlocker.shared, controller = webView.configuration.userContentController
         guard action.targetFrame?.isMainFrame ?? true else {
             // Not while the tab is on its way elsewhere: the page being left would hand its frames' scripts on.
-            if !goingElsewhere { blocker.prepareFrame(controller, for: url, in: webView.url) }
+            if !goingElsewhere {
+                blocker.prepareFrame(controller, for: url, in: webView.url)
+                if let tab, let frame = action.targetFrame, tab.frames.count < 60 { tab.frames.append(frame) }
+            }
             return (.allow, preferences)
         }
         // A new window: the page it opens comes through here again, as that tab's own.

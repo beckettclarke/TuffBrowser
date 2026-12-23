@@ -37,14 +37,20 @@ struct RootView: View {
         .overlay(alignment: .bottom) {
             // Over the keyboard; without one on screen, over the bar.
             ZStack {
-                if let tab = browser.selectedTab, let suggestions = tab.passwordSuggestions, !browser.showsTabs, !browser.panelOnScreen {
-                    LoginBar(tab: tab, suggestions: suggestions)
+                if let tab = browser.selectedTab, tab.passwordSuggestions != nil || tab.formSuggestions != nil, !browser.showsTabs, !browser.panelOnScreen {
+                    Group {
+                        if let logins = tab.passwordSuggestions {
+                            LoginBar(tab: tab, suggestions: logins)
+                        } else if let forms = tab.formSuggestions {
+                            FormBar(tab: tab, suggestions: forms)
+                        }
+                    }
                         .frame(maxWidth: 560)
                         .padding(.bottom, keyboardUp ? 0 : browser.isWide ? 16 : BarMetrics.height)
                         .transition(.opacity.combined(with: .move(edge: .bottom)))
                 }
             }
-            .animation(.easeOut(duration: 0.2), value: browser.selectedTab?.passwordSuggestions?.id)
+            .animation(.easeOut(duration: 0.2), value: browser.selectedTab.flatMap { $0.passwordSuggestions?.id ?? $0.formSuggestions?.id })
         }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in keyboardUp = true }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in keyboardUp = false }

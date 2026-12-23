@@ -22,9 +22,10 @@ enum OwnerCheck {
         }
     }()
 
-    static func pass(_ reason: String) async -> Bool {
+    /// `always`: however recently it was last asked.
+    static func pass(_ reason: String, always: Bool = false) async -> Bool {
         _ = watcher
-        if passedUntil > Date() || NSClassFromString("XCTestCase") != nil { return true }
+        if (!always && passedUntil > Date()) || NSClassFromString("XCTestCase") != nil { return true }
         let context = LAContext()
         // Without a passcode there is nothing to ask for: the phone itself is open to anyone.
         var problem: NSError?
