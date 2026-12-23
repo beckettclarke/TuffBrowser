@@ -53,14 +53,7 @@ struct CardSuggestions: Identifiable {
 /// - Incognito fills from the main profile's cards, as passwords do, and writes nothing (not even
 ///   when a card was last used). Web apps fill from Tuff's cards, read-only.
 enum CardAutofill {
-    /// Whether a frame may receive a card: https, or in Debug builds a loopback test server.
-    static func isSecure(scheme: String, host: String) -> Bool {
-        if scheme.lowercased() == "https" { return true }
-        #if DEBUG
-        if scheme.lowercased() == "http", ["localhost", "127.0.0.1"].contains(host.lowercased()) { return true }
-        #endif
-        return false
-    }
+    static func isSecure(scheme: String, host: String) -> Bool { AutofillForms.isSecure(scheme: scheme, host: host) }
 
     #if DEBUG
     /// Debug scripts can't answer the system's Touch ID sheet (`card noauth`).

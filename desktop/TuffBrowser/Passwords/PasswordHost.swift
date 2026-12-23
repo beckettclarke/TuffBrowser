@@ -11,6 +11,30 @@ enum PasswordHost {
     static func saved(_ vault: PasswordStore.Vault, in folder: URL, usingKeychain: Bool) {
         if usingKeychain { WebAppPasswords.syncHostSnapshots(logins: vault.logins, never: vault.never, hostDataDir: folder) }
     }
+
+    /// And its addresses and cards.
+    static var borrowedAutofill: BorrowedAutofill? { WebAppMode.current.map(BorrowedAutofill.init(webApp:)) }
+
+    static func saved(addresses: [SavedAddress], cards: [SavedCard], in folder: URL, usingKeychain: Bool) {
+        if usingKeychain { WebAppPasswords.syncAutofillSnapshots(addresses: addresses, cards: cards, hostDataDir: folder) }
+    }
+}
+
+extension BorrowedAutofill {
+    /// Tuff's own file while its key is on disk beside it (ad-hoc builds), else the snapshot Tuff writes for the app
+    /// (`WebAppPasswords.syncAutofillSnapshots`).
+    init(webApp app: WebAppConfig) {
+        let folder = URL(fileURLWithPath: app.hostDataDir, isDirectory: true)
+        let file = folder.appendingPathComponent(AutofillStore.fileName), keyFile = folder.appendingPathComponent(AutofillStore.keyName)
+        self.init(folder: folder, source: {
+            FileManager.default.fileExists(atPath: keyFile.path) ? (file, keyFile)
+                : (WebAppPasswords.hostAutofillFile(for: app), WebAppPasswords.hostAutofillKeyFile(for: app))
+        }, profile: { WebAppPasswords.hostProfile(of: app) })
+    }
+}
+
+extension AutofillStore {
+    convenience init(webApp app: WebAppConfig) { self.init(borrowing: BorrowedAutofill(webApp: app)) }
 }
 
 extension PasswordStore {

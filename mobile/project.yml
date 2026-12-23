@@ -131,7 +131,7 @@ targets:
       - path: SharedVault.swift
       - path: ../shared/TuffKit/Support
       - path: ../shared/TuffKit/Passwords
-        excludes: [PasswordForms.swift]
+        excludes: [PasswordForms.swift, AutofillForms.swift, AutofillModels.swift, AutofillStore.swift]
       - path: ../shared/Resources/public_suffix_list.dat
     info:
       path: AutoFill/Info.plist

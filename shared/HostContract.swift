@@ -55,6 +55,9 @@ enum PasswordHost {
     static func keychain(for folder: URL) -> VaultKeyBackend? { nil }
     /// The store was written. Called off the main thread.
     static func saved(_ vault: PasswordStore.Vault, in folder: URL, usingKeychain: Bool) {}
+    /// The same for `AutofillStore`.
+    static var borrowedAutofill: BorrowedAutofill? { nil }
+    static func saved(addresses: [SavedAddress], cards: [SavedCard], in folder: URL, usingKeychain: Bool) {}
 }
 
 /// The browser around `SyncManager` (desktop: Sync/SyncHost.swift).

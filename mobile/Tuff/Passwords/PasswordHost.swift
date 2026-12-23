@@ -14,4 +14,7 @@ enum PasswordHost {
         guard usingKeychain else { return }
         AutoFillCopy.update(vault, from: folder.appendingPathComponent("passwords.sealed"))
     }
+
+    static var borrowedAutofill: BorrowedAutofill? { nil }
+    static func saved(addresses: [SavedAddress], cards: [SavedCard], in folder: URL, usingKeychain: Bool) {}
 }

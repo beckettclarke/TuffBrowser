@@ -146,7 +146,7 @@ final class AutofillTests: XCTestCase {
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .nonPersistent()
         configuration.userContentController.addUserScript(WKUserScript(
-            source: ContactAutofill.script, injectionTime: .atDocumentEnd, forMainFrameOnly: false, in: WebEngine.scriptWorld))
+            source: AutofillForms.script, injectionTime: .atDocumentEnd, forMainFrameOnly: false, in: WebEngine.scriptWorld))
         // The script stays quiet without its message handler.
         final class Quiet: NSObject, WKScriptMessageHandler {
             func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {}
