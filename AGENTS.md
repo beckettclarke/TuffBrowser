@@ -315,7 +315,7 @@ Examples:
 - The iPhone app's entitlements (`mobile/project.yml`) say Production even in Debug builds, or it wouldn't see what an installed
   Tuff on the Mac writes. `TUFF_ICLOUD=NO` (builds run on this Mac) leaves them out and hides iCloud. While open tabs sync, the
   iPhone app doesn't archive idle tabs: that would close them on the Mac.
-- Firefox Sync with a Mozilla account with a Mozilla account: Tuff syncs with Firefox, Zen and other Tuffs
+- Firefox Sync with a Mozilla account: Tuff syncs with Firefox, Zen and other Tuffs
   (bookmarks, history, passwords, open tabs, Zen's spaces, Send Tab; not extensions). Settings → Sync (`SyncSettings.swift`).
 - Sign-in is Mozilla's own page in a tab, as the Firefox for iOS OAuth client (Mozilla registers no
   clients for other browsers): `Tab+Web` hands the redirect to `SyncManager.handleRedirect`, and the
