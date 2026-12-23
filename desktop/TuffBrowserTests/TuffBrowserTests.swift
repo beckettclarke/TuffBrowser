@@ -168,26 +168,26 @@ final class VersionTests: XCTestCase {
     func testBrowserMajorVersionCountsFourWeeklyReleases() {
         let calendar = Calendar(identifier: .gregorian)
         let date = { (y: Int, m: Int, d: Int) in calendar.date(from: DateComponents(year: y, month: m, day: d))! }
-        XCTAssertEqual(AdvancedSettings.currentMajorVersion(known: 142, releasedOn: (2025, 10, 28), now: date(2025, 10, 1)), 142)
-        XCTAssertEqual(AdvancedSettings.currentMajorVersion(known: 142, releasedOn: (2025, 10, 28), now: date(2025, 11, 24)), 142)
-        XCTAssertEqual(AdvancedSettings.currentMajorVersion(known: 142, releasedOn: (2025, 10, 28), now: date(2025, 11, 25)), 143)
-        XCTAssertEqual(AdvancedSettings.currentMajorVersion(known: 142, releasedOn: (2025, 10, 28), now: date(2026, 10, 27)), 155)
+        XCTAssertEqual(BrowserVersions.currentMajorVersion(known: 142, releasedOn: (2025, 10, 28), now: date(2025, 10, 1)), 142)
+        XCTAssertEqual(BrowserVersions.currentMajorVersion(known: 142, releasedOn: (2025, 10, 28), now: date(2025, 11, 24)), 142)
+        XCTAssertEqual(BrowserVersions.currentMajorVersion(known: 142, releasedOn: (2025, 10, 28), now: date(2025, 11, 25)), 143)
+        XCTAssertEqual(BrowserVersions.currentMajorVersion(known: 142, releasedOn: (2025, 10, 28), now: date(2026, 10, 27)), 155)
     }
 
     func testChromeMajorVersionGoesTwoWeeklyFromChrome153() {
         let calendar = Calendar(identifier: .gregorian)
         let date = { (y: Int, m: Int, d: Int) in calendar.date(from: DateComponents(year: y, month: m, day: d, hour: 12))! }
         // Four-weekly before 8 September 2026.
-        XCTAssertEqual(AdvancedSettings.chromeMajorVersion(now: date(2025, 11, 25)), 143)
-        XCTAssertEqual(AdvancedSettings.chromeMajorVersion(now: date(2026, 9, 7)), 153)
+        XCTAssertEqual(BrowserVersions.chromeMajorVersion(now: date(2025, 11, 25)), 143)
+        XCTAssertEqual(BrowserVersions.chromeMajorVersion(now: date(2026, 9, 7)), 153)
         // Two-weekly since, each version counted from a week after its release.
-        XCTAssertEqual(AdvancedSettings.chromeMajorVersion(now: date(2026, 9, 8)), 153)
-        XCTAssertEqual(AdvancedSettings.chromeMajorVersion(now: date(2026, 9, 28)), 153)
-        XCTAssertEqual(AdvancedSettings.chromeMajorVersion(now: date(2026, 9, 29)), 154)
-        XCTAssertEqual(AdvancedSettings.chromeMajorVersion(now: date(2026, 12, 15)), 159)
-        XCTAssertEqual(AdvancedSettings.chromeMajorVersion(now: date(2026, 12, 22)), 160)
-        XCTAssertTrue(AdvancedSettings.chromeUserAgent.contains("Chrome/\(AdvancedSettings.chromeMajorVersion()).0.0.0"))
-        XCTAssertEqual(ExtensionManager.chromeProdVersion, "\(AdvancedSettings.chromeMajorVersion()).0.0.0")
+        XCTAssertEqual(BrowserVersions.chromeMajorVersion(now: date(2026, 9, 8)), 153)
+        XCTAssertEqual(BrowserVersions.chromeMajorVersion(now: date(2026, 9, 28)), 153)
+        XCTAssertEqual(BrowserVersions.chromeMajorVersion(now: date(2026, 9, 29)), 154)
+        XCTAssertEqual(BrowserVersions.chromeMajorVersion(now: date(2026, 12, 15)), 159)
+        XCTAssertEqual(BrowserVersions.chromeMajorVersion(now: date(2026, 12, 22)), 160)
+        XCTAssertTrue(BrowserVersions.chromeUserAgent.contains("Chrome/\(BrowserVersions.chromeMajorVersion()).0.0.0"))
+        XCTAssertEqual(ExtensionManager.chromeProdVersion, "\(BrowserVersions.chromeMajorVersion()).0.0.0")
     }
 
     func testExtensionVersionComparison() {

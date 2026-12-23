@@ -104,3 +104,23 @@ struct SyncSidebar {
     /// Makes the sidebar `plan`. `icons` are for tabs that are new here, as `icons()` has them.
     @MainActor func apply(_ plan: SidebarSnapshot, includeTabs: Bool, icons: [UUID: String]) {}
 }
+
+/// The app's own card (each app's UI/Prompt.swift); shared code only makes lines for it.
+struct Prompt {
+    struct Item: Hashable {
+        var symbol: String
+        var text: String
+    }
+}
+
+/// Installed extensions and their running contexts (each app's Extensions/ExtensionManager.swift).
+final class ExtensionManager: ExtensionPackages {
+    static let shared = ExtensionManager()
+    let records: [ExtensionRecord] = []
+    func record(store: String, id: String) -> ExtensionRecord? { nil }
+    /// Installs, asking first, and says whether it's installed now.
+    @MainActor func installNow(_ source: InstallSource, confirm: Bool = true) async -> Bool { false }
+    /// Asks, then removes. Whether it was removed.
+    @MainActor func confirmUninstall(id: String) async -> Bool { false }
+    func setEnabled(_ enabled: Bool, id: String) {}
+}

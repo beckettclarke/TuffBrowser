@@ -44,6 +44,8 @@ let package = Package(
                 "Shared/Web/ContentBlocker.swift", "Shared/Web/AdvancedContentBlocker.swift",
                 "Shared/Web/LoadingBackdrop.swift", "Shared/Web/PageTranslation.swift", "Shared/Web/HTTPSUpgrade.swift",
                 "Shared/Reader/ReaderSpeech.swift",
+                // Extensions run in WebKit's controller; WebView2 has its own.
+                "Shared/Extensions",
             ],
             swiftSettings: [.swiftLanguageMode(.v5)],
             linkerSettings: ["Crypt32", "Iphlpapi", "Ws2_32"].map { .linkedLibrary($0, .when(platforms: [.windows])) }

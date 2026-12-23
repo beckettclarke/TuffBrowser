@@ -236,13 +236,13 @@ final class SiteSettings {
         let e = entry(for: url, incognito: incognito)
         guard let mode = e.userAgent else {
             // Edge Add-ons installs only into Edge (`ExtensionStoreBridge.edgeScripts`).
-            if url?.host == ExtensionStoreBridge.edgeHost { return AdvancedSettings.edgeUserAgent }
+            if url?.host == ExtensionStoreBridge.edgeHost { return BrowserVersions.edgeUserAgent }
             return AppSettings.shared.advanced.resolvedUserAgent
         }
         switch mode {
         case .safari: return nil
-        case .chrome: return AdvancedSettings.chromeUserAgent
-        case .firefox: return AdvancedSettings.firefoxUserAgent
+        case .chrome: return BrowserVersions.chromeUserAgent
+        case .firefox: return BrowserVersions.firefoxUserAgent
         case .custom:
             let trimmed = (e.customUserAgent ?? "").trimmed
             return trimmed.isEmpty ? nil : trimmed
