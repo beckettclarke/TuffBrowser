@@ -1,27 +1,5 @@
 import Foundation
 
-/// A tab that "Close tabs I haven’t viewed in" closed: kept for 30 days, listed in History
-/// (tuff://history › Archived Tabs) and found by the command bar, so nothing it closes is lost.
-struct ArchivedTab: Codable, Identifiable {
-    var id: UUID
-    var url: URL
-    var title: String
-    /// The space it was in, so restoring puts it back there.
-    var spaceID: UUID
-    var archivedAt: Date
-    var profileID: UUID?
-
-    static let keptFor: TimeInterval = 30 * 24 * 3600
-    /// Plenty for 30 days, and a bound on what the session file carries.
-    static let limit = 2000
-
-    /// Drops what is older than 30 days, and the oldest past the limit.
-    static func pruned(_ list: [ArchivedTab], now: Date = Date()) -> [ArchivedTab] {
-        let cutoff = now.addingTimeInterval(-keptFor)
-        return Array(list.filter { $0.archivedAt >= cutoff }.suffix(limit))
-    }
-}
-
 extension BrowserState {
     /// Keeps a tab that is being closed automatically.
     func archive(_ tab: Tab) {
