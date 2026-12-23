@@ -70,7 +70,16 @@ final class TabSwitcherController: UIViewController {
     private let shelf = UIView()
     private let shelfShade = UIView()
     private let shelfScroller = UIScrollView()
-    private lazy var shelfContentController = hosting(TabShelf())
+    /// The scroller's frame, whose mask fades what scrolls out of it.
+    private let shelfWindow = UIView()
+    private let shelfFade = EdgeFade()
+    /// From the top of its view, however tall that is: while a folder opens or closes the two may not agree yet.
+    private lazy var shelfContentController = hosting(TabShelf()
+        .fixedSize(horizontal: false, vertical: true)
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { [weak self] in self?.shelfContentChanged(height: $0) }
+        .frame(maxHeight: .infinity, alignment: .top))
+    /// As the content itself says: asked right after a folder opens or closes, it would still answer for before.
+    private var shelfContentHeight: CGFloat = 0
     private var shelfContent: UIView { shelfContentController.view }
     private let shelfPull = UIPanGestureRecognizer()
     /// How far up it is, from 0 to 1, and where it was when a finger took hold of it.
@@ -164,7 +173,9 @@ final class TabSwitcherController: UIViewController {
         shelfScroller.contentInsetAdjustmentBehavior = .never
         shelfScroller.showsVerticalScrollIndicator = false
         shelfScroller.scrollsToTop = false
-        shelf.addSubview(shelfScroller)
+        shelfWindow.mask = shelfFade
+        shelf.addSubview(shelfWindow)
+        shelfWindow.addSubview(shelfScroller)
         shelfScroller.addSubview(shelfContent)
         shelfHandle.backgroundColor = .white.withAlphaComponent(0.35)
         shelfHandle.layer.cornerRadius = 2.5
@@ -572,37 +583,49 @@ final class TabSwitcherController: UIViewController {
             self.sizeScroller(front: front)
             self.placeCards()
             self.showEmptyLabel()
-            // It may have more or less in it now.
-            self.placeShelf()
         }
     }
 
     // MARK: The shelf
 
-    private var shelfHeight: CGFloat {
-        let width = view.bounds.width
-        let content = shelfContentController.sizeThatFits(in: CGSize(width: width, height: .greatestFiniteMagnitude)).height
-        return min(shelfTop + content + 14 + view.bounds.height - cardsBottom, view.bounds.height - statusBarHeight - 24)
-    }
+    /// The same whatever is in it, so it holds still while folders open and close and spaces change.
+    private var shelfHeight: CGFloat { max(1, view.bounds.height - statusBarHeight - 24) }
 
-    /// Over what's in it.
-    private let shelfTop: CGFloat = 28
+    /// Over and under what's in it: as far as the edges' fades reach.
+    private let shelfTop: CGFloat = 38, shelfFoot: CGFloat = 32
 
     private func placeShelf() {
         let size = view.bounds.size, height = shelfHeight, bottom = size.height - cardsBottom
         // Further down than it need be, so that nothing shows under it if it's pulled past its height.
         shelf.frame = CGRect(x: 0, y: size.height - height * shelfProgress, width: size.width, height: height + 60)
         shelfHandle.frame = CGRect(x: size.width / 2 - 19, y: 9, width: 38, height: 5)
-        shelfScroller.frame = CGRect(x: 0, y: 0, width: size.width, height: height - bottom)
-        let content = shelfContentController.sizeThatFits(in: CGSize(width: size.width, height: .greatestFiniteMagnitude)).height
+        shelfWindow.frame = CGRect(x: 0, y: 0, width: size.width, height: max(1, height - bottom))
+        shelfScroller.frame = shelfWindow.bounds
+        // Nothing shows behind the handle.
+        shelfFade.place(in: shelfWindow.bounds, clearTop: 20, top: shelfTop, bottom: shelfFoot)
+        let content = shelfContentHeight
         shelfContent.frame = CGRect(x: 0, y: shelfTop, width: size.width, height: content)
-        shelfScroller.contentSize = CGSize(width: size.width, height: shelfTop + content + 14)
+        shelfScroller.contentSize = CGSize(width: size.width, height: shelfTop + content + shelfFoot)
+        if !shelfScroller.isTracking {
+            // A folder closed may leave less than what it was scrolled by.
+            let furthest = max(0, shelfScroller.contentSize.height - shelfScroller.bounds.height)
+            if shelfScroller.contentOffset.y > furthest { shelfScroller.contentOffset.y = furthest }
+        }
         shelfShade.frame = stage.bounds
         shelfShade.alpha = 0.45 * min(1, shelfProgress)
         let scale = 1 - 0.05 * min(1, shelfProgress)
         deck.transform = CGAffineTransform(scaleX: scale, y: scale)
         shelf.accessibilityElementsHidden = !shelfUp
         deck.accessibilityElementsHidden = shelfUp
+    }
+
+    private func shelfContentChanged(height: CGFloat) {
+        guard height != shelfContentHeight else { return }
+        shelfContentHeight = height
+        // Out of sight there's nothing to animate; `viewDidLayoutSubviews` or opening places it otherwise.
+        guard isOpen, shelfUp else { return placeShelf() }
+        fullRate.run(for: 0.8)
+        animate(SwitcherMotion.fan) { self.placeShelf() }
     }
 
     func setShelf(up: Bool) {
@@ -823,6 +846,19 @@ final class SpringRun: NSObject {
         } else {
             update(target + left)
         }
+    }
+}
+
+/// A mask that lets less and less through towards the top and bottom.
+private final class EdgeFade: UIView {
+    override class var layerClass: AnyClass { CAGradientLayer.self }
+
+    /// Nothing for `clearTop`, all of it from `top` on, and nothing again at the end of the last `bottom` points.
+    func place(in bounds: CGRect, clearTop: CGFloat, top: CGFloat, bottom: CGFloat) {
+        frame = bounds
+        guard let gradient = layer as? CAGradientLayer, bounds.height > top + bottom else { return }
+        gradient.colors = [UIColor.clear, .clear, .black, .black, .clear].map(\.cgColor)
+        gradient.locations = [0, clearTop, top, bounds.height - bottom, bounds.height].map { NSNumber(value: $0 / bounds.height) }
     }
 }
 

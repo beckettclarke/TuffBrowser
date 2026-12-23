@@ -147,6 +147,34 @@ final class TabSwitcherTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
     }
 
+    /// The shelf holds still while a folder opens; only what there is to scroll grows.
+    func testTheShelfKeepsItsHeight() async throws {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let browser = Browser()
+        for index in 0..<12 { browser.save(WebTab(url: URL(string: "https://pin\(index).example"), title: "\(index)"), in: .pinned) }
+        let folder = try XCTUnwrap(browser.makeFolder(named: "Folder", around: browser.pinned[0].id))
+        browser.updateFolder(folder) { $0.isOpen = false }
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 402, height: 874)
+        window.rootViewController = UIHostingController(rootView: RootView(onStatusBarChange: { _ in }).environment(browser))
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+        browser.newTab(url: nil)
+        try await Task.sleep(for: .seconds(0.5))
+        browser.showTabs()
+        let switcher = try XCTUnwrap(browser.tabSwitcher)
+        switcher.toggleShelf()
+        try await Task.sleep(for: .seconds(0.6))
+        func scrollers(in view: UIView) -> [UIScrollView] { view.subviews.flatMap { [$0 as? UIScrollView].compactMap(\.self) + scrollers(in: $0) } }
+        let scroller = try XCTUnwrap(scrollers(in: switcher.view).first { $0.superview?.mask != nil })
+        let shelf = try XCTUnwrap(scroller.superview?.superview)
+        let frame = shelf.frame, height = scroller.contentSize.height
+        browser.updateFolder(folder) { $0.isOpen = true }
+        try await Task.sleep(for: .seconds(0.6))
+        XCTAssertEqual(shelf.frame, frame)
+        XCTAssertGreaterThan(scroller.contentSize.height, height)
+    }
+
     /// A swipe comes to rest on a card, quickly, and of many tabs only the few that show are drawn.
     func testSwipesSettleQuicklyOnACard() async throws {
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
