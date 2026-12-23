@@ -14,7 +14,7 @@ PAGES = {
 
 
 def page(file, opening):
-    text = file.read_text()
+    text = file.read_text(encoding="utf-8")
     body = text.split(opening, 1)[1]
     body, _ = body.split('"""#', 1)
     # Swift takes the closing quotes' indentation off every line.
@@ -27,12 +27,12 @@ stale = []
 for name, (file, opening) in PAGES.items():
     target = out / f"{name}.html"
     html = page(file, opening)
-    if target.exists() and target.read_text() == html:
+    if target.exists() and target.read_text(encoding="utf-8") == html:
         continue
     stale.append(name)
     if "--check" not in sys.argv:
         out.mkdir(exist_ok=True)
-        target.write_text(html)
+        target.write_text(html, encoding="utf-8")
 if stale and "--check" in sys.argv:
     sys.exit(f"Out of date: {', '.join(stale)}. Run windows/scripts/pages.py.")
 print("Pages:", ", ".join(stale) or "all current")
