@@ -4,16 +4,6 @@ import Foundation
 // (Safari's "Export Browsing Data" ZIP, password CSVs, history JSON). The decryption itself is in
 // `ImportCrypto.swift`; this reads the browsers' databases and files.
 
-/// A saved sign-in read from another browser or a CSV export.
-struct ImportedLogin {
-    /// The site, as the browser kept it (`https://example.com/login`, or a bare host from a CSV).
-    var address: String
-    var username: String
-    var password: String
-    /// A one-time code secret (Safari's and 1Password's exports carry them).
-    var totp: String? = nil
-}
-
 /// Addresses and payment cards read from another browser. Their `profile` is filled in when
 /// they are added.
 struct ImportedAutofill {

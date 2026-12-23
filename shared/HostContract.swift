@@ -46,3 +46,13 @@ enum ContentBlockerHost {
     }
     static func trace(_ message: String) {}
 }
+
+/// Where `PasswordStore` keeps its key, and who else is told (desktop: Passwords/PasswordHost.swift).
+enum PasswordHost {
+    /// The app has no passwords of its own but uses another Tuff's.
+    static var borrowedVault: BorrowedVault? { nil }
+    /// The Keychain, for a store whose files are in `folder`; nil to keep the key in a file beside them.
+    static func keychain(for folder: URL) -> VaultKeyBackend? { nil }
+    /// The store was written. Called off the main thread.
+    static func saved(_ vault: PasswordStore.Vault, in folder: URL, usingKeychain: Bool) {}
+}
