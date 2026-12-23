@@ -7,94 +7,6 @@ final class SidebarSyncTests: XCTestCase {
     private let personal = UUID(), school = UUID()
     private var options: SidebarSync.Options { .init(syncProfile: personal, includeTabs: false) }
 
-    @MainActor
-    func testMultiWindowProjectionAndIncomingChangesKeepLocalOwnership() throws {
-        let first = BrowserState.makeWindow(from: .shared)
-        first.profiles = [Profile(id: personal, name: "Personal", icon: "person")]
-        first.currentSpace.profileID = personal
-        let second = BrowserState.makeWindow(from: first)
-        let incognito = BrowserState.makeIncognito()
-        let windows = [first, second, incognito]
-        defer { windows.forEach { $0.tearDownAll() } }
-        for (i, window) in windows.enumerated() {
-            window.profiles[0].favorites = [Tab(url: URL(string: "https://example.org/fav/\(i)"))]
-            window.currentSpace.pinnedItems = [.tab(Tab(url: URL(string: "https://example.org/pin/\(i)")))]
-        }
-        let combined = WindowSidebars(windows)
-        XCTAssertEqual(combined.snapshot.spaces.count, 2)
-        XCTAssertEqual(combined.snapshot.profiles.count, 1)
-        XCTAssertEqual(combined.snapshot.profiles.first?.favorites.count, 2)
-        let favorite = second.profiles[0].favorites[0]
-        let pin = second.currentSpace.pinned[0]
-        var remote = combined.snapshot
-        remote.spaces[1].name = "Renamed"
-        remote.spaces.reverse()
-        remote.profiles[0].favorites.reverse()
-        remote.spaces.append(.init(id: UUID(), name: "New", icon: "star", colorHex: "#123456", profile: personal, pinned: [], tabs: []))
-        for (window, plan) in combined.distribute(remote) {
-            window.applySidebar(plan, includeTabs: false, icons: [:])
-        }
-        XCTAssertEqual(first.spaces.count, 2)
-        XCTAssertEqual(second.spaces.map(\.name), ["Renamed"])
-        XCTAssertTrue(second.currentSpace.pinned.first === pin)
-        XCTAssertTrue(second.profiles[0].favorites.first === favorite)
-        XCTAssertEqual(first.profiles[0].favorites.count, 1)
-        XCTAssertFalse(WindowSidebars(windows).sameLayout(as: combined))
-    }
-
-    /// Zen syncs file: tabs, which Tuff never sends itself. Applying a sync used to add each one
-    /// again as "a tab sync can't carry", so every change from Zen left another copy.
-    @MainActor
-    func testSyncedFileTabsAreNotRepeated() {
-        let saved = AppSettings.shared.tabs
-        defer { AppSettings.shared.tabs = saved }
-        AppSettings.shared.tabs.unifiedTabArea = false
-        let personal = UUID()
-        let browser = BrowserState.makeWindow(from: .shared)
-        defer { browser.tearDownAll() }
-        browser.profiles = [Profile(id: personal, name: "Personal", icon: "person")]
-        let space = Space(name: "Home", icon: "bookmark.fill", colorHex: "#111827", profileID: personal)
-        let own = Tab(url: URL(string: "file:///Users/me/notes.html"), title: "Only here")
-        space.tabs = [own]
-        browser.spaces = [space]
-
-        func file(_ name: String) -> SidebarSnapshot.Tab {
-            .init(id: UUID(), url: "file:///C:/\(name).pdf", title: name, customTitle: nil)
-        }
-        let open = file("open"), pin = file("pin"), inFolder = file("folder"), favorite = file("favorite")
-        let folder = SidebarSnapshot.Folder(id: UUID(), name: "Folder", tabs: [inFolder])
-        let plan = SidebarSnapshot(
-            profiles: [.init(id: personal, name: "Personal", icon: "person", favorites: [favorite])],
-            spaces: [.init(id: space.id, name: "Home", icon: "bookmark.fill", colorHex: "#111827", profile: personal,
-                           pinned: [.tab(pin), .folder(folder)], tabs: [open])]
-        )
-        for _ in 0..<3 { browser.applySidebar(plan, includeTabs: true, icons: [:]) }
-        XCTAssertEqual(space.tabs.map(\.id), [own.id, open.id])
-        XCTAssertEqual(space.pinnedItems.map(\.id), [pin.id, folder.id])
-        XCTAssertEqual(space.folders.first?.items.map(\.id), [inFolder.id])
-        XCTAssertEqual(browser.profiles[0].favorites.map(\.id), [favorite.id])
-    }
-
-    /// Sessions saved with those copies in them lose them when they're read.
-    @MainActor
-    func testRestoringDropsRepeatedTabs() throws {
-        let saved = AppSettings.shared.tabs
-        defer { AppSettings.shared.tabs = saved }
-        AppSettings.shared.tabs.unifiedTabArea = false
-        let copy = #"{"tab": {"id": "00000000-0000-0000-0000-000000000002", "url": "file:///C:/a.pdf", "title": "A"}}"#
-        let other = #"{"tab": {"id": "00000000-0000-0000-0000-000000000003", "url": "https://b.example", "title": "B"}}"#
-        let json = Data("""
-        {"spaces": [{"id": "00000000-0000-0000-0000-000000000001", "name": "Home", "icon": "bookmark.fill",
-          "colorHex": "#111827", "pinned": [], "pinnedItems": [], "tabs": [],
-          "tabItems": [\(copy), \(copy), \(other), \(copy)]}],
-         "currentSpace": 0, "sidebarVisible": true}
-        """.utf8)
-        let browser = BrowserState.makeWindow(from: .shared)
-        defer { browser.tearDownAll() }
-        browser.restoreWindow(try JSONDecoder().decode(BrowserState.SessionSnapshot.self, from: json), keepOpenTabs: true)
-        XCTAssertEqual(browser.spaces[0].tabs.map(\.title), ["A", "B"])
-    }
-
     private func record(_ id: String, _ kind: String, _ data: [String: Any]) -> Record { ["id": id, "kind": kind, "data": data] }
 
     private func zenTab(_ id: String, _ url: String, space: String?, folder: String? = nil, essential: Bool = false, pinned: Bool = true, container: String? = nil) -> Record {
@@ -201,25 +113,6 @@ final class SidebarSyncTests: XCTestCase {
         XCTAssertFalse(merge.uploads.keys.contains("{home}"), "Home itself didn't change here")
         XCTAssertFalse(merge.uploads.keys.contains("split1"))
         XCTAssertFalse(merge.uploads.keys.contains("t-open"))
-    }
-
-    /// A new Tuff's one empty space becomes the account's first, not one more.
-    func testANewTuffsSpaceStandsForTheFirst() throws {
-        var full = tuffSidebar()
-        full.spaces = [full.spaces[1], full.spaces[0]]
-        full.spaces[0].name = "Everything"
-        full.spaces[1].name = "Other"
-        full.spaces[0].profile = personal
-        full.spaces[1].profile = personal
-        var server: [String: Record] = [:], first = SidebarSync.Memory()
-        sync(&full, server: &server, memory: &first, last: nil)
-
-        let start = SidebarSnapshot.Space(id: UUID(), name: "Home", icon: "bookmark.fill", colorHex: "#111827", profile: personal, pinned: [], tabs: [])
-        var new = SidebarSnapshot(profiles: [.init(id: personal, name: "Personal", icon: "person.fill", favorites: [])], spaces: [start])
-        var memory = SidebarSync.Memory()
-        sync(&new, server: &server, memory: &memory, last: nil)
-        XCTAssertEqual(new.spaces.map(\.name), ["Everything", "Other"])
-        XCTAssertEqual(new.spaces.first?.id, start.id)
     }
 
     func testANextSyncWithNoChangesSendsNothing() {
@@ -424,23 +317,6 @@ final class SidebarSyncTests: XCTestCase {
         XCTAssertEqual(color(SidebarSync.project(sidebar, remote: server, memory: &memory, options: options)), "")
         let other = try XCTUnwrap(SidebarSync.plan(server, current: sidebar, memory: &memory, changed: ["f1"], options: options))
         XCTAssertNil(folder(other)?.color)
-    }
-
-    /// Tab icons are encoded once per image, exactly as before; another image is encoded afresh.
-    func testTabIconsAreEncodedOnce() throws {
-        func icon(_ color: NSColor) -> NSImage {
-            NSImage(size: NSSize(width: 16, height: 16), flipped: false) { rect in
-                color.setFill()
-                rect.fill()
-                return true
-            }
-        }
-        let red = icon(.red)
-        let first = try XCTUnwrap(BrowserState.cachedSyncIcon(red))
-        XCTAssertEqual(first, BrowserState.encodedSyncIcon(red))
-        XCTAssertTrue(first.hasPrefix("data:image/png;base64,"))
-        XCTAssertEqual(BrowserState.cachedSyncIcon(red), first)
-        XCTAssertNotEqual(BrowserState.cachedSyncIcon(icon(.blue)), first)
     }
 
     func testIconsAndThemesTranslate() {

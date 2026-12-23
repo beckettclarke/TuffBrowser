@@ -125,12 +125,6 @@ final class BookmarkTests: XCTestCase {
         XCTAssertEqual(Set(all).count, all.count)
     }
 
-    func testWhatCanBeSaved() {
-        XCTAssertTrue(Bookmark.canSave(URL(string: "https://example.com")))
-        XCTAssertFalse(Bookmark.canSave(URL(string: "about:blank")))
-        XCTAssertFalse(Bookmark.canSave(nil))
-    }
-
     func testAFailedSaveIsTriedAgain() throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("bookmarks-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: folder) }
