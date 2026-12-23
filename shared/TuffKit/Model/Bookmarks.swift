@@ -32,6 +32,12 @@ struct Bookmark: Codable, Identifiable, Equatable {
         }
     }
 
+    /// Pages that can be saved: not blank tabs or extensions' own pages.
+    static func canSave(_ url: URL?) -> Bool {
+        guard let url, let scheme = url.scheme?.lowercased() else { return false }
+        return !scheme.hasSuffix("-extension") && scheme != "about"
+    }
+
     /// The same page with or without a trailing slash counts as already bookmarked. Only the
     /// scheme and host are case-insensitive; paths, queries and fragments keep their case
     /// (`/Wiki/Apple` and `/wiki/apple` are different pages).

@@ -1,4 +1,8 @@
+#if canImport(CommonCrypto)
 import CommonCrypto
+#else
+import TuffCommonCrypto
+#endif
 import CryptoKit
 import Foundation
 import Security
@@ -91,6 +95,8 @@ enum ImportCrypto {
 
 // MARK: - Chromium
 
+// Windows' browsers keep their keys another way (core/Sources/Tuff/Host/ImportHost.swift).
+#if canImport(Darwin)
 /// A Chromium browser's encryption key, from its "Safe Storage" Keychain password.
 struct ChromiumKey {
     let key: Data
@@ -101,6 +107,14 @@ struct ChromiumKey {
     }
 
     static let iv = Data(repeating: 0x20, count: 16)
+    /// Said when nothing could be decrypted.
+    static let wrongKey = "Tuff couldn’t unlock them with the key macOS gave."
+
+    static func isEncrypted(_ blob: Data) -> Bool { blob.starts(with: Data("v10".utf8)) }
+
+    static func of(_ source: BrowserSource) throws -> ChromiumKey {
+        try fromKeychain(services: source.keychainServices, nameHint: source.shortName)
+    }
 
     /// A value from Login Data, Cookies or Web Data. Values from before Chromium encrypted them
     /// have no "v10" tag and are returned as they are.
@@ -170,6 +184,7 @@ struct ChromiumKey {
         return items.compactMap { $0[kSecAttrService as String] as? String }.filter { $0.hasSuffix("Safe Storage") }
     }
 }
+#endif
 
 // MARK: - DER
 

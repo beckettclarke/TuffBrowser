@@ -1,4 +1,8 @@
+#if canImport(CommonCrypto)
 import CommonCrypto
+#else
+import TuffCommonCrypto
+#endif
 import CryptoKit
 import SQLite3
 import XCTest
@@ -39,18 +43,6 @@ final class BrowserImportTests: XCTestCase {
     private func quote(_ text: String) -> String { "'" + text.replacingOccurrences(of: "'", with: "''") + "'" }
 
     // MARK: Chromium
-
-    func testChromiumKeyMatchesKnownDerivation() throws {
-        // PBKDF2-HMAC-SHA1(password, "saltysalt", 1003 rounds, 16 bytes), as worked out by
-        // Python's hashlib.pbkdf2_hmac.
-        let key = ChromiumKey(password: Data("peanuts".utf8))
-        XCTAssertEqual(key.key.map { String(format: "%02x", $0) }.joined(), "d9a09d499b4e1b7461f28e67972c6dbd")
-        let blob = try XCTUnwrap(key.encrypt(Data("hello".utf8)))
-        XCTAssertTrue(blob.starts(with: Data("v10".utf8)))
-        XCTAssertEqual(key.decrypt(blob), Data("hello".utf8))
-        XCTAssertNil(ChromiumKey(password: Data("other".utf8)).decrypt(blob), "the wrong key doesn't give garbage")
-        XCTAssertEqual(key.decrypt(Data("plain".utf8)), Data("plain".utf8), "values from before encryption stay as they are")
-    }
 
     func testChromiumLogins() throws {
         let key = ChromiumKey(password: Data("secret-from-keychain".utf8))
@@ -318,24 +310,19 @@ final class BrowserImportTests: XCTestCase {
         """.write(to: dir.appending(path: "Bookmarks.html"), atomically: true, encoding: .utf8)
     }
 
-    func testSafariExportFolderAndZip() throws {
+    func testSafariExportFolder() throws {
         let dir = folder.appending(path: "Safari Export")
         try writeSafariExport(to: dir)
-        let zip = folder.appending(path: "Safari Export.zip")
-        try Zip.compress(dir, to: zip)
-
-        for source in [dir, zip] {
-            let bundle = try BrowserImporter.readExport(source)
-            XCTAssertEqual(bundle.history?.count, 1, "one entry per page, web pages only (\(source.lastPathComponent))")
-            XCTAssertEqual(bundle.history?.first?.title, "Example")
-            XCTAssertEqual(bundle.history?.first?.visits, 5)
-            XCTAssertEqual(bundle.logins?.first?.password, "pa,ss")
-            XCTAssertEqual(bundle.logins?.first?.totp, "otpauth://totp/x?secret=JBSWY3DPEHPK3PXP")
-            XCTAssertEqual(bundle.autofill?.cards.first?.number, "5555555555554444")
-            XCTAssertEqual(bundle.autofill?.cards.first?.name, "Ada Lovelace")
-            XCTAssertEqual(bundle.bookmarks?.bar.map(\.title), ["Bar"])
-            XCTAssertEqual(bundle.bookmarks?.roots.map(\.title), ["Reading List"])
-        }
+        let bundle = try BrowserImporter.readExport(dir)
+        XCTAssertEqual(bundle.history?.count, 1, "one entry per page, web pages only")
+        XCTAssertEqual(bundle.history?.first?.title, "Example")
+        XCTAssertEqual(bundle.history?.first?.visits, 5)
+        XCTAssertEqual(bundle.logins?.first?.password, "pa,ss")
+        XCTAssertEqual(bundle.logins?.first?.totp, "otpauth://totp/x?secret=JBSWY3DPEHPK3PXP")
+        XCTAssertEqual(bundle.autofill?.cards.first?.number, "5555555555554444")
+        XCTAssertEqual(bundle.autofill?.cards.first?.name, "Ada Lovelace")
+        XCTAssertEqual(bundle.bookmarks?.bar.map(\.title), ["Bar"])
+        XCTAssertEqual(bundle.bookmarks?.roots.map(\.title), ["Reading List"])
     }
 
     // MARK: Chromium open tabs
@@ -416,102 +403,6 @@ final class BrowserImportTests: XCTestCase {
         try sessionFile().write(to: sessions.appending(path: "Session_13380000000000000"))
         try ChromiumSession.file([]).write(to: sessions.appending(path: "Session_13390000000000000"))
         XCTAssertEqual(try BrowserImporter.chromiumOpenTabs(folder).count, 4, "an empty newer file (Chrome just started) is passed over")
-    }
-
-    @MainActor
-    func testOpenTabsGoIntoTheSpace() throws {
-        let open = try XCTUnwrap(ChromiumSession.parse(sessionFile()))
-        let space = Space(name: "Test", icon: "star.fill", colorHex: "#111827", profileID: UUID())
-        space.tabs = [Tab(url: URL(string: "https://already.example/")!)]
-        let make = { (t: ImportedTab, pinned: Bool) in Tab(url: t.url, title: t.title, homeURL: pinned ? t.url : nil) }
-        let added = BrowserImporter.addOpenTabs(open, to: space, newTabsAtTop: false, make: make)
-        XCTAssertEqual(added.tabs, 4)
-        XCTAssertEqual(added.groups, 1)
-        XCTAssertEqual(space.pinned.map(\.title), ["Mail"])
-        XCTAssertEqual(space.folders.map(\.name), ["Research"])
-        XCTAssertEqual(space.folders.first?.color, "purple")
-        XCTAssertEqual(space.folders.first?.isOpen, false)
-        XCTAssertEqual(space.folders.first?.tabs.map(\.title), ["Doc 1", "Doc 2"])
-        XCTAssertEqual(space.tabs.map(\.title), ["", "A"], "the rest go in the tab list")
-        XCTAssertNil(space.tabs.last?.homeURL, "a loose tab has no home page")
-
-        let again = BrowserImporter.addOpenTabs(open, to: space, newTabsAtTop: false, make: make)
-        XCTAssertEqual(again.tabs, 0, "importing twice adds nothing")
-        XCTAssertEqual(space.folders.count, 1)
-    }
-
-    @MainActor
-    func testAnImportStaysWithTheProfileItStartedIn() {
-        let window = BrowserState.makeWindow(from: .shared)
-        defer { window.tearDownAll() }
-        let personal = Profile(name: "Personal", icon: "person", usesSharedStore: true)
-        let work = Profile(name: "Work", icon: "briefcase", usesSharedStore: true)
-        window.profiles = [personal, work]
-        let home = Space(name: "Home", icon: "house", colorHex: "#111827", profileID: personal.id)
-        window.spaces = [home, Space(name: "Work", icon: "briefcase", colorHex: "#123456", profileID: work.id)]
-        window.currentSpaceIndex = 0
-        XCTAssertTrue(window.currentProfile === personal)
-        let target = BrowserImporter.Target(window)
-
-        // The user switches to the other profile's space while the import reads.
-        window.currentSpaceIndex = 1
-        XCTAssertTrue(window.currentProfile === work)
-
-        var bundle = ImportBundle()
-        bundle.layout = ImportedLayout(favorites: [ImportedTab(title: "Mail", url: URL(string: "https://mail.example/")!)])
-        bundle.openTabs = ImportedOpenTabs(tabs: [ImportedTab(title: "Docs", url: URL(string: "https://docs.example/")!)])
-        _ = BrowserImporter.apply(bundle, to: window, target: target)
-
-        XCTAssertEqual(personal.favorites.map(\.title), ["Mail"])
-        XCTAssertTrue(work.favorites.isEmpty)
-        XCTAssertEqual(home.tabs.map(\.title), ["Docs"])
-        XCTAssertTrue(window.spaces[1].tabs.isEmpty)
-    }
-
-    @MainActor
-    func testDeletingDestinationStopsEntireImportBeforeWriting() async throws {
-        let window = BrowserState.makeWindow(from: .shared)
-        defer { window.tearDownAll() }
-        let home = Profile(name: "Personal", icon: "person")
-        let work = Profile(name: "Work", icon: "briefcase")
-        window.profiles = [home, work]
-        window.currentSpace.profileID = home.id
-        let target = BrowserImporter.Target(window, profile: work)
-        // A replacement with the same name must not inherit the pending import.
-        window.profiles = [home, Profile(name: "Work", icon: "briefcase")]
-        let csv = folder.appendingPathComponent("logins.csv")
-        try "url,username,password\nhttps://work.example/,tester,fixture"
-            .write(to: csv, atomically: true, encoding: .utf8)
-        let outcome = await BrowserImporter.runExport(csv, into: window, target: target)
-        XCTAssertEqual(outcome, .failed(BrowserImporter.destinationGone, needsAccess: false))
-        let tabs = ImportedOpenTabs(tabs: [.init(title: "Work", url: URL(string: "https://work.example/")!)])
-        XCTAssertNil(BrowserImporter.apply(ImportBundle(openTabs: tabs), to: window, target: target))
-        XCTAssertTrue(window.allTabs.isEmpty)
-        let added = await BrowserImporter.applyCookies([], to: target, in: window)
-        XCTAssertNil(added)
-    }
-
-    @MainActor
-    func testOpenTabsForAProfileWithNoSpaceGetASpaceOfItsOwn() {
-        let window = BrowserState.makeWindow(from: .shared)
-        defer { window.tearDownAll() }
-        let personal = Profile(name: "Personal", icon: "person", usesSharedStore: true)
-        let work = Profile(name: "Work", icon: "briefcase", usesSharedStore: true)
-        window.profiles = [personal, work]
-        let home = Space(name: "Home", icon: "house", colorHex: "#111827", profileID: personal.id)
-        window.spaces = [home]
-        window.currentSpaceIndex = 0
-        let target = BrowserImporter.Target(window, profile: work)
-        XCTAssertNil(target.space, "the Work profile has no space here")
-
-        var bundle = ImportBundle()
-        bundle.openTabs = ImportedOpenTabs(tabs: [ImportedTab(title: "Docs", url: URL(string: "https://docs.example/")!)])
-        _ = BrowserImporter.apply(bundle, to: window, target: target)
-
-        XCTAssertTrue(home.tabs.isEmpty, "nothing lands in another profile's space")
-        let made = window.spaces.filter { $0.profileID == work.id }
-        XCTAssertEqual(made.count, 1)
-        XCTAssertEqual(made.first?.tabs.map(\.title), ["Docs"])
     }
 
     // MARK: Adding

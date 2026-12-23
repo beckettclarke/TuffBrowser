@@ -19,7 +19,7 @@ extension BrowserImporter {
     /// never made one: then nothing it stored is encrypted.
     static func chromiumKey(_ source: BrowserSource) throws -> ChromiumKey? {
         do {
-            return try ChromiumKey.fromKeychain(services: source.keychainServices, nameHint: source.shortName)
+            return try ChromiumKey.of(source)
         } catch ChromiumKey.Failure.noKey {
             return nil
         } catch {
@@ -49,7 +49,7 @@ extension BrowserImporter {
                 if let key {
                     password = key.decrypt(blob).flatMap { String(data: $0, encoding: .utf8) }
                 } else {
-                    password = blob.starts(with: Data("v10".utf8)) ? nil : String(data: blob, encoding: .utf8)
+                    password = ChromiumKey.isEncrypted(blob) ? nil : String(data: blob, encoding: .utf8)
                 }
                 guard let password else { undecryptable += 1; return }
                 guard !password.isEmpty else { return }
@@ -59,7 +59,7 @@ extension BrowserImporter {
             }
         }
         if !found { throw ImportProblem.missing }
-        if logins.isEmpty, undecryptable > 0 { throw ImportProblem.unreadable("Tuff couldn’t unlock them with the key macOS gave.") }
+        if logins.isEmpty, undecryptable > 0 { throw ImportProblem.unreadable(ChromiumKey.wrongKey) }
         return logins
     }
 
@@ -75,12 +75,13 @@ extension BrowserImporter {
         let sameSite = db.columns("cookies").contains("samesite") ? "samesite" : "-1"
         let now = Date()
         var cookies: [ImportedCookie] = []
+        var undecryptable = 0
         try db.query("SELECT host_key, name, value, encrypted_value, path, expires_utc, is_secure, is_httponly, \(sameSite) FROM cookies") { row in
             let host = row.text(0)
             var value = row.text(2)
             let encrypted = row.blob(3)
             if value.isEmpty, !encrypted.isEmpty {
-                guard let key, var plain = key.decrypt(encrypted) else { return }
+                guard let key, var plain = key.decrypt(encrypted) else { undecryptable += 1; return }
                 // Since version 24 the value is preceded by the SHA-256 of its host.
                 if version >= 24, plain.count >= 32 { plain = plain.dropFirst(32) }
                 guard let text = String(data: plain, encoding: .utf8) else { return }
@@ -94,6 +95,7 @@ extension BrowserImporter {
                 sameSite: row.int(8) == 1 ? .sameSiteLax : row.int(8) == 2 ? .sameSiteStrict : nil
             ))
         }
+        if cookies.isEmpty, undecryptable > 0 { throw ImportProblem.unreadable(ChromiumKey.wrongKey) }
         return cookies
     }
 
@@ -118,7 +120,7 @@ extension BrowserImporter {
             try db.query("SELECT IFNULL(name_on_card, ''), expiration_month, expiration_year, card_number_encrypted, \(nickname) FROM credit_cards") { row in
                 let blob = row.blob(3)
                 let number: String? = key.flatMap { $0.decrypt(blob) }.flatMap { String(data: $0, encoding: .utf8) }
-                    ?? (blob.starts(with: Data("v10".utf8)) ? nil : String(data: blob, encoding: .utf8))
+                    ?? (ChromiumKey.isEncrypted(blob) ? nil : String(data: blob, encoding: .utf8))
                 guard let number, CardNumber.isValid(number), (1...12).contains(row.int(1)), row.int(2) > 0 else { return }
                 result.cards.append(SavedCard(profile: placeholder, number: CardNumber.digits(number), name: row.text(0),
                                               expMonth: row.int(1), expYear: row.int(2), nickname: row.text(4)))

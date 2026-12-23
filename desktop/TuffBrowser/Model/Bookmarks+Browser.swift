@@ -1,13 +1,5 @@
 import AppKit
 
-extension Bookmark {
-    /// Pages that can be saved: not blank tabs or extensions' own pages.
-    static func canSave(_ url: URL?) -> Bool {
-        guard let url, let scheme = url.scheme?.lowercased() else { return false }
-        return !ExtensionManager.isExtensionPage(url) && scheme != "about"
-    }
-}
-
 // MARK: - Window actions
 
 extension BrowserState {
