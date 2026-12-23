@@ -203,22 +203,30 @@ public sealed partial class MainWindow
         if (content is Panel panel) content.Loaded += (_, _) => panel.Children.OfType<Control>().FirstOrDefault()?.Focus(FocusState.Programmatic);
     }
 
+    /// <summary>Lets a site show its ads, or stops it again, and loads the page anew.</summary>
+    public async Task ToggleBlocking(Tab tab)
+    {
+        if (Addresses.Host(tab.Url) is not { } host) return;
+        var site = host.StartsWith("www.") ? host[4..] : host;
+        var isAllowed = App.Settings.Current.Privacy.AllowsAds(host);
+        App.Settings.Update(s => { if (isAllowed) s.Privacy.AdBlockAllowlist.RemoveAll(h => host == h || host.EndsWith("." + h)); else s.Privacy.AdBlockAllowlist.Add(site); });
+        if (tab.Page is Page page) { await App.Blocker.Prepare(page); page.Reload(); }
+        Toast("hand.raised.fill", isAllowed ? $"Blocking ads on {site}" : $"Ads allowed on {site}");
+    }
+
     /// <summary>Everything a profile's sites left: cookies, storage, files.</summary>
     public async Task DeleteProfileData(Profile profile)
     {
         foreach (var tab in Browser.AllTabs.Where(t => Browser.ProfileOf(t) == profile).ToList()) Release(tab);
         // Only a web view of the profile can reach its data.
-        var view = new Microsoft.UI.Xaml.Controls.WebView2 { Width = 1, Height = 1, Opacity = 0, IsHitTestVisible = false };
-        _root.Children.Insert(0, view);
         try
         {
             var environment = await App.Engine.Environment;
-            await view.EnsureCoreWebView2Async(environment, Engine.Options(environment, profile));
-            await view.CoreWebView2.Profile.ClearBrowsingDataAsync();
-            view.CoreWebView2.Profile.Delete();
+            await using var view = await HiddenView.Open(this, environment, Engine.Options(environment, profile));
+            await view.Core.Profile.ClearBrowsingDataAsync();
+            view.Core.Profile.Delete();
         }
         catch (Exception e) { Log.Write($"Deleting a profile: {e.Message}"); }
-        _root.Children.Remove(view);
     }
 
     public void OpenSettings(string? section) => SettingsWindow.Open(section);

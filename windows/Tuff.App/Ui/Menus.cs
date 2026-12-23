@@ -201,7 +201,10 @@ public static class AppMenu
             .Sub("Bookmarks", "star", sub => sub.Command("bookmark", enabled: isPage).Command("bookmarks").Command("bookmarksBar", ticked: App.Settings.Current.Tabs.ShowBookmarksBar))
             .Command("downloads", "Downloads").Line()
             .Sub("Page", "doc", sub => sub.Command("find", enabled: isPage).Command("print", enabled: isPage).Command("savePage", enabled: isPage).Command("screenshot", enabled: isPage).Command("viewSource", enabled: isPage).Line()
-                .Command("zoomIn", enabled: isPage).Command("zoomOut", enabled: isPage).Command("zoomReset", tab is null ? null : $"Actual Size (now {Math.Round(tab.Zoom * 100)}%)", enabled: isPage).Line().Command("devTools", enabled: isPage))
+                .Command("zoomIn", enabled: isPage).Command("zoomOut", enabled: isPage).Command("zoomReset", tab is null ? null : $"Actual Size (now {Math.Round(tab.Zoom * 100)}%)", enabled: isPage).Line()
+                .Item("Block Ads on This Site", "hand.raised.fill", () => _ = window.ToggleBlocking(tab!), enabled: App.Settings.Current.Privacy.BlockAds && Addresses.IsWebPage(tab?.Url),
+                    ticked: App.Settings.Current.Privacy.BlockAds && !App.Settings.Current.Privacy.AllowsAds(Addresses.Host(tab?.Url)))
+                .Command("devTools", enabled: isPage))
             .Sub("View", "macwindow", sub => sub.Command("toggleSidebar").Command("toggleLayout", ticked: App.Settings.Current.Tabs.Layout == TabLayout.Horizontal).Command("split", enabled: isPage)
                 .Command("splitClose", enabled: window.Browser.CurrentSpace.Split is not null).Line().Command("fullScreen"))
             .Line().Command("settings").Command("about").Line().Command("quit")

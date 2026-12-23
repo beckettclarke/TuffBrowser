@@ -57,6 +57,7 @@ public sealed class Page
             Listen(core);
             if (IsInternal) InternalView.Attach(this, core);
             else await core.AddScriptToExecuteOnDocumentCreatedAsync(PageScripts.Keys);
+            if (!IsInternal) await App.Blocker.Prepare(this);
             if (_closed) return;
             core.IsMuted = Tab.IsMuted;
             _ready.TrySetResult(core);

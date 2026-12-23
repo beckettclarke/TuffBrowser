@@ -177,6 +177,7 @@ public sealed record SiteOptions
 public static class Addresses
 {
     /// <summary>The host without "www.", for lists and titles; the address itself when it has none.</summary>
+    public static string? Host(string? url) => Uri.TryCreate(url, UriKind.Absolute, out var uri) && uri.Host.Length > 0 ? uri.Host.ToLowerInvariant() : null;
     public static string DisplayHost(string url)
     {
         if (!Uri.TryCreate(url, UriKind.Absolute, out var uri)) return url;

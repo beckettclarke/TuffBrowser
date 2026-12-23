@@ -269,6 +269,13 @@ public sealed partial class SettingsWindow : Window
         Group("History",
             Switch("Remember pages you visit", null, Now.Privacy.SaveHistory, (s, on) => s.Privacy.SaveHistory = on),
             Row("Clear history", null, Button("Clear…", () => { if (App.ActiveWindow is { } window) { window.BringForward(); window.Run("clearHistory"); } }, danger: true)));
+        Group("Ads and trackers",
+            Switch("Block ads and trackers", App.Blocker.Version is { } version ? $"Uses uBlock Origin Lite {version}, by Raymond Hill." : "Uses uBlock Origin Lite, by Raymond Hill, which Tuff downloads.", Now.Privacy.BlockAds, (s, on) => s.Privacy.BlockAds = on),
+            Switch("Hide cookie notices", null, Now.Mods.HideCookieBanners, (s, on) => s.Mods.HideCookieBanners = on),
+            Row("Sites where ads are allowed", Now.Privacy.AdBlockAllowlist.Count == 0 ? "None. Add one from the Page menu while you’re on it." : string.Join(", ", Now.Privacy.AdBlockAllowlist),
+                Now.Privacy.AdBlockAllowlist.Count == 0 ? new Border() : Button("Clear", () => { Change(s => s.Privacy.AdBlockAllowlist.Clear()); Show("privacy"); })));
+        Group("Lists for other languages", [.. Blocker.Regions.Select(region => Switch(region.Name, null, Now.Privacy.RegionalFilterLists.Contains(region.Id), (s, on) => { s.Privacy.RegionalFilterLists.Remove(region.Id); if (on) s.Privacy.RegionalFilterLists.Add(region.Id); }))]);
+        MyFilterRules();
         Group("Tracking and safety",
             Switch("Block tracking cookies", "Stops known trackers from following you between sites.", Now.Privacy.BlockCrossSiteCookies, (s, on) => s.Privacy.BlockCrossSiteCookies = on),
             Switch("Warn about dangerous sites", "Uses Microsoft Defender SmartScreen. Applies to tabs you open from now on.", Now.Privacy.FraudWarnings, (s, on) => s.Privacy.FraudWarnings = on));
@@ -276,6 +283,19 @@ public sealed partial class SettingsWindow : Window
             Switch("Block pop-ups", null, Now.Privacy.BlockPopups, (s, on) => s.Privacy.BlockPopups = on),
             Switch("Block all location requests", null, Now.Privacy.BlockLocationRequests, (s, on) => s.Privacy.BlockLocationRequests = on),
             Switch("JavaScript", "Most sites need it. Applies to tabs you open from now on.", Now.Privacy.JavaScript, (s, on) => s.Privacy.JavaScript = on));
+    }
+
+    private void MyFilterRules()
+    {
+        var box = new TextBox
+        {
+            Text = Blocker.MyRules, AcceptsReturn = true, TextWrapping = TextWrapping.NoWrap, Height = 130, FontFamily = new FontFamily("Cascadia Mono, Consolas"), FontSize = 12.5, IsSpellCheckEnabled = false,
+            PlaceholderText = "||ads.example.com^\nexample.com##.banner", CornerRadius = new CornerRadius(9),
+        };
+        box.LostFocus += (_, _) => { var text = box.Text.ReplaceLineEndings("\n"); if (text != Blocker.MyRules) App.Blocker.SetMyRules(text); };
+        var stack = Views.Column(8, Views.Text("One rule on each line, as uBlock Origin writes them.", 12, _theme.Ink(0.55), wrap: true), box);
+        stack.Padding = new Thickness(14, 12, 14, 14);
+        Group("My filter rules", stack);
     }
 
     private void Websites()

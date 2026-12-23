@@ -101,6 +101,7 @@ public sealed record PrivacySettings
     public bool BlockLocationRequests { get; set; }
     public bool BlockAds { get; set; } = true;
     public List<string> AdBlockAllowlist { get; set; } = [];
+    public bool AllowsAds(string? host) => host is not null && AdBlockAllowlist.Any(site => host == site || host.EndsWith("." + site, StringComparison.OrdinalIgnoreCase));
     public List<string> RegionalFilterLists { get; set; } = [];
     public bool GlobalPrivacyControl { get; set; }
     public bool ShareUsageStats { get; set; } = true;

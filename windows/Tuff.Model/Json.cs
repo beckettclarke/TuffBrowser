@@ -69,13 +69,16 @@ public static class JsonFile
     }
 
     /// <summary>Written beside the file first, then put in its place, so a crash leaves the old one or the new one.</summary>
-    public static bool Save<T>(string path, T value, JsonTypeInfo<T> type)
+    public static bool Save<T>(string path, T value, JsonTypeInfo<T> type) => Write(path, JsonSerializer.SerializeToUtf8Bytes(value, type));
+    public static bool SaveText(string path, string text) => Write(path, System.Text.Encoding.UTF8.GetBytes(text));
+
+    private static bool Write(string path, byte[] bytes)
     {
         try
         {
             Directory.CreateDirectory(Path.GetDirectoryName(path)!);
             var temporary = path + ".new";
-            File.WriteAllBytes(temporary, JsonSerializer.SerializeToUtf8Bytes(value, type));
+            File.WriteAllBytes(temporary, bytes);
             File.Move(temporary, path, overwrite: true);
             return true;
         }

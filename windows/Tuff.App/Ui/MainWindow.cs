@@ -25,6 +25,8 @@ public sealed partial class MainWindow : Window
     /// <summary>Set while Settings → Shortcuts waits for the user to press keys: gets them in place of the commands.</summary>
     public Action<string>? Recorder { get; set; }
 
+    /// <summary>Web views that work without being seen. Behind everything, but in the window, or they wouldn't run.</summary>
+    public Grid Backstage { get; } = new() { IsHitTestVisible = false, HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top };
     private readonly Grid _root = new(), _content = new(), _strip = new(), _drag = new();
     private readonly Border _tint = new(), _peekPlate = new(), _edge = new();
     private readonly PageArea _pages;
@@ -89,7 +91,7 @@ public sealed partial class MainWindow : Window
         _edge.PointerEntered += (_, _) => { if (App.Settings.Current.Behavior.PeekSidebarOnEdge) Peek(true); };
 
         _tint.Background = Theme.TintAt(0.74);
-        foreach (var child in new FrameworkElement[] { _tint, _drag, _content, _edge, _sidebar, _peekPlate, _bar, _toasts, Prompts }) _root.Children.Add(child);
+        foreach (var child in new FrameworkElement[] { Backstage, _tint, _drag, _content, _edge, _sidebar, _peekPlate, _bar, _toasts, Prompts }) _root.Children.Add(child);
         Content = _root;
         SetTitleBar(_drag);
         _root.SizeChanged += (_, _) => PlaceDragArea();
