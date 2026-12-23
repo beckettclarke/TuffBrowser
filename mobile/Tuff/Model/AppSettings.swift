@@ -26,6 +26,9 @@ final class AppSettings {
 
         var appearance = Appearance.system
         var barStyle = BarStyle.glass
+        /// What a page shows before it has drawn anything, and the colour for `LoadingBackdrop.color`.
+        var loadingBackdrop = LoadingBackdrop.clear
+        var loadingColor = "#1E2124"
 
         var blockAds = true
         var blockTrackers = true

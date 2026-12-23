@@ -104,8 +104,9 @@ struct RootView: View {
     /// part of the page. A tab whose page hasn't been looked at yet keeps the last colour shown,
     /// rather than flashing the plain background until it is.
     private var statusBarColor: Color {
-        if browser.selectedTab == nil { return Color(.systemBackground) }
-        if let color = browser.selectedTab?.topColor ?? lastStripColor { return Color(color) }
+        guard let tab = browser.selectedTab else { return Color(.systemBackground) }
+        if tab.awaitingFirstPaint { return Color(browser.color(of: browser.settings.loadingBackdrop)) }
+        if let color = tab.topColor ?? lastStripColor { return Color(color) }
         return Color(.systemBackground)
     }
 }
@@ -120,6 +121,14 @@ private struct PageArea: View {
     var body: some View {
         if let tab = browser.shownTab {
             WebContainer(tab: tab, obscuredBottom: obscuredBottom, minimumBottom: minimumBottom, maximumBottom: maximumBottom)
+                .overlay {
+                    // Over the page, which goes on underneath: WebKit doesn't draw a hidden one.
+                    if tab.awaitingFirstPaint {
+                        LoadingBackdropView(backdrop: browser.settings.loadingBackdrop, progress: tab.progress)
+                            .transition(.opacity)
+                    }
+                }
+                .animation(.easeOut(duration: 0.15), value: tab.awaitingFirstPaint)
                 .overlay {
                     if let failure = tab.failure {
                         LoadFailure(problem: failure, tab: tab)

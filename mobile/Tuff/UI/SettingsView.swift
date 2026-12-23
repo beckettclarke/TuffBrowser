@@ -17,6 +17,9 @@ struct SettingsView: View {
                     Picker("Bars", selection: $settings.barStyle) {
                         ForEach(BarStyle.allCases) { Text($0.title).tag($0) }
                     }
+                    NavigationLink { LoadingSettings(settings: settings).environment(browser) } label: {
+                        LabeledContent("While Pages Load", value: settings.loadingBackdrop.title)
+                    }
                 } header: { Text("Look") } footer: { Text(settings.barStyle.summary) }
                 Section("Search") {
                     NavigationLink { SearchEngineSettings(settings: settings) } label: {
@@ -66,6 +69,57 @@ struct SettingsView: View {
 private extension Section where Parent == Text, Content: View, Footer: View {
     init(_ title: String, @ViewBuilder content: () -> Content, @ViewBuilder footer: () -> Footer) {
         self.init(content: content, header: { Text(title) }, footer: footer)
+    }
+}
+
+extension LoadingBackdrop {
+    /// What `clear` lets through on a phone is the space's colour.
+    var title: String { self == .clear ? "Space’s Colour" : label }
+}
+
+/// What a page shows until it has drawn something, each as it looks.
+private struct LoadingSettings: View {
+    @Environment(Browser.self) private var browser
+    @Bindable var settings: AppSettings
+
+    var body: some View {
+        List {
+            Section {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 96), spacing: 14)], spacing: 16) {
+                    ForEach(LoadingBackdrop.allCases) { sample($0) }
+                }
+                .padding(.vertical, 8)
+            }
+            if settings.loadingBackdrop == .color {
+                ColorPicker("Colour", selection: Binding {
+                    Color(PageColor.color(hex: settings.loadingColor) ?? .black)
+                } set: { settings.loadingColor = "#" + PageColor.hex(UIColor($0)) }, supportsOpacity: false)
+            }
+        }
+        .navigationTitle("While Pages Load")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private func sample(_ backdrop: LoadingBackdrop) -> some View {
+        let selected = settings.loadingBackdrop == backdrop, shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
+        return Button {
+            Haptics.select()
+            settings.loadingBackdrop = backdrop
+        } label: {
+            VStack(spacing: 7) {
+                LoadingBackdropView(backdrop: backdrop, logoWidth: 44, preview: true)
+                    .frame(height: 120)
+                    .clipShape(shape)
+                    .overlay(shape.strokeBorder(selected ? Color.accentColor : .primary.opacity(0.15), lineWidth: selected ? 2.5 : 1))
+                Text(backdrop.title)
+                    .font(.system(size: 13, weight: selected ? .semibold : .regular))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
 

@@ -16,6 +16,8 @@ final class WebTab: Identifiable {
     private(set) var canGoForward = false
     private(set) var isSecure = false
     private(set) var themeColor: UIColor?
+    /// Its web view hasn't drawn anything yet: the loading backdrop shows in its place.
+    private(set) var awaitingFirstPaint = false
     /// The colour along the top of the page as it's drawn, for the strip under the status bar
     /// . Not `themeColor`: sites declare one that often isn't their page's (Google's
     /// is black over a grey page).
@@ -78,6 +80,7 @@ final class WebTab: Identifiable {
         _ = unloads
         if let loadedWebView { return loadedWebView }
         let view = makeWebView(configuration: WebEngine.makeConfiguration(store: browser?.dataStore(for: self) ?? .default()))
+        awaitingFirstPaint = pendingState != nil || pendingURL != nil
         if let pendingState {
             view.interactionState = pendingState
         } else if let pendingURL {
@@ -98,6 +101,7 @@ final class WebTab: Identifiable {
         observations = []
         view.stopLoading()
         loadedWebView = nil
+        awaitingFirstPaint = false
         handler = nil
         isLoading = false
         unloads += 1
@@ -325,7 +329,30 @@ final class WebTab: Identifiable {
         failure = nil
     }
 
+    /// Asks the page, once, to say when it has drawn. (WebKit's own way of telling is private.)
+    private func watchFirstPaint(_ view: WKWebView) {
+        guard awaitingFirstPaint else { return }
+        Task { [weak self] in
+            _ = try? await view.callAsyncJavaScript("""
+                await new Promise(done => {
+                    const drawn = 'first-contentful-paint';
+                    if (performance.getEntriesByName(drawn).length) return done();
+                    new PerformanceObserver((list, observer) => {
+                        if (list.getEntriesByName(drawn).length) { observer.disconnect(); done(); }
+                    }).observe({ type: 'paint', buffered: true });
+                });
+                """, contentWorld: WebEngine.scriptWorld)
+            self?.awaitingFirstPaint = false
+        }
+        // Some pages never draw "content" (a bare canvas).
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(3))
+            self?.awaitingFirstPaint = false
+        }
+    }
+
     fileprivate func committed(_ view: WKWebView) {
+        watchFirstPaint(view)
         url = view.url
         failure = nil
         applyZoom()
@@ -343,6 +370,7 @@ final class WebTab: Identifiable {
     }
 
     fileprivate func finished(_ view: WKWebView) {
+        awaitingFirstPaint = false
         view.scrollView.refreshControl?.endRefreshing()
         favicons.learn(from: view)
         sampleTopColor()
@@ -353,6 +381,7 @@ final class WebTab: Identifiable {
 
     fileprivate func failed(_ error: Error, _ view: WKWebView) {
         view.scrollView.refreshControl?.endRefreshing()
+        awaitingFirstPaint = false
         let error = error as NSError
         // Stopped, or replaced by another load: nothing went wrong.
         if error.domain == NSURLErrorDomain && error.code == NSURLErrorCancelled { return }
