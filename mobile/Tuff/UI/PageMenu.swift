@@ -85,13 +85,17 @@ struct NavigationRow: View {
             if let tab = browser.selectedTab {
                 roundButton("chevron.left", label: "Back", enabled: tab.canGoBack) { tab.loadedWebView?.goBack() }
                 roundButton("chevron.right", label: "Forward", enabled: tab.canGoForward) { tab.loadedWebView?.goForward() }
-                Button {
-                    Haptics.tap()
-                    browser.editAddress()
-                } label: { pageLabel(tab) }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Address, \(tab.url?.absoluteString ?? "")")
-                    .accessibilityHint("Edit")
+                HStack(spacing: 0) {
+                    lock(tab)
+                    Button {
+                        Haptics.tap()
+                        browser.editAddress()
+                    } label: { pageLabel(tab) }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Address, \(tab.url?.absoluteString ?? "")")
+                        .accessibilityHint("Edit")
+                }
+                .frame(maxWidth: .infinity)
                 roundButton(justCopied ? "checkmark" : "link", label: "Copy Link", enabled: tab.url != nil,
                             haptic: Haptics.success) {
                     UIPasteboard.general.url = tab.url
@@ -115,18 +119,32 @@ struct NavigationRow: View {
 
     /// The search on a results page, the site anywhere else.
     private func pageLabel(_ tab: WebTab) -> some View {
-        HStack(spacing: 5) {
-            if tab.isSecure {
-                Image(systemName: "lock.fill")
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(PanelInk.icon)
+        Text(tab.url.map { SuggestionList.searchQuery(in: $0) ?? $0.displayHost } ?? tab.displayTitle)
+            .font(.system(size: 16, weight: .medium))
+            .lineLimit(1)
+            .frame(minHeight: 44)
+            .padding(.trailing, 10)
+            .contentShape(Rectangle())
+    }
+
+    /// Opens what there is to know about the site (`SiteInfo`).
+    @ViewBuilder
+    private func lock(_ tab: WebTab) -> some View {
+        if let url = tab.url, url.scheme?.hasPrefix("http") == true {
+            Button {
+                Haptics.tap()
+                browser.closePanel()
+                browser.siteInfoTab = tab
+            } label: {
+                Image(systemName: tab.isSecure ? "lock.fill" : "lock.open.fill")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(tab.isSecure ? AnyShapeStyle(PanelInk.icon) : AnyShapeStyle(.orange))
+                    .frame(width: 32, height: 44)
+                    .contentShape(Rectangle())
             }
-            Text(tab.url.map { SuggestionList.searchQuery(in: $0) ?? $0.displayHost } ?? tab.displayTitle)
-                .font(.system(size: 16, weight: .medium))
-                .lineLimit(1)
+            .buttonStyle(PressScale())
+            .accessibilityLabel(tab.isSecure ? "Secure. Site information" : "Not secure. Site information")
         }
-        .frame(maxWidth: .infinity, minHeight: 44)
-        .contentShape(Rectangle())
     }
 
     private func roundButton(_ symbol: String, label: String, enabled: Bool,

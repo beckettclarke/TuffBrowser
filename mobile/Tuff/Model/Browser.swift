@@ -41,6 +41,8 @@ final class Browser {
     /// Tabs closed for being left unviewed, oldest first (`TabArchive`).
     var archivedTabs: [ArchivedTab] = []
     var showsArchive = false
+    /// The tab whose site's information is open.
+    var siteInfoTab: WebTab?
     /// The space the editor is open for.
     var editedSpace: SpaceDraft?
     /// The showing space's tab.

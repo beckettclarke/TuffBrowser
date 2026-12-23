@@ -45,6 +45,9 @@ struct RootView: View {
         .sheet(item: Bindable(browser).editedSpace) { draft in
             SpaceEditor(draft: draft).environment(browser)
         }
+        .sheet(item: Bindable(browser).siteInfoTab) { tab in
+            if let url = tab.url { SiteInfo(tab: tab, url: url) }
+        }
         .sheet(isPresented: Bindable(browser).showsArchive) { ArchiveView().environment(browser) }
         .onGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.top } action: { statusBarHeight = $0 }
         .onChange(of: browser.selectedTab?.topColor) { _, color in
