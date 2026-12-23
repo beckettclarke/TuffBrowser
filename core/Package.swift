@@ -8,13 +8,14 @@ import PackageDescription
 #if os(Windows) || os(Linux)
 /// Apple's modules the shared code imports, each a small stand-in with the same names (Sources/Shims). Not CommonCrypto's name:
 /// swift-crypto looks for that one, and would take the stand-in, which is made from swift-crypto, for the real thing.
-let shims = ["CryptoKit", "TuffCommonCrypto", "Security", "WebKit", "CloudKit"]
+let shims = ["CryptoKit", "TuffCommonCrypto", "Security", "WebKit", "CloudKit", "SQLite3"]
 let shimTargets: [Target] = [
     .target(name: "CryptoKit", dependencies: [.product(name: "Crypto", package: "swift-crypto")], path: "Sources/Shims/CryptoKit"),
     .target(name: "TuffCommonCrypto", dependencies: [.product(name: "_CryptoExtras", package: "swift-crypto")], path: "Sources/Shims/TuffCommonCrypto"),
     .target(name: "Security", path: "Sources/Shims/Security"),
     .target(name: "WebKit", path: "Sources/Shims/WebKit"),
     .target(name: "CloudKit", path: "Sources/Shims/CloudKit"),
+    .systemLibrary(name: "SQLite3", path: "Sources/Shims/SQLite3"),
 ]
 let packages: [Package.Dependency] = [.package(url: "https://github.com/apple/swift-crypto.git", from: "3.10.0")]
 /// Not on Windows yet: they need Apple's Network framework and POSIX files (windows/PLAN.md, phase 7).

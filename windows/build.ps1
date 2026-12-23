@@ -21,7 +21,8 @@ function Check($what) { if ($LASTEXITCODE -ne 0) { throw "$what failed." } }
 
 # The core reaches the shared Swift code through links. Git writes them as small text files unless it may make links
 # (Developer Mode and core.symlinks), so those become folder junctions, which need no permission, and Git is told not to mind.
-foreach ($link in @(@("core\Sources\Tuff\Shared", "shared\TuffKit"), @("core\Sources\Tuff\TorrentEngine", "desktop\TuffBrowser\Downloads\Engine"))) {
+foreach ($link in @(@("core\Sources\Tuff\Shared", "shared\TuffKit"), @("core\Sources\Tuff\TorrentEngine", "desktop\TuffBrowser\Downloads\Engine"),
+    @("core\Sources\Tuff\Import", "desktop\TuffBrowser\Import"))) {
     $path = Join-Path $root $link[0]
     if (Test-Path $path -PathType Leaf) {
         Remove-Item $path -Force

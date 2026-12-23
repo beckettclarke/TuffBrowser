@@ -1,0 +1,6 @@
+// Windows has SQLite of its own, which apps may use: winsqlite3.dll.
+module SQLite3 [system] {
+    header "shim.h"
+    link "winsqlite3"
+    export *
+}
