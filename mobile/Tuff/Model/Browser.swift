@@ -60,6 +60,8 @@ final class Browser {
     var settingsPath: [SettingsPage] = []
     /// A line shown for a moment (`tell`).
     private(set) var notice: Notice?
+    /// The search panel is to listen as it opens.
+    var voiceAsked = false
     /// The tab whose site's information is open.
     var siteInfoTab: WebTab?
     /// The space the editor is open for.
@@ -168,6 +170,9 @@ final class Browser {
         // Tuff was here before there was a welcome screen.
         if !allTabs.isEmpty { settings.welcomed = true }
         if settings.welcomed { openSearch() } else { showsWelcome = true }
+        Arrivals.receiver = { [weak self] in self?.receive($0) }
+        if let arrival = Arrivals.take() { receive(arrival) }
+        WidgetSites.update(self)
         historyChanged()
     }
 
@@ -234,6 +239,7 @@ final class Browser {
     private func saveSpaces() {
         guard launched else { return }
         SpacesFile(profiles: profiles, spaces: spaces).save()
+        WidgetSites.update(self)
         Sync.sessionSaved(sidebarChanged: true)
     }
 
@@ -257,6 +263,8 @@ final class Browser {
         SiteOptions.shared.save()
         HistoryStore.shared.saveNow()
         BookmarkStore.shared.saveNow()
+        // Another space may be showing by now, or its icons have come.
+        WidgetSites.update(self)
     }
 
     /// The app is being left, maybe for good: the showing page's picture is taken as it is now. iOS is asked
@@ -985,6 +993,11 @@ final class Browser {
     func submit(_ text: String, mode: SearchMode) {
         guard let url = destination(for: text, mode: mode) else { return }
         open(url)
+    }
+
+    /// Searches for `text` (or goes there, if it's an address) in a new tab, on screen whatever was.
+    func search(for text: String) {
+        if let url = destination(for: text, mode: .engine) { showPage(url) }
     }
 
     /// Opens `url` from the search panel (a suggestion, say) and closes it: in the tab whose address

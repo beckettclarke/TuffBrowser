@@ -15,6 +15,11 @@ settings:
     DEAD_CODE_STRIPPING: YES
     DEVELOPMENT_TEAM: QPRA5J4957
     CODE_SIGN_STYLE: Automatic
+    TUFF_SCHEME: tuff
+  configs:
+    Debug:
+      # Its own, to live beside a released Tuff.
+      TUFF_SCHEME: tuff-debug
 
 targets:
   Tuff:
@@ -23,11 +28,14 @@ targets:
     sources:
       - path: Tuff
       - path: SharedVault.swift
+      - path: Outside
       # Code and resources shared with the desktop app (see AGENTS.md).
       - path: ../shared/TuffKit
       - path: ../shared/Resources
     dependencies:
       - target: TuffAutoFill
+      - target: TuffWidgets
+      - target: TuffAction
     scheme:
       testTargets:
         - TuffTests
@@ -40,6 +48,13 @@ targets:
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         CFBundleIconName: AppIcon
         LSRequiresIPhoneOS: true
+        # Links to Tuff itself (`Arrival`).
+        TuffScheme: $(TUFF_SCHEME)
+        TuffWidgetGroup: $(AppIdentifierPrefix)ca.beckettclarke.TuffBrowser.widgets
+        CFBundleURLTypes:
+          - CFBundleURLName: $(PRODUCT_BUNDLE_IDENTIFIER)
+            CFBundleTypeRole: Viewer
+            CFBundleURLSchemes: [$(TUFF_SCHEME)]
         UILaunchScreen: {}
         # Animations at the screen's full rate (120 Hz on ProMotion iPhones); without it, 60.
         CADisableMinimumFrameDurationOnPhone: true
@@ -82,7 +97,7 @@ targets:
         com.apple.developer.icloud-container-environment: Production
         aps-environment: development
         # Shared with the Mac app: the passwords key, by iCloud Keychain (`CloudPasswordsKey`).
-        keychain-access-groups: [$(AppIdentifierPrefix)ca.beckettclarke.TuffBrowser.shared]
+        keychain-access-groups: [$(AppIdentifierPrefix)ca.beckettclarke.TuffBrowser.shared, $(AppIdentifierPrefix)ca.beckettclarke.TuffBrowser.widgets]
         com.apple.security.application-groups: [group.ca.beckettclarke.TuffBrowser]
         com.apple.developer.authentication-services.autofill-credential-provider: true
     settings:
@@ -142,6 +157,73 @@ targets:
       configs:
         Debug:
           PRODUCT_BUNDLE_IDENTIFIER: ca.beckettclarke.TuffBrowser.debug$(TUFF_ID_SUFFIX).autofill
+          SWIFT_OPTIMIZATION_LEVEL: -Onone
+
+  # The Home Screen, Lock Screen and Control Center.
+  TuffWidgets:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: Widgets
+      - path: Outside
+      - path: SharedVault.swift
+      - path: Tuff/UI/LogoMark.swift
+    info:
+      path: Widgets/Info.plist
+      properties:
+        CFBundleDisplayName: Tuff
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        TuffScheme: $(TUFF_SCHEME)
+        TuffWidgetGroup: $(AppIdentifierPrefix)ca.beckettclarke.TuffBrowser.widgets
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
+    entitlements:
+      path: Widgets/Widgets.entitlements
+      properties:
+        # The favourites Tuff leaves for them (`WidgetSite`).
+        keychain-access-groups: [$(AppIdentifierPrefix)ca.beckettclarke.TuffBrowser.widgets]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: ca.beckettclarke.TuffBrowser.widgets
+        TARGETED_DEVICE_FAMILY: "1,2"
+        GENERATE_INFOPLIST_FILE: NO
+      configs:
+        Debug:
+          PRODUCT_BUNDLE_IDENTIFIER: ca.beckettclarke.TuffBrowser.debug$(TUFF_ID_SUFFIX).widgets
+          SWIFT_OPTIMIZATION_LEVEL: -Onone
+
+  # "Open in Tuff" in the share sheet.
+  TuffAction:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: Action
+      - path: Outside/Arrivals.swift
+    info:
+      path: Action/Info.plist
+      properties:
+        CFBundleDisplayName: Open in Tuff
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        TuffScheme: $(TUFF_SCHEME)
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.ui-services
+          NSExtensionPrincipalClass: ActionController
+          NSExtensionAttributes:
+            NSExtensionActivationRule:
+              NSExtensionActivationSupportsWebURLWithMaxCount: 1
+              NSExtensionActivationSupportsWebPageWithMaxCount: 1
+              NSExtensionActivationSupportsText: true
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: ca.beckettclarke.TuffBrowser.action
+        TARGETED_DEVICE_FAMILY: "1,2"
+        GENERATE_INFOPLIST_FILE: NO
+        ASSETCATALOG_COMPILER_APPICON_NAME: ActionIcon
+      configs:
+        Debug:
+          PRODUCT_BUNDLE_IDENTIFIER: ca.beckettclarke.TuffBrowser.debug$(TUFF_ID_SUFFIX).action
           SWIFT_OPTIMIZATION_LEVEL: -Onone
 
   TuffTests:

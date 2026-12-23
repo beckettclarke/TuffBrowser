@@ -115,6 +115,15 @@ struct SearchField: View {
         .padding(.leading, Self.textInset)
         .padding(.trailing, 15)
         .frame(height: Self.height)
+        .onChange(of: browser.voiceAsked, initial: true) { _, asked in
+            guard asked else { return }
+            browser.voiceAsked = false
+            Task {
+                // Once the panel is up, and has started a new search.
+                try? await Task.sleep(for: .seconds(0.6))
+                if !model.voice.isListening { listen() }
+            }
+        }
         .onChange(of: model.typed) { _, new in model.suggestions.update(for: new, browser: browser) }
         .onChange(of: browser.isIncognito) { model.incognitoChanged(browser: browser) }
         .onChange(of: browser.recentSearches) {

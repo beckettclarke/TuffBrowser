@@ -49,6 +49,12 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         window.rootViewController = RootController(browser: browser)
         window.makeKeyAndVisible()
         self.window = window
+        self.scene(scene, openURLContexts: options.urlContexts)
+    }
+
+    /// Links to Tuff: from its widgets and its share action, or another app.
+    func scene(_ scene: UIScene, openURLContexts contexts: Set<UIOpenURLContext>) {
+        if let arrival = contexts.lazy.compactMap({ Arrival(link: $0.url) }).first { Arrivals.send(arrival) }
     }
 
     /// On the way out, or only to the app switcher, from where the app may be closed.

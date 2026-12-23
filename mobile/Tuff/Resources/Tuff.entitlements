@@ -23,6 +23,7 @@
 	<key>keychain-access-groups</key>
 	<array>
 		<string>$(AppIdentifierPrefix)ca.beckettclarke.TuffBrowser.shared</string>
+		<string>$(AppIdentifierPrefix)ca.beckettclarke.TuffBrowser.widgets</string>
 	</array>
 </dict>
 </plist>
