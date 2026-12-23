@@ -42,6 +42,7 @@ protocol VaultKeyBackend {
     func delete(kind: VaultKeyKind)
 }
 
+#if canImport(Darwin)
 /// Stores vault keys in the Keychain. On the Mac that's the login Keychain, bound by macOS code-signing ACLs to
 /// Tuff's Developer ID team and bundle identifier so signed updates read them silently while other apps cannot.
 final class KeychainVaultKeyBackend: VaultKeyBackend {
@@ -112,3 +113,4 @@ final class KeychainVaultKeyBackend: VaultKeyBackend {
         SecItemDelete(query as CFDictionary)
     }
 }
+#endif

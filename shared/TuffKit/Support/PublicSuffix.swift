@@ -16,8 +16,11 @@ enum PublicSuffix {
         var exception: Set<String> = []
     }
 
+    /// Where the list is when it isn't in an app's bundle (tuff-core on Windows). Set before the first use.
+    nonisolated(unsafe) static var listFile = ProcessInfo.processInfo.environment["TUFF_PUBLIC_SUFFIXES"].map { URL(fileURLWithPath: $0) }
+
     private static let rules: Rules = {
-        guard let url = Bundle.main.url(forResource: "public_suffix_list", withExtension: "dat")
+        guard let url = listFile ?? Bundle.main.url(forResource: "public_suffix_list", withExtension: "dat")
                 ?? Bundle(for: BundleToken.self).url(forResource: "public_suffix_list", withExtension: "dat"),
               let text = try? String(contentsOf: url, encoding: .utf8) else {
             NSLog("Tuff: the public suffix list is missing from the app bundle")

@@ -1381,6 +1381,8 @@ final class SyncManager {
 
     #if os(macOS)
     private static let platform = "Darwin"
+    #elseif os(Windows)
+    private static let platform = "WINNT"
     #else
     private static let platform = "iOS"
     #endif
