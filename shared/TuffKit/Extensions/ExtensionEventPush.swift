@@ -1,4 +1,3 @@
-import AppKit
 import WebKit
 
 /// Pushes native-API events (`history.onVisited`, `downloads.onCreated`, `notifications.onClicked`, …)
@@ -51,27 +50,8 @@ final class ExtensionEventPush {
         guard let events = savedSubscriptions[extensionID], !events.isEmpty else { return }
         subscriptions[extensionID, default: []].formUnion(events)
         for event in events {
-            startMonitorIfNeeded(event: event, extensionID: extensionID, context: context)
+            ExtensionEventHost.subscribed(to: event, extensionID: extensionID, context: context)
         }
-    }
-
-    private func startMonitorIfNeeded(event: String, extensionID: String, context: WKWebExtensionContext) {
-        if event == "idle.onStateChanged" { ExtensionSystem.shared.startIdleMonitoring() }
-        if event.hasPrefix("system.storage.") { ExtensionSystem.shared.startVolumeMonitoring() }
-        if event == "system.display.onDisplayChanged" { ExtensionSystem.shared.startDisplayMonitoring() }
-        if event.hasPrefix("captivePortal.") { ExtensionCaptivePortal.shared.startMonitoring() }
-        if event == "notifications.onPermissionLevelChanged" { ExtensionNotifications.shared.startPermissionMonitoring() }
-        if event == "menus.onShown" { ExtensionMenus.shared.startMonitoring() }
-        if event == "storage.managed.onChanged" {
-            ExtensionManagedStorage.shared.startMonitoring(extensionID: extensionID, manifest: context.webExtension.manifest)
-        }
-        if event == ExtensionDNR.debugEvent {
-            ExtensionDNR.shared.updateDebugMonitoring()
-        }
-        if event.hasPrefix("gcm.") || event.hasPrefix("instanceID.") {
-            ExtensionGCM.shared.startListeningIfNeeded()
-        }
-        if event.hasPrefix("bookmarks.") { _ = ExtensionBookmarks.shared }
     }
 
     private func relay(for extensionID: String) -> EventRelay? {
@@ -99,12 +79,12 @@ final class ExtensionEventPush {
             savedSubscriptions[extensionID, default: []].insert(event)
             persistSubscriptions()
         }
-        startMonitorIfNeeded(event: event, extensionID: extensionID, context: context)
+        ExtensionEventHost.subscribed(to: event, extensionID: extensionID, context: context)
         if relays[extensionID] == nil {
             let url = context.baseURL.appendingPathComponent(ExtensionCompat.eventRelayPage)
             relays[extensionID] = EventRelay(configuration: context.webViewConfiguration, url: url)
         }
-        if event == ExtensionDeclarativeContent.applyEvent { ExtensionDeclarativeContent.shared.listenerAdded(extensionID: extensionID) }
+        ExtensionEventHost.listenerAdded(for: event, extensionID: extensionID)
         if let waiting = held[extensionID]?.filter({ $0.event == event }), !waiting.isEmpty {
             held[extensionID]?.removeAll { $0.event == event }
             for item in waiting where allows(extensionID, event) { relays[extensionID]?.send(event: event, args: item.args, extra: item.extra) }
@@ -117,9 +97,7 @@ final class ExtensionEventPush {
             if savedSubscriptions[extensionID]?.isEmpty == true { savedSubscriptions.removeValue(forKey: extensionID) }
             persistSubscriptions()
         }
-        if event == ExtensionDNR.debugEvent {
-            ExtensionDNR.shared.updateDebugMonitoring()
-        }
+        ExtensionEventHost.unsubscribed(from: event)
     }
 
     /// Whether any extension listens for one of `events`, so the work of producing them can be skipped.
@@ -157,12 +135,10 @@ final class ExtensionEventPush {
     /// Extensions name tabs by WebKit's ids, which Tuff doesn't know, so the tabs are passed by
     /// their index in the window (`tabs`: field of the first argument → tab) and the shim fills
     /// in the matching ids. Incognito tabs never reach extensions.
-    func emit(_ event: String, details: [String: Any], tabs: [String: Tab], allowed: (WKWebExtensionContext) -> Bool = { _ in true }) {
-        guard tabs.values.allSatisfy({ $0.browser === BrowserState.shared && !($0.browser?.isPrivate ?? true) }) else { return }
-        let all = BrowserState.shared.allTabs
+    func emit(_ event: String, details: [String: Any], tabs: [String: any WKWebExtensionTab], allowed: (WKWebExtensionContext) -> Bool = { _ in true }) {
         var indexes: [String: Int] = [:]
         for (field, tab) in tabs {
-            guard let index = all.firstIndex(where: { $0 === tab }) else { return }
+            guard let index = ExtensionEventHost.index(of: tab) else { return }
             indexes[field] = index
         }
         for (id, events) in subscriptions where events.contains(event) {
@@ -174,9 +150,8 @@ final class ExtensionEventPush {
     /// Sends a tab event to one extension, if it listens; returns whether it was sent. The tab
     /// travels as in `emit(_:details:tabs:allowed:)`.
     @discardableResult
-    func emit(_ event: String, details: [String: Any], tab: Tab, to extensionID: String) -> Bool {
-        guard tab.browser === BrowserState.shared, !(tab.browser?.isPrivate ?? true),
-              let index = BrowserState.shared.allTabs.firstIndex(where: { $0 === tab }),
+    func emit(_ event: String, details: [String: Any], tab: any WKWebExtensionTab, to extensionID: String) -> Bool {
+        guard let index = ExtensionEventHost.index(of: tab),
               subscriptions[extensionID]?.contains(event) == true, allows(extensionID, event),
               let relay = relay(for: extensionID) else { return false }
         relay.send(event: event, args: [details], extra: ["tabs": ["tabId": index]])
@@ -186,15 +161,13 @@ final class ExtensionEventPush {
     /// Notifies extensions listening to `tabs.onUpdated` that a tab's `favIconUrl` resolved or
     /// changed. Only delivered to extensions permitted to see that tab's URL (`tabs` permission or
     /// host/activeTab access). Incognito tabs are never pushed.
-    func emitFavIconUpdated(_ tab: Tab, favIconURL: String) {
-        guard tab.browser === BrowserState.shared, !(tab.browser?.isPrivate ?? true) else { return }
+    func emitFavIconUpdated(_ tab: any WKWebExtensionTab, favIconURL: String) {
         let event = "tabs.onFavIconUpdated"
         let listening = listeners(for: event)
         guard !listening.isEmpty,
-              let index = BrowserState.shared.allTabs.firstIndex(where: { $0 === tab }),
-              let pageURL = tab.webView?.url ?? tab.url else { return }
+              let index = ExtensionEventHost.index(of: tab) else { return }
         for id in listening {
-            guard let context = ExtensionManager.shared.contexts[id],
+            guard let context = ExtensionManager.shared.contexts[id], let pageURL = tab.url?(for: context),
                   context.currentPermissions.contains(.tabs) || context.hasAccess(to: pageURL, in: tab) else { continue }
             relay(for: id)?.send(event: event, args: [favIconURL], extra: ["favIconTabIndex": index])
         }
@@ -275,9 +248,10 @@ private final class EventRelay: NSObject, WKNavigationDelegate {
         cancelIdleTimer()
         ready = false
         sending = false
-        let view = WKWebView(frame: NSRect(x: 0, y: 0, width: 10, height: 10), configuration: configuration)
+        let view = WKWebView(frame: CGRect(x: 0, y: 0, width: 10, height: 10), configuration: configuration)
         view.navigationDelegate = self
         webView = view
+        ExtensionManager.keepAwake(view)
         view.load(URLRequest(url: url))
         scheduleIdleTimer()
     }
@@ -353,6 +327,7 @@ private final class EventRelay: NSObject, WKNavigationDelegate {
         ready = false
         webView?.stopLoading()
         webView?.navigationDelegate = nil
+        webView?.removeFromSuperview()
         webView = nil
     }
 
@@ -371,6 +346,7 @@ private final class EventRelay: NSObject, WKNavigationDelegate {
         pending.removeAll()
         webView?.stopLoading()
         webView?.navigationDelegate = nil
+        webView?.removeFromSuperview()
         webView = nil
     }
 

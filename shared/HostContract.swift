@@ -117,10 +117,30 @@ struct Prompt {
 final class ExtensionManager: ExtensionPackages {
     static let shared = ExtensionManager()
     let records: [ExtensionRecord] = []
+    let contexts: [String: WKWebExtensionContext] = [:]
+    /// The running extension an extension page belongs to.
+    func context(forPage url: URL?) -> WKWebExtensionContext? { nil }
+    /// The extension's background may be waiting for the first page to load.
+    func ensureBackgroundLoaded(_ id: String) {}
+    func restartAfterFailedWorker(id: String) {}
+    func trace(_ message: @autoclosure () -> String) {}
+    /// A context's configuration, as a web view of the app's own can take it.
+    static func extensionPageConfiguration(_ base: WKWebViewConfiguration, store: WKWebsiteDataStore? = nil) -> WKWebViewConfiguration { base }
+    /// Whatever a page nobody sees needs to go on running.
+    static func keepAwake(_ hidden: WKWebView) {}
     func record(store: String, id: String) -> ExtensionRecord? { nil }
     /// Installs, asking first, and says whether it's installed now.
     @MainActor func installNow(_ source: InstallSource, confirm: Bool = true) async -> Bool { false }
     /// Asks, then removes. Whether it was removed.
     @MainActor func confirmUninstall(id: String) async -> Bool { false }
     func setEnabled(_ enabled: Bool, id: String) {}
+}
+
+/// What the app does as extensions listen to events Tuff sends them (each app's Extensions/ExtensionEventHost.swift).
+enum ExtensionEventHost {
+    static func subscribed(to event: String, extensionID: String, context: WKWebExtensionContext) {}
+    static func listenerAdded(for event: String, extensionID: String) {}
+    static func unsubscribed(from event: String) {}
+    /// The tab's place in the main window; nil for one extensions aren't told of.
+    static func index(of tab: any WKWebExtensionTab) -> Int? { nil }
 }

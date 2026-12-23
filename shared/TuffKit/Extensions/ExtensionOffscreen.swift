@@ -1,4 +1,3 @@
-import AppKit
 import WebKit
 
 /// Native `chrome.offscreen` (Manifest V3): a hidden page of the extension that stays alive so the
@@ -76,9 +75,10 @@ private final class OffscreenDocument: NSObject, WKNavigationDelegate {
             outcome = .some(NSError(domain: "Tuff.Offscreen", code: 1, userInfo: [NSLocalizedDescriptionKey: "The offscreen document could not be created."]))
             return
         }
-        let view = WKWebView(frame: NSRect(x: 0, y: 0, width: 10, height: 10), configuration: configuration)
+        let view = WKWebView(frame: CGRect(x: 0, y: 0, width: 10, height: 10), configuration: configuration)
         view.navigationDelegate = self
         webView = view
+        ExtensionManager.keepAwake(view)
         view.load(URLRequest(url: url))
     }
 
@@ -101,6 +101,7 @@ private final class OffscreenDocument: NSObject, WKNavigationDelegate {
     func tearDown() {
         webView?.stopLoading()
         webView?.navigationDelegate = nil
+        webView?.removeFromSuperview()
         webView = nil
         settle(NSError(domain: "Tuff.Offscreen", code: 1, userInfo: [NSLocalizedDescriptionKey: "The offscreen document was closed."]))
     }

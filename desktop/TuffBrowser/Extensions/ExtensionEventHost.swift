@@ -1,0 +1,39 @@
+import WebKit
+
+/// What the app does around `ExtensionEventPush`: it starts watching for what an extension begins to listen to.
+enum ExtensionEventHost {
+    static func subscribed(to event: String, extensionID: String, context: WKWebExtensionContext) {
+        if event == "idle.onStateChanged" { ExtensionSystem.shared.startIdleMonitoring() }
+        if event.hasPrefix("system.storage.") { ExtensionSystem.shared.startVolumeMonitoring() }
+        if event == "system.display.onDisplayChanged" { ExtensionSystem.shared.startDisplayMonitoring() }
+        if event.hasPrefix("captivePortal.") { ExtensionCaptivePortal.shared.startMonitoring() }
+        if event == "notifications.onPermissionLevelChanged" { ExtensionNotifications.shared.startPermissionMonitoring() }
+        if event == "menus.onShown" { ExtensionMenus.shared.startMonitoring() }
+        if event == "storage.managed.onChanged" {
+            ExtensionManagedStorage.shared.startMonitoring(extensionID: extensionID, manifest: context.webExtension.manifest)
+        }
+        if event == ExtensionDNR.debugEvent {
+            ExtensionDNR.shared.updateDebugMonitoring()
+        }
+        if event.hasPrefix("gcm.") || event.hasPrefix("instanceID.") {
+            ExtensionGCM.shared.startListeningIfNeeded()
+        }
+        if event.hasPrefix("bookmarks.") { _ = ExtensionBookmarks.shared }
+    }
+
+    /// The extension's relay is up, and it's about to get what was held for it.
+    static func listenerAdded(for event: String, extensionID: String) {
+        if event == ExtensionDeclarativeContent.applyEvent { ExtensionDeclarativeContent.shared.listenerAdded(extensionID: extensionID) }
+    }
+
+    static func unsubscribed(from event: String) {
+        if event == ExtensionDNR.debugEvent { ExtensionDNR.shared.updateDebugMonitoring() }
+    }
+
+    /// The tab's place in the main window, which is how the shim is told of tabs. Nil for any other window's: an
+    /// Incognito tab never reaches an extension this way.
+    static func index(of tab: any WKWebExtensionTab) -> Int? {
+        guard let tab = tab as? Tab, tab.browser === BrowserState.shared, !(tab.browser?.isPrivate ?? true) else { return nil }
+        return BrowserState.shared.allTabs.firstIndex { $0 === tab }
+    }
+}
