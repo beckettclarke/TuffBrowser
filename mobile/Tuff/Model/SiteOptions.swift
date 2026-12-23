@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import UIKit
 
 /// What the user chose for one site: its zoom, whether it gets the desktop version, what's blocked on it and
 /// what it may use. Kept per host (without "www."), in `site-options.json`.
@@ -19,6 +20,8 @@ final class SiteOptions {
         var isEmpty: Bool { self == Entry() }
     }
 
+    /// iPads get sites' desktop versions, as in Safari.
+    static let desktopByDefault = UIDevice.current.userInterfaceIdiom == .pad
     static let zoomSteps: [Double] = [0.5, 0.75, 0.85, 1, 1.15, 1.25, 1.5, 1.75, 2, 2.5, 3]
 
     private(set) var entries: [String: Entry]
@@ -47,7 +50,7 @@ final class SiteOptions {
     }
 
     func wantsDesktop(_ url: URL?) -> Bool {
-        Self.key(for: url).flatMap { entries[$0]?.desktop } ?? false
+        Self.key(for: url).flatMap { entries[$0]?.desktop } ?? Self.desktopByDefault
     }
 
     /// The next zoom step in or out from the site's current one.
@@ -62,7 +65,7 @@ final class SiteOptions {
     func resetZoom(for url: URL?) { update(url) { $0.zoom = nil } }
 
     func setDesktop(_ on: Bool, for url: URL?) {
-        update(url) { $0.desktop = on ? true : nil }
+        update(url) { $0.desktop = on == Self.desktopByDefault ? nil : on }
     }
 
     func blocks(_ kind: Blocking, on url: URL?) -> Bool {

@@ -181,13 +181,13 @@ final class SiteOptionsTests: XCTestCase {
         XCTAssertEqual(options.zoom(for: page), 1)
         XCTAssertEqual(options.stepZoom(for: page, in: true), 1.15)
         XCTAssertEqual(options.stepZoom(for: page, in: true), 1.25)
-        options.setDesktop(true, for: page)
+        options.setDesktop(!SiteOptions.desktopByDefault, for: page)
         options.save()
 
         let again = SiteOptions(file: file)
         XCTAssertEqual(again.zoom(for: URL(string: "https://example.com/b")!), 1.25, "www. is the same site")
-        XCTAssertTrue(again.wantsDesktop(page))
-        XCTAssertFalse(again.wantsDesktop(URL(string: "https://other.example")!))
+        XCTAssertNotEqual(again.wantsDesktop(page), SiteOptions.desktopByDefault)
+        XCTAssertEqual(again.wantsDesktop(URL(string: "https://other.example")!), SiteOptions.desktopByDefault)
     }
 
     func testBackToNormalLeavesNothingStored() {

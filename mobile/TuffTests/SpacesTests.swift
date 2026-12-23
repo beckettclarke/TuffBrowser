@@ -189,8 +189,8 @@ final class SpacesTests: XCTestCase {
         let store = browser.dataStore(for: secret)
         XCTAssertFalse(store.isPersistent)
         XCTAssertTrue(browser.dataStore(for: secret) === store)
-        secret.siteOptions.setDesktop(true, for: secret.url)
-        XCTAssertFalse(SiteOptions.shared.wantsDesktop(secret.url))
+        secret.siteOptions.setDesktop(!SiteOptions.desktopByDefault, for: secret.url)
+        XCTAssertEqual(SiteOptions.shared.wantsDesktop(secret.url), SiteOptions.desktopByDefault)
 
         let session = browser.sessionFile
         XCTAssertEqual(session.tabs.map(\.id), [a.id])
@@ -206,7 +206,7 @@ final class SpacesTests: XCTestCase {
         browser.close(secret)
         let next = browser.newTab(url: nil)
         XCTAssertFalse(browser.dataStore(for: next) === store, "a new session starts clean")
-        XCTAssertFalse(next.siteOptions.wantsDesktop(secret.url))
+        XCTAssertEqual(next.siteOptions.wantsDesktop(secret.url), SiteOptions.desktopByDefault)
     }
 
     func testIdleTabsAreArchivedAndComeBack() {

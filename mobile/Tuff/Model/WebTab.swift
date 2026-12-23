@@ -539,7 +539,7 @@ private final class WebTabHandler: NSObject, WKNavigationDelegate, WKUIDelegate 
         lastCleaned = nil
         goingElsewhere = true
         let options = tab?.siteOptions ?? .shared
-        preferences.preferredContentMode = options.wantsDesktop(url) ? .desktop : .recommended
+        preferences.preferredContentMode = options.wantsDesktop(url) ? .desktop : .mobile
         let policy = HTTPSUpgrade.policy(for: url, incognito: tab?.isPrivate ?? false,
                                          upgrades: settings.upgradeToHTTPS, only: settings.httpsOnly)
         preferences.preferredHTTPSNavigationPolicy = policy
