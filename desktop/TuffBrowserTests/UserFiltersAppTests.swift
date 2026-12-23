@@ -2,6 +2,20 @@ import WebKit
 import XCTest
 @testable import Tuff
 
+/// Waits for a page and counts what WebKit reports its rule lists blocked (the private
+/// `_webView:contentRuleListWithIdentifier:performedAction:forURL:`, as `Tab` uses it).
+final class BlockCounter: NSObject, WKNavigationDelegate {
+    var loaded: XCTestExpectation?
+    private(set) var blocked: [String] = []
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { loaded?.fulfill() }
+
+    @objc(_webView:contentRuleListWithIdentifier:performedAction:forURL:)
+    func webView(_ webView: WKWebView, contentRuleListWithIdentifier identifier: String, performedAction action: NSObject, forURL url: URL) {
+        if (action.value(forKey: "blockedLoad") as? Bool) == true { blocked.append(url.absoluteString) }
+    }
+}
+
 /// The user filter tests that need the Mac app itself. The rest also run on tuff-core (core/Tests).
 final class UserFiltersAppTests: XCTestCase {
     func testAWebPageIsNotTakenForAFilterList() {

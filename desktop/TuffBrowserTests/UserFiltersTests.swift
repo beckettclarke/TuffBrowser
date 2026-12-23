@@ -1,20 +1,5 @@
-import WebKit
 import XCTest
 @testable import Tuff
-
-/// Waits for a page and counts what WebKit reports its rule lists blocked (the private
-/// `_webView:contentRuleListWithIdentifier:performedAction:forURL:`, as `Tab` uses it).
-final class BlockCounter: NSObject, WKNavigationDelegate {
-    var loaded: XCTestExpectation?
-    private(set) var blocked: [String] = []
-
-    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { loaded?.fulfill() }
-
-    @objc(_webView:contentRuleListWithIdentifier:performedAction:forURL:)
-    func webView(_ webView: WKWebView, contentRuleListWithIdentifier identifier: String, performedAction action: NSObject, forURL url: URL) {
-        if (action.value(forKey: "blockedLoad") as? Bool) == true { blocked.append(url.absoluteString) }
-    }
-}
 
 /// The user's own filter rules (`UserFilters`): what isn't understood is said so, and their
 /// exceptions undo the built-in lists' rules in WebKit itself, although each list is run on its own.
