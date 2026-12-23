@@ -595,14 +595,16 @@ final class TabSwitcherController: UIViewController {
     private let shelfTop: CGFloat = 38, shelfFoot: CGFloat = 32
 
     private func placeShelf() {
-        let size = view.bounds.size, height = shelfHeight, bottom = size.height - cardsBottom
+        let size = view.bounds.size, height = shelfHeight
         // Further down than it need be, so that nothing shows under it if it's pulled past its height.
         shelf.frame = CGRect(x: 0, y: size.height - height * shelfProgress, width: size.width, height: height + 60)
         shelfHandle.frame = CGRect(x: size.width / 2 - 19, y: 9, width: 38, height: 5)
-        shelfWindow.frame = CGRect(x: 0, y: 0, width: size.width, height: max(1, height - bottom))
+        shelfWindow.frame = CGRect(x: 0, y: 0, width: size.width, height: max(1, height - (size.height - cardsBottom)))
         shelfScroller.frame = shelfWindow.bounds
         // Nothing shows behind the handle.
-        shelfFade.place(in: shelfWindow.bounds, clearTop: 20, top: shelfTop, bottom: shelfFoot)
+        // On its way up, nor behind the row of spaces and the buttons, which stay where they are.
+        let showing = CGRect(x: 0, y: 0, width: size.width, height: max(0, cardsBottom - shelf.frame.minY))
+        shelfFade.place(in: showing, clearTop: 20, top: shelfTop, bottom: shelfFoot)
         let content = shelfContentHeight
         shelfContent.frame = CGRect(x: 0, y: shelfTop, width: size.width, height: content)
         shelfScroller.contentSize = CGSize(width: size.width, height: shelfTop + content + shelfFoot)
@@ -850,15 +852,39 @@ final class SpringRun: NSObject {
 }
 
 /// A mask that lets less and less through towards the top and bottom.
+///
+/// Of three pieces, whose frames can be animated: the stops of one gradient would jump while its size moved.
 private final class EdgeFade: UIView {
-    override class var layerClass: AnyClass { CAGradientLayer.self }
+    private let top = Gradient(), middle = UIView(), bottom = Gradient()
 
-    /// Nothing for `clearTop`, all of it from `top` on, and nothing again at the end of the last `bottom` points.
-    func place(in bounds: CGRect, clearTop: CGFloat, top: CGFloat, bottom: CGFloat) {
+    private final class Gradient: UIView {
+        override class var layerClass: AnyClass { CAGradientLayer.self }
+
+        func set(_ colors: [UIColor], _ locations: [CGFloat]) {
+            guard let gradient = layer as? CAGradientLayer else { return }
+            gradient.colors = colors.map(\.cgColor)
+            gradient.locations = locations.map { NSNumber(value: $0) }
+        }
+    }
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        clipsToBounds = true
+        middle.backgroundColor = .black
+        [top, middle, bottom].forEach(addSubview)
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    /// Nothing for `clearTop`, all of it from `topEnd` on, and nothing again at the end of the last `foot` points.
+    func place(in bounds: CGRect, clearTop: CGFloat, top topEnd: CGFloat, bottom foot: CGFloat) {
         frame = bounds
-        guard let gradient = layer as? CAGradientLayer, bounds.height > top + bottom else { return }
-        gradient.colors = [UIColor.clear, .clear, .black, .black, .clear].map(\.cgColor)
-        gradient.locations = [0, clearTop, top, bounds.height - bottom, bounds.height].map { NSNumber(value: $0 / bounds.height) }
+        top.set([.clear, .clear, .black], [0, clearTop / topEnd, 1])
+        bottom.set([.black, .clear], [0, 1])
+        let end = max(topEnd, bounds.height - foot)
+        top.frame = CGRect(x: 0, y: 0, width: bounds.width, height: topEnd)
+        middle.frame = CGRect(x: 0, y: topEnd, width: bounds.width, height: end - topEnd)
+        bottom.frame = CGRect(x: 0, y: end, width: bounds.width, height: foot)
     }
 }
 
