@@ -5,6 +5,7 @@ import TuffCommonCrypto
 #endif
 import CryptoKit
 import Foundation
+import Security
 
 // The cryptography Firefox Sync needs: records are AES-256-CBC with an HMAC-SHA256 over the
 // ciphertext (`SyncKeyBundle`), requests to the storage server are signed with Hawk, and the
