@@ -1,4 +1,5 @@
 import Foundation
+import WebKit
 
 // What shared/TuffKit expects each app to provide. `make shared-check` type-checks the shared code
 // against this file alone, so code that leans on anything else in one app fails the check. The
@@ -26,4 +27,22 @@ enum HistoryHost {
     static func visited(_ entry: HistoryEntry) {}
     static func removed(_ urls: [String]) {}
     static func removedAll() {}
+}
+
+/// What the content blocker asks of the app (desktop: Web/ContentBlocker+Host.swift): its settings, and how a
+/// page script is made (for http and https pages only, in every frame, as the document starts).
+enum ContentBlockerHost {
+    static var blocksAds: Bool { true }
+    /// The app has a switch for trackers beside the one for ads, so their lists are compiled apart.
+    static var separatesTrackers: Bool { false }
+    static var blocksTrackers: Bool { true }
+    static var hidesCookieBanners: Bool { false }
+    /// Hosts with ads allowed on every tab (an app may instead say so tab by tab: `ContentBlocker.prepare`).
+    static var allowedSites: [String] { [] }
+    static var regionalLists: [String] { [] }
+    static var scriptWorld: WKContentWorld { .defaultClient }
+    static func makeScript(_ source: String, in world: WKContentWorld) -> WKUserScript {
+        WKUserScript(source: source, injectionTime: .atDocumentStart, forMainFrameOnly: false, in: world)
+    }
+    static func trace(_ message: String) {}
 }

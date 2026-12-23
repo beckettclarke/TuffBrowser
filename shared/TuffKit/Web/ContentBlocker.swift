@@ -106,7 +106,7 @@ final class ContentBlocker {
     }
 
     private var activeLists: [FilterList] {
-        Self.lists + (AppSettings.shared.mods.hideCookieBanners ? Self.cookieBannerLists : [])
+        Self.lists + (ContentBlockerHost.hidesCookieBanners ? Self.cookieBannerLists : [])
     }
 
     private static let refreshInterval: TimeInterval = 12 * 3600
@@ -128,16 +128,37 @@ final class ContentBlocker {
     /// The user's own rules and the regional lists, by slot (`user`, `region.<id>`): each is
     /// compiled on its own, so changing one doesn't rebuild the others.
     private var extra: [String: [WKContentRuleList]] = [:]
-    /// Every list a tab gets.
-    private var installed: [WKContentRuleList] { active + extra.keys.sorted().flatMap { extra[$0] ?? [] } }
+    /// Every list in use, for a tab with nothing allowed.
+    private var installed: [WKContentRuleList] { lists(ads: true, trackers: true) }
+
+    private func lists(ads: Bool, trackers: Bool) -> [WKContentRuleList] {
+        var lists: [WKContentRuleList] = []
+        if ads, ContentBlockerHost.blocksAds {
+            lists += active + extra.keys.sorted().filter { $0 != Self.trackersSlot }.flatMap { extra[$0] ?? [] }
+        }
+        if trackers, ContentBlockerHost.separatesTrackers, ContentBlockerHost.blocksTrackers { lists += extra[Self.trackersSlot] ?? [] }
+        return lists
+    }
+    /// The slot of the tracker lists, where the app has a switch of its own for them
+    /// (`ContentBlockerHost.separatesTrackers`); elsewhere they're among the built-in ones.
+    private static let trackersSlot = "trackers"
+    private static let trackerListIDs: Set<String> = ["easyprivacy", "ublock-privacy", "plowe"]
     private let advanced = AdvancedContentBlocker()
     private let controllers = NSHashTable<WKUserContentController>.weakObjects()
     /// Controllers whose tab is showing a site the user allowed ads on (lists taken out).
     private let skipped = NSHashTable<WKUserContentController>.weakObjects()
+    /// The same, for the tracker lists.
+    private let trackersSkipped = NSHashTable<WKUserContentController>.weakObjects()
+    /// The lists each tab has now.
+    private let given = NSMapTable<WKUserContentController, NSArray>.weakToStrongObjects()
     private var started = false
     private var building = false {
         didSet {
             guard !building else { return }
+            if let texts = pendingTrackers {
+                pendingTrackers = nil
+                Task.detached(priority: .utility) { await self.buildTrackers(from: texts) }
+            }
             if rebuildQueued {
                 rebuildQueued = false
                 DispatchQueue.main.async { [weak self] in self?.refreshIfNeeded(offline: true) }
@@ -148,11 +169,15 @@ final class ContentBlocker {
     }
     /// A rebuild asked for while one was under way (the user's exceptions changed).
     private var rebuildQueued = false
+    /// The tracker lists' text, to compile once the others are done: two at a time take twice the memory.
+    private var pendingTrackers: [String]?
     private var regionalBusy = false
     private var regionalQueued = false
     private var timer: Timer?
 
-    private var enabled: Bool { AppSettings.shared.privacy.blockAds }
+    private var enabled: Bool {
+        ContentBlockerHost.blocksAds || (ContentBlockerHost.separatesTrackers && ContentBlockerHost.blocksTrackers)
+    }
 
     private let folder: URL = {
         let url = Paths.appSupport.appendingPathComponent("ContentBlocker", isDirectory: true)
@@ -168,6 +193,7 @@ final class ContentBlocker {
     private var savedURL: URL { folder.appendingPathComponent("compiled.json") }
     private lazy var store: WKContentRuleListStore? = WKContentRuleListStore(url: folder.appendingPathComponent("Compiled", isDirectory: true))
     private var userRecordURL: URL { folder.appendingPathComponent("my-filters.json") }
+    private var trackersRecordURL: URL { folder.appendingPathComponent("trackers.json") }
     private var regionalRecordURL: URL { folder.appendingPathComponent("regional.json") }
     /// The built-in lists' generic hiding rules, to make the script again with regional lists' rules.
     private var mainRulesURL: URL { folder.appendingPathComponent("generic-rules.json") }
@@ -190,7 +216,16 @@ final class ContentBlocker {
         start()
         controllers.add(controller)
         advanced.attach(controller)
-        if enabled { installed.forEach(controller.add) }
+        give(controller)
+    }
+
+    /// Brings the lists a tab has in line with the ones it should have.
+    private func give(_ controller: WKUserContentController) {
+        let have = (given.object(forKey: controller) as? [WKContentRuleList]) ?? []
+        let want = lists(ads: !skipped.contains(controller), trackers: !trackersSkipped.contains(controller))
+        for list in have where !want.contains(where: { $0 === list }) { controller.remove(list) }
+        for list in want where !have.contains(where: { $0 === list }) { controller.add(list) }
+        given.setObject(want as NSArray, forKey: controller)
     }
 
     /// Before a frame inside a tab's page navigates (`AdvancedContentBlocker.prepareFrame`).
@@ -203,18 +238,16 @@ final class ContentBlocker {
         advanced.share(controller)
     }
 
-    /// Before a tab's main frame navigates: lists off on sites the user allowed ads on.
-    func prepare(_ controller: WKUserContentController, for url: URL) {
+    /// Before a tab's main frame navigates: lists off on sites the user allowed ads on. An app that keeps such
+    /// choices elsewhere (the iPhone app's `SiteOptions`) says what's allowed itself.
+    func prepare(_ controller: WKUserContentController, for url: URL, allowingAds: Bool? = nil, allowingTrackers: Bool = false) {
         guard enabled else { return }
-        advanced.prepare(controller, for: url)
-        let allowed = isAllowed(host: url.host)
-        if allowed, !skipped.contains(controller) {
-            installed.forEach(controller.remove)
-            skipped.add(controller)
-        } else if !allowed, skipped.contains(controller) {
-            installed.forEach(controller.add)
-            skipped.remove(controller)
-        }
+        let allowed = allowingAds ?? isAllowed(host: url.host)
+        advanced.prepare(controller, for: url, allowed: allowed)
+        guard allowed != skipped.contains(controller) || allowingTrackers != trackersSkipped.contains(controller) else { return }
+        if allowed { skipped.add(controller) } else { skipped.remove(controller) }
+        if allowingTrackers { trackersSkipped.add(controller) } else { trackersSkipped.remove(controller) }
+        give(controller)
     }
 
     func isSkipping(_ controller: WKUserContentController) -> Bool { skipped.contains(controller) }
@@ -223,6 +256,7 @@ final class ContentBlocker {
     /// site setting's.
     static func isOwnList(_ identifier: String) -> Bool {
         identifier.hasPrefix("tuff.blocker.") || identifier.hasPrefix("tuff.region.") || identifier.hasPrefix("tuff.user.")
+            || identifier.hasPrefix("tuff.trackers.")
     }
 
     #if DEBUG
@@ -236,12 +270,12 @@ final class ContentBlocker {
 
     private var cachedAllowlist: [String]?
     private var allowedHosts: Set<String> = []
-    private var lastEnabled: Bool?
+    private var lastOn: [Bool]?
     private var lastCookieBanners: Bool?
 
     func isAllowed(host: String?) -> Bool {
         guard var candidate = host?.lowercased(), !candidate.isEmpty else { return false }
-        let list = AppSettings.shared.privacy.adBlockAllowlist
+        let list = ContentBlockerHost.allowedSites
         if cachedAllowlist != list {
             cachedAllowlist = list
             allowedHosts = Set(list)
@@ -253,46 +287,24 @@ final class ContentBlocker {
         }
     }
 
-    /// Flips blocking for `host` (and its subdomains) and reloads the tab showing it.
-    func toggleAllowed(host: String, reloading tab: Tab?) {
-        let host = host.lowercased().replacingOccurrences(of: "^www\\.", with: "", options: .regularExpression)
-        var list = AppSettings.shared.privacy.adBlockAllowlist
-        if isAllowed(host: host) {
-            list.removeAll { host == $0 || host.hasSuffix("." + $0) }
-        } else {
-            list.append(host)
-        }
-        AppSettings.shared.privacy.adBlockAllowlist = list.sorted()
-        if let view = tab?.webView, let url = view.url {
-            prepare(view.configuration.userContentController, for: url)
-            view.reload()
-        }
-    }
-
     // MARK: On / off
 
     func settingsChanged() {
-        cachedAllowlist = AppSettings.shared.privacy.adBlockAllowlist
+        cachedAllowlist = ContentBlockerHost.allowedSites
         allowedHosts = Set(cachedAllowlist ?? [])
         advanced.settingsChanged()
-        let cookieBanners = AppSettings.shared.mods.hideCookieBanners
+        let cookieBanners = ContentBlockerHost.hidesCookieBanners
         let cookieBannersChanged = lastCookieBanners != nil && lastCookieBanners != cookieBanners
         lastCookieBanners = cookieBanners
-        if lastEnabled != enabled {
-            lastEnabled = enabled
-            if enabled {
-                for controller in controllers.allObjects where !skipped.contains(controller) {
-                    installed.forEach(controller.remove)
-                    installed.forEach(controller.add)
-                }
-                refreshIfNeeded(force: cookieBannersChanged)
-            } else {
-                for controller in controllers.allObjects { installed.forEach(controller.remove) }
-                skipped.removeAllObjects()
-            }
-        } else if cookieBannersChanged, enabled {
-            refreshIfNeeded(force: true)
+        let on = [ContentBlockerHost.blocksAds, ContentBlockerHost.blocksTrackers]
+        let switched = lastOn != on
+        lastOn = on
+        if !enabled {
+            skipped.removeAllObjects()
+            trackersSkipped.removeAllObjects()
         }
+        controllers.allObjects.forEach(give)
+        if enabled, switched || cookieBannersChanged { refreshIfNeeded(force: cookieBannersChanged) }
         if enabled, started { refreshRegional() }
     }
 
@@ -303,16 +315,9 @@ final class ContentBlocker {
     /// Makes a change to the lists in use and passes it on to every tab: the lists that went
     /// out come off, the new ones go on, and the rest stay as they are.
     private func replaceLists(_ change: () -> Void) {
-        let old = installed
         change()
-        let new = installed
         guard enabled else { return }
-        let removed = old.filter { list in !new.contains { $0 === list } }
-        let added = new.filter { list in !old.contains { $0 === list } }
-        for controller in controllers.allObjects where !skipped.contains(controller) {
-            removed.forEach(controller.remove)
-            added.forEach(controller.add)
-        }
+        controllers.allObjects.forEach(give)
     }
 
     // MARK: Startup and updates
@@ -321,7 +326,8 @@ final class ContentBlocker {
         let files = FileManager.default
         let legacy = Paths.appSupport.appendingPathComponent("ContentRuleLists", isDirectory: true)
         let compiled = folder.appendingPathComponent("Compiled", isDirectory: true)
-        let live = Set((saved?.identifiers ?? []) + (userRecord?.identifiers ?? []) + regionalRecords.values.flatMap(\.identifiers))
+        let live = Set((saved?.identifiers ?? []) + (userRecord?.identifiers ?? []) + regionalRecords.values.flatMap(\.identifiers)
+            + (trackersRecord?.identifiers ?? []))
         Self.cleanupQueue.async {
             try? files.removeItem(at: legacy)
             guard !live.isEmpty, let enumerator = files.enumerator(
@@ -330,7 +336,7 @@ final class ContentBlocker {
             for case let url as URL in enumerator {
                 guard (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true else { continue }
                 let name = url.lastPathComponent
-                let owned = ["tuff.blocker.", "tuff.ubo.", "tuff.user.", "tuff.region."].contains { name.hasPrefix($0) || name.hasPrefix("ContentRuleList-" + $0) }
+                let owned = ["tuff.blocker.", "tuff.ubo.", "tuff.user.", "tuff.region.", "tuff.trackers."].contains { name.hasPrefix($0) || name.hasPrefix("ContentRuleList-" + $0) }
                 guard owned else { continue }
                 let current = live.contains { name == $0 || name == "ContentRuleList-" + $0 || name.contains($0 + ".") }
                 if !current { try? files.removeItem(at: url) }
@@ -363,6 +369,7 @@ final class ContentBlocker {
         }
         startUserFilters()
         startRegional()
+        startTrackers()
         if let saved, let store {
             lookUp(saved.identifiers, in: store) { [weak self] lists in
                 guard let self else { return }
@@ -395,7 +402,8 @@ final class ContentBlocker {
             if offline { rebuildQueued = true }
             return
         }
-        let stale = force || active.isEmpty || saved.map {
+        let missing = active.isEmpty || (ContentBlockerHost.separatesTrackers && extra[Self.trackersSlot] == nil)
+        let stale = force || missing || saved.map {
             $0.fingerprint.isEmpty || $0.parserVersion != FilterListParser.version
                 || Date().timeIntervalSince($0.updated) > Self.refreshInterval
         } ?? true
@@ -414,14 +422,26 @@ final class ContentBlocker {
         Task.detached(priority: .utility) { [weak self] in
             guard let self else { return }
             async let advancedSources = Self.advancedSources(offline: offline)
-            var texts = await self.download(offline: offline)
+            let lists = await self.download(offline: offline)
+            var texts = lists.map(\.text), trackers: [String]?
+            if ContentBlockerHost.separatesTrackers {
+                // An exception in one list undoes blocks in any, but only within a compiled list: each part
+                // gets the other's.
+                let mine = lists.filter { Self.trackerListIDs.contains($0.id) }.map(\.text)
+                texts = lists.filter { !Self.trackerListIDs.contains($0.id) }.map(\.text)
+                if !mine.isEmpty {
+                    trackers = mine + [UserFilters.exceptionLines(of: (texts + [exceptions]).joined(separator: "\n"))]
+                    texts.append(UserFilters.exceptionLines(of: mine.joined(separator: "\n")))
+                }
+            }
             if !texts.isEmpty, !exceptions.isEmpty { texts.append(exceptions) }
-            let all = texts
+            let all = texts, trackerTexts = trackers
             let fingerprint = Self.fingerprint(all)
             if let sources = await advancedSources {
                 await MainActor.run { self.advanced.activate(sources) }
             }
             await MainActor.run {
+                self.pendingTrackers = trackerTexts
                 self.build(from: all, fingerprint: fingerprint, exceptions: UserFilters.exceptionsKey(exceptions), checked: checked)
             }
         }
@@ -432,16 +452,16 @@ final class ContentBlocker {
     }
 
     /// The lists' text, from the network when it can be had and the cached copy otherwise.
-    private func download(offline: Bool = false) async -> [String] {
-        var texts: [String] = []
+    private func download(offline: Bool = false) async -> [(id: String, text: String)] {
+        var texts: [(id: String, text: String)] = []
         let chosen = await MainActor.run { self.activeLists }
         for list in chosen {
             let file = listsFolder.appendingPathComponent(list.id + ".txt")
             if !offline, let text = await fetch(list.url, depth: 0) {
                 try? text.write(to: file, atomically: true, encoding: .utf8)
-                texts.append(text)
+                texts.append((list.id, text))
             } else if let cached = try? String(contentsOf: file, encoding: .utf8) {
-                texts.append(cached)
+                texts.append((list.id, cached))
             }
         }
         return texts
@@ -507,7 +527,7 @@ final class ContentBlocker {
                     guard let self else { return }
                     let seconds = String(format: "%.1f", Date().timeIntervalSince(started))
                     NSLog("Tuff: content blocker translated \(result.networkFilters) network and \(result.cosmeticFilters) cosmetic filters (\(result.skipped) skipped) into \(result.webkitRules) rules in \(result.lists.count) lists (\(seconds)s)")
-                    ExtensionManager.shared.trace("blocker: \(result.networkFilters) network + \(result.cosmeticFilters) cosmetic filters, \(result.skipped) skipped, \(result.webkitRules) rules in \(result.lists.count) lists (\(seconds)s)")
+                    ContentBlockerHost.trace("blocker: \(result.networkFilters) network + \(result.cosmeticFilters) cosmetic filters, \(result.skipped) skipped, \(result.webkitRules) rules in \(result.lists.count) lists (\(seconds)s)")
                     self.compile(result.lists, generic: generic, fingerprint: fingerprint, exceptions: exceptions, checked: checked, in: store)
                 }
             }
@@ -531,7 +551,7 @@ final class ContentBlocker {
                 self.building = false
                 let lists = compiled.compactMap { $0 }
                 let seconds = String(format: "%.1f", Date().timeIntervalSince(started))
-                ExtensionManager.shared.trace("blocker: compiled \(lists.count) of \(remaining.count) lists in \(seconds)s \(failures)")
+                ContentBlockerHost.trace("blocker: compiled \(lists.count) of \(remaining.count) lists in \(seconds)s \(failures)")
                 if !failures.isEmpty { NSLog("Tuff: some filter rules did not compile: \(failures)") }
                 guard !lists.isEmpty else { return }
                 let old = self.saved
@@ -590,6 +610,49 @@ final class ContentBlocker {
     }
 }
 
+// MARK: - Tracker lists, on a switch of their own
+
+extension ContentBlocker {
+    private var trackersRecord: RegionRecord? {
+        (try? Data(contentsOf: trackersRecordURL)).flatMap { try? JSONDecoder().decode(RegionRecord.self, from: $0) }
+    }
+
+    /// At launch: the tracker lists, as they were compiled.
+    private func startTrackers() {
+        guard ContentBlockerHost.separatesTrackers, let store, let record = trackersRecord else { return }
+        lookUpUserLists(record.identifiers, in: store) { [weak self] lists in
+            guard let self, let lists else { return }
+            self.replaceLists { self.extra[Self.trackersSlot] = lists }
+        }
+    }
+
+    /// Compiles the tracker lists, if they changed.
+    private func buildTrackers(from texts: [String]) async {
+        let hash = Self.fingerprint(texts)
+        let (old, store, current) = await MainActor.run {
+            let record = self.trackersRecord
+            return (record, self.store, record?.fingerprint == hash && self.extra[Self.trackersSlot] != nil)
+        }
+        guard !current, let store else { return }
+        await withCheckedContinuation { continuation in SelectorValidator.shared.prepare { continuation.resume() } }
+        let result = FilterListParser.parse(texts, scriptedGenericHiding: false) { SelectorValidator.shared.validSync($0) }
+        let prefix = "tuff.trackers.\(hash.prefix(12))."
+        guard let lists = await Self.compileAll(result.lists, prefix: prefix, in: store), !lists.isEmpty else {
+            NSLog("Tuff: the tracker lists didn’t compile; keeping the last ones")
+            return
+        }
+        let record = RegionRecord(fingerprint: hash, identifiers: lists.indices.map { prefix + String($0) }, updated: Date(), exceptions: "")
+        await MainActor.run {
+            if let data = try? JSONEncoder().encode(record) { try? data.write(to: self.trackersRecordURL, options: .atomic) }
+            self.replaceLists { self.extra[Self.trackersSlot] = lists }
+            for identifier in old?.identifiers ?? [] where !record.identifiers.contains(identifier) {
+                store.removeContentRuleList(forIdentifier: identifier) { _ in }
+            }
+            ContentBlockerHost.trace("blocker: trackers \(result.networkFilters) network filters in \(lists.count) lists")
+        }
+    }
+}
+
 // MARK: - Regional lists
 
 extension ContentBlocker {
@@ -613,7 +676,7 @@ extension ContentBlocker {
 
     /// The regional lists switched on.
     var enabledRegional: [FilterList] {
-        let on = Set(AppSettings.shared.privacy.regionalFilterLists)
+        let on = Set(ContentBlockerHost.regionalLists)
         return Self.regionalLists.filter { on.contains($0.id) }
     }
 
@@ -765,7 +828,7 @@ extension ContentBlocker {
             for identifier in old?.identifiers ?? [] where !identifiers.contains(identifier) {
                 store.removeContentRuleList(forIdentifier: identifier) { _ in }
             }
-            ExtensionManager.shared.trace("blocker: regional \(list.id) \(result.networkFilters) network + \(result.cosmeticFilters) cosmetic filters in \(lists.count) lists")
+            ContentBlockerHost.trace("blocker: regional \(list.id) \(result.networkFilters) network + \(result.cosmeticFilters) cosmetic filters in \(lists.count) lists")
             self.remakeGenericScript()
         }
     }

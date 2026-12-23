@@ -1793,9 +1793,9 @@ final class ContentBlockerFilterTests: XCTestCase {
         blocker.activate(.init(main: "void 0;", isolated: "void 0;", cosmetic: "void 0;"))
         blocker.attach(controller)
         XCTAssertEqual(controller.userScripts.count, 3)
-        blocker.prepare(controller, for: URL(string: "https://sub.allowed.example")!)
+        blocker.prepare(controller, for: URL(string: "https://sub.allowed.example")!, allowed: ContentBlocker.shared.isAllowed(host: "sub.allowed.example"))
         XCTAssertEqual(controller.userScripts.count, 0)
-        blocker.prepare(controller, for: URL(string: "https://outside.example")!)
+        blocker.prepare(controller, for: URL(string: "https://outside.example")!, allowed: ContentBlocker.shared.isAllowed(host: "outside.example"))
         XCTAssertEqual(controller.userScripts.count, 3)
         privacy.blockAds = false
         AppSettings.shared.privacy = privacy

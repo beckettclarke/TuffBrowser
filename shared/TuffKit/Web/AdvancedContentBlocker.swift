@@ -129,9 +129,8 @@ final class AdvancedContentBlocker {
     private var genericRevision = 0
     private var reloadRevision = 0
     private static let cacheQueue = DispatchQueue(label: "Tuff.AdvancedContentBlocker.cache", qos: .utility)
-    private static let webPatterns = ["http://*/*", "https://*/*"]
 
-    private var enabled: Bool { AppSettings.shared.privacy.blockAds }
+    private var enabled: Bool { ContentBlockerHost.blocksAds }
 
     /// Whether the generic hiding script is in place: without it, lists made for it hide much less.
     var hasGeneric: Bool { genericAvailable }
@@ -173,7 +172,7 @@ final class AdvancedContentBlocker {
 
     /// Before a tab's main frame navigates: off on sites the user allowed ads on, and otherwise
     /// only the scripts that have something for the site.
-    func prepare(_ controller: WKUserContentController, for url: URL) {
+    func prepare(_ controller: WKUserContentController, for url: URL, allowed: Bool = false) {
         let sites = preparedSites.object(forKey: controller) ?? PreparedSites()
         if shared.contains(controller) {
             if sites.entries.count < 32 { sites.entries.append((url, nil)) }
@@ -182,7 +181,7 @@ final class AdvancedContentBlocker {
         }
         preparedSites.setObject(sites, forKey: controller)
         guard enabled else { return }
-        if ContentBlocker.shared.isAllowed(host: url.host) {
+        if allowed {
             if !skipped.contains(controller) {
                 apply([], to: controller, trimming: true)
                 skipped.add(controller)
@@ -250,7 +249,7 @@ final class AdvancedContentBlocker {
     // MARK: On / off
 
     func settingsChanged() {
-        let key = "\(enabled)|\(AppSettings.shared.privacy.adBlockAllowlist.joined(separator: ","))"
+        let key = "\(enabled)|\(ContentBlockerHost.allowedSites.joined(separator: ","))"
         guard key != settingsKey else { return }
         if !enabled {
             skipped.removeAllObjects()
@@ -285,7 +284,7 @@ final class AdvancedContentBlocker {
         if let folder {
             Self.cacheQueue.async { Self.save(sources, to: folder) }
         }
-        ExtensionManager.shared.trace("blocker: advanced scripts active (main \(sources.main.count), everywhere \(sources.everywhere.count), isolated \(sources.isolated.count), cosmetic \(sources.cosmetic.count) chars)")
+        ContentBlockerHost.trace("blocker: advanced scripts active (main \(sources.main.count), everywhere \(sources.everywhere.count), isolated \(sources.isolated.count), cosmetic \(sources.cosmetic.count) chars)")
     }
 
     /// The generic hiding script that goes with the content rule lists now in use (nil: none).
@@ -344,34 +343,31 @@ final class AdvancedContentBlocker {
         }
         for name in updatedNames { scripts.removeValue(forKey: name) }
 
-        settingsKey = "\(enabled)|\(AppSettings.shared.privacy.adBlockAllowlist.joined(separator: ","))"
+        settingsKey = "\(enabled)|\(ContentBlockerHost.allowedSites.joined(separator: ","))"
         guard enabled else {
             detachAllScripts()
             return
         }
-        let guardPrefix = Self.allowlistGuard(AppSettings.shared.privacy.adBlockAllowlist)
+        let guardPrefix = Self.allowlistGuard(ContentBlockerHost.allowedSites)
         #if DEBUG
         let disabled = Set((ProcessInfo.processInfo.environment["TUFF_BLOCKER_DISABLE"] ?? "").split(separator: ",").map(String.init))
         #endif
         var entries: [(name: String, source: String, world: WKContentWorld)] = []
         if let generic {
-            entries.append((name: "generic", source: generic, world: WebEngine.scriptWorld))
+            entries.append((name: "generic", source: generic, world: ContentBlockerHost.scriptWorld))
         }
         if let sources {
             entries.append((name: "everywhere", source: sources.everywhere, world: WKContentWorld.page))
             entries.append((name: "main", source: sources.main, world: WKContentWorld.page))
-            entries.append((name: "isolated", source: sources.isolated, world: WebEngine.scriptWorld))
-            entries.append((name: "cosmetic", source: sources.cosmetic, world: WebEngine.scriptWorld))
+            entries.append((name: "isolated", source: sources.isolated, world: ContentBlockerHost.scriptWorld))
+            entries.append((name: "cosmetic", source: sources.cosmetic, world: ContentBlockerHost.scriptWorld))
         }
         for entry in entries where !entry.source.isEmpty {
             #if DEBUG
             // `main` off takes what it gives every site with it.
             if disabled.contains(entry.name) || (entry.name == "everywhere" && disabled.contains("main")) { continue }
             #endif
-            scripts[entry.name] = ExtensionContentScripts.makeScript(
-                source: guardPrefix + entry.source + "\n})();\n", time: .atDocumentStart,
-                mainFrameOnly: false, include: Self.webPatterns, exclude: [], world: entry.world
-            )
+            scripts[entry.name] = ContentBlockerHost.makeScript(guardPrefix + entry.source + "\n})();\n", in: entry.world)
         }
         for controller in controllers.allObjects where !skipped.contains(controller) {
             if let sites = preparedSites.object(forKey: controller), !sites.entries.isEmpty {
@@ -392,12 +388,23 @@ final class AdvancedContentBlocker {
 
     private func remove(_ script: WKUserScript, from controller: WKUserContentController) {
         guard Self.canRemove else { return }
+        #if os(macOS)
         controller.perform(Self.removeSelector, with: script)
+        #else
+        // iOS apps keep to public API: every script comes off, and the others go back on.
+        let others = controller.userScripts.filter { $0 !== script }
+        controller.removeAllUserScripts()
+        others.forEach(controller.addUserScript)
+        #endif
     }
 
+    #if os(macOS)
     private static let removeSelector = NSSelectorFromString("_removeUserScript:")
     /// Without WebKit's (private) way to take one script off a tab, every script stays on every tab.
     private static let canRemove = WKUserContentController.instancesRespond(to: removeSelector)
+    #else
+    private static let canRemove = true
+    #endif
 
     private static func allowlistGuard(_ hosts: [String]) -> String {
         let data = try? JSONSerialization.data(withJSONObject: hosts.map { $0.lowercased() })
