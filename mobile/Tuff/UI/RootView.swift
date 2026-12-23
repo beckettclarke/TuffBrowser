@@ -131,7 +131,7 @@ struct RootView: View {
     private var statusBarColor: Color {
         guard let tab = browser.selectedTab else { return Color(.systemBackground) }
         if tab.awaitingFirstPaint { return Color(browser.color(of: browser.settings.loadingBackdrop)) }
-        if let color = tab.topColor ?? lastStripColor { return Color(color) }
+        if let color = tab.pageColor ?? lastStripColor { return Color(color) }
         return Color(.systemBackground)
     }
 }
@@ -155,6 +155,18 @@ private struct PageArea: View {
                 }
                 .animation(.easeOut(duration: 0.15), value: tab.awaitingFirstPaint)
                 .background { TranslationHost(tab: tab).id(tab.id) }
+                .overlay(alignment: .bottomTrailing) {
+                    ZStack {
+                        if let reader = tab.reader {
+                            ReaderBar(tab: tab, reader: reader)
+                                .padding(.trailing, 14)
+                                .padding(.bottom, obscuredBottom + 12)
+                                .transition(.opacity.combined(with: .scale(scale: 0.9, anchor: .bottomTrailing)))
+                        }
+                    }
+                    .animation(.spring(duration: 0.3), value: tab.reader == nil)
+                    .animation(.spring(duration: 0.3), value: obscuredBottom)
+                }
                 .overlay {
                     if let failure = tab.failure {
                         LoadFailure(problem: failure, tab: tab)

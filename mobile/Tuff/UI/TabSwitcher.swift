@@ -315,7 +315,7 @@ final class TabSwitcherController: UIViewController {
         view.window?.endEditing(true)
         fullRate.run(for: 0.8)
         // The page's own picture for its card, drawn by the render server: there at once, and sharp.
-        let page = selected?.loadedWebView.flatMap { $0.window == nil ? nil : $0.snapshotView(afterScreenUpdates: false) }
+        let page = selected?.shownWebView.flatMap { $0.window == nil ? nil : $0.snapshotView(afterScreenUpdates: false) }
         let barShown = !browser.barCollapsed
         UIView.performWithoutAnimation {
             cards.forEach { $0.removeFromSuperview() }

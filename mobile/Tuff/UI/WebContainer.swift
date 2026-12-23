@@ -15,7 +15,7 @@ struct WebContainer: UIViewRepresentable {
     }
 
     func updateUIView(_ host: WebHostView, context: Context) {
-        let webView = tab.webView
+        let webView = tab.reader?.view ?? tab.webView
         host.show(webView)
         let insets = UIEdgeInsets(top: 0, left: 0, bottom: obscuredBottom, right: 0)
         if webView.obscuredContentInsets != insets {

@@ -62,8 +62,8 @@ targets:
         NSSpeechRecognitionUsageDescription: Tuff turns what you say into a search when you search by voice.
         NSLocationWhenInUseUsageDescription: A website you opened in Tuff wants to use your location.
         NSPhotoLibraryAddUsageDescription: Tuff saves images you choose to your photo library.
-        # iCloud's silent pushes: another device changed something (Settings → Sync).
-        UIBackgroundModes: [remote-notification]
+        # iCloud's silent pushes: another device changed something (Settings → Sync). And listening to an article (`Reader`).
+        UIBackgroundModes: [remote-notification, audio]
         # Whether this build is signed for iCloud; asking CloudKit without that ends the app (`TuffCloud.isAvailable`).
         TuffICloud: $(TUFF_ICLOUD)
     entitlements:

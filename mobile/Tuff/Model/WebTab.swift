@@ -59,6 +59,8 @@ final class WebTab: Identifiable {
     var passwordSuggestions: PasswordSuggestions?
     /// A sign-in the page sent, to be offered for saving (`PagePasswords`).
     @ObservationIgnored var pendingLogin: CapturedLogin?
+    /// The page's article, shown in its place (`openReader`).
+    private(set) var reader: Reader?
     /// Its page is being translated, or has been (`TranslatableTab`).
     var translation: PageTranslation?
     @ObservationIgnored var keepTranslating: (source: Locale.Language, target: Locale.Language, engine: PageTranslation.Engine, site: String?)?
@@ -106,9 +108,39 @@ final class WebTab: Identifiable {
 
     var isLoaded: Bool { loadedWebView != nil }
 
+    /// The web view on screen: the page's, or the reader's over it.
+    var shownWebView: WKWebView? { reader?.view ?? loadedWebView }
+
+    /// The colour the bars take.
+    var pageColor: UIColor? { reader == nil ? topColor : Reader.background }
+
+    func toggleReader() {
+        if reader != nil { return closeReader() }
+        guard let view = loadedWebView, let url = view.url else { return }
+        Task {
+            let found = try? await view.callAsyncJavaScript(ReaderScript.extract, contentWorld: .defaultClient)
+            guard loadedWebView === view, reader == nil, let now = view.url, now.isSamePage(as: url) else { return }
+            guard let article = ReaderArticle(found ?? nil) else {
+                browser?.tell("doc.plaintext", "There’s no article on this page to show")
+                return
+            }
+            reader = Reader(article: article, url: now, tab: self, store: view.configuration.websiteDataStore, uiDelegate: handler)
+            browser?.setBarCollapsed(false)
+        }
+    }
+
+    func closeReader() {
+        guard let reader else { return }
+        reader.close()
+        self.reader = nil
+        lastScrollY = loadedWebView?.scrollView.contentOffset.y ?? 0
+        browser?.setBarCollapsed(false)
+    }
+
     /// Lets go of the web view. The page loads again, where it was, when the tab next shows.
     func unload() {
         guard let view = loadedWebView else { return }
+        closeReader()
         pendingState = view.interactionState as? Data
         pendingURL = url
         observations = []
@@ -283,6 +315,8 @@ final class WebTab: Identifiable {
                 MainActor.assumeIsolated {
                     guard let self, let url = view.url else { return }
                     self.url = url
+                    // A page that moves on by itself, without loading another.
+                    if let reader = self.reader, !url.isSamePage(as: reader.url) { self.closeReader() }
                     self.browser?.sessionChanged()
                 }
             },
@@ -321,7 +355,7 @@ final class WebTab: Identifiable {
 
     /// Scrolling down tucks the bar away and scrolling up brings it back, as far as the finger moves
     /// the page. Only the user's own scrolling counts, not a page scrolling itself.
-    private func scrolled(_ scroll: UIScrollView) {
+    func scrolled(_ scroll: UIScrollView) {
         let y = scroll.contentOffset.y
         let delta = y - lastScrollY
         lastScrollY = y
@@ -341,7 +375,7 @@ final class WebTab: Identifiable {
     }
 
     /// The finger that was scrolling lifted: the bar finishes what it started.
-    @objc private func scrollPanned(_ pan: UIPanGestureRecognizer) {
+    @objc func scrollPanned(_ pan: UIPanGestureRecognizer) {
         guard pan.state == .ended || pan.state == .cancelled, browser?.selectedID == id else { return }
         browser?.bottomBar?.release(speed: -pan.velocity(in: pan.view).y)
     }
@@ -380,6 +414,7 @@ final class WebTab: Identifiable {
         passwordSuggestions = nil
         failure = nil
         translationPageDidCommit()
+        closeReader()
         applyZoom()
         view.scrollView.refreshControl?.endRefreshing()
         if let url = view.url, browser?.recordsHistory(of: self) == true {

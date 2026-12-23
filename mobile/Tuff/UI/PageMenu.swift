@@ -4,8 +4,6 @@ import SwiftUI
 /// under that what to do with the page and how this site is shown (`PageMenuBody`). They're two views
 /// because `BarPanelController`, which places and moves them, puts the row in the capsule that grows out
 /// of the bar's + (the search panel's field is the same one).
-///
-/// Reader holds its place, dimmed, until it's built (step 10 of the plan): give a tile an action to turn it on.
 struct PageMenuBody: View {
     @Environment(Browser.self) private var browser
 
@@ -22,9 +20,12 @@ struct PageMenuBody: View {
         HStack(alignment: .top, spacing: 10) {
             ActionTile(title: "Find", symbol: "doc.text.magnifyingglass") {
                 browser.closePanel()
-                tab.loadedWebView?.findInteraction?.presentFindNavigator(showingReplace: false)
+                tab.shownWebView?.findInteraction?.presentFindNavigator(showingReplace: false)
             }
-            ActionTile(title: "Reader", symbol: "doc.plaintext")
+            ActionTile(title: "Reader", symbol: "doc.plaintext", on: tab.reader != nil) {
+                browser.closePanel()
+                tab.toggleReader()
+            }
             ActionTile(title: tab.translation == nil ? "Translate" : "Original", symbol: "translate", on: tab.translation != nil) {
                 browser.closePanel()
                 tab.toggleTranslation()

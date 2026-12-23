@@ -54,7 +54,7 @@ extension Browser {
         case .glass: return BarLook(wash: wash)
         case .solid: return BarLook(fill: isIncognito ? UIColor(white: 0.12, alpha: 1) : space.surface, wash: wash)
         case .seamless:
-            guard let color = shownTab?.topColor else { return BarLook(fill: .systemBackground, wash: wash) }
+            guard let color = shownTab?.pageColor else { return BarLook(fill: .systemBackground, wash: wash) }
             return BarLook(fill: color, wash: wash, style: PageColor.brightness(color) < 0.5 ? .dark : .light)
         }
     }
