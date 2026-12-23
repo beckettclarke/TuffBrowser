@@ -51,17 +51,7 @@ extension DownloadItem {
 
     /// What sort of file it is, for the downloads page's filters and icons.
     var category: String {
-        let ext = (destination?.pathExtension ?? (filename as NSString).pathExtension).lowercased()
-        switch ext {
-        case "mp4", "mkv", "mov", "avi", "webm", "m4v", "wmv", "flv", "ts": return "video"
-        case "mp3", "m4a", "flac", "wav", "aac", "ogg", "opus", "aiff": return "audio"
-        case "jpg", "jpeg", "png", "gif", "webp", "heic", "svg", "tiff", "bmp", "avif", "raw": return "image"
-        case "zip", "rar", "7z", "gz", "tgz", "bz2", "xz", "tar", "zst": return "archive"
-        case "dmg", "pkg", "app", "iso", "exe", "msi", "apk", "ipa": return "app"
-        case "pdf", "doc", "docx", "txt", "rtf", "md", "pages", "xls", "xlsx", "csv", "ppt", "pptx", "key", "numbers", "epub": return "document"
-        case "torrent": return "torrent"
-        default: return "other"
-        }
+        DownloadRequest.category(ofExtension: destination?.pathExtension ?? (filename as NSString).pathExtension)
     }
 }
 
@@ -84,41 +74,7 @@ extension DownloadManager {
         return "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) " + WebEngine.userAgentApplicationName
     }
 
-    /// The cookies a request to `url` would carry, from that website data.
-    static func cookieHeader(for url: URL, store: WKWebsiteDataStore, done: @escaping (String?) -> Void) {
-        store.httpCookieStore.getAllCookies { cookies in
-            let matching = FaviconStore.cookies(cookies, for: url)
-            done(HTTPCookie.requestHeaderFields(with: matching)["Cookie"])
-        }
-    }
-
-    /// The Referer for a request to `target` made from `source`, under the default
-    /// `strict-origin-when-cross-origin` policy: the full address (no fragment or user info) on the same
-    /// origin, only the origin across origins, and nothing from HTTPS to HTTP. Applying it to a Referer
-    /// that was already cut down leaves it as it is, so a redirect can't make it longer.
-    nonisolated static func referrer(from source: URL?, to target: URL) -> String? {
-        guard let source, var parts = URLComponents(url: source, resolvingAgainstBaseURL: false),
-              let scheme = parts.scheme?.lowercased(), ["http", "https"].contains(scheme), parts.host != nil
-        else { return nil }
-        if scheme == "https", target.scheme?.lowercased() != "https" { return nil }
-        parts.user = nil
-        parts.password = nil
-        parts.fragment = nil
-        let sameOrigin = scheme == target.scheme?.lowercased()
-            && parts.host?.lowercased() == target.host?.lowercased()
-            && (parts.port ?? Self.defaultPort(scheme)) == (target.port ?? Self.defaultPort(target.scheme?.lowercased() ?? ""))
-        if !sameOrigin {
-            parts.path = "/"
-            parts.query = nil
-        } else if parts.path.isEmpty {
-            parts.path = "/"
-        }
-        return parts.string
-    }
-
-    nonisolated private static func defaultPort(_ scheme: String) -> Int? {
-        scheme == "https" ? 443 : scheme == "http" ? 80 : nil
-    }
+    nonisolated static func referrer(from source: URL?, to target: URL) -> String? { DownloadRequest.referrer(from: source, to: target) }
 
     // MARK: Taking over from WebKit
 
@@ -203,7 +159,7 @@ extension DownloadManager {
         item.startGeneration += 1
         let generation = item.startGeneration
         item.startPending = true
-        Self.cookieHeader(for: state.url, store: store) { [weak self, weak item] cookie in
+        DownloadRequest.cookieHeader(for: state.url, store: store) { [weak self, weak item] cookie in
             guard let self, let item, item.startPending, item.startGeneration == generation,
                   item.transfer == nil, self.items.contains(where: { $0 === item }) else { return }
             item.startPending = false
@@ -265,7 +221,7 @@ extension DownloadManager {
             state: state, connections: Self.httpSettings.connections, limiter: Self.limiter,
             cookieProvider: { url, done in
                 guard let store else { done(nil); return }
-                DispatchQueue.main.async { DownloadManager.cookieHeader(for: url, store: store, done: done) }
+                DispatchQueue.main.async { DownloadRequest.cookieHeader(for: url, store: store, done: done) }
             }
         )
         item.transfer = transfer

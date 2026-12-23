@@ -26,6 +26,8 @@ final class SharedLimiter {
     }
 }
 
+struct TransferError: LocalizedError { var errorDescription: String? }
+
 /// A fast HTTP(S) download. Several connections each fetch a byte range; whenever one
 /// finishes, the biggest range still left is split in two and the free connection takes the
 /// back half (dynamic segmentation), so every connection stays busy to the end. Each
@@ -592,7 +594,7 @@ final class HTTPTransfer: NSObject, URLSessionDataDelegate {
         status = .failed(why)
         stopWorkers()
         if fd >= 0 { fsync(fd); close(fd); fd = -1 }
-        let error = TorrentError.invalid(why)
+        let error = TransferError(errorDescription: why)
         DispatchQueue.main.async { self.onFinish?(.failure(error)) }
     }
 

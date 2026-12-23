@@ -527,28 +527,9 @@ final class FaviconStore {
         }
     }
 
-    /// The cookies a browser would send with a request to `url` (RFC 6265 domain, path and
-    /// secure matching, unexpired).
+    /// The cookies a browser would send with a request to `url`.
     static func cookies(_ cookies: [HTTPCookie], for url: URL, now: Date = Date()) -> [HTTPCookie] {
-        guard let host = url.host(percentEncoded: false)?.lowercased(), !host.isEmpty else { return [] }
-        let path = url.path.isEmpty ? "/" : url.path
-        return cookies.filter { cookie in
-            if let expires = cookie.expiresDate, expires <= now { return false }
-            if cookie.isSecure && url.scheme?.lowercased() != "https" { return false }
-            let domain = cookie.domain.lowercased()
-            let domainOK: Bool
-            if domain.hasPrefix(".") {
-                let bare = String(domain.dropFirst())
-                domainOK = host == bare || host.hasSuffix(domain)
-            } else {
-                domainOK = host == domain
-            }
-            guard domainOK else { return false }
-            let cookiePath = cookie.path.isEmpty ? "/" : cookie.path
-            if path == cookiePath { return true }
-            guard path.hasPrefix(cookiePath) else { return false }
-            return cookiePath.hasSuffix("/") || path.dropFirst(cookiePath.count).hasPrefix("/")
-        }
+        DownloadRequest.cookies(cookies, for: url, now: now)
     }
 
     private static func process(_ image: NSImage, smooth: Bool = true) -> (image: NSImage, png: Data)? {

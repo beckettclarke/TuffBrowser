@@ -362,7 +362,7 @@ Examples:
   (`TorrentSettings.seedAfterDownload`). `TorrentBridge` ties it to the app (launch, magnets,
   .torrent files, the add sheet).
 - The engine builds on its own for quick experiments, without the app:
-  `swiftc -O -swift-version 5 -target arm64-apple-macos15.4 TuffBrowser/Downloads/Engine/*.swift main.swift`.
+  `swiftc -O -swift-version 5 -target arm64-apple-macos15.4 TuffBrowser/Downloads/Engine/*.swift ../shared/TuffKit/Downloads/HTTPTransfer.swift main.swift`.
   `TorrentTests` covers encoding, v2 merkle checks, the creator, MSE and the IP filter.
 
 ## Web apps
