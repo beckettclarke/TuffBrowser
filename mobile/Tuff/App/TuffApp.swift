@@ -25,6 +25,11 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         self.window = window
     }
 
+    /// On the way out, or only to the app switcher, from where the app may be closed.
+    func sceneWillResignActive(_ scene: UIScene) {
+        browser.pictureShowingPage()
+    }
+
     /// Leaving the foreground: everything goes to disk now, as iOS may end the app unannounced.
     func sceneDidEnterBackground(_ scene: UIScene) {
         browser.saveEverything()

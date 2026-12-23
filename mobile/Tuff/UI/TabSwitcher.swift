@@ -198,6 +198,15 @@ final class TabSwitcherController: UIViewController {
             card.place(resting(index))
             card.isFront = abs(CGFloat(index) - progress) < 0.5
         }
+        managePictures()
+    }
+
+    /// Pictures are in memory only for the cards near the front one.
+    private func managePictures() {
+        for (index, card) in cards.enumerated() {
+            let distance = abs(CGFloat(index) - progress)
+            if distance < 5 { card.tab.loadPicture() } else if distance > 8 { card.tab.releasePicture() }
+        }
     }
 
     // MARK: Opening and closing
@@ -269,13 +278,14 @@ final class TabSwitcherController: UIViewController {
                 self.controls.alpha = 1
             }
         }
+        managePictures()
         // The page goes over the cards before it, where it belongs, once it's clear of them all.
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in
             guard let self, self.turn == turn else { return }
             self.stackCards()
         }
         // For later: the card as it grows back into the page, and the tabs button.
-        Task { await selected?.takeSnapshot() }
+        selected?.takeSnapshot()
         UIAccessibility.post(notification: .screenChanged, argument: cards.last { $0.isFront })
     }
 
@@ -353,6 +363,7 @@ final class TabSwitcherController: UIViewController {
         stage.isHidden = true
         cards.forEach { $0.removeFromSuperview() }
         cards = []
+        for tab in browser.tabs.sorted(by: { $0.lastActive > $1.lastActive }).dropFirst(6) { tab.releasePicture() }
         if !browser.panelOnScreen { browser.bottomBar?.isCovered = false }
     }
 
@@ -574,9 +585,8 @@ final class TabCard: UIView {
         let image = withObservationTracking { tab.snapshot } onChange: { [weak self] in
             DispatchQueue.main.async { self?.showPicture() }
         }
-        guard let image else { return }
         picture.image = image
-        emptyIcon.isHidden = true
+        emptyIcon.isHidden = image != nil || livePicture != nil
         layoutPicture()
     }
 

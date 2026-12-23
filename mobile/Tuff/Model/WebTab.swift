@@ -24,8 +24,9 @@ final class WebTab: Identifiable {
     }
     /// Why the last page couldn't be opened, shown over the page until the next load starts.
     private(set) var failure: String?
-    /// A picture of the page for the tab grid and the bar's tab button.
-    var snapshot: UIImage?
+    /// A picture of the page for the tab view and the bar's tabs button. Kept on disk too (`TabPictures`): a
+    /// tab from the last session, or one not used for a while, has it read from there when it's needed.
+    private(set) var snapshot: UIImage?
     var lastActive: Date
 
     @ObservationIgnored weak var browser: Browser?
@@ -34,6 +35,8 @@ final class WebTab: Identifiable {
     @ObservationIgnored private(set) var loadedWebView: WKWebView?
     @ObservationIgnored private var observations: [NSKeyValueObservation] = []
     @ObservationIgnored private var handler: WebTabHandler?
+    @ObservationIgnored private var pictureSaved = false
+    @ObservationIgnored private var pictureAsked = false
     @ObservationIgnored private var lastScrollY: CGFloat = 0
     @ObservationIgnored private let topColorSampler = Debouncer(delay: 0.25)
 
@@ -107,13 +110,49 @@ final class WebTab: Identifiable {
         loadedWebView?.pageZoom = SiteOptions.shared.zoom(for: url)
     }
 
-    func takeSnapshot() async {
-        guard let loadedWebView, loadedWebView.window != nil, loadedWebView.bounds.width > 0 else { return }
+    /// Takes a new picture of the page and saves it. `leaving`: the page is about to go off screen, so it's
+    /// taken as it's drawn now. `completion` runs once it's on disk, or there was none to take.
+    func takeSnapshot(leaving: Bool = false, completion: @escaping @MainActor () -> Void = {}) {
+        guard let loadedWebView, loadedWebView.window != nil, loadedWebView.bounds.width > 0, url != nil else {
+            completion()
+            return
+        }
         let configuration = WKSnapshotConfiguration()
         configuration.snapshotWidth = 360
-        if let image = try? await loadedWebView.takeSnapshot(configuration: configuration) {
-            snapshot = image
+        configuration.afterScreenUpdates = !leaving
+        loadedWebView.takeSnapshot(with: configuration) { [weak self] image, _ in
+            MainActor.assumeIsolated {
+                // Closed meanwhile: its picture has been deleted, and stays so.
+                guard let self, let image, self.browser?.tabs.contains(where: { $0 === self }) == true else {
+                    completion()
+                    return
+                }
+                self.snapshot = image
+                self.pictureSaved = false
+                TabPictures.write(image, for: self.id) { [weak self] saved in
+                    if let self, self.snapshot === image { self.pictureSaved = saved }
+                    completion()
+                }
+            }
         }
+    }
+
+    /// Gets the saved picture, if there's none in memory.
+    func loadPicture() {
+        guard snapshot == nil, !pictureAsked else { return }
+        pictureAsked = true
+        Task {
+            guard let image = await TabPictures.read(id), snapshot == nil else { return }
+            snapshot = image
+            pictureSaved = true
+        }
+    }
+
+    /// Lets go of the picture until it's needed again: each takes about 10 MB in memory.
+    func releasePicture() {
+        guard snapshot != nil, pictureSaved else { return }
+        snapshot = nil
+        pictureAsked = false
     }
 
     /// Looks at the top of the page again shortly (after loads, scrolling and switching to it).
@@ -264,7 +303,7 @@ final class WebTab: Identifiable {
         sampleTopColor()
         browser?.historyChanged()
         // A fresh picture for the tabs button and the tab view, if the page is on screen.
-        Task { await takeSnapshot() }
+        takeSnapshot()
     }
 
     fileprivate func failed(_ error: Error, _ view: WKWebView) {

@@ -72,4 +72,39 @@ final class TabSwitcherTests: XCTestCase {
         for _ in 0..<60 where browser.panelOnScreen { try await Task.sleep(for: .milliseconds(50)) }
         XCTAssertFalse(browser.bottomBar?.isCovered ?? true)
     }
+
+    /// A tab left by going to another one has its picture saved, a tab brought back next launch shows it without
+    /// loading its page, and closing it deletes it.
+    func testPicturesComeBackNextLaunch() async throws {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let browser = Browser()
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = UIHostingController(rootView: RootView(onStatusBarChange: { _ in }).environment(browser))
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+        let tab = browser.newTab(url: page("One", "red"))
+        try await Task.sleep(for: .seconds(1))
+        let file = TabPictures.file(for: tab.id)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: file.path), "taken when it loaded")
+        // Changed since: only the picture taken on the way out shows this.
+        _ = try await tab.webView.evaluateJavaScript("document.body.style.background = 'blue'; 1")
+        try await Task.sleep(for: .seconds(0.3))
+        browser.newTab(url: page("Two", "white"))
+        try await Task.sleep(for: .seconds(1))
+
+        let next = Browser()
+        next.restore(from: browser.sessionFile)
+        let restored = next.tabs[0]
+        for _ in 0..<40 where restored.snapshot == nil { try await Task.sleep(for: .milliseconds(50)) }
+        XCTAssertFalse(restored.isLoaded)
+        let color = try XCTUnwrap(PageColor.dominant(in: try XCTUnwrap(restored.snapshot)))
+        var (r, g, b, a): (CGFloat, CGFloat, CGFloat, CGFloat) = (0, 0, 0, 0)
+        color.getRed(&r, green: &g, blue: &b, alpha: &a)
+        XCTAssertGreaterThan(b, 0.8)
+        XCTAssertLessThan(r, 0.3, "as it was left, not as it loaded")
+
+        browser.closeAll()
+        for _ in 0..<40 where FileManager.default.fileExists(atPath: file.path) { try await Task.sleep(for: .milliseconds(50)) }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
+    }
 }

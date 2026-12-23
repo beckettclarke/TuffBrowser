@@ -35,6 +35,8 @@
   latest on the right. It opens on the tab before the showing one: the page shrinks away (a `snapshotView` of it) and the cards
   fly out of the tabs button, so `TabSwitcherController.picture` must match how `TabsButton` draws them. It keeps its own copy
   of the bar's glass and buttons, handed over to the real ones once a picked card has landed. `Browser.showTabs` / `hideTabs`.
+  Pages' pictures are kept on disk (`Model/TabPictures.swift`), taken when a page loads, is left or the app is; only those of recent
+  tabs and cards near the front stay in memory (~10 MB each).
 - **The search panel and the page menu are one panel** (`UI/BarPanel.swift`; `Browser.panel` says which it shows): the bar's +
   widens into the address bar of either, and tapping the menu's address turns it into the search, address selected, in the same tab.
   **It moves with UIKit animations, not SwiftUI's** (its contents are SwiftUI, in `SearchSheet.swift` and `PageMenu.swift`). SwiftUI works out each frame on the main thread, which missed 120 Hz, and calling the keyboard up

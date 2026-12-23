@@ -94,6 +94,8 @@ final class Browser {
             return tab
         }
         selectedID = session.selected.flatMap { id in tabs.contains { $0.id == id } ? id : nil } ?? tabs.last?.id
+        // For the tabs button, and the cards the tab view opens on.
+        for tab in tabs.sorted(by: { $0.lastActive > $1.lastActive }).prefix(4) { tab.loadPicture() }
     }
 
     var sessionFile: SessionFile {
@@ -115,6 +117,7 @@ final class Browser {
             if let state = tab.interactionState { try? SessionHistory.write(state, for: tab.id) }
         }
         SessionHistory.sweep(keeping: Set(tabs.map(\.id)))
+        TabPictures.sweep(keeping: Set(tabs.map(\.id)))
     }
 
     /// The app is leaving the foreground: everything goes to disk.
@@ -122,6 +125,20 @@ final class Browser {
         saveSession(withHistories: true)
         SiteOptions.shared.save()
         HistoryStore.shared.saveNow()
+    }
+
+    /// The app is being left, maybe for good: the showing page's picture is taken as it is now. iOS is asked
+    /// for the moment that needs.
+    func pictureShowingPage() {
+        guard let tab = selectedTab, tab.isLoaded else { return }
+        var work = UIBackgroundTaskIdentifier.invalid
+        let end = { @MainActor in
+            guard work != .invalid else { return }
+            UIApplication.shared.endBackgroundTask(work)
+            work = .invalid
+        }
+        work = UIApplication.shared.beginBackgroundTask { MainActor.assumeIsolated { end() } }
+        tab.takeSnapshot(leaving: true, completion: end)
     }
 
     // MARK: Tabs
@@ -154,6 +171,8 @@ final class Browser {
 
     func select(_ tab: WebTab) {
         guard tabs.contains(where: { $0.id == tab.id }) else { return }
+        // The page being left, as it was left. From the tab view, that has just been done.
+        if selectedID != tab.id, !showsTabs { selectedTab?.takeSnapshot(leaving: true) }
         selectedID = tab.id
         tab.lastActive = Date()
         tab.sampleTopColor()
@@ -173,6 +192,7 @@ final class Browser {
         guard let index = tabs.firstIndex(where: { $0.id == tab.id }) else { return }
         tab.loadedWebView?.stopLoading()
         tabs.remove(at: index)
+        TabPictures.remove(tab.id)
         if selectedID == tab.id {
             // The most recently used of the rest, as Safari does.
             selectedID = tabs.max { $0.lastActive < $1.lastActive }?.id
@@ -182,6 +202,7 @@ final class Browser {
     }
 
     func closeAll() {
+        for tab in tabs { TabPictures.remove(tab.id) }
         tabs.removeAll()
         selectedID = nil
         tabSwitcher?.tabsChanged()
