@@ -221,6 +221,24 @@ final class BrowserTests: XCTestCase {
         XCTAssertFalse(browser.panelOnScreen)
     }
 
+    func testThePlusStartsWithTheSearchThatsShowing() {
+        let browser = makeBrowser()
+        browser.newTab(url: URL(string: "https://www.google.ca/search?q=key+glock&udm=2")!)
+        browser.openSearchFromBar()
+        XCTAssertEqual(browser.addressToEdit, "key glock")
+        browser.submit("cats", mode: .engine)
+        XCTAssertEqual(browser.tabs.count, 2, "still a new tab")
+        browser.openSearch()
+        XCTAssertNil(browser.addressToEdit)
+        browser.closePanel()
+        for other in ["https://github.com/search?q=swift", "https://www.google.com/", "https://a.example"] {
+            browser.newTab(url: URL(string: other)!)
+            browser.openSearchFromBar()
+            XCTAssertNil(browser.addressToEdit, other)
+            browser.closePanel()
+        }
+    }
+
     /// The address the field starts with counts as nothing typed until it's changed.
     func testAnUntouchedAddressIsNothingTyped() {
         let browser = makeBrowser()

@@ -79,6 +79,8 @@ final class Browser {
     private(set) var panelOnScreen = false
     /// The tab whose address the search panel is editing; nil when what it finds goes in a new one.
     @ObservationIgnored private weak var editedTab: WebTab?
+    /// The search on the page the bar's + was tapped on.
+    @ObservationIgnored private var searchToEdit: String?
     var searchShown: Bool { panel == .search }
     var showsPageMenu: Bool { panel == .menu }
     /// Where the bar's + is with the bar up, in the window: the panel grows out of it.
@@ -724,6 +726,7 @@ final class Browser {
         guard on else { return leaveIncognito(for: spaceID) }
         if !showsTabs { selectedTab?.takeSnapshot(leaving: true) }
         editedTab = nil
+        searchToEdit = nil
         showSpace(Self.incognitoID)
         tabSwitcher?.spaceChanged(forward: true)
     }
@@ -731,6 +734,7 @@ final class Browser {
     private func leaveIncognito(for id: UUID) {
         if !showsTabs { selectedTab?.takeSnapshot(leaving: true) }
         editedTab = nil
+        searchToEdit = nil
         showSpace(id)
         tabSwitcher?.spaceChanged(forward: false)
     }
@@ -1012,10 +1016,20 @@ final class Browser {
     // MARK: Searching
 
     /// Opens the search panel, empty, for a new tab.
-    func openSearch() {
+    func openSearch() { openSearch(startingWith: nil) }
+
+    private func openSearch(startingWith search: String?) {
         editedTab = nil
+        // The panel reads it as it opens.
+        searchToEdit = search
         splitAsked = false
         show(.search)
+    }
+
+    /// The bar's +: for a new tab too, but on a search engine's results it starts with what was searched for, all of
+    /// it selected, to change or type over.
+    func openSearchFromBar() {
+        openSearch(startingWith: selectedTab?.url.flatMap(settings.search(shownBy:)))
     }
 
     /// The page menu's address was tapped: the menu becomes the search panel, starting with the
@@ -1028,7 +1042,7 @@ final class Browser {
     }
 
     /// The address the search panel starts with.
-    var addressToEdit: String? { editedTab?.url?.absoluteString }
+    var addressToEdit: String? { editedTab?.url?.absoluteString ?? searchToEdit }
 
     func openPageMenu() {
         guard selectedTab?.url != nil else { return }

@@ -377,7 +377,7 @@ struct NewSearchButton: View {
     var body: some View {
         Button {
             Haptics.tap()
-            browser.openSearch()
+            browser.openSearchFromBar()
         } label: {
             Image(systemName: "plus")
                 .font(.system(size: 20, weight: .medium))

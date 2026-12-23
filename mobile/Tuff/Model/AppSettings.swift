@@ -121,4 +121,17 @@ final class AppSettings {
     func searchURL(for query: String) -> URL {
         values.searchEngine.searchURL(for: query, customTemplate: values.customSearchTemplate)
     }
+
+    /// What was searched for, when `url` is the results of a search engine: one Tuff knows, or the user's own. Other
+    /// sites have a /search page too, but not for the whole web.
+    func search(shownBy url: URL) -> String? {
+        func site(_ url: URL) -> String {
+            let host = url.host()?.lowercased() ?? ""
+            return host.hasPrefix("www.") ? String(host.dropFirst(4)) : host
+        }
+        let host = site(url), engines = SearchEngine.allCases.map { site($0.searchURL(for: "q", customTemplate: values.customSearchTemplate)) }
+        // Google has one for each country.
+        guard engines.contains(host) || host.hasPrefix("google.") else { return nil }
+        return SuggestionList.searchQuery(in: url)
+    }
 }

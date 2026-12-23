@@ -8,7 +8,7 @@ import UIKit
 @Observable
 final class SearchModel {
     var text = ""
-    /// The page's address, when that's what the field started with. Untouched, it counts as nothing
+    /// The page's address, or the search it shows, when that's what the field started with. Untouched, it counts as nothing
     /// typed: the suggestions are the ones an empty field has, and deleting it changes only the field.
     private(set) var original: String?
     var typed: String { text == original ? "" : text }
@@ -49,7 +49,7 @@ final class SearchModel {
         suggestions.update(for: typed, browser: browser)
     }
 
-    /// A new search: a field that's empty or has the address to edit, and the suggestions for
+    /// A new search: a field that's empty or has the address or search to edit, and the suggestions for
     /// nothing typed.
     func start(browser: Browser) {
         original = browser.addressToEdit

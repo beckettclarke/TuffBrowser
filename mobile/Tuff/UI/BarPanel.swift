@@ -465,7 +465,7 @@ final class BarPanelController: UIViewController {
         switch caught {
         case .plus:
             Haptics.tap()
-            browser.openSearch()
+            browser.openSearchFromBar()
         case .tabs:
             browser.showTabs()
         case .menu where browser.selectedTab?.url != nil:
