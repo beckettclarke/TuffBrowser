@@ -156,6 +156,7 @@ final class Browser {
         isRestored = true
         archiveIdleTabs()
         Sync.start()
+        AutoFillCopy.updateAtLaunch()
         if settings.bangs { BangStore.shared.prepare() }
         // History loads on its own thread meanwhile (`HistoryStore`); the first search waits for it.
         _ = HistoryStore.shared

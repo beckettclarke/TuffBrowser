@@ -10,5 +10,8 @@ enum PasswordHost {
         return KeychainVaultKeyBackend.shared
     }
 
-    static func saved(_ vault: PasswordStore.Vault, in folder: URL, usingKeychain: Bool) {}
+    static func saved(_ vault: PasswordStore.Vault, in folder: URL, usingKeychain: Bool) {
+        guard usingKeychain else { return }
+        AutoFillCopy.update(vault, from: folder.appendingPathComponent("passwords.sealed"))
+    }
 }

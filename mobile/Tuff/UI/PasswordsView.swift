@@ -1,3 +1,4 @@
+import AuthenticationServices
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -36,6 +37,9 @@ struct PasswordsView: View {
                     Toggle("Fill In and Save Passwords", isOn: settings.fillPasswords)
                     Toggle("Ask for \(OwnerCheck.method) to Fill In", isOn: settings.lockPasswords)
                         .disabled(!browser.settings.fillPasswords)
+                    Button("Use in Other Apps…") { ASSettingsHelper.openCredentialProviderAppSettings { _ in } }
+                } footer: {
+                    Text("To use them in other apps, turn on Tuff in iOS’s AutoFill & Passwords settings.")
                 }
                 if health.totalAtRisk > 0 {
                     Section {

@@ -22,9 +22,12 @@ targets:
     platform: iOS
     sources:
       - path: Tuff
+      - path: SharedVault.swift
       # Code and resources shared with the desktop app (see AGENTS.md).
       - path: ../shared/TuffKit
       - path: ../shared/Resources
+    dependencies:
+      - target: TuffAutoFill
     scheme:
       testTargets:
         - TuffTests
@@ -73,6 +76,8 @@ targets:
         aps-environment: development
         # Shared with the Mac app: the passwords key, by iCloud Keychain (`CloudPasswordsKey`).
         keychain-access-groups: [$(AppIdentifierPrefix)ca.beckettclarke.TuffBrowser.shared]
+        com.apple.security.application-groups: [group.ca.beckettclarke.TuffBrowser]
+        com.apple.developer.authentication-services.autofill-credential-provider: true
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: ca.beckettclarke.TuffBrowser
@@ -89,6 +94,48 @@ targets:
         Release:
           SWIFT_OPTIMIZATION_LEVEL: -O
           SWIFT_COMPILATION_MODE: wholemodule
+
+  # Tuff's passwords in other apps (Settings → General → AutoFill & Passwords on the iPhone).
+  TuffAutoFill:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: AutoFill
+      - path: SharedVault.swift
+      - path: ../shared/TuffKit/Support
+      - path: ../shared/TuffKit/Passwords
+        excludes: [PasswordForms.swift]
+      - path: ../shared/Resources/public_suffix_list.dat
+    info:
+      path: AutoFill/Info.plist
+      properties:
+        CFBundleDisplayName: Tuff
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        NSFaceIDUsageDescription: Tuff checks that it’s you before it shows or fills in your saved passwords.
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.authentication-services-credential-provider-ui
+          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).CredentialProviderController
+          NSExtensionAttributes:
+            ASCredentialProviderExtensionCapabilities:
+              ProvidesPasswords: true
+              ProvidesOneTimeCodes: true
+    entitlements:
+      path: AutoFill/AutoFill.entitlements
+      properties:
+        com.apple.developer.authentication-services.autofill-credential-provider: true
+        com.apple.security.application-groups: [group.ca.beckettclarke.TuffBrowser]
+        # The key to the passwords.
+        keychain-access-groups: [$(AppIdentifierPrefix)ca.beckettclarke.TuffBrowser.shared]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: ca.beckettclarke.TuffBrowser.autofill
+        TARGETED_DEVICE_FAMILY: "1,2"
+        GENERATE_INFOPLIST_FILE: NO
+      configs:
+        Debug:
+          PRODUCT_BUNDLE_IDENTIFIER: ca.beckettclarke.TuffBrowser.debug$(TUFF_ID_SUFFIX).autofill
+          SWIFT_OPTIMIZATION_LEVEL: -Onone
 
   TuffTests:
     type: bundle.unit-test
