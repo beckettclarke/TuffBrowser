@@ -1,6 +1,8 @@
 // What the shared code uses of Apple's Security framework, apart from the Keychain.
 
 public typealias OSStatus = Int32
+/// A Keychain that's locked. Here only for the tests.
+public let errSecInteractionNotAllowed: OSStatus = -25308
 
 public struct SecRandomRef: Sendable {}
 public let kSecRandomDefault: SecRandomRef? = nil

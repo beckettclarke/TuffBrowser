@@ -1,4 +1,8 @@
+#if canImport(CommonCrypto)
 import CommonCrypto
+#else
+import TuffCommonCrypto
+#endif
 import CryptoKit
 import Foundation
 

@@ -6,11 +6,12 @@ import PackageDescription
 // Builds on the Mac too, which is where most of its tests are quickest to run.
 
 #if os(Windows) || os(Linux)
-/// Apple's modules the shared code imports, each a small stand-in with the same names (Sources/Shims).
-let shims = ["CryptoKit", "CommonCrypto", "Security", "WebKit", "CloudKit"]
+/// Apple's modules the shared code imports, each a small stand-in with the same names (Sources/Shims). Not CommonCrypto's name:
+/// swift-crypto looks for that one, and would take the stand-in, which is made from swift-crypto, for the real thing.
+let shims = ["CryptoKit", "TuffCommonCrypto", "Security", "WebKit", "CloudKit"]
 let shimTargets: [Target] = [
     .target(name: "CryptoKit", dependencies: [.product(name: "Crypto", package: "swift-crypto")], path: "Sources/Shims/CryptoKit"),
-    .target(name: "CommonCrypto", dependencies: [.product(name: "_CryptoExtras", package: "swift-crypto")], path: "Sources/Shims/CommonCrypto"),
+    .target(name: "TuffCommonCrypto", dependencies: [.product(name: "_CryptoExtras", package: "swift-crypto")], path: "Sources/Shims/TuffCommonCrypto"),
     .target(name: "Security", path: "Sources/Shims/Security"),
     .target(name: "WebKit", path: "Sources/Shims/WebKit"),
     .target(name: "CloudKit", path: "Sources/Shims/CloudKit"),
