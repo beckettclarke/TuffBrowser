@@ -89,6 +89,11 @@ final class SiteOptions {
         fileprivate var key: WritableKeyPath<Entry, Bool?> { self == .camera ? \.camera : \.microphone }
     }
 
+    func forget(_ hosts: [String]) {
+        for host in hosts { entries[host] = nil }
+        saver.schedule { [weak self] in self?.save() }
+    }
+
     private func update(_ url: URL?, _ change: (inout Entry) -> Void) {
         guard let key = Self.key(for: url) else { return }
         var entry = entries[key] ?? Entry()

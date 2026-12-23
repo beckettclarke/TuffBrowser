@@ -32,5 +32,21 @@ struct StartScreen: View {
             .accessibilityElement()
             .accessibilityLabel(browser.isIncognito ? "Incognito. Search or enter an address" : "Search or enter an address")
             .accessibilityAddTraits(.isButton)
+            // With no tabs there's no tab view, where it otherwise is.
+            .overlay(alignment: .topTrailing) {
+                Button {
+                    Haptics.tap()
+                    browser.showsSettings = true
+                } label: {
+                    Image(systemName: "gearshape")
+                        .font(.system(size: 18, weight: .medium))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 48, height: 48)
+                        .contentShape(Circle())
+                }
+                .buttonStyle(PressScale())
+                .accessibilityLabel("Settings")
+                .padding(.trailing, 8)
+            }
     }
 }

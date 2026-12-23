@@ -39,7 +39,17 @@ struct SwitcherControls: View {
 
     private var buttons: some View {
         HStack(spacing: 0) {
-            Color.clear.frame(maxWidth: .infinity)
+            Button {
+                Haptics.tap()
+                browser.showsSettings = true
+            } label: {
+                Image(systemName: "gearshape")
+                    .font(.system(size: 17, weight: .semibold))
+                    .frame(width: 40, height: 40)
+                    .barControl(in: Circle())
+            }
+            .accessibilityLabel("Settings")
+            .frame(maxWidth: .infinity, alignment: .leading)
             Button {
                 Haptics.tap()
                 browser.searchFromTabs()

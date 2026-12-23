@@ -41,6 +41,7 @@ final class Browser {
     /// Tabs closed for being left unviewed, oldest first (`TabArchive`).
     var archivedTabs: [ArchivedTab] = []
     var showsArchive = false
+    var showsSettings = false
     /// The tab whose site's information is open.
     var siteInfoTab: WebTab?
     /// The space the editor is open for.
@@ -611,6 +612,26 @@ final class Browser {
         try? await WKWebsiteDataStore.remove(forIdentifier: profile.id)
     }
 
+    /// Deletes what was kept since `date`, of every profile. The private tabs' is theirs until they close.
+    func clearData(history: Bool, cookies: Bool, cache: Bool, since date: Date) async {
+        if history {
+            if date == .distantPast {
+                HistoryStore.shared.clear()
+            } else {
+                HistoryStore.shared.deleteRange(startTime: date.timeIntervalSince1970 * 1000, endTime: Date().timeIntervalSince1970 * 1000)
+            }
+            historyChanged()
+        }
+        let caches: Set<String> = [WKWebsiteDataTypeDiskCache, WKWebsiteDataTypeMemoryCache, WKWebsiteDataTypeFetchCache]
+        var types: Set<String> = cache ? caches : []
+        if cookies { types.formUnion(WKWebsiteDataStore.allWebsiteDataTypes().subtracting(caches)) }
+        guard !types.isEmpty else { return }
+        for profile in profiles {
+            let store = profile.id == settings.profileID ? WKWebsiteDataStore.default() : WKWebsiteDataStore(forIdentifier: profile.id)
+            await store.removeData(ofTypes: types, modifiedSince: date)
+        }
+    }
+
     // MARK: The tab view
 
     /// There's nothing in the tab view to look at or go to.
@@ -751,6 +772,12 @@ final class Browser {
             tab.topColor = opener?.topColor
         }
         closePanel()
+    }
+
+    /// Opens a page from a list (the history, say), in a new tab, on screen whatever was.
+    func showPage(_ url: URL) {
+        let tab = newTab(url: url, select: false)
+        if showsTabs, let tabSwitcher { tabSwitcher.close(to: tab) } else { switchTo(tab) }
     }
 
     func switchTo(_ tab: WebTab) {
