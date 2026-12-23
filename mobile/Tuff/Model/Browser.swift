@@ -81,6 +81,8 @@ final class Browser {
     @ObservationIgnored private weak var editedTab: WebTab?
     /// The search on the page the bar's + was tapped on.
     @ObservationIgnored private var searchToEdit: String?
+    /// That page's tab: the search changed goes there, one typed over it goes in a new tab.
+    @ObservationIgnored private weak var searchedTab: WebTab?
     var searchShown: Bool { panel == .search }
     var showsPageMenu: Bool { panel == .menu }
     /// Where the bar's + is with the bar up, in the window: the panel grows out of it.
@@ -1022,12 +1024,13 @@ final class Browser {
         editedTab = nil
         // The panel reads it as it opens.
         searchToEdit = search
+        searchedTab = search == nil ? nil : selectedTab
         splitAsked = false
         show(.search)
     }
 
     /// The bar's +: for a new tab too, but on a search engine's results it starts with what was searched for, all of
-    /// it selected, to change or type over.
+    /// it selected, to change (in the same tab) or type over (for a new one).
     func openSearchFromBar() {
         openSearch(startingWith: selectedTab?.url.flatMap(settings.search(shownBy:)))
     }
@@ -1105,9 +1108,9 @@ final class Browser {
     }
 
     /// Runs what was typed in the search panel, and closes it.
-    func submit(_ text: String, mode: SearchMode) {
+    func submit(_ text: String, mode: SearchMode, inSearchedTab: Bool = false) {
         guard let url = destination(for: text, mode: mode) else { return }
-        open(url)
+        open(url, inSearchedTab: inSearchedTab)
     }
 
     /// Searches for `text` (or goes there, if it's an address) in a new tab, on screen whatever was.
@@ -1116,11 +1119,11 @@ final class Browser {
     }
 
     /// Opens `url` from the search panel (a suggestion, say) and closes it: in the tab whose address
-    /// was being edited, or else in a new one.
-    func open(_ url: URL) {
+    /// was being edited (or, with `inSearchedTab`, whose search was), or else in a new one.
+    func open(_ url: URL, inSearchedTab: Bool = false) {
         if splitAsked, selectedTab != nil {
             openInSplit(newTab(url: url, select: false))
-        } else if let tab = editedTab, tabs.contains(where: { $0.id == tab.id }) {
+        } else if let tab = editedTab ?? (inSearchedTab ? searchedTab : nil), tabs.contains(where: { $0.id == tab.id }) {
             tab.load(url)
             select(tab)
         } else {

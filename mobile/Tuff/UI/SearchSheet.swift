@@ -7,11 +7,16 @@ import UIKit
 @MainActor
 @Observable
 final class SearchModel {
-    var text = ""
+    var text = "" {
+        didSet { if text.isEmpty { startedOver = true } }
+    }
     /// The page's address, or the search it shows, when that's what the field started with. Untouched, it counts as nothing
     /// typed: the suggestions are the ones an empty field has, and deleting it changes only the field.
     private(set) var original: String?
     var typed: String { text == original ? "" : text }
+    /// What the field started with was deleted or typed over, all at once: this is another search, not that one changed.
+    @ObservationIgnored var startedOver = false
+    private var isEditing: Bool { original != nil && !startedOver }
     /// The text field itself, so the panel can ask it for the keyboard at once: by way of SwiftUI's
     /// focus the request waits for another update or two, and the keyboard comes that much later.
     @ObservationIgnored weak var textField: UITextField?
@@ -32,13 +37,15 @@ final class SearchModel {
     }
 
     func submit(browser: Browser) {
-        if let item = suggestions.items.first(where: { $0.id == highlighted }) { pick(item, browser: browser) } else { browser.submit(text, mode: mode) }
+        if let item = suggestions.items.first(where: { $0.id == highlighted }) { pick(item, browser: browser) } else { browser.submit(text, mode: mode, inSearchedTab: isEditing) }
     }
 
     func pick(_ suggestion: Suggestion, browser: Browser) {
+        // With the field untouched, the suggestions have nothing to do with what's in it.
+        let isEditing = isEditing && text != original
         switch suggestion.kind {
-        case .search, .typed: browser.submit(suggestion.text, mode: mode)
-        case .page(let url), .bookmark(let url): browser.open(url)
+        case .search, .typed: browser.submit(suggestion.text, mode: mode, inSearchedTab: isEditing)
+        case .page(let url), .bookmark(let url): browser.open(url, inSearchedTab: isEditing)
         case .tab(let id, _):
             if let tab = browser.tabs.first(where: { $0.id == id }) { browser.switchTo(tab) }
         }
@@ -54,6 +61,7 @@ final class SearchModel {
     func start(browser: Browser) {
         original = browser.addressToEdit
         text = original ?? ""
+        startedOver = false
         textField?.text = text
         voice.stop()
         voice = VoiceSearch()
@@ -216,6 +224,11 @@ private struct AddressTextField: UIViewRepresentable {
             self.browser = browser
         }
 
+        func textField(_ field: UITextField, shouldChangeCharactersIn range: NSRange, replacementString string: String) -> Bool {
+            if range.length > 0, range.length == (field.text ?? "").utf16.count { model.startedOver = true }
+            return true
+        }
+
         @objc func edited(_ field: UITextField) { model.text = field.text ?? "" }
 
         func textFieldShouldReturn(_ field: UITextField) -> Bool {
@@ -285,6 +298,7 @@ struct SuggestionArea: View {
     /// Touching and holding a suggested search puts it in the field to keep typing.
     private func fill(_ suggestion: Suggestion) {
         Haptics.select()
+        if model.typed.isEmpty { model.startedOver = true }
         model.text = suggestion.text + " "
     }
 }

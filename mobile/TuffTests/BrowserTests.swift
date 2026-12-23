@@ -227,7 +227,7 @@ final class BrowserTests: XCTestCase {
         browser.openSearchFromBar()
         XCTAssertEqual(browser.addressToEdit, "key glock")
         browser.submit("cats", mode: .engine)
-        XCTAssertEqual(browser.tabs.count, 2, "still a new tab")
+        XCTAssertEqual(browser.tabs.count, 2)
         browser.openSearch()
         XCTAssertNil(browser.addressToEdit)
         browser.closePanel()
@@ -237,6 +237,25 @@ final class BrowserTests: XCTestCase {
             XCTAssertNil(browser.addressToEdit, other)
             browser.closePanel()
         }
+    }
+
+    /// Changing part of the search stays in its tab; typing over all of it, or clearing it, is for a new one.
+    func testAnEditedSearchStaysInItsTab() throws {
+        let results = URL(string: "https://www.google.com/search?q=key+glock")!
+        func run(_ change: (SearchModel) -> Void) -> Browser {
+            let browser = makeBrowser(), model = SearchModel()
+            browser.newTab(url: results)
+            browser.openSearchFromBar()
+            model.start(browser: browser)
+            change(model)
+            model.submit(browser: browser)
+            return browser
+        }
+        let edited = run { $0.text = "key glock songs" }
+        XCTAssertEqual(edited.tabs.map { $0.url.flatMap(SuggestionList.searchQuery) }, ["key glock songs"])
+        XCTAssertEqual(run { _ in }.tabs.count, 1, "the same search again")
+        XCTAssertEqual(run { $0.text = ""; $0.text = "cats" }.tabs.count, 2)
+        XCTAssertEqual(run { $0.startedOver = true; $0.text = "cats" }.tabs.count, 2)
     }
 
     /// The address the field starts with counts as nothing typed until it's changed.
