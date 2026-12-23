@@ -261,7 +261,7 @@ final class AppDelegate: NSObject {
     @objc func sharePage(_ sender: Any?) { state.shareCurrentPage() }
     @objc func takeScreenshot(_ sender: Any?) { Screenshotter.start(.area, in: state) }
     @objc func toggleReader(_ sender: Any?) { state.selectedTab?.toggleReader() }
-    @objc func toggleTranslation(_ sender: Any?) { state.selectedTab?.toggleTranslation() }
+    @objc func toggleTranslation(_ sender: Any?) { MainActor.assumeIsolated { state.selectedTab?.toggleTranslation() } }
     @objc func nextTab(_ sender: Any?) { state.selectAdjacentTab(offset: 1) }
     @objc func previousTab(_ sender: Any?) { state.selectAdjacentTab(offset: -1) }
     @objc func nextSpace(_ sender: Any?) { state.switchSpace(by: 1) }

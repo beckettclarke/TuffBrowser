@@ -1,12 +1,12 @@
+import Foundation
 import NaturalLanguage
-import SwiftUI
 import Translation
 import WebKit
 
 /// A tab's page being shown in another language.
 ///
-/// Translation happens on this Mac (Apple's Translation framework: private, and offline once a
-/// language is downloaded) or, when a language isn't on this Mac and the user chooses it, with
+/// Translation happens on this device (Apple's Translation framework: private, and offline once a
+/// language is downloaded) or, when a language isn't on this device and the user chooses it, with
 /// Google Translate (`GoogleTranslate`), which sends the page's text to Google. Which one is
 /// asked on a card, unless Settings → Privacy says (`TranslationFallback`).
 ///
@@ -70,14 +70,17 @@ enum TranslationFallback: String, Codable, CaseIterable {
 }
 
 enum PageTranslator {
-    static let world = WebEngine.scriptWorld
+    static let world = ContentBlockerHost.scriptWorld
     static let handlerName = "tuffTranslate"
     private static let handler = MessageHandler()
+    private static var findTab: @MainActor (WKWebView) -> (any TranslatableTab)? = { _ in nil }
     /// Text nodes put back into the page at a time: small on this Mac, so the top of the page
     /// changes quickly; larger for Google, which splits them into requests of its own.
     static func batchSize(for engine: PageTranslation.Engine) -> Int { engine == .device ? 60 : 400 }
 
-    static func install(into controller: WKUserContentController) {
+    /// `tab` finds the tab of a web view that sent a message.
+    static func install(into controller: WKUserContentController, tab: @escaping @MainActor (WKWebView) -> (any TranslatableTab)?) {
+        findTab = tab
         controller.add(handler, contentWorld: world, name: handlerName)
     }
 
@@ -100,9 +103,8 @@ enum PageTranslator {
 
     private final class MessageHandler: NSObject, WKScriptMessageHandler {
         func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
-            guard message.frameInfo.isMainFrame, let tab = (message.webView as? TuffWebView)?.tab,
-                  message.body as? String == "more" else { return }
-            tab.translationMore?.yield()
+            guard message.frameInfo.isMainFrame, message.body as? String == "more", let view = message.webView else { return }
+            findTab(view)?.translationMore?.yield()
         }
     }
 
@@ -283,27 +285,50 @@ enum GoogleTranslate {
 
 // MARK: - Tab
 
-extension Tab {
+/// What a tab keeps for translating its page, and what the app does around it.
+@MainActor
+protocol TranslatableTab: AnyObject {
+    var translation: PageTranslation? { get set }
+    /// What the pages the tab goes to next are translated with.
+    var keepTranslating: (source: Locale.Language, target: Locale.Language, engine: PageTranslation.Engine, site: String?)? { get set }
+    /// A Google translation in progress (one on this device runs in the app's `.translationTask`).
+    var translationRun: Task<Void, Never>? { get set }
+    var translationMore: AsyncStream<Void>.Continuation? { get set }
+    /// Counts the pages, so that an answer for one that's gone is dropped.
+    var translationPageGeneration: Int { get set }
+    var translationStarting: Bool { get set }
+
+    /// Nil when it shows something that can't be translated.
+    var translatableWebView: WKWebView? { get }
+    var url: URL? { get }
+    var translatesPrivately: Bool { get }
+    /// A line for the user, gone in a moment.
+    func tellTranslation(_ symbol: String, _ text: String)
+    /// The language isn't on this device: download it, or use Google? The app's settings can answer for the user; a
+    /// private page is never sent to Google without asking. Nil when the user wants neither.
+    func chooseEngine(source: Locale.Language, target: Locale.Language, canDownload: Bool) async -> PageTranslation.Engine?
+}
+
+extension TranslatableTab {
     /// Translate Page: works out the page's language and starts translating it into the
-    /// user's language, on this Mac or with Google as the user chooses.
-    @MainActor
+    /// user's language, on this device or with Google as the user chooses.
     func translatePage(automatically: Bool = false) async {
-        guard let webView, pdf == nil, !translationStarting else { return }
+        guard let webView = translatableWebView, !translationStarting else { return }
         translationStarting = true
         defer { translationStarting = false }
         // Every wait below (detection, availability, the card) can outlast the page: never
         // translate, or send to Google, a page the user didn't ask about.
         let page = translationPageGeneration
-        var stillHere: Bool { translationPageGeneration == page && self.webView === webView && translation == nil }
+        var stillHere: Bool { translationPageGeneration == page && translatableWebView === webView && translation == nil }
         let target = PageTranslation.preferredTarget
         let detected = await PageTranslator.detectLanguage(in: webView)
         guard stillHere else { return }
         guard let source = detected else {
-            if !automatically { browser?.show(Toast(symbol: "character.bubble", text: "Couldn’t tell what language this page is in")) }
+            if !automatically { tellTranslation("character.bubble", "Couldn’t tell what language this page is in") }
             return
         }
         if PageTranslation.sameLanguage(source, target) {
-            if !automatically { browser?.show(Toast(symbol: "character.bubble", text: "This page is already in \(PageTranslation.name(of: target))")) }
+            if !automatically { tellTranslation("character.bubble", "This page is already in \(PageTranslation.name(of: target))") }
             return
         }
         // A later page in the same tab only follows along if it is in the language that was translated.
@@ -314,7 +339,7 @@ extension Tab {
         if status == .installed {
             engine = .device
         } else if automatically, let keep = keepTranslating,
-                  Self.mayFollow(keep.engine, from: keep.site, to: url, incognito: browser?.isPrivate ?? false) {
+                  Self.mayFollow(keep.engine, from: keep.site, to: url, incognito: translatesPrivately) {
             engine = keep.engine
         } else {
             let choice = await chooseEngine(source: source, target: target, canDownload: status == .supported)
@@ -330,56 +355,25 @@ extension Tab {
     }
 
     /// Whether a page the tab moved on to may be translated with the engine used for the one
-    /// before, without asking. This Mac's engine always; Google only on the same site, and never
+    /// before, without asking. This device's engine always; Google only on the same site, and never
     /// in Incognito, where every page asks. (`chooseEngine` still sends a page to Google without
     /// asking when Settings say to use Google, outside Incognito.)
-    static func mayFollow(_ engine: PageTranslation.Engine, from site: String?, to url: URL?, incognito: Bool) -> Bool {
+    nonisolated static func mayFollow(_ engine: PageTranslation.Engine, from site: String?, to url: URL?, incognito: Bool) -> Bool {
         guard engine == .google else { return true }
         guard !incognito, let site, let current = translationSite(url) else { return false }
         return site == current
     }
 
     /// The site (registrable domain) a page is on, for following a Google translation.
-    static func translationSite(_ url: URL?) -> String? {
+    nonisolated static func translationSite(_ url: URL?) -> String? {
         guard let host = url?.host(percentEncoded: false), !host.isEmpty else { return nil }
         return PublicSuffix.registrableDomain(of: host) ?? host
-    }
-
-    /// The language isn't on this Mac: download it, or use Google? Settings can answer for
-    /// the user; Incognito always asks before a page goes to Google.
-    @MainActor
-    private func chooseEngine(source: Locale.Language, target: Locale.Language, canDownload: Bool) async -> PageTranslation.Engine? {
-        let incognito = browser?.isPrivate ?? false
-        let setting = AppSettings.shared.privacy.translationFallback
-        if setting == .download, canDownload { return .device }
-        if setting == .google, !incognito { return .google }
-        let from = PageTranslation.name(of: source), into = PageTranslation.name(of: target)
-        let prompt = canDownload
-            ? Prompt(
-                icon: favicon, symbol: "character.bubble",
-                title: "Translate this page from \(from)?",
-                message: "\(from) isn’t on this Mac yet. Download it to translate here, privately (it works offline after), or use Google Translate now, which sends the page’s text to Google.",
-                confirmTitle: "Download",
-                alternateTitle: "Use Google",
-                checkbox: incognito ? nil : "Remember my choice"
-            )
-            : Prompt(
-                icon: favicon, symbol: "character.bubble",
-                title: "Translate with Google?",
-                message: "This Mac can’t translate \(from) into \(into). Google Translate can, but it sends the page’s text to Google.",
-                confirmTitle: "Use Google Translate",
-                checkbox: incognito ? nil : "Remember my choice"
-            )
-        guard let result = await askForPage(prompt), result.confirmed || result.alternate else { return nil }
-        let engine: PageTranslation.Engine = result.confirmed && canDownload ? .device : .google
-        if result.checked { AppSettings.shared.privacy.translationFallback = engine == .device ? .download : .google }
-        return engine
     }
 
     private func startTranslation(_ run: PageTranslation) {
         translationRun?.cancel()
         translation = run
-        // On this Mac, `TranslationHost`'s `.translationTask` hands over a session and runs it.
+        // On this device, the app's `.translationTask` hands over a session and runs it.
         guard run.engine == .google else { return }
         translationRun = Task { @MainActor [weak self] in
             await self?.runTranslation(run.id) { texts in
@@ -392,7 +386,7 @@ extension Tab {
     func showOriginal() {
         keepTranslating = nil
         stopTranslation()
-        webView?.callAsyncJavaScript("if (window.__tuffTranslate) window.__tuffTranslate.restore()", arguments: [:], in: nil, in: PageTranslator.world)
+        translatableWebView?.callAsyncJavaScript("if (window.__tuffTranslate) window.__tuffTranslate.restore()", arguments: [:], in: nil, in: PageTranslator.world)
     }
 
     func toggleTranslation() {
@@ -424,12 +418,11 @@ extension Tab {
         Task { @MainActor in await translatePage(automatically: true) }
     }
 
-    /// On this Mac, with the session `.translationTask` hands over.
-    @MainActor
+    /// On this device, with the session `.translationTask` hands over.
     func runTranslation(_ session: TranslationSession) async {
         guard let run = translation, run.engine == .device else { return }
         do {
-            // Shows the system's download sheet when the language isn't on this Mac yet.
+            // Shows the system's download sheet when the language isn't on this device yet.
             try await session.prepareTranslation()
         } catch {
             // Download declined, or it couldn't be done.
@@ -450,9 +443,8 @@ extension Tab {
 
     /// Translates the page's text in batches, then whatever the page adds, until the tab moves
     /// on or Show Original.
-    @MainActor
     private func runTranslation(_ id: UUID, translate: @escaping ([String]) async throws -> [String]) async {
-        guard let run = translation, run.id == id, let webView else { return }
+        guard let run = translation, run.id == id, let webView = translatableWebView else { return }
         let stream = AsyncStream<Void> { translationMore = $0 }
         do {
             // Pages the tab goes to next follow along, even before this one is done.
@@ -463,8 +455,8 @@ extension Tab {
             // Once: coming back to the tab runs this again.
             if translation?.announce == true {
                 translation?.announce = false
-                browser?.show(Toast(symbol: "character.bubble", text: run.engine == .google
-                    ? "Translated from \(run.sourceName) with Google" : "Translated from \(run.sourceName)"))
+                tellTranslation("character.bubble", run.engine == .google
+                    ? "Translated from \(run.sourceName) with Google" : "Translated from \(run.sourceName)")
             }
             _ = try? await webView.callAsyncJavaScript("window.__tuffTranslate.watch()", contentWorld: PageTranslator.world)
             for await _ in stream {
@@ -476,11 +468,10 @@ extension Tab {
         } catch {
             guard translation?.id == id else { return }
             translation?.phase = .failed(error.localizedDescription)
-            browser?.show(Toast(symbol: "exclamationmark.triangle", text: "Couldn’t translate this page"))
+            tellTranslation("exclamationmark.triangle", "Couldn’t translate this page")
         }
     }
 
-    @MainActor
     private func translateNewText(
         in webView: WKWebView, engine: PageTranslation.Engine, with translate: ([String]) async throws -> [String]
     ) async throws {
@@ -496,27 +487,12 @@ extension Tab {
             let batch = Array(segments[start..<min(start + size, segments.count)])
             let translated = try await translate(batch.map(\.text))
             try Task.checkCancellation()
-            guard self.webView === webView else { return }
+            guard translatableWebView === webView else { return }
             let results: [[Any]] = zip(batch, translated).map { [$0.id, $1] }
             _ = try await webView.callAsyncJavaScript(
                 "window.__tuffTranslate.apply(results)", arguments: ["results": results], contentWorld: PageTranslator.world
             )
         }
-    }
-}
-
-/// Hosts the Translation framework's session for a tab's page (it only hands one out through
-/// a SwiftUI view, which also holds the language download sheet). Draws nothing.
-struct TranslationHost: View {
-    let tab: Tab
-
-    var body: some View {
-        Color.clear
-            .frame(width: 0, height: 0)
-            .allowsHitTesting(false)
-            .translationTask(tab.translation?.configuration) { session in
-                await tab.runTranslation(session)
-            }
     }
 }
 

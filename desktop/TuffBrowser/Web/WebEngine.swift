@@ -646,7 +646,7 @@ enum WebEngine {
         Passkeys.install(into: controller)
         PasswordAutofill.install(into: controller)
         ContactAutofill.install(into: controller)
-        PageTranslator.install(into: controller)
+        PageTranslator.install(into: controller) { ($0 as? TuffWebView)?.tab }
         WebNotifications.install(into: controller, isPrivate: !dataStore.isPersistent)
         EmbeddedSignIn.install(into: controller)
         Tab.installUnsavedInputTracking(into: controller)

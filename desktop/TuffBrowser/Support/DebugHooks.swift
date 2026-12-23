@@ -1538,7 +1538,7 @@ for (name, sync) in [("mozilla", sync), ("icloud", SyncManager.icloud)] {
             // translate on|off|status — Translate Page / Show Original on the selected tab, or what it is doing.
             let tab = state.selectedTab
             if argument == "on" { Task { @MainActor in await tab?.translatePage() } }
-            if argument == "off" { tab?.showOriginal() }
+            if argument == "off" { MainActor.assumeIsolated { tab?.showOriginal() } }
             let t = tab?.translation
             log("translate \(t.map { "\($0.sourceName)→\($0.targetName) \($0.phase)" } ?? "none") keep=\(tab?.keepTranslating.map { $0.source.minimalIdentifier } ?? "-") title=\(tab?.webView?.title ?? "")")
         case "passwords":
