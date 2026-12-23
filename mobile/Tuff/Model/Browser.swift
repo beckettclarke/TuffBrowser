@@ -47,6 +47,8 @@ final class Browser {
     private(set) var recentSearches: [String] = []
     /// The tab view is up, or on its way there.
     private(set) var showsTabs = false
+    /// How often the tab view was asked for with no tabs to show: the tabs button shakes at each.
+    private(set) var refusedTabs = 0
     /// What draws and moves the tab view.
     @ObservationIgnored weak var tabSwitcher: TabSwitcherController?
     /// The bottom bar is all the way down, tucked away. Set by the bar as it gets there or leaves for
@@ -220,6 +222,12 @@ final class Browser {
 
     func showTabs() {
         guard !showsTabs, let tabSwitcher else { return }
+        guard !tabs.isEmpty else {
+            Haptics.refuse()
+            refusedTabs += 1
+            return
+        }
+        Haptics.tap()
         showsTabs = true
         barPanel?.fadeIfFalling()
         tabSwitcher.open()

@@ -210,7 +210,6 @@ private struct BarSwipes: ViewModifier {
                         switchTab(-1)
                     }
                 } else if dy < -50, abs(dy) > abs(dx) {
-                    Haptics.tap()
                     browser.showTabs()
                 }
             }
@@ -323,28 +322,33 @@ struct SwitcherControls: View {
 }
 
 /// The tabs button: the pictures of the two tabs used before the showing one, fanned out. The tab view's
-/// cards fly out of them (`TabSwitcherController.picture`).
+/// cards fly out of them (`TabSwitcherController.picture`). With no tabs, two blank ones, which shake when tapped.
 struct TabsButton: View {
     @Environment(Browser.self) private var browser
 
     var body: some View {
         Button {
-            Haptics.tap()
             browser.showTabs()
         } label: {
             ZStack {
                 let recent = Array(browser.recentTabs.reversed())
                 if recent.isEmpty {
-                    TabThumbnail(tab: nil).rotationEffect(.degrees(-6))
+                    ForEach([false, true], id: \.self) { front in
+                        TabPlaceholder(front: front).fanned(front: front)
+                    }
                 }
                 ForEach(Array(recent.enumerated()), id: \.element.id) { index, tab in
                     let front = index == recent.count - 1
                     TabThumbnail(tab: tab)
-                        .rotationEffect(.degrees(front ? 9 : -9))
-                        .offset(x: front ? 6 : -6, y: front ? -1 : 2)
+                        .fanned(front: front)
                 }
             }
             .frame(width: 60, height: BarMetrics.height)
+            .keyframeAnimator(initialValue: 0, trigger: browser.refusedTabs) { view, x in
+                view.offset(x: x)
+            } keyframes: { _ in
+                for x in [-7.0, 6, -5, 3.5, -2, 0] { CubicKeyframe(x, duration: 0.065) }
+            }
             .contentShape(Rectangle())
         }
         .buttonStyle(PressScale())
@@ -355,18 +359,39 @@ struct TabsButton: View {
     static let picture = CGSize(width: 27, height: 36)
 }
 
+private extension View {
+    /// Where the tabs button's two pictures go.
+    func fanned(front: Bool) -> some View {
+        rotationEffect(.degrees(front ? 9 : -9)).offset(x: front ? 6 : -6, y: front ? -1 : 2)
+    }
+}
+
+/// Stands in for a tab in the tabs button when there are none.
+private struct TabPlaceholder: View {
+    let front: Bool
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 5, style: .continuous)
+        shape
+            .fill(Color(front ? .systemGray3 : .systemGray4))
+            .overlay(shape.strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.75))
+            .frame(width: TabsButton.picture.width, height: TabsButton.picture.height)
+            .shadow(color: .black.opacity(0.18), radius: 1.5, y: 1)
+    }
+}
+
 /// A tab's picture, small, for the tabs button.
 private struct TabThumbnail: View {
-    let tab: WebTab?
+    let tab: WebTab
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: 5, style: .continuous)
         shape
             .fill(Color(.systemBackground))
             .overlay(alignment: .top) {
-                if let image = tab?.snapshot {
+                if let image = tab.snapshot {
                     Image(uiImage: image).resizable().scaledToFill()
-                } else if let tab {
+                } else {
                     SiteIcon(url: tab.url, size: 16).frame(maxHeight: .infinity)
                 }
             }

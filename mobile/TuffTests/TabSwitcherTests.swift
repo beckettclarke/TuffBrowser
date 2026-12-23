@@ -49,6 +49,9 @@ final class TabSwitcherTests: XCTestCase {
         XCTAssertFalse(browser.showsTabs, "with no tabs left it closes")
         try await Task.sleep(for: .seconds(0.5))
         XCTAssertTrue(switcher.cards.isEmpty)
+        browser.showTabs()
+        XCTAssertFalse(browser.showsTabs, "nothing to show")
+        XCTAssertEqual(browser.refusedTabs, 1)
     }
 
     /// + in the tab view goes back to the page with the search over it.
