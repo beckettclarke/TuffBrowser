@@ -32,20 +32,66 @@ enum Paths {
     }
 }
 
-/// Telling the user that a data file couldn't be read in full or saved. For now only logged: the
-/// app's own card (an iPhone `Prompt`) comes with step 5 of mobile/PLAN.md.
+/// Telling the user that a data file couldn't be read in full or saved, on Tuff's card. Called from any thread.
 enum DataFileNotices {
     private static let log = Logger(subsystem: "ca.beckettclarke.TuffBrowser", category: "data")
 
     static func damaged(_ item: BackupItem, dropped: Int, resync: Bool) {
         log.error("\(item.rawValue, privacy: .public): \(dropped) entries couldn’t be read")
+        onMain { DataNotices.damaged(item) }
     }
 
     static func saveFailed(_ item: BackupItem, error: Error, retry: (@MainActor () -> Void)?) {
         log.error("\(item.rawValue, privacy: .public) couldn’t be saved: \(error.localizedDescription, privacy: .public)")
+        onMain { DataNotices.saveFailed(item, error: error, retry: retry) }
     }
 
-    static func saveSucceeded(_ item: BackupItem) {}
+    static func saveSucceeded(_ item: BackupItem) {
+        onMain { DataNotices.failing.remove(item) }
+    }
+
+    private static func onMain(_ body: @escaping @MainActor () -> Void) {
+        guard NSClassFromString("XCTestCase") == nil else { return }
+        DispatchQueue.main.async(execute: body)
+    }
+}
+
+@MainActor
+private enum DataNotices {
+    /// What couldn't be saved, and the user has been told so. Not told again until it has worked.
+    static var failing: Set<BackupItem> = []
+    private static var damaged: Set<BackupItem> = []
+
+    static func damaged(_ item: BackupItem) {
+        // Several files may be found damaged as the app opens: one card for all of them.
+        let first = damaged.isEmpty
+        damaged.insert(item)
+        guard first else { return }
+        Task {
+            try? await Task.sleep(for: .seconds(1.5))
+            let names = BackupItem.allCases.filter(damaged.contains).map(\.label)
+            damaged = []
+            await PromptPresenter.present(Prompt(
+                symbol: "exclamationmark.triangle.fill", symbolColor: .orange, title: "Some data couldn’t be read",
+                message: "Part of this was damaged: \(names.formatted(.list(type: .and))). Tuff set the damaged copy aside and kept what it could.",
+                confirmTitle: "OK", cancelTitle: nil))
+        }
+    }
+
+    static func saveFailed(_ item: BackupItem, error: Error, retry: (@MainActor () -> Void)?) {
+        guard failing.insert(item).inserted else { return }
+        let full = (error as NSError).code == NSFileWriteOutOfSpaceError
+        Task {
+            let again = await PromptPresenter.present(Prompt(
+                symbol: "externaldrive.badge.exclamationmark", symbolColor: .orange, title: "\(item.label) couldn’t be saved",
+                message: full ? "This device is out of storage. Free some up, or your changes are lost when Tuff closes."
+                    : "\(error.localizedDescription) Your changes are lost when Tuff closes if they can’t be saved.",
+                confirmTitle: retry == nil ? "OK" : "Try Again", cancelTitle: retry == nil ? nil : "Later"))
+            guard again, let retry else { return }
+            failing.remove(item)
+            retry()
+        }
+    }
 }
 
 /// What happens around `HistoryStore`: whether visits are kept (Settings). Nothing else listens yet.
