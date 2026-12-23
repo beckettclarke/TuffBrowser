@@ -5,8 +5,8 @@ import SwiftUI
 /// because `BarPanelController`, which places and moves them, puts the row in the capsule that grows out
 /// of the bar's + (the search panel's field is the same one).
 ///
-/// Reader, Translate and the two blocking switches hold their places, dimmed, until the features
-/// behind them are built (steps 4 and 10 of the plan): give a tile or switch an action to turn it on.
+/// Reader and Translate hold their places, dimmed, until the features
+/// behind them are built (step 10 of the plan): give a tile an action to turn it on.
 struct PageMenuBody: View {
     @Environment(Browser.self) private var browser
 
@@ -46,10 +46,20 @@ struct PageMenuBody: View {
                 ZoomControl(tab: tab)
             }
             GridRow {
-                OptionSwitch(title: "Adblock", symbol: "shield")
-                OptionSwitch(title: "Block Trackers", symbol: "eyeglasses")
+                blocking("Adblock", symbol: "shield", .ads, enabled: browser.settings.blockAds, tab)
+                blocking("Block Trackers", symbol: "eyeglasses", .trackers, enabled: browser.settings.blockTrackers, tab)
             }
         }
+    }
+
+    /// On or off for this site. With it off in Settings there's nothing to choose.
+    @ViewBuilder
+    private func blocking(_ title: String, symbol: String, _ kind: SiteOptions.Blocking, enabled: Bool, _ tab: WebTab) -> some View {
+        let on = enabled && tab.siteOptions.blocks(kind, on: tab.url)
+        OptionSwitch(title: title, symbol: symbol, on: on, hint: enabled ? nil : "Off in Settings", action: enabled ? {
+            tab.siteOptions.setBlocks(kind, !on, for: tab.url)
+            tab.loadedWebView?.reload()
+        } : nil)
     }
 }
 
@@ -231,6 +241,7 @@ private struct OptionSwitch: View {
     let title: String
     let symbol: String
     var on = false
+    var hint: String?
     var action: (() -> Void)?
 
     var body: some View {
@@ -258,7 +269,7 @@ private struct OptionSwitch: View {
         .buttonStyle(PressScale(scale: 0.97))
         .accessibilityAddTraits(.isToggle)
         .accessibilityValue(on ? "On" : "Off")
-        .modifier(ComingSoon(active: action == nil))
+        .modifier(ComingSoon(active: action == nil, hint: hint ?? "Coming soon"))
     }
 
     private func withIcon(textSize: CGFloat) -> some View {
@@ -279,12 +290,13 @@ private struct OptionSwitch: View {
 
 private struct ComingSoon: ViewModifier {
     let active: Bool
+    var hint = "Coming soon"
 
     func body(content: Content) -> some View {
         content
             .disabled(active)
             .opacity(active ? 0.35 : 1)
-            .accessibilityHint(active ? "Coming soon" : "")
+            .accessibilityHint(active ? hint : "")
     }
 }
 

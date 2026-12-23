@@ -1,5 +1,6 @@
 import Foundation
 import os
+import WebKit
 
 // The iPhone app's side of shared/HostContract.swift: what shared/TuffKit expects every app to have.
 
@@ -53,4 +54,25 @@ enum HistoryHost {
     static func visited(_ entry: HistoryEntry) {}
     static func removed(_ urls: [String]) {}
     static func removedAll() {}
+}
+
+/// The content blocker's settings, and how its page scripts are made. Ads and trackers have a switch each here;
+/// which sites are left alone is in `SiteOptions`.
+enum ContentBlockerHost {
+    static var blocksAds: Bool { AppSettings.shared.blockAds }
+    static let separatesTrackers = true
+    static var blocksTrackers: Bool { AppSettings.shared.blockTrackers }
+    static var hidesCookieBanners: Bool { AppSettings.shared.hideCookieBanners }
+    static var allowedSites: [String] { [] }
+    static var regionalLists: [String] { AppSettings.shared.regionalLists }
+    static var scriptWorld: WKContentWorld { WebEngine.scriptWorld }
+
+    static func makeScript(_ source: String, in world: WKContentWorld) -> WKUserScript {
+        // Public WebKit can't give a script address patterns, so it looks for itself.
+        WKUserScript(source: "if (/^https?:$/.test(location.protocol)) {\n\(source)\n}", injectionTime: .atDocumentStart,
+                     forMainFrameOnly: false, in: world)
+    }
+
+    private static let log = Logger(subsystem: "ca.beckettclarke.TuffBrowser", category: "blocker")
+    static func trace(_ message: String) { log.info("\(message, privacy: .public)") }
 }

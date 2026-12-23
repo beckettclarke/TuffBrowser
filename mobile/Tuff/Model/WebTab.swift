@@ -23,7 +23,7 @@ final class WebTab: Identifiable {
         didSet { if topColor != oldValue { browser?.sessionChanged() } }
     }
     /// Why the last page couldn't be opened, shown over the page until the next load starts.
-    private(set) var failure: String?
+    private(set) var failure: LoadProblem?
     /// A picture of the page for the tab view and the bar's tabs button. Kept on disk too (`TabPictures`): a
     /// tab from the last session, or one not used for a while, has it read from there when it's needed.
     private(set) var snapshot: UIImage?
@@ -49,6 +49,8 @@ final class WebTab: Identifiable {
     @ObservationIgnored private var pictureSaved = false
     @ObservationIgnored private var pictureAsked = false
     @ObservationIgnored private var lastScrollY: CGFloat = 0
+    /// The http address being tried over https, with no quiet way back ("Always use https").
+    @ObservationIgnored fileprivate var upgradingURL: URL?
     @ObservationIgnored private let topColorSampler = Debouncer(delay: 0.25)
 
     /// A tab to load `url`, or to bring back the back / forward list `state` saved last session.
@@ -67,6 +69,8 @@ final class WebTab: Identifiable {
         id = UUID()
         title = ""
         lastActive = Date()
+        // Its scripts and lists are its opener's.
+        ContentBlocker.shared.share(popupConfiguration.userContentController)
         _ = makeWebView(configuration: popupConfiguration)
     }
 
@@ -124,6 +128,18 @@ final class WebTab: Identifiable {
     func reloadOrStop() {
         guard let loadedWebView else { return }
         if loadedWebView.isLoading { loadedWebView.stopLoading() } else { loadedWebView.reload() }
+    }
+
+    /// Tries again to open what couldn't be opened.
+    func retry() {
+        // Not a reload: the page before it may still be there.
+        if let url = failure?.url ?? url { load(url) }
+    }
+
+    /// Back to the page that was there before the one that couldn't be opened.
+    func dismissFailure() {
+        failure = nil
+        if let current = loadedWebView?.url { url = current }
     }
 
     /// Loads the page again from its address, so a changed desktop / mobile choice takes effect.
@@ -342,8 +358,31 @@ final class WebTab: Identifiable {
         if error.domain == NSURLErrorDomain && error.code == NSURLErrorCancelled { return }
         // A download or a page WebKit hands elsewhere ("frame load interrupted").
         if error.domain == "WebKitErrorDomain" && error.code == 102 { return }
-        failure = error.localizedDescription
+        if let insecure = upgradingURL, !HTTPSUpgrade.isUnreachable(error) {
+            failure = LoadProblem(message: "\(insecure.displayHost) has no secure version. If you continue, anyone on your network could see or change what you send to it, such as passwords or card numbers.",
+                                  url: insecure,
+                                  insecureURL: insecure)
+        } else {
+            failure = LoadProblem(message: error.localizedDescription, url: error.userInfo[NSURLErrorFailingURLErrorKey] as? URL)
+        }
+        upgradingURL = nil
     }
+
+    /// Opens a site without https after all, as it was asked for.
+    func continueInsecurely(to url: URL) {
+        guard let host = url.host(percentEncoded: false) else { return }
+        HTTPSUpgrade.allowHTTP(host: host, incognito: isPrivate)
+        load(url)
+    }
+}
+
+/// Why a page couldn't be opened.
+struct LoadProblem: Equatable {
+    var message: String
+    /// The address that couldn't be opened.
+    var url: URL?
+    /// The address, when it's that the site can only be opened without a secure connection.
+    var insecureURL: URL?
 }
 
 /// The tab's navigation and UI delegate. Separate from `WebTab` so the tab needn't be an NSObject.
@@ -358,6 +397,11 @@ private final class WebTabHandler: NSObject, WKNavigationDelegate, WKUIDelegate 
     /// Schemes the web view opens itself; anything else (tel:, mailto:, maps:, other apps) is for iOS.
     private static let webSchemes: Set<String> = ["http", "https", "about", "data", "blob", "file", "javascript"]
 
+    /// The address its tracking parameters have just been taken off.
+    private var lastCleaned: URL?
+    /// Another page is on its way in; the one being left is still there.
+    private var goingElsewhere = false
+
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
                  preferences: WKWebpagePreferences) async -> (WKNavigationActionPolicy, WKWebpagePreferences) {
         guard let url = action.request.url else { return (.allow, preferences) }
@@ -368,9 +412,37 @@ private final class WebTabHandler: NSObject, WKNavigationDelegate, WKUIDelegate 
             }
             return (.cancel, preferences)
         }
-        if action.targetFrame?.isMainFrame ?? true {
-            preferences.preferredContentMode = (tab?.siteOptions ?? .shared).wantsDesktop(url) ? .desktop : .recommended
+        let blocker = ContentBlocker.shared, controller = webView.configuration.userContentController
+        guard action.targetFrame?.isMainFrame ?? true else {
+            // Not while the tab is on its way elsewhere: the page being left would hand its frames' scripts on.
+            if !goingElsewhere { blocker.prepareFrame(controller, for: url, in: webView.url) }
+            return (.allow, preferences)
         }
+        // A new window: the page it opens comes through here again, as that tab's own.
+        guard action.targetFrame != nil else { return (.allow, preferences) }
+        let settings = AppSettings.shared
+        if settings.stripTrackingParameters, action.navigationType == .linkActivated, lastCleaned != url,
+           let cleaned = TrackingParameters.strip(from: url) {
+            // Only once: the site may put them back.
+            lastCleaned = cleaned
+            webView.load(URLRequest(url: cleaned))
+            return (.cancel, preferences)
+        }
+        lastCleaned = nil
+        goingElsewhere = true
+        let options = tab?.siteOptions ?? .shared
+        preferences.preferredContentMode = options.wantsDesktop(url) ? .desktop : .recommended
+        let policy = HTTPSUpgrade.policy(for: url, incognito: tab?.isPrivate ?? false,
+                                         upgrades: settings.upgradeToHTTPS, only: settings.httpsOnly)
+        preferences.preferredHTTPSNavigationPolicy = policy
+        // WebKit asks again about the https address it makes of an http one.
+        if url.scheme?.lowercased() == "http" {
+            tab?.upgradingURL = policy == .errorOnFailure ? url : nil
+        } else if tab?.upgradingURL?.host() != url.host() {
+            tab?.upgradingURL = nil
+        }
+        blocker.prepare(controller, for: url, allowingAds: !options.blocks(.ads, on: url),
+                        allowingTrackers: !options.blocks(.trackers, on: url))
         return (.allow, preferences)
     }
 
@@ -381,6 +453,8 @@ private final class WebTabHandler: NSObject, WKNavigationDelegate, WKUIDelegate 
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
         pageDialogs = 0
         pageDialogsBlocked = false
+        goingElsewhere = false
+        tab?.upgradingURL = nil
         tab?.committed(webView)
     }
 
@@ -389,10 +463,12 @@ private final class WebTabHandler: NSObject, WKNavigationDelegate, WKUIDelegate 
     }
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        goingElsewhere = false
         tab?.failed(error, webView)
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        goingElsewhere = false
         tab?.failed(error, webView)
     }
 
@@ -447,6 +523,28 @@ private final class WebTabHandler: NSObject, WKNavigationDelegate, WKUIDelegate 
             fields: fields, checkbox: pageDialogs > 1 ? "Don’t let this page ask again" : nil))
         if result.checked { pageDialogsBlocked = true }
         return result
+    }
+
+    // MARK: Camera and microphone
+
+    func webView(_ webView: WKWebView, decideMediaCapturePermissionsFor origin: WKSecurityOrigin, initiatedBy frame: WKFrameInfo,
+                 type: WKMediaCaptureType) async -> WKPermissionDecision {
+        let kinds: [SiteOptions.Capture] = switch type {
+        case .camera: [.camera]
+        case .microphone: [.microphone]
+        default: [.camera, .microphone]
+        }
+        guard let tab, let site = URL(string: "\(origin.protocol)://\(origin.host)") else { return .deny }
+        let options = tab.siteOptions, answers = kinds.map { options.allows($0, on: site) }
+        if answers.contains(false) { return .deny }
+        if answers.allSatisfy({ $0 == true }) { return .grant }
+        guard tab.browser?.selectedID == tab.id, tab.browser?.showsTabs == false else { return .deny }
+        let what = kinds.count > 1 ? "camera and microphone" : kinds == [.camera] ? "camera" : "microphone"
+        let result = await PromptPresenter.ask(Prompt(
+            symbol: kinds.contains(.camera) ? "video.fill" : "mic.fill", title: "Let \(origin.host) use the \(what)?",
+            confirmTitle: "Allow", cancelTitle: "Don’t Allow", checkbox: "Remember for this site"))
+        if result.checked { for kind in kinds { options.setAllows(kind, result.confirmed, for: site) } }
+        return result.confirmed ? .grant : .deny
     }
 
     func webView(_ webView: WKWebView, respondTo challenge: URLAuthenticationChallenge)

@@ -118,7 +118,7 @@ private struct PageArea: View {
             WebContainer(tab: tab, obscuredBottom: obscuredBottom, minimumBottom: minimumBottom, maximumBottom: maximumBottom)
                 .overlay {
                     if let failure = tab.failure {
-                        LoadFailure(message: failure) { tab.reloadOrStop() }
+                        LoadFailure(problem: failure, tab: tab)
                     }
                 }
         } else {
@@ -129,23 +129,34 @@ private struct PageArea: View {
 
 /// A page that couldn't be opened: why, and a way to try again.
 private struct LoadFailure: View {
-    let message: String
-    let retry: () -> Void
+    let problem: LoadProblem
+    let tab: WebTab
 
     var body: some View {
         VStack(spacing: 12) {
-            Image(systemName: "exclamationmark.icloud")
+            Image(systemName: problem.insecureURL == nil ? "exclamationmark.icloud" : "lock.open")
                 .font(.system(size: 40, weight: .regular))
                 .foregroundStyle(.secondary)
-            Text("Couldn’t open the page")
+            Text(problem.insecureURL == nil ? "Couldn’t open the page" : "Not a secure connection")
                 .font(.title3.weight(.semibold))
-            Text(message)
+            Text(problem.message)
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
-            Button("Try Again", action: retry)
-                .buttonStyle(.glass)
-                .padding(.top, 6)
+            VStack(spacing: 10) {
+                Button(tab.canGoBack && problem.insecureURL != nil ? "Go Back" : "Try Again") {
+                    Haptics.tap()
+                    if problem.insecureURL != nil, tab.canGoBack { tab.dismissFailure() } else { tab.retry() }
+                }
+                if let url = problem.insecureURL {
+                    Button("Continue to Site") {
+                        Haptics.tap()
+                        tab.continueInsecurely(to: url)
+                    }
+                }
+            }
+            .buttonStyle(.glass)
+            .padding(.top, 6)
         }
         .padding(32)
         .frame(maxWidth: .infinity, maxHeight: .infinity)

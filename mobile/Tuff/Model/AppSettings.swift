@@ -1,67 +1,98 @@
 import Foundation
 import Observation
 
-/// The iPhone app's settings, kept in the user defaults as one JSON value. A setting the stored
-/// value lacks (an older Tuff wrote it) takes its default.
+/// The iPhone app's settings, kept in the user defaults as one JSON value. Each is read and set by its name on this
+/// (`settings.bangs`); what they are is in `Values`.
 @Observable
+@dynamicMemberLookup
 final class AppSettings {
     static let shared = AppSettings()
 
-    var searchEngine: SearchEngine = .google { didSet { save() } }
-    /// A custom engine's search address, `%s` where the query goes.
-    var customSearchTemplate = "" { didSet { save() } }
-    /// Ask the search engine for suggestions while typing (never for addresses: `SearchSuggestions`).
-    var searchSuggestions = true { didSet { save() } }
-    /// `!yt cats` searches YouTube (DuckDuckGo's bangs, resolved here, not at DuckDuckGo).
-    var bangs = true { didSet { save() } }
-    var saveHistory = true { didSet { save() } }
-    /// Tabs left unviewed this long go to the archive; 0 for never. Shorter than the desktop's: phones gather
-    /// tabs faster.
-    var archiveAfterHours = 24 { didSet { save() } }
+    /// A setting the stored value lacks (an older Tuff wrote it) takes its default, here.
+    struct Values: Codable, Equatable {
+        var searchEngine: SearchEngine = .google
+        /// A custom engine's search address, `%s` where the query goes.
+        var customSearchTemplate = ""
+        /// Ask the search engine for suggestions while typing (never for addresses: `SearchSuggestions`).
+        var searchSuggestions = true
+        /// `!yt cats` searches YouTube (DuckDuckGo's bangs, resolved here, not at DuckDuckGo).
+        var bangs = true
+        var saveHistory = true
+        /// Tabs left unviewed this long go to the archive; 0 for never. Shorter than the desktop's: phones gather
+        /// tabs faster.
+        var archiveAfterHours = 24
+        /// The first profile, whose cookies and sign-ins are the app's own (`Browser.dataStore`).
+        var profileID = UUID()
+
+        var blockAds = true
+        var blockTrackers = true
+        var hideCookieBanners = false
+        /// Filter lists for sites in other languages (`ContentBlocker.regionalLists`).
+        var regionalLists: [String] = []
+        var stripTrackingParameters = true
+        /// Try https for every site, falling back to http quietly (`HTTPSUpgrade`).
+        var upgradeToHTTPS = true
+        /// Try https for every site, and ask before falling back to http.
+        var httpsOnly = false
+    }
+
+    private(set) var values: Values {
+        didSet {
+            guard values != oldValue else { return }
+            save()
+            if self === Self.shared { Self.changed(from: oldValue, to: values) }
+        }
+    }
+
     static let archiveChoices = [12, 24, 7 * 24, 30 * 24, 0]
-    /// The first profile, whose cookies and sign-ins are the app's own (`Browser.dataStore`).
-    private(set) var profileID = UUID()
 
     @ObservationIgnored private let defaults: UserDefaults
-    @ObservationIgnored private var loading = false
     static let defaultsKey = "tuff.settings"
-
-    private struct Stored: Codable {
-        var searchEngine: SearchEngine?
-        var customSearchTemplate: String?
-        var searchSuggestions: Bool?
-        var bangs: Bool?
-        var saveHistory: Bool?
-        var archiveAfterHours: Int?
-        var profileID: UUID?
-    }
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
-        loading = true
-        if let data = defaults.data(forKey: Self.defaultsKey),
-           let stored = try? JSONDecoder().decode(Stored.self, from: data) {
-            searchEngine = stored.searchEngine ?? searchEngine
-            customSearchTemplate = stored.customSearchTemplate ?? customSearchTemplate
-            searchSuggestions = stored.searchSuggestions ?? searchSuggestions
-            bangs = stored.bangs ?? bangs
-            saveHistory = stored.saveHistory ?? saveHistory
-            archiveAfterHours = stored.archiveAfterHours ?? archiveAfterHours
-            profileID = stored.profileID ?? profileID
-        }
-        loading = false
+        values = Self.decode(defaults.data(forKey: Self.defaultsKey))
+        // The profile's ID has just been made, the first time.
         save()
     }
 
+    subscript<T>(dynamicMember key: WritableKeyPath<Values, T>) -> T {
+        get { values[keyPath: key] }
+        set { values[keyPath: key] = newValue }
+    }
+
     private func save() {
-        guard !loading else { return }
-        let stored = Stored(searchEngine: searchEngine, customSearchTemplate: customSearchTemplate,
-                            searchSuggestions: searchSuggestions, bangs: bangs, saveHistory: saveHistory,
-                            archiveAfterHours: archiveAfterHours, profileID: profileID)
-        if let data = try? JSONEncoder().encode(stored) { defaults.set(data, forKey: Self.defaultsKey) }
+        if let data = try? JSONEncoder().encode(values) { defaults.set(data, forKey: Self.defaultsKey) }
+    }
+
+    /// The stored settings laid over the defaults, less any that can't be read.
+    static func decode(_ data: Data?) -> Values {
+        let defaults = Values()
+        guard let data, let stored = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              let encoded = try? JSONEncoder().encode(defaults),
+              let base = (try? JSONSerialization.jsonObject(with: encoded)) as? [String: Any] else { return defaults }
+        func values(from object: [String: Any]) -> Values? {
+            (try? JSONSerialization.data(withJSONObject: object)).flatMap { try? JSONDecoder().decode(Values.self, from: $0) }
+        }
+        if let all = values(from: base.merging(stored) { $1 }) { return all }
+        var object = base
+        for (key, value) in stored {
+            let previous = object[key]
+            object[key] = value
+            if values(from: object) == nil { object[key] = previous }
+        }
+        return values(from: object) ?? defaults
+    }
+
+    /// What has to be told about a change, as nothing on screen looks at it.
+    private static func changed(from old: Values, to new: Values) {
+        if old.blockAds != new.blockAds || old.blockTrackers != new.blockTrackers
+            || old.hideCookieBanners != new.hideCookieBanners || old.regionalLists != new.regionalLists {
+            DispatchQueue.main.async { ContentBlocker.shared.settingsChanged() }
+        }
     }
 
     func searchURL(for query: String) -> URL {
-        searchEngine.searchURL(for: query, customTemplate: customSearchTemplate)
+        values.searchEngine.searchURL(for: query, customTemplate: values.customSearchTemplate)
     }
 }

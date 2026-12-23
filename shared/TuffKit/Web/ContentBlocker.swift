@@ -260,9 +260,11 @@ final class ContentBlocker {
     }
 
     #if DEBUG
+    /// Nothing is being fetched or compiled, and there are lists.
+    var debugReady: Bool { !building && pendingTrackers == nil && !active.isEmpty && (!ContentBlockerHost.separatesTrackers || extra[Self.trackersSlot] != nil) }
     /// What a tab carries of the blocker, for `blockerscripts` in a debug script.
     func debugSummary(of controller: WKUserContentController) -> String {
-        "lists=\(skipped.contains(controller) ? 0 : installed.count) scripts=[\(advanced.debugNames(of: controller).joined(separator: ","))] generic=\(advanced.hasGeneric)"
+        "lists=\((given.object(forKey: controller) ?? []).count) scripts=[\(advanced.debugNames(of: controller).joined(separator: ","))] generic=\(advanced.hasGeneric)"
     }
     #endif
 

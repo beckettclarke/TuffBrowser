@@ -1,8 +1,8 @@
 import Foundation
 import Observation
 
-/// What the user chose for one site in the page menu: its zoom and whether it gets the desktop
-/// version. Kept per host (without "www."), in `site-options.json`.
+/// What the user chose for one site: its zoom, whether it gets the desktop version, what's blocked on it and
+/// what it may use. Kept per host (without "www."), in `site-options.json`.
 @Observable
 final class SiteOptions {
     static let shared = SiteOptions()
@@ -10,7 +10,13 @@ final class SiteOptions {
     struct Entry: Codable, Equatable {
         var zoom: Double?
         var desktop: Bool?
-        var isEmpty: Bool { zoom == nil && desktop != true }
+        /// Ads or trackers are let through (false), whatever Settings says. Nil: as in Settings.
+        var ads: Bool?
+        var trackers: Bool?
+        /// What the user answered the site's question; nil to be asked.
+        var camera: Bool?
+        var microphone: Bool?
+        var isEmpty: Bool { self == Entry() }
     }
 
     static let zoomSteps: [Double] = [0.5, 0.75, 0.85, 1, 1.15, 1.25, 1.5, 1.75, 2, 2.5, 3]
@@ -55,6 +61,32 @@ final class SiteOptions {
 
     func setDesktop(_ on: Bool, for url: URL?) {
         update(url) { $0.desktop = on ? true : nil }
+    }
+
+    func blocks(_ kind: Blocking, on url: URL?) -> Bool {
+        Self.key(for: url).flatMap { entries[$0]?[keyPath: kind.key] } ?? true
+    }
+
+    func setBlocks(_ kind: Blocking, _ on: Bool, for url: URL?) {
+        update(url) { $0[keyPath: kind.key] = on ? nil : false }
+    }
+
+    func allows(_ kind: Capture, on url: URL?) -> Bool? {
+        Self.key(for: url).flatMap { entries[$0]?[keyPath: kind.key] }
+    }
+
+    func setAllows(_ kind: Capture, _ allowed: Bool?, for url: URL?) {
+        update(url) { $0[keyPath: kind.key] = allowed }
+    }
+
+    enum Blocking {
+        case ads, trackers
+        fileprivate var key: WritableKeyPath<Entry, Bool?> { self == .ads ? \.ads : \.trackers }
+    }
+
+    enum Capture: CaseIterable {
+        case camera, microphone
+        fileprivate var key: WritableKeyPath<Entry, Bool?> { self == .camera ? \.camera : \.microphone }
     }
 
     private func update(_ url: URL?, _ change: (inout Entry) -> Void) {

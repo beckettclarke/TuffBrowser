@@ -9,6 +9,13 @@ enum WebEngine {
         return "Version/\(version.majorVersion).\(version.minorVersion) Mobile/15E148 Safari/604.1"
     }()
 
+    /// Tuff's own page scripts run here, out of the pages' reach. One world for all of them: each is another
+    /// JavaScript global in every frame.
+    static let scriptWorld = WKContentWorld.world(name: "Tuff")
+
+    /// Off in unit tests, which would download its lists.
+    static var usesBlocker = NSClassFromString("XCTestCase") == nil
+
     static func makeConfiguration(store: WKWebsiteDataStore) -> WKWebViewConfiguration {
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = store
@@ -17,6 +24,7 @@ enum WebEngine {
         // As in Safari: video may start by itself when it has no sound.
         configuration.mediaTypesRequiringUserActionForPlayback = .audio
         configuration.preferences.isElementFullscreenEnabled = true
+        if usesBlocker { ContentBlocker.shared.attach(configuration.userContentController) }
         return configuration
     }
 }
