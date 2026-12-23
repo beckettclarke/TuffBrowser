@@ -575,10 +575,19 @@ enum PageColor {
         return String(format: "%02X%02X%02X", byte(r), byte(g), byte(b))
     }
 
+    /// With or without its #.
     static func color(hex: String) -> UIColor? {
+        let hex = hex.hasPrefix("#") ? String(hex.dropFirst()) : hex
         guard hex.count == 6, let value = Int(hex, radix: 16) else { return nil }
         return UIColor(red: CGFloat(value >> 16 & 0xFF) / 255, green: CGFloat(value >> 8 & 0xFF) / 255,
                        blue: CGFloat(value & 0xFF) / 255, alpha: 1)
+    }
+
+    /// As the eye takes it, of the gamma-encoded components: 0 for black, 1 for white.
+    static func brightness(_ color: UIColor) -> CGFloat {
+        var (r, g, b, a): (CGFloat, CGFloat, CGFloat, CGFloat) = (0, 0, 0, 0)
+        color.getRed(&r, green: &g, blue: &b, alpha: &a)
+        return 0.299 * r + 0.587 * g + 0.114 * b
     }
 
     static func dominant(in image: UIImage) -> UIColor? {

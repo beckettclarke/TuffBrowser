@@ -84,14 +84,20 @@ final class RootController: UIViewController {
         host.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         view.addSubview(host.view)
         host.didMove(toParent: self)
-        matchIncognito()
+        matchStyle()
     }
 
-    /// Everything is dark while the private tabs show, pages too.
-    private func matchIncognito() {
-        let on = withObservationTracking { browser.isIncognito } onChange: { [weak self] in
-            DispatchQueue.main.async { self?.matchIncognito() }
+    /// Light or dark, as Settings says: pages too. The private tabs are always dark.
+    private func matchStyle() {
+        overrideUserInterfaceStyle = withObservationTracking { browser.interfaceStyle } onChange: { [weak self] in
+            DispatchQueue.main.async { self?.matchStyle() }
         }
-        overrideUserInterfaceStyle = on ? .dark : .unspecified
+        // The sheets over this take theirs from the window.
+        view.window?.overrideUserInterfaceStyle = overrideUserInterfaceStyle
+    }
+
+    override func viewIsAppearing(_ animated: Bool) {
+        super.viewIsAppearing(animated)
+        view.window?.overrideUserInterfaceStyle = overrideUserInterfaceStyle
     }
 }

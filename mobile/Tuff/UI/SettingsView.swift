@@ -10,6 +10,14 @@ struct SettingsView: View {
         @Bindable var settings = browser.settings
         NavigationStack {
             List {
+                Section {
+                    Picker("Appearance", selection: $settings.appearance) {
+                        ForEach(Appearance.allCases) { Text($0.title).tag($0) }
+                    }
+                    Picker("Bars", selection: $settings.barStyle) {
+                        ForEach(BarStyle.allCases) { Text($0.title).tag($0) }
+                    }
+                } header: { Text("Look") } footer: { Text(settings.barStyle.summary) }
                 Section("Search") {
                     NavigationLink { SearchEngineSettings(settings: settings) } label: {
                         LabeledContent("Search Engine", value: settings.searchEngine.label)

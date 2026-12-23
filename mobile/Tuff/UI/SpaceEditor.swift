@@ -99,7 +99,7 @@ struct SpaceEditor: View {
                     draft.space.colorHex = hex
                 } label: {
                     Circle()
-                        .fill(Color(PageColor.color(hex: String(hex.dropFirst())) ?? .gray))
+                        .fill(Color(PageColor.color(hex: hex) ?? .gray))
                         .overlay(Circle().strokeBorder(Color.primary.opacity(0.18), lineWidth: 1))
                         .frame(width: 36, height: 36)
                         .padding(4)

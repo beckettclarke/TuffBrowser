@@ -116,6 +116,10 @@ final class TabSwitcherController: UIViewController {
         stage.addSubview(deck)
         deck.addSubview(glass)
         deck.addSubview(barSurface)
+        glass.follow(browser) { [weak self] style in
+            guard let self else { return }
+            for piece in [barSurface, barRow, pictures] { piece.overrideUserInterfaceStyle = style }
+        }
 
         scroller.delegate = self
         scroller.showsHorizontalScrollIndicator = false

@@ -32,7 +32,7 @@ struct Space: Codable, Identifiable, Equatable {
 
     /// Behind the cards: the space's colour, always dark enough for white text and for a page to stand out.
     var backdrop: UIColor {
-        guard let color = PageColor.color(hex: colorHex.replacingOccurrences(of: "#", with: "")) else { return PanelGlass.surround }
+        guard let color = PageColor.color(hex: colorHex) else { return PanelGlass.surround }
         var (h, s, b, a): (CGFloat, CGFloat, CGFloat, CGFloat) = (0, 0, 0, 0)
         color.getHue(&h, saturation: &s, brightness: &b, alpha: &a)
         return UIColor(hue: h, saturation: min(s * 1.2, 0.6), brightness: 0.17, alpha: 1)

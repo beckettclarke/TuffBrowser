@@ -135,6 +135,7 @@ final class BarPanelController: UIViewController {
         // The bar is made of it too, so it's there the whole way.
         let glass = PanelGlass(frame: panel.bounds)
         glass.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        glass.follow(browser) { [weak self] in self?.panel.overrideUserInterfaceStyle = $0 }
         panel.addSubview(glass)
         barSurface.isUserInteractionEnabled = false
         panel.addSubview(barSurface)
@@ -582,17 +583,22 @@ private final class PageCrop: UIView {
 }
 
 /// What sets the bar's glass apart from the panel's, carried up on the panel and fading: its
-/// shade, the accent over the bar's own height (on at full strength below), and the hairline along its top.
+/// shade, the tint over the bar's own height (on at full strength below), and the hairline along its top.
 private struct BarSurface: View {
     @Environment(Browser.self) private var browser
 
     var body: some View {
+        let look = browser.barLook, wash = Color(look.wash)
         VStack(spacing: 0) {
-            LinearGradient(colors: [.accentColor.opacity(0), .accentColor.opacity(PanelGlass.wash)], startPoint: .top, endPoint: .bottom)
-                .frame(height: browser.barHeight ?? BarMetrics.full(safeBottom: 34))
-            Color.accentColor.opacity(PanelGlass.wash)
+            if look.fill == nil {
+                LinearGradient(colors: [wash.opacity(0), wash.opacity(PanelGlass.wash)], startPoint: .top, endPoint: .bottom)
+                    .frame(height: browser.barHeight ?? BarMetrics.full(safeBottom: 34))
+                wash.opacity(PanelGlass.wash)
+            } else {
+                Color.clear
+            }
         }
-        .background(PanelGlass.barShade)
+        .background(look.fill == nil ? PanelGlass.barShade : .clear)
         .overlay(alignment: .top) {
             Rectangle().fill(Color.primary.opacity(0.12)).frame(height: 0.5)
         }

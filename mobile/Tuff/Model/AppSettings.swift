@@ -24,6 +24,9 @@ final class AppSettings {
         /// The first profile, whose cookies and sign-ins are the app's own (`Browser.dataStore`).
         var profileID = UUID()
 
+        var appearance = Appearance.system
+        var barStyle = BarStyle.glass
+
         var blockAds = true
         var blockTrackers = true
         var hideCookieBanners = false

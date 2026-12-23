@@ -1,0 +1,90 @@
+import SwiftUI
+import UIKit
+
+/// What the bar and the panels are made of (Settings).
+enum BarStyle: String, Codable, CaseIterable, Identifiable {
+    case glass, solid, seamless
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .glass: "Glass"
+        case .solid: "Solid"
+        case .seamless: "Seamless"
+        }
+    }
+
+    var summary: String {
+        switch self {
+        case .glass: "The page shows through, blurred, with a touch of the space’s colour."
+        case .solid: "The space’s colour, flat."
+        case .seamless: "The colour of the page’s own header, so the bar and the page run together."
+        }
+    }
+}
+
+enum Appearance: String, Codable, CaseIterable, Identifiable {
+    case system, light, dark, matchSpace
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .system: "Automatic"
+        case .light: "Light"
+        case .dark: "Dark"
+        case .matchSpace: "Match Space"
+        }
+    }
+}
+
+/// The style worked out for what's showing now.
+struct BarLook: Equatable {
+    /// Flat, or nil for glass.
+    var fill: UIColor?
+    /// Over the glass, stronger lower down.
+    var wash: UIColor
+    /// Whether what's on it has to be for a dark or a light surface; nil to go with the app.
+    var style = UIUserInterfaceStyle.unspecified
+}
+
+extension Browser {
+    var barLook: BarLook {
+        let wash = isIncognito ? .clear : space.tint
+        switch settings.barStyle {
+        case .glass: return BarLook(wash: wash)
+        case .solid: return BarLook(fill: isIncognito ? UIColor(white: 0.12, alpha: 1) : space.surface, wash: wash)
+        case .seamless:
+            guard let color = shownTab?.topColor else { return BarLook(fill: .systemBackground, wash: wash) }
+            return BarLook(fill: color, wash: wash, style: PageColor.brightness(color) < 0.5 ? .dark : .light)
+        }
+    }
+
+    var interfaceStyle: UIUserInterfaceStyle {
+        if isIncognito { return .dark }
+        switch settings.appearance {
+        case .system: return .unspecified
+        case .light: return .light
+        case .dark: return .dark
+        case .matchSpace: return PageColor.color(hex: space.colorHex).map { PageColor.brightness($0) < 0.5 ? .dark : .light } ?? .unspecified
+        }
+    }
+}
+
+extension Space {
+    /// The space's colour, bright enough to tell on glass or a white page.
+    var tint: UIColor { shade(saturation: 0.7, brightness: 0.95) ?? UIColor(Color.accentColor) }
+
+    /// What the Solid style fills the bar with.
+    var surface: UIColor {
+        let light = shade(saturation: 0.08, brightness: 0.96) ?? .systemBackground, dark = backdrop
+        return UIColor { $0.userInterfaceStyle == .dark ? dark : light }
+    }
+
+    /// The colour's hue at another strength. A grey stays grey.
+    func shade(saturation: CGFloat, brightness: CGFloat) -> UIColor? {
+        guard let color = PageColor.color(hex: colorHex) else { return nil }
+        var (h, s, b, a): (CGFloat, CGFloat, CGFloat, CGFloat) = (0, 0, 0, 0)
+        color.getHue(&h, saturation: &s, brightness: &b, alpha: &a)
+        return UIColor(hue: h, saturation: min(s * 1.5, 1) * saturation, brightness: brightness, alpha: 1)
+    }
+}

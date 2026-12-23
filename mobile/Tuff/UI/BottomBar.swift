@@ -56,6 +56,7 @@ final class BottomBarController: UIViewController {
         super.viewDidLoad()
         view.addSubview(slider)
         slider.addSubview(glass)
+        glass.follow(browser) { [weak self] in self?.slider.overrideUserInterfaceStyle = $0 }
         slider.addSubview(surface)
         slider.addSubview(row)
     }
@@ -180,8 +181,10 @@ private struct BarStrip: View {
 
 /// What the bar has over its glass, besides the buttons.
 struct BarShade: View {
+    @Environment(Browser.self) private var browser
+
     var body: some View {
-        PanelGlass.barShade
+        (browser.settings.barStyle == .glass ? PanelGlass.barShade : .clear)
             .overlay(alignment: .top) { BarEdge() }
     }
 }
