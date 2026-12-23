@@ -222,7 +222,8 @@ final class TabSwitcherController: UIViewController {
         let shrink = 1 - 0.022 * min(behind, 3)
         let middle = (cardsTop + cardsBottom + TabCard.headerHeight) / 2
         return TabCard.Placement(center: CGPoint(x: x + card.width * shrink / 2, y: middle), size: pageSize,
-                                 scale: cardScale * shrink, radius: 22 / cardScale, dim: min(0.6, 0.22 * behind))
+                                 scale: cardScale * shrink, radius: 22 / cardScale, dim: min(0.6, 0.22 * behind),
+                                 covered: index < cards.count - 1)
     }
 
     /// The page, filling the screen, with the strip of its colour under the status bar.
@@ -843,6 +844,8 @@ final class TabCard: UIView {
         var dim: CGFloat = 0
         var header: CGFloat = 1
         var alpha: CGFloat = 1
+        /// The next card lies over its right side.
+        var covered = true
     }
 
     let tab: WebTab
@@ -957,9 +960,10 @@ final class TabCard: UIView {
         emptyIcon.bounds.size = CGSize(width: 72, height: 72)
         emptyIcon.center = CGPoint(x: new.size.width / 2, y: new.size.height * 0.42)
 
-        // As wide as shows of the card in front, beside the next one.
+        // As wide as shows of the card in front, beside the next one. The last card's all shows: its × (6 pt inside its
+        // frame) ends as far from the right edge as the icon starts from the left.
         let width = new.size.width * new.scale, height = new.size.height * new.scale
-        let room = max(60, width * 0.806 - 24)
+        let room = max(60, new.covered ? width * 0.806 - 24 : width - 2 * 17 + 6)
         header.bounds = CGRect(x: 0, y: 0, width: room, height: Self.headerHeight)
         header.center = CGPoint(x: new.center.x - width / 2 + 17 + room / 2, y: new.center.y - height / 2 - Self.headerHeight / 2 - 2)
         header.alpha = new.header
