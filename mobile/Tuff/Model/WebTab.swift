@@ -39,6 +39,8 @@ final class WebTab: Identifiable {
     var siteOptions: SiteOptions { isPrivate ? browser?.privateOptions ?? .shared : .shared }
     /// The pinned tab or favourite this is the open tab of; nil for an ordinary tab, which is a card in the tab view.
     var savedID: UUID?
+    /// Only looked at from a link's menu: no tab yet, and not in the history.
+    var isPreview = false
 
     @ObservationIgnored weak var browser: Browser?
     @ObservationIgnored private var pendingState: Data?
@@ -420,6 +422,20 @@ final class WebTab: Identifiable {
     }
 }
 
+/// Shows a page in the preview of a link's menu.
+private final class PreviewController: UIViewController {
+    init(page: WKWebView) {
+        super.init(nibName: nil, bundle: nil)
+        // Under a view of this controller's: the page may move on into a tab.
+        page.frame = view.bounds
+        page.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        view.addSubview(page)
+        preferredContentSize = CGSize(width: 400, height: 560)
+    }
+
+    required init?(coder: NSCoder) { fatalError("not used") }
+}
+
 /// Why a page couldn't be opened.
 struct LoadProblem: Equatable {
     var message: String
@@ -524,13 +540,57 @@ private final class WebTabHandler: NSObject, WKNavigationDelegate, WKUIDelegate 
 
     func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
                  for action: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
-        guard let tab, let browser = tab.browser else { return nil }
+        guard let tab, !tab.isPreview, let browser = tab.browser else { return nil }
         return browser.openPopup(configuration: configuration, from: tab).loadedWebView
     }
 
     func webViewDidClose(_ webView: WKWebView) {
         guard let tab, let browser = tab.browser else { return }
         browser.close(tab)
+    }
+
+    // MARK: Touching and holding a link
+
+    /// The page being looked at from the menu of a link.
+    private var previewed: WebTab?
+
+    /// iOS's own menu, with a preview of the page the link goes to. For an image that isn't one WebKit's menu is right.
+    func webView(_ webView: WKWebView, contextMenuConfigurationFor element: WKContextMenuElementInfo) async -> UIContextMenuConfiguration? {
+        guard let url = element.linkURL, ["http", "https"].contains(url.scheme?.lowercased() ?? ""), let tab, let browser = tab.browser else { return nil }
+        let preview = browser.preview(of: url, from: tab)
+        previewed = preview
+        return UIContextMenuConfiguration(identifier: nil, previewProvider: { PreviewController(page: preview.webView) }) { suggested in
+            let spare = ["WKElementActionTypeOpen", "WKElementActionTypeAddToReadingList"]
+            var opening = [
+                UIAction(title: "Open in New Tab", image: UIImage(systemName: "plus.square.on.square")) { _ in browser.showPage(browser.openLink(url, from: tab)) },
+                UIAction(title: "Open in Background", image: UIImage(systemName: "square.stack")) { _ in
+                    browser.openLink(url, from: tab)
+                    Haptics.success()
+                },
+            ]
+            if !tab.isPrivate {
+                opening.append(UIAction(title: "Open in Incognito", image: UIImage(systemName: "sunglasses")) { _ in
+                    browser.setIncognito(true)
+                    browser.showPage(url)
+                })
+            }
+            return UIMenu(children: [UIMenu(options: .displayInline, children: opening)] + suggested.filter { item in
+                !spare.contains((item as? UIAction)?.identifier.rawValue ?? "")
+            })
+        }
+    }
+
+    /// The preview was tapped: that page, as it is, becomes a tab.
+    func webView(_ webView: WKWebView, contextMenuForElement element: WKContextMenuElementInfo,
+                 willCommitWithAnimator animator: any UIContextMenuInteractionCommitAnimating) {
+        guard let preview = previewed, let tab, let browser = tab.browser else { return }
+        previewed = nil
+        animator.addCompletion { browser.keep(preview, from: tab) }
+    }
+
+    func webView(_ webView: WKWebView, contextMenuDidEndForElement element: WKContextMenuElementInfo) {
+        previewed?.loadedWebView?.stopLoading()
+        previewed = nil
     }
 
     // MARK: The page's own dialogs

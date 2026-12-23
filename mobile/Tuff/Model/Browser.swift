@@ -139,7 +139,7 @@ final class Browser {
     /// What's on screen under the bars and panels.
     var shownTab: WebTab? { showsTabs ? pageBehindTabs : selectedTab }
 
-    func recordsHistory(of tab: WebTab) -> Bool { settings.saveHistory && !tab.isPrivate }
+    func recordsHistory(of tab: WebTab) -> Bool { settings.saveHistory && !tab.isPrivate && !tab.isPreview }
 
     /// Behind the cards in the tab view.
     var backdrop: UIColor { isIncognito ? UIColor(white: 0.075, alpha: 1) : space.backdrop }
@@ -278,6 +278,32 @@ final class Browser {
     func openPopup(configuration: WKWebViewConfiguration, from opener: WebTab) -> WebTab {
         let tab = WebTab(popupConfiguration: configuration)
         insert(tab, after: opener, select: true)
+        return tab
+    }
+
+    /// A page to look at before it's opened (a link's menu).
+    func preview(of url: URL, from tab: WebTab) -> WebTab {
+        let preview = WebTab(url: url)
+        preview.isPreview = true
+        preview.browser = self
+        preview.spaceID = tab.spaceID
+        return preview
+    }
+
+    /// The page looked at becomes a tab, and the one on screen.
+    func keep(_ preview: WebTab, from opener: WebTab) {
+        preview.isPreview = false
+        insert(preview, after: opener, select: false)
+        if let url = preview.url, recordsHistory(of: preview) {
+            HistoryStore.shared.record(url: url, title: preview.title, profileID: profileID(of: preview))
+        }
+        showPage(preview)
+    }
+
+    @discardableResult
+    func openLink(_ url: URL, from opener: WebTab) -> WebTab {
+        let tab = WebTab(url: url)
+        insert(tab, after: opener, select: false)
         return tab
     }
 

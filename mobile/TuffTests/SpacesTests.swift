@@ -126,6 +126,20 @@ final class SpacesTests: XCTestCase {
         XCTAssertTrue(browser.favourites.isEmpty)
     }
 
+    /// A link's preview is no tab, and leaves nothing, until it's tapped.
+    func testLinkPreview() {
+        let browser = makeBrowser()
+        let a = browser.newTab(url: URL(string: "https://a.example")), b = browser.newTab(url: URL(string: "https://b.example"))
+        let preview = browser.preview(of: URL(string: "https://link.example")!, from: a)
+        XCTAssertFalse(browser.recordsHistory(of: preview))
+        XCTAssertTrue(browser.dataStore(for: preview) === browser.dataStore(for: a))
+        XCTAssertEqual(browser.tabs.map(\.id), [a.id, b.id])
+        browser.keep(preview, from: a)
+        XCTAssertTrue(browser.recordsHistory(of: preview))
+        XCTAssertEqual(browser.tabs.map(\.id), [a.id, preview.id, b.id])
+        XCTAssertEqual(browser.selectedID, preview.id)
+    }
+
     func testFoldersOfPinnedTabs() throws {
         let browser = makeBrowser()
         for name in ["a", "b", "c"] { browser.save(browser.newTab(url: URL(string: "https://\(name).example")), in: .pinned) }
