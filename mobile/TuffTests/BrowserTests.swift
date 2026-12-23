@@ -26,6 +26,32 @@ final class BrowserTests: XCTestCase {
         XCTAssertEqual(Set(keys).count, keys.count)
     }
 
+    func testDroppingTabs() {
+        let browser = Browser()
+        let tabs = (1...3).map { browser.newTab(url: URL(string: "https://\($0).example")) }
+        func dragged(_ id: UUID) -> DraggedTab { DraggedTab(id: id) }
+        XCTAssertTrue(browser.dropAmongTabs(dragged(tabs[2].id), before: tabs[0].id))
+        XCTAssertEqual(browser.openTabs.map(\.id), [tabs[2].id, tabs[0].id, tabs[1].id])
+        XCTAssertTrue(browser.drop(dragged(tabs[0].id), in: .pinned, before: nil))
+        XCTAssertTrue(browser.drop(dragged(tabs[1].id), in: .pinned, before: browser.pinned[0].id))
+        XCTAssertEqual(browser.pinned.map(\.url), [tabs[1].url, tabs[0].url])
+        XCTAssertTrue(browser.drop(dragged(browser.pinned[0].id), in: .favourites, before: nil))
+        XCTAssertEqual(browser.favourites.map(\.url), [tabs[1].url])
+        let folder = browser.makeFolder(named: "Folder", around: browser.pinned[0].id)!
+        XCTAssertFalse(browser.drop(dragged(folder), in: .favourites, before: nil))
+        XCTAssertTrue(browser.drop(dragged(tabs[2].id), intoFolder: folder))
+        XCTAssertEqual(browser.pinnedItems.count, 1)
+        XCTAssertEqual(browser.pinned.count, 2)
+        // Back among the ordinary tabs, still open.
+        XCTAssertTrue(browser.dropAmongTabs(dragged(browser.favourites[0].id), before: nil))
+        XCTAssertEqual(browser.openTabs.map(\.id), [tabs[1].id])
+        XCTAssertTrue(browser.favourites.isEmpty)
+        // A link from another app.
+        XCTAssertTrue(browser.dropAmongTabs(DraggedTab(url: URL(string: "https://new.example")), before: tabs[1].id))
+        XCTAssertEqual(browser.openTabs.first?.url?.host(), "new.example")
+        XCTAssertFalse(browser.dropAmongTabs(DraggedTab(url: URL(string: "file:///etc/hosts")), before: nil))
+    }
+
     func testReopeningAClosedTab() {
         let browser = Browser()
         let first = browser.newTab(url: URL(string: "about:blank#1")), second = browser.newTab(url: URL(string: "about:blank#2"))

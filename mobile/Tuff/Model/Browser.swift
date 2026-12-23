@@ -107,6 +107,9 @@ final class Browser {
     /// What draws and moves the bottom bar.
     @ObservationIgnored weak var bottomBar: BottomBarController?
 
+    /// The window is wide enough to be laid out like the Mac app (`WideRoot`): no bottom bar, panel or tab view.
+    private(set) var isWide = false
+
     let settings: AppSettings
     @ObservationIgnored private let sessionSaver = Debouncer(delay: 1, maximumWait: 5)
     @ObservationIgnored private var launched = false
@@ -171,7 +174,7 @@ final class Browser {
         _ = HistoryStore.shared
         // Tuff was here before there was a welcome screen.
         if !allTabs.isEmpty { settings.welcomed = true }
-        if settings.welcomed { openSearch() } else { showsWelcome = true }
+        if settings.welcomed { if !isWide || selectedTab == nil { openSearch() } } else { showsWelcome = true }
         Arrivals.receiver = { [weak self] in self?.receive($0) }
         if let arrival = Arrivals.take() { receive(arrival) }
         WidgetSites.update(self)
@@ -401,6 +404,21 @@ final class Browser {
         sessionChanged()
     }
 
+    /// Closes the space's other tabs, but not those of pinned tabs and favourites.
+    func closeOthers(than tab: WebTab) {
+        let others = openTabs.filter { $0.id != tab.id }
+        select(tab)
+        others.forEach(close)
+    }
+
+    /// Puts a tab before another in its space, or last.
+    func moveTab(_ id: UUID, before other: UUID?) {
+        guard id != other, let from = allTabs.firstIndex(where: { $0.id == id }) else { return }
+        let tab = allTabs.remove(at: from)
+        allTabs.insert(tab, at: allTabs.firstIndex { $0.id == other } ?? allTabs.count)
+        sessionChanged()
+    }
+
     /// Closes the showing space's tabs.
     func closeAll() {
         for tab in tabs { TabPictures.remove(tab.id) }
@@ -524,21 +542,21 @@ final class Browser {
     }
 
     /// Goes to a pinned tab or favourite from the tab view's shelf.
-    func showFromShelf(_ site: SavedSite) { tabSwitcher?.close(to: tab(for: site)) }
+    func showFromShelf(_ site: SavedSite) { showPage(tab(for: site)) }
 
     /// Goes to one from the search panel, and closes that.
     func show(_ site: SavedSite) { switchTo(tab(for: site)) }
 
     /// Keeps the tab's page in `place`. The tab becomes that pinned tab's or favourite's.
-    func save(_ tab: WebTab, in place: SavedPlace) {
+    func save(_ tab: WebTab, in place: SavedPlace, before other: UUID? = nil) {
         if let id = tab.savedID, self.place(of: id) != nil {
-            moveSaved(id, to: place)
+            moveSaved(id, to: place, before: other)
             return
         }
         guard let url = tab.url else { return }
         // As the tab was, so that to other devices it's the same tab, moved.
         let site = SavedSite(id: self.place(of: tab.id) == nil ? tab.id : UUID(), url: url, title: tab.title)
-        insert(site, in: place, before: nil)
+        insert(site, in: place, before: other)
         tab.savedID = site.id
         savedChanged()
     }
@@ -967,6 +985,16 @@ final class Browser {
     func setBarCollapsed(_ collapsed: Bool) {
         if barCollapsed != collapsed { barCollapsed = collapsed }
         bottomBar?.glide(tucked: collapsed)
+    }
+
+    /// The window became wide or narrow: whatever was open in the one layout isn't there in the other.
+    func setWide(_ wide: Bool) {
+        guard wide != isWide else { return }
+        closePanel()
+        panelOnScreen = false
+        if showsTabs { tabsClosed() }
+        barCollapsed = false
+        isWide = wide
     }
 
     // MARK: Searching

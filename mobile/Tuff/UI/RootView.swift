@@ -17,6 +17,7 @@ enum BarMetrics {
 struct RootView: View {
     @Environment(Browser.self) private var browser
     @Environment(\.self) private var environment
+    @Environment(\.colorScheme) private var colorScheme
     /// Told whether the status bar's icons should be light, at first and when that changes.
     private let onStatusBarChange: (Bool) -> Void
     @State private var lastStripColor: UIColor?
@@ -30,25 +31,16 @@ struct RootView: View {
     }
 
     var body: some View {
-        main
-        .overlay {
-            TabSwitcherView(browser: browser, statusBarHeight: statusBarHeight)
-                .ignoresSafeArea()
-                .allowsHitTesting(browser.showsTabs)
-        }
-        .overlay {
-            // Over everything, keyboard and all; it hides itself while the bar is down. The page's
-            // crop into a card behind the search is its work too.
-            BarPanelView(browser: browser, statusBarHeight: statusBarHeight)
-                .ignoresSafeArea()
-                .allowsHitTesting(browser.panelOnScreen)
+        Group {
+            if browser.isWide { WideRoot() } else { narrow }
         }
         .overlay(alignment: .bottom) {
             // Over the keyboard; without one on screen, over the bar.
             ZStack {
                 if let tab = browser.selectedTab, let suggestions = tab.passwordSuggestions, !browser.showsTabs, !browser.panelOnScreen {
                     LoginBar(tab: tab, suggestions: suggestions)
-                        .padding(.bottom, keyboardUp ? 0 : BarMetrics.height)
+                        .frame(maxWidth: 560)
+                        .padding(.bottom, keyboardUp ? 0 : browser.isWide ? 16 : BarMetrics.height)
                         .transition(.opacity.combined(with: .move(edge: .bottom)))
                 }
             }
@@ -80,6 +72,23 @@ struct RootView: View {
             if let color { lastStripColor = color }
         }
         .onChange(of: lightStatusBarIcons, initial: true) { _, light in onStatusBarChange(light) }
+    }
+
+    /// An iPhone's layout, or a narrow iPad window's.
+    private var narrow: some View {
+        main
+            .overlay {
+                TabSwitcherView(browser: browser, statusBarHeight: statusBarHeight)
+                    .ignoresSafeArea()
+                    .allowsHitTesting(browser.showsTabs)
+            }
+            .overlay {
+                // Over everything, keyboard and all; it hides itself while the bar is down. The page's
+                // crop into a card behind the search is its work too.
+                BarPanelView(browser: browser, statusBarHeight: statusBarHeight)
+                    .ignoresSafeArea()
+                    .allowsHitTesting(browser.panelOnScreen)
+            }
     }
 
     /// The page and the bar under it.
@@ -119,7 +128,14 @@ struct RootView: View {
 
     /// Light over the black around the page's card and in the tab view, and over a dark strip.
     private var lightStatusBarIcons: Bool {
-        if browser.searchShown || browser.showsTabs || browser.showsWelcome { return true }
+        if browser.showsWelcome { return true }
+        if browser.isWide {
+            // Over the window's own surface.
+            let look = browser.barLook
+            if look.style != .unspecified { return look.style == .dark }
+            return colorScheme == .dark
+        }
+        if browser.searchShown || browser.showsTabs { return true }
         let color = statusBarColor.resolve(in: environment)
         // Perceived brightness, of the gamma-encoded components.
         return 0.299 * color.red + 0.587 * color.green + 0.114 * color.blue < 0.5
@@ -137,7 +153,7 @@ struct RootView: View {
 }
 
 /// The showing tab's page, or the start screen when no tab is open.
-private struct PageArea: View {
+struct PageArea: View {
     @Environment(Browser.self) private var browser
     let obscuredBottom: CGFloat
     let minimumBottom: CGFloat

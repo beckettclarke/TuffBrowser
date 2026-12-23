@@ -33,6 +33,13 @@ struct SettingsView: View {
                     NavigationLink(value: SettingsPage.loading) {
                         LabeledContent("While Pages Load", value: settings.loadingBackdrop.title)
                     }
+                    // Where a window can be wide enough.
+                    if UIDevice.current.userInterfaceIdiom == .pad {
+                        Picker("Tabs", selection: $settings.tabLayout) {
+                            ForEach(TabLayout.allCases) { Text($0.title).tag($0) }
+                        }
+                        if settings.tabLayout == .horizontal { Toggle("Bookmarks Bar", isOn: $settings.showsBookmarksBar) }
+                    }
                 } header: { Text("Look") } footer: { Text(settings.barStyle.summary) }
                 Section {
                     NavigationLink("Bookmarks", value: SettingsPage.bookmarks(nil))

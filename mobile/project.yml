@@ -55,6 +55,11 @@ targets:
           - CFBundleURLName: $(PRODUCT_BUNDLE_IDENTIFIER)
             CFBundleTypeRole: Viewer
             CFBundleURLSchemes: [$(TUFF_SCHEME)]
+        # Dragging a tab, within Tuff (`DraggedTab`).
+        UTExportedTypeDeclarations:
+          - UTTypeIdentifier: ca.beckettclarke.tuffbrowser.tab
+            UTTypeDescription: Tuff tab
+            UTTypeConformsTo: [public.data]
         UILaunchScreen: {}
         # Animations at the screen's full rate (120 Hz on ProMotion iPhones); without it, 60.
         CADisableMinimumFrameDurationOnPhone: true

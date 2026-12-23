@@ -97,5 +97,18 @@
 		<string>UIInterfaceOrientationLandscapeLeft</string>
 		<string>UIInterfaceOrientationLandscapeRight</string>
 	</array>
+	<key>UTExportedTypeDeclarations</key>
+	<array>
+		<dict>
+			<key>UTTypeConformsTo</key>
+			<array>
+				<string>public.data</string>
+			</array>
+			<key>UTTypeDescription</key>
+			<string>Tuff tab</string>
+			<key>UTTypeIdentifier</key>
+			<string>ca.beckettclarke.tuffbrowser.tab</string>
+		</dict>
+	</array>
 </dict>
 </plist>

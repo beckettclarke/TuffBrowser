@@ -130,6 +130,13 @@ final class RootController: UIViewController {
         view.window?.overrideUserInterfaceStyle = overrideUserInterfaceStyle
     }
 
+    /// By the window's size, not the device: an iPad's narrow window is laid out as an iPhone. (An iPhone on its side is
+    /// wide, but not tall enough.)
+    override func viewWillLayoutSubviews() {
+        super.viewWillLayoutSubviews()
+        browser.setWide(view.bounds.width >= 700 && view.bounds.height >= 480)
+    }
+
     override func viewIsAppearing(_ animated: Bool) {
         super.viewIsAppearing(animated)
         view.window?.overrideUserInterfaceStyle = overrideUserInterfaceStyle

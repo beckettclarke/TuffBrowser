@@ -34,7 +34,7 @@ struct StartScreen: View {
             .accessibilityAddTraits(.isButton)
             // With no tabs there's no tab view, where it otherwise is.
             .overlay(alignment: .topTrailing) {
-                Button {
+                if !browser.isWide { Button {
                     Haptics.tap()
                     browser.showsSettings = true
                 } label: {
@@ -46,7 +46,7 @@ struct StartScreen: View {
                 }
                 .buttonStyle(PressScale())
                 .accessibilityLabel("Settings")
-                .padding(.trailing, 8)
+                .padding(.trailing, 8) }
             }
     }
 }

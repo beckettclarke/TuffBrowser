@@ -6,9 +6,9 @@ enum AppCommand: String, CaseIterable {
     case settings
     case newTab, newIncognitoTab, newSpace, openLocation, closeTab, reopenTab, share, print
     case find, findNext, findPrevious
-    case reload, reloadFromOrigin, stop, zoomReset, zoomIn, zoomOut, reader, translate, downloads
+    case toggleSidebar, reload, reloadFromOrigin, stop, zoomReset, zoomIn, zoomOut, reader, translate, downloads
     case back, forward, history
-    case bookmark, bookmarks
+    case bookmark, bookmarks, bookmarksBar
     case nextTab, previousTab, nextTabByArrow, previousTabByArrow, pin, duplicate, copyLink
     case nextSpace, previousSpace
 
@@ -27,6 +27,7 @@ enum AppCommand: String, CaseIterable {
         case .find: ("Find in Page…", "f", .command)
         case .findNext: ("Find Next", "g", .command)
         case .findPrevious: ("Find Previous", "g", [.command, .shift])
+        case .toggleSidebar: ("Toggle Sidebar", "s", .command)
         case .reload: ("Reload Page", "r", .command)
         case .reloadFromOrigin: ("Reload From Origin", "r", [.command, .shift])
         case .stop: ("Stop", ".", .command)
@@ -41,6 +42,7 @@ enum AppCommand: String, CaseIterable {
         case .history: ("Show All History", "y", .command)
         case .bookmark: ("Bookmark This Page", "d", [.command, .shift])
         case .bookmarks: ("Show All Bookmarks", "b", [.command, .alternate])
+        case .bookmarksBar: ("Show Bookmarks Bar", "b", [.command, .shift])
         case .nextTab: ("Next Tab", "\t", .control)
         case .previousTab: ("Previous Tab", "\t", [.control, .shift])
         case .nextTabByArrow: ("Next Tab", UIKeyCommand.inputDownArrow, [.command, .alternate])
@@ -58,6 +60,8 @@ enum AppCommand: String, CaseIterable {
         let tab = browser.selectedTab, hasPage = tab?.url != nil
         switch self {
         case .settings, .newTab, .newIncognitoTab, .newSpace, .openLocation, .downloads, .history, .bookmarks: return true
+        case .toggleSidebar: return browser.isWide && browser.settings.tabLayout == .sidebar
+        case .bookmarksBar: return browser.isWide && browser.settings.tabLayout == .horizontal
         case .closeTab: return tab != nil
         case .reopenTab: return !browser.closedTabs.isEmpty
         case .stop: return tab?.isLoading == true
@@ -79,6 +83,7 @@ enum AppCommand: String, CaseIterable {
         case .translate where tab?.translation != nil: return "Show Original"
         case .pin where browser.place(of: tab?.savedID) == .pinned: return "Unpin Tab"
         case .bookmark where tab.flatMap(browser.bookmark(of:)) != nil: return "Edit Bookmark…"
+        case .bookmarksBar where browser.settings.showsBookmarksBar: return "Hide Bookmarks Bar"
         default: return item?.title ?? ""
         }
     }
@@ -101,6 +106,7 @@ enum AppCommand: String, CaseIterable {
         case .find: tab?.shownWebView?.findInteraction?.presentFindNavigator(showingReplace: false)
         case .findNext: tab?.shownWebView?.findInteraction?.findNext()
         case .findPrevious: tab?.shownWebView?.findInteraction?.findPrevious()
+        case .toggleSidebar: browser.settings.showsSidebar.toggle()
         case .reload: tab?.loadedWebView?.reload()
         case .reloadFromOrigin: tab?.reloadFromOrigin()
         case .stop: tab?.loadedWebView?.stopLoading()
@@ -120,6 +126,7 @@ enum AppCommand: String, CaseIterable {
             guard let tab else { return }
             if browser.bookmark(of: tab) == nil { browser.addBookmark(of: tab) } else { browser.editBookmark(of: tab) }
         case .bookmarks: browser.openSettings(to: .bookmarks(nil))
+        case .bookmarksBar: browser.settings.showsBookmarksBar.toggle()
         case .nextTab, .nextTabByArrow: browser.selectNext(1)
         case .previousTab, .previousTabByArrow: browser.selectNext(-1)
         case .pin:
@@ -178,6 +185,7 @@ extension AppDelegate {
         builder.insertChild(group(.reader, .translate, .downloads), atStartOfMenu: .view)
         builder.insertChild(group(.zoomReset, .zoomIn, .zoomOut), atStartOfMenu: .view)
         builder.insertChild(group(.reload, .reloadFromOrigin, .stop), atStartOfMenu: .view)
+        builder.insertChild(group(.toggleSidebar), atStartOfMenu: .view)
         let numbered = (1...9).map { (number: Int) in
             UIKeyCommand(title: number == 9 ? "Last Tab" : "Tab \(number)", action: #selector(selectNumberedTab), input: "\(number)",
                          modifierFlags: .command, propertyList: number)
@@ -189,7 +197,7 @@ extension AppDelegate {
             UIMenu(title: "Spaces", children: [group(.nextSpace, .previousSpace), UIMenu(options: .displayInline, children: spaces)]),
             UIMenu(title: "Tabs", children: [group(.nextTab, .previousTab, .nextTabByArrow, .previousTabByArrow), group(.pin, .duplicate),
                                              UIMenu(options: .displayInline, children: numbered)]),
-            UIMenu(title: "Bookmarks", children: [group(.bookmark, .bookmarks)]),
+            UIMenu(title: "Bookmarks", children: [group(.bookmark, .bookmarks, .bookmarksBar)]),
             UIMenu(title: "History", children: [group(.back, .forward), group(.history)]),
         ] { builder.insertSibling(menu, afterMenu: .view) }
     }

@@ -28,6 +28,11 @@ final class AppSettings {
 
         var appearance = Appearance.system
         var barStyle = BarStyle.glass
+        /// Of a wide window (an iPad's).
+        var tabLayout = TabLayout.sidebar
+        var showsSidebar = true
+        /// Under the toolbar, in the horizontal layout.
+        var showsBookmarksBar = false
         /// What a page shows before it has drawn anything, and the colour for `LoadingBackdrop.color`.
         var loadingBackdrop = LoadingBackdrop.clear
         var loadingColor = "#1E2124"

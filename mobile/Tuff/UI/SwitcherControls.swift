@@ -15,7 +15,7 @@ struct SwitcherControls: View {
         }
         .foregroundStyle(.white)
         .contentShape(Rectangle())
-        .simultaneousGesture(swipe)
+        .simultaneousGesture(SpaceSwipe.gesture(browser))
     }
 
     private var handle: some View {
@@ -40,20 +40,7 @@ struct SwitcherControls: View {
     private var buttons: some View {
         HStack(spacing: 0) {
             Menu {
-                Button("Settings", systemImage: "gearshape") { browser.showsSettings = true }
-                if let closed = browser.closedTabs.last {
-                    Button("Reopen “\(closed.title.isEmpty ? closed.url.displayHost : closed.title)”", systemImage: "arrow.uturn.backward") {
-                        Haptics.tap()
-                        browser.reopenClosedTab()
-                    }
-                }
-                Section {
-                    Button("Archived Tabs", systemImage: "archivebox") { browser.showsArchive = true }
-                    Button("History", systemImage: "clock") { browser.openSettings(to: .history) }
-                    Button("Bookmarks", systemImage: "bookmark") { browser.openSettings(to: .bookmarks(nil)) }
-                    Button("Downloads", systemImage: "arrow.down.circle") { browser.openSettings(to: .downloads) }
-                    Button("Passwords", systemImage: "key") { browser.openSettings(to: .passwords) }
-                }
+                MoreMenuItems()
             } label: {
                 Image(systemName: "ellipsis")
                     .font(.system(size: 17, weight: .semibold))
@@ -88,8 +75,34 @@ struct SwitcherControls: View {
         .padding(.horizontal, 22)
         .frame(height: BarMetrics.height)
     }
+}
 
-    private var swipe: some Gesture {
+/// Everything that isn't about the showing page.
+struct MoreMenuItems: View {
+    @Environment(Browser.self) private var browser
+
+    var body: some View {
+        Button("Settings", systemImage: "gearshape") { browser.showsSettings = true }
+        if let closed = browser.closedTabs.last {
+            Button("Reopen “\(closed.title.isEmpty ? closed.url.displayHost : closed.title)”", systemImage: "arrow.uturn.backward") {
+                Haptics.tap()
+                browser.reopenClosedTab()
+            }
+        }
+        Section {
+            Button("Archived Tabs", systemImage: "archivebox") { browser.showsArchive = true }
+            Button("History", systemImage: "clock") { browser.openSettings(to: .history) }
+            Button("Bookmarks", systemImage: "bookmark") { browser.openSettings(to: .bookmarks(nil)) }
+            Button("Downloads", systemImage: "arrow.down.circle") { browser.openSettings(to: .downloads) }
+            Button("Passwords", systemImage: "key") { browser.openSettings(to: .passwords) }
+        }
+    }
+}
+
+/// Swiping sideways goes from space to space.
+enum SpaceSwipe {
+    @MainActor
+    static func gesture(_ browser: Browser) -> some Gesture {
         DragGesture(minimumDistance: 24).onEnded { value in
             let dx = value.translation.width
             guard abs(dx) > 50, abs(dx) > abs(value.translation.height) else { return }
@@ -99,7 +112,7 @@ struct SwitcherControls: View {
 }
 
 /// The spaces, as their icons; the showing one has its name too, and tapping that opens its menu.
-private struct SpacesRow: View {
+struct SpacesRow: View {
     @Environment(Browser.self) private var browser
 
     var body: some View {
@@ -163,7 +176,7 @@ private struct SpacesRow: View {
         }
         .padding(.horizontal, 13)
         .frame(height: 34)
-        .background(.white.opacity(0.14), in: Capsule())
+        .background(Color.primary.opacity(0.14), in: Capsule())
         .contentShape(Capsule())
     }
 

@@ -20,6 +20,34 @@ final class SearchModel {
     let mode: SearchMode = .engine
     let suggestions = SuggestionList()
     private(set) var voice = VoiceSearch()
+    /// The suggestion the arrow keys are on: Return opens it.
+    private(set) var highlighted: Suggestion.ID?
+
+    /// The arrow keys: down and up the suggestions, and past the first, back to the field.
+    func moveHighlight(by offset: Int) {
+        let items = suggestions.items
+        guard !items.isEmpty else { return }
+        let index = (items.firstIndex { $0.id == highlighted } ?? -1) + offset
+        highlighted = index < 0 ? nil : items[min(index, items.count - 1)].id
+    }
+
+    func submit(browser: Browser) {
+        if let item = suggestions.items.first(where: { $0.id == highlighted }) { pick(item, browser: browser) } else { browser.submit(text, mode: mode) }
+    }
+
+    func pick(_ suggestion: Suggestion, browser: Browser) {
+        switch suggestion.kind {
+        case .search, .typed: browser.submit(suggestion.text, mode: mode)
+        case .page(let url), .bookmark(let url): browser.open(url)
+        case .tab(let id, _):
+            if let tab = browser.tabs.first(where: { $0.id == id }) { browser.switchTo(tab) }
+        }
+    }
+
+    func typedChanged(browser: Browser) {
+        highlighted = nil
+        suggestions.update(for: typed, browser: browser)
+    }
 
     /// A new search: a field that's empty or has the address to edit, and the suggestions for
     /// nothing typed.
@@ -29,6 +57,7 @@ final class SearchModel {
         textField?.text = text
         voice.stop()
         voice = VoiceSearch()
+        highlighted = nil
         suggestions.update(for: "", browser: browser)
     }
 
@@ -124,7 +153,7 @@ struct SearchField: View {
                 if !model.voice.isListening { listen() }
             }
         }
-        .onChange(of: model.typed) { _, new in model.suggestions.update(for: new, browser: browser) }
+        .onChange(of: model.typed) { model.typedChanged(browser: browser) }
         .onChange(of: browser.isIncognito) { model.incognitoChanged(browser: browser) }
         .onChange(of: browser.recentSearches) {
             if model.typed.isEmpty { model.suggestions.update(for: "", browser: browser) }
@@ -152,7 +181,9 @@ private struct AddressTextField: UIViewRepresentable {
     func makeCoordinator() -> Coordinator { Coordinator(model: model, browser: browser) }
 
     func makeUIView(context: Context) -> UITextField {
-        let field = UITextField()
+        let field = KeyedTextField()
+        field.onArrow = { [model] in model.moveHighlight(by: $0) }
+        field.onEscape = { [browser] in browser.closePanel() }
         let font = UIFont.systemFont(ofSize: 20, weight: .medium)
         field.font = font
         field.attributedPlaceholder = NSAttributedString(string: "Search or enter address", attributes: [
@@ -189,7 +220,7 @@ private struct AddressTextField: UIViewRepresentable {
 
         func textFieldShouldReturn(_ field: UITextField) -> Bool {
             Haptics.tap()
-            browser.submit(model.text, mode: model.mode)
+            model.submit(browser: browser)
             return false
         }
 
@@ -198,6 +229,24 @@ private struct AddressTextField: UIViewRepresentable {
             if browser.searchShown { browser.closePanel() }
         }
     }
+}
+
+/// Hears a keyboard's up, down and Esc.
+private final class KeyedTextField: UITextField {
+    var onArrow: (Int) -> Void = { _ in }
+    var onEscape: () -> Void = {}
+
+    override var keyCommands: [UIKeyCommand]? {
+        let commands = [UIKeyCommand(input: UIKeyCommand.inputDownArrow, modifierFlags: [], action: #selector(down)),
+                        UIKeyCommand(input: UIKeyCommand.inputUpArrow, modifierFlags: [], action: #selector(up)),
+                        UIKeyCommand(input: UIKeyCommand.inputEscape, modifierFlags: [], action: #selector(escape))]
+        commands.forEach { $0.wantsPriorityOverSystemBehavior = true }
+        return commands
+    }
+
+    @objc private func down() { onArrow(1) }
+    @objc private func up() { onArrow(-1) }
+    @objc private func escape() { onEscape() }
 }
 
 /// What's under the field: the suggestions, and why voice search couldn't start.
@@ -221,20 +270,16 @@ struct SuggestionArea: View {
                     .padding(.horizontal, 20)
                     .padding(.top, 4)
             }
-            if model.typed.isEmpty, !browser.favourites.isEmpty { FavouritesRow() }
-            SuggestionRows(items: model.suggestions.items, typed: model.typed, onPick: open, onFill: fill)
+            // The wide layout has them in sight already.
+            if model.typed.isEmpty, !browser.favourites.isEmpty, !browser.isWide { FavouritesRow() }
+            SuggestionRows(items: model.suggestions.items, typed: model.typed, highlighted: model.highlighted, onPick: open, onFill: fill)
         }
         .frame(maxHeight: .infinity, alignment: .top)
     }
 
     private func open(_ suggestion: Suggestion) {
         Haptics.tap()
-        switch suggestion.kind {
-        case .search, .typed: browser.submit(suggestion.text, mode: model.mode)
-        case .page(let url), .bookmark(let url): browser.open(url)
-        case .tab(let id, _):
-            if let tab = browser.tabs.first(where: { $0.id == id }) { browser.switchTo(tab) }
-        }
+        model.pick(suggestion, browser: browser)
     }
 
     /// Touching and holding a suggested search puts it in the field to keep typing.
@@ -278,6 +323,7 @@ private struct SuggestionRows: View {
     @Environment(Browser.self) private var browser
     let items: [Suggestion]
     let typed: String
+    let highlighted: Suggestion.ID?
     let onPick: (Suggestion) -> Void
     let onFill: (Suggestion) -> Void
 
@@ -285,12 +331,15 @@ private struct SuggestionRows: View {
     private static let font = Font.system(size: 17, weight: .medium)
 
     var body: some View {
-        ScrollView {
-            LazyVStack(spacing: 0) {
-                ForEach(items) { item in
-                    row(item)
+        ScrollViewReader { scroller in
+            ScrollView {
+                LazyVStack(spacing: 0) {
+                    ForEach(items) { item in
+                        row(item)
+                    }
                 }
             }
+            .onChange(of: highlighted) { _, id in if let id { scroller.scrollTo(id) } }
         }
         .scrollIndicators(.hidden)
         .scrollBounceBehavior(.basedOnSize)
@@ -330,6 +379,9 @@ private struct SuggestionRows: View {
         .padding(.leading, 19)
         .padding(.trailing, 20)
         .frame(height: Self.rowHeight)
+        .background(Color.primary.opacity(item.id == highlighted ? 0.1 : 0), in: RoundedRectangle(cornerRadius: 16, style: .continuous).inset(by: 6))
+        .contentShape(.hoverEffect, RoundedRectangle(cornerRadius: 16, style: .continuous).inset(by: 6))
+        .hoverEffect(.highlight)
         .contentShape(Rectangle())
         .onTapGesture { onPick(item) }
         .accessibilityAddTraits(.isButton)
