@@ -113,6 +113,23 @@ extension Browser {
         return true
     }
 
+    /// On a space's icon: another space goes there in the row, and a tab, pinned tab or folder moves to it.
+    func drop(_ dropped: DraggedTab, onSpace space: UUID) -> Bool {
+        guard let id = dropped.id, id != space else { return false }
+        if spaces.contains(where: { $0.id == id }) {
+            moveSpace(id, to: space)
+        } else if self.space(with: id) != nil {
+            moveItem(id, toSpace: space)
+        } else {
+            guard let tab = allTabs.first(where: { $0.id == id }), !tab.isPrivate, tab.spaceID != space else { return false }
+            // It goes, and the user stays.
+            let next = selectedID == id ? tabs.filter { $0.id != id }.max { $0.lastActive < $1.lastActive } : nil
+            if let next { select(next) }
+            move(tab, to: space)
+        }
+        return true
+    }
+
     /// Puts what was dropped among the ordinary tabs, before another or last. A pinned tab or favourite stops being
     /// one, and its page stays open.
     func dropAmongTabs(_ dropped: DraggedTab, before other: UUID?) -> Bool {

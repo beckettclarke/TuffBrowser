@@ -140,7 +140,7 @@ final class Browser {
     var tabs: [WebTab] { allTabs.filter { $0.spaceID == shownID } }
 
     /// The showing space, or the private tabs.
-    private var shownID: UUID { isIncognito ? Self.incognitoID : spaceID }
+    var shownID: UUID { isIncognito ? Self.incognitoID : spaceID }
 
     /// The ordinary ones: the cards in the tab view.
     var openTabs: [WebTab] { tabs.filter { $0.savedID == nil } }
@@ -880,6 +880,13 @@ final class Browser {
     func moveSpace(_ id: UUID, by offset: Int) {
         guard let index = spaces.firstIndex(where: { $0.id == id }), spaces.indices.contains(index + offset) else { return }
         spaces.swapAt(index, index + offset)
+        saveSpaces()
+    }
+
+    /// Puts a space where another is in the row, and that one along.
+    func moveSpace(_ id: UUID, to other: UUID) {
+        guard let from = spaces.firstIndex(where: { $0.id == id }), let to = spaces.firstIndex(where: { $0.id == other }), from != to else { return }
+        spaces.insert(spaces.remove(at: from), at: to)
         saveSpaces()
     }
 

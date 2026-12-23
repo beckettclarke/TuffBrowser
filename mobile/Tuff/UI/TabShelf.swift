@@ -1,52 +1,38 @@
 import SwiftUI
 
 extension EnvironmentValues {
-    /// The shelf is in the wide layout's sidebar: smaller, without headings, and the showing page's marked.
+    /// Favourites and pinned tabs are in the wide layout's sidebar: smaller, and the showing page's marked.
     @Entry var inSidebar = false
 }
 
 /// What the tab view's shelf holds (swipe up for it: `TabSwitcherController`): the favourites in a grid, which
-/// every space on the profile shares, and under it the space's own pinned tabs in a list, as in the desktop's
-/// sidebar, where it's used too (`WideSidebar`). Dragging one onto another moves it there, from the grid to the list and back too.
+/// every space on the profile shares, and under it the space's own pinned tabs in a list. Dragging one onto another moves it there, from the grid to the list and back too.
 struct TabShelf: View {
     @Environment(Browser.self) private var browser
-    @Environment(\.inSidebar) private var inSidebar
     static let inset: CGFloat = 20
 
     var body: some View {
-        let favourites = browser.favourites, pinned = browser.pinnedItems
-        VStack(alignment: .leading, spacing: inSidebar ? 10 : 22) {
-            if favourites.isEmpty && pinned.isEmpty {
+        let pinned = browser.pinnedItems
+        VStack(alignment: .leading, spacing: 22) {
+            if browser.favourites.isEmpty && pinned.isEmpty {
                 empty
             }
-            if !favourites.isEmpty {
-                section("Favourites") {
-                    LazyVGrid(columns: columns(for: favourites.count), spacing: inSidebar ? 6 : 10) {
-                        ForEach(favourites) { FavouriteTile(site: $0) }
-                    }
-                }
+            if !browser.favourites.isEmpty {
+                section("Favourites") { FavouritesGrid() }
             }
             if !pinned.isEmpty {
                 section("Pinned") {
-                    VStack(spacing: inSidebar ? 2 : 4) {
-                        PinnedRows(items: pinned, space: browser.space)
-                    }
+                    VStack(spacing: 4) { PinnedRows(items: pinned, space: browser.space) }
                 }
             }
         }
         .foregroundStyle(.primary)
-        .padding(.horizontal, inSidebar ? 10 : Self.inset)
+        .padding(.horizontal, Self.inset)
         .frame(maxWidth: 560)
         .frame(maxWidth: .infinity)
         .id(browser.spaceID)
         .transition(.opacity)
         .animation(.easeOut(duration: 0.2), value: browser.spaceID)
-    }
-
-    /// In the sidebar as many as make even rows, as on the desktop: six are three and three, not four and two.
-    private func columns(for count: Int) -> [GridItem] {
-        guard inSidebar else { return [GridItem(.adaptive(minimum: 74), spacing: 10)] }
-        return Array(repeating: GridItem(.flexible(), spacing: 6), count: count <= 4 ? max(count, 1) : min(4, (count + 1) / 2))
     }
 
     private var empty: some View {
@@ -65,14 +51,30 @@ struct TabShelf: View {
 
     private func section(_ title: String, @ViewBuilder content: () -> some View) -> some View {
         VStack(alignment: .leading, spacing: 10) {
-            if !inSidebar {
-                Text(title)
-                    .font(.system(size: 14, weight: .semibold))
-                    .opacity(0.55)
-                    .accessibilityAddTraits(.isHeader)
-            }
+            Text(title)
+                .font(.system(size: 14, weight: .semibold))
+                .opacity(0.55)
+                .accessibilityAddTraits(.isHeader)
             content()
         }
+    }
+}
+
+struct FavouritesGrid: View {
+    @Environment(Browser.self) private var browser
+    @Environment(\.inSidebar) private var inSidebar
+
+    var body: some View {
+        let favourites = browser.favourites
+        LazyVGrid(columns: columns(for: favourites.count), spacing: inSidebar ? 6 : 10) {
+            ForEach(favourites) { FavouriteTile(site: $0) }
+        }
+    }
+
+    /// In the sidebar as many as make even rows, as on the desktop: six are three and three, not four and two.
+    private func columns(for count: Int) -> [GridItem] {
+        guard inSidebar else { return [GridItem(.adaptive(minimum: 74), spacing: 10)] }
+        return Array(repeating: GridItem(.flexible(), spacing: 6), count: count <= 4 ? max(count, 1) : min(4, (count + 1) / 2))
     }
 }
 

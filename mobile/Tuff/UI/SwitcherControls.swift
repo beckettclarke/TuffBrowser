@@ -135,24 +135,20 @@ struct SpacesRow: View {
                     .buttonStyle(PressScale())
                     .padding(.horizontal, 16)
                     .frame(minWidth: geometry.size.width, minHeight: geometry.size.height)
-                    .animation(.snappy(duration: 0.26), value: shownID)
+                    .animation(.snappy(duration: 0.26), value: browser.shownID)
                 }
                 .scrollIndicators(.hidden)
                 .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
-                .onChange(of: shownID) { _, id in withAnimation(.snappy(duration: 0.26)) { scroller.scrollTo(id) } }
+                .onChange(of: browser.shownID) { _, id in withAnimation(.snappy(duration: 0.26)) { scroller.scrollTo(id) } }
             }
         }
     }
-
-    private var shownID: UUID { browser.isIncognito ? Browser.incognitoID : browser.spaceID }
 
     @ViewBuilder
     private var incognito: some View {
         if browser.isIncognito {
             Menu {
-                Button("Turn Off Incognito", systemImage: "sunglasses") { browser.setIncognito(false) }
-                Button("Close Private Tabs", systemImage: "xmark", role: .destructive) { browser.closeAll() }
-                    .disabled(browser.tabs.isEmpty)
+                IncognitoMenu()
             } label: { shown("Incognito", symbol: "sunglasses.fill") }
         } else {
             Button {
@@ -182,7 +178,7 @@ struct SpacesRow: View {
 
     @ViewBuilder
     private func item(_ space: Space) -> some View {
-        if space.id == shownID {
+        if space.id == browser.shownID {
             Menu { SpaceMenu(space: space).environment(browser) } label: { shown(space.name, symbol: space.icon) }
             .accessibilityLabel("\(space.name), current space")
         } else {
@@ -205,7 +201,17 @@ struct SpacesRow: View {
     }
 }
 
-private struct SpaceMenu: View {
+struct IncognitoMenu: View {
+    @Environment(Browser.self) private var browser
+
+    var body: some View {
+        Button("Turn Off Incognito", systemImage: "sunglasses") { browser.setIncognito(false) }
+        Button("Close Private Tabs", systemImage: "xmark", role: .destructive) { browser.closeAll() }
+            .disabled(browser.tabs.isEmpty)
+    }
+}
+
+struct SpaceMenu: View {
     @Environment(Browser.self) private var browser
     let space: Space
 

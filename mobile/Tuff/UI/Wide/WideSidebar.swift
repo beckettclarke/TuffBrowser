@@ -1,7 +1,7 @@
 import SwiftUI
 
-/// The sidebar: getting around, the favourites and pinned tabs (`TabShelf`), the open tabs under them, and the
-/// spaces along the bottom. Swiping along it goes from space to space.
+/// The sidebar, as the desktop has it: getting around, the profile's favourites, the space's name over its pinned
+/// and open tabs, and the spaces along the bottom. Swiping along it goes from space to space.
 struct WideSidebar: View {
     @Environment(Browser.self) private var browser
 
@@ -15,30 +15,27 @@ struct WideSidebar: View {
             .modifier(BesideWindowControls())
             .padding(.horizontal, 8)
             AddressPill().padding(.horizontal, 12)
+            if !browser.favourites.isEmpty { FavouritesGrid().padding(.horizontal, 10) }
             ScrollView {
-                VStack(spacing: 10) {
-                    if !browser.favourites.isEmpty || !browser.pinnedItems.isEmpty {
-                        TabShelf()
-                            .environment(\.inSidebar, true)
-                        Divider().padding(.horizontal, 20)
+                VStack(spacing: 2) {
+                    SpaceHeader(space: browser.isIncognito ? nil : browser.space)
+                    if !browser.pinnedItems.isEmpty {
+                        VStack(spacing: 2) { PinnedRows(items: browser.pinnedItems, space: browser.space) }
+                            .padding(.horizontal, 10)
                     }
+                    Divider().padding(.horizontal, 20).padding(.vertical, 6)
                     OpenTabRows()
                 }
-                .padding(.vertical, 4)
             }
             .scrollIndicators(.hidden)
             .scrollEdgeEffectHidden()
             .scrollBounceBehavior(.basedOnSize)
             .simultaneousGesture(SpaceSwipe.gesture(browser))
-            HStack(spacing: 0) {
-                MoreButton().padding(.leading, 8)
-                SpacesRow()
-            }
-            .frame(height: 46)
-            .simultaneousGesture(SpaceSwipe.gesture(browser))
+            SpaceIcons()
         }
         .padding(.top, 6)
         .foregroundStyle(.primary)
+        .environment(\.inSidebar, true)
     }
 }
 
