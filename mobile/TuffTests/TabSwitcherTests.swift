@@ -151,7 +151,7 @@ final class TabSwitcherTests: XCTestCase {
     func testTheShelfKeepsItsHeight() async throws {
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let browser = Browser()
-        for index in 0..<12 { browser.save(WebTab(url: URL(string: "https://pin\(index).example"), title: "\(index)"), in: .pinned) }
+        for index in 0..<24 { browser.save(WebTab(url: URL(string: "https://pin\(index).example"), title: "\(index)"), in: .pinned) }
         let folder = try XCTUnwrap(browser.makeFolder(named: "Folder", around: browser.pinned[0].id))
         browser.updateFolder(folder) { $0.isOpen = false }
         let window = UIWindow(windowScene: scene)
@@ -166,8 +166,9 @@ final class TabSwitcherTests: XCTestCase {
         switcher.toggleShelf()
         try await Task.sleep(for: .seconds(0.6))
         func scrollers(in view: UIView) -> [UIScrollView] { view.subviews.flatMap { [$0 as? UIScrollView].compactMap(\.self) + scrollers(in: $0) } }
-        let scroller = try XCTUnwrap(scrollers(in: switcher.view).first { $0.superview?.mask != nil })
-        let shelf = try XCTUnwrap(scroller.superview?.superview)
+        // The space's page: the only one that's taller than it shows.
+        let scroller = try XCTUnwrap(scrollers(in: switcher.view).max { $0.contentSize.height - $0.bounds.height < $1.contentSize.height - $1.bounds.height })
+        let shelf = try XCTUnwrap(switcher.view.subviews.first?.subviews.first { scroller.isDescendant(of: $0) })
         let frame = shelf.frame, height = scroller.contentSize.height
         browser.updateFolder(folder) { $0.isOpen = true }
         try await Task.sleep(for: .seconds(0.6))

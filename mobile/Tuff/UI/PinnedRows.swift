@@ -1,17 +1,16 @@
 import SwiftUI
 
 /// A space's pinned list, or what's in one of its folders. A closed folder still shows the showing page's pinned tab, if
-/// that's in it (`activeOnly`), in the sidebar.
+/// that's in it (`activeOnly`).
 struct PinnedRows: View {
     @Environment(Browser.self) private var browser
-    @Environment(\.inSidebar) private var inSidebar
     let items: [PinnedItem]
     let space: Space
     var depth = 0
     var activeOnly = false
 
     var body: some View {
-        let active = inSidebar ? browser.selectedSite(in: space.id) : nil
+        let active = browser.selectedSite(in: space.id)
         ForEach(items) { item in
             switch item {
             case .site(let site):
@@ -35,15 +34,14 @@ struct PinnedRows: View {
 
 private struct EmptyFolderRow: View {
     @Environment(Browser.self) private var browser
-    @Environment(\.inSidebar) private var inSidebar
     let folder: SavedFolder
     @State private var targeted = false
 
     var body: some View {
         Text("Empty folder")
-            .font(.system(size: inSidebar ? 13 : 14, weight: .medium))
+            .font(.system(size: 13, weight: .medium))
             .opacity(targeted ? 0.8 : 0.4)
-            .padding(.leading, inSidebar ? 41 : 43)
+            .padding(.leading, 41)
             .frame(maxWidth: .infinity, minHeight: 32, alignment: .leading)
             .contentShape(Rectangle())
             .takesTabs { browser.drop($0, intoFolder: folder.id) } isTargeted: { targeted = $0 }
@@ -53,7 +51,6 @@ private struct EmptyFolderRow: View {
 
 private struct FolderRow: View {
     @Environment(Browser.self) private var browser
-    @Environment(\.inSidebar) private var inSidebar
     let folder: SavedFolder
     let space: Space
     @State private var targeted = false
@@ -62,12 +59,12 @@ private struct FolderRow: View {
     static func indent(_ depth: Int) -> CGFloat { CGFloat(min(depth, 4)) * 18 }
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: inSidebar ? 12 : 13, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
         let count = folder.items.sites.count
         Button(action: toggle) {
-            HStack(spacing: inSidebar ? 11 : 12) {
-                FolderIcon(isOpen: folder.isOpen, size: inSidebar ? 19 : 20, tint: folder.tint?.color, icon: folder.icon)
-                    .frame(width: inSidebar ? 20 : 21)
+            HStack(spacing: 11) {
+                FolderIcon(isOpen: folder.isOpen, size: 19, tint: folder.tint?.color, icon: folder.icon)
+                    .frame(width: 20)
                 Text(folder.name)
                     .font(.system(size: 15, weight: .semibold))
                     .lineLimit(1)
@@ -79,9 +76,9 @@ private struct FolderRow: View {
                         .transition(.opacity)
                 }
             }
-            .padding(.horizontal, inSidebar ? 10 : 11)
+            .padding(.horizontal, 10)
             .padding(.trailing, 4)
-            .frame(height: inSidebar ? TabRow.height : 43)
+            .frame(height: TabRow.height)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -212,14 +209,13 @@ struct MoveOutItems: View {
 
 private struct PinnedRow: View {
     @Environment(Browser.self) private var browser
-    @Environment(\.inSidebar) private var inSidebar
     let site: SavedSite
     let space: Space
 
     var body: some View {
         let tab = browser.openTab(of: site, in: space.id)
-        let shape = RoundedRectangle(cornerRadius: inSidebar ? 12 : 13, style: .continuous)
-        let selected = inSidebar && tab != nil && tab?.id == browser.selectedID(in: space.id), height = inSidebar ? TabRow.height : 43
+        let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+        let selected = tab != nil && tab?.id == browser.selectedID(in: space.id), height = TabRow.height
         let left = tab.flatMap { browser.hasLeft(site, in: $0) ? $0 : nil }
         HStack(spacing: 0) {
             if let left {
@@ -228,9 +224,9 @@ private struct PinnedRow: View {
                     Haptics.tap()
                     browser.goBack(to: site, in: left)
                 } label: {
-                    TabIcon(tab: left, size: inSidebar ? 20 : 21)
-                        .padding(.leading, inSidebar ? 10 : 11)
-                        .frame(width: inSidebar ? 40 : 42, height: height, alignment: .leading)
+                    TabIcon(tab: left, size: 20)
+                        .padding(.leading, 10)
+                        .frame(width: 40, height: height, alignment: .leading)
                         .overlay(alignment: .trailing) { Text("/").font(.system(size: 16)).opacity(0.35) }
                         .contentShape(Rectangle())
                 }
@@ -242,16 +238,16 @@ private struct PinnedRow: View {
                 Haptics.tap()
                 browser.showFromShelf(site)
             } label: {
-                HStack(spacing: inSidebar ? 11 : 12) {
+                HStack(spacing: 11) {
                     if left == nil {
-                        if let tab { TabIcon(tab: tab, size: inSidebar ? 20 : 21) } else { SiteIcon(url: site.url, size: inSidebar ? 20 : 21) }
+                        if let tab { TabIcon(tab: tab, size: 20) } else { SiteIcon(url: site.url, size: 20) }
                     }
                     Text(site.name ?? left?.displayTitle ?? site.displayTitle)
                         .font(.system(size: 15, weight: .medium))
                         .lineLimit(1)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .padding(.leading, left != nil ? 6 : inSidebar ? 10 : 11)
+                .padding(.leading, left != nil ? 6 : 10)
                 .frame(height: height)
                 .contentShape(Rectangle())
             }
@@ -262,16 +258,16 @@ private struct PinnedRow: View {
                     browser.close(tab)
                 } label: {
                     Image(systemName: "minus")
-                        .font(.system(size: inSidebar ? 11 : 12, weight: .bold))
+                        .font(.system(size: 11, weight: .bold))
                         .opacity(0.6)
-                        .frame(width: inSidebar ? 38 : 42, height: height)
+                        .frame(width: 38, height: height)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(PressScale())
                 .accessibilityLabel("Close \(site.displayTitle)")
             }
         }
-        .background(Color.primary.opacity(inSidebar ? (selected ? 0.12 : 0) : tab == nil ? 0 : 0.12), in: shape)
+        .background(Color.primary.opacity(selected ? 0.12 : 0), in: shape)
         .contentShape(.hoverEffect, shape)
         .hoverEffect(.highlight)
         .savedSite(site, in: .pinned, tab: tab, shape: shape)

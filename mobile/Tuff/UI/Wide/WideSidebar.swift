@@ -21,13 +21,12 @@ struct WideSidebar: View {
         }
         .padding(.top, 6)
         .foregroundStyle(.primary)
-        .environment(\.inSidebar, true)
     }
 }
 
 /// Every space's tabs, side by side: a swipe drags them along with the finger, and going to a space any other way
 /// slides them.
-private struct SpacePager: View {
+struct SpacePager: View {
     @Environment(Browser.self) private var browser
     @State private var position: ScrollPosition
     /// The private tabs have a page, after the last space's: while they're on, and until that's out of sight.
@@ -193,7 +192,7 @@ private struct OpenTabRows: View {
         LazyVStack(spacing: 2) {
             Button {
                 Haptics.tap()
-                browser.openSearch()
+                if browser.showsTabs { browser.searchFromTabs() } else { browser.openSearch() }
             } label: {
                 HStack(spacing: 11) {
                     Image(systemName: "plus").font(.system(size: 14, weight: .semibold)).frame(width: 20)

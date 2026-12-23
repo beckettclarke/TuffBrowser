@@ -1,99 +1,58 @@
 import SwiftUI
 
-extension EnvironmentValues {
-    /// Favourites and pinned tabs are in the wide layout's sidebar: smaller, and the showing page's marked.
-    @Entry var inSidebar = false
-}
-
-/// What the tab view's shelf holds (swipe up for it: `TabSwitcherController`): the favourites in a grid, which
-/// every space on the profile shares, and under it the space's own pinned tabs in a list. Dragging one onto another moves it there, from the grid to the list and back too.
+/// What the tab view's shelf holds (swipe up for it: `TabSwitcherController`): the sidebar, as the desktop and the wide
+/// layout have it. The favourites stay put while the spaces' pages slide under them.
 struct TabShelf: View {
     @Environment(Browser.self) private var browser
-    static let inset: CGFloat = 20
+    /// Room for the handle.
+    static let top: CGFloat = 38
 
     var body: some View {
-        let pinned = browser.pinnedItems
-        VStack(alignment: .leading, spacing: 16) {
-            if browser.favourites.isEmpty && pinned.isEmpty {
-                empty
-            }
-            if !browser.favourites.isEmpty {
-                section("Favourites") { FavouritesGrid() }
-            }
-            if !pinned.isEmpty {
-                section("Pinned") {
-                    VStack(spacing: 2) { PinnedRows(items: pinned, space: browser.space) }
-                }
-            }
+        VStack(spacing: 8) {
+            if !browser.favourites.isEmpty { FavouritesGrid().padding(.horizontal, 10) }
+            SpacePager(shown: browser.shownID)
         }
         .foregroundStyle(.primary)
-        .padding(.horizontal, Self.inset)
+        .padding(.top, Self.top)
+        .padding(.horizontal, 6)
         .frame(maxWidth: 560)
-        .frame(maxWidth: .infinity)
-        .id(browser.spaceID)
-        .transition(.opacity)
-        .animation(.easeOut(duration: 0.2), value: browser.spaceID)
-    }
-
-    private var empty: some View {
-        VStack(spacing: 8) {
-            Image(systemName: "pin").font(.system(size: 26, weight: .medium)).opacity(0.5)
-            Text("Nothing pinned yet").font(.system(size: 17, weight: .semibold))
-            Text("Open a page’s menu and tap Pin to keep it here.")
-                .font(.system(size: 15))
-                .opacity(0.6)
-                .multilineTextAlignment(.center)
-        }
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 28)
-        .accessibilityElement(children: .combine)
-    }
-
-    private func section(_ title: String, @ViewBuilder content: () -> some View) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text(title)
-                .font(.system(size: 13, weight: .semibold))
-                .opacity(0.55)
-                .accessibilityAddTraits(.isHeader)
-            content()
-        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .animation(.snappy(duration: 0.24), value: browser.favourites.map(\.id))
     }
 }
 
 struct FavouritesGrid: View {
     @Environment(Browser.self) private var browser
-    @Environment(\.inSidebar) private var inSidebar
 
     var body: some View {
         let favourites = browser.favourites
-        LazyVGrid(columns: columns(for: favourites.count), spacing: inSidebar ? 6 : 8) {
+        LazyVGrid(columns: columns(for: favourites.count), spacing: 6) {
             ForEach(favourites) { FavouriteTile(site: $0) }
         }
     }
 
     /// As many as make even rows, as on the desktop: six are three and three, not four and two.
     private func columns(for count: Int) -> [GridItem] {
-        Array(repeating: GridItem(.flexible(), spacing: inSidebar ? 6 : 8), count: count <= 4 ? max(count, 1) : min(4, (count + 1) / 2))
+        Array(repeating: GridItem(.flexible(), spacing: 6), count: count <= 4 ? max(count, 1) : min(4, (count + 1) / 2))
     }
 }
 
 private struct FavouriteTile: View {
     @Environment(Browser.self) private var browser
-    @Environment(\.inSidebar) private var inSidebar
     let site: SavedSite
 
     var body: some View {
         let tab = browser.openTab(of: site)
-        let shape = RoundedRectangle(cornerRadius: inSidebar ? 13 : 15, style: .continuous)
-        let selected = inSidebar && tab != nil && tab?.id == browser.selectedID
+        let shape = RoundedRectangle(cornerRadius: 13, style: .continuous)
+        let selected = tab != nil && tab?.id == browser.selectedID
         Button {
             Haptics.tap()
             browser.showFromShelf(site)
         } label: {
-            SiteIcon(url: site.url, size: inSidebar ? 22 : 24)
+            SiteIcon(url: site.url, size: 22)
                 .frame(maxWidth: .infinity)
-                .frame(height: inSidebar ? 46 : 50)
-                .background(Color.primary.opacity(inSidebar ? (selected ? 0.18 : 0.07) : tab == nil ? 0.09 : 0.2), in: shape)
+                .frame(height: 46)
+                .background(Color.primary.opacity(selected ? 0.18 : 0.07), in: shape)
                 .contentShape(shape)
                 .hoverEffect(.highlight)
         }

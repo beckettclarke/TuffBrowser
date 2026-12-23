@@ -10,8 +10,8 @@ import WebKit
 /// its neighbours slide off to the sides and the bar comes back over it. It opens on the tab used before the
 /// showing one, so two taps go back and forth between two pages.
 ///
-/// Swiping up, except on a card (which closes it), raises the shelf: the favourites and pinned tabs
-/// (`TabShelf`), which are never cards. A page of theirs goes down to it and comes up from it.
+/// Swiping up, except on a card (which closes it), raises the shelf: the sidebar (`TabShelf`), whose favourites and
+/// pinned tabs are never cards. A page of theirs goes down to it and comes up from it.
 ///
 /// UIKit animations, for the same reason as `BarPanelController`'s.
 struct TabSwitcherView: UIViewControllerRepresentable {
@@ -69,18 +69,12 @@ final class TabSwitcherController: UIViewController {
     /// Rises from the bottom, over the cards and behind the spaces and buttons.
     private let shelf = UIView()
     private let shelfShade = UIView()
-    private let shelfScroller = UIScrollView()
-    /// The scroller's frame, whose mask fades what scrolls out of it.
+    /// Its contents' frame, whose mask fades what scrolls out of it.
     private let shelfWindow = UIView()
     private let shelfFade = EdgeFade()
-    /// From the top of its view, however tall that is: while a folder opens or closes the two may not agree yet.
-    private lazy var shelfContentController = hosting(TabShelf()
-        .fixedSize(horizontal: false, vertical: true)
-        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { [weak self] in self?.shelfContentChanged(height: $0) }
-        .frame(maxHeight: .infinity, alignment: .top))
-    /// As the content itself says: asked right after a folder opens or closes, it would still answer for before.
-    private var shelfContentHeight: CGFloat = 0
-    private var shelfContent: UIView { shelfContentController.view }
+    /// The space's colour, over the shelf's glass.
+    private let shelfTint = UIView()
+    private lazy var shelfContent = host(TabShelf())
     private let shelfPull = UIPanGestureRecognizer()
     /// How far up it is, from 0 to 1, and where it was when a finger took hold of it.
     private var shelfProgress: CGFloat = 0
@@ -170,31 +164,28 @@ final class TabSwitcherController: UIViewController {
         let glass = PanelGlass(frame: shelf.bounds)
         glass.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         shelf.addSubview(glass)
-        shelfScroller.contentInsetAdjustmentBehavior = .never
-        shelfScroller.showsVerticalScrollIndicator = false
-        shelfScroller.scrollsToTop = false
+        shelfTint.frame = shelf.bounds
+        shelfTint.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        shelf.addSubview(shelfTint)
         shelfWindow.mask = shelfFade
         shelf.addSubview(shelfWindow)
-        shelfWindow.addSubview(shelfScroller)
-        shelfScroller.addSubview(shelfContent)
+        shelfWindow.addSubview(shelfContent)
         shelfHandle.backgroundColor = .white.withAlphaComponent(0.35)
         shelfHandle.layer.cornerRadius = 2.5
         shelf.addSubview(shelfHandle)
         shelfPull.addTarget(self, action: #selector(pullingShelf))
         shelfPull.delegate = self
         stage.addGestureRecognizer(shelfPull)
-        for pan in [scroller.panGestureRecognizer, shelfScroller.panGestureRecognizer] { pan.require(toFail: shelfPull) }
+        scroller.panGestureRecognizer.require(toFail: shelfPull)
     }
 
-    private func host<Content: View>(_ content: Content) -> UIView { hosting(content).view }
-
-    private func hosting<Content: View>(_ content: Content) -> UIViewController & SizedByContent {
+    private func host<Content: View>(_ content: Content) -> UIView {
         let controller = UIHostingController(rootView: content.environment(browser))
         controller.safeAreaRegions = []
         controller.view.backgroundColor = .clear
         addChild(controller)
         controller.didMove(toParent: self)
-        return controller
+        return controller.view
     }
 
     // MARK: Placing
@@ -335,7 +326,7 @@ final class TabSwitcherController: UIViewController {
             stage.isHidden = false
             stage.alpha = 1
             backdrop.alpha = 1
-            backdrop.backgroundColor = browser.backdrop
+            colour()
             showEmptyLabel()
             placeFixed()
             // The tab used before this one is in front.
@@ -592,7 +583,7 @@ final class TabSwitcherController: UIViewController {
     private var shelfHeight: CGFloat { max(1, view.bounds.height - statusBarHeight - 24) }
 
     /// Over and under what's in it: as far as the edges' fades reach.
-    private let shelfTop: CGFloat = 38, shelfFoot: CGFloat = 32
+    private let shelfTop = TabShelf.top, shelfFoot: CGFloat = 32
 
     private func placeShelf() {
         let size = view.bounds.size, height = shelfHeight
@@ -600,19 +591,11 @@ final class TabSwitcherController: UIViewController {
         shelf.frame = CGRect(x: 0, y: size.height - height * shelfProgress, width: size.width, height: height + 60)
         shelfHandle.frame = CGRect(x: size.width / 2 - 19, y: 9, width: 38, height: 5)
         shelfWindow.frame = CGRect(x: 0, y: 0, width: size.width, height: max(1, height - (size.height - cardsBottom)))
-        shelfScroller.frame = shelfWindow.bounds
+        shelfContent.frame = shelfWindow.bounds
         // Nothing shows behind the handle.
         // On its way up, nor behind the row of spaces and the buttons, which stay where they are.
         let showing = CGRect(x: 0, y: 0, width: size.width, height: max(0, cardsBottom - shelf.frame.minY))
         shelfFade.place(in: showing, clearTop: 20, top: shelfTop, bottom: shelfFoot)
-        let content = shelfContentHeight
-        shelfContent.frame = CGRect(x: 0, y: shelfTop, width: size.width, height: content)
-        shelfScroller.contentSize = CGSize(width: size.width, height: shelfTop + content + shelfFoot)
-        if !shelfScroller.isTracking {
-            // A folder closed may leave less than what it was scrolled by.
-            let furthest = max(0, shelfScroller.contentSize.height - shelfScroller.bounds.height)
-            if shelfScroller.contentOffset.y > furthest { shelfScroller.contentOffset.y = furthest }
-        }
         shelfShade.frame = stage.bounds
         shelfShade.alpha = 0.45 * min(1, shelfProgress)
         let scale = 1 - 0.05 * min(1, shelfProgress)
@@ -621,20 +604,10 @@ final class TabSwitcherController: UIViewController {
         deck.accessibilityElementsHidden = shelfUp
     }
 
-    private func shelfContentChanged(height: CGFloat) {
-        guard height != shelfContentHeight else { return }
-        shelfContentHeight = height
-        // Out of sight there's nothing to animate; `viewDidLayoutSubviews` or opening places it otherwise.
-        guard isOpen, shelfUp else { return placeShelf() }
-        fullRate.run(for: 0.8)
-        animate(SwitcherMotion.fan) { self.placeShelf() }
-    }
-
     func setShelf(up: Bool) {
         guard isOpen && !browser.isIncognito || !up else { return }
         shelfUp = up
         shelfProgress = up ? 1 : 0
-        if up { shelfScroller.contentOffset = .zero }
         fullRate.run(for: 0.8)
         animate(SwitcherMotion.fan) { self.placeShelf() }
         if isOpen { UIAccessibility.post(notification: .layoutChanged, argument: nil) }
@@ -701,7 +674,7 @@ final class TabSwitcherController: UIViewController {
                 card.place(place)
             }
             self.placeCards()
-            self.backdrop.backgroundColor = self.browser.backdrop
+            self.colour()
             self.showEmptyLabel()
             self.placeShelf()
         } completion: { _ in
@@ -711,7 +684,12 @@ final class TabSwitcherController: UIViewController {
 
     /// The showing space's tint, maybe, was changed.
     func spaceEdited() {
-        UIView.animate(withDuration: 0.25) { self.backdrop.backgroundColor = self.browser.backdrop }
+        UIView.animate(withDuration: 0.25) { self.colour() }
+    }
+
+    private func colour() {
+        backdrop.backgroundColor = browser.backdrop
+        shelfTint.backgroundColor = browser.space.backdrop.withAlphaComponent(0.7)
     }
 
     // MARK: Touches
@@ -800,11 +778,26 @@ extension TabSwitcherController: UIScrollViewDelegate, UIGestureRecognizerDelega
         guard isOpen, abs(speed.y) > abs(speed.x) else { return false }
         if shelfUp {
             // Down, from anywhere but the middle of a list that can scroll that way.
-            return pan === shelfPull && speed.y > 0 && (shelfScroller.contentOffset.y <= 0 || !shelf.frame.contains(start))
+            return pan === shelfPull && speed.y > 0 && !isScrolledDown(at: start)
         }
         // Up: a card goes away, and anywhere else the shelf comes.
         let onCard = start.y < cardsBottom && card(at: start) != nil
         return speed.y < 0 && onCard == (pan === closePull) && (onCard || !browser.isIncognito)
+    }
+
+    /// SwiftUI makes the shelf's scroll views as they're needed: each waits to see whether the shelf is being pulled down.
+    func gestureRecognizer(_ gesture: UIGestureRecognizer, shouldBeRequiredToFailBy other: UIGestureRecognizer) -> Bool {
+        gesture === shelfPull && other is UIPanGestureRecognizer && other.view is UIScrollView && other.view?.isDescendant(of: shelf) == true
+    }
+
+    /// Whether the list under a finger on the shelf has further up to go.
+    private func isScrolledDown(at point: CGPoint) -> Bool {
+        var view = shelf.hitTest(stage.convert(point, to: shelf), with: nil)
+        while let current = view, current !== shelf {
+            if let list = current as? UIScrollView, list.contentOffset.y > 0.5 - list.adjustedContentInset.top { return true }
+            view = current.superview
+        }
+        return false
     }
 }
 
