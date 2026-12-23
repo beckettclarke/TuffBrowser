@@ -1,0 +1,76 @@
+<#
+Builds Tuff for Windows: tuff-core (Swift) and the app (C#), into windows\dist\<Debug|Release>-<x64|arm64>.
+windows\README.md says what it needs installed.
+
+  .\windows\build.ps1              build it (Release)
+  .\windows\build.ps1 -Run         and start it
+  .\windows\build.ps1 -Debug       a Debug build, which keeps its own data and takes TUFF_DEBUG_SCRIPT
+  .\windows\build.ps1 -SkipCore    only the app, with the core built last time
+  .\windows\build.ps1 -Test        run the tests instead
+  .\windows\build.ps1 -Zip         also make dist\Tuff-<arch>.zip
+#>
+param([switch]$Run, [switch]$Debug, [switch]$SkipCore, [switch]$Test, [switch]$Zip, [string]$Arch)
+$ErrorActionPreference = "Stop"
+$root = Split-Path $PSScriptRoot
+if (-not $Arch) { $Arch = if ([System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture -eq "Arm64") { "arm64" } else { "x64" } }
+$config = if ($Debug) { "Debug" } else { "Release" }
+$out = Join-Path $PSScriptRoot "dist\$config-$Arch"
+
+function Need($command, $what) { if (-not (Get-Command $command -ErrorAction SilentlyContinue)) { throw "$what isn't installed (or this window was open before it was). See windows\README.md." } }
+function Check($what) { if ($LASTEXITCODE -ne 0) { throw "$what failed." } }
+
+# The core reaches the shared Swift code through links. Git writes them as small text files unless it may make links
+# (Developer Mode and core.symlinks), so those become folder junctions, which need no permission, and Git is told not to mind.
+foreach ($link in @(@("core\Sources\Tuff\Shared", "shared\TuffKit"), @("core\Sources\Tuff\TorrentEngine", "desktop\TuffBrowser\Downloads\Engine"))) {
+    $path = Join-Path $root $link[0]
+    if (Test-Path $path -PathType Leaf) {
+        Remove-Item $path -Force
+        New-Item -ItemType Junction -Path $path -Target (Join-Path $root $link[1]) | Out-Null
+        git -C $root update-index --skip-worktree $link[0].Replace("\", "/")
+    }
+}
+
+# Swift's Clang is older than the C++ library of a new Visual Studio, whose headers object to that but work.
+$swift = @("--package-path", (Join-Path $root "core"), "-Xcxx", "-D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH")
+$env:TUFF_PUBLIC_SUFFIXES = Join-Path $root "shared\Resources\public_suffix_list.dat"
+
+if ($Test) {
+    Need swift "Swift"; Need dotnet "The .NET SDK"
+    if (Test-Path (Join-Path $root "core\Tests\CoreTests\SyncTests.swift") -PathType Leaf) {
+        if ((Get-Item (Join-Path $root "core\Tests\CoreTests\SyncTests.swift")).Length -lt 200 -and -not (Get-Item (Join-Path $root "core\Tests\CoreTests\SyncTests.swift")).LinkType) {
+            throw "The core's tests are links to the Mac's. Turn on Developer Mode, then: git config core.symlinks true; git checkout -- core/Tests"
+        }
+    }
+    swift test @swift; Check "The core's tests"
+    dotnet test (Join-Path $PSScriptRoot "Tuff.Tests"); Check "The app's tests"
+    return
+}
+
+Need dotnet "The .NET SDK"
+$core = Join-Path $PSScriptRoot "dist\core-$config-$Arch"
+if (-not $SkipCore -or -not (Test-Path "$core\tuff-core.exe")) {
+    Need swift "Swift"
+    Write-Host "Building tuff-core..."
+    $kind = $config.ToLower()
+    swift build @swift -c $kind --product tuff-core; Check "Building tuff-core"
+    $bin = swift build @swift -c $kind --show-bin-path
+    New-Item -ItemType Directory -Force $core | Out-Null
+    Copy-Item "$bin\tuff-core.exe" $core
+    Copy-Item $env:TUFF_PUBLIC_SUFFIXES $core
+    # Swift's own libraries go along, so that Tuff runs on a PC without Swift.
+    $runtime = Split-Path (Get-Command swiftCore.dll).Source
+    Copy-Item "$runtime\*.dll" $core -Exclude "*XCTest*", "*Testing*"
+    # And Microsoft's C++ library, which the PC may not have either.
+    foreach ($name in "vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll") {
+        if (-not (Test-Path "$core\$name") -and (Test-Path "$env:SystemRoot\System32\$name")) { Copy-Item "$env:SystemRoot\System32\$name" $core }
+    }
+}
+
+Write-Host "Building the app..."
+Get-Process Tuff, tuff-core -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$out\*" } | Stop-Process -Force
+dotnet publish (Join-Path $PSScriptRoot "Tuff.App") -c $config -p:Platform=$($Arch -replace "arm64", "ARM64") -o $out -v minimal; Check "Building the app"
+New-Item -ItemType Directory -Force "$out\core" | Out-Null
+Copy-Item "$core\*" "$out\core" -Force
+if ($Zip) { Compress-Archive "$out\*" (Join-Path $PSScriptRoot "dist\Tuff-$Arch.zip") -Force }
+Write-Host "Built $out\Tuff.exe"
+if ($Run) { Start-Process "$out\Tuff.exe" }

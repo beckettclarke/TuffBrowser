@@ -25,7 +25,7 @@ env:
 
 jobs:
   core:
-    name: Core (${{ matrix.arch }})
+    name: Core and app (${{ matrix.arch }})
     strategy:
       fail-fast: false
       matrix:
@@ -55,6 +55,24 @@ jobs:
           $env:TUFF_PUBLIC_SUFFIXES = "$PWD\..\shared\Resources\public_suffix_list.dat"
           # The runner's Visual Studio is newer than Swift's Clang, which its headers object to but work with.
           swift test -Xcxx -D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH -Xswiftc -continue-building-after-errors
+      - uses: actions/setup-dotnet@v4
+        if: ${{ !cancelled() }}
+        with:
+          dotnet-version: 10.0.x
+      - name: Build the app
+        id: app
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: ./windows/build.ps1 -Debug
+      - name: Try it
+        if: ${{ !cancelled() && steps.app.outcome == 'success' }}
+        shell: pwsh
+        run: ./windows/scripts/try.ps1 windows/scripts/tour.txt
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() && steps.app.outcome == 'success' }}
+        with:
+          name: pictures-${{ matrix.arch }}
+          path: out
 
   model:
     name: Model
@@ -67,3 +85,6 @@ jobs:
           dotnet-version: 10.0.x
       - name: Test
         run: dotnet test windows/Tuff.Tests
+      # The pages are the Mac's, taken out of its Swift files.
+      - name: Pages are up to date
+        run: python windows/scripts/pages.py --check

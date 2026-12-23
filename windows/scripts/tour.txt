@@ -1,0 +1,24 @@
+wait 2
+snap out\1-start.png
+key Escape
+open https://example.com
+load
+wait 1
+snap out\2-page.png
+open https://en.wikipedia.org/wiki/Toronto
+load
+wait 2
+snap out\3-sidebar.png
+key Ctrl+T
+wait 1
+type exam
+wait 1
+snap out\4-bar.png
+key Escape
+open tuff://history
+load
+wait 1
+snap out\5-history.png
+run settings
+wait 1
+dump
