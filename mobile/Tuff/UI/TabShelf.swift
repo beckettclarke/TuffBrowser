@@ -13,7 +13,7 @@ struct TabShelf: View {
 
     var body: some View {
         let pinned = browser.pinnedItems
-        VStack(alignment: .leading, spacing: 22) {
+        VStack(alignment: .leading, spacing: 16) {
             if browser.favourites.isEmpty && pinned.isEmpty {
                 empty
             }
@@ -22,7 +22,7 @@ struct TabShelf: View {
             }
             if !pinned.isEmpty {
                 section("Pinned") {
-                    VStack(spacing: 4) { PinnedRows(items: pinned, space: browser.space) }
+                    VStack(spacing: 2) { PinnedRows(items: pinned, space: browser.space) }
                 }
             }
         }
@@ -50,9 +50,9 @@ struct TabShelf: View {
     }
 
     private func section(_ title: String, @ViewBuilder content: () -> some View) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 8) {
             Text(title)
-                .font(.system(size: 14, weight: .semibold))
+                .font(.system(size: 13, weight: .semibold))
                 .opacity(0.55)
                 .accessibilityAddTraits(.isHeader)
             content()
@@ -66,15 +66,14 @@ struct FavouritesGrid: View {
 
     var body: some View {
         let favourites = browser.favourites
-        LazyVGrid(columns: columns(for: favourites.count), spacing: inSidebar ? 6 : 10) {
+        LazyVGrid(columns: columns(for: favourites.count), spacing: inSidebar ? 6 : 8) {
             ForEach(favourites) { FavouriteTile(site: $0) }
         }
     }
 
-    /// In the sidebar as many as make even rows, as on the desktop: six are three and three, not four and two.
+    /// As many as make even rows, as on the desktop: six are three and three, not four and two.
     private func columns(for count: Int) -> [GridItem] {
-        guard inSidebar else { return [GridItem(.adaptive(minimum: 74), spacing: 10)] }
-        return Array(repeating: GridItem(.flexible(), spacing: 6), count: count <= 4 ? max(count, 1) : min(4, (count + 1) / 2))
+        Array(repeating: GridItem(.flexible(), spacing: inSidebar ? 6 : 8), count: count <= 4 ? max(count, 1) : min(4, (count + 1) / 2))
     }
 }
 
@@ -85,15 +84,15 @@ private struct FavouriteTile: View {
 
     var body: some View {
         let tab = browser.openTab(of: site)
-        let shape = RoundedRectangle(cornerRadius: inSidebar ? 13 : 20, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: inSidebar ? 13 : 15, style: .continuous)
         let selected = inSidebar && tab != nil && tab?.id == browser.selectedID
         Button {
             Haptics.tap()
             browser.showFromShelf(site)
         } label: {
-            SiteIcon(url: site.url, size: inSidebar ? 22 : 30)
+            SiteIcon(url: site.url, size: inSidebar ? 22 : 24)
                 .frame(maxWidth: .infinity)
-                .frame(height: inSidebar ? 46 : 66)
+                .frame(height: inSidebar ? 46 : 50)
                 .background(Color.primary.opacity(inSidebar ? (selected ? 0.18 : 0.07) : tab == nil ? 0.09 : 0.2), in: shape)
                 .contentShape(shape)
                 .hoverEffect(.highlight)
