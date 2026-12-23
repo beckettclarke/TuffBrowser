@@ -48,6 +48,8 @@ targets:
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         CFBundleIconName: AppIcon
         LSRequiresIPhoneOS: true
+        # Only Apple's own encryption (CryptoKit, CommonCrypto), so App Store Connect needn't ask about each build.
+        ITSAppUsesNonExemptEncryption: false
         # Links to Tuff itself (`Arrival`).
         TuffScheme: $(TUFF_SCHEME)
         TuffWidgetGroup: $(AppIdentifierPrefix)ca.beckettclarke.TuffBrowser.widgets
