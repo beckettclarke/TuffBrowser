@@ -24,7 +24,8 @@
     <Version>0.1.0</Version>
     <Product>Tuff</Product>
     <Company>Tuff</Company>
-    <NoWarn>$(NoWarn);CA1416</NoWarn>
+    <!-- CsWinRT's are about handing lists to Windows in a program compiled ahead of time, which this isn't. -->
+    <NoWarn>$(NoWarn);CA1416;CsWinRT1028;CsWinRT1030;CsWinRT1032</NoWarn>
   </PropertyGroup>
   <PropertyGroup Condition="'$(Platform)' == 'ARM64'"><RuntimeIdentifier>win-arm64</RuntimeIdentifier></PropertyGroup>
   <PropertyGroup Condition="'$(Platform)' != 'ARM64'"><RuntimeIdentifier>win-x64</RuntimeIdentifier></PropertyGroup>
