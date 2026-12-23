@@ -1,0 +1,144 @@
+using System.Text.Json.Nodes;
+
+namespace Tuff.Model;
+
+/// <summary>The sidebar as tuff-core's sync has it (core/Sources/Tuff/Host/SyncHandlers.swift): told of every change, and
+/// changed by what other devices send.</summary>
+public static class SyncBridge
+{
+    public static JsonObject Describe(Browser browser, int applied) => new()
+    {
+        ["applied"] = applied,
+        ["profiles"] = Array(browser.Profiles.Where(p => !p.IsPrivate).Select(p => new JsonObject
+        {
+            ["id"] = Id(p.Id), ["name"] = p.Name, ["icon"] = p.Icon, ["favorites"] = Array(p.Favorites.Select(Describe)),
+        })),
+        ["spaces"] = Array(browser.Spaces.Select(s => new JsonObject
+        {
+            ["id"] = Id(s.Id), ["name"] = s.Name, ["icon"] = s.Icon, ["color"] = s.Color, ["profile"] = Id(s.ProfileId),
+            ["pinned"] = Array(s.Pinned.Select(Describe)), ["tabs"] = Array(s.Tabs.Where(t => Addresses.IsWebPage(t.Url)).Select(Describe)),
+        })),
+        ["lastUsed"] = new JsonObject(browser.AllTabs.Where(t => t.IsAwake || browser.Spaces.Any(s => s.Tabs.Contains(t)))
+            .Select(t => KeyValuePair.Create<string, JsonNode?>(Id(t.Id), t.LastActive.ToUnixTimeMilliseconds() / 1000.0))),
+    };
+
+    private static string Id(Guid id) => id.ToString("D").ToUpperInvariant();
+    private static JsonArray Array(IEnumerable<JsonObject> items) => new([.. items]);
+
+    private static JsonObject Describe(PinnedItem item)
+    {
+        if (item is Folder folder)
+        {
+            var o = new JsonObject { ["id"] = Id(folder.Id), ["name"] = folder.Name, ["items"] = Array(folder.Items.Select(Describe)) };
+            if (folder.Icon is { } icon) o["icon"] = icon;
+            if (folder.Color is { } color) o["color"] = color;
+            return o;
+        }
+        var tab = (Tab)item;
+        // What a pinned tab stands for is its home page, not where it has wandered to.
+        var described = new JsonObject { ["id"] = Id(tab.Id), ["url"] = tab.HomeUrl ?? tab.Url ?? "", ["title"] = tab.Title };
+        if (tab.CustomTitle is { } custom) described["customTitle"] = custom;
+        return described;
+    }
+
+    /// <summary>Makes the browser what sync says. Tabs that stay keep their page; a pinned tab whose address changed goes to the
+    /// new one when it next loads. Returns the revision to answer with.</summary>
+    public static int Apply(Browser browser, JsonObject plan)
+    {
+        var tabs = browser.AllTabs.ToDictionary(t => t.Id);
+        var folders = browser.Spaces.SelectMany(s => s.AllFolders).ToDictionary(f => f.Id);
+        var includesTabs = plan["includesTabs"]?.GetValue<bool>() ?? false;
+        var icons = plan["icons"] as JsonObject;
+        var selected = browser.SelectedTab;
+        var current = browser.CurrentSpace.Id;
+        List<Tab> kept = [];
+        List<(Tab Tab, Guid Profile)> homes = [.. browser.AllTabs.Select(t => (t, browser.ProfileOf(t).Id))];
+
+        Tab MakeTab(JsonObject o, bool pinned)
+        {
+            var id = Parse(o["id"]);
+            var url = Text(o["url"]);
+            if (tabs.TryGetValue(id, out var tab))
+            {
+                if (pinned && url is { Length: > 0 } && tab.HomeUrl != url)
+                {
+                    if (tab.Url == tab.HomeUrl || !tab.IsAwake) tab.Url = url;
+                    tab.HomeUrl = url;
+                }
+                if (!pinned) tab.HomeUrl = null;
+            }
+            else
+            {
+                tab = new Tab { Id = id, Url = url, Title = Text(o["title"]) ?? "", HomeUrl = pinned ? url : null };
+                if (Text(icons?[Id(id)]) is { } icon) tab.FaviconUrl = icon;
+            }
+            tab.CustomTitle = Text(o["customTitle"]);
+            kept.Add(tab);
+            return tab;
+        }
+
+        PinnedItem MakeItem(JsonObject o)
+        {
+            if (o["items"] is not JsonArray children) return MakeTab(o, pinned: true);
+            var id = Parse(o["id"]);
+            var folder = folders.TryGetValue(id, out var existing) ? existing : new Folder { Id = id, IsOpen = false };
+            folder.Name = Text(o["name"]) ?? folder.Name;
+            folder.Icon = Text(o["icon"]);
+            folder.Color = Text(o["color"]);
+            folder.Items.Clear();
+            folder.Items.AddRange(children.OfType<JsonObject>().Select(MakeItem));
+            return folder;
+        }
+
+        browser.Batch(() =>
+        {
+            var profiles = browser.Profiles.ToDictionary(p => p.Id);
+            var newProfiles = Objects(plan["profiles"]).Select(o =>
+            {
+                var id = Parse(o["id"]);
+                var profile = profiles.TryGetValue(id, out var existing) ? existing : new Profile { Id = id };
+                profile.Name = Text(o["name"]) ?? profile.Name;
+                profile.Icon = Text(o["icon"]) ?? profile.Icon;
+                profile.Favorites.Clear();
+                profile.Favorites.AddRange(Objects(o["favorites"]).Select(t => MakeTab(t, pinned: true)));
+                return profile;
+            }).ToList();
+            var spaces = browser.Spaces.ToDictionary(s => s.Id);
+            var newSpaces = Objects(plan["spaces"]).Select(o =>
+            {
+                var id = Parse(o["id"]);
+                var space = spaces.TryGetValue(id, out var existing) ? existing : new Space { Id = id };
+                space.Name = Text(o["name"]) ?? space.Name;
+                space.Icon = Text(o["icon"]) ?? space.Icon;
+                space.Color = Text(o["color"]) ?? space.Color;
+                space.ProfileId = Parse(o["profile"]);
+                space.Pinned.Clear();
+                space.Pinned.AddRange(Objects(o["pinned"]).Select(MakeItem));
+                if (includesTabs)
+                {
+                    // Empty tabs and Tuff's own pages were never sent, so sync can't mean to close them.
+                    var own = space.Tabs.Where(t => !Addresses.IsWebPage(t.Url)).ToList();
+                    space.Tabs.Clear();
+                    space.Tabs.AddRange(own);
+                    space.Tabs.AddRange(Objects(o["tabs"]).Select(t => MakeTab(t, pinned: false)));
+                }
+                return space;
+            }).ToList();
+            if (newProfiles.Count == 0 || newSpaces.Count == 0) return;  // Never an empty sidebar.
+            // A profile sync doesn't know has something of the user's in it, so it stays.
+            browser.Profiles.RemoveAll(p => newProfiles.Contains(p));
+            browser.Profiles.InsertRange(0, newProfiles);
+            foreach (var lost in browser.Spaces.Where(s => !newSpaces.Contains(s))) newSpaces[0].Tabs.AddRange(lost.Tabs);
+            browser.Spaces.Clear();
+            browser.Spaces.AddRange(newSpaces);
+            browser.SetCurrentIndex(Math.Max(0, newSpaces.FindIndex(s => s.Id == current)));
+            browser.Edited();
+        });
+        browser.Settle(homes, selected);
+        return plan["revision"]?.GetValue<int>() ?? 0;
+    }
+
+    private static IEnumerable<JsonObject> Objects(JsonNode? node) => (node as JsonArray ?? []).OfType<JsonObject>();
+    private static string? Text(JsonNode? node) => node is JsonValue value && value.TryGetValue<string>(out var text) ? text : null;
+    private static Guid Parse(JsonNode? node) => Guid.TryParse(Text(node), out var id) ? id : Guid.NewGuid();
+}

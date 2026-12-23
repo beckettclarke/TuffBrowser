@@ -1,0 +1,201 @@
+namespace Tuff.Model;
+
+// The session as the Mac app saves it (`BrowserState.SessionSnapshot`), so a backup of either opens in the other. Fields
+// this app doesn't use are left out of what it writes; every one the Mac needs is there.
+
+public sealed record TabSnapshot
+{
+    public Guid Id { get; set; }
+    public string? Url { get; set; }
+    public string Title { get; set; } = "";
+    [System.Text.Json.Serialization.JsonPropertyName("homeURL")] public string? HomeUrl { get; set; }
+    public DateTimeOffset? LastActive { get; set; }
+    public string? CustomTitle { get; set; }
+    /// <summary>Windows only: the icon last seen, to show before the page is awake.</summary>
+    public string? Favicon { get; set; }
+}
+
+public sealed record FolderSnapshot
+{
+    public Guid Id { get; set; }
+    public string Name { get; set; } = "";
+    public bool Open { get; set; }
+    public string? Color { get; set; }
+    public string? Icon { get; set; }
+    public List<TabSnapshot> Tabs { get; set; } = [];
+    public List<PinnedItemSnapshot>? Items { get; set; }
+}
+
+public sealed record PinnedItemSnapshot
+{
+    public TabSnapshot? Tab { get; set; }
+    public FolderSnapshot? Folder { get; set; }
+}
+
+public sealed record SplitSnapshot
+{
+    public List<Guid> Tabs { get; set; } = [];
+    public List<double> Weights { get; set; } = [];
+}
+
+public sealed record SpaceSnapshot
+{
+    public Guid Id { get; set; }
+    public string Name { get; set; } = "";
+    public string Icon { get; set; } = "";
+    public string ColorHex { get; set; } = "";
+    public Guid? Profile { get; set; }
+    public List<TabSnapshot> Pinned { get; set; } = [];
+    public List<PinnedItemSnapshot>? PinnedItems { get; set; }
+    public List<TabSnapshot> Tabs { get; set; } = [];
+    public Guid? Selected { get; set; }
+    public SplitSnapshot? Split { get; set; }
+}
+
+public sealed record ProfileSnapshot
+{
+    public Guid Id { get; set; }
+    public string Name { get; set; } = "";
+    public string Icon { get; set; } = "";
+    public List<TabSnapshot> Favorites { get; set; } = [];
+}
+
+public sealed record ClosedTabSnapshot
+{
+    public string? Url { get; set; }
+    public string Title { get; set; } = "";
+    public string? CustomTitle { get; set; }
+    [System.Text.Json.Serialization.JsonPropertyName("spaceID")] public Guid SpaceId { get; set; }
+    public int? Index { get; set; }
+    public Guid? Id { get; set; }
+    public DateTimeOffset? ClosedAt { get; set; }
+    [System.Text.Json.Serialization.JsonPropertyName("profileID")] public Guid? ProfileId { get; set; }
+}
+
+public sealed record ArchivedTabSnapshot
+{
+    public Guid Id { get; set; }
+    public string Url { get; set; } = "";
+    public string Title { get; set; } = "";
+    [System.Text.Json.Serialization.JsonPropertyName("spaceID")] public Guid SpaceId { get; set; }
+    public DateTimeOffset ArchivedAt { get; set; }
+    [System.Text.Json.Serialization.JsonPropertyName("profileID")] public Guid? ProfileId { get; set; }
+}
+
+public sealed record SessionSnapshot
+{
+    public List<SpaceSnapshot> Spaces { get; set; } = [];
+    public List<ProfileSnapshot>? Profiles { get; set; }
+    public int CurrentSpace { get; set; }
+    public bool SidebarVisible { get; set; } = true;
+    public List<ClosedTabSnapshot>? ClosedTabs { get; set; }
+    public List<ArchivedTabSnapshot>? ArchivedTabs { get; set; }
+    /// <summary>Windows only: where the window was, as "x,y,width,height,maximized".</summary>
+    public string? WindowPlacement { get; set; }
+}
+
+public static class Session
+{
+    public static SessionSnapshot Take(Browser browser, bool keepOpenTabs) => new()
+    {
+        Spaces = [.. browser.Spaces.Select(space => new SpaceSnapshot
+        {
+            Id = space.Id, Name = space.Name, Icon = space.Icon, ColorHex = space.Color, Profile = space.ProfileId,
+            Pinned = [.. space.PinnedTabs.Select(Take)],
+            PinnedItems = [.. space.Pinned.Select(Take)],
+            Tabs = keepOpenTabs ? [.. space.Tabs.Where(t => !t.IsBlank).Select(Take)] : [],
+            Selected = space.SelectedId,
+            Split = space.Split is { } split ? new SplitSnapshot { Tabs = [.. split.Tabs], Weights = [.. split.Weights] } : null,
+        })],
+        Profiles = [.. browser.Profiles.Select(p => new ProfileSnapshot { Id = p.Id, Name = p.Name, Icon = p.Icon, Favorites = [.. p.Favorites.Select(Take)] })],
+        CurrentSpace = browser.CurrentIndex,
+        SidebarVisible = browser.SidebarVisible,
+        ClosedTabs = [.. browser.ClosedTabs.Where(t => t.Url != null).Select(t => new ClosedTabSnapshot
+        {
+            Url = t.Url, Title = t.Title, CustomTitle = t.CustomTitle, SpaceId = t.SpaceId, Index = t.Index, Id = t.Id, ClosedAt = t.ClosedAt, ProfileId = t.ProfileId,
+        })],
+        ArchivedTabs = [.. browser.ArchivedTabs.Where(t => t.Url != null).Select(t => new ArchivedTabSnapshot
+        {
+            Id = t.Id, Url = t.Url!, Title = t.Title, SpaceId = t.SpaceId, ArchivedAt = t.ClosedAt, ProfileId = t.ProfileId,
+        })],
+    };
+
+    private static TabSnapshot Take(Tab tab) => new()
+    {
+        Id = tab.Id, Url = tab.Url, Title = tab.Title, HomeUrl = tab.HomeUrl, LastActive = tab.LastActive, CustomTitle = tab.CustomTitle,
+        Favicon = tab.FaviconUrl,
+    };
+
+    private static PinnedItemSnapshot Take(PinnedItem item) => item switch
+    {
+        Folder folder => new() { Folder = new FolderSnapshot
+        {
+            Id = folder.Id, Name = folder.Name, Open = folder.IsOpen, Color = folder.Color, Icon = folder.Icon,
+            Tabs = [.. folder.AllTabs.Select(Take)], Items = [.. folder.Items.Select(Take)],
+        } },
+        _ => new() { Tab = Take((Tab)item) },
+    };
+
+    /// <summary>Puts a saved session into an empty browser. Repeated IDs are dropped: two rows with one ID would share a page.</summary>
+    public static void Restore(Browser browser, SessionSnapshot saved)
+    {
+        HashSet<Guid> seen = [];
+        browser.Profiles.Clear();
+        browser.Spaces.Clear();
+        foreach (var p in saved.Profiles ?? [])
+        {
+            if (!seen.Add(p.Id)) continue;
+            var profile = new Profile { Id = p.Id, Name = p.Name, Icon = p.Icon };
+            profile.Favorites.AddRange(p.Favorites.Where(t => seen.Add(t.Id)).Select(t => Make(t, pinned: true)));
+            browser.Profiles.Add(profile);
+        }
+        if (browser.Profiles.Count == 0) browser.Profiles.Add(new Profile());
+        foreach (var s in saved.Spaces)
+        {
+            if (!seen.Add(s.Id)) continue;
+            var profile = browser.Profiles.FirstOrDefault(p => p.Id == s.Profile) ?? browser.Profiles[0];
+            var space = new Space { Id = s.Id, Name = s.Name, Icon = s.Icon, Color = s.ColorHex, ProfileId = profile.Id };
+            space.Pinned.AddRange(Make(s.PinnedItems ?? [.. s.Pinned.Select(t => new PinnedItemSnapshot { Tab = t })], seen));
+            space.Tabs.AddRange(s.Tabs.Where(t => seen.Add(t.Id)).Select(t => Make(t, pinned: false)));
+            var showable = space.AllTabs.Concat(profile.Favorites).Select(t => t.Id).ToHashSet();
+            space.SelectedId = s.Selected is { } id && showable.Contains(id) ? id : null;
+            if (s.Split is { } split && split.Tabs.Count is >= 2 and <= Browser.MaxPanes && split.Tabs.All(showable.Contains) && split.Weights.Count == split.Tabs.Count)
+                space.Split = new Split { Tabs = [.. split.Tabs], Weights = [.. split.Weights] };
+            browser.Spaces.Add(space);
+        }
+        browser.EnsureSpace();
+        browser.SidebarVisible = saved.SidebarVisible;
+        browser.ClosedTabs.Clear();
+        browser.ClosedTabs.AddRange((saved.ClosedTabs ?? []).Select(t => new ClosedTab
+        {
+            Id = t.Id ?? Guid.NewGuid(), Url = t.Url, Title = t.Title, CustomTitle = t.CustomTitle, SpaceId = t.SpaceId, ProfileId = t.ProfileId,
+            Index = t.Index ?? 0, ClosedAt = t.ClosedAt ?? DateTimeOffset.UtcNow,
+        }));
+        browser.ArchivedTabs.Clear();
+        browser.ArchivedTabs.AddRange((saved.ArchivedTabs ?? []).Select(t => new ClosedTab
+        {
+            Id = t.Id, Url = t.Url, Title = t.Title, SpaceId = t.SpaceId, ProfileId = t.ProfileId, ClosedAt = t.ArchivedAt,
+        }));
+        browser.SetCurrentIndex(Math.Clamp(saved.CurrentSpace, 0, browser.Spaces.Count - 1));
+    }
+
+    private static Tab Make(TabSnapshot t, bool pinned) => new()
+    {
+        Id = t.Id, Url = t.Url, Title = t.Title, HomeUrl = pinned ? t.HomeUrl ?? t.Url : null,
+        CustomTitle = t.CustomTitle, LastActive = t.LastActive ?? DateTimeOffset.UtcNow, FaviconUrl = t.Favicon,
+    };
+
+    private static IEnumerable<PinnedItem> Make(List<PinnedItemSnapshot> items, HashSet<Guid> seen)
+    {
+        foreach (var item in items)
+        {
+            if (item.Folder is { } f && seen.Add(f.Id))
+            {
+                var folder = new Folder { Id = f.Id, Name = f.Name, Icon = f.Icon, Color = f.Color, IsOpen = f.Open };
+                folder.Items.AddRange(Make(f.Items ?? [.. f.Tabs.Select(t => new PinnedItemSnapshot { Tab = t })], seen));
+                yield return folder;
+            }
+            else if (item.Tab is { } t && seen.Add(t.Id)) yield return Make(t, pinned: true);
+        }
+    }
+}

@@ -1,0 +1,187 @@
+using System.Text.Json;
+using System.Text.Json.Serialization;
+
+namespace Tuff.Model;
+
+// The Mac app's settings (desktop/TuffBrowser/Model/AppSettings.swift), group by group under the same names, so a settings
+// export or a backup from either opens in the other. A field one of them doesn't know is left at its default.
+
+public enum BackgroundStyle { Glass, Vibrancy, Solid, Seamless }
+public enum TabLayout { Vertical, Horizontal }
+public enum SidebarSide { Left, Right }
+public enum AppearanceMode { Auto, Light, Dark }
+public enum NewTabPosition { Top, Bottom }
+public enum AfterClose { Below, Above, Recent }
+public enum AutoplayPolicy { Allow, Muted, Never }
+public enum AnimationSpeed { Slow, Normal, Fast }
+
+public sealed record ThemeSettings
+{
+    public BackgroundStyle Style { get; set; } = BackgroundStyle.Glass;
+    public string TintHex { get; set; } = "#0E1A1C";
+    public double TintOpacity { get; set; } = 0.74;
+    public double Grain { get; set; } = 0.22;
+    public double CardRadius { get; set; } = 12;
+    public double CardInset { get; set; } = 8;
+    public AppearanceMode Appearance { get; set; } = AppearanceMode.Auto;
+    public bool UseSpaceColors { get; set; } = true;
+    public double Sheen { get; set; } = 0.5;
+    public bool IncognitoSeamless { get; set; }
+}
+
+public sealed record GeneralSettings
+{
+    public string SearchEngine { get; set; } = "google";
+    public bool SearchSuggestions { get; set; } = true;
+    /// <summary>Unload background tabs after this many minutes. 0 never does.</summary>
+    public int SleepAfterMinutes { get; set; } = 30;
+    public double SidebarWidth { get; set; } = 256;
+    public double SidePanelWidth { get; set; } = 360;
+    public bool RestoreSession { get; set; } = true;
+    public bool ReduceMotion { get; set; }
+    public AnimationSpeed AnimationSpeed { get; set; } = AnimationSpeed.Normal;
+    public bool AutoUpdateExtensions { get; set; } = true;
+}
+
+public sealed record BehaviorSettings
+{
+    public bool ConfirmQuit { get; set; }
+    public bool PeekSidebarOnEdge { get; set; } = true;
+    public bool NativeContextMenu { get; set; }
+}
+
+public sealed record TabSettings
+{
+    public TabLayout Layout { get; set; } = TabLayout.Vertical;
+    public TabLayout IncognitoLayout { get; set; } = TabLayout.Vertical;
+    public SidebarSide SidebarSide { get; set; } = SidebarSide.Left;
+    public NewTabPosition NewTabPosition { get; set; } = NewTabPosition.Top;
+    public AfterClose AfterClose { get; set; } = AfterClose.Below;
+    public bool ForegroundLinks { get; set; }
+    /// <summary>Archive open tabs not looked at for this many hours. 0 never does.</summary>
+    public int CloseIdleAfterHours { get; set; }
+    public bool AlwaysShowCloseButton { get; set; }
+    public bool CompactRows { get; set; }
+    public bool AutoPictureInPicture { get; set; } = true;
+    public bool ShowBookmarksBar { get; set; }
+    public bool NewTabPageHorizontal { get; set; } = true;
+    public bool NewTabPageVertical { get; set; }
+}
+
+public sealed record SearchSettings
+{
+    public string CustomTemplate { get; set; } = "";
+    public bool HistorySuggestions { get; set; } = true;
+    public bool OpenTabSuggestions { get; set; } = true;
+    public bool BookmarkSuggestions { get; set; } = true;
+}
+
+public sealed record ModSettings
+{
+    public bool Bangs { get; set; } = true;
+    public bool StripTrackingParams { get; set; } = true;
+    public bool HideCookieBanners { get; set; }
+    public bool MediaPlayer { get; set; } = true;
+}
+
+public sealed record PrivacySettings
+{
+    public bool SaveHistory { get; set; } = true;
+    public bool ClearHistoryOnQuit { get; set; }
+    public bool JavaScript { get; set; } = true;
+    public bool BlockPopups { get; set; } = true;
+    public bool BlockCrossSiteCookies { get; set; } = true;
+    [JsonPropertyName("upgradeToHTTPS")] public bool UpgradeToHttps { get; set; } = true;
+    [JsonPropertyName("httpsOnly")] public bool HttpsOnly { get; set; }
+    public bool Passwords { get; set; } = true;
+    public bool ContactAutofill { get; set; }
+    public bool FraudWarnings { get; set; } = true;
+    public AutoplayPolicy Autoplay { get; set; } = AutoplayPolicy.Allow;
+    public bool RememberMediaPermissions { get; set; } = true;
+    public bool BlockLocationRequests { get; set; }
+    public bool BlockAds { get; set; } = true;
+    public List<string> AdBlockAllowlist { get; set; } = [];
+    public List<string> RegionalFilterLists { get; set; } = [];
+    public bool GlobalPrivacyControl { get; set; }
+    public bool ShareUsageStats { get; set; } = true;
+}
+
+public sealed record DownloadSettings
+{
+    /// <summary>Empty means the user's Downloads folder.</summary>
+    public string FolderPath { get; set; } = "";
+    public bool AskWhereToSave { get; set; }
+    public bool ShowPanelOnStart { get; set; } = true;
+}
+
+public sealed record AdvancedSettings
+{
+    public double DefaultZoom { get; set; } = 1;
+    public double MinimumFontSize { get; set; }
+    public string CustomUserAgent { get; set; } = "";
+    public bool SwipeNavigation { get; set; } = true;
+    public bool LinkPreviews { get; set; } = true;
+    public bool WebInspector { get; set; } = true;
+}
+
+public sealed record AppSettings
+{
+    public ThemeSettings Theme { get; set; } = new();
+    public GeneralSettings General { get; set; } = new();
+    public BehaviorSettings Behavior { get; set; } = new();
+    public TabSettings Tabs { get; set; } = new();
+    public SearchSettings Search { get; set; } = new();
+    public PrivacySettings Privacy { get; set; } = new();
+    public DownloadSettings Downloads { get; set; } = new();
+    public AdvancedSettings Advanced { get; set; } = new();
+    public ModSettings Mods { get; set; } = new();
+    /// <summary>The user's keyboard shortcuts on Windows: command ID → keys ("Ctrl+Shift+K"), or "" for none. Not the Mac's
+    /// "shortcuts", which name other keys and commands.</summary>
+    public Dictionary<string, string> WindowsShortcuts { get; set; } = [];
+}
+
+/// <summary>Settings on disk, and telling the app when they change.</summary>
+public sealed class SettingsStore
+{
+    private readonly string _file;
+    public AppSettings Current { get; private set; }
+    public event Action? Changed;
+
+    public SettingsStore(string folder)
+    {
+        _file = Path.Combine(folder, "settings.json");
+        Current = JsonFile.Load(_file, ModelJson.Default.AppSettings) ?? new AppSettings();
+    }
+
+    public void Update(Action<AppSettings> change)
+    {
+        change(Current);
+        Save();
+        Changed?.Invoke();
+    }
+
+    public void Replace(AppSettings settings)
+    {
+        Current = settings;
+        Save();
+        Changed?.Invoke();
+    }
+
+    private void Save() => JsonFile.Save(_file, Current, ModelJson.Default.AppSettings);
+
+    public string Export() => JsonSerializer.Serialize(Current, ModelJson.Default.AppSettings);
+
+    /// <summary>Takes a settings export from this or the Mac app. False when it isn't one.</summary>
+    public bool Import(string json)
+    {
+        try
+        {
+            using var document = JsonDocument.Parse(json);
+            if (document.RootElement.ValueKind != JsonValueKind.Object || !document.RootElement.TryGetProperty("theme", out _)) return false;
+            if (JsonSerializer.Deserialize(json, ModelJson.Default.AppSettings) is not { } settings) return false;
+            Replace(settings);
+            return true;
+        }
+        catch (JsonException) { return false; }
+    }
+}
