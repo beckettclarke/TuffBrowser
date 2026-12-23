@@ -46,6 +46,12 @@ final class Browser {
     private(set) var isIncognito = false
     /// Stands in for a space's ID on private tabs.
     nonisolated static let incognitoID = UUID(uuidString: "00000000-0000-0000-0000-000000000001")!
+    /// …and on a phone's own tabs.
+    nonisolated static let ownID = UUID(uuidString: "00000000-0000-0000-0000-000000000002")!
+    /// On an iPhone, the tab view's cards are tabs of its own, in no space and on no other device. The spaces, with what's
+    /// in them, are the other devices', and in the sidebar behind the cards (`TabShelf`). An iPad's tabs are in the
+    /// spaces, as the Mac's are.
+    let hasOwnTabs: Bool
     /// The private tabs' cookies and site choices, in memory only: forgotten once the last of them closes.
     @ObservationIgnored private var privateStore: WKWebsiteDataStore?
     @ObservationIgnored private(set) var privateOptions = SiteOptions(copying: .shared)
@@ -131,6 +137,8 @@ final class Browser {
 
     /// Tabs shown in pairs (`TabSplit`). Some may be of tabs closed since: `split(of:)` knows.
     var splits: [TabSplit] = []
+    /// The space whose sidebar the search panel was opened from: what it leads to opens there, not among a phone's own tabs.
+    @ObservationIgnored private var searchSpace: UUID?
     /// What the search panel leads to goes beside the showing page.
     @ObservationIgnored var splitAsked = false
     /// A tab is being dragged about: the page's edges take it.
@@ -143,19 +151,29 @@ final class Browser {
     @ObservationIgnored private(set) var isRestored = false
     @ObservationIgnored private let recentSearchesRefresher = Debouncer(delay: 1.5)
 
-    init(settings: AppSettings = .shared) {
+    init(settings: AppSettings = .shared, hasOwnTabs: Bool? = nil) {
         self.settings = settings
+        self.hasOwnTabs = hasOwnTabs ?? (UIDevice.current.userInterfaceIdiom == .phone)
         let initial = SpacesFile.initial(profileID: settings.profileID)
         profiles = initial.profiles
         spaces = initial.spaces
         spaceID = initial.spaces[0].id
     }
 
-    /// The showing space's tabs, those of its pinned tabs and favourites among them.
+    /// The showing space's tabs, those of its pinned tabs and favourites among them; or a phone's own.
     var tabs: [WebTab] { allTabs.filter { $0.spaceID == shownID } }
 
-    /// The showing space, or the private tabs.
-    var shownID: UUID { isIncognito ? Self.incognitoID : spaceID }
+    /// The showing space, a phone's own tabs, or the private ones.
+    var shownID: UUID { isIncognito ? Self.incognitoID : homeID }
+
+    /// Where the tabs that aren't private are.
+    private var homeID: UUID { hasOwnTabs ? Self.ownID : spaceID }
+
+    /// What the sidebar shows: a space, even while a phone's own tabs are the cards.
+    var sidebarID: UUID { isIncognito ? Self.incognitoID : spaceID }
+
+    /// The tabs that can be the showing one as things are. On a phone those in the spaces too.
+    private var reachableTabs: [WebTab] { hasOwnTabs && !isIncognito ? keptTabs : tabs }
 
     /// The ordinary ones: the cards in the tab view.
     var openTabs: [WebTab] { tabs.filter { $0.savedID == nil } }
@@ -182,7 +200,10 @@ final class Browser {
     func recordsHistory(of tab: WebTab) -> Bool { settings.saveHistory && !tab.isPrivate && !tab.isPreview }
 
     /// Behind the cards in the tab view.
-    var backdrop: UIColor { isIncognito ? UIColor(white: 0.075, alpha: 1) : space.backdrop }
+    var backdrop: UIColor { isIncognito ? UIColor(white: 0.075, alpha: 1) : hasOwnTabs ? PanelGlass.surround : space.backdrop }
+
+    /// Whose history and bookmarks are searched and listed: the showing space's, or on a phone the showing page's.
+    var shownProfileID: UUID { hasOwnTabs ? selectedTab.map(profileID(of:)) ?? settings.profileID : space.profileID }
 
     // MARK: Launch and saving
 
@@ -192,10 +213,16 @@ final class Browser {
         launched = true
         archivedTabs = TabArchive.load()
         Self.main = self
-        restore(spaces: SpacesFile.load())
+        let session = SessionFile.load()
+        restore(from: session, spaces: SpacesFile.load())
         isRestored = true
+        // The first launch since iPhones have tabs of their own. Saved right away: they're only moved out of the spaces once.
+        let movedOut = hasOwnTabs && session != nil && session?.hasOwnTabs != true
+        if movedOut { sessionFile.save() }
         archiveIdleTabs()
         Sync.start()
+        // Only now can the spaces show the other devices' tabs without mixing in this one's.
+        if movedOut { Sync.setIncludesOpenTabs(true) }
         AutoFillCopy.updateAtLaunch()
         if settings.bangs { BangStore.shared.prepare() }
         // History loads on its own thread meanwhile (`HistoryStore`); the first search waits for it.
@@ -216,13 +243,23 @@ final class Browser {
         }
         spaceID = session?.space.flatMap { id in spaces.contains { $0.id == id } ? id : nil } ?? spaces[0].id
         guard let session else { return }
+        // A phone's tabs from before it had its own were in the spaces. With the open tabs synced, they're other devices' too.
+        let takesTabs = hasOwnTabs && session.hasOwnTabs != true && !Sync.choseToShareOpenTabs
+        func space(of record: SessionFile.TabRecord) -> UUID {
+            if hasOwnTabs, record.space == Self.ownID || (takesTabs && record.saved.flatMap(site) == nil) { return Self.ownID }
+            // A tab from before there were spaces, or of one that's gone, goes in the first.
+            return record.space.flatMap { id in spaces.contains { $0.id == id } ? id : nil } ?? spaces[0].id
+        }
         allTabs = session.tabs.map { record in
             let tab = WebTab(id: record.id, url: record.url, title: record.title,
                              restoring: SessionHistory.read(record.id), lastActive: record.lastActive)
             tab.topColor = record.topColor.flatMap { PageColor.color(hex: $0) }
             tab.browser = self
-            // A tab from before there were spaces, or of one that's gone, goes in the first.
-            tab.spaceID = record.space.flatMap { id in spaces.contains { $0.id == id } ? id : nil } ?? spaces[0].id
+            tab.spaceID = space(of: record)
+            if tab.spaceID == Self.ownID {
+                let profile = record.profile ?? spaces.first { $0.id == record.space }?.profileID
+                tab.ownProfileID = profiles.contains { $0.id == profile } ? profile : nil
+            }
             // Its pinned tab is gone: an ordinary tab.
             tab.savedID = record.saved.flatMap { id in site(id) == nil ? nil : id }
             if tab.savedID != nil { tab.savedLanding = record.landing }
@@ -230,8 +267,7 @@ final class Browser {
         }
         selections = session.selections ?? [:]
         splits = session.splits ?? []
-        let tabs = tabs
-        selectedID = session.selected.flatMap { id in tabs.contains { $0.id == id } ? id : nil } ?? tabs.last?.id
+        selectedID = session.selected.flatMap { id in reachableTabs.contains { $0.id == id } ? id : nil } ?? tabs.last?.id
         loadPictures()
     }
 
@@ -245,9 +281,11 @@ final class Browser {
         var left = selections
         left[Self.incognitoID] = nil
         return SessionFile(tabs: keptTabs.map { .init(id: $0.id, url: $0.url, title: $0.title, lastActive: $0.lastActive,
-                                              topColor: $0.topColor.map(PageColor.hex), space: $0.spaceID, saved: $0.savedID, landing: $0.savedLanding) },
-                    selected: isIncognito ? left[spaceID] : selectedID, space: spaceID, selections: left,
-                    splits: splits.filter { split in self.split(of: split.leading) == split && !allTabs.contains { $0.isPrivate && split.contains($0.id) } })
+                                              topColor: $0.topColor.map(PageColor.hex), space: $0.spaceID, saved: $0.savedID, landing: $0.savedLanding,
+                                              profile: $0.ownProfileID) },
+                    selected: isIncognito ? left[homeID] : selectedID, space: spaceID, selections: left,
+                    splits: splits.filter { split in self.split(of: split.leading) == split && !allTabs.contains { $0.isPrivate && split.contains($0.id) } },
+                    hasOwnTabs: hasOwnTabs ? true : nil)
     }
 
     /// The tabs that may go to disk.
@@ -320,9 +358,9 @@ final class Browser {
     // MARK: Tabs
 
     @discardableResult
-    func newTab(url: URL?, select: Bool = true) -> WebTab {
+    func newTab(url: URL?, in space: UUID? = nil, select: Bool = true) -> WebTab {
         let tab = WebTab(url: url)
-        insert(tab, select: select)
+        insert(tab, in: space, select: select)
         return tab
     }
 
@@ -362,9 +400,14 @@ final class Browser {
     /// Takes in a tab, in the showing space, without going to it.
     func adopt(_ tab: WebTab) { insert(tab, select: false) }
 
-    private func insert(_ tab: WebTab, after opener: WebTab? = nil, select: Bool) {
+    private func insert(_ tab: WebTab, after opener: WebTab? = nil, in space: UUID? = nil, select: Bool) {
         tab.browser = self
-        tab.spaceID = opener?.spaceID ?? shownID
+        tab.spaceID = space ?? opener?.spaceID ?? shownID
+        // What a page in a space opens on a phone is the phone's own, signed in as that page is.
+        if hasOwnTabs, let opener, !opener.isPrivate {
+            tab.spaceID = Self.ownID
+            tab.ownProfileID = profileID(of: opener)
+        }
         if let opener, let index = allTabs.firstIndex(where: { $0.id == opener.id }) {
             allTabs.insert(tab, at: index + 1)
         } else {
@@ -382,7 +425,9 @@ final class Browser {
         // Viewed until now, however long ago it was picked.
         if selectedID != tab.id { selectedTab?.lastActive = Date() }
         showSpace(tab.spaceID)
+        let profile = shownProfileID
         selectedID = tab.id
+        if hasOwnTabs, shownProfileID != profile { historyChanged() }
         tab.lastActive = Date()
         if isWide { partner(of: tab)?.lastActive = Date() }
         tab.sampleTopColor()
@@ -443,21 +488,21 @@ final class Browser {
 
     /// Closes the space's other tabs, but not those of pinned tabs and favourites.
     func closeOthers(than tab: WebTab) {
-        let others = openTabs.filter { $0.id != tab.id }
-        select(tab)
+        let others = openTabs(in: tab.spaceID).filter { $0.id != tab.id }
+        // From the sidebar behind the cards, the page that showed stays.
+        if !showsTabs { select(tab) }
         others.forEach(close)
     }
 
-    /// Closes the space's ordinary tabs but the showing one, and offers them back.
+    /// Closes the ordinary tabs of the sidebar's space but the showing one, and offers them back.
     func clearTabs() {
-        let others = openTabs.filter { $0.id != selectedID }, count = others.filter { !$0.isPrivate && $0.url != nil }.count, showing = selectedID
+        let others = openTabs(in: sidebarID).filter { $0.id != selectedID }, count = others.filter { !$0.isPrivate && $0.url != nil }.count
         others.forEach(close)
         guard count > 0 else { return }
         tell("xmark.square", count == 1 ? "Closed 1 tab. Tap to undo" : "Closed \(count) tabs. Tap to undo") { [weak self] in
             guard let self else { return }
             notice = nil
-            for _ in 0..<min(count, closedTabs.count) { reopenClosedTab() }
-            if let tab = allTabs.first(where: { $0.id == showing }) { select(tab) }
+            for _ in 0..<min(count, closedTabs.count) { takeBackClosedTab() }
         }
     }
 
@@ -469,7 +514,7 @@ final class Browser {
         sessionChanged()
     }
 
-    /// Closes the showing space's tabs.
+    /// Closes the showing space's tabs, or a phone's own.
     func closeAll() {
         for tab in tabs {
             TabPictures.remove(tab.id)
@@ -479,7 +524,8 @@ final class Browser {
         let shownID = shownID
         if pageBehindTabs?.spaceID == shownID { pageBehindTabs = nil }
         allTabs.removeAll { $0.spaceID == shownID }
-        selectedID = nil
+        // On a phone it may be a page of a space's.
+        if selectedTab == nil { selectedID = nil }
         forgetPrivateSession()
         tabSwitcher?.tabsChanged()
         sessionChanged()
@@ -492,31 +538,50 @@ final class Browser {
         var history: Data?
         var spaceID: UUID
         var savedID: UUID?
+        var ownProfileID: UUID?
     }
 
     /// Keeps what's needed to open tabs again. Nothing of a private one.
     private func remember(_ tabs: [WebTab]) {
         for tab in tabs where !tab.isPrivate {
             guard let url = tab.url else { continue }
-            closedTabs.append(ClosedTab(url: url, title: tab.title, history: tab.interactionState, spaceID: tab.spaceID, savedID: tab.savedID))
+            closedTabs.append(ClosedTab(url: url, title: tab.title, history: tab.interactionState, spaceID: tab.spaceID, savedID: tab.savedID, ownProfileID: tab.ownProfileID))
         }
         closedTabs = closedTabs.suffix(25)
     }
 
     /// Opens the tab closed last, back / forward list and all, in the space it was in.
     func reopenClosedTab() {
-        guard let closed = closedTabs.popLast() else { return }
+        guard let tab = takeBackClosedTab() else { return }
         if isIncognito { setIncognito(false) }
-        if spaces.contains(where: { $0.id == closed.spaceID }) { switchSpace(to: closed.spaceID) }
-        let tab = WebTab(url: closed.url, title: closed.title, restoring: closed.history)
-        // Unless its pinned tab has gone, or has been opened again.
-        if let id = closed.savedID, place(of: id) != nil, !allTabs.contains(where: { $0.savedID == id }) { tab.savedID = id }
-        adopt(tab)
+        if spaces.contains(where: { $0.id == tab.spaceID }) { switchSpace(to: tab.spaceID) }
         showPage(tab)
     }
 
+    /// Opens it, without going to it.
+    @discardableResult
+    private func takeBackClosedTab() -> WebTab? {
+        guard let closed = closedTabs.popLast() else { return nil }
+        let tab = WebTab(url: closed.url, title: closed.title, restoring: closed.history)
+        // Unless its pinned tab has gone, or has been opened again.
+        if let id = closed.savedID, place(of: id) != nil, !allTabs.contains(where: { $0.savedID == id }) { tab.savedID = id }
+        takeBack(tab, space: closed.spaceID, profile: closed.ownProfileID)
+        return tab
+    }
+
+    /// Takes in a tab that was closed or archived, in the space it was in. If that's gone, or it was a phone's own, it goes
+    /// among the ordinary ones.
+    func takeBack(_ tab: WebTab, space: UUID, profile: UUID?) {
+        let known = spaces.contains { $0.id == space }
+        if !known, hasOwnTabs { tab.ownProfileID = profiles.contains { $0.id == profile } ? profile : nil }
+        insert(tab, in: known ? space : homeID, select: false)
+    }
+
     /// There's no tab after the showing one.
-    var isOnLastTab: Bool { selectedTab == nil || selectedTab?.savedID != nil || openTabs.last?.id == selectedID }
+    var isOnLastTab: Bool {
+        let tabs = openTabs
+        return !tabs.contains { $0.id == selectedID } || tabs.last?.id == selectedID
+    }
 
     /// The tabs the tabs button shows, which become cards: the last two used besides the showing one, the
     /// latest first.
@@ -524,12 +589,8 @@ final class Browser {
         Array(openTabs.filter { $0.id != selectedID }.sorted { $0.lastActive > $1.lastActive }.prefix(2))
     }
 
-    /// Opens a page another device sent, in the space's tabs, without going to it.
-    func takeIn(_ url: URL) {
-        let tab = WebTab(url: url)
-        insert(tab, select: false)
-        if isIncognito { tab.spaceID = spaceID }
-    }
+    /// Opens a page another device sent, among the ordinary tabs, without going to it.
+    func takeIn(_ url: URL) { newTab(url: url, in: homeID, select: false) }
 
     /// Shows a line at the top of the screen for a moment.
     func tell(_ symbol: String, _ text: String, action: (@MainActor () -> Void)? = nil) {
@@ -555,19 +616,19 @@ final class Browser {
     // MARK: Bookmarks
 
     func bookmark(of tab: WebTab) -> Bookmark? {
-        tab.url.flatMap { BookmarkStore.shared.bookmark(for: $0, profile: space.profileID) }
+        tab.url.flatMap { BookmarkStore.shared.bookmark(for: $0, profile: shownProfileID) }
     }
 
     func addBookmark(of tab: WebTab) {
         guard let url = tab.url, bookmark(of: tab) == nil else { return }
-        BookmarkStore.shared.add(url: url, title: tab.displayTitle, profile: space.profileID)
+        BookmarkStore.shared.add(url: url, title: tab.displayTitle, profile: shownProfileID)
         tell("bookmark.fill", "Bookmarked")
     }
 
     /// Opens the bookmark's own page.
     func editBookmark(of tab: WebTab) {
         guard let bookmark = bookmark(of: tab) else { return }
-        openSettings(to: .bookmarks(BookmarkStore.shared.location(of: bookmark.id, profile: space.profileID)?.folder), .bookmark(bookmark.id))
+        openSettings(to: .bookmarks(BookmarkStore.shared.location(of: bookmark.id, profile: shownProfileID)?.folder), .bookmark(bookmark.id))
     }
 
     // MARK: Pinned tabs and favourites
@@ -582,14 +643,18 @@ final class Browser {
         return profiles.contains { $0.favourites.contains { $0.id == id } } ? .favourites : nil
     }
 
-    /// The open tab of a pinned tab or favourite, in the showing space.
-    func openTab(of site: SavedSite) -> WebTab? { tabs.first { $0.savedID == site.id } }
+    /// The open tab of a pinned tab or favourite, in the sidebar's space.
+    func openTab(of site: SavedSite) -> WebTab? { openTab(of: site, in: sidebarID) }
 
     /// The same in any space.
     func openTab(of site: SavedSite, in space: UUID) -> WebTab? { allTabs.first { $0.savedID == site.id && $0.spaceID == space } }
 
     /// The tab a space is on, or was left on.
-    func selectedID(in space: UUID) -> UUID? { space == shownID ? selectedID : selections[space] }
+    func selectedID(in space: UUID) -> UUID? {
+        // A phone's spaces aren't left on anything: its own tabs are what's gone back to.
+        if hasOwnTabs, space != Self.incognitoID { return selectedTab?.spaceID == space ? selectedID : nil }
+        return space == shownID ? selectedID : selections[space]
+    }
 
     /// The pinned tab or favourite that tab is the open one of.
     func selectedSite(in space: UUID) -> UUID? {
@@ -617,7 +682,7 @@ final class Browser {
         let tab = WebTab(url: site.url, title: site.title)
         tab.savedID = site.id
         tab.openingSaved = true
-        insert(tab, select: false)
+        insert(tab, in: sidebarID, select: false)
         return tab
     }
 
@@ -637,6 +702,8 @@ final class Browser {
         // As the tab was, so that to other devices it's the same tab, moved.
         let site = SavedSite(id: self.place(of: tab.id) == nil ? tab.id : UUID(), url: url, title: tab.title)
         insert(site, in: place, before: other)
+        // A phone's own goes to the space with it.
+        if hasOwnTabs, tab.spaceID != spaceID { put(tab, in: spaceID) }
         tab.savedID = site.id
         savedChanged()
     }
@@ -766,7 +833,7 @@ final class Browser {
             tab.spaceID = other
         }
         // The showing page may have been one of them.
-        if let selectedID, !tabs.contains(where: { $0.id == selectedID }) {
+        if let selectedID, !reachableTabs.contains(where: { $0.id == selectedID }) {
             self.selectedID = tabs.max { $0.lastActive < $1.lastActive }?.id
         }
         savedChanged()
@@ -807,15 +874,19 @@ final class Browser {
 
     // MARK: Spaces
 
-    /// Leaves the showing space on its tab, and goes to `id` as that was left.
-    private func showSpace(_ id: UUID) {
-        guard id != shownID, id == Self.incognitoID || spaces.contains(where: { $0.id == id }) else { return }
+    /// Leaves the showing space on its tab, and goes to `id` as that was left. On a phone a space only shows in the sidebar.
+    private func showSpace(_ space: UUID) {
+        var id = space
+        if hasOwnTabs, spaces.contains(where: { $0.id == space }) {
+            spaceID = space
+            id = Self.ownID
+        }
+        guard id != shownID, id == Self.incognitoID || id == homeID || spaces.contains(where: { $0.id == id }) else { return }
         selections[shownID] = selectedID
         selectedTab?.lastActive = Date()
         isIncognito = id == Self.incognitoID
-        if !isIncognito { spaceID = id }
-        let tabs = tabs
-        selectedID = selections[id].flatMap { id in tabs.contains { $0.id == id } ? id : nil }
+        if !isIncognito, !hasOwnTabs { spaceID = id }
+        selectedID = selections[id].flatMap { id in reachableTabs.contains { $0.id == id } ? id : nil }
             ?? tabs.max { $0.lastActive < $1.lastActive }?.id
         loadPictures()
         historyChanged()
@@ -824,6 +895,13 @@ final class Browser {
 
     func switchSpace(to id: UUID) {
         if isIncognito { return leaveIncognito(for: id) }
+        if hasOwnTabs {
+            guard id != spaceID, spaces.contains(where: { $0.id == id }) else { return }
+            showSpace(id)
+            sessionChanged()
+            tabSwitcher?.spaceEdited()
+            return
+        }
         guard let from = spaces.firstIndex(where: { $0.id == spaceID }), let to = spaces.firstIndex(where: { $0.id == id }),
               from != to else { return }
         if !showsTabs { selectedTab?.takeSnapshot(leaving: true) }
@@ -834,6 +912,7 @@ final class Browser {
     /// The space before (-1) or after (+1) the showing one. False if there's none that way.
     @discardableResult
     func switchSpace(by offset: Int) -> Bool {
+        if hasOwnTabs { return stepAlongSpaces(by: offset) }
         if isIncognito {
             // They're past the last space.
             if offset < 0 { leaveIncognito(for: spaceID) }
@@ -842,6 +921,28 @@ final class Browser {
         guard let index = spaces.firstIndex(where: { $0.id == spaceID }), spaces.indices.contains(index + offset) else { return false }
         switchSpace(to: spaces[index + offset].id)
         return true
+    }
+
+    /// The same in a phone's tab view, whose row starts with its own tabs: from those to the first space's sidebar, and on.
+    private func stepAlongSpaces(by offset: Int) -> Bool {
+        guard showsTabs else { return false }
+        let now = isIncognito ? spaces.count : showsShelf ? spaces.firstIndex { $0.id == spaceID } ?? 0 : -1
+        let next = now + offset
+        guard next >= -1, next < spaces.count else { return false }
+        if next < 0 { showOwnTabs() } else { showSidebar(of: spaces[next].id) }
+        return true
+    }
+
+    /// A phone's tab view: back to its own cards.
+    func showOwnTabs() {
+        setIncognito(false)
+        tabSwitcher?.setShelf(up: false)
+    }
+
+    /// A phone's tab view: a space, in the sidebar.
+    func showSidebar(of space: UUID) {
+        switchSpace(to: space)
+        tabSwitcher?.setShelf(up: true)
     }
 
     /// Switches the whole app to the private tabs, or back to the space it was on. The private tabs stay open
@@ -907,7 +1008,7 @@ final class Browser {
         } else {
             let index = (spaces.firstIndex { $0.id == spaceID } ?? spaces.count - 1) + 1
             spaces.insert(space, at: index)
-            switchSpace(to: space.id)
+            if hasOwnTabs, showsTabs { showSidebar(of: space.id) } else { switchSpace(to: space.id) }
         }
         saveSpaces()
     }
@@ -949,6 +1050,8 @@ final class Browser {
         for site in spaces[index].pinned { unlink(site.id) }
         spaces.removeAll { $0.id == id }
         selections[id] = nil
+        // On a phone the page showing may have been in it, whichever the sidebar was on.
+        if selectedID != nil, selectedTab == nil { selectedID = tabs.max { $0.lastActive < $1.lastActive }?.id }
         saveSpaces()
         sessionChanged()
     }
@@ -958,8 +1061,23 @@ final class Browser {
         for tab in allTabs where tab.savedID == id { tab.savedID = nil }
     }
 
+    /// Changes the space a tab is in. On another profile, its page loads again signed in as that one.
+    private func put(_ tab: WebTab, in space: UUID) {
+        let profile = profileID(of: tab)
+        tab.ownProfileID = space == Self.ownID ? profile : nil
+        tab.spaceID = space
+        if profileID(of: tab) != profile { tab.unload() }
+    }
+
     /// Puts a tab in another space, where it stays the showing tab.
     func move(_ tab: WebTab, to id: UUID) {
+        // To a phone's own tabs, or from them.
+        if hasOwnTabs, tab.savedID == nil, !tab.isPrivate, tab.spaceID != id {
+            put(tab, in: id)
+            if id != Self.ownID { spaceID = id }
+            tabSwitcher?.tabsChanged()
+            return sessionChanged()
+        }
         guard let from = spaces.first(where: { $0.id == tab.spaceID }), let to = spaces.first(where: { $0.id == id }), from.id != to.id
         else { return }
         if from.profileID != to.profileID { tab.unload() }
@@ -994,7 +1112,7 @@ final class Browser {
         let plannedIDs = planned.map { Set($0.values.joined().map(\.id)) }
         for tab in allTabs {
             if let plannedIDs, plannedIDs.contains(tab.id) { continue }
-            if tab.isPrivate { kept.append(tab); continue }
+            if tab.isPrivate || tab.spaceID == Self.ownID { kept.append(tab); continue }
             let isSaved = tab.savedID.map { self.place(of: $0) != nil } ?? false
             // A pinned tab that's gone takes its page along, unless that's the one on screen.
             if tab.savedID != nil, !isSaved {
@@ -1021,8 +1139,8 @@ final class Browser {
         }
         if let behind = pageBehindTabs, !allTabs.contains(where: { $0 === behind }) { pageBehindTabs = nil }
         if !spaces.contains(where: { $0.id == spaceID }) { spaceID = spaces[0].id }
-        selections = selections.filter { id, _ in id == Self.incognitoID || spaces.contains { $0.id == id } }
-        if let id = selectedID, !self.tabs.contains(where: { $0.id == id }) {
+        selections = selections.filter { id, _ in id == Self.incognitoID || id == Self.ownID || spaces.contains { $0.id == id } }
+        if let id = selectedID, !reachableTabs.contains(where: { $0.id == id }) {
             // The same page under another ID, perhaps.
             selectedID = self.tabs.max { $0.lastActive < $1.lastActive }?.id
         }
@@ -1035,7 +1153,7 @@ final class Browser {
     // MARK: Profiles
 
     func profileID(of tab: WebTab) -> UUID {
-        spaces.first { $0.id == tab.spaceID }?.profileID ?? settings.profileID
+        spaces.first { $0.id == tab.spaceID }?.profileID ?? tab.ownProfileID ?? settings.profileID
     }
 
     /// Where a tab's cookies, sign-ins and site storage live: the first profile's are the app's own, every
@@ -1065,6 +1183,10 @@ final class Browser {
             message: "Its cookies, sign-ins, history and favourites are deleted. This can’t be undone.", confirmTitle: "Delete", destructive: true)),
             canDelete(profile) else { return }
         profiles.removeAll { $0.id == profile.id }
+        for tab in allTabs where tab.ownProfileID == profile.id {
+            tab.unload()
+            tab.ownProfileID = nil
+        }
         saveSpaces()
         HistoryStore.shared.clear(profileID: profile.id)
         // Its bookmarks aren't lost with it.
@@ -1096,7 +1218,7 @@ final class Browser {
     // MARK: The tab view
 
     /// There's nothing in the tab view to look at or go to.
-    var hasNoTabsToShow: Bool { !isIncognito && openTabs.isEmpty && spaces.count == 1 && pinned.isEmpty && favourites.isEmpty }
+    var hasNoTabsToShow: Bool { !isIncognito && openTabs.isEmpty && openTabs(in: spaceID).isEmpty && spaces.count == 1 && pinned.isEmpty && favourites.isEmpty }
 
     func showTabs() {
         guard !showsTabs, let tabSwitcher else { return }
@@ -1127,6 +1249,8 @@ final class Browser {
     func tabsClosed() {
         showsTabs = false
         pageBehindTabs = nil
+        // The sidebar goes back to the space the page is in: that's where pinning it, say, is done.
+        if hasOwnTabs, let space = selectedTab?.spaceID, spaces.contains(where: { $0.id == space }) { spaceID = space }
     }
 
     /// Slides the bar away or back, from wherever it is.
@@ -1155,8 +1279,16 @@ final class Browser {
         // The panel reads it as it opens.
         searchToEdit = search
         searchedTab = search == nil ? nil : selectedTab
+        searchSpace = nil
         splitAsked = false
         show(.search)
+    }
+
+    /// The sidebar's New Tab: in the space it shows, on a phone too.
+    func openSearchFromSidebar() {
+        let space = sidebarID
+        if showsTabs { searchFromTabs() } else { openSearch() }
+        searchSpace = space
     }
 
     /// The bar's +: for a new tab too, but on a search engine's results it starts with what was searched for, all of
@@ -1170,6 +1302,7 @@ final class Browser {
     func editAddress() {
         guard let tab = selectedTab, tab.url != nil else { return }
         editedTab = tab
+        searchSpace = nil
         splitAsked = false
         show(.search)
     }
@@ -1210,7 +1343,7 @@ final class Browser {
 
     func refreshRecentSearches() {
         let visits = settings.saveHistory
-            ? HistoryStore.shared.browse(HistoryStore.Filter(), offset: 0, limit: 80, profileID: space.profileID).items
+            ? HistoryStore.shared.browse(HistoryStore.Filter(), offset: 0, limit: 80, profileID: shownProfileID).items
             : []
         let found = SuggestionList.recentSearches(in: visits, limit: 6)
         if found != recentSearches { recentSearches = found }
@@ -1253,12 +1386,14 @@ final class Browser {
     func open(_ url: URL, inSearchedTab: Bool = false) {
         if splitAsked, selectedTab != nil {
             openInSplit(newTab(url: url, select: false))
-        } else if let tab = editedTab ?? (inSearchedTab ? searchedTab : nil), tabs.contains(where: { $0.id == tab.id }) {
+        } else if let tab = editedTab ?? (inSearchedTab ? searchedTab : nil), reachableTabs.contains(where: { $0.id == tab.id }) {
             tab.load(url)
             select(tab)
         } else {
             let opener = selectedTab
-            let tab = newTab(url: url)
+            // Unless Incognito was turned on or off since.
+            let space = searchSpace.flatMap { space in !isIncognito && spaces.contains { $0.id == space } ? space : nil }
+            let tab = newTab(url: url, in: space)
             // Until the new page has drawn, the strip under the status bar keeps the page it came from.
             tab.topColor = opener?.topColor
         }

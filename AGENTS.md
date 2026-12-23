@@ -44,9 +44,13 @@
   Pages' pictures are kept on disk (`Model/TabPictures.swift`), taken when a page loads, is left or the app is; only those of recent
   tabs and cards near the front stay in memory (~10 MB each).
 - **Spaces** (`Model/Spaces.swift`): a space has `items` (pinned tabs, in folders that nest) and is on a `Profile`, which has the
-  favourites and a data store of its own. An open pinned tab's `WebTab.savedID` is its `SavedSite`'s ID. In the tab view the cards are
-  the unpinned tabs; swiping up on them opens the shelf (`UI/TabShelf.swift`): favourites as a grid, pinned tabs as a list under it.
-  Incognito is one more space at the end of the row, on a store kept in memory. Idle tabs go to `Model/TabArchive.swift`.
+  favourites and a data store of its own. An open pinned tab's `WebTab.savedID` is its `SavedSite`'s ID. In the tab view
+  swiping up opens the shelf (`UI/TabShelf.swift`), which is the wide layout's sidebar (`SpacePager`): favourites, the space's name, pinned tabs, open tabs.
+- **An iPhone's tabs are its own** (`Browser.hasOwnTabs`, by the device, not the window's width; an iPad's are in the spaces, as the Mac's):
+  they're in no space (`WebTab.spaceID` is `Browser.ownID`), never sync, and are the only cards in the tab view. The spaces, with the tabs other devices
+  have open in them, are in the shelf; a page of theirs can be the showing one without being a card. `shownID` is where new tabs go, `sidebarID` the space
+  the sidebar is on. What a space's page opens is the phone's own, on that page's profile (`ownProfileID`). "Same Open Tabs" is on from the start there.
+- Incognito is one more space at the end of the row, on a store kept in memory. Idle tabs go to `Model/TabArchive.swift`.
   Pinned rows and folders (`UI/PinnedRows.swift`) are the same in the shelf and the sidebar. `FolderIcon` is a copy of the desktop's (shared code holds no
   views); folders' colours and icons are `FolderLook`, and sync in `tuffColor`, which only a device that knew the colour may empty.
   `spaces.json` is on users' phones: new fields are optional or decoded by hand.
@@ -334,8 +338,8 @@ Examples:
 - The engine is in `shared/TuffKit/Sync` (`SyncManager`, `SidebarSync`); what each app adds is `SyncHost` and `SyncSidebar`
   (desktop `Sync/SyncHost.swift` + `SyncSpaces+Browser.swift`, mobile `Sync/SyncHost.swift`), per `shared/HostContract.swift`.
 - The iPhone app's entitlements (`mobile/project.yml`) say Production even in Debug builds, or it wouldn't see what an installed
-  Tuff on the Mac writes. `TUFF_ICLOUD=NO` (builds run on this Mac) leaves them out and hides iCloud. While open tabs sync, the
-  iPhone app doesn't archive idle tabs: that would close them on the Mac.
+  Tuff on the Mac writes. `TUFF_ICLOUD=NO` (builds run on this Mac) leaves them out and hides iCloud. While open tabs sync, idle
+  tabs in the spaces aren't archived (an iPhone's own still are): that would close them on the Mac.
 - Firefox Sync with a Mozilla account: Tuff syncs with Firefox, Zen and other Tuffs
   (bookmarks, history, passwords, open tabs, Zen's spaces, Send Tab; not extensions). Settings → Sync (`SyncSettings.swift`).
 - Sign-in is Mozilla's own page in a tab, as the Firefox for iOS OAuth client (Mozilla registers no

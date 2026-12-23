@@ -56,7 +56,7 @@ struct SpaceIcons: View {
 }
 
 /// Tapping one goes to it. Dragging moves it along the row, and tabs dropped on it go there.
-private struct SpaceIcon: View {
+struct SpaceIcon: View {
     @Environment(Browser.self) private var browser
     let space: Space
     let shown: Bool

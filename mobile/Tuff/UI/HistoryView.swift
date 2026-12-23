@@ -58,7 +58,7 @@ struct HistoryView: View {
         Sync.isSignedIn && Sync.lead.isEnabled(.tabs) ? Sync.devices.filter { !$0.tabs.isEmpty } : []
     }
 
-    private var profileID: UUID { browser.space.profileID }
+    private var profileID: UUID { browser.shownProfileID }
 
     private func load() {
         (entries, total) = HistoryStore.shared.browse(HistoryStore.Filter(query: query.trimmed), offset: 0, limit: limit, profileID: profileID)

@@ -65,6 +65,8 @@ enum PasswordHost {
 enum SyncHost {
     /// What this app can sync. The rest is left to other devices.
     nonisolated static let kinds = SyncKind.allCases
+    /// Whether open tabs sync with the spaces until the user says.
+    static var includesOpenTabs: Bool { false }
     static let didBecomeActive = Notification.Name("")
     static let didResignActive = Notification.Name("")
     static var isActive: Bool { true }

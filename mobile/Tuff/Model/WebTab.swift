@@ -32,6 +32,8 @@ final class WebTab: Identifiable {
     var lastActive: Date
     /// Set as the browser takes the tab in.
     var spaceID = UUID()
+    /// For a phone's own tab, which is in no space to have one from: the profile it's on. Nil is the first.
+    var ownProfileID: UUID?
     /// Nothing of it may reach the disk.
     var isPrivate: Bool { spaceID == Browser.incognitoID }
     var favicons: Favicons { isPrivate ? .incognito : .shared }

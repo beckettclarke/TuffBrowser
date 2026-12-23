@@ -16,7 +16,7 @@ struct WideSidebar: View {
             .padding(.horizontal, 8)
             AddressPill().padding(.horizontal, 12)
             if !browser.favourites.isEmpty { FavouritesGrid().padding(.horizontal, 10) }
-            SpacePager(shown: browser.shownID)
+            SpacePager(shown: browser.sidebarID)
             SpaceIcons()
         }
         .padding(.top, 6)
@@ -46,7 +46,7 @@ struct SpacePager: View {
     }
 
     var body: some View {
-        let shown = browser.shownID
+        let shown = browser.sidebarID
         GeometryReader { geometry in
             ScrollView(.horizontal) {
                 LazyHStack(spacing: 0) {
@@ -79,7 +79,7 @@ struct SpacePager: View {
             }
             if phase == .idle {
                 hasPrivatePage = browser.isIncognito
-                if pages.firstIndex(of: browser.shownID) != swipe.page { slide(to: browser.shownID) }
+                if pages.firstIndex(of: browser.sidebarID) != swipe.page { slide(to: browser.sidebarID) }
             }
         }
         .onChange(of: shown) { _, id in
@@ -94,7 +94,7 @@ struct SpacePager: View {
     }
 
     private func go(to id: UUID) {
-        guard id != browser.shownID else { return }
+        guard id != browser.sidebarID else { return }
         Haptics.select()
         if id == Browser.incognitoID { browser.setIncognito(true) } else { browser.switchSpace(to: id) }
     }
@@ -192,7 +192,7 @@ private struct OpenTabRows: View {
         LazyVStack(spacing: 2) {
             Button {
                 Haptics.tap()
-                if browser.showsTabs { browser.searchFromTabs() } else { browser.openSearch() }
+                browser.openSearchFromSidebar()
             } label: {
                 HStack(spacing: 11) {
                     Image(systemName: "plus").font(.system(size: 14, weight: .semibold)).frame(width: 20)
@@ -324,20 +324,39 @@ struct TabMenu: View {
                 if browser.bookmark(of: tab) == nil {
                     Button("Add Bookmark", systemImage: "bookmark") { browser.addBookmark(of: tab) }
                 }
-                if browser.spaces.count > 1 {
-                    Menu("Move to Space", systemImage: "square.stack.3d.up") {
-                        ForEach(browser.spaces.filter { $0.id != tab.spaceID }) { space in
-                            Button(space.name, systemImage: space.icon) { browser.move(tab, to: space.id) }
-                        }
-                    }
-                }
+                MoveTabItems(tab: tab)
             }
         }
         Section {
             Button("Close Tab", systemImage: "xmark") { browser.close(tab) }
-            if browser.openTabs.count > 1 {
+            if browser.openTabs(in: tab.spaceID).count > 1 {
                 Button("Close Other Tabs", systemImage: "xmark.square", role: .destructive) { browser.closeOthers(than: tab) }
             }
         }
+    }
+}
+
+/// To another space, or on a phone among its own tabs.
+struct MoveTabItems: View {
+    @Environment(Browser.self) private var browser
+    let tab: WebTab
+
+    var body: some View {
+        let others = browser.spaces.filter { $0.id != tab.spaceID }
+        if !others.isEmpty {
+            Menu("Move to Space", systemImage: "square.stack.3d.up") {
+                ForEach(others) { space in
+                    Button(space.name, systemImage: space.icon) { move(to: space.id) }
+                }
+            }
+        }
+        if browser.hasOwnTabs, tab.spaceID != Browser.ownID, tab.savedID == nil {
+            Button("Move to This iPhone’s Tabs", systemImage: "iphone") { move(to: Browser.ownID) }
+        }
+    }
+
+    private func move(to space: UUID) {
+        Haptics.success()
+        browser.move(tab, to: space)
     }
 }

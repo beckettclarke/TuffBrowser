@@ -103,7 +103,10 @@ struct SyncSettings: View {
             }
         } header: { Text("What Syncs") } footer: {
             Text((Sync.needsProfile ? "Choose the profile whose bookmarks and history sync. Sync waits until you do. " : "")
-                 + "Spaces bring their pinned tabs and favourites. With the same open tabs, a tab opened or closed here is opened or closed on your other devices too. Each device has its own choices.")
+                 + "Spaces bring their pinned tabs and favourites. "
+                 + (browser.hasOwnTabs ? "With the same open tabs, they bring the tabs open in them on your other devices too. This iPhone’s own tabs stay on it."
+                    : "With the same open tabs, a tab opened or closed here is opened or closed on your other devices too.")
+                 + " Each device has its own choices.")
         }
     }
 

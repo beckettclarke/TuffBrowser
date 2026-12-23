@@ -9,7 +9,7 @@ struct BookmarksView: View {
     @State private var query = ""
 
     private var store: BookmarkStore { .shared }
-    private var profile: UUID { browser.space.profileID }
+    private var profile: UUID { browser.shownProfileID }
 
     private var items: [Bookmark] {
         guard let folder else { return store.items(for: profile) }
@@ -118,7 +118,7 @@ struct BookmarkEditor: View {
     @State private var loaded = false
 
     private var store: BookmarkStore { .shared }
-    private var profile: UUID { browser.space.profileID }
+    private var profile: UUID { browser.shownProfileID }
 
     var body: some View {
         let item = store.bookmark(withID: id, profile: profile)

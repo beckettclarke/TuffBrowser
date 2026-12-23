@@ -81,10 +81,10 @@ final class SuggestionList {
             return Suggestion(kind: .tab(tab.id, url), text: tab.displayTitle, detail: url.displayHost)
         }
         let openURLs = Set(browser.tabs.compactMap(\.url))
-        let bookmarks = BookmarkStore.shared.search(typed, limit: 2, profile: browser.space.profileID)
+        let bookmarks = BookmarkStore.shared.search(typed, limit: 2, profile: browser.shownProfileID)
             .compactMap { bookmark in bookmark.url.map { Suggestion(kind: .bookmark($0), text: bookmark.displayTitle, detail: $0.displayHost) } }
         let bookmarked = Set(bookmarks.map(\.id))
-        let pages = HistoryStore.shared.search(typed, limit: 4, profileID: browser.space.profileID)
+        let pages = HistoryStore.shared.search(typed, limit: 4, profileID: browser.shownProfileID)
             .filter { !openURLs.contains($0.url) && !bookmarked.contains("p:" + $0.url.absoluteString) }
             .map { Suggestion(kind: .page($0.url), text: $0.title.isEmpty ? $0.url.displayHost : $0.title,
                               detail: $0.url.displayHost) }

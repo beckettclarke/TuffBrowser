@@ -5,6 +5,8 @@ import UIKit
 @MainActor
 enum SyncHost {
     nonisolated static let kinds: [SyncKind] = [.bookmarks, .history, .passwords, .tabs, .spaces]
+    /// An iPhone's own tabs aren't in the spaces, so nothing of it is mixed in with the other devices'.
+    static var includesOpenTabs: Bool { browser?.hasOwnTabs == true }
     static let didBecomeActive = UIApplication.didBecomeActiveNotification
     static let didResignActive = UIApplication.willResignActiveNotification
     static var isActive: Bool { UIApplication.shared.applicationState == .active }
@@ -214,4 +216,11 @@ extension Browser {
         }
         replace(profiles: profiles, spaces: spaces, tabs: tabs)
     }
+}
+
+extension Sync {
+    /// The open tabs in the spaces are other devices' too.
+    static var sharesOpenTabs: Bool { isSignedIn && lead.isEnabled(.spaces) && lead.includesOpenTabs }
+    /// The same, and it was the user's own choice: so it was before iPhones had tabs of their own.
+    static var choseToShareOpenTabs: Bool { sharesOpenTabs && lead.choseOpenTabs }
 }

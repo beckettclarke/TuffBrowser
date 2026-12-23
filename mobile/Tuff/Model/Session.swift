@@ -15,6 +15,8 @@ struct SessionFile: Codable, Equatable {
         var saved: UUID?
         /// `WebTab.savedLanding`.
         var landing: URL?
+        /// `WebTab.ownProfileID`.
+        var profile: UUID?
     }
 
     var tabs: [TabRecord]
@@ -24,6 +26,8 @@ struct SessionFile: Codable, Equatable {
     /// The tab each other space was left on.
     var selections: [UUID: UUID]?
     var splits: [TabSplit]?
+    /// Saved by a phone that keeps its own tabs out of the spaces (`Browser.hasOwnTabs`).
+    var hasOwnTabs: Bool?
 
     static let url = Paths.appSupport.appendingPathComponent("session.json")
 

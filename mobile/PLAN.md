@@ -41,9 +41,9 @@ desktop app. Until then the Agent find chip says *Coming soon*.
     to quick access.
   - Desktop site, zoom − / +.
   - Adblock and Block Trackers switches, for this site only (app-wide ones are in Settings).
-- Tab view: the space's ordinary tabs as a row of overlapping cards (built), space picker
-  at the bottom with incognito last. Swiping up on the cards opens the shelf: the favourites as a grid, the
-  pinned tabs in their folders as a list below. Each space belongs to a profile.
+- Tab view: the iPhone's own tabs as a row of overlapping cards, apart from the desktop's. At the bottom, those
+  first, then the spaces, incognito last. A space, or swiping up, opens the desktop's sidebar: favourites,
+  pinned tabs in their folders, and the tabs open in the space. Each space belongs to a profile.
 - Old unpinned tabs archive themselves, on a mobile-only setting with a shorter default than desktop.
 - Long-press on a link or image: the native iOS menu with a preview.
 

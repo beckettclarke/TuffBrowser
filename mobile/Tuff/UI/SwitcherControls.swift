@@ -1,7 +1,8 @@
 import SwiftUI
 
 /// What the tab view has at the bottom: a handle for the shelf (`TabShelf`), the row of spaces, and under it the bar's buttons, + where it always
-/// is and ^ turned round, back to the page. Swiping along either goes from space to space.
+/// is and ^ turned round, back to the page. Swiping along either goes from space to space. On an iPhone, whose cards are its
+/// own tabs, the row starts with those, and a space's icon raises the shelf on it.
 struct SwitcherControls: View {
     @Environment(Browser.self) private var browser
     static let spacesHeight: CGFloat = 62
@@ -34,7 +35,7 @@ struct SwitcherControls: View {
         .opacity(browser.showsShelf || browser.isIncognito ? 0 : 1)
         .animation(.easeOut(duration: 0.15), value: browser.showsShelf)
         .disabled(browser.isIncognito)
-        .accessibilityLabel(browser.showsShelf ? "Hide Favourites and Pinned Tabs" : "Show Favourites and Pinned Tabs")
+        .accessibilityLabel(browser.showsShelf ? "Hide Sidebar" : "Show Sidebar")
     }
 
     private var buttons: some View {
@@ -120,6 +121,7 @@ struct SpacesRow: View {
             ScrollViewReader { scroller in
                 ScrollView(.horizontal) {
                     HStack(spacing: 4) {
+                        if browser.hasOwnTabs { ownTabs.id(Browser.ownID) }
                         ForEach(browser.spaces) { space in
                             item(space).id(space.id)
                         }
@@ -135,13 +137,27 @@ struct SpacesRow: View {
                     .buttonStyle(PressScale())
                     .padding(.horizontal, 16)
                     .frame(minWidth: geometry.size.width, minHeight: geometry.size.height)
-                    .animation(.snappy(duration: 0.26), value: browser.shownID)
+                    .animation(.snappy(duration: 0.26), value: current)
                 }
                 .scrollIndicators(.hidden)
                 .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
-                .onChange(of: browser.shownID) { _, id in withAnimation(.snappy(duration: 0.26)) { scroller.scrollTo(id) } }
+                .onChange(of: current) { _, id in withAnimation(.snappy(duration: 0.26)) { scroller.scrollTo(id) } }
             }
         }
+    }
+
+    /// What the tab view is on, of what's in the row.
+    private var current: UUID { browser.hasOwnTabs && browser.showsShelf ? browser.spaceID : browser.shownID }
+
+    /// A phone's own.
+    private var ownTabs: some View {
+        let shown = current == Browser.ownID
+        return Button {
+            Haptics.select()
+            browser.showOwnTabs()
+        } label: { SpaceIcon.label("iphone", shown: shown) }
+            .accessibilityLabel("This iPhone’s Tabs")
+            .accessibilityAddTraits(shown ? .isSelected : [])
     }
 
     @ViewBuilder
@@ -178,7 +194,17 @@ struct SpacesRow: View {
 
     @ViewBuilder
     private func item(_ space: Space) -> some View {
-        if space.id == browser.shownID {
+        if browser.hasOwnTabs {
+            // Its name is at the top of its tabs, as on the desktop.
+            let shown = space.id == current
+            Button {
+                Haptics.select()
+                browser.showSidebar(of: space.id)
+            } label: { SpaceIcon.label(space.icon, shown: shown) }
+                .contextMenu { SpaceMenu(space: space).environment(browser) }
+                .accessibilityLabel("\(space.name), space")
+                .accessibilityAddTraits(shown ? .isSelected : [])
+        } else if space.id == browser.shownID {
             Menu { SpaceMenu(space: space).environment(browser) } label: { shown(space.name, symbol: space.icon) }
             .accessibilityLabel("\(space.name), current space")
         } else {

@@ -528,10 +528,10 @@ final class SyncManager {
     var includesOpenTabs: Bool {
         get {
             _ = revision
-            return state.sidebarTabs ?? false
+            return state.sidebarTabs ?? SyncHost.includesOpenTabs
         }
         set {
-            guard newValue != includesOpenTabs else { return }
+            guard newValue != state.sidebarTabs else { return }
             state.sidebarTabs = newValue
             // Records that were only passed along are Tuff's to show now (or the other way
             // round): go through everything again, as on a first sync.
@@ -541,6 +541,9 @@ final class SyncManager {
             syncNow()
         }
     }
+
+    /// It was turned on, not only what this app starts with.
+    var choseOpenTabs: Bool { state.sidebarTabs == true }
 
     /// The profile whose bookmarks and history sync.
     var profileID: UUID? {

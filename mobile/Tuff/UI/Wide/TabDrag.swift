@@ -85,7 +85,7 @@ extension Browser {
             guard place == .pinned else { return false }
             moveFolder(id, before: other)
         } else {
-            guard let tab = tabs.first(where: { $0.id == id }), tab.url != nil else { return false }
+            guard let tab = openTabs(in: sidebarID).first(where: { $0.id == id }), tab.url != nil else { return false }
             save(tab, in: place, before: other)
         }
         return true
@@ -135,7 +135,7 @@ extension Browser {
     func dropAmongTabs(_ dropped: DraggedTab, before other: UUID?) -> Bool {
         guard let id = dropped.id else {
             guard let url = dropped.url, ["http", "https"].contains(url.scheme?.lowercased() ?? "") else { return false }
-            moveTab(newTab(url: url, select: false).id, before: other)
+            moveTab(newTab(url: url, in: sidebarID, select: false).id, before: other)
             return true
         }
         if let site = (favourites + pinned).first(where: { $0.id == id }) {
@@ -144,7 +144,7 @@ extension Browser {
             moveTab(tab.id, before: other)
             return true
         }
-        guard id != other, openTabs.contains(where: { $0.id == id }) else { return false }
+        guard id != other, openTabs(in: sidebarID).contains(where: { $0.id == id }) else { return false }
         moveTab(id, before: other)
         return true
     }

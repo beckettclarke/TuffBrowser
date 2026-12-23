@@ -10,7 +10,7 @@ struct TabShelf: View {
     var body: some View {
         VStack(spacing: 8) {
             if !browser.favourites.isEmpty { FavouritesGrid().padding(.horizontal, 10) }
-            SpacePager(shown: browser.shownID)
+            SpacePager(shown: browser.sidebarID)
         }
         .foregroundStyle(.primary)
         .padding(.top, Self.top)

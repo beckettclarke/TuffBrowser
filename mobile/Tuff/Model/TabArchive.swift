@@ -20,11 +20,12 @@ extension Browser {
     /// ones, or those of pinned tabs and favourites.
     func archiveIdleTabs(now: Date = Date()) {
         // With the open tabs synced they're other devices' too, which may be using them.
-        guard settings.archiveAfterHours > 0, !(Sync.isSignedIn && Sync.lead.isEnabled(.spaces) && Sync.lead.includesOpenTabs) else { return }
+        let shared = Sync.sharesOpenTabs
+        guard settings.archiveAfterHours > 0, hasOwnTabs || !shared else { return }
         let cutoff = now.addingTimeInterval(-Double(settings.archiveAfterHours) * 3600)
         let idle = allTabs.filter {
             $0.lastActive < cutoff && $0.savedID == nil && !$0.isPrivate && $0.id != selectedID && $0.id != sessionFile.selected
-                && !isShowing($0) && !$0.video.isFloating
+                && !isShowing($0) && !$0.video.isFloating && !(shared && $0.spaceID != Self.ownID)
         }
         guard !idle.isEmpty else { return }
         for tab in idle {
@@ -45,9 +46,9 @@ extension Browser {
         archivedTabs.removeAll { $0.id == entry.id }
         archiveChanged()
         if isIncognito { setIncognito(false) }
-        if spaces.contains(where: { $0.id == entry.spaceID }) { switchSpace(to: entry.spaceID) }
+        if !hasOwnTabs, spaces.contains(where: { $0.id == entry.spaceID }) { switchSpace(to: entry.spaceID) }
         let tab = WebTab(url: entry.url, title: entry.title)
-        adopt(tab)
+        takeBack(tab, space: entry.spaceID, profile: entry.profileID)
         if showsTabs { tabSwitcher?.close(to: tab) } else { select(tab) }
     }
 

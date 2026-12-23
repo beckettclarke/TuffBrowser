@@ -277,16 +277,7 @@ private struct PinTile: View {
                     browser.unsave(id)
                 }
             }
-            if browser.spaces.count > 1 {
-                Menu("Move to Space", systemImage: "square.stack.3d.up") {
-                    ForEach(browser.spaces.filter { $0.id != tab.spaceID }) { space in
-                        Button(space.name, systemImage: space.icon) {
-                            Haptics.success()
-                            browser.move(tab, to: space.id)
-                        }
-                    }
-                }
-            }
+            MoveTabItems(tab: tab)
         } label: {
             switch place {
             case .pinned: TileLabel(title: "Pinned", symbol: "pin.fill")

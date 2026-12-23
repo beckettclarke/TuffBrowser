@@ -2,7 +2,7 @@ import SwiftUI
 import UIKit
 import WebKit
 
-/// The showing space's ordinary tabs as a row of overlapping cards, the most recent on the right,
+/// The showing space's ordinary tabs, or an iPhone's own (`Browser.hasOwnTabs`), as a row of overlapping cards, the most recent on the right,
 /// over the row of spaces (`SwitcherControls`), which slides from one space's cards to another's.
 ///
 /// Opening, the showing page itself shrinks and slides off to the right, and the tabs button's little
@@ -338,8 +338,10 @@ final class TabSwitcherController: UIViewController {
             // Under the glass of the bar, which the others start from on top of.
             var ranked = cards
             if let selected {
-                let card = selected.savedID == nil ? ranked.popLast() : makeCard(selected)
-                if selected.savedID != nil { strayCard = card }
+                // Not one of the cards: it goes down to the shelf.
+                let isCard = cards.last?.tab === selected
+                let card = isCard ? ranked.popLast() : makeCard(selected)
+                if !isCard { strayCard = card }
                 if let card {
                     card.show(page)
                     card.place(filling)
@@ -398,7 +400,7 @@ final class TabSwitcherController: UIViewController {
         }
         managePictures()
         // With only those there, they're what it was opened for.
-        if cards.isEmpty, !browser.pinned.isEmpty || !browser.favourites.isEmpty { setShelf(up: true) }
+        if cards.isEmpty, !browser.pinned.isEmpty || !browser.favourites.isEmpty || !browser.openTabs(in: browser.sidebarID).isEmpty { setShelf(up: true) }
         // The page goes over the cards before it, where it belongs, once it's clear of them all.
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in
             guard let self, self.turn == turn else { return }
@@ -462,7 +464,7 @@ final class TabSwitcherController: UIViewController {
         }
         UIView.performWithoutAnimation {
             stackCards()
-            if cards[chosen].isHidden, target?.savedID == nil {
+            if cards[chosen].isHidden {
                 cards[chosen].isHidden = false
                 cards[chosen].place(resting(chosen))
             }
