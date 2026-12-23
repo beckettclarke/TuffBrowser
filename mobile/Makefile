@@ -6,8 +6,8 @@ XCBUILD := $(ROOT_DIR)/desktop/scripts/xcbuild.py --root .
 MAC := 'platform=macOS,arch=arm64,variant=Designed for iPad'
 XCODEBUILD := xcodebuild -project TuffMobile.xcodeproj -scheme Tuff -derivedDataPath $(BUILD_DIR) -allowProvisioningUpdates
 # On the Mac, an identity of its own: macOS won't start an iPad app while another with the same one is running,
-# and desktop's Debug build has that one too.
-ON_MAC := -destination $(MAC) TUFF_ID_SUFFIX=.mac
+# and desktop's Debug build has that one too. Without iCloud: tests and test runs mustn't touch the user's.
+ON_MAC := -destination $(MAC) TUFF_ID_SUFFIX=.mac TUFF_ICLOUD=NO CODE_SIGN_ENTITLEMENTS=
 APP := $(BUILD_DIR)/Build/Products/Debug-iphoneos/Tuff.app
 BUNDLE_ID := ca.beckettclarke.TuffBrowser.debug
 # The iPhone or iPad `device` installs on: its name or identifier from `xcrun devicectl list devices`.

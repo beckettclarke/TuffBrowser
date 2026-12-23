@@ -42,13 +42,21 @@ struct RootView: View {
                 .ignoresSafeArea()
                 .allowsHitTesting(browser.panelOnScreen)
         }
+        .overlay(alignment: .top) {
+            ZStack {
+                if let notice = browser.notice {
+                    NoticeView(notice: notice).id(notice.id).transition(.move(edge: .top).combined(with: .opacity))
+                }
+            }
+            .animation(.spring(duration: 0.35, bounce: 0.15), value: browser.notice)
+        }
         .sheet(item: Bindable(browser).editedSpace) { draft in
             SpaceEditor(draft: draft).environment(browser)
         }
         .sheet(item: Bindable(browser).siteInfoTab) { tab in
             if let url = tab.url { SiteInfo(tab: tab, url: url) }
         }
-        .sheet(isPresented: Bindable(browser).showsSettings) { SettingsView().environment(browser) }
+        .sheet(isPresented: Bindable(browser).showsSettings, onDismiss: { browser.settingsPath = [] }) { SettingsView().environment(browser) }
         .sheet(isPresented: Bindable(browser).showsArchive) { ArchiveView().environment(browser) }
         .onGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.top } action: { statusBarHeight = $0 }
         .onChange(of: browser.selectedTab?.topColor) { _, color in
@@ -137,6 +145,24 @@ private struct PageArea: View {
         } else {
             StartScreen()
         }
+    }
+}
+
+/// A line shown for a moment (`Browser.tell`).
+private struct NoticeView: View {
+    let notice: Notice
+
+    var body: some View {
+        Label(notice.text, systemImage: notice.symbol)
+            .font(.system(size: 15, weight: .medium))
+            .lineLimit(2)
+            .padding(.horizontal, 18)
+            .frame(minHeight: 46)
+            .glassEffect(.regular, in: .capsule)
+            .padding(.horizontal, 20)
+            .padding(.top, 6)
+            .allowsHitTesting(false)
+            .onAppear { UIAccessibility.post(notification: .announcement, argument: notice.text) }
     }
 }
 

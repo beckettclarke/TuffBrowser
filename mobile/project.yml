@@ -58,11 +58,26 @@ targets:
         NSSpeechRecognitionUsageDescription: Tuff turns what you say into a search when you search by voice.
         NSLocationWhenInUseUsageDescription: A website you opened in Tuff wants to use your location.
         NSPhotoLibraryAddUsageDescription: Tuff saves images you choose to your photo library.
+        # iCloud's silent pushes: another device changed something (Settings → Sync).
+        UIBackgroundModes: [remote-notification]
+        # Whether this build is signed for iCloud; asking CloudKit without that ends the app (`TuffCloud.isAvailable`).
+        TuffICloud: $(TUFF_ICLOUD)
+    entitlements:
+      path: Tuff/Resources/Tuff.entitlements
+      properties:
+        com.apple.developer.icloud-container-identifiers: [iCloud.ca.beckettclarke.TuffBrowser]
+        com.apple.developer.icloud-services: [CloudKit]
+        # Always the one released Tuffs use, or a Debug build wouldn't see what the Mac app syncs.
+        com.apple.developer.icloud-container-environment: Production
+        aps-environment: development
+        # Shared with the Mac app: the passwords key, by iCloud Keychain (`CloudPasswordsKey`).
+        keychain-access-groups: [$(AppIdentifierPrefix)ca.beckettclarke.TuffBrowser.shared]
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: ca.beckettclarke.TuffBrowser
         PRODUCT_NAME: Tuff
         TARGETED_DEVICE_FAMILY: "1,2"
+        TUFF_ICLOUD: YES
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         GENERATE_INFOPLIST_FILE: NO
       configs:

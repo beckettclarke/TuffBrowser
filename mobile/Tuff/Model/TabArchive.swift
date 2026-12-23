@@ -19,7 +19,8 @@ extension Browser {
     /// Puts tabs not viewed for as long as the setting says in the archive. Never the showing one, private
     /// ones, or those of pinned tabs and favourites.
     func archiveIdleTabs(now: Date = Date()) {
-        guard settings.archiveAfterHours > 0 else { return }
+        // With the open tabs synced they're other devices' too, which may be using them.
+        guard settings.archiveAfterHours > 0, !(Sync.isSignedIn && Sync.lead.isEnabled(.spaces) && Sync.lead.includesOpenTabs) else { return }
         let cutoff = now.addingTimeInterval(-Double(settings.archiveAfterHours) * 3600)
         let idle = allTabs.filter {
             $0.lastActive < cutoff && $0.savedID == nil && !$0.isPrivate && $0.id != selectedID && $0.id != sessionFile.selected

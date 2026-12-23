@@ -5,6 +5,24 @@ import UIKit
 /// of the app's own can say what colour its icons are (`RootController`).
 @main
 final class AppDelegate: UIResponder, UIApplicationDelegate {
+    func application(_ application: UIApplication, didFinishLaunchingWithOptions options: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
+        // iOS tells an app only the kind of device, not the name the user gave it.
+        MozillaAccount.deviceName = "Tuff on \(UIDevice.current.name)"
+        MozillaAccount.deviceType = UIDevice.current.userInterfaceIdiom == .pad ? "tablet" : "mobile"
+        return true
+    }
+
+    /// iCloud says another device changed something. iOS wakes the app for it now and then, if it's still in memory.
+    func application(_ application: UIApplication, didReceiveRemoteNotification info: [AnyHashable: Any],
+                     fetchCompletionHandler done: @escaping (UIBackgroundFetchResult) -> Void) {
+        guard TuffCloud.isAvailable, TuffCloud.isSyncNotification(info), SyncHost.isReady else { return done(.noData) }
+        SyncManager.icloud.remoteChanged()
+        Task {
+            await SyncHost.finish(within: 20)
+            done(.newData)
+        }
+    }
+
     func application(_ application: UIApplication, configurationForConnecting session: UISceneSession,
                      options: UIScene.ConnectionOptions) -> UISceneConfiguration {
         let configuration = UISceneConfiguration(name: nil, sessionRole: session.role)
@@ -34,6 +52,7 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     /// Leaving the foreground: everything goes to disk now, as iOS may end the app unannounced.
     func sceneDidEnterBackground(_ scene: UIScene) {
         browser.saveEverything()
+        SyncHost.finishInBackground()
         // iOS keeps a picture of the app for its switcher: not one of a private page.
         if browser.isIncognito, let window {
             let cover = UIView(frame: window.bounds)

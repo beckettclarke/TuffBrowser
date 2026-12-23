@@ -61,6 +61,18 @@ final class Favicons {
         return nil
     }
 
+    /// The site's icon if it's in memory; asks for nothing.
+    func known(for url: URL) -> UIImage? { Self.siteKey(for: url).flatMap { icons[$0] } }
+
+    /// Takes an icon another device had, for a site that has none here.
+    func adopt(_ image: UIImage, for url: URL) {
+        guard let key = Self.siteKey(for: url), icons[key] == nil, let file = file(for: key),
+              !FileManager.default.fileExists(atPath: file.path) else { return }
+        icons[key] = image
+        asked.insert(key)
+        Task.detached(priority: .utility) { try? image.pngData()?.write(to: file, options: .atomic) }
+    }
+
     /// Finds the icon a page that just loaded declares, and keeps it.
     func learn(from webView: WKWebView) {
         guard let page = webView.url, let key = Self.siteKey(for: page), !learnedThisRun.contains(key) else { return }

@@ -41,11 +41,17 @@
 	<string>Tuff saves images you choose to your photo library.</string>
 	<key>NSSpeechRecognitionUsageDescription</key>
 	<string>Tuff turns what you say into a search when you search by voice.</string>
+	<key>TuffICloud</key>
+	<string>$(TUFF_ICLOUD)</string>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>
 		<false/>
 	</dict>
+	<key>UIBackgroundModes</key>
+	<array>
+		<string>remote-notification</string>
+	</array>
 	<key>UILaunchScreen</key>
 	<dict/>
 	<key>UISupportedInterfaceOrientations</key>

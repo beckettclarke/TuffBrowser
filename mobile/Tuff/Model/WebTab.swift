@@ -129,6 +129,13 @@ final class WebTab: Identifiable {
         }
     }
 
+    /// Another device took it to `url` while its page wasn't loaded here.
+    func move(to url: URL, title: String) {
+        guard loadedWebView == nil else { return }
+        load(url)
+        self.title = title
+    }
+
     func reloadOrStop() {
         guard let loadedWebView else { return }
         if loadedWebView.isLoading { loadedWebView.stopLoading() } else { loadedWebView.reload() }
@@ -449,6 +456,8 @@ private final class WebTabHandler: NSObject, WKNavigationDelegate, WKUIDelegate 
         }
         // A new window: the page it opens comes through here again, as that tab's own.
         guard action.targetFrame != nil else { return (.allow, preferences) }
+        // The end of signing in to a Mozilla account: an address only Tuff knows what to do with.
+        if let tab, SyncManager.shared.handleRedirect(url, tab: tab.id) { return (.cancel, preferences) }
         let settings = AppSettings.shared
         if settings.stripTrackingParameters, action.navigationType == .linkActivated, lastCleaned != url,
            let cleaned = TrackingParameters.strip(from: url) {

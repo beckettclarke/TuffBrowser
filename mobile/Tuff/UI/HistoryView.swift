@@ -14,6 +14,15 @@ struct HistoryView: View {
 
     var body: some View {
         List {
+            if query.trimmed.isEmpty, !devices.isEmpty {
+                Section("Tabs from Other Devices") {
+                    ForEach(devices) { device in
+                        NavigationLink { DeviceTabs(id: device.id, done: done).environment(browser) } label: {
+                            LabeledContent { Text(device.tabs.count, format: .number) } label: { Label(device.name, systemImage: device.symbol) }
+                        }
+                    }
+                }
+            }
             ForEach(days, id: \.day) { day, entries in
                 Section(Self.title(day)) {
                     ForEach(entries, id: \.url) { row($0) }
@@ -30,7 +39,7 @@ struct HistoryView: View {
             }
         }
         .overlay {
-            if entries.isEmpty {
+            if entries.isEmpty, devices.isEmpty || !query.trimmed.isEmpty {
                 Text(query.trimmed.isEmpty ? "No history" : "Nothing found").foregroundStyle(.secondary)
             }
         }
@@ -43,6 +52,10 @@ struct HistoryView: View {
             limit = Self.pageSize
             load()
         }
+    }
+
+    private var devices: [SyncDevice] {
+        Sync.isSignedIn && Sync.lead.isEnabled(.tabs) ? Sync.devices.filter { !$0.tabs.isEmpty } : []
     }
 
     private var profileID: UUID { browser.space.profileID }

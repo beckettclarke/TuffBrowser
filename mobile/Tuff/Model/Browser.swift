@@ -19,10 +19,19 @@ enum BarPanel {
     case search, menu
 }
 
+/// A line shown for a moment at the top of the screen.
+struct Notice: Identifiable, Equatable {
+    let id = UUID()
+    var symbol: String
+    var text: String
+}
+
 /// The whole browser: its tabs, which one is showing, and what the bars and sheets are doing.
 @MainActor
 @Observable
 final class Browser {
+    /// The one on screen.
+    private(set) static weak var main: Browser?
     /// Every space's tabs.
     private(set) var allTabs: [WebTab] = []
     private(set) var profiles: [Profile]
@@ -42,6 +51,10 @@ final class Browser {
     var archivedTabs: [ArchivedTab] = []
     var showsArchive = false
     var showsSettings = false
+    /// The page of Settings that's open, when not the first.
+    var settingsPath: [SettingsPage] = []
+    /// A line shown for a moment (`tell`).
+    private(set) var notice: Notice?
     /// The tab whose site's information is open.
     var siteInfoTab: WebTab?
     /// The space the editor is open for.
@@ -88,6 +101,8 @@ final class Browser {
     let settings: AppSettings
     @ObservationIgnored private let sessionSaver = Debouncer(delay: 1, maximumWait: 5)
     @ObservationIgnored private var launched = false
+    /// The last session is back: what's missing really is.
+    @ObservationIgnored private(set) var isRestored = false
     @ObservationIgnored private let recentSearchesRefresher = Debouncer(delay: 1.5)
 
     init(settings: AppSettings = .shared) {
@@ -136,8 +151,11 @@ final class Browser {
         guard !launched, NSClassFromString("XCTestCase") == nil else { return }
         launched = true
         archivedTabs = TabArchive.load()
+        Self.main = self
         restore(spaces: SpacesFile.load())
+        isRestored = true
         archiveIdleTabs()
+        Sync.start()
         if settings.bangs { BangStore.shared.prepare() }
         // History loads on its own thread meanwhile (`HistoryStore`); the first search waits for it.
         _ = HistoryStore.shared
@@ -194,6 +212,7 @@ final class Browser {
     func saveSession(withHistories: Bool) {
         sessionSaver.cancel()
         sessionFile.save()
+        if launched { Sync.sessionSaved(sidebarChanged: true) }
         guard withHistories else { return }
         let kept = keptTabs
         for tab in kept where tab.isLoaded {
@@ -207,7 +226,16 @@ final class Browser {
     private func saveSpaces() {
         guard launched else { return }
         SpacesFile(profiles: profiles, spaces: spaces).save()
+        Sync.sessionSaved(sidebarChanged: true)
     }
+
+    #if DEBUG
+    /// Stands in for the launched browser in a test of sync.
+    func becomeMain() {
+        Self.main = self
+        isRestored = true
+    }
+    #endif
 
     func archiveChanged() {
         if launched { TabArchive.save(archivedTabs) }
@@ -328,6 +356,28 @@ final class Browser {
         Array(openTabs.filter { $0.id != selectedID }.sorted { $0.lastActive > $1.lastActive }.prefix(2))
     }
 
+    /// Opens a page another device sent, in the space's tabs, without going to it.
+    func takeIn(_ url: URL) {
+        let tab = WebTab(url: url)
+        insert(tab, select: false)
+        if isIncognito { tab.spaceID = spaceID }
+    }
+
+    /// Shows a line at the top of the screen for a moment.
+    func tell(_ symbol: String, _ text: String) {
+        let notice = Notice(symbol: symbol, text: text)
+        self.notice = notice
+        Task {
+            try? await Task.sleep(for: .seconds(2.6))
+            if self.notice?.id == notice.id { self.notice = nil }
+        }
+    }
+
+    func openSettings(to page: SettingsPage) {
+        settingsPath = [page]
+        showsSettings = true
+    }
+
     // MARK: Pinned tabs and favourites
 
     private func site(_ id: UUID) -> SavedSite? {
@@ -365,7 +415,8 @@ final class Browser {
             return
         }
         guard let url = tab.url else { return }
-        let site = SavedSite(url: url, title: tab.title)
+        // As the tab was, so that to other devices it's the same tab, moved.
+        let site = SavedSite(id: self.place(of: tab.id) == nil ? tab.id : UUID(), url: url, title: tab.title)
         insert(site, in: place, before: nil)
         tab.savedID = site.id
         savedChanged()
@@ -643,6 +694,57 @@ final class Browser {
         sessionChanged()
     }
 
+    /// What sync made of the spaces and profiles, and of the open tabs of each space (nil leaves those alone).
+    func replace(profiles: [Profile], spaces: [Space], tabs planned: [UUID: [WebTab]]?) {
+        let old = Dictionary(self.spaces.map { ($0.id, $0) }) { first, _ in first }
+        let showing = selectedID
+        self.profiles = profiles
+        self.spaces = spaces
+        var closed: [WebTab] = []
+        var kept: [WebTab] = []
+        // Pinned on another device: the open tab here is that pinned tab's.
+        for tab in allTabs where !tab.isPrivate && tab.savedID == nil && self.place(of: tab.id) != nil { tab.savedID = tab.id }
+        let plannedIDs = planned.map { Set($0.values.joined().map(\.id)) }
+        for tab in allTabs {
+            if let plannedIDs, plannedIDs.contains(tab.id) { continue }
+            if tab.isPrivate { kept.append(tab); continue }
+            let isSaved = tab.savedID.map { self.place(of: $0) != nil } ?? false
+            // A pinned tab that's gone takes its page along, unless that's the one on screen.
+            if tab.savedID != nil, !isSaved {
+                if tab.id == showing, planned == nil { tab.savedID = nil } else { closed.append(tab); continue }
+            }
+            let hasSpace = spaces.contains { $0.id == tab.spaceID }
+            if !hasSpace || (planned != nil && !isSaved && ["http", "https"].contains(tab.url?.scheme ?? "")) { closed.append(tab) } else { kept.append(tab) }
+        }
+        for (space, tabs) in planned ?? [:] {
+            for tab in tabs {
+                tab.browser = self
+                tab.spaceID = space
+                // It was the pinned tab or favourite of this ID.
+                tab.savedID = tab.savedID.flatMap { self.place(of: $0) == nil ? nil : $0 }
+            }
+        }
+        allTabs = kept + spaces.flatMap { planned?[$0.id] ?? [] }
+        for space in spaces where old[space.id].map({ $0.profileID != space.profileID }) == true {
+            for tab in allTabs where tab.spaceID == space.id { tab.unload() }
+        }
+        for tab in closed where !allTabs.contains(where: { $0.id == tab.id }) {
+            tab.loadedWebView?.stopLoading()
+            TabPictures.remove(tab.id)
+        }
+        if let behind = pageBehindTabs, !allTabs.contains(where: { $0 === behind }) { pageBehindTabs = nil }
+        if !spaces.contains(where: { $0.id == spaceID }) { spaceID = spaces[0].id }
+        selections = selections.filter { id, _ in id == Self.incognitoID || spaces.contains { $0.id == id } }
+        if let id = selectedID, !self.tabs.contains(where: { $0.id == id }) {
+            // The same page under another ID, perhaps.
+            selectedID = self.tabs.max { $0.lastActive < $1.lastActive }?.id
+        }
+        saveSpaces()
+        sessionChanged()
+        tabSwitcher?.tabsChanged()
+        tabSwitcher?.spaceEdited()
+    }
+
     // MARK: Profiles
 
     func profileID(of tab: WebTab) -> UUID {
@@ -674,6 +776,7 @@ final class Browser {
         profiles.removeAll { $0.id == profile.id }
         saveSpaces()
         HistoryStore.shared.clear(profileID: profile.id)
+        Sync.profileDeleted(profile.id)
         try? await WKWebsiteDataStore.remove(forIdentifier: profile.id)
     }
 
@@ -840,8 +943,9 @@ final class Browser {
     }
 
     /// Opens a page from a list (the history, say), in a new tab, on screen whatever was.
-    func showPage(_ url: URL) {
-        let tab = newTab(url: url, select: false)
+    func showPage(_ url: URL) { showPage(newTab(url: url, select: false)) }
+
+    func showPage(_ tab: WebTab) {
         if showsTabs, let tabSwitcher { tabSwitcher.close(to: tab) } else { switchTo(tab) }
     }
 

@@ -1,6 +1,13 @@
 import SwiftUI
 import WebKit
 
+/// The pages of Settings.
+enum SettingsPage: Hashable {
+    case loading, searchEngine, blocking, websites, connections, history, clearData, sync
+    /// The open tabs of another device.
+    case device(String)
+}
+
 /// Tuff's settings: a list, as iOS's own are, with a page for each thing that needs more room.
 struct SettingsView: View {
     @Environment(Browser.self) private var browser
@@ -8,7 +15,7 @@ struct SettingsView: View {
 
     var body: some View {
         @Bindable var settings = browser.settings
-        NavigationStack {
+        NavigationStack(path: Bindable(browser).settingsPath) {
             List {
                 Section {
                     Picker("Appearance", selection: $settings.appearance) {
@@ -17,12 +24,17 @@ struct SettingsView: View {
                     Picker("Bars", selection: $settings.barStyle) {
                         ForEach(BarStyle.allCases) { Text($0.title).tag($0) }
                     }
-                    NavigationLink { LoadingSettings(settings: settings).environment(browser) } label: {
+                    NavigationLink(value: SettingsPage.loading) {
                         LabeledContent("While Pages Load", value: settings.loadingBackdrop.title)
                     }
                 } header: { Text("Look") } footer: { Text(settings.barStyle.summary) }
+                Section {
+                    NavigationLink(value: SettingsPage.sync) {
+                        LabeledContent("Sync", value: Sync.isSignedIn ? "On" : "Off")
+                    }
+                }
                 Section("Search") {
-                    NavigationLink { SearchEngineSettings(settings: settings) } label: {
+                    NavigationLink(value: SettingsPage.searchEngine) {
                         LabeledContent("Search Engine", value: settings.searchEngine.label)
                     }
                     Toggle("Search Suggestions", isOn: $settings.searchSuggestions)
@@ -38,24 +50,41 @@ struct SettingsView: View {
                 Section("Privacy") {
                     Toggle("Block Ads", isOn: $settings.blockAds)
                     Toggle("Block Trackers", isOn: $settings.blockTrackers)
-                    NavigationLink("More Blocking") { BlockingSettings(settings: settings) }
-                    NavigationLink("Websites") { WebsiteSettings() }
-                    NavigationLink("Connections and Links") { ConnectionSettings(settings: settings) }
+                    NavigationLink("More Blocking", value: SettingsPage.blocking)
+                    NavigationLink("Websites", value: SettingsPage.websites)
+                    NavigationLink("Connections and Links", value: SettingsPage.connections)
                 }
                 Section("History") {
                     Toggle("Save History", isOn: $settings.saveHistory)
-                    NavigationLink("History") { HistoryView(done: { dismiss() }) }
-                    NavigationLink("Clear Browsing Data") { ClearDataView() }
+                    NavigationLink("History", value: SettingsPage.history)
+                    NavigationLink("Clear Browsing Data", value: SettingsPage.clearData)
                 }
                 Section {
                     LabeledContent("Version", value: Self.version)
                 }
             }
+            .navigationDestination(for: SettingsPage.self) { page($0).environment(browser) }
             .navigationTitle("Settings")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) { Button("Done", role: .confirm) { dismiss() } }
             }
+        }
+    }
+
+    @ViewBuilder
+    private func page(_ page: SettingsPage) -> some View {
+        let settings = browser.settings
+        switch page {
+        case .loading: LoadingSettings(settings: settings)
+        case .searchEngine: SearchEngineSettings(settings: settings)
+        case .blocking: BlockingSettings(settings: settings)
+        case .websites: WebsiteSettings()
+        case .connections: ConnectionSettings(settings: settings)
+        case .history: HistoryView(done: { dismiss() })
+        case .clearData: ClearDataView()
+        case .sync: SyncSettings()
+        case .device(let id): DeviceTabs(id: id, done: { dismiss() })
         }
     }
 

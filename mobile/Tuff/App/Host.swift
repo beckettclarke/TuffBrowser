@@ -38,7 +38,11 @@ enum DataFileNotices {
 
     static func damaged(_ item: BackupItem, dropped: Int, resync: Bool) {
         log.error("\(item.rawValue, privacy: .public): \(dropped) entries couldn’t be read")
-        onMain { DataNotices.damaged(item) }
+        onMain {
+            // Its next sync brings back what's missing, instead of deleting it everywhere.
+            if resync { Sync.localDataUnreadable(item) }
+            DataNotices.damaged(item)
+        }
     }
 
     static func saveFailed(_ item: BackupItem, error: Error, retry: (@MainActor () -> Void)?) {

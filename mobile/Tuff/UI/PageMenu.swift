@@ -29,9 +29,31 @@ struct PageMenuBody: View {
             ActionTile(title: "Translate", symbol: "translate")
             PinTile(tab: tab)
             if let url = tab.url {
-                ShareLink(item: url) { TileLabel(title: "Share", symbol: "square.and.arrow.up") }
+                share(url, title: tab.displayTitle)
                     .buttonStyle(PressScale())
             }
+        }
+    }
+
+    /// With other devices to send the page to, sharing is one choice of a few.
+    @ViewBuilder
+    private func share(_ url: URL, title: String) -> some View {
+        let label = TileLabel(title: "Share", symbol: "square.and.arrow.up"), targets = Sync.sendTargets
+        if targets.isEmpty {
+            ShareLink(item: url) { label }
+        } else {
+            Menu {
+                ShareLink(item: url) { Label("Share…", systemImage: "square.and.arrow.up") }
+                Section("Send to") {
+                    ForEach(targets) { target in
+                        Button(target.name, systemImage: target.symbol) {
+                            Haptics.tap()
+                            browser.closePanel()
+                            Sync.send(url, title: title, to: target)
+                        }
+                    }
+                }
+            } label: { label }
         }
     }
 
