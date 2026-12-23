@@ -4,6 +4,10 @@ import WebKit
 /// The pages of Settings.
 enum SettingsPage: Hashable {
     case loading, searchEngine, blocking, websites, connections, history, clearData, sync
+    /// A folder of bookmarks, or those not in one.
+    case bookmarks(UUID?)
+    /// A bookmark or folder, to change.
+    case bookmark(UUID)
     /// The open tabs of another device.
     case device(String)
 }
@@ -28,6 +32,10 @@ struct SettingsView: View {
                         LabeledContent("While Pages Load", value: settings.loadingBackdrop.title)
                     }
                 } header: { Text("Look") } footer: { Text(settings.barStyle.summary) }
+                Section {
+                    NavigationLink("Bookmarks", value: SettingsPage.bookmarks(nil))
+                    NavigationLink("History", value: SettingsPage.history)
+                }
                 Section {
                     NavigationLink(value: SettingsPage.sync) {
                         LabeledContent("Sync", value: Sync.isSignedIn ? "On" : "Off")
@@ -56,14 +64,17 @@ struct SettingsView: View {
                 }
                 Section("History") {
                     Toggle("Save History", isOn: $settings.saveHistory)
-                    NavigationLink("History", value: SettingsPage.history)
                     NavigationLink("Clear Browsing Data", value: SettingsPage.clearData)
                 }
                 Section {
                     LabeledContent("Version", value: Self.version)
                 }
             }
-            .navigationDestination(for: SettingsPage.self) { page($0).environment(browser) }
+            .navigationDestination(for: SettingsPage.self) { destination in
+                page(destination).environment(browser).toolbar {
+                    ToolbarItem(placement: .confirmationAction) { Button("Done", role: .confirm) { dismiss() } }
+                }
+            }
             .navigationTitle("Settings")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -84,6 +95,8 @@ struct SettingsView: View {
         case .history: HistoryView(done: { dismiss() })
         case .clearData: ClearDataView()
         case .sync: SyncSettings()
+        case .bookmarks(let folder): BookmarksView(folder: folder, done: { dismiss() })
+        case .bookmark(let id): BookmarkEditor(id: id)
         case .device(let id): DeviceTabs(id: id, done: { dismiss() })
         }
     }

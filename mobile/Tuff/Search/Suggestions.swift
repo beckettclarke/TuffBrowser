@@ -10,6 +10,7 @@ struct Suggestion: Identifiable, Equatable {
         case search
         /// A page from history.
         case page(URL)
+        case bookmark(URL)
         /// A tab that's already open.
         case tab(UUID, URL)
     }
@@ -24,7 +25,7 @@ struct Suggestion: Identifiable, Equatable {
         switch kind {
         case .typed: "typed"
         case .search: "s:" + text
-        case .page(let url): "p:" + url.absoluteString
+        case .page(let url), .bookmark(let url): "p:" + url.absoluteString
         case .tab(let id, _): "t:" + id.uuidString
         }
     }
@@ -80,8 +81,11 @@ final class SuggestionList {
             return Suggestion(kind: .tab(tab.id, url), text: tab.displayTitle, detail: url.displayHost)
         }
         let openURLs = Set(browser.tabs.compactMap(\.url))
+        let bookmarks = BookmarkStore.shared.search(typed, limit: 2, profile: browser.space.profileID)
+            .compactMap { bookmark in bookmark.url.map { Suggestion(kind: .bookmark($0), text: bookmark.displayTitle, detail: $0.displayHost) } }
+        let bookmarked = Set(bookmarks.map(\.id))
         let pages = HistoryStore.shared.search(typed, limit: 4, profileID: browser.space.profileID)
-            .filter { !openURLs.contains($0.url) }
+            .filter { !openURLs.contains($0.url) && !bookmarked.contains("p:" + $0.url.absoluteString) }
             .map { Suggestion(kind: .page($0.url), text: $0.title.isEmpty ? $0.url.displayHost : $0.title,
                               detail: $0.url.displayHost) }
         // A visited site whose name starts with what's typed goes first: "yout" → YouTube.
@@ -89,7 +93,7 @@ final class SuggestionList {
             guard case .page(let url) = suggestion.kind else { return false }
             return url.displayHost.lowercased().hasPrefix(lower)
         }
-        return (Array(tabs.prefix(2)) + top, Array(pages.dropFirst(top.count).prefix(3)))
+        return (Array(tabs.prefix(2)) + top, bookmarks + pages.dropFirst(top.count).prefix(3))
     }
 
     private func recent(browser: Browser) -> [Suggestion] {

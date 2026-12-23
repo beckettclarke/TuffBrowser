@@ -222,7 +222,7 @@ struct SuggestionArea: View {
         Haptics.tap()
         switch suggestion.kind {
         case .search, .typed: browser.submit(suggestion.text, mode: model.mode)
-        case .page(let url): browser.open(url)
+        case .page(let url), .bookmark(let url): browser.open(url)
         case .tab(let id, _):
             if let tab = browser.tabs.first(where: { $0.id == id }) { browser.switchTo(tab) }
         }
@@ -311,6 +311,11 @@ private struct SuggestionRows: View {
                     .font(.system(size: 14, weight: .medium))
                     .foregroundStyle(PanelInk.typed)
                     .accessibilityLabel("Open tab")
+            } else if case .bookmark = item.kind {
+                Image(systemName: "bookmark.fill")
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(PanelInk.typed)
+                    .accessibilityLabel("Bookmark")
             }
         }
         .padding(.leading, 19)
@@ -336,7 +341,7 @@ private struct SuggestionRows: View {
             Image(systemName: "magnifyingglass")
                 .font(.system(size: 18, weight: .semibold))
                 .foregroundStyle(PanelInk.icon)
-        case .page(let url):
+        case .page(let url), .bookmark(let url):
             SiteIcon(url: url, size: 20)
         case .tab(_, let url):
             SiteIcon(url: url, size: 20, icons: browser.isIncognito ? .incognito : .shared)

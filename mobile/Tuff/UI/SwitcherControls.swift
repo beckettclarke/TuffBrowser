@@ -39,16 +39,20 @@ struct SwitcherControls: View {
 
     private var buttons: some View {
         HStack(spacing: 0) {
-            Button {
-                Haptics.tap()
-                browser.showsSettings = true
+            Menu {
+                Button("Settings", systemImage: "gearshape") { browser.showsSettings = true }
+                Section {
+                    Button("Archived Tabs", systemImage: "archivebox") { browser.showsArchive = true }
+                    Button("History", systemImage: "clock") { browser.openSettings(to: .history) }
+                    Button("Bookmarks", systemImage: "bookmark") { browser.openSettings(to: .bookmarks(nil)) }
+                }
             } label: {
-                Image(systemName: "gearshape")
+                Image(systemName: "ellipsis")
                     .font(.system(size: 17, weight: .semibold))
                     .frame(width: 40, height: 40)
                     .barControl(in: Circle())
             }
-            .accessibilityLabel("Settings")
+            .accessibilityLabel("More")
             .frame(maxWidth: .infinity, alignment: .leading)
             Button {
                 Haptics.tap()

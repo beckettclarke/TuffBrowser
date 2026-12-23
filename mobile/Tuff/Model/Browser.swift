@@ -247,6 +247,7 @@ final class Browser {
         saveSession(withHistories: true)
         SiteOptions.shared.save()
         HistoryStore.shared.saveNow()
+        BookmarkStore.shared.saveNow()
     }
 
     /// The app is being left, maybe for good: the showing page's picture is taken as it is now. iOS is asked
@@ -373,9 +374,21 @@ final class Browser {
         }
     }
 
-    func openSettings(to page: SettingsPage) {
-        settingsPath = [page]
+    func openSettings(to pages: SettingsPage...) {
+        settingsPath = pages
         showsSettings = true
+    }
+
+    // MARK: Bookmarks
+
+    func bookmark(of tab: WebTab) -> Bookmark? {
+        tab.url.flatMap { BookmarkStore.shared.bookmark(for: $0, profile: space.profileID) }
+    }
+
+    func addBookmark(of tab: WebTab) {
+        guard let url = tab.url, bookmark(of: tab) == nil else { return }
+        BookmarkStore.shared.add(url: url, title: tab.displayTitle, profile: space.profileID)
+        tell("bookmark.fill", "Bookmarked")
     }
 
     // MARK: Pinned tabs and favourites
@@ -776,6 +789,8 @@ final class Browser {
         profiles.removeAll { $0.id == profile.id }
         saveSpaces()
         HistoryStore.shared.clear(profileID: profile.id)
+        // Its bookmarks aren't lost with it.
+        BookmarkStore.shared.moveAll(from: profile.id, to: settings.profileID)
         Sync.profileDeleted(profile.id)
         try? await WKWebsiteDataStore.remove(forIdentifier: profile.id)
     }

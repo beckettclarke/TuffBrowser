@@ -219,6 +219,18 @@ private struct PinTile: View {
             if place != .favourites {
                 Button("Add to Favourites", systemImage: "star") { save(in: .favourites) }
             }
+            if let bookmark = browser.bookmark(of: tab) {
+                Button("Edit Bookmark…", systemImage: "bookmark.fill") {
+                    browser.closePanel()
+                    browser.openSettings(to: .bookmarks(BookmarkStore.shared.location(of: bookmark.id, profile: browser.space.profileID)?.folder), .bookmark(bookmark.id))
+                }
+            } else {
+                Button("Add Bookmark", systemImage: "bookmark") {
+                    Haptics.success()
+                    browser.closePanel()
+                    browser.addBookmark(of: tab)
+                }
+            }
             if let place, let id = tab.savedID {
                 Button(place == .pinned ? "Unpin" : "Remove from Favourites", systemImage: place == .pinned ? "pin.slash" : "star.slash") {
                     Haptics.thud()
