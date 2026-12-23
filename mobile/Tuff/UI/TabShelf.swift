@@ -21,7 +21,7 @@ struct TabShelf: View {
             }
             if !favourites.isEmpty {
                 section("Favourites") {
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: inSidebar ? 54 : 74), spacing: inSidebar ? 6 : 10)], spacing: inSidebar ? 6 : 10) {
+                    LazyVGrid(columns: columns(for: favourites.count), spacing: inSidebar ? 6 : 10) {
                         ForEach(favourites) { FavouriteTile(site: $0) }
                     }
                 }
@@ -41,6 +41,12 @@ struct TabShelf: View {
         .id(browser.spaceID)
         .transition(.opacity)
         .animation(.easeOut(duration: 0.2), value: browser.spaceID)
+    }
+
+    /// In the sidebar as many as make even rows, as on the desktop: six are three and three, not four and two.
+    private func columns(for count: Int) -> [GridItem] {
+        guard inSidebar else { return [GridItem(.adaptive(minimum: 74), spacing: 10)] }
+        return Array(repeating: GridItem(.flexible(), spacing: 6), count: count <= 4 ? max(count, 1) : min(4, (count + 1) / 2))
     }
 
     private var empty: some View {
