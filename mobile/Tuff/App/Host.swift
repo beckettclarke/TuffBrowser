@@ -69,7 +69,7 @@ private enum DataNotices {
         guard first else { return }
         Task {
             try? await Task.sleep(for: .seconds(1.5))
-            let names = BackupItem.allCases.filter(damaged.contains).map(\.label)
+            let names = BackupItem.allCases.filter(damaged.contains).map(\.title)
             damaged = []
             await PromptPresenter.present(Prompt(
                 symbol: "exclamationmark.triangle.fill", symbolColor: .orange, title: "Some data couldn’t be read",
@@ -83,7 +83,7 @@ private enum DataNotices {
         let full = (error as NSError).code == NSFileWriteOutOfSpaceError
         Task {
             let again = await PromptPresenter.present(Prompt(
-                symbol: "externaldrive.badge.exclamationmark", symbolColor: .orange, title: "\(item.label) couldn’t be saved",
+                symbol: "externaldrive.badge.exclamationmark", symbolColor: .orange, title: "\(item.title) couldn’t be saved",
                 message: full ? "This device is out of storage. Free some up, or your changes are lost when Tuff closes."
                     : "\(error.localizedDescription) Your changes are lost when Tuff closes if they can’t be saved.",
                 confirmTitle: retry == nil ? "OK" : "Try Again", cancelTitle: retry == nil ? nil : "Later"))
