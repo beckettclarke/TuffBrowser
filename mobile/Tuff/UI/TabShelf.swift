@@ -131,10 +131,9 @@ private struct SavedSiteActions: ViewModifier {
     @ViewBuilder
     private var menu: some View {
         if let tab {
-            if tab.url != site.url {
+            if browser.hasLeft(site, in: tab) {
                 Button("Back to \(place == .pinned ? "Pinned Page" : "Favourite")", systemImage: "arrow.uturn.backward") {
-                    tab.load(site.url)
-                    browser.showFromShelf(site)
+                    browser.goBack(to: site, in: tab)
                 }
             }
             Button("Close Tab", systemImage: "minus") { browser.close(tab) }

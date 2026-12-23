@@ -221,19 +221,38 @@ private struct PinnedRow: View {
         let tab = browser.openTab(of: site, in: space.id)
         let shape = RoundedRectangle(cornerRadius: inSidebar ? 12 : 16, style: .continuous)
         let selected = inSidebar && tab != nil && tab?.id == browser.selectedID(in: space.id), height = inSidebar ? TabRow.height : 52
+        let left = tab.flatMap { browser.hasLeft(site, in: $0) ? $0 : nil }
         HStack(spacing: 0) {
+            if let left {
+                // Not on the page it was pinned on: the icon, cut off by a "/", goes back there, as on the desktop.
+                Button {
+                    Haptics.tap()
+                    browser.goBack(to: site, in: left)
+                } label: {
+                    TabIcon(tab: left, size: inSidebar ? 20 : 24)
+                        .padding(.leading, inSidebar ? 10 : 14)
+                        .frame(width: inSidebar ? 40 : 50, height: height, alignment: .leading)
+                        .overlay(alignment: .trailing) { Text("/").font(.system(size: inSidebar ? 16 : 18)).opacity(0.35) }
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(PressScale())
+                .help("Back to Pinned Page")
+                .accessibilityLabel("Back to Pinned Page")
+            }
             Button {
                 Haptics.tap()
                 browser.showFromShelf(site)
             } label: {
                 HStack(spacing: inSidebar ? 11 : 13) {
-                    SiteIcon(url: site.url, size: inSidebar ? 20 : 24)
-                    Text(site.displayTitle)
+                    if left == nil {
+                        if let tab { TabIcon(tab: tab, size: inSidebar ? 20 : 24) } else { SiteIcon(url: site.url, size: inSidebar ? 20 : 24) }
+                    }
+                    Text(site.name ?? left?.displayTitle ?? site.displayTitle)
                         .font(.system(size: inSidebar ? 15 : 17, weight: .medium))
                         .lineLimit(1)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .padding(.leading, inSidebar ? 10 : 14)
+                .padding(.leading, left != nil ? 6 : inSidebar ? 10 : 14)
                 .frame(height: height)
                 .contentShape(Rectangle())
             }

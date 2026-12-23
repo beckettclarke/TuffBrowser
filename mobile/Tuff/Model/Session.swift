@@ -13,6 +13,8 @@ struct SessionFile: Codable, Equatable {
         var space: UUID?
         /// The pinned tab or favourite it's the open tab of.
         var saved: UUID?
+        /// `WebTab.savedLanding`.
+        var landing: URL?
     }
 
     var tabs: [TabRecord]

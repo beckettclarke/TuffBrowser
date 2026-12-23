@@ -208,6 +208,7 @@ final class Browser {
             tab.spaceID = record.space.flatMap { id in spaces.contains { $0.id == id } ? id : nil } ?? spaces[0].id
             // Its pinned tab is gone: an ordinary tab.
             tab.savedID = record.saved.flatMap { id in site(id) == nil ? nil : id }
+            if tab.savedID != nil { tab.savedLanding = record.landing }
             return tab
         }
         selections = session.selections ?? [:]
@@ -227,7 +228,7 @@ final class Browser {
         var left = selections
         left[Self.incognitoID] = nil
         return SessionFile(tabs: keptTabs.map { .init(id: $0.id, url: $0.url, title: $0.title, lastActive: $0.lastActive,
-                                              topColor: $0.topColor.map(PageColor.hex), space: $0.spaceID, saved: $0.savedID) },
+                                              topColor: $0.topColor.map(PageColor.hex), space: $0.spaceID, saved: $0.savedID, landing: $0.savedLanding) },
                     selected: isIncognito ? left[spaceID] : selectedID, space: spaceID, selections: left,
                     splits: splits.filter { split in self.split(of: split.leading) == split && !allTabs.contains { $0.isPrivate && split.contains($0.id) } })
     }
@@ -559,11 +560,27 @@ final class Browser {
         selectedID(in: space).flatMap { id in allTabs.first { $0.id == id }?.savedID }
     }
 
+    /// The pinned tab or favourite a tab is the open one of.
+    func site(of tab: WebTab) -> SavedSite? { tab.savedID.flatMap(site) }
+
+    /// Whether a pinned tab's page isn't the one it was pinned on any more.
+    func hasLeft(_ site: SavedSite, in tab: WebTab) -> Bool {
+        guard let url = tab.url, !tab.openingSaved else { return false }
+        return !url.isSamePage(as: site.url) && tab.savedLanding?.isSamePage(as: url) != true
+    }
+
+    /// Takes it back to that page.
+    func goBack(to site: SavedSite, in tab: WebTab) {
+        tab.load(site.url)
+        showPage(tab)
+    }
+
     /// The site's open tab, or a new one on its page. Not shown yet.
     func tab(for site: SavedSite) -> WebTab {
         if let tab = openTab(of: site) { return tab }
         let tab = WebTab(url: site.url, title: site.title)
         tab.savedID = site.id
+        tab.openingSaved = true
         insert(tab, select: false)
         return tab
     }

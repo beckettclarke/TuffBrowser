@@ -38,7 +38,12 @@ final class WebTab: Identifiable {
     /// What the user chose for its site.
     var siteOptions: SiteOptions { isPrivate ? browser?.privateOptions ?? .shared : .shared }
     /// The pinned tab or favourite this is the open tab of; nil for an ordinary tab, which is a card in the tab view.
-    var savedID: UUID?
+    var savedID: UUID? { didSet { if savedID != oldValue { savedLanding = nil } } }
+    /// Where opening its pinned page last ended up, when the site sent it on (a sign-in, an added `/edit`). That's
+    /// still being on the page.
+    var savedLanding: URL?
+    /// The pinned page is what's being opened.
+    @ObservationIgnored var openingSaved = false
     /// Only looked at from a link's menu: no tab yet, and not in the history.
     var isPreview = false
 
@@ -172,6 +177,7 @@ final class WebTab: Identifiable {
 
     func load(_ url: URL) {
         failure = nil
+        openingSaved = browser?.site(of: self)?.url.isSamePage(as: url) == true
         if let loadedWebView {
             loadedWebView.load(URLRequest(url: url))
         } else {
@@ -438,6 +444,10 @@ final class WebTab: Identifiable {
 
     fileprivate func finished(_ view: WKWebView) {
         awaitingFirstPaint = false
+        if openingSaved {
+            openingSaved = false
+            if let url = view.url, let site = browser?.site(of: self), !url.isSamePage(as: site.url) { savedLanding = url }
+        }
         view.scrollView.refreshControl?.endRefreshing()
         favicons.learn(from: view)
         sampleTopColor()
@@ -456,6 +466,7 @@ final class WebTab: Identifiable {
         if error.domain == NSURLErrorDomain && error.code == NSURLErrorCancelled { return }
         // A download or a page WebKit hands elsewhere ("frame load interrupted").
         if error.domain == "WebKitErrorDomain" && error.code == 102 { return }
+        openingSaved = false
         if let insecure = upgradingURL, !HTTPSUpgrade.isUnreachable(error) {
             failure = LoadProblem(message: "\(insecure.displayHost) has no secure version. If you continue, anyone on your network could see or change what you send to it, such as passwords or card numbers.",
                                   url: insecure,
@@ -536,6 +547,8 @@ private final class WebTabHandler: NSObject, WKNavigationDelegate, WKUIDelegate 
         }
         // A new window: the page it opens comes through here again, as that tab's own.
         guard action.targetFrame != nil else { return (.allow, preferences) }
+        // The user goes on before their pinned page has finished: what comes next isn't where it led.
+        if action.navigationType != .other { tab?.openingSaved = false }
         // The end of signing in to a Mozilla account: an address only Tuff knows what to do with.
         if let tab, SyncManager.shared.handleRedirect(url, tab: tab.id) { return (.cancel, preferences) }
         let settings = AppSettings.shared

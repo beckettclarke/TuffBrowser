@@ -171,6 +171,22 @@ final class SpacesTests: XCTestCase {
         XCTAssertEqual(browser.pinned[1].displayTitle, "Bee")
     }
 
+    func testLeavingAPinnedPageShows() throws {
+        let browser = makeBrowser()
+        browser.save(browser.newTab(url: URL(string: "https://a.example/start")), in: .pinned)
+        let site = browser.pinned[0], tab = try XCTUnwrap(browser.openTab(of: site))
+        tab.load(URL(string: "http://www.a.example/start/#top")!)
+        XCTAssertFalse(browser.hasLeft(site, in: tab))
+        tab.load(URL(string: "https://a.example/other")!)
+        XCTAssertTrue(browser.hasLeft(site, in: tab))
+        // Where the site itself sends it is home too, and still is next time.
+        tab.savedLanding = tab.url
+        XCTAssertFalse(browser.hasLeft(site, in: tab))
+        XCTAssertEqual(browser.sessionFile.tabs.first?.landing, tab.url)
+        browser.unsave(site.id)
+        XCTAssertNil(tab.savedLanding)
+    }
+
     func testFoldersAreMovedAbout() throws {
         let browser = makeBrowser()
         for name in ["a", "b"] { browser.save(browser.newTab(url: URL(string: "https://\(name).example")), in: .pinned) }
