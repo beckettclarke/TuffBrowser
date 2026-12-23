@@ -3,7 +3,7 @@ import WebKit
 
 /// The pages of Settings.
 enum SettingsPage: Hashable {
-    case loading, searchEngine, blocking, websites, connections, history, clearData, sync, downloads
+    case appearance, loading, search, tabs, blocking, websites, connections, browsingData, history, sync, downloads
     /// A folder of bookmarks, or those not in one.
     case bookmarks(UUID?)
     /// A bookmark or folder, to change.
@@ -17,84 +17,38 @@ enum SettingsPage: Hashable {
     case device(String)
 }
 
-/// Tuff's settings: a list, as iOS's own are, with a page for each thing that needs more room.
+/// Tuff's settings: a short list of pages, as iOS's own are. The switches themselves are on the pages, never here.
 struct SettingsView: View {
     @Environment(Browser.self) private var browser
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        @Bindable var settings = browser.settings
+        let settings = browser.settings
         NavigationStack(path: Bindable(browser).settingsPath) {
             List {
                 Section {
-                    Picker("Appearance", selection: $settings.appearance) {
-                        ForEach(Appearance.allCases) { Text($0.title).tag($0) }
-                    }
-                    Picker("Bars", selection: $settings.barStyle) {
-                        ForEach(BarStyle.allCases) { Text($0.title).tag($0) }
-                    }
-                    NavigationLink(value: SettingsPage.loading) {
-                        LabeledContent("While Pages Load", value: settings.loadingBackdrop.title)
-                    }
-                    // Where a window can be wide enough.
-                    if UIDevice.current.userInterfaceIdiom == .pad {
-                        Picker("Tabs", selection: $settings.tabLayout) {
-                            ForEach(TabLayout.allCases) { Text($0.title).tag($0) }
-                        }
-                        if settings.tabLayout == .horizontal { Toggle("Bookmarks Bar", isOn: $settings.showsBookmarksBar) }
-                    }
-                } header: { Text("Look") } footer: { Text(settings.barStyle.summary) }
-                Section {
-                    NavigationLink("Bookmarks", value: SettingsPage.bookmarks(nil))
-                    NavigationLink("History", value: SettingsPage.history)
-                    NavigationLink("Downloads", value: SettingsPage.downloads)
-                    NavigationLink("Passwords", value: SettingsPage.passwords)
-                    NavigationLink("Addresses and Cards", value: SettingsPage.forms)
+                    link(.sync, "Sync", "arrow.triangle.2.circlepath", .blue, value: Sync.isSignedIn ? "On" : "Off")
+                }
+                Section("Saved in Tuff") {
+                    link(.bookmarks(nil), "Bookmarks", "bookmark.fill", .orange)
+                    link(.history, "History", "clock.fill", .indigo)
+                    link(.downloads, "Downloads", "arrow.down", .blue)
+                    link(.passwords, "Passwords", "key.fill", .gray)
+                    link(.forms, "Addresses and Cards", "creditcard.fill", .green)
+                }
+                Section("Browsing") {
+                    link(.appearance, "Appearance", "paintbrush.fill", .pink)
+                    link(.search, "Search", "magnifyingglass", .gray, value: settings.searchEngine == .custom ? "Custom" : settings.searchEngine.label)
+                    link(.tabs, "Tabs and Pages", "square.on.square", .teal)
                 }
                 Section {
-                    NavigationLink(value: SettingsPage.sync) {
-                        LabeledContent("Sync", value: Sync.isSignedIn ? "On" : "Off")
-                    }
-                }
-                Section("Search") {
-                    NavigationLink(value: SettingsPage.searchEngine) {
-                        LabeledContent("Search Engine", value: settings.searchEngine.label)
-                    }
-                    Toggle("Search Suggestions", isOn: $settings.searchSuggestions)
-                    Toggle("Bangs", isOn: $settings.bangs)
-                } footer: {
-                    Text("Bangs search a site directly: “!yt cats” goes to YouTube.")
-                }
-                Section("Tabs") {
-                    Picker("Archive Tabs After", selection: $settings.archiveAfterHours) {
-                        ForEach(AppSettings.archiveChoices, id: \.self) { Text(ArchiveView.label($0)).tag($0) }
-                    }
-                }
-                Section {
-                    Toggle("Picture in Picture", isOn: $settings.autoPictureInPicture)
-                } header: { Text("Video") } footer: {
-                    Text("A video playing with sound keeps playing in a floating window when you go to another tab or the Home Screen, and goes back when you return.")
-                }
-                Section {
-                    Picker("New Languages", selection: $settings.translationFallback) {
-                        ForEach(TranslationFallback.allCases, id: \.self) { Text($0.label).tag($0) }
-                    }
-                } header: { Text("Translation") } footer: {
-                    Text("Pages are translated on your device once a language has been downloaded. Google Translate needs no download, but is sent the page’s text.")
-                }
-                Section("Privacy") {
-                    Toggle("Block Ads", isOn: $settings.blockAds)
-                    Toggle("Block Trackers", isOn: $settings.blockTrackers)
-                    NavigationLink("More Blocking", value: SettingsPage.blocking)
-                    NavigationLink("Websites", value: SettingsPage.websites)
-                    NavigationLink("Connections and Links", value: SettingsPage.connections)
-                }
-                Section("History") {
-                    Toggle("Save History", isOn: $settings.saveHistory)
-                    NavigationLink("Clear Browsing Data", value: SettingsPage.clearData)
-                }
-                Section {
-                    LabeledContent("Version", value: Self.version)
+                    link(.blocking, "Ads and Trackers", "shield.lefthalf.filled", .red,
+                         value: settings.blockAds && settings.blockTrackers ? "Blocked" : settings.blockAds || settings.blockTrackers ? "Partly Blocked" : "Allowed")
+                    link(.connections, "Connections and Links", "lock.fill", .blue)
+                    link(.websites, "Websites", "globe", .indigo)
+                    link(.browsingData, "Browsing Data", "trash.fill", .gray)
+                } header: { Text("Privacy") } footer: {
+                    Text("Tuff \(Self.version)").frame(maxWidth: .infinity).padding(.top, 20)
                 }
             }
             .navigationDestination(for: SettingsPage.self) { destination in
@@ -110,17 +64,29 @@ struct SettingsView: View {
         }
     }
 
+    private func link(_ page: SettingsPage, _ title: String, _ symbol: String, _ color: Color, value: String? = nil) -> some View {
+        NavigationLink(value: page) {
+            LabeledContent {
+                if let value { Text(value) }
+            } label: {
+                Label { Text(title) } icon: { SettingsIcon(symbol: symbol, color: color) }
+            }
+        }
+    }
+
     @ViewBuilder
     private func page(_ page: SettingsPage) -> some View {
         let settings = browser.settings
         switch page {
+        case .appearance: AppearanceSettings(settings: settings)
         case .loading: LoadingSettings(settings: settings)
-        case .searchEngine: SearchEngineSettings(settings: settings)
+        case .search: SearchSettings(settings: settings)
+        case .tabs: TabSettings(settings: settings)
         case .blocking: BlockingSettings(settings: settings)
         case .websites: WebsiteSettings()
         case .connections: ConnectionSettings(settings: settings)
         case .history: HistoryView(done: { dismiss() })
-        case .clearData: ClearDataView()
+        case .browsingData: BrowsingDataSettings(settings: settings)
         case .sync: SyncSettings()
         case .downloads: DownloadsView(settings: settings)
         case .bookmarks(let folder): BookmarksView(folder: folder, done: { dismiss() })
@@ -141,10 +107,81 @@ struct SettingsView: View {
     }
 }
 
-/// A `Section` with both a title and a footer.
-private extension Section where Parent == Text, Content: View, Footer: View {
-    init(_ title: String, @ViewBuilder content: () -> Content, @ViewBuilder footer: () -> Footer) {
-        self.init(content: content, header: { Text(title) }, footer: footer)
+/// A white symbol on a coloured tile, beside a page's name.
+private struct SettingsIcon: View {
+    let symbol: String
+    let color: Color
+    @ScaledMetric(relativeTo: .body) private var side = 29.0
+
+    var body: some View {
+        Image(systemName: symbol)
+            .font(.system(size: side * 0.52, weight: .medium))
+            .foregroundStyle(.white)
+            .frame(width: side, height: side)
+            .background(color.gradient, in: RoundedRectangle(cornerRadius: side * 0.25, style: .continuous))
+            .accessibilityHidden(true)
+    }
+}
+
+private struct AppearanceSettings: View {
+    @Bindable var settings: AppSettings
+
+    var body: some View {
+        List {
+            Section {
+                Picker("Appearance", selection: $settings.appearance) {
+                    ForEach(Appearance.allCases) { Text($0.title).tag($0) }
+                }
+                Picker("Bars", selection: $settings.barStyle) {
+                    ForEach(BarStyle.allCases) { Text($0.title).tag($0) }
+                }
+            } footer: { Text(settings.barStyle.summary) }
+            // Where a window can be wide enough.
+            if UIDevice.current.userInterfaceIdiom == .pad {
+                Section {
+                    Picker("Tabs", selection: $settings.tabLayout) {
+                        ForEach(TabLayout.allCases) { Text($0.title).tag($0) }
+                    }
+                    if settings.tabLayout == .horizontal { Toggle("Bookmarks Bar", isOn: $settings.showsBookmarksBar) }
+                }
+            }
+            Section {
+                NavigationLink(value: SettingsPage.loading) {
+                    LabeledContent("While Pages Load", value: settings.loadingBackdrop.title)
+                }
+            }
+        }
+        .navigationTitle("Appearance")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+/// What happens to tabs left alone, and what Tuff does with the pages in them.
+private struct TabSettings: View {
+    @Bindable var settings: AppSettings
+
+    var body: some View {
+        List {
+            Section("Tabs") {
+                Picker("Archive Tabs After", selection: $settings.archiveAfterHours) {
+                    ForEach(AppSettings.archiveChoices, id: \.self) { Text(ArchiveView.label($0)).tag($0) }
+                }
+            }
+            Section {
+                Toggle("Picture in Picture", isOn: $settings.autoPictureInPicture)
+            } header: { Text("Video") } footer: {
+                Text("A video playing with sound keeps playing in a floating window when you go to another tab or the Home Screen, and goes back when you return.")
+            }
+            Section {
+                Picker("New Languages", selection: $settings.translationFallback) {
+                    ForEach(TranslationFallback.allCases, id: \.self) { Text($0.label).tag($0) }
+                }
+            } header: { Text("Translation") } footer: {
+                Text("Pages are translated on your device once a language has been downloaded. Google Translate needs no download, but is sent the page’s text.")
+            }
+        }
+        .navigationTitle("Tabs and Pages")
+        .navigationBarTitleDisplayMode(.inline)
     }
 }
 
@@ -199,12 +236,12 @@ private struct LoadingSettings: View {
     }
 }
 
-private struct SearchEngineSettings: View {
+private struct SearchSettings: View {
     @Bindable var settings: AppSettings
 
     var body: some View {
         List {
-            Section {
+            Section("Search Engine") {
                 ForEach(SearchEngine.allCases) { engine in
                     Button {
                         Haptics.select()
@@ -235,8 +272,14 @@ private struct SearchEngineSettings: View {
                          : "Enter the address of a search with %s where what you search for goes. Until then, Google is used.")
                 }
             }
+            Section {
+                Toggle("Search Suggestions", isOn: $settings.searchSuggestions)
+                Toggle("Bangs", isOn: $settings.bangs)
+            } footer: {
+                Text("Bangs search a site directly: “!yt cats” goes to YouTube.")
+            }
         }
-        .navigationTitle("Search Engine")
+        .navigationTitle("Search")
         .navigationBarTitleDisplayMode(.inline)
     }
 }
@@ -247,10 +290,15 @@ private struct BlockingSettings: View {
     var body: some View {
         List {
             Section {
+                Toggle("Block Ads", isOn: $settings.blockAds)
+                Toggle("Block Trackers", isOn: $settings.blockTrackers)
+            }
+            Section {
                 Toggle("Hide Cookie Notices", isOn: $settings.hideCookieBanners)
             } footer: {
                 Text("Hides them without answering. The few sites that wait for an answer may not work.")
             }
+            .disabled(!settings.blockAds)
             Section {
                 ForEach(regional, id: \.id) { list in
                     Toggle(isOn: Binding {
@@ -268,9 +316,9 @@ private struct BlockingSettings: View {
             } header: { Text("Sites in Other Languages") } footer: {
                 Text("Extra filters for sites in these languages. Each takes a little time to set up.")
             }
+            .disabled(!settings.blockAds)
         }
-        .disabled(!settings.blockAds)
-        .navigationTitle("More Blocking")
+        .navigationTitle("Ads and Trackers")
         .navigationBarTitleDisplayMode(.inline)
     }
 
@@ -355,8 +403,9 @@ extension SiteOptions.Entry {
     }
 }
 
-/// Deletes history, cookies and stored files, from as far back as the user says.
-private struct ClearDataView: View {
+/// Whether history is kept, and deleting it, cookies and stored files, from as far back as the user says.
+private struct BrowsingDataSettings: View {
+    @Bindable var settings: AppSettings
     @Environment(Browser.self) private var browser
     @Environment(\.dismiss) private var dismiss
     @State private var span = Span.hour
@@ -380,7 +429,8 @@ private struct ClearDataView: View {
 
     var body: some View {
         List {
-            Section {
+            Section { Toggle("Save History", isOn: $settings.saveHistory) }
+            Section("Clear Browsing Data") {
                 Picker("From", selection: $span) { ForEach(Span.allCases) { Text($0.rawValue).tag($0) } }
             }
             Section {
@@ -395,7 +445,7 @@ private struct ClearDataView: View {
                     .disabled(working || !(history || cookies || cache))
             }
         }
-        .navigationTitle("Clear Browsing Data")
+        .navigationTitle("Browsing Data")
         .navigationBarTitleDisplayMode(.inline)
     }
 
