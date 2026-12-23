@@ -75,4 +75,21 @@ final class ProtocolTests: XCTestCase {
         let sent = try JSONSerialization.data(withJSONObject: SidebarJSON.object(sidebar))
         XCTAssertEqual(SidebarJSON.snapshot(try JSONSerialization.jsonObject(with: sent) as! [String: Any]), sidebar)
     }
+
+    func testAnExportedFileIsImported() async throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("bookmarks-\(UUID().uuidString).html")
+        defer { try? FileManager.default.removeItem(at: file) }
+        try """
+        <!DOCTYPE NETSCAPE-Bookmark-file-1>
+        <DL><p><DT><A HREF="https://imported.example/">Imported</A></DL><p>
+        """.write(to: file, atomically: true, encoding: .utf8)
+        let read = try await ask("import.file", ["path": file.path, "profile": profile]) as! [String: Any]
+        XCTAssertEqual((read["counts"] as? [String: Int])?["bookmarks"], 1)
+        let again = try await ask("import.file", ["path": file.path, "profile": profile]) as! [String: Any]
+        XCTAssertEqual((again["counts"] as? [String: Int])?["bookmarks"], 0)
+        let summary = try await ask("import.summary", ["bookmarks": 1, "cookies": 2]) as! [String: Any]
+        XCTAssertEqual(summary["text"] as? String, "Imported 1 bookmark and 2 cookies.")
+        let sources = try await ask("import.sources")
+        XCTAssertNotNil(sources as? [[String: Any]])
+    }
 }

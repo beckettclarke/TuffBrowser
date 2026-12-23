@@ -17,7 +17,7 @@ public sealed partial class SettingsWindow : Window
     [
         ("general", "General", "gearshape.fill"), ("theme", "Appearance", "paintbrush.fill"), ("tabs", "Tabs", "square.on.square"), ("spaces", "Spaces & Profiles", "square.stack.3d.up"),
         ("search", "Search", "magnifyingglass"), ("privacy", "Privacy", "hand.raised.fill"), ("passwords", "Passwords", "key.fill"), ("websites", "Websites", "globe"), ("downloads", "Downloads", "arrow.down.circle.fill"),
-        ("sync", "Sync", "arrow.triangle.2.circlepath"), ("shortcuts", "Shortcuts", "keyboard"), ("advanced", "Advanced", "slider.horizontal.3"), ("about", "About", "info.circle.fill"),
+        ("import", "Import", "square.and.arrow.down.on.square"), ("sync", "Sync", "arrow.triangle.2.circlepath"), ("shortcuts", "Shortcuts", "keyboard"), ("advanced", "Advanced", "slider.horizontal.3"), ("about", "About", "info.circle.fill"),
     ];
 
     private readonly Theme _theme = new();
@@ -31,7 +31,6 @@ public sealed partial class SettingsWindow : Window
     public static void Open(string? section)
     {
         if (s_open is null) { s_open = new SettingsWindow(); s_open.Closed += (_, _) => s_open = null; }
-        // Importing has no page of its own yet.
         s_open.Show(section is null ? s_open._section : s_sections.Any(s => s.Id == section) ? section : "general");
         s_open.Activate();
     }
@@ -106,6 +105,7 @@ public sealed partial class SettingsWindow : Window
             case "passwords": Passwords(); break;
             case "websites": Websites(); break;
             case "downloads": DownloadsPage(); break;
+            case "import": Import(); break;
             case "sync": Sync(); break;
             case "shortcuts": Shortcuts(); break;
             case "advanced": Advanced(); break;
@@ -305,7 +305,7 @@ public sealed partial class SettingsWindow : Window
         var list = new StackPanel { Spacing = 0 };
         var field = Fields.Box(_theme, $"Search {logins.Count} {(logins.Count == 1 ? "password" : "passwords")}", 13, _search);
         field.TextChanged += (_, _) => { _search = field.Text; Fill(); };
-        _page.Children.Add(Views.Columns("*,auto,auto", Fields.Framed(_theme, field), Button("Add…", () => _ = EditPassword(null)).At(left: 8), Button("Import…", () => _ = ImportPasswords()).At(left: 8)));
+        _page.Children.Add(Views.Columns("*,auto,auto", Fields.Framed(_theme, field), Button("Add…", () => _ = EditPassword(null)).At(left: 8), Button("Import…", () => Show("import")).At(left: 8)));
         _page.Children.Add(new Border { Child = list, Background = _theme.Ink(0.05), BorderBrush = _theme.Ink(0.07), BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(12) });
         Fill();
         var never = found["never"]?.AsArray().Select(n => n!.GetValue<string>()).ToList() ?? [];
@@ -369,14 +369,6 @@ public sealed partial class SettingsWindow : Window
             }
         }
         else return;
-        Show("passwords");
-    }
-
-    private async Task ImportPasswords()
-    {
-        if (await Pickers.Open(this, ".csv") is not { } file) return;
-        var count = await App.Core.Try("passwords.importCSV", new() { ["text"] = await File.ReadAllTextAsync(file) });
-        await _prompts.Present(new Prompt { Symbol = "key.fill", Title = $"Imported {count?.ToJsonString() ?? "no"} passwords", Message = "The file still has them in plain text. Delete it once you’ve checked they’re here.", Confirm = "OK", Cancel = null });
         Show("passwords");
     }
 
