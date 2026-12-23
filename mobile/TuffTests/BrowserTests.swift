@@ -3,6 +3,29 @@ import XCTest
 
 @MainActor
 final class BrowserTests: XCTestCase {
+    func testCommands() throws {
+        let browser = Browser()
+        XCTAssertFalse(AppCommand.closeTab.isEnabled(in: browser))
+        let first = browser.newTab(url: URL(string: "https://a.example")), second = browser.newTab(url: URL(string: "https://b.example"))
+        browser.save(second, in: .pinned)
+        XCTAssertEqual(browser.orderedTabs.map(\.id), [second.id, first.id])
+        AppCommand.nextTab.run(in: browser)
+        XCTAssertEqual(browser.selectedID, first.id)
+        AppCommand.nextTab.run(in: browser)
+        XCTAssertEqual(browser.selectedID, second.id)
+        XCTAssertEqual(AppCommand.pin.title(in: browser), "Unpin Tab")
+        AppCommand.pin.run(in: browser)
+        XCTAssertNil(second.savedID)
+        AppCommand.duplicate.run(in: browser)
+        XCTAssertEqual(browser.tabs.count, 3)
+        XCTAssertEqual(browser.selectedTab?.url, second.url)
+        AppCommand.closeTab.run(in: browser)
+        XCTAssertTrue(AppCommand.reopenTab.isEnabled(in: browser))
+        // No two of them on the same keys.
+        let keys = AppCommand.allCases.compactMap(\.item).filter { !$0.input.isEmpty }.map { "\($0.modifiers.rawValue) \($0.input)" }
+        XCTAssertEqual(Set(keys).count, keys.count)
+    }
+
     func testReopeningAClosedTab() {
         let browser = Browser()
         let first = browser.newTab(url: URL(string: "about:blank#1")), second = browser.newTab(url: URL(string: "about:blank#2"))

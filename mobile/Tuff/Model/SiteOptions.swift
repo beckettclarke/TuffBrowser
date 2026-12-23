@@ -59,6 +59,8 @@ final class SiteOptions {
         return value
     }
 
+    func resetZoom(for url: URL?) { update(url) { $0.zoom = nil } }
+
     func setDesktop(_ on: Bool, for url: URL?) {
         update(url) { $0.desktop = on ? true : nil }
     }

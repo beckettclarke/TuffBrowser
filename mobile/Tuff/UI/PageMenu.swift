@@ -223,10 +223,10 @@ private struct PinTile: View {
             if place != .favourites {
                 Button("Add to Favourites", systemImage: "star") { save(in: .favourites) }
             }
-            if let bookmark = browser.bookmark(of: tab) {
+            if browser.bookmark(of: tab) != nil {
                 Button("Edit Bookmark…", systemImage: "bookmark.fill") {
                     browser.closePanel()
-                    browser.openSettings(to: .bookmarks(BookmarkStore.shared.location(of: bookmark.id, profile: browser.space.profileID)?.folder), .bookmark(bookmark.id))
+                    browser.editBookmark(of: tab)
                 }
             } else {
                 Button("Add Bookmark", systemImage: "bookmark") {

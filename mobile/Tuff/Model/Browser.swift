@@ -366,6 +366,25 @@ final class Browser {
         select(tabs[next])
     }
 
+    /// The showing space's tabs as they're listed: open favourites and pinned tabs, then the others.
+    var orderedTabs: [WebTab] { (favourites + pinned).compactMap(openTab(of:)) + openTabs }
+
+    /// The tab before (-1) or after (+1) the showing one in that list, going round at its ends.
+    func selectNext(_ offset: Int) {
+        let tabs = orderedTabs
+        guard !tabs.isEmpty else { return }
+        let index = tabs.firstIndex { $0.id == selectedID } ?? 0
+        showPage(tabs[(index + offset + tabs.count) % tabs.count])
+    }
+
+    /// Opens the same page in another tab, back / forward list and all.
+    func duplicate(_ tab: WebTab) {
+        let copy = WebTab(url: tab.url, title: tab.title, restoring: tab.interactionState)
+        copy.topColor = tab.topColor
+        insert(copy, after: tab, select: false)
+        showPage(copy)
+    }
+
     func close(_ tab: WebTab) {
         guard let index = allTabs.firstIndex(where: { $0.id == tab.id }) else { return }
         remember([tab])
@@ -472,6 +491,12 @@ final class Browser {
         guard let url = tab.url, bookmark(of: tab) == nil else { return }
         BookmarkStore.shared.add(url: url, title: tab.displayTitle, profile: space.profileID)
         tell("bookmark.fill", "Bookmarked")
+    }
+
+    /// Opens the bookmark's own page.
+    func editBookmark(of tab: WebTab) {
+        guard let bookmark = bookmark(of: tab) else { return }
+        openSettings(to: .bookmarks(BookmarkStore.shared.location(of: bookmark.id, profile: space.profileID)?.folder), .bookmark(bookmark.id))
     }
 
     // MARK: Pinned tabs and favourites
