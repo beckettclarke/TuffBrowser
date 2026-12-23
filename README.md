@@ -15,7 +15,7 @@ Built on the WebKit already in macOS: no bundled engine, no third-party framewor
 
 [![Release](https://img.shields.io/github/v/release/beckettclarke/TuffBrowser?style=flat-square&label=release&labelColor=0a0a0a&color=3a3a3a)](https://github.com/beckettclarke/TuffBrowser/releases/latest) ![macOS](https://img.shields.io/badge/macOS-15.4%2B-0a0a0a?style=flat-square&logo=apple&logoColor=white&labelColor=0a0a0a&color=3a3a3a) ![Apple silicon](https://img.shields.io/badge/Apple%20silicon-arm64-0a0a0a?style=flat-square&labelColor=0a0a0a&color=3a3a3a) ![Engine](https://img.shields.io/badge/engine-WebKit-0a0a0a?style=flat-square&logo=safari&logoColor=white&labelColor=0a0a0a&color=3a3a3a) ![Extensions](https://img.shields.io/badge/extensions-Chrome%20%2B%20Firefox-0a0a0a?style=flat-square&labelColor=0a0a0a&color=3a3a3a) ![Swift](https://img.shields.io/badge/Swift-6-0a0a0a?style=flat-square&logo=swift&logoColor=white&labelColor=0a0a0a&color=3a3a3a)
 
-[Download](https://github.com/beckettclarke/TuffBrowser/releases/latest) · [Website](https://tuffbrowser.beckettclarke.ca) · [Features](#features) · [Extensions](#extensions) · [Settings](#settings) · [Build from source](#build-from-source)
+[Download](https://github.com/beckettclarke/TuffBrowser/releases/latest) · [Website](https://gettuff.app) · [Features](#features) · [Extensions](#extensions) · [Settings](#settings) · [Build from source](#build-from-source)
 
 </div>
 
