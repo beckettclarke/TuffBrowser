@@ -90,6 +90,42 @@ final class SpacesTests: XCTestCase {
         XCTAssertEqual(upgraded.selectedID, a.id)
     }
 
+    /// Pins belong to a space, favourites to the profile; their open tabs aren't cards, and closing one leaves it pinned.
+    func testPinnedTabsAndFavourites() throws {
+        let browser = makeBrowser()
+        let a = browser.newTab(url: URL(string: "https://a.example"))
+        let b = browser.newTab(url: URL(string: "https://b.example"))
+        let c = browser.newTab(url: URL(string: "https://c.example"))
+        browser.save(a, in: .pinned)
+        browser.save(b, in: .favourites)
+        XCTAssertEqual(browser.openTabs.map(\.id), [c.id])
+        XCTAssertTrue(browser.recentTabs.isEmpty)
+        let pin = browser.pinned[0], favourite = browser.favourites[0]
+        XCTAssertTrue(browser.tab(for: pin) === a)
+        browser.close(a)
+        XCTAssertEqual(browser.pinned, [pin])
+        XCTAssertEqual(browser.tab(for: pin).url, pin.url, "it opens again")
+
+        let next = makeBrowser()
+        next.restore(from: browser.sessionFile, spaces: SpacesFile(profiles: browser.profiles, spaces: browser.spaces))
+        XCTAssertEqual(next.openTabs.map(\.id), [c.id])
+        XCTAssertNotNil(next.openTab(of: favourite))
+
+        browser.moveSaved(favourite.id, to: .pinned, before: pin.id)
+        XCTAssertEqual(browser.pinned.map(\.id), [favourite.id, pin.id])
+        XCTAssertTrue(browser.favourites.isEmpty)
+        browser.unsave(favourite.id)
+        XCTAssertNil(b.savedID)
+        XCTAssertEqual(browser.openTabs.map(\.id), [b.id, c.id])
+
+        browser.save(c, in: .favourites)
+        _ = addSpace("Same profile", to: browser)
+        XCTAssertEqual(browser.favourites.count, 1)
+        XCTAssertTrue(browser.pinned.isEmpty)
+        _ = addSpace("Other profile", to: browser, profile: "Other")
+        XCTAssertTrue(browser.favourites.isEmpty)
+    }
+
     func testDamagedSpacesAreMadeUsable() {
         let main = UUID()
         let file = SpacesFile(profiles: [], spaces: [Space(name: "Lost", icon: "globe", colorHex: "#111827", profileID: UUID())])

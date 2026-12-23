@@ -513,7 +513,7 @@ extension BarPanelController: UIGestureRecognizerDelegate {
 }
 
 /// A hosting controller, whatever it hosts.
-private protocol SizedByContent {
+protocol SizedByContent {
     func sizeThatFits(in size: CGSize) -> CGSize
 }
 

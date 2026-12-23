@@ -5,8 +5,8 @@ import SwiftUI
 /// because `BarPanelController`, which places and moves them, puts the row in the capsule that grows out
 /// of the bar's + (the search panel's field is the same one).
 ///
-/// Reader, Translate, Pin and the two blocking switches hold their places, dimmed, until the features
-/// behind them are built (steps 3, 4 and 10 of the plan): give a tile or switch an action to turn it on.
+/// Reader, Translate and the two blocking switches hold their places, dimmed, until the features
+/// behind them are built (steps 4 and 10 of the plan): give a tile or switch an action to turn it on.
 struct PageMenuBody: View {
     @Environment(Browser.self) private var browser
 
@@ -27,7 +27,7 @@ struct PageMenuBody: View {
             }
             ActionTile(title: "Reader", symbol: "doc.plaintext")
             ActionTile(title: "Translate", symbol: "translate")
-            ActionTile(title: "Pin", symbol: "pin")
+            PinTile(tab: tab)
             if let url = tab.url {
                 ShareLink(item: url) { TileLabel(title: "Share", symbol: "square.and.arrow.up") }
                     .buttonStyle(PressScale())
@@ -152,6 +152,52 @@ private struct ActionTile: View {
         }
         .buttonStyle(PressScale())
         .modifier(ComingSoon(active: action == nil))
+    }
+}
+
+/// Keeps the page: pinned in this space, or a favourite in all of the profile's. Its tab can go to another space too.
+private struct PinTile: View {
+    @Environment(Browser.self) private var browser
+    let tab: WebTab
+
+    var body: some View {
+        let place = browser.place(of: tab.savedID)
+        Menu {
+            if place != .pinned {
+                Button("Pin to \(browser.space.name)", systemImage: "pin") { save(in: .pinned) }
+            }
+            if place != .favourites {
+                Button("Add to Favourites", systemImage: "star") { save(in: .favourites) }
+            }
+            if let place, let id = tab.savedID {
+                Button(place == .pinned ? "Unpin" : "Remove from Favourites", systemImage: place == .pinned ? "pin.slash" : "star.slash") {
+                    Haptics.thud()
+                    browser.unsave(id)
+                }
+            }
+            if browser.spaces.count > 1 {
+                Menu("Move to Space", systemImage: "square.stack.3d.up") {
+                    ForEach(browser.spaces.filter { $0.id != tab.spaceID }) { space in
+                        Button(space.name, systemImage: space.icon) {
+                            Haptics.success()
+                            browser.move(tab, to: space.id)
+                        }
+                    }
+                }
+            }
+        } label: {
+            switch place {
+            case .pinned: TileLabel(title: "Pinned", symbol: "pin.fill")
+            case .favourites: TileLabel(title: "Favourite", symbol: "star.fill")
+            case nil: TileLabel(title: "Pin", symbol: "pin")
+            }
+        }
+        .buttonStyle(PressScale())
+    }
+
+    private func save(in place: SavedPlace) {
+        Haptics.success()
+        browser.save(tab, in: place)
     }
 }
 

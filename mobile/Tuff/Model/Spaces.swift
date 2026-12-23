@@ -1,5 +1,22 @@
 import UIKit
 
+/// A pinned tab or a favourite: the page it opens on. While it's open, its tab knows it by `WebTab.savedID`.
+struct SavedSite: Codable, Identifiable, Equatable {
+    var id = UUID()
+    var url: URL
+    var title: String
+
+    var displayTitle: String { title.isEmpty ? url.displayHost : title }
+}
+
+/// The two places a page can be kept, above the cards in importance and out of their way (`TabShelf`).
+enum SavedPlace {
+    /// The space's own list.
+    case pinned
+    /// The grid, shared by every space on the same profile.
+    case favourites
+}
+
 /// A group of tabs with a name, an icon and a tint. The tab view shows one space at a time.
 struct Space: Codable, Identifiable, Equatable {
     var id = UUID()
@@ -10,6 +27,8 @@ struct Space: Codable, Identifiable, Equatable {
     var colorHex: String
     /// The profile whose cookies, sign-ins and history its tabs use.
     var profileID: UUID
+    /// The pinned tabs, in order.
+    var pinned: [SavedSite] = []
 
     /// Behind the cards: the space's colour, always dark enough for white text and for a page to stand out.
     var backdrop: UIColor {
@@ -24,6 +43,7 @@ struct Space: Codable, Identifiable, Equatable {
 struct Profile: Codable, Identifiable, Equatable {
     var id = UUID()
     var name: String
+    var favourites: [SavedSite] = []
 }
 
 /// The spaces and profiles, as kept in `spaces.json`. The tabs in them are the session's (`SessionFile`).

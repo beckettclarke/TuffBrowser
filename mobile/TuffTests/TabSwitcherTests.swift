@@ -55,6 +55,40 @@ final class TabSwitcherTests: XCTestCase {
         XCTAssertEqual(browser.refusedTabs, 1)
     }
 
+    /// The page of a pinned tab goes down to the shelf instead of being a card, and comes back up from it.
+    func testAPinnedTabComesFromTheShelf() async throws {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let browser = Browser()
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 402, height: 874)
+        window.rootViewController = UIHostingController(rootView: RootView(onStatusBarChange: { _ in }).environment(browser))
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+        let other = browser.newTab(url: page("Other", "gold"))
+        let pinned = browser.newTab(url: page("Pinned", "pink"))
+        browser.save(pinned, in: .pinned)
+        try await Task.sleep(for: .seconds(0.6))
+        let switcher = try XCTUnwrap(browser.tabSwitcher)
+        browser.showTabs()
+        XCTAssertEqual(switcher.cards.map(\.tab.id), [other.id])
+        XCTAssertFalse(switcher.shelfUp)
+        switcher.close(to: other)
+        try await Task.sleep(for: .seconds(0.8))
+        browser.showTabs()
+        switcher.toggleShelf()
+        XCTAssertTrue(browser.showsShelf)
+        browser.showFromShelf(browser.pinned[0])
+        XCTAssertFalse(browser.showsShelf)
+        XCTAssertEqual(browser.selectedID, pinned.id)
+        try await Task.sleep(for: .seconds(0.8))
+        XCTAssertTrue(switcher.cards.isEmpty)
+        browser.close(other)
+        browser.showTabs()
+        XCTAssertTrue(browser.showsShelf, "with no cards, that's what there is to show")
+        browser.hideTabs()
+        browser.closeAll()
+    }
+
     /// + in the tab view goes back to the page with the search over it.
     func testSearchFromTheTabView() async throws {
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)

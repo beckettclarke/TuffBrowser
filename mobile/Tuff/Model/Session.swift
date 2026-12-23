@@ -11,6 +11,8 @@ struct SessionFile: Codable, Equatable {
         /// `WebTab.topColor` as "RRGGBB", so the strip under the status bar is right at launch.
         var topColor: String?
         var space: UUID?
+        /// The pinned tab or favourite it's the open tab of.
+        var saved: UUID?
     }
 
     var tabs: [TabRecord]

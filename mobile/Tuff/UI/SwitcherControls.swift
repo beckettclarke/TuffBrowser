@@ -1,20 +1,39 @@
 import SwiftUI
 
-/// What the tab view has at the bottom: the row of spaces, and under it the bar's buttons, + where it always
+/// What the tab view has at the bottom: a handle for the shelf (`TabShelf`), the row of spaces, and under it the bar's buttons, + where it always
 /// is and ^ turned round, back to the page. Swiping along either goes from space to space.
 struct SwitcherControls: View {
     @Environment(Browser.self) private var browser
-    static let spacesHeight: CGFloat = 46
+    static let spacesHeight: CGFloat = 62
 
     var body: some View {
         VStack(spacing: 0) {
+            handle
             SpacesRow()
-                .frame(height: Self.spacesHeight)
+                .frame(maxHeight: .infinity)
             buttons
         }
         .foregroundStyle(.white)
         .contentShape(Rectangle())
         .simultaneousGesture(swipe)
+    }
+
+    private var handle: some View {
+        Button {
+            Haptics.select()
+            browser.tabSwitcher?.toggleShelf()
+        } label: {
+            Capsule()
+                .fill(.white.opacity(0.35))
+                .frame(width: 38, height: 5)
+                .frame(width: 120, height: 18)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        // Up, the shelf has the handle at its own top edge.
+        .opacity(browser.showsShelf ? 0 : 1)
+        .animation(.easeOut(duration: 0.15), value: browser.showsShelf)
+        .accessibilityLabel(browser.showsShelf ? "Hide Favourites and Pinned Tabs" : "Show Favourites and Pinned Tabs")
     }
 
     private var buttons: some View {

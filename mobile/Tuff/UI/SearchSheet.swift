@@ -189,6 +189,7 @@ struct SuggestionArea: View {
                     .padding(.horizontal, 20)
                     .padding(.top, 4)
             }
+            if model.typed.isEmpty, !browser.favourites.isEmpty { FavouritesRow() }
             SuggestionRows(items: model.suggestions.items, typed: model.typed, onPick: open, onFill: fill)
         }
         .frame(maxHeight: .infinity, alignment: .top)
@@ -208,6 +209,34 @@ struct SuggestionArea: View {
     private func fill(_ suggestion: Suggestion) {
         Haptics.select()
         model.text = suggestion.text + " "
+    }
+}
+
+/// The favourites, for going straight to one. It takes the room of one suggestion.
+private struct FavouritesRow: View {
+    @Environment(Browser.self) private var browser
+
+    var body: some View {
+        ScrollView(.horizontal) {
+            HStack(spacing: 10) {
+                ForEach(browser.favourites) { site in
+                    Button {
+                        Haptics.tap()
+                        browser.show(site)
+                    } label: {
+                        SiteIcon(url: site.url, size: 24)
+                            .frame(width: 56, height: 44)
+                            .background(Color.primary.opacity(0.1), in: RoundedRectangle(cornerRadius: 15, style: .continuous))
+                    }
+                    .buttonStyle(PressScale())
+                    .accessibilityLabel(site.displayTitle)
+                }
+            }
+            .padding(.horizontal, 16)
+        }
+        .scrollIndicators(.hidden)
+        .scrollDismissesKeyboard(.never)
+        .frame(height: SuggestionRows.rowHeight - 4)
     }
 }
 

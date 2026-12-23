@@ -200,7 +200,7 @@ private struct BarSwipes: ViewModifier {
                 if abs(dx) > abs(dy), abs(dx) > 60 {
                     if dx < 0 {
                         // Past the last tab: a new one, as in Safari.
-                        if browser.selectedTab == nil || browser.tabs.last?.id == browser.selectedID {
+                        if browser.isOnLastTab {
                             Haptics.tap()
                             browser.openSearch()
                         } else {
@@ -315,7 +315,7 @@ struct TabsButton: View {
         }
         .buttonStyle(PressScale())
         .accessibilityLabel("Tabs")
-        .accessibilityValue("\(browser.tabs.count) open")
+        .accessibilityValue("\(browser.openTabs.count) open")
     }
 
     static let picture = CGSize(width: 27, height: 36)

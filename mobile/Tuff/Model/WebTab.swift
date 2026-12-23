@@ -30,6 +30,8 @@ final class WebTab: Identifiable {
     var lastActive: Date
     /// Set as the browser takes the tab in.
     var spaceID = UUID()
+    /// The pinned tab or favourite this is the open tab of; nil for an ordinary tab, which is a card in the tab view.
+    var savedID: UUID?
 
     @ObservationIgnored weak var browser: Browser?
     @ObservationIgnored private var pendingState: Data?

@@ -62,6 +62,8 @@ final class Browser {
     private(set) var pageBehindTabs: WebTab?
     /// How often the tab view was asked for with no tabs to show: the tabs button shakes at each.
     private(set) var refusedTabs = 0
+    /// The tab view's shelf is up, or on its way there. Set by the tab view.
+    var showsShelf = false
     /// What draws and moves the tab view.
     @ObservationIgnored weak var tabSwitcher: TabSwitcherController?
     /// The bottom bar is all the way down, tucked away. Set by the bar as it gets there or leaves for
@@ -83,10 +85,19 @@ final class Browser {
         spaceID = initial.spaces[0].id
     }
 
-    /// The showing space's tabs.
+    /// The showing space's tabs, those of its pinned tabs and favourites among them.
     var tabs: [WebTab] { allTabs.filter { $0.spaceID == spaceID } }
 
+    /// The ordinary ones: the cards in the tab view.
+    var openTabs: [WebTab] { tabs.filter { $0.savedID == nil } }
+
+    var pinned: [SavedSite] { space.pinned }
+    var favourites: [SavedSite] { profile.favourites }
+
     var space: Space { spaces.first { $0.id == spaceID } ?? spaces[0] }
+
+    /// The showing space's.
+    var profile: Profile { profiles.first { $0.id == space.profileID } ?? profiles[0] }
 
     var selectedTab: WebTab? {
         selectedID.flatMap { id in allTabs.first { $0.id == id } }
@@ -125,6 +136,8 @@ final class Browser {
             tab.browser = self
             // A tab from before there were spaces, or of one that's gone, goes in the first.
             tab.spaceID = record.space.flatMap { id in spaces.contains { $0.id == id } ? id : nil } ?? spaces[0].id
+            // Its pinned tab is gone: an ordinary tab.
+            tab.savedID = record.saved.flatMap { id in site(id) == nil ? nil : id }
             return tab
         }
         selections = session.selections ?? [:]
@@ -140,7 +153,7 @@ final class Browser {
 
     var sessionFile: SessionFile {
         SessionFile(tabs: allTabs.map { .init(id: $0.id, url: $0.url, title: $0.title, lastActive: $0.lastActive,
-                                              topColor: $0.topColor.map(PageColor.hex), space: $0.spaceID) },
+                                              topColor: $0.topColor.map(PageColor.hex), space: $0.spaceID, saved: $0.savedID) },
                     selected: selectedID, space: spaceID, selections: selections)
     }
 
@@ -228,10 +241,12 @@ final class Browser {
         sessionChanged()
     }
 
-    /// The tab before (-1) or after (+1) the showing one, as a swipe along the bar asks.
+    /// The tab before (-1) or after (+1) the showing one, as a swipe along the bar asks. A pinned tab or
+    /// favourite counts as being after all the others.
     func selectAdjacent(_ offset: Int) {
-        let tabs = tabs
-        guard let current = selectedID, let index = tabs.firstIndex(where: { $0.id == current }) else { return }
+        let tabs = openTabs
+        guard let current = selectedID else { return }
+        let index = tabs.firstIndex { $0.id == current } ?? tabs.count
         let next = index + offset
         guard tabs.indices.contains(next) else { return }
         select(tabs[next])
@@ -261,9 +276,96 @@ final class Browser {
         sessionChanged()
     }
 
-    /// The tabs the tabs button shows: the last two used besides the showing one, the latest first.
+    /// There's no tab after the showing one.
+    var isOnLastTab: Bool { selectedTab == nil || selectedTab?.savedID != nil || openTabs.last?.id == selectedID }
+
+    /// The tabs the tabs button shows, which become cards: the last two used besides the showing one, the
+    /// latest first.
     var recentTabs: [WebTab] {
-        Array(tabs.filter { $0.id != selectedID }.sorted { $0.lastActive > $1.lastActive }.prefix(2))
+        Array(openTabs.filter { $0.id != selectedID }.sorted { $0.lastActive > $1.lastActive }.prefix(2))
+    }
+
+    // MARK: Pinned tabs and favourites
+
+    private func site(_ id: UUID) -> SavedSite? {
+        spaces.lazy.flatMap(\.pinned).first { $0.id == id } ?? profiles.lazy.flatMap(\.favourites).first { $0.id == id }
+    }
+
+    func place(of id: UUID?) -> SavedPlace? {
+        guard let id else { return nil }
+        if spaces.contains(where: { $0.pinned.contains { $0.id == id } }) { return .pinned }
+        return profiles.contains { $0.favourites.contains { $0.id == id } } ? .favourites : nil
+    }
+
+    /// The open tab of a pinned tab or favourite, in the showing space.
+    func openTab(of site: SavedSite) -> WebTab? { tabs.first { $0.savedID == site.id } }
+
+    /// The site's open tab, or a new one on its page. Not shown yet.
+    func tab(for site: SavedSite) -> WebTab {
+        if let tab = openTab(of: site) { return tab }
+        let tab = WebTab(url: site.url, title: site.title)
+        tab.savedID = site.id
+        insert(tab, select: false)
+        return tab
+    }
+
+    /// Goes to a pinned tab or favourite from the tab view's shelf.
+    func showFromShelf(_ site: SavedSite) { tabSwitcher?.close(to: tab(for: site)) }
+
+    /// Goes to one from the search panel, and closes that.
+    func show(_ site: SavedSite) { switchTo(tab(for: site)) }
+
+    /// Keeps the tab's page in `place`. The tab becomes that pinned tab's or favourite's.
+    func save(_ tab: WebTab, in place: SavedPlace) {
+        if let id = tab.savedID, self.place(of: id) != nil {
+            moveSaved(id, to: place)
+            return
+        }
+        guard let url = tab.url else { return }
+        let site = SavedSite(url: url, title: tab.title)
+        insert(site, in: place, before: nil)
+        tab.savedID = site.id
+        savedChanged()
+    }
+
+    /// Takes a page out of the pinned tabs or favourites. If it's open, its tab stays, as an ordinary one.
+    func unsave(_ id: UUID) {
+        removeSaved(id)
+        unlink(id)
+        savedChanged()
+    }
+
+    /// Puts a pinned tab or favourite in `place`, before another or at the end.
+    func moveSaved(_ id: UUID, to place: SavedPlace, before other: UUID? = nil) {
+        guard id != other, let site = site(id) else { return }
+        removeSaved(id)
+        insert(site, in: place, before: other)
+        savedChanged()
+    }
+
+    private func removeSaved(_ id: UUID) {
+        for index in spaces.indices { spaces[index].pinned.removeAll { $0.id == id } }
+        for index in profiles.indices { profiles[index].favourites.removeAll { $0.id == id } }
+    }
+
+    private func insert(_ site: SavedSite, in place: SavedPlace, before other: UUID?) {
+        func insert(into list: inout [SavedSite]) {
+            list.insert(site, at: list.firstIndex { $0.id == other } ?? list.count)
+        }
+        switch place {
+        case .pinned:
+            guard let index = spaces.firstIndex(where: { $0.id == spaceID }) else { return }
+            insert(into: &spaces[index].pinned)
+        case .favourites:
+            guard let index = profiles.firstIndex(where: { $0.id == space.profileID }) else { return }
+            insert(into: &profiles[index].favourites)
+        }
+    }
+
+    private func savedChanged() {
+        saveSpaces()
+        sessionChanged()
+        tabSwitcher?.tabsChanged()
     }
 
     // MARK: Spaces
@@ -315,10 +417,18 @@ final class Browser {
             space.profileID = profile.id
         }
         if let index = spaces.firstIndex(where: { $0.id == space.id }) {
+            // Not the editor's to change: something may have been pinned since it opened.
+            space.pinned = spaces[index].pinned
             let moved = spaces[index].profileID != space.profileID
             spaces[index] = space
             // Its open pages are signed in as the old profile: they load again as the new one.
-            if moved { for tab in allTabs where tab.spaceID == space.id { tab.unload() } }
+            // The old profile's favourites aren't here any more.
+            if moved {
+                for tab in allTabs where tab.spaceID == space.id {
+                    tab.unload()
+                    if place(of: tab.savedID) == .favourites { tab.savedID = nil }
+                }
+            }
             tabSwitcher?.spaceEdited()
         } else {
             let index = (spaces.firstIndex { $0.id == spaceID } ?? spaces.count - 1) + 1
@@ -339,11 +449,10 @@ final class Browser {
     func askToDeleteSpace(_ id: UUID) async {
         guard spaces.count > 1, let space = spaces.first(where: { $0.id == id }) else { return }
         let count = allTabs.filter { $0.spaceID == id }.count
-        let contents = switch count {
-        case 0: "It has no open tabs."
-        case 1: "Its open tab closes."
-        default: "Its \(count) open tabs close."
-        }
+        let pins = space.pinned.count
+        let parts = [count == 1 ? "1 open tab" : count > 1 ? "\(count) open tabs" : nil,
+                     pins == 1 ? "1 pinned tab" : pins > 1 ? "\(pins) pinned tabs" : nil].compactMap { $0 }
+        let contents = parts.isEmpty ? "It has no tabs." : "Its " + parts.joined(separator: " and ") + " will be gone."
         guard await PromptPresenter.present(Prompt(symbol: "trash.fill", title: "Delete “\(space.name)”?",
                                                    message: contents + " This can’t be undone.", confirmTitle: "Delete", destructive: true))
         else { return }
@@ -356,10 +465,16 @@ final class Browser {
         for tab in allTabs where tab.spaceID == id { TabPictures.remove(tab.id) }
         if pageBehindTabs?.spaceID == id { pageBehindTabs = nil }
         allTabs.removeAll { $0.spaceID == id }
+        for site in spaces[index].pinned { unlink(site.id) }
         spaces.removeAll { $0.id == id }
         selections[id] = nil
         saveSpaces()
         sessionChanged()
+    }
+
+    /// Its pinned tab or favourite is gone: any tab left of it is an ordinary one.
+    private func unlink(_ id: UUID) {
+        for tab in allTabs where tab.savedID == id { tab.savedID = nil }
     }
 
     /// Puts a tab in another space, where it stays the showing tab.
@@ -368,6 +483,16 @@ final class Browser {
         else { return }
         if from.profileID != to.profileID { tab.unload() }
         let selected = selectedID == tab.id
+        // A pinned tab goes along; a favourite stays where it is, and its page goes as an ordinary tab.
+        if let saved = tab.savedID, let index = spaces.firstIndex(where: { $0.id == from.id }),
+           let pin = spaces[index].pinned.firstIndex(where: { $0.id == saved }),
+           let other = spaces.firstIndex(where: { $0.id == id }) {
+            let site = spaces[index].pinned.remove(at: pin)
+            spaces[other].pinned.append(site)
+            saveSpaces()
+        } else {
+            tab.savedID = nil
+        }
         tab.spaceID = id
         if selected {
             // The space it leaves goes back to the tab used before it.
@@ -398,7 +523,7 @@ final class Browser {
     func askToDelete(_ profile: Profile) async {
         guard canDelete(profile), await PromptPresenter.present(Prompt(
             symbol: "person.crop.circle.badge.xmark", title: "Delete the “\(profile.name)” profile?",
-            message: "Its cookies, sign-ins and history are deleted. This can’t be undone.", confirmTitle: "Delete", destructive: true)),
+            message: "Its cookies, sign-ins, history and favourites are deleted. This can’t be undone.", confirmTitle: "Delete", destructive: true)),
             canDelete(profile) else { return }
         profiles.removeAll { $0.id == profile.id }
         saveSpaces()
@@ -409,7 +534,7 @@ final class Browser {
     // MARK: The tab view
 
     /// There's nothing in the tab view to look at or go to.
-    var hasNoTabsToShow: Bool { tabs.isEmpty && spaces.count == 1 }
+    var hasNoTabsToShow: Bool { openTabs.isEmpty && spaces.count == 1 && pinned.isEmpty && favourites.isEmpty }
 
     func showTabs() {
         guard !showsTabs, let tabSwitcher else { return }

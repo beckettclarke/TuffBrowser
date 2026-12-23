@@ -2,13 +2,16 @@ import SwiftUI
 import UIKit
 import WebKit
 
-/// The showing space's open tabs as a row of overlapping cards, the most recent on the right
+/// The showing space's ordinary tabs as a row of overlapping cards, the most recent on the right
 /// , over the row of spaces (`SwitcherControls`), which slides from one space's cards to another's.
 ///
 /// Opening, the showing page itself shrinks and slides off to the right, and the tabs button's little
 /// pictures fly up out of the bar and grow into the cards. Picking a card grows it into the page, while
 /// its neighbours slide off to the sides and the bar comes back over it. It opens on the tab used before the
 /// showing one, so two taps go back and forth between two pages.
+///
+/// Swiping up, except on a card (which closes it), raises the shelf: the favourites and pinned tabs
+/// (`TabShelf`), which are never cards. A page of theirs goes down to it and comes up from it.
 ///
 /// UIKit animations, for the same reason as `BarPanelController`'s.
 struct TabSwitcherView: UIViewControllerRepresentable {
@@ -63,6 +66,23 @@ final class TabSwitcherController: UIViewController {
     /// Said in place of the cards.
     private let emptyLabel = UILabel()
 
+    /// Rises from the bottom, over the cards and behind the spaces and buttons.
+    private let shelf = UIView()
+    private let shelfShade = UIView()
+    private let shelfScroller = UIScrollView()
+    private lazy var shelfContentController = hosting(TabShelf())
+    private var shelfContent: UIView { shelfContentController.view }
+    private let shelfPull = UIPanGestureRecognizer()
+    /// How far up it is, from 0 to 1, and where it was when a finger took hold of it.
+    private var shelfProgress: CGFloat = 0
+    private var shelfStart: CGFloat = 0
+    private(set) var shelfUp = false {
+        didSet { if browser.showsShelf != shelfUp { browser.showsShelf = shelfUp } }
+    }
+    private let shelfHandle = UIView()
+    /// The page of a pinned tab or favourite, on its way down to the shelf.
+    private var strayCard: TabCard?
+
     private(set) var cards: [TabCard] = []
     private(set) var isOpen = false
     private var pulledCard: TabCard?
@@ -110,6 +130,7 @@ final class TabSwitcherController: UIViewController {
         closePull.delegate = self
         scroller.addGestureRecognizer(closePull)
         scroller.panGestureRecognizer.require(toFail: closePull)
+        buildShelf()
 
         barRow.isUserInteractionEnabled = false
         barRow.accessibilityElementsHidden = true
@@ -122,13 +143,44 @@ final class TabSwitcherController: UIViewController {
         for piece in [barRow, pictures, controls] { stage.addSubview(piece) }
     }
 
-    private func host<Content: View>(_ content: Content) -> UIView {
+    private func buildShelf() {
+        shelfShade.backgroundColor = .black
+        shelfShade.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(tappedBesideShelf)))
+        stage.addSubview(shelfShade)
+        shelf.overrideUserInterfaceStyle = .dark
+        shelf.clipsToBounds = true
+        shelf.layer.cornerRadius = PanelGlass.radius
+        shelf.layer.cornerCurve = .continuous
+        shelf.layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner]
+        shelf.layer.borderWidth = 0.5
+        shelf.layer.borderColor = PanelGlass.edgeColor.cgColor
+        stage.addSubview(shelf)
+        let glass = PanelGlass(frame: shelf.bounds)
+        glass.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        shelf.addSubview(glass)
+        shelfScroller.contentInsetAdjustmentBehavior = .never
+        shelfScroller.showsVerticalScrollIndicator = false
+        shelfScroller.scrollsToTop = false
+        shelf.addSubview(shelfScroller)
+        shelfScroller.addSubview(shelfContent)
+        shelfHandle.backgroundColor = .white.withAlphaComponent(0.35)
+        shelfHandle.layer.cornerRadius = 2.5
+        shelf.addSubview(shelfHandle)
+        shelfPull.addTarget(self, action: #selector(pullingShelf))
+        shelfPull.delegate = self
+        stage.addGestureRecognizer(shelfPull)
+        for pan in [scroller.panGestureRecognizer, shelfScroller.panGestureRecognizer] { pan.require(toFail: shelfPull) }
+    }
+
+    private func host<Content: View>(_ content: Content) -> UIView { hosting(content).view }
+
+    private func hosting<Content: View>(_ content: Content) -> UIViewController & SizedByContent {
         let controller = UIHostingController(rootView: content.environment(browser))
         controller.safeAreaRegions = []
         controller.view.backgroundColor = .clear
         addChild(controller)
         controller.didMove(toParent: self)
-        return controller.view
+        return controller
     }
 
     // MARK: Placing
@@ -176,6 +228,13 @@ final class TabSwitcherController: UIViewController {
                           contentTop: statusBarHeight, header: 0)
     }
 
+    /// Out of sight under the bottom edge, where the shelf is.
+    private var shelved: TabCard.Placement {
+        let scale = cardScale * 0.6
+        return TabCard.Placement(center: CGPoint(x: view.bounds.midX, y: view.bounds.height + pageSize.height * scale / 2 + TabCard.headerHeight),
+                                 size: pageSize, scale: scale, radius: 22 / scale, header: 0)
+    }
+
     /// One of the tabs button's pictures, the first or second (`TabsButton` draws them there). Those
     /// further back start from behind the second.
     private func picture(_ rank: Int) -> TabCard.Placement {
@@ -205,6 +264,7 @@ final class TabSwitcherController: UIViewController {
         barSurface.frame = glass.frame
         barRow.frame = row
         controls.frame = CGRect(x: 0, y: cardsBottom, width: size.width, height: SwitcherControls.spacesHeight + BarMetrics.height)
+        placeShelf()
         emptyLabel.frame = CGRect(x: 0, y: (cardsTop + cardsBottom) / 2 - 20, width: size.width, height: 40)
         pictures.bounds.size = CGSize(width: 60, height: BarMetrics.height)
         pictures.center = CGPoint(x: 52, y: row.midY)
@@ -264,13 +324,21 @@ final class TabSwitcherController: UIViewController {
             emptyLabel.alpha = cards.isEmpty ? 1 : 0
             placeFixed()
             // The tab used before this one is in front.
-            sizeScroller(front: CGFloat(selected == nil ? cards.count - 1 : cards.count - 2))
+            sizeScroller(front: CGFloat(cards.last?.tab === selected ? cards.count - 2 : cards.count - 1))
+            deck.transform = .identity
+            shelfUp = false
+            shelfProgress = 0
+            placeShelf()
             // Under the glass of the bar, which the others start from on top of.
             var ranked = cards
-            if selected != nil, let card = ranked.popLast() {
-                card.show(page)
-                card.place(filling)
-                deck.addSubview(card)
+            if let selected {
+                let card = selected.savedID == nil ? ranked.popLast() : makeCard(selected)
+                if selected.savedID != nil { strayCard = card }
+                if let card {
+                    card.show(page)
+                    card.place(filling)
+                    deck.addSubview(card)
+                }
             }
             glass.isClear = !barShown
             deck.addSubview(glass)
@@ -298,6 +366,7 @@ final class TabSwitcherController: UIViewController {
                 for piece in [barSurface, barRow] { piece.alpha = 0 }
                 pictures.alpha = 0
                 blank.alpha = 0
+                strayCard?.alpha = 0
                 controls.alpha = 1
                 stage.alpha = 0
             }
@@ -309,6 +378,10 @@ final class TabSwitcherController: UIViewController {
                 card.isFront = abs(CGFloat(index) - progress) < 0.5
                 animate(card.tab === selected ? SwitcherMotion.shrink : SwitcherMotion.fan) { card.place(resting[index]) }
             }
+            if let strayCard {
+                let place = shelved
+                animate(SwitcherMotion.fan) { strayCard.place(place) }
+            }
             UIView.animate(withDuration: 0.16) {
                 self.glass.isClear = true
                 for piece in [self.barSurface, self.barRow] { piece.alpha = 0 }
@@ -318,6 +391,8 @@ final class TabSwitcherController: UIViewController {
             }
         }
         managePictures()
+        // With only those there, they're what it was opened for.
+        if cards.isEmpty, !browser.pinned.isEmpty || !browser.favourites.isEmpty { setShelf(up: true) }
         // The page goes over the cards before it, where it belongs, once it's clear of them all.
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in
             guard let self, self.turn == turn else { return }
@@ -331,7 +406,8 @@ final class TabSwitcherController: UIViewController {
     /// By last use, the showing one at the end.
     private var orderedTabs: [WebTab] {
         let selected = browser.selectedTab
-        return browser.tabs.filter { $0.id != selected?.id }.sorted { $0.lastActive < $1.lastActive } + [selected].compactMap { $0 }
+        let tabs = browser.openTabs.sorted { $0.lastActive < $1.lastActive }
+        return tabs.filter { $0 !== selected } + tabs.filter { $0 === selected }
     }
 
     private func stackCards() {
@@ -353,6 +429,19 @@ final class TabSwitcherController: UIViewController {
         stage.accessibilityViewIsModal = false
         stage.isUserInteractionEnabled = false
         fullRate.run(for: 0.8)
+        if shelfUp || shelfProgress > 0 { setShelf(up: false) }
+        // Not one of the cards: it comes up from the shelf.
+        if let target, !UIAccessibility.isReduceMotionEnabled, !cards.contains(where: { $0.tab === target }) {
+            strayCard?.removeFromSuperview()
+            strayCard = nil
+            let card = makeCard(target)
+            cards.append(card)
+            UIView.performWithoutAnimation {
+                deck.addSubview(card)
+                card.place(shelved)
+            }
+            target.loadPicture()
+        }
 
         guard let chosen = cards.firstIndex(where: { $0.tab === target }), !UIAccessibility.isReduceMotionEnabled else {
             if let target { browser.select(target) }
@@ -362,7 +451,7 @@ final class TabSwitcherController: UIViewController {
         }
         UIView.performWithoutAnimation {
             stackCards()
-            if cards[chosen].isHidden {
+            if cards[chosen].isHidden, target?.savedID == nil {
                 cards[chosen].isHidden = false
                 cards[chosen].place(resting(chosen))
             }
@@ -413,6 +502,8 @@ final class TabSwitcherController: UIViewController {
         stage.isHidden = true
         cards.forEach { $0.removeFromSuperview() }
         cards = []
+        strayCard?.removeFromSuperview()
+        strayCard = nil
         let kept = Set(browser.tabs.sorted { $0.lastActive > $1.lastActive }.prefix(6).map(\.id))
         for tab in browser.allTabs where !kept.contains(tab.id) { tab.releasePicture() }
         if !browser.panelOnScreen { browser.bottomBar?.isCovered = false }
@@ -445,9 +536,10 @@ final class TabSwitcherController: UIViewController {
     /// The browser's tabs changed: closed from here, or by a page itself.
     func tabsChanged() {
         guard isOpen else { return }
+        let tabs = browser.openTabs
         settling.stop()
         var front = progress.rounded()
-        for (index, card) in cards.enumerated().reversed() where !browser.tabs.contains(where: { $0 === card.tab }) {
+        for (index, card) in cards.enumerated().reversed() where !tabs.contains(where: { $0 === card.tab }) {
             cards.remove(at: index)
             if pulledCard === card { pulledCard = nil }
             if CGFloat(index) < front { front -= 1 }
@@ -456,7 +548,7 @@ final class TabSwitcherController: UIViewController {
                 card.alpha = 0
             } completion: { _ in card.removeFromSuperview() }
         }
-        for tab in browser.tabs where !cards.contains(where: { $0.tab === tab }) {
+        for tab in tabs where !cards.contains(where: { $0.tab === tab }) {
             let card = makeCard(tab)
             cards.append(card)
             deck.addSubview(card)
@@ -471,6 +563,75 @@ final class TabSwitcherController: UIViewController {
             self.sizeScroller(front: front)
             self.placeCards()
             self.emptyLabel.alpha = self.cards.isEmpty ? 1 : 0
+            // It may have more or less in it now.
+            self.placeShelf()
+        }
+    }
+
+    // MARK: The shelf
+
+    private var shelfHeight: CGFloat {
+        let width = view.bounds.width
+        let content = shelfContentController.sizeThatFits(in: CGSize(width: width, height: .greatestFiniteMagnitude)).height
+        return min(shelfTop + content + 14 + view.bounds.height - cardsBottom, view.bounds.height - statusBarHeight - 24)
+    }
+
+    /// Over what's in it.
+    private let shelfTop: CGFloat = 28
+
+    private func placeShelf() {
+        let size = view.bounds.size, height = shelfHeight, bottom = size.height - cardsBottom
+        // Further down than it need be, so that nothing shows under it if it's pulled past its height.
+        shelf.frame = CGRect(x: 0, y: size.height - height * shelfProgress, width: size.width, height: height + 60)
+        shelfHandle.frame = CGRect(x: size.width / 2 - 19, y: 9, width: 38, height: 5)
+        shelfScroller.frame = CGRect(x: 0, y: 0, width: size.width, height: height - bottom)
+        let content = shelfContentController.sizeThatFits(in: CGSize(width: size.width, height: .greatestFiniteMagnitude)).height
+        shelfContent.frame = CGRect(x: 0, y: shelfTop, width: size.width, height: content)
+        shelfScroller.contentSize = CGSize(width: size.width, height: shelfTop + content + 14)
+        shelfShade.frame = stage.bounds
+        shelfShade.alpha = 0.45 * min(1, shelfProgress)
+        let scale = 1 - 0.05 * min(1, shelfProgress)
+        deck.transform = CGAffineTransform(scaleX: scale, y: scale)
+        shelf.accessibilityElementsHidden = !shelfUp
+        deck.accessibilityElementsHidden = shelfUp
+    }
+
+    func setShelf(up: Bool) {
+        guard isOpen || !up else { return }
+        shelfUp = up
+        shelfProgress = up ? 1 : 0
+        if up { shelfScroller.contentOffset = .zero }
+        fullRate.run(for: 0.8)
+        animate(SwitcherMotion.fan) { self.placeShelf() }
+        if isOpen { UIAccessibility.post(notification: .layoutChanged, argument: nil) }
+    }
+
+    func toggleShelf() { setShelf(up: !shelfUp) }
+
+    @objc private func tappedBesideShelf() {
+        Haptics.select()
+        setShelf(up: false)
+    }
+
+    @objc private func pullingShelf() {
+        let distance = -shelfPull.translation(in: stage).y / max(1, shelfHeight)
+        switch shelfPull.state {
+        case .began:
+            shelfStart = shelfProgress
+            fullRate.run(for: 0.3)
+        case .changed:
+            fullRate.run(for: 0.3)
+            let progress = shelfStart + distance
+            // Past its height it gives a little.
+            shelfProgress = max(0, progress > 1 ? 1 + (progress - 1) * 0.1 : progress)
+            placeShelf()
+        case .ended, .cancelled, .failed:
+            guard isOpen else { return }
+            let speed = -shelfPull.velocity(in: stage).y / max(1, shelfHeight)
+            let up = shelfPull.state == .ended ? shelfProgress + speed * 0.2 > (shelfUp ? 0.7 : 0.3) : shelfUp
+            if up != shelfUp { Haptics.select() }
+            setShelf(up: up)
+        default: break
         }
     }
 
@@ -506,6 +667,7 @@ final class TabSwitcherController: UIViewController {
             self.placeCards()
             self.backdrop.backgroundColor = self.browser.space.backdrop
             self.emptyLabel.alpha = self.cards.isEmpty ? 1 : 0
+            self.placeShelf()
         } completion: { _ in
             leaving.forEach { $0.removeFromSuperview() }
         }
@@ -560,7 +722,7 @@ final class TabSwitcherController: UIViewController {
 
     override func accessibilityPerformEscape() -> Bool {
         guard isOpen else { return false }
-        close()
+        if shelfUp { setShelf(up: false) } else { close() }
         return true
     }
 }
@@ -596,9 +758,17 @@ extension TabSwitcherController: UIScrollViewDelegate, UIGestureRecognizerDelega
     }
 
     func gestureRecognizerShouldBegin(_ gesture: UIGestureRecognizer) -> Bool {
-        guard gesture === closePull else { return true }
-        let speed = closePull.velocity(in: view)
-        return speed.y < 0 && abs(speed.y) > abs(speed.x)
+        guard let pan = gesture as? UIPanGestureRecognizer, pan === closePull || pan === shelfPull else { return true }
+        let speed = pan.velocity(in: view), now = pan.location(in: stage), moved = pan.translation(in: stage)
+        let start = CGPoint(x: now.x - moved.x, y: now.y - moved.y)
+        guard isOpen, abs(speed.y) > abs(speed.x) else { return false }
+        if shelfUp {
+            // Down, from anywhere but the middle of a list that can scroll that way.
+            return pan === shelfPull && speed.y > 0 && (shelfScroller.contentOffset.y <= 0 || !shelf.frame.contains(start))
+        }
+        // Up: a card goes away, and anywhere else the shelf comes.
+        let onCard = start.y < cardsBottom && card(at: start) != nil
+        return speed.y < 0 && onCard == (pan === closePull)
     }
 }
 
