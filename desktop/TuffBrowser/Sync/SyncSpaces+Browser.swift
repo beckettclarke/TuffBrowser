@@ -118,7 +118,7 @@ extension BrowserState {
             case .tab(let tab):
                 return syncTab(tab, pinned: true).map(SidebarSnapshot.Item.tab)
             case .folder(let folder):
-                return .folder(SidebarSnapshot.Folder(id: folder.id, name: folder.name, icon: folder.icon, items: folder.items.compactMap(snapItem)))
+                return .folder(SidebarSnapshot.Folder(id: folder.id, name: folder.name, icon: folder.icon, color: folder.color, items: folder.items.compactMap(snapItem)))
             }
         }
         return SidebarSnapshot(
@@ -307,10 +307,11 @@ extension BrowserState {
                     case .tab(let t):
                         return .tab(make(t, pinned: true))
                     case .folder(let f):
-                        let folder = folderByID[f.id] ?? Folder(id: f.id, name: f.name, isOpen: false, icon: f.icon)
+                        let folder = folderByID[f.id] ?? Folder(id: f.id, name: f.name, isOpen: false, color: f.color, icon: f.icon)
                         let oldChildren = folder.items
                         folder.name = f.name
                         folder.icon = f.icon
+                        folder.color = f.color
                         folder.items = buildItems(f.items, from: oldChildren)
                         return .folder(folder)
                     }

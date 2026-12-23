@@ -16,12 +16,15 @@ struct SidebarSnapshot: Equatable {
         var id: UUID
         var name: String
         var icon: String?
+        /// One of `FolderLook.tints`, by name.
+        var color: String?
         var items: [Item]
 
-        init(id: UUID, name: String, icon: String? = nil, items: [Item]) {
+        init(id: UUID, name: String, icon: String? = nil, color: String? = nil, items: [Item]) {
             self.id = id
             self.name = name
             self.icon = icon
+            self.color = color
             self.items = items
         }
 
@@ -291,6 +294,13 @@ enum SidebarSync {
                     }
                     if d["icon"] == nil { d["icon"] = NSNull() }
                     if options.exact { d[exactIcon] = folder.icon ?? "" }
+                    // Zen's folders have no colour, so Tuff's is a field of its own in either store. "" says it
+                    // was taken away here, which a Tuff that has yet to hear of it mustn't say.
+                    if let color = folder.color {
+                        d[exactColor] = color
+                    } else if let prev = memory.appearance["\(fid).color"], !prev.isEmpty {
+                        d[exactColor] = ""
+                    }
                     d["workspaceUuid"] = sid
                     d["parentFolderId"] = parentFolderID.map { $0 as Any } ?? NSNull()
                     if d["live"] == nil { d["live"] = NSNull() }
@@ -364,7 +374,7 @@ enum SidebarSync {
         return out
     }
 
-    /// Notes each space's icon and colour (and each folder's icon) as synced (see `Memory.appearance`).
+    /// Notes each space's and folder's icon and colour as synced (see `Memory.appearance`).
     static func remember(_ sidebar: SidebarSnapshot, in memory: inout Memory) {
         var appearance: [String: String] = [:]
         func rememberItems(_ items: [SidebarSnapshot.Item]) {
@@ -372,6 +382,7 @@ enum SidebarSync {
                 guard case .folder(let folder) = item else { continue }
                 if let fid = memory.ids[folder.id] {
                     appearance["\(fid).icon"] = folder.icon ?? ""
+                    appearance["\(fid).color"] = folder.color ?? ""
                 }
                 rememberItems(folder.items)
             }
@@ -662,13 +673,19 @@ enum SidebarSync {
             } else {
                 mine?.icon
             }
+            // Read from a record that hasn't changed too, if it came before this Tuff knew of folders' colours.
+            let color: String? = if fresh || memory.appearance["\(fid).color"] == nil, let sent = r[exactColor] as? String {
+                sent.isEmpty ? nil : sent
+            } else {
+                mine?.color
+            }
             let directTabs = Set(tabsIn[fid] ?? [])
             let directSubs = Set(subfolders[fid] ?? [])
             // `parent(of:)` leaves no loops, so this ends however deep folders are nested.
             let items: [SidebarSnapshot.Item] = arrange(Array(directTabs.union(directSubs)), by: r["children"]).map { child in
                 directTabs.contains(child) ? .tab(tab(child)) : .folder(buildFolder(child))
             }
-            return SidebarSnapshot.Folder(id: id, name: name, icon: icon, items: items)
+            return SidebarSnapshot.Folder(id: id, name: name, icon: icon, color: color, items: items)
         }
 
         var spaces: [SidebarSnapshot.Space] = []

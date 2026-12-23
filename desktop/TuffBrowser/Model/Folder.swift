@@ -15,33 +15,16 @@ final class Folder: Identifiable {
     }
 
     /// The Chrome `tabGroups` colour names, paired with display tints for `FolderIcon`.
-    static let colorOptions: [ColorOption] = [
-        ColorOption(name: "grey", label: "Grey", color: Color(red: 0.56, green: 0.58, blue: 0.62)),
-        ColorOption(name: "blue", label: "Blue", color: Color(red: 0.25, green: 0.56, blue: 0.98)),
-        ColorOption(name: "red", label: "Red", color: Color(red: 0.94, green: 0.34, blue: 0.34)),
-        ColorOption(name: "yellow", label: "Yellow", color: Color(red: 0.95, green: 0.76, blue: 0.22)),
-        ColorOption(name: "green", label: "Green", color: Color(red: 0.24, green: 0.76, blue: 0.44)),
-        ColorOption(name: "pink", label: "Pink", color: Color(red: 0.94, green: 0.44, blue: 0.68)),
-        ColorOption(name: "purple", label: "Purple", color: Color(red: 0.68, green: 0.44, blue: 0.96)),
-        ColorOption(name: "cyan", label: "Cyan", color: Color(red: 0.20, green: 0.74, blue: 0.86)),
-        ColorOption(name: "orange", label: "Orange", color: Color(red: 0.96, green: 0.56, blue: 0.22)),
-    ]
+    static let colorOptions: [ColorOption] = FolderLook.tints.map {
+        ColorOption(name: $0.name, label: $0.label, color: Color(red: $0.red, green: $0.green, blue: $0.blue))
+    }
 
     static func tintColor(for name: String?) -> Color? {
         guard let name = name?.lowercased() else { return nil }
         return colorOptions.first { $0.name == name }?.color
     }
 
-    /// Curated SF Symbols offered in the folder icon picker (paired with the default folder cell
-    /// to form a 6×6 grid).
-    static let icons: [String] = [
-        "star.fill", "heart.fill", "bookmark.fill", "bolt.fill", "sparkles", "flame.fill",
-        "house.fill", "briefcase.fill", "graduationcap.fill", "book.fill", "doc.fill", "tray.fill",
-        "terminal.fill", "hammer.fill", "wrench.and.screwdriver.fill", "flask.fill", "lightbulb.fill", "paintbrush.fill",
-        "globe", "envelope.fill", "bubble.left.fill", "person.2.fill", "newspaper.fill", "calendar",
-        "cart.fill", "creditcard.fill", "airplane", "map.fill", "cup.and.saucer.fill", "leaf.fill",
-        "music.note", "film.fill", "camera.fill", "gamecontroller.fill", "lock.fill",
-    ]
+    static var icons: [String] { FolderLook.icons }
 
     let id: UUID
     var name: String

@@ -130,7 +130,7 @@ extension Browser {
         func planned(_ item: PinnedItem) -> SidebarSnapshot.Item? {
             switch item {
             case .site(let site): Self.snapshot(site).map(SidebarSnapshot.Item.tab)
-            case .folder(let folder): .folder(.init(id: folder.id, name: folder.name, icon: folder.icon, items: folder.items.compactMap(planned)))
+            case .folder(let folder): .folder(.init(id: folder.id, name: folder.name, icon: folder.icon, color: folder.color, items: folder.items.compactMap(planned)))
             }
         }
         return SidebarSnapshot(
@@ -167,7 +167,7 @@ extension Browser {
                 switch item {
                 case .tab(let tab): site(tab).map(PinnedItem.site)
                 case .folder(let folder):
-                    .folder(SavedFolder(id: folder.id, name: folder.name, icon: folder.icon, items: items(folder.items),
+                    .folder(SavedFolder(id: folder.id, name: folder.name, icon: folder.icon, color: folder.color, items: items(folder.items),
                                         isOpen: openFolders.contains(folder.id)))
                 }
             }

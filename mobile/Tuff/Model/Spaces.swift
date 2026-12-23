@@ -17,6 +17,8 @@ struct SavedFolder: Codable, Identifiable, Equatable {
     var name: String
     /// An SF Symbol of its own.
     var icon: String?
+    /// One of `FolderLook.tints`, by name.
+    var color: String?
     var items: [PinnedItem] = []
     var isOpen = false
 }

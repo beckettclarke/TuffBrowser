@@ -350,6 +350,43 @@ final class SidebarSyncTests: XCTestCase {
         XCTAssertEqual(ZenTheme.hex(theme), "#01081D")
     }
 
+    /// A folder's colour goes along in a field Zen doesn't have. A Tuff that got the record before it knew of the
+    /// field picks it up, and never takes it away by not knowing it.
+    func testFolderColoursSync() throws {
+        func folder(_ sidebar: SidebarSnapshot) -> SidebarSnapshot.Folder? {
+            for item in sidebar.spaces.flatMap(\.pinned) { if case .folder(let folder) = item { return folder } }
+            return nil
+        }
+        func color(_ records: [String: Record]) -> String? { (records["f1"]?["data"] as? [String: Any])?[SidebarSync.exactColor] as? String }
+        var server = zenServer(), memory = SidebarSync.Memory()
+        var sidebar = try XCTUnwrap(SidebarSync.plan(server, current: tuffSidebar(), memory: &memory, changed: Set(server.keys), options: options))
+        XCTAssertNil(folder(sidebar)?.color)
+        XCTAssertNil(color(SidebarSync.project(sidebar, remote: server, memory: &memory, options: options)))
+
+        var data = try XCTUnwrap(server["f1"]?["data"] as? [String: Any])
+        data[SidebarSync.exactColor] = "blue"
+        server["f1"]?["data"] = data
+        XCTAssertEqual(color(SidebarSync.project(sidebar, remote: server, memory: &memory, options: options)), "blue")
+        sidebar = try XCTUnwrap(SidebarSync.plan(server, current: sidebar, memory: &memory, changed: [], options: options))
+        XCTAssertEqual(folder(sidebar)?.color, "blue")
+        SidebarSync.remember(sidebar, in: &memory)
+
+        // Taken away here, it goes; and stays gone however often it's looked at.
+        for (index, space) in sidebar.spaces.enumerated() {
+            sidebar.spaces[index].pinned = space.pinned.map { item in
+                guard case .folder(var folder) = item else { return item }
+                folder.color = nil
+                return .folder(folder)
+            }
+        }
+        server = SidebarSync.project(sidebar, remote: server, memory: &memory, options: options)
+        XCTAssertEqual(color(server), "")
+        SidebarSync.remember(sidebar, in: &memory)
+        XCTAssertEqual(color(SidebarSync.project(sidebar, remote: server, memory: &memory, options: options)), "")
+        let other = try XCTUnwrap(SidebarSync.plan(server, current: sidebar, memory: &memory, changed: ["f1"], options: options))
+        XCTAssertNil(folder(other)?.color)
+    }
+
     /// Tab icons are encoded once per image, exactly as before; another image is encoded afresh.
     func testTabIconsAreEncodedOnce() throws {
         func icon(_ color: NSColor) -> NSImage {
