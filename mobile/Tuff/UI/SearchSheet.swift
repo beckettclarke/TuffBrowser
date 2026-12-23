@@ -303,11 +303,12 @@ struct SuggestionArea: View {
     }
 }
 
-/// The favourites, after a phone's own pins, for going straight to one. It takes the room of one suggestion.
+/// The favourites, after a phone's own pins, for going straight to one, or holding for its menu. It takes the room of one suggestion.
 private struct FavouritesRow: View {
     @Environment(Browser.self) private var browser
 
     var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 15, style: .continuous)
         ScrollView(.horizontal) {
             HStack(spacing: 10) {
                 ForEach(browser.quickSites) { site in
@@ -317,13 +318,16 @@ private struct FavouritesRow: View {
                     } label: {
                         SiteIcon(url: site.url, size: 24)
                             .frame(width: 56, height: 44)
-                            .background(Color.primary.opacity(0.1), in: RoundedRectangle(cornerRadius: 15, style: .continuous))
+                            .background(Color.primary.opacity(0.1), in: shape)
+                            .contentShape(shape)
                     }
                     .buttonStyle(PressScale())
+                    .savedSite(site, in: browser.place(of: site.id) ?? .favourites, tab: browser.openTab(of: site), shape: shape)
                     .accessibilityLabel(site.displayTitle)
                 }
             }
             .padding(.horizontal, 16)
+            .animation(.snappy(duration: 0.24), value: browser.quickSites.map(\.id))
         }
         .scrollIndicators(.hidden)
         .scrollDismissesKeyboard(.never)

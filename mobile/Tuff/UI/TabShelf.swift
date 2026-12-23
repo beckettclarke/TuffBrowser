@@ -124,6 +124,8 @@ private struct SavedSiteActions: ViewModifier {
     }
 
     private func rename() async {
+        // The search panel would be left with its keyboard gone to the card.
+        browser.closePanel()
         let answer = await PromptPresenter.ask(Prompt(symbol: "pencil", title: "Rename “\(site.displayTitle)”", confirmTitle: "Rename",
                                                       fields: [.init(placeholder: site.title.isEmpty ? site.url.displayHost : site.title, text: site.displayTitle)]))
         if answer.confirmed { browser.rename(site, to: answer.fields.first ?? "") }
