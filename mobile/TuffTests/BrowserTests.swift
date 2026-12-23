@@ -3,6 +3,24 @@ import XCTest
 
 @MainActor
 final class BrowserTests: XCTestCase {
+    func testReopeningAClosedTab() {
+        let browser = Browser()
+        let first = browser.newTab(url: URL(string: "about:blank#1")), second = browser.newTab(url: URL(string: "about:blank#2"))
+        browser.save(first, in: .pinned)
+        let pin = first.savedID
+        browser.close(first)
+        browser.close(second)
+        browser.reopenClosedTab()
+        XCTAssertEqual(browser.selectedTab?.url, second.url)
+        browser.reopenClosedTab()
+        XCTAssertEqual(browser.selectedTab?.url, first.url)
+        XCTAssertEqual(browser.selectedTab?.savedID, pin)
+        XCTAssertTrue(browser.closedTabs.isEmpty)
+        browser.setIncognito(true)
+        browser.close(browser.newTab(url: URL(string: "about:blank#3")))
+        XCTAssertTrue(browser.closedTabs.isEmpty)
+    }
+
     private func makeBrowser() -> Browser {
         let defaults = UserDefaults(suiteName: "tuff.tests.\(UUID().uuidString)")!
         return Browser(settings: AppSettings(defaults: defaults))

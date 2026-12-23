@@ -41,6 +41,12 @@ struct SwitcherControls: View {
         HStack(spacing: 0) {
             Menu {
                 Button("Settings", systemImage: "gearshape") { browser.showsSettings = true }
+                if let closed = browser.closedTabs.last {
+                    Button("Reopen “\(closed.title.isEmpty ? closed.url.displayHost : closed.title)”", systemImage: "arrow.uturn.backward") {
+                        Haptics.tap()
+                        browser.reopenClosedTab()
+                    }
+                }
                 Section {
                     Button("Archived Tabs", systemImage: "archivebox") { browser.showsArchive = true }
                     Button("History", systemImage: "clock") { browser.openSettings(to: .history) }

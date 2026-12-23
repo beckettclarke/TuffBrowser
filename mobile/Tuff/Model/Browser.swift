@@ -53,6 +53,8 @@ final class Browser {
     @ObservationIgnored private var selections: [UUID: UUID] = [:]
     /// Tabs closed for being left unviewed, oldest first (`TabArchive`).
     var archivedTabs: [ArchivedTab] = []
+    /// The tabs closed since launch, the last one last.
+    private(set) var closedTabs: [ClosedTab] = []
     var showsArchive = false
     var showsSettings = false
     private(set) var showsWelcome = false
@@ -366,6 +368,7 @@ final class Browser {
 
     func close(_ tab: WebTab) {
         guard let index = allTabs.firstIndex(where: { $0.id == tab.id }) else { return }
+        remember([tab])
         tab.loadedWebView?.stopLoading()
         allTabs.remove(at: index)
         if pageBehindTabs === tab { pageBehindTabs = nil }
@@ -382,6 +385,7 @@ final class Browser {
     /// Closes the showing space's tabs.
     func closeAll() {
         for tab in tabs { TabPictures.remove(tab.id) }
+        remember(tabs)
         let shownID = shownID
         if pageBehindTabs?.spaceID == shownID { pageBehindTabs = nil }
         allTabs.removeAll { $0.spaceID == shownID }
@@ -389,6 +393,36 @@ final class Browser {
         forgetPrivateSession()
         tabSwitcher?.tabsChanged()
         sessionChanged()
+    }
+
+    /// A tab that was closed: what brings it back as it was.
+    struct ClosedTab {
+        var url: URL
+        var title: String
+        var history: Data?
+        var spaceID: UUID
+        var savedID: UUID?
+    }
+
+    /// Keeps what's needed to open tabs again. Nothing of a private one.
+    private func remember(_ tabs: [WebTab]) {
+        for tab in tabs where !tab.isPrivate {
+            guard let url = tab.url else { continue }
+            closedTabs.append(ClosedTab(url: url, title: tab.title, history: tab.interactionState, spaceID: tab.spaceID, savedID: tab.savedID))
+        }
+        closedTabs = closedTabs.suffix(25)
+    }
+
+    /// Opens the tab closed last, back / forward list and all, in the space it was in.
+    func reopenClosedTab() {
+        guard let closed = closedTabs.popLast() else { return }
+        if isIncognito { setIncognito(false) }
+        if spaces.contains(where: { $0.id == closed.spaceID }) { switchSpace(to: closed.spaceID) }
+        let tab = WebTab(url: closed.url, title: closed.title, restoring: closed.history)
+        // Unless its pinned tab has gone, or has been opened again.
+        if let id = closed.savedID, place(of: id) != nil, !allTabs.contains(where: { $0.savedID == id }) { tab.savedID = id }
+        adopt(tab)
+        showPage(tab)
     }
 
     /// There's no tab after the showing one.
