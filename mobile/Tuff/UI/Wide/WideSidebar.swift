@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// The sidebar, as the desktop has it: getting around, the profile's favourites, the space's name over its pinned
-/// and open tabs, and the spaces along the bottom. Swiping along it goes from space to space.
+/// and open tabs, and the spaces along the bottom.
 struct WideSidebar: View {
     @Environment(Browser.self) private var browser
 
@@ -16,21 +16,7 @@ struct WideSidebar: View {
             .padding(.horizontal, 8)
             AddressPill().padding(.horizontal, 12)
             if !browser.favourites.isEmpty { FavouritesGrid().padding(.horizontal, 10) }
-            ScrollView {
-                VStack(spacing: 2) {
-                    SpaceHeader(space: browser.isIncognito ? nil : browser.space)
-                    if !browser.pinnedItems.isEmpty {
-                        VStack(spacing: 2) { PinnedRows(items: browser.pinnedItems, space: browser.space) }
-                            .padding(.horizontal, 10)
-                    }
-                    Divider().padding(.horizontal, 20).padding(.vertical, 6)
-                    OpenTabRows()
-                }
-            }
-            .scrollIndicators(.hidden)
-            .scrollEdgeEffectHidden()
-            .scrollBounceBehavior(.basedOnSize)
-            .simultaneousGesture(SpaceSwipe.gesture(browser))
+            SpacePager(shown: browser.shownID)
             SpaceIcons()
         }
         .padding(.top, 6)
@@ -39,13 +25,160 @@ struct WideSidebar: View {
     }
 }
 
+/// Every space's tabs, side by side: a swipe drags them along with the finger, and going to a space any other way
+/// slides them.
+private struct SpacePager: View {
+    @Environment(Browser.self) private var browser
+    @State private var page: UUID?
+    /// The private tabs have a page, after the last space's: while they're on, and until that's out of sight.
+    @State private var hasPrivatePage: Bool
+    @State private var swipe = Swipe()
+
+    fileprivate final class Swipe: @unchecked Sendable {
+        /// The page the scroll view last said it would come to rest on.
+        var target = 0
+        /// The space a swipe has gone to, while its page is still sliding in.
+        var landing: UUID?
+    }
+
+    init(shown: UUID) {
+        _page = State(initialValue: shown)
+        _hasPrivatePage = State(initialValue: shown == Browser.incognitoID)
+    }
+
+    var body: some View {
+        let shown = browser.shownID
+        GeometryReader { geometry in
+            ScrollView(.horizontal) {
+                LazyHStack(spacing: 0) {
+                    ForEach(pages, id: \.self) { id in
+                        SpacePage(id: id)
+                            .frame(width: geometry.size.width, height: geometry.size.height)
+                            // Only the showing space's can be used: what's done here is done in that one.
+                            .allowsHitTesting(id == shown)
+                            .accessibilityHidden(id != shown)
+                    }
+                }
+                .scrollTargetLayout()
+            }
+            .scrollPosition(id: $page)
+            .scrollTargetBehavior(OnePage(swipe: swipe))
+        }
+        .scrollIndicators(.hidden)
+        .scrollEdgeEffectHidden()
+        .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+        .onScrollPhaseChange { old, phase in
+            // As the finger lifts, not once the page has come to rest.
+            if old == .interacting, pages.indices.contains(swipe.target) { go(to: pages[swipe.target]) }
+            if phase == .idle {
+                swipe.landing = nil
+                hasPrivatePage = browser.isIncognito
+                if page != browser.shownID { slide(to: browser.shownID) }
+            }
+        }
+        .onChange(of: shown) { _, id in
+            if id == Browser.incognitoID { hasPrivatePage = true }
+            if page != id, swipe.landing != id { slide(to: id) }
+        }
+    }
+
+    private var pages: [UUID] {
+        browser.spaces.map(\.id) + (hasPrivatePage || browser.isIncognito ? [Browser.incognitoID] : [])
+    }
+
+    private func go(to id: UUID) {
+        guard id != browser.shownID else { return }
+        Haptics.select()
+        swipe.landing = id
+        if id == Browser.incognitoID { browser.setIncognito(true) } else { browser.switchSpace(to: id) }
+    }
+
+    private func slide(to id: UUID) { withAnimation(.spring(response: 0.36, dampingFraction: 0.9)) { page = id } }
+}
+
+/// A swipe goes one page at the most.
+private struct OnePage: ScrollTargetBehavior {
+    let swipe: SpacePager.Swipe
+
+    func updateTarget(_ target: inout ScrollTarget, context: TargetContext) {
+        let width = context.containerSize.width
+        guard width > 0 else { return }
+        let from = (context.originalTarget.rect.minX / width).rounded(), last = max((context.contentSize.width / width).rounded() - 1, 0)
+        let to = min(max((target.rect.minX / width).rounded(), from - 1), from + 1)
+        let page = min(max(to, 0), last)
+        target.rect.origin.x = page * width
+        swipe.target = Int(page)
+    }
+}
+
+/// A space's name, its pinned tabs and its open ones.
+private struct SpacePage: View {
+    @Environment(Browser.self) private var browser
+    let id: UUID
+
+    var body: some View {
+        let space = browser.spaces.first { $0.id == id }
+        ScrollView {
+            VStack(spacing: 2) {
+                SpaceHeader(space: space)
+                if let space, !space.items.isEmpty {
+                    VStack(spacing: 2) { PinnedRows(items: space.items, space: space) }
+                        .padding(.horizontal, 10)
+                }
+                TabsDivider(space: id)
+                OpenTabRows(space: id)
+            }
+        }
+        .scrollIndicators(.hidden)
+        .scrollEdgeEffectHidden()
+        .scrollBounceBehavior(.basedOnSize)
+    }
+}
+
+/// Between the pinned tabs and the others, which it can clear away.
+private struct TabsDivider: View {
+    @Environment(Browser.self) private var browser
+    let space: UUID
+
+    var body: some View {
+        let clearable = browser.openTabs(in: space).contains { $0.id != browser.selectedID(in: space) }
+        HStack(spacing: 0) {
+            Capsule().fill(Color.primary.opacity(0.12)).frame(height: 1)
+            if clearable {
+                Button {
+                    Haptics.thud()
+                    withAnimation(.snappy(duration: 0.25)) { browser.clearTabs() }
+                } label: {
+                    Label("Clear", systemImage: "arrow.down")
+                        .labelStyle(.titleAndIcon)
+                        .imageScale(.small)
+                        .font(.system(size: 12, weight: .semibold))
+                        .opacity(0.45)
+                        .padding(.horizontal, 8)
+                        .frame(height: 26)
+                        .contentShape(.hoverEffect, Capsule())
+                        .contentShape(Rectangle())
+                        .hoverEffect(.highlight)
+                }
+                .buttonStyle(PressScale())
+                .accessibilityLabel("Close All Tabs but the Current One")
+                .transition(.opacity)
+            }
+        }
+        .padding(.leading, 20)
+        .padding(.trailing, clearable ? 12 : 20)
+        .frame(height: 26)
+    }
+}
+
 /// The ordinary tabs.
 private struct OpenTabRows: View {
     @Environment(Browser.self) private var browser
+    let space: UUID
     @State private var targeted = false
 
     var body: some View {
-        let selected = browser.selectedID
+        let selected = browser.selectedID(in: space), tabs = browser.openTabs(in: space)
         LazyVStack(spacing: 2) {
             Button {
                 Haptics.tap()
@@ -64,7 +197,7 @@ private struct OpenTabRows: View {
                 .hoverEffect(.highlight)
             }
             .buttonStyle(.plain)
-            ForEach(browser.openTabs) { TabRow(tab: $0, selected: $0.id == selected) }
+            ForEach(tabs) { TabRow(tab: $0, selected: $0.id == selected) }
             // The rest of the column: a tab dropped there goes last.
             Color.clear
                 .frame(height: 90)
@@ -73,7 +206,7 @@ private struct OpenTabRows: View {
                 .takesTabs { browser.dropAmongTabs($0, before: nil) } isTargeted: { targeted = $0 }
         }
         .padding(.horizontal, 10)
-        .animation(.snappy(duration: 0.24), value: browser.openTabs.map(\.id))
+        .animation(.snappy(duration: 0.24), value: tabs.map(\.id))
     }
 }
 

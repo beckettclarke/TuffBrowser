@@ -145,6 +145,8 @@ final class Browser {
     /// The ordinary ones: the cards in the tab view.
     var openTabs: [WebTab] { tabs.filter { $0.savedID == nil } }
 
+    func openTabs(in space: UUID) -> [WebTab] { allTabs.filter { $0.spaceID == space && $0.savedID == nil } }
+
     var pinned: [SavedSite] { isIncognito ? [] : space.pinned }
     /// The pinned tabs as they're listed, in their folders.
     var pinnedItems: [PinnedItem] { isIncognito ? [] : space.items }
@@ -426,6 +428,19 @@ final class Browser {
         let others = openTabs.filter { $0.id != tab.id }
         select(tab)
         others.forEach(close)
+    }
+
+    /// Closes the space's ordinary tabs but the showing one, and offers them back.
+    func clearTabs() {
+        let others = openTabs.filter { $0.id != selectedID }, count = others.filter { !$0.isPrivate && $0.url != nil }.count, showing = selectedID
+        others.forEach(close)
+        guard count > 0 else { return }
+        tell("xmark.square", count == 1 ? "Closed 1 tab. Tap to undo" : "Closed \(count) tabs. Tap to undo") { [weak self] in
+            guard let self else { return }
+            notice = nil
+            for _ in 0..<min(count, closedTabs.count) { reopenClosedTab() }
+            if let tab = allTabs.first(where: { $0.id == showing }) { select(tab) }
+        }
     }
 
     /// Puts a tab before another in its space, or last.
