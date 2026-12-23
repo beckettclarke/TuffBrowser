@@ -15,9 +15,16 @@ enum TuffCloud {
         else { return false }
         return ids.contains(containerID)
         #else
-        return true
+        // Nothing tells an iOS app its own entitlements: the build says so in its Info.plist.
+        return Bundle.main.object(forInfoDictionaryKey: "TuffICloud") as? String == "YES"
         #endif
     }()
+
+    #if os(macOS)
+    static let settings = "System Settings"
+    #else
+    static let settings = "Settings"
+    #endif
 
     static var container: CKContainer { CKContainer(identifier: containerID) }
 
@@ -26,7 +33,7 @@ enum TuffCloud {
         do {
             switch try await container.accountStatus() {
             case .available: break
-            case .noAccount: throw SyncError.cloud("Sign in to iCloud in System Settings to sync with it.")
+            case .noAccount: throw SyncError.cloud("Sign in to iCloud in \(settings) to sync with it.")
             case .restricted: throw SyncError.cloud("iCloud isn’t allowed on this device.")
             default: throw SyncError.cloud("iCloud isn’t ready yet. Tuff will try again soon.", retryAfter: 60)
             }
@@ -263,8 +270,8 @@ final class CloudKitDatabase: CloudDatabase {
         let wait = error.retryAfterSeconds
         switch error.code {
         case .networkUnavailable, .networkFailure: return SyncError.network("Couldn’t reach iCloud. Check your internet connection.")
-        case .notAuthenticated: return SyncError.cloud("Sign in to iCloud in System Settings to sync with it.")
-        case .accountTemporarilyUnavailable: return SyncError.cloud("iCloud needs your attention: check your Apple Account in System Settings.", retryAfter: wait)
+        case .notAuthenticated: return SyncError.cloud("Sign in to iCloud in \(TuffCloud.settings) to sync with it.")
+        case .accountTemporarilyUnavailable: return SyncError.cloud("iCloud needs your attention: check your Apple Account in \(TuffCloud.settings).", retryAfter: wait)
         case .quotaExceeded: return SyncError.cloud("Your iCloud storage is full, so nothing new can sync.")
         case .requestRateLimited, .zoneBusy, .serviceUnavailable: return SyncError.cloud("iCloud is busy. Tuff will try again soon.", retryAfter: wait ?? 30)
         case .partialFailure:

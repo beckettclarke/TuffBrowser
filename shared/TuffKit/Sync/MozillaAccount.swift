@@ -167,8 +167,8 @@ enum MozillaAccount {
     /// can't tell an iPhone from an iPad).
     static var deviceName = "Tuff on iPhone"
 
-    /// The kind of device the account's device list shows.
-    static let deviceType = "mobile"
+    /// The kind of device the account's device list shows: "mobile" or "tablet", set by the app too.
+    static var deviceType = "mobile"
     #endif
 
     /// Puts this browser in the account's device list. Not needed for syncing, so a failure is

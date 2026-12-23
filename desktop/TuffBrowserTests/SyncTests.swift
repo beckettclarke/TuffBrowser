@@ -34,7 +34,7 @@ final class SyncTests: XCTestCase {
         let other = windows[1].addSpace(select: false)
         other.profileID = UUID()
         other.tabs = [Tab(url: URL(string: "https://other.example.org/"))]
-        let records = SyncManager.openTabs(in: windows, profile: profile)
+        let records = SyncManager.records(of: SyncHost.openTabs(in: windows, profile: profile))
         XCTAssertEqual(records.compactMap { ($0["urlHistory"] as? [String])?.first }, ["https://example.org/1", "https://example.org/0"])
     }
 

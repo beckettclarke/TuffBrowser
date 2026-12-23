@@ -1,5 +1,7 @@
 import AppKit
 
+typealias SyncSidebar = WindowSidebars
+
 /// Zen has one layout per device. Combine the normal windows for the wire, but
 /// remember which window owns each space and favourite when applying a remote edit.
 struct WindowSidebars {
@@ -31,6 +33,30 @@ struct WindowSidebars {
         windows.elementsEqual(other.windows, by: { $0 === $1 })
             && spaceOwner == other.spaceOwner && favoriteOwner == other.favoriteOwner
             && snapshot.sameLayout(as: other.snapshot)
+    }
+
+    /// A tab's icon as other devices get it. Used off the main thread; each image is encoded once.
+    func icons() -> (UUID) -> String? {
+        let images = windows.flatMap(\.allTabs).reduce(into: [UUID: NSImage]()) { result, tab in
+            if let image = tab.favicon { result[tab.id] = image }
+        }
+        return { images[$0].flatMap(BrowserState.cachedSyncIcon) }
+    }
+
+    /// `plan` would close a PDF with unsaved changes: asks what to do with one. The windows are all looked at
+    /// before any is changed.
+    @MainActor
+    func question(before plan: SidebarSnapshot, includeTabs: Bool) -> (@MainActor () async -> Bool)? {
+        for (window, part) in distribute(plan) {
+            if let tab = window.editedPDFsAtRisk(in: part, includeTabs: includeTabs).first {
+                return { await window.keepPDFChanges(in: [tab], before: "apply synced spaces") }
+            }
+        }
+        return nil
+    }
+
+    func apply(_ plan: SidebarSnapshot, includeTabs: Bool, icons: [UUID: String]) {
+        for (window, part) in distribute(plan) { window.applySidebar(part, includeTabs: includeTabs, icons: icons) }
     }
 
     /// New remote spaces and favourites start in the main window. Existing items

@@ -92,6 +92,8 @@ final class Debouncer {
         self.maximumWait = maximumWait
     }
 
+    var isWaiting: Bool { work != nil }
+
     func schedule(_ block: @escaping () -> Void) {
         let now = Date()
         let first = firstSchedule ?? now

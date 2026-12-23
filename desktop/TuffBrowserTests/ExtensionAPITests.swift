@@ -2073,14 +2073,14 @@ final class ExtensionAPIExpansionTests: XCTestCase {
         XCTAssertEqual(store.allStores()["addon@example.org"]?.isEmpty, false)
         let base = store.allStores()["addon@example.org"]!
         // The next sync sees no change here, so nothing is deleted on the server.
-        XCTAssertEqual(ExtensionSyncStorage.merge(base: base, local: base, remote: base).1, false)
+        XCTAssertEqual(ExtensionStores.merge(base: base, local: base, remote: base).1, false)
         // Reinstalled: the settings are back.
         store.extensionLoaded("local-id", manifest: manifest)
         XCTAssertEqual(store.get(keys: "theme", extensionID: "local-id", manifest: manifest)["theme"] as? String, "dark")
 
         // The extension clearing its own storage is still a deletion.
         _ = store.clear(extensionID: "local-id", manifest: manifest)
-        let (merged, upload) = ExtensionSyncStorage.merge(base: base, local: store.allStores()["addon@example.org"] ?? [:], remote: base)
+        let (merged, upload) = ExtensionStores.merge(base: base, local: store.allStores()["addon@example.org"] ?? [:], remote: base)
         XCTAssertTrue(merged.isEmpty)
         XCTAssertTrue(upload)
 
@@ -2128,7 +2128,7 @@ final class ExtensionAPIExpansionTests: XCTestCase {
         let base = ["a": "1", "b": "2", "c": "3", "d": "4"]
         let local = ["a": "10", "b": "2", "d": "40", "e": "5"] // changed a & d, deleted c, added e
         let remote = ["a": "1", "b": "20", "c": "3", "d": "400", "f": "6"] // changed b & d, added f
-        let (merged, needsUpload) = ExtensionSyncStorage.merge(base: base, local: local, remote: remote)
+        let (merged, needsUpload) = ExtensionStores.merge(base: base, local: local, remote: remote)
         XCTAssertTrue(needsUpload)
         XCTAssertEqual(merged["a"], "10")    // local edit kept
         XCTAssertEqual(merged["b"], "20")    // remote edit adopted
@@ -2138,8 +2138,8 @@ final class ExtensionAPIExpansionTests: XCTestCase {
         XCTAssertEqual(merged["f"], "6")     // remote add adopted
 
         // Record JSON serialization roundtrip.
-        let serialized = try ExtensionSyncStorage.serializeStore(merged)
-        XCTAssertEqual(ExtensionSyncStorage.deserializeStore(serialized), merged)
+        let serialized = try ExtensionStores.serializeStore(merged)
+        XCTAssertEqual(ExtensionStores.deserializeStore(serialized), merged)
 
         // applySync updates store.
         reloaded.applySync(["addon@example.org": merged])

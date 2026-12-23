@@ -269,3 +269,28 @@ struct SyncPage: View {
         }
     }
 }
+
+extension SyncKind {
+    var detail: String {
+        switch self {
+        case .bookmarks: "Your bookmarks bar, and Firefox’s Bookmarks Menu, Other Bookmarks and Mobile Bookmarks."
+        case .history: "Pages you visit. Clearing all history here doesn’t clear it on other devices."
+        case .passwords: "Saved sign-ins, end-to-end encrypted with your account’s key."
+        case .tabs: "See the tabs open on your other devices in the History menu, and let them see yours."
+        case .spaces: "Your spaces, pinned tabs, folders and favorites, kept the same as Zen’s sidebar. Zen’s containers match profiles by name."
+        case .extensionStorage: "Settings extensions save in storage.sync, kept in sync across your devices."
+        }
+    }
+
+    /// `detail` for iCloud, which only other copies of Tuff share.
+    var cloudDetail: String {
+        switch self {
+        case .bookmarks: "Everything in your bookmarks bar and its folders."
+        case .history: "Pages you visit. Clearing all history here doesn’t clear it on other devices."
+        case .passwords: "Saved sign-ins, end-to-end encrypted with a key only your iCloud Keychain has."
+        case .tabs: detail
+        case .spaces: "Your spaces, pinned tabs, folders and favorites. Profiles match by name."
+        case .extensionStorage: detail
+        }
+    }
+}

@@ -56,3 +56,46 @@ enum PasswordHost {
     /// The store was written. Called off the main thread.
     static func saved(_ vault: PasswordStore.Vault, in folder: URL, usingKeychain: Bool) {}
 }
+
+/// The browser around `SyncManager` (desktop: Sync/SyncHost.swift).
+@MainActor
+enum SyncHost {
+    /// What this app can sync. The rest is left to other devices.
+    nonisolated static let kinds = SyncKind.allCases
+    static let didBecomeActive = Notification.Name("")
+    static let didResignActive = Notification.Name("")
+    static var isActive: Bool { true }
+    static func registerForPushes() {}
+
+    /// The last session is back, so what's missing really is.
+    static var isReady: Bool { true }
+    /// The profiles that may sync, the one to start with first.
+    static var profiles: [UUID] { [] }
+    static func openTabs(profile: UUID) -> [SyncDevice.OpenTab] { [] }
+    /// Opens a page another device sent, without showing it.
+    static func openPage(_ url: URL) {}
+    /// A line for the user, gone in a moment.
+    static func tell(_ symbol: String, _ text: String) {}
+
+    /// Shows Mozilla's sign-in page, and says which tab it's in.
+    static func openSignIn(_ url: URL) -> UUID { UUID() }
+    /// That page is done: its tab goes. What it returns is called once the account is set up, or can't be.
+    static func signInReturned(tab: UUID?) -> @MainActor (_ signedIn: Bool) -> Void { { _ in } }
+
+    /// Extensions' `storage.sync`: extension → key → JSON.
+    static var extensionStores: [String: [String: String]] { [:] }
+    static func applyExtensionStores(_ stores: [String: [String: String]]) {}
+}
+
+/// The spaces, pinned tabs, favourites and open tabs as they are now, for `SidebarSync` (desktop: `WindowSidebars`).
+struct SyncSidebar {
+    let snapshot = SidebarSnapshot()
+    func sameLayout(as other: SyncSidebar) -> Bool { snapshot.sameLayout(as: other.snapshot) }
+    /// A tab's icon as a small PNG in a `data:` URL. What it returns is called off the main thread.
+    func icons() -> (UUID) -> String? { { _ in nil } }
+    /// Something only the user can decide before `plan` may be applied; nil if there's nothing. The answer says
+    /// whether to go on.
+    @MainActor func question(before plan: SidebarSnapshot, includeTabs: Bool) -> (@MainActor () async -> Bool)? { nil }
+    /// Makes the sidebar `plan`. `icons` are for tabs that are new here, as `icons()` has them.
+    @MainActor func apply(_ plan: SidebarSnapshot, includeTabs: Bool, icons: [UUID: String]) {}
+}

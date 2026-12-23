@@ -3151,7 +3151,7 @@ final class BrowserState {
                 } else {
                     persist()
                     DataFile.reportSaveSuccess(.spaces, file: file.lastPathComponent)
-                    NotificationCenter.default.post(name: Self.didSave, object: self, userInfo: ["sidebar": syncSidebar])
+                    if self === BrowserState.shared { MainActor.assumeIsolated { Sync.sessionSaved(sidebarChanged: syncSidebar) } }
                 }
             }
         }
@@ -3164,9 +3164,6 @@ final class BrowserState {
         try data.write(to: file, options: .atomic)
         if let recovery { try data.write(to: recovery, options: .atomic) }
     }
-
-    /// The session was saved: spaces, tabs or favourites may have changed (sidebar sync looks).
-    static let didSave = Notification.Name("BrowserState.didSave")
 
     /// Reads the saved session. A file that is there but can't be read (cut short, or written
     /// by a newer Tuff) is set aside rather than overwritten by the next save, and the copy kept

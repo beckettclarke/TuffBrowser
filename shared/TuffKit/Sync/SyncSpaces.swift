@@ -189,7 +189,7 @@ enum SidebarSync {
 
     private static func samePage(_ a: String, _ b: String) -> Bool {
         guard let x = URL(string: a), let y = URL(string: b) else { return a == b }
-        return Tab.samePage(x, y)
+        return x.isSamePage(as: y)
     }
 
     // MARK: Tuff → records
@@ -672,7 +672,7 @@ enum SidebarSync {
             let icon = fresh ? string(r[exactIcon]) ?? ZenIcons.symbol(forZen: string(r["icon"])) ?? mine?.icon ?? "sparkles" : mine!.icon
             var color = fresh ? string(r[exactColor]) ?? ZenTheme.hex(r["theme"]) ?? mine?.colorHex : mine!.colorHex
             if color == nil {
-                color = Space.palette.first { !usedColors.contains($0.lowercased()) } ?? Space.palette[spaces.count % Space.palette.count]
+                color = SpaceLook.palette.first { !usedColors.contains($0.lowercased()) } ?? SpaceLook.palette[spaces.count % SpaceLook.palette.count]
                 usedColors.insert(color!.lowercased())
             }
             var items: [SidebarSnapshot.Item] = []

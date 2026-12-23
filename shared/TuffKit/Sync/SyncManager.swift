@@ -1,6 +1,6 @@
-import AppKit
 import CloudKit
 import CryptoKit
+import Foundation
 import Observation
 
 /// What can be synced, by Firefox Sync's collection names.
@@ -10,6 +10,9 @@ enum SyncKind: String, CaseIterable, Identifiable, Codable {
 
     var id: String { rawValue }
 
+    /// This app has what it takes to sync it.
+    var isSupported: Bool { SyncHost.kinds.contains(self) }
+
     var title: String {
         switch self {
         case .bookmarks: "Bookmarks"
@@ -18,29 +21,6 @@ enum SyncKind: String, CaseIterable, Identifiable, Codable {
         case .tabs: "Open tabs"
         case .spaces: "Spaces"
         case .extensionStorage: "Extension settings"
-        }
-    }
-
-    var detail: String {
-        switch self {
-        case .bookmarks: "Your bookmarks bar, and Firefox’s Bookmarks Menu, Other Bookmarks and Mobile Bookmarks."
-        case .history: "Pages you visit. Clearing all history here doesn’t clear it on other devices."
-        case .passwords: "Saved sign-ins, end-to-end encrypted with your account’s key."
-        case .tabs: "See the tabs open on your other devices in the History menu, and let them see yours."
-        case .spaces: "Your spaces, pinned tabs, folders and favorites, kept the same as Zen’s sidebar. Zen’s containers match profiles by name."
-        case .extensionStorage: "Settings extensions save in storage.sync, kept in sync across your devices."
-        }
-    }
-
-    /// `detail` for iCloud, which only other copies of Tuff share.
-    var cloudDetail: String {
-        switch self {
-        case .bookmarks: "Everything in your bookmarks bar and its folders."
-        case .history: "Pages you visit. Clearing all history here doesn’t clear it on other devices."
-        case .passwords: "Saved sign-ins, end-to-end encrypted with a key only your iCloud Keychain has."
-        case .tabs: detail
-        case .spaces: "Your spaces, pinned tabs, folders and favorites. Profiles match by name."
-        case .extensionStorage: detail
         }
     }
 
@@ -332,7 +312,7 @@ final class SyncManager {
         guard !started, NSClassFromString("XCTestCase") == nil else { return }
         started = true
         let center = NotificationCenter.default
-        for name in [BookmarkStore.didChange, PasswordStore.didChange, ExtensionSyncStorage.didChange] {
+        for name in [BookmarkStore.didChange, PasswordStore.didChange, ExtensionStores.didChange] {
             center.addObserver(forName: name, object: nil, queue: .main) { _ in
                 MainActor.assumeIsolated { self.localChanged() }
             }
@@ -347,10 +327,7 @@ final class SyncManager {
             let profile = note.userInfo?["profileID"] as? UUID
             MainActor.assumeIsolated { self.historyTrimmed(urls, profile: profile) }
         }
-        center.addObserver(forName: BrowserState.didSave, object: BrowserState.shared, queue: .main) { note in
-            MainActor.assumeIsolated { self.sidebarSaved(dirty: note.userInfo?["sidebar"] as? Bool ?? true) }
-        }
-        center.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { _ in
+        center.addObserver(forName: SyncHost.didBecomeActive, object: nil, queue: .main) { _ in
             MainActor.assumeIsolated {
                 let manager = self
                 manager.startCommandTimerIfNeeded()
@@ -358,7 +335,7 @@ final class SyncManager {
                 if (manager.lastSynced ?? .distantPast).timeIntervalSinceNow < -wait { manager.syncNow() } else { manager.receiveTabs() }
             }
         }
-        center.addObserver(forName: NSApplication.didResignActiveNotification, object: nil, queue: .main) { _ in
+        center.addObserver(forName: SyncHost.didResignActive, object: nil, queue: .main) { _ in
             MainActor.assumeIsolated { self.stopCommandTimer() }
         }
         if store == .icloud {
@@ -375,7 +352,7 @@ final class SyncManager {
         timer?.tolerance = 90
         // Mozilla would push sent tabs to Firefox; Tuff asks for them every couple of minutes
         // while active (`didBecomeActive` catches up when Tuff comes back to the foreground).
-        if NSApp.isActive { startCommandTimerIfNeeded() }
+        if SyncHost.isActive { startCommandTimerIfNeeded() }
         let vault = vault, store = store, file = stateFile
         Task.detached(priority: .userInitiated) {
             let account = store != .mozilla ? nil : vault.read(Self.accountFile).flatMap { try? JSONDecoder().decode(MozillaAccountState.self, from: $0) }
@@ -400,7 +377,7 @@ final class SyncManager {
                 }
                 self.lastSynced = self.state.lastSynced
                 self.revision += 1
-                if cloud != nil { NSApp.registerForRemoteNotifications() }
+                if cloud != nil { SyncHost.registerForPushes() }
                 DispatchQueue.main.asyncAfter(deadline: .now() + (cloud == nil ? 4 : 1.5)) { self.syncNow() }
             }
         }
@@ -434,7 +411,7 @@ final class SyncManager {
         guard commandTimer == nil else { return }
         let t = Timer.scheduledTimer(withTimeInterval: 2 * 60, repeats: true) { _ in
             MainActor.assumeIsolated {
-                guard NSApp.isActive else { return }
+                guard SyncHost.isActive else { return }
                 // iCloud's pushes are only a promise; asking it costs one small request.
                 if self.cloud != nil { self.syncNow() } else { self.receiveTabs() }
             }
@@ -454,6 +431,17 @@ final class SyncManager {
         (relayed ? relayedChanges : changes).schedule { self.syncNow() }
     }
 
+    /// Starts the sync that local changes are waiting for. True while one runs.
+    fileprivate func finish() -> Bool {
+        if changes.isWaiting || relayedChanges.isWaiting || openTabChanges.isWaiting {
+            changes.cancel()
+            relayedChanges.cancel()
+            openTabChanges.cancel()
+            syncNow()
+        }
+        return running
+    }
+
     /// iCloud says another device changed something.
     func remoteChanged() {
         guard cloud != nil else { return }
@@ -466,17 +454,18 @@ final class SyncManager {
         openTabChanges.schedule {
             let sync = self
             guard sync.cloud != nil, let profile = sync.state.profileID,
-                  Self.tabsHash(Self.openTabs(in: BrowserState.all, profile: profile)) != sync.state.tabsHash else { return }
+                  Self.tabsHash(Self.records(of: SyncHost.openTabs(profile: profile))) != sync.state.tabsHash else { return }
             sync.syncNow()
         }
     }
 
     /// The session was saved: syncs soon if the sidebar is different from the last sync.
-    private func sidebarSaved(dirty: Bool) {
+    fileprivate func sessionSaved(sidebarChanged: Bool) {
+        guard started else { return }
         openTabsMayHaveChanged()
-        guard dirty, isSignedIn, !applying, isEnabled(.spaces), !skipped.contains(.spaces), let memory = state.sidebar,
+        guard sidebarChanged, isSignedIn, !applying, isEnabled(.spaces), !skipped.contains(.spaces), let memory = state.sidebar,
               !memory.mirror.isEmpty, let profile = state.profileID else { return }
-        let snapshot = WindowSidebars().snapshot
+        let snapshot = SyncSidebar().snapshot
         let options = sidebarOptions(profile)
         let cached = sidebarCache
         let previous = memory.local
@@ -523,7 +512,7 @@ final class SyncManager {
 
     func isEnabled(_ kind: SyncKind) -> Bool {
         _ = revision
-        return state.enabled[kind.rawValue] ?? true
+        return kind.isSupported && state.enabled[kind.rawValue] ?? true
     }
 
     func setEnabled(_ kind: SyncKind, _ on: Bool) {
@@ -579,9 +568,7 @@ final class SyncManager {
     func beginSignIn() {
         let request = MozillaAccount.SignIn()
         signIn = request
-        AppDelegate.shared?.showMainWindow()
-        let tab = BrowserState.shared.newTab(url: request.url)
-        signInTabID = tab.id
+        signInTabID = SyncHost.openSignIn(request.url)
     }
 
     /// Test helper: sets up a pending sign-in associated with `tabID`.
@@ -594,29 +581,28 @@ final class SyncManager {
 
     /// The sign-in page finished: takes the redirect (which never loads), closes its tab and
     /// sets up the account. False for any other address or any tab other than the sign-in tab.
-    func handleRedirect(_ url: URL, from tab: Tab?) -> Bool {
+    func handleRedirect(_ url: URL, tab: UUID?) -> Bool {
         guard MozillaAccount.isRedirect(url), let request = signIn else { return false }
-        if let expectedTabID = signInTabID, tab?.id != expectedTabID { return false }
+        if let expectedTabID = signInTabID, tab != expectedTabID { return false }
         let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
         let returnedState = query.first { $0.name == "state" }?.value
         guard returnedState == request.state else { return false }
         signIn = nil
         signInTabID = nil
-        if let tab { DispatchQueue.main.async { tab.browser?.close(tab, force: true) } }
+        let ended = SyncHost.signInReturned(tab: tab)
         finishingSignIn = true
         status = .idle
-        let settingsWasOpen = AppDelegate.shared?.visibleSettingsWindow != nil
         Task { @MainActor in
             do {
                 let account = try await MozillaAccount.finish(request, redirect: url)
                 self.finishingSignIn = false
                 self.signedIn(account)
-                BrowserState.shared.show(Toast(symbol: "arrow.triangle.2.circlepath", text: account.email.isEmpty ? "Signed in · Syncing" : "Signed in as \(account.email)"))
-                if settingsWasOpen { AppDelegate.shared?.showSettings(tab: .sync) }
+                SyncHost.tell("arrow.triangle.2.circlepath", account.email.isEmpty ? "Signed in · Syncing" : "Signed in as \(account.email)")
+                ended(true)
             } catch {
                 self.status = .failed(error.localizedDescription)
-                BrowserState.shared.show(Toast(symbol: "exclamationmark.triangle.fill", text: "Couldn’t sign in to sync"))
-                AppDelegate.shared?.showSettings(tab: .sync)
+                SyncHost.tell("exclamationmark.triangle.fill", "Couldn’t sign in to sync")
+                ended(false)
             }
             self.finishingSignIn = false
         }
@@ -640,7 +626,7 @@ final class SyncManager {
             needsProfile = false
         }
         // Signing in again after the saved state was lost still waits for the user's choice.
-        if state.profileID == nil, !needsProfile { state.profileID = BrowserState.shared.profiles.first?.id }
+        if state.profileID == nil, !needsProfile { state.profileID = SyncHost.profiles.first }
         saveAccount()
         saveState()
         revision += 1
@@ -671,14 +657,14 @@ final class SyncManager {
                 sidebarCache = nil
                 needsProfile = false
                 adoptChoices()
-                state.profileID = state.profileID ?? BrowserState.shared.profiles.first?.id
+                state.profileID = state.profileID ?? SyncHost.profiles.first
                 cloud = CloudAccountState(userID: userID)
                 cloudChecked = true
                 storage = nil
                 saveCloud()
                 saveState()
                 revision += 1
-                NSApp.registerForRemoteNotifications()
+                SyncHost.registerForPushes()
                 finishingSignIn = false
                 syncNow()
             } catch {
@@ -787,7 +773,7 @@ final class SyncManager {
     /// A profile can disappear or change while a fetch or merge is suspended.
     private func checkProfile(_ id: UUID) throws {
         guard state.profileID == id, !needsProfile,
-              BrowserState.shared.profiles.contains(where: { $0.id == id && !$0.isPrivate })
+              SyncHost.profiles.contains(id)
         else { throw SyncError.chooseProfile }
     }
 
@@ -866,11 +852,10 @@ final class SyncManager {
 
         await refreshSendTab()
         let clients = try await syncClients(session)
-        let browser = BrowserState.shared
-        guard browser.restored, isSignedIn else { return }
+        guard SyncHost.isReady, isSignedIn else { return }
         let profile: UUID
         do {
-            guard let id = try state.syncProfile(available: browser.profiles.filter { !$0.isPrivate }.map(\.id),
+            guard let id = try state.syncProfile(available: SyncHost.profiles,
                                                  needsChoice: needsProfile) else { return }
             profile = id
         } catch {
@@ -1008,7 +993,7 @@ final class SyncManager {
         var changed = false
         var prepared: Set<SyncKind> = []
         skipped = []
-        for kind in SyncKind.allCases {
+        for kind in SyncKind.allCases where kind.isSupported {
             // The first time, follow what the account's other devices chose.
             if state.enabled[kind.rawValue] == nil { state.enabled[kind.rawValue] = !declined.contains(kind.rawValue) }
             guard isEnabled(kind) else { continue }
@@ -1110,6 +1095,8 @@ final class SyncManager {
         var prepared: Set<SyncKind> = []
         for kind in SyncKind.allCases {
             reset(kind)
+            // What this app can't sync, others may.
+            guard kind.isSupported else { continue }
             if isEnabled(kind) {
                 if cloud != nil, kind == .passwords {
                     guard let bundle = cloudPasswordsKey(in: &meta) else { continue }
@@ -1279,9 +1266,9 @@ final class SyncManager {
                 guard let data = message["data"] as? [String: Any], data["command"] as? String == SendTab.command,
                       let payload = data["payload"] as? [String: Any], let page = try? SendTab.page(from: payload, keys: keys),
                       ["http", "https"].contains(page.url.scheme?.lowercased() ?? "") else { continue }
-                BrowserState.shared.newTab(url: page.url, select: false)
+                SyncHost.openPage(page.url)
                 let from = (data["sender"] as? String).flatMap { deviceNames[$0] }
-                BrowserState.shared.show(Toast(symbol: "arrow.down.forward.and.arrow.up.backward", text: from.map { "Opened a tab from \($0)" } ?? "Opened a tab sent from another device"))
+                SyncHost.tell("arrow.down.forward.and.arrow.up.backward", from.map { "Opened a tab from \($0)" } ?? "Opened a tab sent from another device")
             }
             if index != current.commandIndex {
                 account?.commandIndex = index
@@ -1298,9 +1285,9 @@ final class SyncManager {
             do {
                 let payload = try SendTab.payload(url: url, title: title, to: target.commandData, syncKey: syncKey, keyID: current.keyID)
                 try await MozillaAccount.invoke(refreshToken: current.refreshToken, target: target.id, payload: payload)
-                BrowserState.shared.show(Toast(symbol: "paperplane.fill", text: "Sent to \(target.name)"))
+                SyncHost.tell("paperplane.fill", "Sent to \(target.name)")
             } catch {
-                BrowserState.shared.show(Toast(symbol: "exclamationmark.triangle.fill", text: "Couldn’t send to \(target.name)"))
+                SyncHost.tell("exclamationmark.triangle.fill", "Couldn’t send to \(target.name)")
             }
         }
     }
@@ -1319,7 +1306,7 @@ final class SyncManager {
                     record["commands"] = (record["commands"] as? [[String: Any]] ?? []) + [command]
                     let payload = String(decoding: try JSONSerialization.data(withJSONObject: record), as: UTF8.self)
                     try await storage.put("clients", SyncUpload(id: target.id, payload: payload, ttl: Self.recordTTL), ifUnmodifiedSince: current.modified)
-                    BrowserState.shared.show(Toast(symbol: "paperplane.fill", text: "Sent to \(target.name)"))
+                    SyncHost.tell("paperplane.fill", "Sent to \(target.name)")
                     return
                 } catch SyncError.conflict {
                     continue
@@ -1327,7 +1314,7 @@ final class SyncManager {
                     break
                 }
             }
-            BrowserState.shared.show(Toast(symbol: "exclamationmark.triangle.fill", text: "Couldn’t send to \(target.name)"))
+            SyncHost.tell("exclamationmark.triangle.fill", "Couldn’t send to \(target.name)")
         }
     }
 
@@ -1355,8 +1342,8 @@ final class SyncManager {
             if let id = command["flowID"] as? String, !handledPages.insert(id).inserted { continue }
             let args = command["args"] as? [Any] ?? []
             if let address = args.first as? String, let url = URL(string: address), ["http", "https"].contains(url.scheme?.lowercased() ?? "") {
-                BrowserState.shared.newTab(url: url, select: false)
-                BrowserState.shared.show(Toast(symbol: "arrow.down.forward.and.arrow.up.backward", text: (args.dropFirst().first as? String).flatMap { others[$0]?.name }.map { "Opened a tab from \($0)" } ?? "Opened a tab sent from another device"))
+                SyncHost.openPage(url)
+                SyncHost.tell("arrow.down.forward.and.arrow.up.backward", (args.dropFirst().first as? String).flatMap { others[$0]?.name }.map { "Opened a tab from \($0)" } ?? "Opened a tab sent from another device")
             }
         }
         if cloud != nil {
@@ -1368,14 +1355,14 @@ final class SyncManager {
         var record: [String: Any] = [
             "id": state.clientID,
             "name": MozillaAccount.deviceName,
-            "type": "desktop",
+            "type": MozillaAccount.deviceType,
             "commands": [Any](),
             "version": info?["CFBundleShortVersionString"] as? String ?? "0",
             "protocols": ["1.5"],
-            "os": "Darwin",
+            "os": Self.platform,
             "appPackage": info?["CFBundleIdentifier"] as? String ?? "ca.beckettclarke.TuffBrowser",
             "application": "Tuff",
-            "formfactor": "desktop",
+            "formfactor": MozillaAccount.deviceType == "mobile" ? "phone" : MozillaAccount.deviceType,
         ]
         if let device = account?.deviceID { record["fxaDeviceId"] = device }
         let hash = Self.hash(record)
@@ -1389,6 +1376,12 @@ final class SyncManager {
         return others
     }
 
+    #if os(macOS)
+    private static let platform = "Darwin"
+    #else
+    private static let platform = "iOS"
+    #endif
+
     private static func hash(_ object: Any) -> String {
         let data = (try? JSONSerialization.data(withJSONObject: object, options: .sortedKeys)) ?? Data()
         return Data(SHA256.hash(data: data)).base64URL
@@ -1396,25 +1389,17 @@ final class SyncManager {
 
     // MARK: Tabs
 
-    /// Firefox stores one tabs record per device. Apply the recency limit across
-    /// all restored normal windows, including their own favourites.
-    static func openTabs(in windows: [BrowserState], profile: UUID) -> [[String: Any]] {
-        var open: [Tab] = []
-        for window in windows where window.restored && !window.isPrivate {
-            guard let owner = window.profiles.first(where: { $0.id == profile && !$0.isPrivate }) else { continue }
-            open += owner.favorites
-            for space in window.spaces where space.profileID == profile { open += space.allPinned + space.tabs }
-        }
-        return open
-            .filter { $0.url.map { ["http", "https"].contains($0.scheme?.lowercased() ?? "") } == true }
-            .sorted { $0.lastActive > $1.lastActive }
+    /// The open web pages as a tabs record has them: the 250 used last.
+    static func records(of tabs: [SyncDevice.OpenTab]) -> [[String: Any]] {
+        tabs.filter { ["http", "https"].contains($0.url.scheme?.lowercased() ?? "") }
+            .sorted { $0.lastUsed > $1.lastUsed }
             .prefix(250)
             .map { tab in
                 [
-                    "title": String(tab.displayTitle.prefix(512)),
-                    "urlHistory": [tab.url!.absoluteString],
+                    "title": String(tab.title.prefix(512)),
+                    "urlHistory": [tab.url.absoluteString],
                     "icon": "",
-                    "lastUsed": Int(tab.lastActive.timeIntervalSince1970),
+                    "lastUsed": Int(tab.lastUsed.timeIntervalSince1970),
                 ]
             }
     }
@@ -1443,7 +1428,7 @@ final class SyncManager {
         }
         devices = found.sorted { ($0.tabs.first?.lastUsed ?? .distantPast) > ($1.tabs.first?.lastUsed ?? .distantPast) }
 
-        let tabs = Self.openTabs(in: BrowserState.all, profile: profile)
+        let tabs = Self.records(of: SyncHost.openTabs(profile: profile))
         let hash = Self.tabsHash(tabs)
         guard hash != state.tabsHash else { return }
         let record: [String: Any] = ["id": state.clientID, "clientName": MozillaAccount.deviceName, "tabs": tabs]
@@ -1638,7 +1623,7 @@ final class SyncManager {
     nonisolated private static func prepareSpaces(
         _ session: Session, records: [SyncRecord], current: SidebarSnapshot, memory: SidebarSync.Memory,
         options: SidebarSync.Options, lastSync: Double, cached: [String: SidebarSync.Record]?,
-        iconImages: [UUID: NSImage]
+        icon: @escaping (UUID) -> String?
     ) async throws -> SpacesWork {
         try await Task.detached(priority: .userInitiated) {
             var memory = memory
@@ -1659,10 +1644,8 @@ final class SyncManager {
             for (id, record) in incoming { remote[id] = record }
 
             if base.isEmpty { SidebarSync.match(current, remote: remote, memory: &memory, options: options) }
-            // Only the tabs whose record changes page need an icon, and each image is encoded once.
-            let local = SidebarSync.project(current, remote: remote, memory: &memory, options: options, icon: { id in
-                iconImages[id].flatMap(BrowserState.cachedSyncIcon)
-            })
+            // Only the tabs whose record changes page need an icon.
+            let local = SidebarSync.project(current, remote: remote, memory: &memory, options: options, icon: icon)
             let merge = SidebarSync.merge(base: base, incoming: incoming, local: local, lastLocal: base.isEmpty ? [:] : memory.local, includeTabs: options.includeTabs)
             let plan = merge.remoteChanged.isEmpty ? nil : SidebarSync.plan(merge.merged, current: current, memory: &memory, changed: merge.remoteChanged, options: options)
             var icons: [UUID: String] = [:]
@@ -1700,9 +1683,8 @@ final class SyncManager {
 
     /// Zen's sidebar sync (`SidebarSync`): spaces, pinned tabs, folders and favourites.
     private func syncSpaces(_ session: Session, profile: UUID) async throws {
-        let browser = BrowserState.shared
         // Before the session is read the sidebar looks empty, which would delete everything.
-        guard browser.restored, !browser.spaces.isEmpty else { return }
+        guard SyncHost.isReady, !SyncSidebar().snapshot.spaces.isEmpty else { return }
         let progress = engine(.spaces)
         let savedMemory = state.sidebar ?? SidebarSync.Memory()
         let (records, modified) = try await session.storage.records(SidebarSync.collection, newer: progress.lastSync)
@@ -1711,36 +1693,30 @@ final class SyncManager {
         // applying it closes every tab it doesn't list. So the sidebar is looked at again right
         // before applying, with no wait in between: if the user changed it meanwhile, plan again.
         var prepared: SpacesWork
-        var plans: [(BrowserState, SidebarSnapshot)] = []
+        let sidebar: SyncSidebar
         var attempts = 0
         while true {
-            let current = WindowSidebars()
+            let current = SyncSidebar()
             // Read along with the sidebar: the other store may have just added to both.
             options.known = other.state.sidebar?.ids ?? [:]
-            let iconImages = current.windows.flatMap(\.allTabs).reduce(into: [UUID: NSImage]()) { result, tab in
-                if let image = tab.favicon { result[tab.id] = image }
-            }
             prepared = try await Self.prepareSpaces(
                 session, records: records, current: current.snapshot, memory: savedMemory, options: options,
-                lastSync: progress.lastSync, cached: sidebarCache, iconImages: iconImages
+                lastSync: progress.lastSync, cached: sidebarCache, icon: current.icons()
             )
-            guard browser.restored, !browser.spaces.isEmpty else { return }
+            let now = SyncSidebar()
+            guard SyncHost.isReady, !now.snapshot.spaces.isEmpty else { return }
             try checkProfile(profile)
-            if WindowSidebars().sameLayout(as: current) {
-                plans = prepared.plan.map(current.distribute) ?? []
-                // Preflight every window before changing any. Cancel keeps the
-                // incoming edits pending without advancing the collection cursor.
-                let pending = plans.lazy.compactMap { window, plan -> (BrowserState, Tab)? in
-                    guard let tab = window.editedPDFsAtRisk(in: plan, includeTabs: options.includeTabs).first else { return nil }
-                    return (window, tab)
-                }.first
-                if let (window, tab) = pending {
-                    guard await window.keepPDFChanges(in: [tab], before: "apply synced spaces") else { return }
-                    try checkProfile(profile)
-                    guard includesOpenTabs == options.includeTabs, isEnabled(.spaces) else { return }
-                    continue
+            if now.sameLayout(as: current) {
+                // Something would be lost that the user has to be asked about. Told not to, the
+                // incoming edits stay pending: the collection's cursor doesn't move.
+                guard let ask = prepared.plan.flatMap({ now.question(before: $0, includeTabs: options.includeTabs) }) else {
+                    sidebar = now
+                    break
                 }
-                break
+                guard await ask() else { return }
+                try checkProfile(profile)
+                guard includesOpenTabs == options.includeTabs, isEnabled(.spaces) else { return }
+                continue
             }
             attempts += 1
             if attempts >= 3 {
@@ -1753,16 +1729,14 @@ final class SyncManager {
         var memory = prepared.memory
         let merge = prepared.merge
 
-        if !plans.isEmpty {
+        if let plan = prepared.plan {
             applying = true
-            for (window, plan) in plans {
-                window.applySidebar(plan, includeTabs: options.includeTabs, icons: prepared.icons)
-            }
+            sidebar.apply(plan, includeTabs: options.includeTabs, icons: prepared.icons)
             applying = false
         }
         // Tuff's records as of the sync: changes made while uploading are left for the next one
         // (taken later, they'd count as synced without having been sent).
-        let after = WindowSidebars().snapshot
+        let after = SyncSidebar().snapshot
         // The pairings are kept now, before uploading: the sidebar already uses them, and if the
         // upload fails the next sync would otherwise pair everything again under new IDs and
         // make every space, folder and tab twice. Only the IDs: what was sent isn't recorded
@@ -2006,7 +1980,7 @@ final class SyncManager {
 
     /// What a password record says, for a web page's sign-in; nil for anything else.
     nonisolated private static func fields(_ record: [String: Any]) -> LoginFields? {
-        guard let hostname = record["hostname"] as? String, let origin = SitePermissions.origin(of: URL(string: hostname)),
+        guard let hostname = record["hostname"] as? String, let origin = URL(string: hostname)?.webOrigin,
               let password = record["password"] as? String else { return nil }
         return LoginFields(origin: origin, username: record["username"] as? String ?? "", password: password)
     }
@@ -2023,7 +1997,7 @@ final class SyncManager {
     private func syncExtensionStorage(_ session: Session) async throws {
         let collection = SyncKind.extensionStorage.rawValue
         // Read first: a damaged file found now resets this engine before it starts.
-        let storage = ExtensionSyncStorage.shared
+        let localByExt = SyncHost.extensionStores
         let progress = engine(.extensionStorage)
         let (records, modified) = try await session.storage.records(collection, newer: progress.lastSync)
         let objects = await session.decrypted(records, collection)
@@ -2052,7 +2026,7 @@ final class SyncManager {
         for (guid, obj) in baseByGUID {
             guard let extID = obj["extId"] as? String, !extID.isEmpty else { continue }
             guidsByExt[extID] = guid
-            if let dataStr = obj["data"] as? String, let decoded = ExtensionSyncStorage.deserializeStore(dataStr) {
+            if let dataStr = obj["data"] as? String, let decoded = ExtensionStores.deserializeStore(dataStr) {
                 baseByExt[extID] = decoded
             }
         }
@@ -2060,7 +2034,7 @@ final class SyncManager {
             guard let extID = obj["extId"] as? String, !extID.isEmpty else { continue }
             guidsByExt[extID] = guid
             remoteRecordByExt[extID] = obj
-            if let dataStr = obj["data"] as? String, let decoded = ExtensionSyncStorage.deserializeStore(dataStr) {
+            if let dataStr = obj["data"] as? String, let decoded = ExtensionStores.deserializeStore(dataStr) {
                 remoteByExt[extID] = decoded
             } else {
                 // Data Tuff can't read says nothing about what changed: not "everything deleted".
@@ -2068,7 +2042,6 @@ final class SyncManager {
             }
         }
 
-        let localByExt = storage.allStores()
         let allExtIDs = Set(baseByExt.keys).union(localByExt.keys).union(remoteByExt.keys)
 
         var mergedAll: [String: [String: String]] = [:]
@@ -2079,7 +2052,7 @@ final class SyncManager {
             let base = baseByExt[extID] ?? [:]
             let local = localByExt[extID] ?? [:]
             let remote = remoteByExt[extID] ?? [:]
-            let (merged, needsUpload) = ExtensionSyncStorage.merge(base: base, local: local, remote: remote)
+            let (merged, needsUpload) = ExtensionStores.merge(base: base, local: local, remote: remote)
             if !merged.isEmpty { mergedAll[extID] = merged }
 
             let guid = guidsByExt[extID] ?? other.state.extensionStorageGUIDs?[extID] ?? SyncIDs.id(for: extID, make: SyncGUID.make)
@@ -2093,7 +2066,7 @@ final class SyncManager {
                 var rec = remoteRecordByExt[extID] ?? [:]
                 rec["id"] = guid
                 rec["extId"] = extID
-                rec["data"] = try ExtensionSyncStorage.serializeStore(merged)
+                rec["data"] = try ExtensionStores.serializeStore(merged)
                 rec.removeValue(forKey: "deleted")
                 nextMirror[guid] = rec
                 outgoing.append(Session.Outgoing(id: guid, cleartext: rec))
@@ -2103,7 +2076,7 @@ final class SyncManager {
         }
 
         applying = true
-        storage.applySync(mergedAll)
+        SyncHost.applyExtensionStores(mergedAll)
         applying = false
 
         let uploads = try await session.encrypted(outgoing, collection)
@@ -2133,6 +2106,12 @@ enum Sync {
     static var isSignedIn: Bool { !active.isEmpty }
 
     static func start() { managers.forEach { $0.start() } }
+
+    /// The session was saved: the open tabs may have changed, and the sidebar if it says so.
+    static func sessionSaved(sidebarChanged: Bool) { managers.forEach { $0.sessionSaved(sidebarChanged: sidebarChanged) } }
+
+    /// The app is being left: what is waiting to go goes now. True while there is something to wait for.
+    static func finish() -> Bool { managers.reduce(false) { $1.finish() || $0 } }
 
     static func localDataUnreadable(_ item: BackupItem) { managers.forEach { $0.localDataUnreadable(item) } }
 
