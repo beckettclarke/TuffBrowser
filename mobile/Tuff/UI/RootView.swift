@@ -64,6 +64,9 @@ struct RootView: View {
             }
             .animation(.spring(duration: 0.35, bounce: 0.15), value: browser.notice)
         }
+        .overlay {
+            if browser.showsWelcome { WelcomeView().transition(.opacity) }
+        }
         .sheet(item: Bindable(browser).editedSpace) { draft in
             SpaceEditor(draft: draft).environment(browser)
         }
@@ -116,7 +119,7 @@ struct RootView: View {
 
     /// Light over the black around the page's card and in the tab view, and over a dark strip.
     private var lightStatusBarIcons: Bool {
-        if browser.searchShown || browser.showsTabs { return true }
+        if browser.searchShown || browser.showsTabs || browser.showsWelcome { return true }
         let color = statusBarColor.resolve(in: environment)
         // Perceived brightness, of the gamma-encoded components.
         return 0.299 * color.red + 0.587 * color.green + 0.114 * color.blue < 0.5

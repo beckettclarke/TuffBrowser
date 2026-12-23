@@ -51,6 +51,7 @@ final class Browser {
     var archivedTabs: [ArchivedTab] = []
     var showsArchive = false
     var showsSettings = false
+    private(set) var showsWelcome = false
     /// The page of Settings that's open, when not the first.
     var settingsPath: [SettingsPage] = []
     /// A line shown for a moment (`tell`).
@@ -160,7 +161,9 @@ final class Browser {
         if settings.bangs { BangStore.shared.prepare() }
         // History loads on its own thread meanwhile (`HistoryStore`); the first search waits for it.
         _ = HistoryStore.shared
-        openSearch()
+        // Tuff was here before there was a welcome screen.
+        if !allTabs.isEmpty { settings.welcomed = true }
+        if settings.welcomed { openSearch() } else { showsWelcome = true }
         historyChanged()
     }
 
@@ -232,6 +235,7 @@ final class Browser {
 
     #if DEBUG
     /// Stands in for the launched browser in a test of sync.
+    func showWelcome() { showsWelcome = true }
     func becomeMain() {
         Self.main = self
         isRestored = true
@@ -404,6 +408,12 @@ final class Browser {
     func openSettings(to pages: SettingsPage...) {
         settingsPath = pages
         showsSettings = true
+    }
+
+    func finishWelcome(searching: Bool) {
+        settings.welcomed = true
+        showsWelcome = false
+        if searching { openSearch() }
     }
 
     // MARK: Bookmarks

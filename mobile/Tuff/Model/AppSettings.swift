@@ -10,6 +10,8 @@ final class AppSettings {
 
     /// A setting the stored value lacks (an older Tuff wrote it) takes its default, here.
     struct Values: Codable, Equatable {
+        /// The welcome screen has been through.
+        var welcomed = false
         var searchEngine: SearchEngine = .google
         /// A custom engine's search address, `%s` where the query goes.
         var customSearchTemplate = ""
