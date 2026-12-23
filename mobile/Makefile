@@ -13,7 +13,12 @@ BUNDLE_ID := ca.beckettclarke.TuffBrowser.debug
 # The iPhone or iPad `device` installs on: its name or identifier from `xcrun devicectl list devices`.
 DEVICE ?=
 
-.PHONY: gen build device test clean
+.PHONY: gen build device test archive testflight clean
+
+ARCHIVE := $(BUILD_DIR)/Tuff.xcarchive
+EXPORT := $(BUILD_DIR)/Export
+# App Store Connect takes each build number once: the time, in UTC.
+BUILD_NUMBER := $(shell date -u +%Y%m%d%H%M)
 
 ## Generate the Xcode project from project.yml (needs `brew install xcodegen`)
 gen:
@@ -33,6 +38,19 @@ device:
 ## Unit tests (TuffTests), run on this Mac
 test:
 	@$(XCBUILD) --label "iOS unit tests" --gen --tests -- $(XCODEBUILD) $(ON_MAC) -configuration Debug test
+
+## Release build, signed for App Store Connect but not sent: build/Mobile/Export/Tuff.ipa
+archive:
+	@rm -rf $(ARCHIVE) $(EXPORT)
+	@$(XCBUILD) --label "iOS archive" --gen -- $(XCODEBUILD) -destination 'generic/platform=iOS' -configuration Release \
+		-archivePath $(ARCHIVE) CURRENT_PROJECT_VERSION=$(BUILD_NUMBER) archive
+	xcodebuild -exportArchive -archivePath $(ARCHIVE) -exportPath $(EXPORT) -exportOptionsPlist ExportOptions.plist -allowProvisioningUpdates
+
+## The same, then sent to App Store Connect for TestFlight. Only when the user asks: it publishes a build.
+## Xcode has to be signed in to the team's Apple account, and the app has to exist in App Store Connect.
+testflight: archive
+	plutil -replace destination -string upload -o $(BUILD_DIR)/UploadOptions.plist ExportOptions.plist
+	xcodebuild -exportArchive -archivePath $(ARCHIVE) -exportPath $(EXPORT) -exportOptionsPlist $(BUILD_DIR)/UploadOptions.plist -allowProvisioningUpdates
 
 clean:
 	rm -rf $(BUILD_DIR) TuffMobile.xcodeproj

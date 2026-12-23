@@ -22,6 +22,8 @@
   and `make mobile-test` build and run the tests on this Mac itself, as a "Designed for iPad" app; the tests take
   seconds. `make mobile-device DEVICE="<name from xcrun devicectl list devices>"` installs a Debug build on a
   phone or iPad: always on the user's iPhone once a mobile change is done, on the iPad only when asked. Signing: team QPRA5J4957, automatic (`-allowProvisioningUpdates`).
+- `make mobile-archive` makes the signed Release build for App Store Connect; `make mobile-testflight` also uploads it, only when the user asks. Both need
+  Xcode signed in to the Apple account. A new use of an API Apple wants a reason for (file dates, `UserDefaults`, disk space, uptime) goes in `PrivacyInfo.xcprivacy`.
 - The app is the target `Tuff` in `mobile/project.yml` (XcodeGen), compiling `mobile/Tuff`, `shared/TuffKit` and
   `shared/Resources`. Its side of the host contract is `Tuff/App/Host.swift` and the `*Host.swift` files. Builds run on this Mac have
   the ID suffix `.mac` (`TUFF_ID_SUFFIX`) and no entitlements; tests keep their data in a temporary folder.

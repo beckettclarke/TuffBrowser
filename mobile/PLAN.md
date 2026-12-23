@@ -96,8 +96,9 @@ desktop app. Until then the Agent find chip says *Coming soon*.
 ## Build order
 
 Done so far: 1–10, but for the right-click card: WebKit has no public way to put another menu in place of its own, so
-the iPad shows WebKit's with Tuff's items added. Left: the default-browser entitlement and 11, which both need the
-Apple account.
+the iPad shows WebKit's with Tuff's items added. Left: the default-browser entitlement (requested from
+Apple with its form; then add it to `project.yml`, and the offer to the welcome screens) and 11 (`make mobile-testflight`,
+once Xcode is signed in to the Apple account and the app exists in App Store Connect).
 
 1. `shared/TuffKit`: move the shared code out of desktop, desktop unchanged, tests passing.
 2. iPhone basics: one tab, bottom bar, gestures, search sheet, page menu, history, session restore.
