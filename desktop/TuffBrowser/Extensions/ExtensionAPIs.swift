@@ -913,7 +913,7 @@ final class ExtensionAPIBridge: ExtensionAPISupport {
         case ("debugger", "sendCommand"):
             try ExtensionDebugger.shared.sendCommand(args, context: context, finish: finish, fail: fail)
         case ("debugger", "getTargets"):
-            finish(ExtensionDebugger.shared.targets())
+            finish(ExtensionDebugger.shared.targets(for: context))
 
         case ("commands", "update"):
             try ExtensionCommands.shared.update(args["detail"] as? [String: Any] ?? [:], context: context, id: context.uniqueIdentifier)

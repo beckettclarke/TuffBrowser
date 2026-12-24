@@ -185,7 +185,7 @@ final class ExtensionAPIBridge: ExtensionAPISupport {
             try ExtensionDebugger.shared.detach(args, context: context)
             finish(nil)
         case ("debugger", "sendCommand"): try ExtensionDebugger.shared.sendCommand(args, context: context, finish: finish, fail: fail)
-        case ("debugger", "getTargets"): finish(ExtensionDebugger.shared.targets())
+        case ("debugger", "getTargets"): finish(ExtensionDebugger.shared.targets(for: context))
 
         case ("idle", "queryState"): finish(ExtensionPresence.shared.queryState())
         case ("idle", "setDetectionInterval"): finish(nil)

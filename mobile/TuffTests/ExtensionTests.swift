@@ -426,6 +426,9 @@ final class ExtensionTests: XCTestCase {
         XCTAssertNotNil(tab.webView.window)
         try await check("await chrome.debugger.attach(target, '1.3')", "failed: Another debugger is already attached to the tab with id: \(try await text("return target.tabId")).")
 
+        // It can tell the hold is its own, and let go of it to take it again.
+        try await check("const mine = (await chrome.debugger.getTargets()).find((t) => t.tabId === target.tabId).extensionId === chrome.runtime.id; await chrome.debugger.detach(target); await chrome.debugger.attach(target, '1.3'); return mine", "1")
+
         // Values: by value, by handle, promises, statements, and what goes wrong.
         try await check("return await value('1 + 1')", "2")
         try await check("return JSON.stringify(await value('kept.deep'))", "[1,2,{\"three\":3}]")

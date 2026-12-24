@@ -191,12 +191,17 @@ final class ExtensionDebugger {
         end(session)
     }
 
-    func targets() -> [[String: Any]] {
+    /// The tabs, for an extension; one it has hold of itself carries its ID, so it can tell a hold of its own from before
+    /// (its panel was opened again, say) from another extension's.
+    func targets(for context: WKWebExtensionContext) -> [[String: Any]] {
         BrowserState.shared.allTabs.enumerated().map { index, tab in
-            [
+            let session = sessions.first { $0.tab === tab }
+            var target: [String: Any] = [
                 "type": "page", "id": tab.id.uuidString, "tabIndex": index, "title": tab.title,
-                "url": tab.url?.absoluteString ?? "", "attached": sessions.contains { $0.tab === tab },
+                "url": tab.url?.absoluteString ?? "", "attached": session != nil,
             ]
+            if let session, session.extensionID == context.uniqueIdentifier { target["extensionId"] = session.extensionID }
+            return target
         }
     }
 
