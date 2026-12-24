@@ -415,6 +415,7 @@ public sealed partial class SettingsWindow
             Switch("Remember my choice by default", "Starts the “Remember for this site” switch on when a site asks.", Now.Privacy.RememberMediaPermissions, (s, on) => s.Privacy.RememberMediaPermissions = on),
             Switch("Block location requests", "Sites asking for your location are refused without a prompt. A site you’ve set to Allow still gets it.", Now.Privacy.BlockLocationRequests, (s, on) => s.Privacy.BlockLocationRequests = on));
         Footer("Camera, microphone, location and notifications.");
+        MicrophoneList();
         SiteList();
         Group("Content",
             Switch("Block pop-ups", "Pages can open new tabs only when you click something.", Now.Privacy.BlockPopups, (s, on) => s.Privacy.BlockPopups = on),
@@ -426,6 +427,54 @@ public sealed partial class SettingsWindow
             Choice("Default zoom", null, [.. s_zooms.Select(z => (Percent(z), z))], Now.Advanced.DefaultZoom, (s, v) => s.Advanced.DefaultZoom = v),
             Choice("Never use font sizes smaller than", null, [("No minimum", 0.0), .. new[] { 9.0, 10, 11, 12, 14, 16, 18, 20, 24 }.Select(f => ($"{f:0} px", f))], Now.Advanced.MinimumFontSize, (s, v) => s.Advanced.MinimumFontSize = v));
         Footer($"Zoom is remembered for each site. Default zoom applies to the rest; {App.Shortcuts.Keys("zoomReset") ?? "Actual Size"} puts a site back to it.");
+    }
+
+    /// <summary>The Mac's SpeechMicrophonesGroup: which microphone `PageSpeech` listens with, as an order.</summary>
+    private async void MicrophoneList()
+    {
+        var rows = Views.Column(0);
+        Group("Speech to text", rows);
+        Footer("When a site or extension turns what you say into text, Tuff listens with the first microphone here that’s connected. It’s done on this PC, so nobody else hears it.");
+        var (connected, usual) = ((List<SpeechMicrophone>)[], (string?)null);
+        Fill();
+        try { (connected, usual) = await Microphones.Connected(); } catch (Exception e) { Log.Write($"Microphones: {e.Message}"); }
+        Fill();
+
+        void Save(List<SpeechMicrophone> order) { App.Settings.Update(s => s.Privacy.SpeechMicrophones = order); Fill(); }
+        void Fill()
+        {
+            var list = SpeechMicrophone.Shown(Now.Privacy.SpeechMicrophones, connected);
+            var used = list.FirstOrDefault(m => m.IsSystem || connected.Contains(m));
+            rows.Children.Clear();
+            foreach (var (at, microphone) in list.Index())
+            {
+                var isHere = microphone.IsSystem || connected.Contains(microphone);
+                List<string> about = [];
+                if (microphone.IsSystem) about.Add("What Windows uses" + (connected.FirstOrDefault(d => d.Id == usual) is { } now ? $", now {now.Name}" : ""));
+                if (!isHere) about.Add("Not connected");
+                if (microphone == used) about.Add("In use");
+                var buttons = Views.Row(4);
+                if (!isHere) buttons.Children.Add(Views.IconButton(_theme, "xmark", "Forget This Microphone", () => Save([.. list.Where(m => m != microphone)]), 24, 10));
+                void Move(string symbol, string name, int by)
+                {
+                    var button = Views.IconButton(_theme, symbol, name, () => { (list[at], list[at + by]) = (list[at + by], list[at]); Save(list); }, 24, 10);
+                    button.IsEnabled = at + by >= 0 && at + by < list.Count;
+                    if (!button.IsEnabled) button.Opacity = 0.3;
+                    buttons.Children.Add(button);
+                }
+                Move("chevron.up", "Use Before the One Above", -1);
+                Move("chevron.down", "Use After the One Below", 1);
+                Add(Row(microphone.Name, about.Count > 0 ? string.Join(" · ", about) : null, buttons, microphone.IsSystem ? "gearshape" : "mic"));
+            }
+            Add(Row("Speech model", Listener.IsHere ? $"On this PC, {Listener.Megabytes} MB" : $"Downloaded the first time a site needs it, {Listener.Megabytes} MB",
+                Listener.IsHere ? Button("Remove", async () => { await Listener.Remove(); Fill(); })
+                : Button("Download", async () => { if (App.ActiveWindow is { } window) { await PageSpeech.Download(window); Fill(); } }), "waveform"));
+        }
+        void Add(FrameworkElement row)
+        {
+            if (rows.Children.Count > 0) rows.Children.Add(new Border { Height = 1, Background = _theme.Ink(0.06), Margin = new Thickness(14, 0, 14, 0) });
+            rows.Children.Add(row);
+        }
     }
 
     /// <summary>The Mac's WebAppsGroup: the apps this Tuff installed, to open or remove.</summary>

@@ -47,6 +47,10 @@
     <PackageReference Include="Microsoft.WindowsAppSDK.Runtime" Version="2.7.2" ExcludeAssets="$(NoBuildSteps)" Condition="'$(TypeCheck)' != 'true'" />
     <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4402.50" ExcludeAssets="$(NoBuildSteps)" />
     <PackageReference Include="Velopack" Version="1.2.161" />
+    <PackageReference Include="Whisper.net" Version="1.9.6" />
+    <!-- Its own steps would bring every system's; these are the PC's. -->
+    <PackageReference Include="Whisper.net.Runtime" Version="1.9.6" ExcludeAssets="all" GeneratePathProperty="true" />
+    <Content Include="$(PkgWhisper_net_Runtime)\build\$(RuntimeIdentifier)\*.dll" Link="runtimes\$(RuntimeIdentifier)\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" Condition="'$(RuntimeIdentifier)' != ''" />
     <Reference Include="$(NuGetPackageRoot)/microsoft.web.webview2/1.0.4402.50/lib_manual/net8.0-windows10.0.17763.0/Microsoft.Web.WebView2.Core.Projection.dll" Condition="'$(TypeCheck)' == 'true'" />
     <Content Include="Pages\**\*.*" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="..\Shield\**" LinkBase="Shield" CopyToOutputDirectory="PreserveNewest" />

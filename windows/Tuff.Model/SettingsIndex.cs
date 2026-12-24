@@ -131,6 +131,7 @@ public static class SettingsIndex
 
         Row("Remember my choice by default", "websites", "Site permissions", "permissions remember camera microphone"),
         Row("Block location requests", "websites", "Site permissions", "location geolocation gps deny automatically"),
+        Heading("Speech to text", "websites", "Speech to text", "microphone dictation voice typing speech recognition input whisper"),
         Heading("Sites", "websites", "Settings for each site", "site permissions camera microphone location notifications ask allow deny block reset per site"),
         Row("Block pop-ups", "websites", "Content", "popup popups windows new tabs"),
         Row("Block cross-site cookies", "websites", "Content", "third party tracking cookies"),

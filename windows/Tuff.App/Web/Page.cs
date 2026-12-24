@@ -67,7 +67,7 @@ public sealed class Page
             var made = clock.ElapsedMilliseconds;
             if (IsInternal) InternalView.Attach(this, core);
             else await Task.WhenAll(core.AddScriptToExecuteOnDocumentCreatedAsync(PageScripts.Keys).AsTask(), core.AddScriptToExecuteOnDocumentCreatedAsync(PageScripts.Capture).AsTask(), core.AddScriptToExecuteOnDocumentCreatedAsync(PageScripts.Paint).AsTask(),
-                App.Settings.Current.Mods.MediaPlayer ? core.AddScriptToExecuteOnDocumentCreatedAsync(NowPlaying.Hook).AsTask() : Task.CompletedTask, SetAutoplay());
+                PageSpeech.Prepare(core, Window, changed: SayMicrophone), App.Settings.Current.Mods.MediaPlayer ? core.AddScriptToExecuteOnDocumentCreatedAsync(NowPlaying.Hook).AsTask() : Task.CompletedTask, SetAutoplay());
             if (!IsInternal) await Task.WhenAll(App.Blocker.Prepare(this), App.Shield.Prepare(this), Window.WebApp is { } app ? core.AddScriptToExecuteOnDocumentCreatedAsync(WebApps.PageScript(app)).AsTask() : App.Extensions.Prepare(this));
             if (_closed) return;
             core.IsMuted = Tab.IsMuted;
@@ -128,6 +128,7 @@ public sealed class Page
     {
         if (_closed) return;
         _closed = true;
+        PageSpeech.StopAll(Core);
         _ready.TrySetResult(null);
         Tab.Page = null;
         Tab.IsAwake = Tab.IsLoading = Tab.IsPlaying = Tab.IsFloating = Tab.UsesCamera = Tab.UsesMicrophone = false;
@@ -228,7 +229,7 @@ public sealed class Page
         string? url = null;
         frame.NavigationStarting += (_, e) => url = e.Uri;
         frame.DOMContentLoaded += async (_, _) => await App.SiteMods.Apply(frame, url);
-        frame.Destroyed += (_, _) => { if (_capturing.Remove(frame) && _capturing.Count == 0) (Tab.UsesCamera, Tab.UsesMicrophone) = (false, false); };
+        frame.Destroyed += (_, _) => { if (_capturing.Remove(frame) && _capturing.Count == 0) { (Tab.UsesCamera, _records) = (false, false); SayMicrophone(); } };
     }
 
     /// <summary>What `PageScripts` says. A page can send these too, so they may only ever be about the page itself.</summary>
@@ -250,16 +251,21 @@ public sealed class Page
             case "viewer": if (frame is null && Viewer.Kind is not null) _ = Viewer.Hear(message); break;
             case "file": if (frame is null && !IsInternal && message["type"] is JsonValue type && type.TryGetValue<string>(out var mime)) _ = Viewer.Show(mime); break;
             case "capture":
-                (Tab.UsesCamera, Tab.UsesMicrophone) = (Is("camera"), Is("microphone"));
+                (Tab.UsesCamera, _records) = (Is("camera"), Is("microphone"));
+                SayMicrophone();
                 if (frame is null) break;
                 _capturing.Remove(frame);
-                if (Tab.UsesCamera || Tab.UsesMicrophone) _capturing.Add(frame);
+                if (Tab.UsesCamera || _records) _capturing.Add(frame);
                 break;
         }
     }
 
+    private bool _records;
+    private void SayMicrophone() { if (!_closed) Tab.UsesMicrophone = _records || PageSpeech.IsListening(Core); }
+
     public void StopCapture()
     {
+        PageSpeech.StopAll(Core);
         const string Stop = "{\"tuff\":\"capture.stop\"}";
         Core?.PostWebMessageAsJson(Stop);
         foreach (var frame in _capturing.ToList()) if (frame.IsDestroyed() == 0) frame.PostWebMessageAsJson(Stop);
@@ -330,7 +336,8 @@ public sealed class Page
         Card.CloseReader();
         Card.CloseSuggestions();
         Tab.IsLoading = true;
-        Tab.HasCrashed = Tab.IsFloating = Tab.UsesCamera = Tab.UsesMicrophone = false;
+        Tab.HasCrashed = Tab.IsFloating = Tab.UsesCamera = _records = false;
+        SayMicrophone();
     }
 
     private static readonly HashSet<string> s_office = [".docx", ".doc", ".docm", ".dotx", ".dot", ".dotm", ".xlsx", ".xls", ".xlsm", ".xlsb", ".xltx", ".xlt", ".pptx", ".ppt", ".pptm", ".ppsx", ".pps", ".ppsm", ".potx", ".pot", ".rtf", ".odt", ".ods", ".odp"];

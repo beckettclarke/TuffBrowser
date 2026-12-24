@@ -139,6 +139,8 @@ public sealed record PrivacySettings
     public AutoplayPolicy Autoplay { get; set; } = AutoplayPolicy.Allow;
     public bool RememberMediaPermissions { get; set; } = true;
     public bool BlockLocationRequests { get; set; }
+    /// <summary>Which microphone speech to text listens with: the first one connected.</summary>
+    public List<SpeechMicrophone> SpeechMicrophones { get; set; } = [];
     public bool BlockAds { get; set; } = true;
     public List<string> AdBlockAllowlist { get; set; } = [];
     public bool AllowsAds(string? host) => host is not null && AdBlockAllowlist.Any(site => host == site || host.EndsWith("." + site, StringComparison.OrdinalIgnoreCase));

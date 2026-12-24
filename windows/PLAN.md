@@ -50,7 +50,7 @@ First run on a real PC (Windows 11 x64, WebView2 159) on 23 December 2026.
 | 3. Window | Cards, side by side and rounded pages draw right. Scrolling at 120 Hz, IME, drag and drop and touch are untried |
 | 4. Sites | YouTube plays. Google's sign-in page opens, but nobody has signed in. Widevine **and** PlayReady are both offered. The rest are untried |
 
-Not there yet: torrents, translation and speech. `MAC-DIFFERENCES.md` has the whole list.
+Not there yet: torrents. `MAC-DIFFERENCES.md` has the whole list.
 
 ## Phase 0: four tests before committing
 
@@ -160,7 +160,7 @@ Tuff.exe  (C#, WinUI 3)          windows, tabs, menus, settings, viewers
 | Image viewer, image conversion, screenshots and editor | Pages of the app's own (`Pages/viewers`), drawn by the browser itself; Windows' codecs for GIF and its text recognition | Rebuilt |
 | Office documents | macOS draws them with Quick Look. Windows has no equal without Office: open in the default app | Differs |
 | Translate | On device with Mozilla's Bergamot models in place of Apple's; Google's still optional | Rebuilt |
-| Speech to text | Windows speech recognition, with the same microphone order | Rebuilt |
+| Speech to text | Whisper on the PC (60 MB, downloaded once after asking), with the same microphone order: Windows' own needs its online speech setting and always uses its own microphone | Rebuilt |
 | Page assistant | Apple's on-device model has no equal on most PCs. Windows' own, on Copilot+ PCs, is only for packaged apps that Microsoft has given a token, and WebView2's never answers, so it's hidden | Differs |
 
 ### Privacy, passwords, extensions

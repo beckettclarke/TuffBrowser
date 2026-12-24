@@ -55,6 +55,7 @@ public sealed class ExtensionPopup
             left?.Invoke();
             if (Uri.TryCreate(e.Uri, UriKind.Absolute, out var uri) && (Addresses.IsWebPage(e.Uri) || uri.Scheme == "chrome-extension" && uri.Host == record.Id)) window.Browser.NewTab(e.Uri);
         };
+        _ = PageSpeech.Prepare(core, window, record.Name);
         core.ScriptDialogOpening += async (_, e) => await PageDialogs.Script(window, record.Name, null, e);
     }
 

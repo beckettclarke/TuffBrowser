@@ -18,7 +18,7 @@ Written 24 December 2026 from reading both apps' code, and since then the runnin
 - [x] Markdown, JSON and text viewers: the Mac's own pages, also for files on websites. An Office document opens in the app Windows has for it (PLAN.md).
 - [x] Translation inside the page and on the device: Mozilla's Bergamot models (what Firefox uses), downloaded once per language, in place of Apple's; Google Translate when the user chooses it
 - [~] Page summary and "ask about this page": Apple's model on the device has no equal Tuff can use. Windows' own (Copilot+ PCs) is only for packaged apps with an access token from Microsoft, and the Summarizer in WebView2 159 never says whether it can work (tried). The button is hidden
-- [ ] Speech to text
+- [x] Speech to text, read on this PC by Whisper (60 MB, downloaded once after asking) rather than Windows' recogniser, which needs Windows' online speech setting and can't be told which microphone to use; the microphones have the same order in settings
 - [x] Screenshot editor, also for marking up a picture from the image viewer
 
 ### Downloads
@@ -236,6 +236,7 @@ Changes to `shared/`, `core/` or `desktop/` that Windows can't build for the Mac
 - Extensions: signing in through an extension (`launchWebAuthFlow`), private windows, updates from the stores, and 1Password's popup.
 - Web apps: how the taskbar button, its badge and pinning look on the real taskbar. Only the window, install, links and uninstall were tried.
 - The welcome card on a really new profile (test folders never show it by themselves), and its animations
+- Speech to text with your own voice (it was tried with a recorded sentence, and with the microphone only as far as opening it), and with a microphone unplugged while it listens
 
 ## Needs the user
 

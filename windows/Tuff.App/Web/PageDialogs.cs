@@ -60,17 +60,30 @@ public static class PageDialogs
         var deferral = e.GetDeferral();
         try
         {
-            var result = await page.Window.Prompts.Ask(new Prompt
-            {
-                Symbol = symbol, SymbolColor = new(64, 143, 250), Title = $"{Addresses.DisplayHost(e.Uri)} wants to {wants}", Confirm = "Allow", Cancel = "Don’t Allow",
-                Checkbox = "Remember for this site", IsChecked = App.Settings.Current.Privacy.RememberMediaPermissions,
-            });
+            var result = await Ask(page.Window, Addresses.DisplayHost(e.Uri), symbol, wants);
             e.State = result.Confirmed ? CoreWebView2PermissionState.Allow : CoreWebView2PermissionState.Deny;
             // Sites ask for notifications once and then not again, so that answer is always kept.
             if ((result.Checked || key == "notifications") && !page.Window.Browser.IsPrivate) App.Sites.Set(e.Uri, key, result.Confirmed ? "allow" : "block");
         }
         finally { deferral.Complete(); }
     }
+
+    /// <summary>The same question and answers, for `PageSpeech`.</summary>
+    /// <param name="who">Whose page it is, when that's an extension.</param>
+    public static async Task<bool> MayUseMicrophone(MainWindow window, string url, string? who)
+    {
+        var (key, symbol, wants) = Describe(CoreWebView2PermissionKind.Microphone)!.Value;
+        if (App.Sites.Get(url, key) is { } known) return known == "allow";
+        var result = await Ask(window, who ?? Addresses.DisplayHost(url), symbol, wants);
+        if (result.Checked && !window.Browser.IsPrivate) App.Sites.Set(url, key, result.Confirmed ? "allow" : "block");
+        return result.Confirmed;
+    }
+
+    private static Task<PromptResult> Ask(MainWindow window, string who, string symbol, string wants) => window.Prompts.Ask(new Prompt
+    {
+        Symbol = symbol, SymbolColor = new(64, 143, 250), Title = $"{who} wants to {wants}", Confirm = "Allow", Cancel = "Don’t Allow",
+        Checkbox = "Remember for this site", IsChecked = App.Settings.Current.Privacy.RememberMediaPermissions,
+    });
 
     public static async Task SignIn(Page page, CoreWebView2BasicAuthenticationRequestedEventArgs e)
     {

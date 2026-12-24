@@ -15,6 +15,7 @@ PAGES = {
 
 SCRIPTS = {"media": (root / "shared/TuffKit/Web/MediaSessionHook.swift", 'private static let script = """\n'),
            "translate": (root / "shared/TuffKit/Web/PageTranslation.swift", 'private static let script = #"""\n'),
+           "speech": (root / "desktop/TuffBrowser/Web/PageSpeech.swift", 'private static let script = #"""\n'),
            "webapp": (root / "desktop/TuffBrowser/WebApps/WebAppManifest.swift", 'static let script = """\n')}
 
 
@@ -34,6 +35,22 @@ made = [(name, out / f"{name}.html", page(*source)) for name, source in PAGES.it
 def script(file, opening):
     return page(file, opening) if opening.endswith('#"""\n') else page(file, opening, '"""').replace("\\(key)", "{{key}}").replace("\\\\", "\\")
 made += [(name, out / f"{name}.js", script(*source)) for name, source in SCRIPTS.items()]
+
+
+# The one place it talks to WebKit.
+def speech(text):
+    webkit = """  var handlers = window.webkit && window.webkit.messageHandlers;
+  var bridge = handlers && handlers.tuffSpeech;
+"""
+    if webkit not in text:
+        sys.exit("PageSpeech.swift's script talks to Tuff in another way now: change windows/scripts/pages.py.")
+    ours = """  var view = window.chrome && window.chrome.webview, send = view && view.postMessage && view.postMessage.bind(view);
+  var bridge = send && { postMessage: function (message) { message.tuff = 'speech'; send(message); } };
+"""
+    return text.replace(webkit, ours).replace("\\#(key)", "{{key}}")
+
+
+made = [(name, target, speech(text) if name == "speech" else text) for name, target, text in made]
 for name, target, html in made:
     if target.exists() and target.read_text(encoding="utf-8") == html:
         continue
