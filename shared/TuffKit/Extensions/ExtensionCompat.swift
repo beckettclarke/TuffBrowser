@@ -2172,6 +2172,16 @@ enum ExtensionCompat {
           };
           const seenDeliveries = new Set();
           const deliveryOrder = [];
+          // Finding the tab a port was opened in takes a moment, in which the port's first messages would get ahead of it
+          // and be lost: what happens to one port is delivered in turn.
+          const portTurns = new Map();
+          const inTurn = (msg, resolved, deliver) => {
+            const id = /^runtime\\.__\\w*(Connect|PortMessage|PortDisconnect)$/.test(msg.__tuffEvent) && Array.isArray(msg.args) ? msg.args[0] : undefined;
+            if (typeof id !== 'string') { resolved.then(deliver); return; }
+            const turn = (portTurns.get(id) || Promise.resolve()).then(() => resolved).then(deliver).catch(() => {});
+            portTurns.set(id, turn);
+            turn.then(() => { if (portTurns.get(id) === turn) portTurns.delete(id); });
+          };
           // Only Tuff sends these, from the extension's hidden relay page (ExtensionEventPush),
           // which has no tab and runs no script of its own. Anything else (a content script
           // passing on what a web page posted, say) must not fake native events. Read now,
@@ -2192,7 +2202,7 @@ enum ExtensionCompat {
                 }
                 const listeners = nativeEvents[msg.__tuffEvent];
                 if (!listeners.size) return;
-                resolve(msg).then((args) => {
+                inTurn(msg, resolve(msg), (args) => {
                   if (!Array.isArray(args)) return;
                   for (const [fn, filter] of [...listeners]) {
                     if (!passes(filter, args)) continue;

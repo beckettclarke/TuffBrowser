@@ -236,10 +236,16 @@ final class ExtensionTests: XCTestCase {
         let page = try await page(permissions: ["userScripts"], hosts: ["http://127.0.0.1/*"])
         let done = try await page.webView.callAsyncJavaScript("""
             chrome.runtime.onUserScriptMessage.addListener((message, sender, reply) => { reply('heard ' + message); });
+            chrome.runtime.onUserScriptConnect.addListener((port) => port.onMessage.addListener((message) => port.postMessage(port.name + ' ' + message)));
             await chrome.userScripts.configureWorld({ messaging: true });
             await chrome.userScripts.register([
                 { id: 'one', matches: ['http://127.0.0.1/*'], excludeMatches: ['http://127.0.0.1/not*'], js: [{ code: `
                     document.documentElement.dataset.world = typeof window.pageWord;
+                    chrome.runtime.onMessage.addListener(() => {});
+                    const port = chrome.runtime.connect({ name: 'port' }), said = [];
+                    port.onMessage.addListener(message => { said.push(message); document.documentElement.dataset.port = said.join(); });
+                    port.postMessage(1);
+                    port.postMessage(2);
                     chrome.runtime.sendMessage('hello').then(answer => { document.documentElement.dataset.heard = answer; });` }] },
                 { id: 'two', matches: ['*://*/*'], world: 'MAIN', runAt: 'document_start', js: [{ code: 'window.pageWord = "main"' }] },
             ]);
@@ -250,6 +256,7 @@ final class ExtensionTests: XCTestCase {
         show(tab)
         let heard = try await text("document.documentElement.dataset.heard", in: tab)
         XCTAssertEqual(heard, "heard hello")
+        try await wait { try await tab.webView.evaluateJavaScript("document.documentElement.dataset.port") as? String == "port 1,port 2" }
         let worlds = try await text("window.pageWord + ' ' + document.documentElement.dataset.world", in: tab)
         XCTAssertEqual(worlds, "main undefined")
 
