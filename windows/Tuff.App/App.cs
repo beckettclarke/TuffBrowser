@@ -88,7 +88,9 @@ public sealed partial class App : Application, IXamlMetadataProvider
         if (MainBrowser.AllTabs.All(t => t.IsBlank)) window.Run("newTab");
         Housekeeping.Start();
         DefaultBrowser.Refresh();
+#if DEBUG
         DebugScript.Start(window);
+#endif
     }
 
     public static MainWindow NewWindow(bool isPrivate = false)

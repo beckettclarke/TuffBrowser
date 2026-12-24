@@ -33,6 +33,10 @@ jobs:
         run: |
           ./windows/build.ps1 -Debug -NoCore
           Get-ChildItem windows/dist/Debug-x64 -Filter *.pri | Format-Table Name, Length
+      # What people get; the compiler is stricter about unused code in it.
+      - name: Build it for release
+        shell: pwsh
+        run: ./windows/build.ps1 -NoCore
       - name: Try it
         shell: pwsh
         run: ./windows/scripts/try.ps1 windows/scripts/tour.txt

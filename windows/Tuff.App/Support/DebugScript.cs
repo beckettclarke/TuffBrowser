@@ -4,6 +4,7 @@ using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media.Imaging;
 using Tuff.Model;
 
+#if DEBUG
 namespace Tuff;
 
 /// <summary>Runs `TUFF_DEBUG_SCRIPT`: commands split by ";" or new lines, for trying a build without hands on it (the Mac's is
@@ -34,11 +35,9 @@ public static partial class DebugScript
 
     public static void Start(MainWindow window)
     {
-#if DEBUG
         if (Environment.GetEnvironmentVariable("TUFF_DEBUG_SCRIPT") is not { Length: > 0 } script) return;
         if (Environment.GetEnvironmentVariable("TUFF_DEBUG_LOG") is { Length: > 0 } file) s_log = new StreamWriter(file) { AutoFlush = true };
         _ = Run(window, script);
-#endif
     }
 
     private static void Say(string text)
@@ -205,3 +204,4 @@ public static partial class DebugScript
         return pixels;
     }
 }
+#endif
