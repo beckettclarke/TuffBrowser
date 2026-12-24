@@ -71,7 +71,7 @@ public static class Importing
             folder.Items.AddRange(fresh);
         }
         var loose = New(open["tabs"], false);
-        space.Tabs.InsertRange(position == NewTabPosition.Top ? 0 : space.Tabs.Count, loose);
+        space.TabItems.InsertRange(position == NewTabPosition.Top ? 0 : space.TabItems.Count, loose);
         (counts["openTabs"], counts["tabGroups"]) = (tabs, groups);
     }
 

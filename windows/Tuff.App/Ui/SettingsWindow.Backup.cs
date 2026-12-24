@@ -58,7 +58,7 @@ public sealed partial class SettingsWindow
         var mapping = Backups.Missing(backup, _restore, _profileChoices);
         List<FrameworkElement> rows =
         [
-            Row(_backupName, $"Made {backup.Manifest.Date?.LocalDateTime.ToString("d MMM yyyy, t")}{(backup.Manifest.AppVersion.Length > 0 ? $" with Tuff {backup.Manifest.AppVersion}" : "")}", Button("Close", CloseBackup)),
+            Row(_backupName, $"Made {When(backup.Manifest.Date)}{(backup.Manifest.AppVersion.Length > 0 ? $" with Tuff {backup.Manifest.AppVersion}" : "")}", Button("Close", CloseBackup)),
             .. backup.Manifest.Holds.Select(item => Item(item, backup.Manifest.Summaries.GetValueOrDefault(item.Id()) ?? item.Detail(), _restore, _ => { if (item == BackupItem.Spaces) _profileChoices.Clear(); })),
         ];
         if (mapping is not null)
@@ -97,11 +97,13 @@ public sealed partial class SettingsWindow
         schedule.Unloaded += (_, _) => backups.Changed -= Redraw;
         var last = backups.Last;
         Group("Automatic backups", schedule,
-            last is null && backups.Frequency == BackupFrequency.Off ? null : Row(backups.IsWorking ? "Backing up…" : "Last automatic backup", last?.LocalDateTime.ToString("d MMM yyyy, t") ?? "No copies yet",
+            last is null && backups.Frequency == BackupFrequency.Off ? null : Row(backups.IsWorking ? "Backing up…" : "Last automatic backup", last is null ? "No copies yet" : When(last),
                 last is null ? new Border() : Button("Show in Folder", () => Downloads.Reveal(AutomaticBackupFiles.Copies(AutomaticBackups.Folder)[0].Path))),
             backups.Failure is { } failure ? Row("Automatic backup failed", failure, Button("Retry", () => _ = backups.RunIfDue())) : null);
         Footer("While Tuff is open, it keeps the latest seven copies on this PC. These files are unencrypted and include settings, spaces, open tabs and bookmarks. Passwords, cookies and history are excluded.");
     }
+
+    private static string When(DateTimeOffset? at) => at?.LocalDateTime is { } then ? $"{then:d MMM yyyy}, {then:t}" : "";
 
     private void CloseBackup()
     {

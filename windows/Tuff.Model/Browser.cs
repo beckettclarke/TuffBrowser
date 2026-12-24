@@ -71,6 +71,15 @@ public sealed class Browser
         return Spaces.Any(s => s.PinnedTabs.Contains(tab)) ? Section.Pinned : null;
     }
 
+    private bool IsUnified => _settings().Tabs.UnifiedTabArea;
+    /// <summary>Puts every space the way the settings have it: pinned tabs in a section of their own, or all in one list.</summary>
+    public void ApplyTabArea()
+    {
+        if (IsUnified ? Spaces.All(s => s.Pinned.Count == 0) : Spaces.All(s => s.TabItems.All(i => i is Tab { HomeUrl: null }))) return;
+        foreach (var space in Spaces) space.Unify(IsUnified);
+        Notify();
+    }
+
     private void Notify() => Changed?.Invoke();
 
     /// <summary>Runs several changes as one: views hear about it once, after the last.</summary>
@@ -90,18 +99,17 @@ public sealed class Browser
     {
         space ??= (opener is null ? null : SpaceOf(opener)) ?? CurrentSpace;
         var tab = new Tab { Url = url, Opener = opener };
-        var index = opener is not null && space.Tabs.IndexOf(opener) is >= 0 and var at ? LastOpenedBy(opener, space, at) + 1
-            : _settings().Tabs.NewTabPosition == NewTabPosition.Top ? 0 : space.Tabs.Count;
-        space.Tabs.Insert(index, tab);
+        if (opener is not null && SectionOf(opener) == Section.Tabs && space.Find(opener) is var (list, at, _)) list.Insert(LastOpenedBy(opener, list, at) + 1, tab);
+        else space.TabItems.Insert(_settings().Tabs.NewTabPosition == NewTabPosition.Top ? 0 : space.TabItems.Count, tab);
         Notify();
         if (select) Select(tab);
         return tab;
     }
 
     /// <summary>Several links opened in the background from one page keep their order.</summary>
-    private static int LastOpenedBy(Tab opener, Space space, int at)
+    private static int LastOpenedBy(Tab opener, List<PinnedItem> list, int at)
     {
-        while (at + 1 < space.Tabs.Count && space.Tabs[at + 1].Opener == opener) at++;
+        while (at + 1 < list.Count && list[at + 1] is Tab next && next.Opener == opener) at++;
         return at;
     }
 
@@ -111,6 +119,8 @@ public sealed class Browser
         if (SpaceOf(tab) is { } owner && owner != CurrentSpace) CurrentIndex = Spaces.IndexOf(owner);
         else if (Profiles.FirstOrDefault(p => p.Favorites.Contains(tab)) is { } profile && profile.Id != CurrentSpace.ProfileId
                  && Spaces.FindIndex(s => s.ProfileId == profile.Id) is >= 0 and var index) CurrentIndex = index;
+        ClearMarks();
+        _markedFrom = tab;
         var now = DateTimeOffset.UtcNow;
         if (previous is not null) previous.LastActive = now;
         tab.LastActive = now;
@@ -124,19 +134,21 @@ public sealed class Browser
     {
         if (SectionOf(tab) is not { } section) return;
         var wasSelected = SelectedTab == tab;
+        _marked.Remove(tab);
         foreach (var space in Spaces.Where(s => s.SelectedId == tab.Id))
             space.SelectedId = (Partner(space, tab) ?? Neighbour(tab, space))?.Id;
         RemoveFromSplits(tab);
         if (section == Section.Tabs)
         {
             var space = SpaceOf(tab)!;
-            var index = space.Tabs.IndexOf(tab);
+            var (list, index, folder) = space.Find(tab)!.Value;
+            if (folder is not null) index = space.TabItems.FindIndex(i => i is Folder f && (f == folder || f.AllFolders.Contains(folder))) + 1;
             if (record && !tab.IsBlank)
             {
                 ClosedTabs.Add(new ClosedTab { Url = tab.Url, Title = tab.Title, CustomTitle = tab.CustomTitle, SpaceId = space.Id, ProfileId = space.ProfileId, Index = index });
                 if (ClosedTabs.Count > ClosedTabLimit) ClosedTabs.RemoveRange(0, ClosedTabs.Count - ClosedTabLimit);
             }
-            space.Tabs.Remove(tab);
+            list.Remove(tab);
             foreach (var other in AllTabs) if (other.Opener == tab) other.Opener = tab.Opener;
         }
         else
@@ -165,12 +177,13 @@ public sealed class Browser
         var all = TabsOf(space).Where(t => t != tab).ToList();
         var policy = _settings().Tabs.AfterClose;
         if (policy == AfterClose.Recent) return all.Where(t => !t.IsBlank).MaxBy(t => t.LastActive);
-        var i = space.Tabs.IndexOf(tab);
+        var tabs = space.Tabs.ToList();
+        var i = tabs.IndexOf(tab);
         if (i < 0) return all.Where(t => t.IsAwake).MaxBy(t => t.LastActive);
         // Back to the page the link was on, while that's next to it.
-        if (tab.Opener is { } opener && i > 0 && space.Tabs[i - 1] == opener) return opener;
-        var below = i + 1 < space.Tabs.Count ? space.Tabs[i + 1] : null;
-        var above = i > 0 ? space.Tabs[i - 1] : null;
+        if (tab.Opener is { } opener && i > 0 && tabs[i - 1] == opener) return opener;
+        var below = i + 1 < tabs.Count ? tabs[i + 1] : null;
+        var above = i > 0 ? tabs[i - 1] : null;
         return policy == AfterClose.Above ? above ?? below : below ?? above;
     }
 
@@ -197,7 +210,7 @@ public sealed class Browser
         // Its own space, or one on the profile it was signed in to.
         var space = Spaces.FirstOrDefault(s => s.Id == closed.SpaceId) ?? Spaces.FirstOrDefault(s => s.ProfileId == closed.ProfileId) ?? CurrentSpace;
         var tab = new Tab { Url = closed.Url, Title = closed.Title, CustomTitle = closed.CustomTitle };
-        space.Tabs.Insert(Math.Clamp(closed.Index, 0, space.Tabs.Count), tab);
+        space.TabItems.Insert(Math.Clamp(closed.Index, 0, space.TabItems.Count), tab);
         Notify();
         Select(tab);
         return tab;
@@ -208,7 +221,8 @@ public sealed class Browser
     {
         var space = SpaceOf(tab) ?? CurrentSpace;
         var copy = new Tab { Url = tab.Url, Title = tab.Title, CustomTitle = tab.CustomTitle, FaviconUrl = tab.FaviconUrl };
-        space.Tabs.Insert(space.Tabs.IndexOf(tab) + 1, copy);
+        if (SectionOf(tab) == Section.Tabs && space.Find(tab) is var (list, at, _)) list.Insert(at + 1, copy);
+        else space.TabItems.Insert(0, copy);
         Notify();
         Select(copy);
         return copy;
@@ -230,10 +244,11 @@ public sealed class Browser
     {
         var space = CurrentSpace;
         var visible = VisibleTabs;
+        var tabs = space.Tabs.ToHashSet();
         return [.. TabsOf(space).Where(t => !t.IsBlank).GroupBy(t => DuplicateKey(t.Url!)).Where(g => g.Count() > 1).SelectMany(g =>
         {
-            var keep = g.FirstOrDefault(t => t.Id == space.SelectedId) ?? g.FirstOrDefault(t => !space.Tabs.Contains(t)) ?? g.MaxBy(t => t.LastActive);
-            return g.Where(t => t != keep && space.Tabs.Contains(t) && !t.IsPlaying && !visible.Contains(t));
+            var keep = g.FirstOrDefault(t => t.Id == space.SelectedId) ?? g.FirstOrDefault(t => !tabs.Contains(t)) ?? g.MaxBy(t => t.LastActive);
+            return g.Where(t => t != keep && tabs.Contains(t) && !t.IsPlaying && !visible.Contains(t));
         })];
     }
 
@@ -254,13 +269,12 @@ public sealed class Browser
 
     // MARK: Moving
 
-    /// <summary>Where a dragged tab or folder is to go.</summary>
-    public readonly record struct Place(Section Section, Space Space, Folder? Folder, int Index);
-
     public void Move(Tab tab, Section section, int index = int.MaxValue, Space? space = null, Folder? folder = null)
     {
         var from = SpaceOf(tab);
-        space ??= from ?? CurrentSpace;
+        if (section == Section.Pinned && IsUnified) section = Section.Tabs;
+        space ??= (folder is null ? null : SpaceOf(folder)) ?? from ?? CurrentSpace;
+        if (folder is not null && section != Section.Favorites) section = space.IsTabFolder(folder) ? Section.Tabs : Section.Pinned;
         var was = SectionOf(tab);
         var wasProfile = ProfileOf(tab);
         var list = ListOf(section, space, folder);
@@ -269,9 +283,9 @@ public sealed class Browser
         if (old >= 0 && old < index) index--;
         Detach(tab);
         Insert(list, index, tab);
-        if (section == Section.Tabs) tab.HomeUrl = null;
-        else if (was is Section.Tabs or null) tab.HomeUrl = tab.Url;
-        var destination = section == Section.Favorites ? ProfileOf(space) : ProfileOf(space);
+        if (section == Section.Tabs) { if (!IsUnified || was == Section.Favorites) tab.HomeUrl = null; }
+        else tab.HomeUrl ??= tab.Url;
+        var destination = ProfileOf(space);
         // Another profile has other cookies, so the page has to load again there.
         if (destination.Id != wasProfile.Id) Released?.Invoke(tab);
         if (from is not null && from != space && from.SelectedId == tab.Id && section != Section.Favorites)
@@ -288,21 +302,119 @@ public sealed class Browser
         if (into is not null && (into == folder || folder.AllFolders.Contains(into))) return;
         var from = SpaceOf(folder) ?? CurrentSpace;
         space ??= from;
-        var list = into?.Items ?? space.Pinned;
+        var list = into?.Items ?? (IsUnified ? space.TabItems : space.Pinned);
         var old = list.IndexOf(folder);
         if (old >= 0 && old < index) index--;
         Detach(folder, from);
         list.Insert(Math.Clamp(index, 0, list.Count), folder);
+        if (!IsUnified) foreach (var tab in folder.AllTabs) tab.HomeUrl ??= tab.Url;
         if (from.ProfileId != space.ProfileId) foreach (var tab in folder.AllTabs) Released?.Invoke(tab);
-        if (from != space && folder.AllTabs.Any(t => t.Id == from.SelectedId)) from.SelectedId = null;
+        var wasShown = from != space && folder.AllTabs.Any(t => t.Id == from.SelectedId);
+        if (wasShown) from.SelectedId = from.AllTabs.FirstOrDefault()?.Id;
         PruneSplits();
         Notify();
+        if (wasShown && from == CurrentSpace) SelectionChanged?.Invoke(null);
     }
+
+    /// <summary>Up or down among what's beside it.</summary>
+    public void MoveBy(Folder folder, int offset)
+    {
+        if (SpaceOf(folder)?.Find(folder) is not var (list, at, _) || at + offset < 0 || at + offset >= list.Count) return;
+        list.RemoveAt(at);
+        list.Insert(at + offset, folder);
+        Notify();
+    }
+
+    /// <summary>Out of the folder it's in, to just below it.</summary>
+    public void TakeOut(PinnedItem item)
+    {
+        if ((item is Tab t ? SpaceOf(t) : SpaceOf((Folder)item)) is not { } space || space.Find(item) is not { Folder: { } parent } || space.Find(parent) is not var (list, at, outer)) return;
+        if (item is Tab tab) Move(tab, space.IsTabFolder(parent) ? Section.Tabs : Section.Pinned, at + 1, space, outer);
+        else Move((Folder)item, at + 1, space, outer);
+    }
+
+    // MARK: Several at once
+
+    private readonly HashSet<Tab> _marked = [];
+    private Tab? _markedFrom;
+    /// <summary>Picked with Ctrl or Shift, to be moved or closed together.</summary>
+    public bool IsMarked(Tab tab) => _marked.Contains(tab);
+    public int MarkedCount => _marked.Count;
+    public bool ClearMarks()
+    {
+        if (_marked.Count == 0) return false;
+        _marked.Clear();
+        Notify();
+        return true;
+    }
+
+    /// <summary>A click on a tab: with Ctrl it joins those picked or leaves them, with Shift everything from the last one is.</summary>
+    public void Click(Tab tab, bool ctrl, bool shift)
+    {
+        if (ctrl)
+        {
+            if (_marked.Count == 0 && SelectedTab is { } current) _marked.Add(current);
+            if (!_marked.Remove(tab)) _marked.Add(tab);
+            _markedFrom = tab;
+        }
+        else if (shift)
+        {
+            var all = TabsOf(CurrentSpace).ToList();
+            var (a, b) = (all.IndexOf(_markedFrom ?? SelectedTab ?? tab), all.IndexOf(tab));
+            if (a < 0) _marked.Add(tab);
+            else { _marked.Clear(); _marked.UnionWith(all[Math.Min(a, b)..(Math.Max(a, b) + 1)]); }
+        }
+        else { Select(tab); return; }
+        Notify();
+    }
+
+    /// <summary>The ones picked, in the sidebar's order, if this is one of them; otherwise only this.</summary>
+    public IReadOnlyList<Tab> Together(Tab tab) => _marked.Count > 1 && _marked.Contains(tab) && TabsOf(CurrentSpace).Where(_marked.Contains).ToList() is { Count: > 0 } all ? all : [tab];
+
+    public void Move(IReadOnlyList<Tab> tabs, Section section, int index = int.MaxValue, Space? space = null, Folder? folder = null) => Batch(() =>
+    {
+        // One moved from above takes its place away from the ones after it.
+        foreach (var tab in tabs)
+        {
+            Move(tab, section, index, space, folder);
+            if (index != int.MaxValue && SpaceOf(tab)?.Find(tab) is var (_, at, _)) index = at + 1;
+            else if (index != int.MaxValue && section == Section.Favorites) index = ProfileOf(tab).Favorites.IndexOf(tab) + 1;
+        }
+        _marked.Clear();
+    });
+
+    /// <summary>Takes tabs dragged here from another window. Their pages load again: a web view can't change windows.</summary>
+    public void Receive(IReadOnlyList<Tab> tabs, Browser from, Section section, int index = int.MaxValue, Folder? folder = null)
+    {
+        if (from == this || IsPrivate || from.IsPrivate) return;
+        from.Batch(() => { foreach (var tab in tabs) from.Remove(tab, record: false); });
+        from._marked.Clear();
+        Batch(() =>
+        {
+            foreach (var tab in tabs) (tab.HomeUrl, tab.Opener) = (null, null);
+            CurrentSpace.TabItems.AddRange(tabs);
+            Move(tabs, section, index, CurrentSpace, folder);
+        });
+        Select(tabs[0]);
+    }
+
+    public void Close(IReadOnlyList<Tab> tabs) => Batch(() =>
+    {
+        _marked.Clear();
+        // The one to show next is chosen first, or each on the way there would load its page.
+        if (SelectedTab is { } shown && tabs.Contains(shown) && SectionOf(shown) == Section.Tabs)
+        {
+            var all = CurrentSpace.Tabs.ToList();
+            var at = all.IndexOf(shown);
+            if ((all.Skip(at).FirstOrDefault(t => !tabs.Contains(t)) ?? all.Take(at).LastOrDefault(t => !tabs.Contains(t))) is { } next) Select(next);
+        }
+        foreach (var tab in tabs) Close(tab);
+    });
 
     private object ListOf(Section section, Space space, Folder? folder) => section switch
     {
         Section.Favorites => ProfileOf(space).Favorites,
-        Section.Tabs => space.Tabs,
+        Section.Tabs => folder?.Items ?? space.TabItems,
         _ => folder?.Items ?? space.Pinned,
     };
 
@@ -319,7 +431,7 @@ public sealed class Browser
         foreach (var profile in Profiles) profile.Favorites.Remove(tab);
         foreach (var space in Spaces)
         {
-            space.Tabs.Remove(tab);
+            space.TabItems.Remove(tab);
             space.Pinned.Remove(tab);
             foreach (var folder in space.AllFolders.ToList()) folder.Items.Remove(tab);
         }
@@ -328,25 +440,31 @@ public sealed class Browser
     private static void Detach(Folder folder, Space space)
     {
         space.Pinned.Remove(folder);
+        space.TabItems.Remove(folder);
         foreach (var other in space.AllFolders.ToList()) other.Items.Remove(folder);
     }
 
-    public void TogglePin(Tab tab) => Move(tab, SectionOf(tab) == Section.Tabs ? Section.Pinned : Section.Tabs, SectionOf(tab) == Section.Tabs ? int.MaxValue : 0);
+    /// <summary>In one list there's nothing to pin to but the favourites.</summary>
+    public void TogglePin(Tab tab)
+    {
+        if (IsUnified) Move(tab, SectionOf(tab) == Section.Favorites ? Section.Tabs : Section.Favorites, SectionOf(tab) == Section.Favorites ? 0 : int.MaxValue);
+        else Move(tab, SectionOf(tab) == Section.Tabs ? Section.Pinned : Section.Tabs, SectionOf(tab) == Section.Tabs ? int.MaxValue : 0);
+    }
 
     /// <summary>A pinned tab's page becomes the one it goes back to.</summary>
     public void SetHome(Tab tab) { tab.HomeUrl = tab.Url; Notify(); }
 
     /// <summary>Unpins and closes a tab wherever it is.</summary>
-    public void Remove(Tab tab)
+    public void Remove(Tab tab, bool record = true)
     {
         if (SectionOf(tab) is null) return;
         if (SectionOf(tab) != Section.Tabs)
         {
             var space = SpaceOf(tab) ?? CurrentSpace;
             Detach(tab);
-            space.Tabs.Insert(0, tab);
+            space.TabItems.Insert(0, tab);
         }
-        Close(tab);
+        Close(tab, record);
     }
 
     // MARK: Folders
@@ -354,25 +472,27 @@ public sealed class Browser
     public Folder AddFolder(Space? space = null, Folder? into = null, string name = "New Folder", IEnumerable<Tab>? tabs = null)
     {
         space ??= CurrentSpace;
+        var moving = tabs?.ToList() ?? [];
+        var names = space.AllFolders.Select(f => f.Name).ToHashSet();
+        for (var (n, given) = (2, name); names.Contains(name); n++) name = $"{given} {n}";
         var folder = new Folder { Name = name };
-        (into?.Items ?? space.Pinned).Add(folder);
-        foreach (var tab in tabs?.ToList() ?? [])
-        {
-            var wasOpen = SectionOf(tab) == Section.Tabs;
-            Detach(tab);
-            if (wasOpen) tab.HomeUrl = tab.Url;
-            folder.Items.Add(tab);
-        }
+        // One made from tabs takes the first one's place, if that's in the same section.
+        var list = into?.Items ?? (IsUnified ? space.TabItems : space.Pinned);
+        var place = moving.Count > 0 ? list.FindIndex(i => i == moving[0] || i is Folder f && f.AllTabs.Contains(moving[0])) : -1;
+        list.Insert(place < 0 ? list.Count : list[place] is Folder ? place + 1 : place, folder);
+        if (moving.Count > 0) Batch(() => Move(moving, Section.Pinned, int.MaxValue, space, folder));
         Notify();
         return folder;
     }
+
+    /// <summary>Closes what's in a folder of open tabs, and takes the folder away.</summary>
+    public void CloseTabs(Folder folder) => Batch(() => { Close([.. folder.AllTabs]); Ungroup(folder); });
 
     /// <summary>Takes the folder away and leaves what was in it where it stood.</summary>
     public void Ungroup(Folder folder)
     {
         if (SpaceOf(folder) is not { } space) return;
-        var list = space.Pinned.Contains(folder) ? space.Pinned : space.AllFolders.First(f => f.Items.Contains(folder)).Items;
-        var index = list.IndexOf(folder);
+        var (list, index, _) = space.Find(folder)!.Value;
         list.RemoveAt(index);
         list.InsertRange(index, folder.Items);
         Notify();
@@ -423,6 +543,7 @@ public sealed class Browser
         if (index < 0 || index >= Spaces.Count || index == CurrentIndex) return;
         var previous = SelectedTab;
         if (previous is not null) previous.LastActive = DateTimeOffset.UtcNow;
+        _marked.Clear();
         CurrentIndex = index;
         if (SelectedTab is { } tab) tab.LastActive = DateTimeOffset.UtcNow;
         Notify();
@@ -507,20 +628,56 @@ public sealed class Browser
 
     // MARK: Split view
 
-    /// <summary>Puts `other` beside the tab showing (or adds it to the split that's there).</summary>
-    public bool SplitWith(Tab other, int? pane = null)
+    /// <summary>The split on screen: the selected tab's.</summary>
+    public Split? VisibleSplit => CurrentSpace.Split is { } split && CurrentSpace.SelectedId is { } id && split.Tabs.Contains(id) ? split : null;
+
+    public bool CanSplitWith(Tab other) => SelectedTab is { } selected && other != selected && VisibleSplit?.Tabs.Contains(other.Id) != true && TabsOf(CurrentSpace).Contains(other);
+
+    /// <summary>Shows `other` beside the selected tab, in a pane of its own, and gives it the keyboard. With four panes it takes the next one.</summary>
+    public bool SplitWith(Tab other)
     {
-        if (SelectedTab is not { } selected || other == selected || !TabsOf(CurrentSpace).Contains(other)) return false;
-        var split = CurrentSpace.Split is { } now && now.Tabs.Contains(selected.Id) ? now : Split.Of(selected.Id);
-        if (split.Tabs.Contains(other.Id)) return false;
-        if (split.Tabs.Count >= MaxPanes) return false;
-        split.Tabs.Insert(Math.Clamp(pane ?? split.Tabs.Count, 0, split.Tabs.Count), other.Id);
-        split.EvenOut();
+        if (!CanSplitWith(other)) return false;
+        var selected = SelectedTab!;
+        var split = VisibleSplit ?? Split.Of(selected.Id);
+        var at = split.Tabs.IndexOf(selected.Id) + 1;
+        if (split.Tabs.Count >= MaxPanes) split.Tabs[at % split.Tabs.Count] = other.Id;
+        else { split.Tabs.Insert(at, other.Id); split.EvenOut(); }
         CurrentSpace.Split = split;
-        other.LastActive = DateTimeOffset.UtcNow;
         Notify();
-        SelectionChanged?.Invoke(selected);
+        Select(other);
         return true;
+    }
+
+    /// <summary>A tab dropped onto another in the list: the two side by side, the dropped one on the right.</summary>
+    public void Pair(Tab dragged, Tab target)
+    {
+        if (!CanPair(dragged, target)) return;
+        CurrentSpace.Split = Split.Of(target.Id, dragged.Id);
+        Notify();
+        Select(dragged);
+    }
+
+    public bool CanPair(Tab dragged, Tab target) => dragged != target && TabsOf(CurrentSpace) is var here && here.Contains(dragged) && here.Contains(target);
+
+    public bool CanPlace(Tab tab) => SelectedTab is { } selected && TabsOf(CurrentSpace).Contains(tab) && (VisibleSplit is not null || tab != selected);
+
+    /// <summary>A tab dropped on a pane takes it, or changes places with the one there. With a single page, it goes on that side of it.</summary>
+    public void Place(Tab tab, int pane)
+    {
+        if (!CanPlace(tab)) return;
+        if (VisibleSplit is { } split)
+        {
+            pane = Math.Clamp(pane, 0, split.Tabs.Count - 1);
+            if (split.Tabs.IndexOf(tab.Id) is >= 0 and var at)
+            {
+                (split.Tabs[at], split.Tabs[pane]) = (split.Tabs[pane], split.Tabs[at]);
+                (split.Weights[at], split.Weights[pane]) = (split.Weights[pane], split.Weights[at]);
+            }
+            else split.Tabs[pane] = tab.Id;
+        }
+        else CurrentSpace.Split = pane == 0 ? Split.Of(tab.Id, SelectedTab!.Id) : Split.Of(SelectedTab!.Id, tab.Id);
+        Notify();
+        Select(tab);
     }
 
     /// <summary>Back to one page: the selected one. The others stay open.</summary>

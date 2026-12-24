@@ -40,21 +40,33 @@ public sealed class Menu
     public event Action? Closed;
 
     /// <summary>Menus are drawn in outlines, also what's filled elsewhere (a space's icon).</summary>
-    private static PathIcon? Picture(string? symbol) =>
-        symbol is not null && IconData.All.TryGetValue(symbol.Replace(".fill", ""), out var outline) ? new PathIcon { Data = (Geometry)XamlBindingHelper.ConvertValue(typeof(Geometry), outline.Path) } :
+    private static PathIcon? Picture(string? symbol, bool filled = false) =>
+        symbol is not null && !filled && IconData.All.TryGetValue(symbol.Replace(".fill", ""), out var outline) ? new PathIcon { Data = (Geometry)XamlBindingHelper.ConvertValue(typeof(Geometry), outline.Path) } :
         symbol is not null && IconData.All.TryGetValue(symbol, out var icon) ? new PathIcon { Data = (Geometry)XamlBindingHelper.ConvertValue(typeof(Geometry), icon.Path) } : null;
 
     public Menu Item(string title, string? symbol, Action run, string? keys = null, bool enabled = true, bool ticked = false, Rgb? color = null, ImageSource? image = null)
     {
         MenuFlyoutItem item = ticked ? new ToggleMenuFlyoutItem { IsChecked = true } : new MenuFlyoutItem();
         (item.Text, item.IsEnabled, item.FontFamily) = (title, enabled, Views.Font);
-        item.Icon = image is null ? Picture(symbol) : new ImageIcon { Source = image };
+        item.Icon = image is null ? Picture(symbol, color is not null) : new ImageIcon { Source = image };
         if (keys is not null) item.KeyboardAcceleratorTextOverride = keys;
         if (color is { } c && item.Icon is { } icon) icon.Foreground = _theme.Fixed(c);
         item.Click += (_, _) => run();
         _items.Add(item);
         return this;
     }
+
+    /// <summary>A tab, by its title and its site's icon.</summary>
+    public Menu Tab(Tab tab, Action run, bool ticked = false)
+    {
+        Item(Short(tab.DisplayTitle), InternalPages.Name(tab.Url) is { } page ? InternalPages.All.FirstOrDefault(p => p.Name == page).Symbol ?? "gearshape" : "globe", run, ticked: ticked);
+        if (tab.FaviconUrl is { Length: > 0 } url) _ = Load((MenuFlyoutItem)_items[^1], url);
+        return this;
+    }
+
+    private static async Task Load(MenuFlyoutItem item, string url) { if (await Favicons.Load(url, 32) is { } source) item.Icon = new ImageIcon { Source = source }; }
+
+    public static string Short(string text) => text.Length > 48 ? text[..47].TrimEnd() + "…" : text;
 
     /// <summary>A command from the table, with the user's keys for it.</summary>
     public Menu Command(string id, string? title = null, bool enabled = true, bool ticked = false)

@@ -283,6 +283,16 @@ video.slash video_off
 speaker speaker_0
 rectangle.stack collections
 folder.badge.minus folder_prohibited
+star.slash star_off
+minus.circle subtract_circle
+rectangle.badge.minus panel_right_contract
+pip.enter picture_in_picture_enter
+pip.exit picture_in_picture_exit
+arrow.right.to.line arrow_export_ltr
+circle.slash prohibited
+circle.fill circle f
+rectangle.stack.badge.minus group_dismiss
+arrow.uturn.left arrow_hook_up_left
 square.and.pencil compose
 """
 

@@ -31,7 +31,7 @@ public sealed class Tab : PinnedItem
     private string? _url;
     private string _title = "";
     private string? _customTitle, _faviconUrl, _status;
-    private bool _isLoading, _canGoBack, _canGoForward, _isPlaying, _isMuted, _isAwake, _hasCrashed;
+    private bool _isLoading, _canGoBack, _canGoForward, _isPlaying, _isMuted, _isAwake, _hasCrashed, _isFloating, _usesCamera, _usesMicrophone;
     private double _zoom = 1;
 
     /// <summary>The page's address; null for an empty tab.</summary>
@@ -51,6 +51,10 @@ public sealed class Tab : PinnedItem
     public bool IsMuted { get => _isMuted; set => Set(ref _isMuted, value); }
     /// <summary>It has a web view.</summary>
     public bool IsAwake { get => _isAwake; set => Set(ref _isAwake, value); }
+    /// <summary>A video of it is in picture in picture.</summary>
+    public bool IsFloating { get => _isFloating; set => Set(ref _isFloating, value); }
+    public bool UsesCamera { get => _usesCamera; set => Set(ref _usesCamera, value); }
+    public bool UsesMicrophone { get => _usesMicrophone; set => Set(ref _usesMicrophone, value); }
     public bool HasCrashed { get => _hasCrashed; set => Set(ref _hasCrashed, value); }
     public double Zoom { get => _zoom; set => Set(ref _zoom, value); }
     /// <summary>The link under the pointer.</summary>
@@ -131,15 +135,45 @@ public sealed class Space : Observable
     public string Color { get => _color; set => Set(ref _color, value); }
     public Guid ProfileId { get; set; }
     public List<PinnedItem> Pinned { get; } = [];
-    /// <summary>The tabs that aren't pinned, as the sidebar lists them.</summary>
-    public List<Tab> Tabs { get; } = [];
+    /// <summary>What isn't pinned, as the sidebar lists it: only tabs, or with the unified tab area folders too, and tabs that have a home.</summary>
+    public List<PinnedItem> TabItems { get; } = [];
+    /// <summary>Those tabs, with the ones in folders.</summary>
+    public IReadOnlyList<Tab> Tabs => [.. TabItems.SelectMany(PinnedItems.Tabs)];
     /// <summary>The tab showing while this space is: one of its own, or a favourite of its profile.</summary>
     public Guid? SelectedId { get; set; }
     public Split? Split { get; set; }
 
     public IEnumerable<Tab> PinnedTabs => Pinned.SelectMany(PinnedItems.Tabs);
     public IEnumerable<Tab> AllTabs => PinnedTabs.Concat(Tabs);
-    public IEnumerable<Folder> AllFolders => Pinned.OfType<Folder>().SelectMany(f => f.AllFolders.Prepend(f));
+    public IEnumerable<Folder> AllFolders => Pinned.Concat(TabItems).OfType<Folder>().SelectMany(f => f.AllFolders.Prepend(f));
+    /// <summary>A folder's name with those of the ones it's in, for menus.</summary>
+    public string PathOf(Folder folder) => Find(folder)?.Folder is { } outer ? $"{PathOf(outer)} › {folder.Name}" : folder.Name;
+    /// <summary>Among the open tabs, not the pinned ones.</summary>
+    public bool IsTabFolder(Folder folder) => TabItems.OfType<Folder>().Any(f => f == folder || f.AllFolders.Contains(folder));
+
+    /// <summary>The list something is in, its place there and the folder that list is of.</summary>
+    public (List<PinnedItem> List, int Index, Folder? Folder)? Find(PinnedItem item)
+    {
+        foreach (var list in new[] { Pinned, TabItems }) if (list.IndexOf(item) is >= 0 and var at) return (list, at, null);
+        foreach (var folder in AllFolders) if (folder.Items.IndexOf(item) is >= 0 and var at) return (folder.Items, at, folder);
+        return null;
+    }
+
+    /// <summary>What sync and the usual two sections make of it: folders, and tabs that have a home, are pinned.</summary>
+    public (List<PinnedItem> Pinned, List<PinnedItem> Tabs) Sections => ([.. Pinned, .. TabItems.Where(i => i is Folder or Tab { HomeUrl: not null })], [.. TabItems.Where(i => i is Tab { HomeUrl: null })]);
+
+    /// <summary>Moves what's pinned in among the open tabs, or out again. A tab keeps its home, so turning this off brings its pin back.</summary>
+    public void Unify(bool unified)
+    {
+        if (unified) { TabItems.InsertRange(0, Pinned); Pinned.Clear(); return; }
+        var (pinned, tabs) = Sections;
+        if (pinned.Count == Pinned.Count) return;
+        foreach (var tab in TabItems.OfType<Folder>().SelectMany(f => f.AllTabs)) tab.HomeUrl ??= tab.Url;
+        Pinned.Clear();
+        TabItems.Clear();
+        Pinned.AddRange(pinned);
+        TabItems.AddRange(tabs);
+    }
 }
 
 public sealed class Profile : Observable

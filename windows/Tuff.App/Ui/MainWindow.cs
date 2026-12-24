@@ -90,8 +90,10 @@ public sealed partial class MainWindow : Window
         _edge.Background = Theme.Clear;
         _edge.PointerEntered += (_, _) => { if (App.Settings.Current.Behavior.PeekSidebarOnEdge) Peek(true); };
 
-        foreach (var child in new FrameworkElement[] { Backstage, _tint, _drag, _content, _edge, _sidebar, _peekPlate, _bar, _toasts, Prompts }) _root.Children.Add(child);
+        foreach (var child in new FrameworkElement[] { Backstage, _tint, _drag, _content, _edge, _sidebar, _peekPlate, _bar, _toasts, Prompts, _dragLayer }) _root.Children.Add(child);
         Content = _root;
+        TakeDrops(_sidebar);
+        TakeDrops(_strip);
         SetTitleBar(_drag);
         _root.SizeChanged += (_, _) => PlaceDragArea();
         _root.Loaded += (_, _) => PlaceDragArea();
@@ -157,7 +159,7 @@ public sealed partial class MainWindow : Window
         bar.ButtonPressedForegroundColor = Theme.InkColor;
     }
 
-    private bool IsHorizontal => (Browser.IsPrivate ? App.Settings.Current.Tabs.IncognitoLayout : App.Settings.Current.Tabs.Layout) == TabLayout.Horizontal;
+    public bool IsHorizontal => (Browser.IsPrivate ? App.Settings.Current.Tabs.IncognitoLayout : App.Settings.Current.Tabs.Layout) == TabLayout.Horizontal;
     private static bool OnRight => App.Settings.Current.Tabs.SidebarSide == SidebarSide.Right;
     private static double SidebarWidth => Math.Clamp(App.Settings.Current.General.SidebarWidth, 200, 420);
 

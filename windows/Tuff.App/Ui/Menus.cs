@@ -10,71 +10,130 @@ public static class Menus
     public static Menu Tab(MainWindow window, Tab tab)
     {
         var browser = window.Browser;
+        return browser.Together(tab) is { Count: > 1 } several ? Several(window, several, tab) : One(window, tab);
+    }
+
+    /// <summary>The folders a menu offers, with their icons and colours.</summary>
+    private static Menu Folders(Menu menu, Space space, IEnumerable<Folder> folders, Action<Folder> run)
+    {
+        foreach (var folder in folders)
+        {
+            var color = Look.FolderColors.FirstOrDefault(c => c.Name == folder.Color);
+            menu.Item(Menu.Short(space.PathOf(folder)), folder.Icon ?? "folder.fill", () => run(folder), color: color.Name is null ? null : color.Color);
+        }
+        return menu;
+    }
+
+    private static Menu Several(MainWindow window, IReadOnlyList<Tab> tabs, Tab tab)
+    {
+        var browser = window.Browser;
+        var section = browser.SectionOf(tab);
+        var count = $"{tabs.Count} Tabs";
+        var menu = new Menu(window);
+        if (section == Section.Tabs && !App.Settings.Current.Tabs.UnifiedTabArea) menu.Item($"Pin {count}", "pin", () => browser.Move(tabs, Section.Pinned));
+        else if (section == Section.Pinned) menu.Item($"Unpin {count}", "pin.slash", () => browser.Move(tabs, Section.Tabs, 0));
+        if (section == Section.Favorites) menu.Item($"Remove {count} from Favourites", "star.slash", () => browser.Move(tabs, Section.Tabs, 0));
+        else menu.Item($"Add {count} to Favourites", "star", () => browser.Move(tabs, Section.Favorites));
+        if (section != Section.Favorites && browser.SpaceOf(tab) is { } space)
+        {
+            if (browser.Spaces.Count > 1)
+                menu.Sub($"Move {count} to Space", "square.stack.3d.up", sub => { foreach (var other in browser.Spaces.Where(s => s != space)) sub.Item(other.Name, other.Icon, () => browser.Move(tabs, section!.Value, 0, other)); });
+            menu.Sub($"Add {count} to Folder", "folder", sub => Folders(sub, space, space.AllFolders.Where(f => tabs.Any(t => !f.Items.Contains(t))), folder => browser.Move(tabs, Section.Pinned, folder: folder))
+                .Line().Item("New Folder", "folder.badge.plus", () => window.NameNew(browser.AddFolder(space, tabs: tabs))));
+        }
+        var areMuted = tabs.All(t => t.IsMuted);
+        return menu.Line()
+            .Item($"Reload {count}", "arrow.clockwise", () => { foreach (var one in tabs) if (one.Page is Page page) page.Reload(); else if (!one.IsBlank) window.Wake(one); })
+            .Item(areMuted ? $"Unmute {count}" : $"Mute {count}", areMuted ? "speaker.wave.2" : "speaker.slash", () => { foreach (var one in tabs) Mute(one, !areMuted); })
+            .Line()
+            .Item(section == Section.Tabs ? $"Close {count}" : $"Unload {count}", section == Section.Tabs ? "xmark" : "minus.circle", () => browser.Close(tabs), App.Shortcuts.Keys("closeTab"));
+    }
+
+    private static void Mute(Tab tab, bool on) { if (tab.Page is Page page) page.SetMuted(on); else tab.IsMuted = on; }
+
+    private static Menu One(MainWindow window, Tab tab)
+    {
+        var browser = window.Browser;
         var section = browser.SectionOf(tab);
         var isWeb = Addresses.IsWebPage(tab.Url);
-        var menu = new Menu(window)
-            .Item("Reload", "arrow.clockwise", () => { if (tab.Page is Page page) page.Reload(); else window.Wake(tab); }, enabled: !tab.IsBlank)
-            .Item("Duplicate", "plus.square.on.square", () => browser.Duplicate(tab), enabled: !tab.IsBlank)
-            .Item("Copy Link", "link", () => PageMenu.Copy(tab.Url ?? ""), enabled: isWeb)
-            .Line()
-            .Item(section == Section.Pinned ? "Unpin" : "Pin", section == Section.Pinned ? "pin.slash" : "pin", () => browser.TogglePin(tab))
-            .Item(section == Section.Favorites ? "Remove from Favourites" : "Add to Favourites", "star", () => browser.Move(tab, section == Section.Favorites ? Section.Tabs : Section.Favorites, section == Section.Favorites ? 0 : int.MaxValue));
+        var menu = new Menu(window);
+        if (section == Section.Tabs && !App.Settings.Current.Tabs.UnifiedTabArea) menu.Item("Pin Tab", "pin", () => browser.Move(tab, Section.Pinned));
+        else if (section == Section.Pinned) menu.Item("Unpin Tab", "pin.slash", () => browser.Move(tab, Section.Tabs, 0));
+        if (section == Section.Favorites) menu.Item("Remove from Favourites", "star.slash", () => browser.Move(tab, Section.Tabs, 0));
+        else menu.Item("Add to Favourites", "star", () => browser.Move(tab, Section.Favorites));
+
+        if (section != Section.Favorites && browser.SpaceOf(tab) is { } space)
+        {
+            var current = space.Find(tab)?.Folder;
+            menu.Sub("Add to Folder", "folder", sub => Folders(sub, space, space.AllFolders.Where(f => f != current), folder => browser.Move(tab, Section.Pinned, folder: folder))
+                .Line().Item("New Folder", "folder.badge.plus", () => window.NameNew(browser.AddFolder(space, tabs: [tab]))));
+            if (current is not null) menu.Item("Remove from Folder", "folder.badge.minus", () => browser.TakeOut(tab));
+            if (browser.Spaces.Count > 1)
+                menu.Sub("Move to Space", "square.stack.3d.up", sub => { foreach (var other in browser.Spaces.Where(s => s != space)) sub.Item(other.Name, other.Icon, () => browser.Move(tab, section ?? Section.Tabs, 0, other)); });
+        }
         if (section != Section.Tabs && tab.HasLeftHome)
-            menu.Item("Back to Pinned Page", "house", () => window.Navigate(tab, tab.HomeUrl!)).Item("Pin This Page Instead", "pin", () => browser.SetHome(tab));
-        if (section != Section.Favorites)
-        {
-            var folders = browser.CurrentSpace.AllFolders.ToList();
-            menu.Sub("Move to Folder", "folder", sub =>
-            {
-                foreach (var folder in folders) sub.Item(folder.Name, "folder", () => browser.Move(tab, Section.Pinned, folder: folder));
-                sub.Line().Item("New Folder", "folder.badge.plus", () => browser.AddFolder(tabs: [tab]));
-            });
-        }
-        if (browser.Spaces.Count > 1 && section != Section.Favorites)
-            menu.Sub("Move to Space", "square.stack.3d.up", sub => { foreach (var space in browser.Spaces.Where(s => s != browser.SpaceOf(tab))) sub.Item(space.Name, space.Icon, () => browser.Move(tab, section ?? Section.Tabs, 0, space)); });
-        if (browser.VisibleTabs.Contains(tab) && browser.CurrentSpace.Split is not null) menu.Item("Take Out of Split View", "rectangle", () => browser.LeaveSplit(tab));
-        else if (tab != browser.SelectedTab && !tab.IsBlank && browser.SelectedTab is not null) menu.Item("Open in Split View", "rectangle.split.2x1", () => browser.SplitWith(tab));
-        menu.Line()
-            .Item("Rename…", "pencil", () => window.Rename(tab));
-        if (isWeb && !browser.IsPrivate) menu.Sub("Send to Device", "paperplane", sub => { foreach (var device in Devices.Targets) sub.Item(device.Name, device.Symbol, () => Devices.Send(tab, device)); });
-        if (tab.IsPlaying || tab.IsMuted) menu.Item(tab.IsMuted ? "Unmute" : "Mute", tab.IsMuted ? "speaker.wave.2" : "speaker.slash", () => (tab.Page as Page)?.SetMuted(!tab.IsMuted));
-        if (tab.IsAwake && tab != browser.SelectedTab) menu.Item("Unload", "moon.zzz", () => window.Sleep(tab));
+            menu.Item("Back to Pinned Page", "arrow.uturn.backward", () => window.Navigate(tab, tab.HomeUrl!)).Item("Pin Current Page Instead", "pin.fill", () => browser.SetHome(tab));
         menu.Line();
-        if (section == Section.Tabs)
+
+        if (browser.VisibleSplit is { } split && split.Tabs.Contains(tab.Id))
         {
-            menu.Item("Close", "xmark", () => browser.Close(tab), App.Shortcuts.Keys("closeTab"))
-                .Item("Close Others", "xmark.square", () => browser.Batch(() => { foreach (var other in browser.SpaceOf(tab)!.Tabs.Where(t => t != tab).ToList()) browser.Close(other); }), enabled: browser.SpaceOf(tab)?.Tabs.Count > 1);
+            if (split.Tabs.Count > 2) menu.Item("Remove from Split View", "rectangle.badge.minus", () => browser.LeaveSplit(tab));
+            menu.Item("Close Split View", "rectangle", browser.CloseSplit).Item(split.Tabs.Count > 2 ? "Rotate Split Panes" : "Swap Split Sides", "arrow.left.arrow.right", browser.SwapSplit);
         }
-        else
-        {
-            menu.Item("Close", "minus", () => browser.Close(tab), enabled: tab.IsAwake)
-                .Item(section == Section.Favorites ? "Delete Favourite" : "Delete Pinned Tab", "trash", () => browser.Remove(tab), color: Theme.Red);
-        }
+        else if (browser.CanSplitWith(tab)) menu.Item(browser.VisibleSplit is { Tabs.Count: < Browser.MaxPanes } ? "Add to Split View" : "Open in Split View", "rectangle.split.2x1", () => browser.SplitWith(tab));
+        menu.Line().Item("Rename…", "pencil", () => window.Rename(tab));
+        if (tab.CustomTitle is not null) menu.Item("Use Page Title", "arrow.uturn.left", () => { tab.CustomTitle = null; browser.Edited(); });
+        menu.Item("Reload", "arrow.clockwise", () => { if (tab.Page is Page page) page.Reload(); else window.Wake(tab); }, enabled: !tab.IsBlank)
+            .Item("Duplicate", "plus.square.on.square", () => browser.Duplicate(tab), enabled: !tab.IsBlank)
+            .Item("Copy Link", "link", () => { PageMenu.Copy(tab.Url ?? ""); window.Toast("link", "Copied link"); }, enabled: isWeb);
+        if (isWeb && !browser.IsPrivate) menu.Sub("Send to Device", "paperplane", sub => { foreach (var device in Devices.Targets) sub.Item(device.Name, device.Symbol, () => Devices.Send(tab, device)); });
+        menu.Item(tab.IsMuted ? "Unmute" : "Mute", tab.IsMuted ? "speaker.wave.2" : "speaker.slash", () => Mute(tab, !tab.IsMuted));
+        if (tab.UsesCamera || tab.UsesMicrophone) menu.Item("Stop Camera and Microphone", "video.slash", () => (tab.Page as Page)?.StopCapture());
+        if (tab.Page is Page awake && !awake.IsInternal) menu.Item(tab.IsFloating ? "Exit Picture in Picture" : "Picture in Picture", tab.IsFloating ? "pip.exit" : "pip.enter", () => _ = window.Float(awake));
+        if (tab.IsAwake && !browser.VisibleTabs.Contains(tab)) menu.Item("Unload to Save Memory", "moon.zzz", () => window.Sleep(tab));
+        menu.Line();
+        if (section != Section.Tabs)
+            return menu.Item("Unload Tab", "minus.circle", () => browser.Close(tab), enabled: tab.IsAwake).Item(section == Section.Favorites ? "Delete Favourite" : "Delete Pinned Tab", "trash", () => browser.Remove(tab), color: Theme.Red);
+
+        var tabs = browser.SpaceOf(tab)!.Tabs;
+        menu.Item("Close Tab", "xmark", () => browser.Close(tab), App.Shortcuts.Keys("closeTab"))
+            .Item(window.IsHorizontal ? "Close Tabs to the Right" : "Close Tabs Below", window.IsHorizontal ? "arrow.right.to.line" : "arrow.down.to.line", () => browser.Close([.. tabs.SkipWhile(t => t != tab).Skip(1)]), enabled: tabs[^1] != tab)
+            .Item("Close Other Tabs", "xmark.square", () => { browser.Select(tab); browser.Close([.. tabs.Where(t => t != tab)]); }, enabled: tabs.Count > 1);
+        if (browser.SpaceOf(tab) == browser.CurrentSpace) menu.Command("closeDuplicates", enabled: browser.DuplicatesToClose().Count > 0);
         return menu;
     }
 
     public static Menu Folder(MainWindow window, Folder folder, FrameworkElement at)
     {
         var browser = window.Browser;
-        return new Menu(window)
-            .Item("Open All", "square.on.square", () => browser.Batch(() => { foreach (var tab in folder.AllTabs) window.Wake(tab); }))
-            .Item("New Folder Inside", "folder.badge.plus", () => browser.AddFolder(into: folder))
-            .Line()
+        if (browser.SpaceOf(folder) is not { } space || space.Find(folder) is not var (list, index, parent)) return new Menu(window);
+        var isInTabs = space.IsTabFolder(folder);
+        var color = Look.FolderColors.FirstOrDefault(c => c.Name == folder.Color);
+        Rgb? tint = color.Name is null ? null : color.Color;
+        var menu = new Menu(window)
+            .Item(folder.IsOpen ? "Collapse" : "Expand", folder.IsOpen ? "chevron.up" : "chevron.down", () => { folder.IsOpen = !folder.IsOpen; browser.Edited(); })
             .Item("Rename…", "pencil", () => window.Rename(folder))
+            .Item("Change Icon…", folder.Icon ?? "sparkles", () => FolderIconPicker.Show(window, folder, at), color: folder.Icon is null ? null : tint)
             .Sub("Colour", "paintpalette", sub =>
             {
-                sub.Item("None", "circle", () => { folder.Color = null; browser.Edited(); }, ticked: folder.Color is null);
-                foreach (var (name, label, color) in Look.FolderColors) sub.Item(label, "folder", () => { folder.Color = name; browser.Edited(); }, ticked: folder.Color == name, color: color);
+                sub.Item("Default", "circle.slash", () => { folder.Color = null; browser.Edited(); }, ticked: folder.Color is null).Line();
+                foreach (var (name, label, rgb) in Look.FolderColors) sub.Item(label, "circle.fill", () => { folder.Color = name; browser.Edited(); }, ticked: folder.Color == name, color: rgb);
             })
-            .Item("Icon…", "star", () => FolderIconPicker.Show(window, folder, at))
             .Line()
-            .Item("Ungroup", "folder", () => browser.Ungroup(folder))
-            .Item("Delete Folder", "trash", async () =>
-            {
-                var count = folder.AllTabs.Count();
-                if (count == 0 || await window.Prompts.Present(new Prompt { Symbol = "folder", Title = $"Delete “{folder.Name}”?", Message = count == 1 ? "The tab in it is deleted too." : $"The {count} tabs in it are deleted too.", Confirm = "Delete", Destructive = true }))
-                    browser.Delete(folder);
-            }, color: Theme.Red);
+            .Item(window.IsHorizontal ? "Move Left" : "Move Up", window.IsHorizontal ? "arrow.left" : "arrow.up", () => browser.MoveBy(folder, -1), enabled: index > 0)
+            .Item(window.IsHorizontal ? "Move Right" : "Move Down", window.IsHorizontal ? "arrow.right" : "arrow.down", () => browser.MoveBy(folder, 1), enabled: index < list.Count - 1)
+            .Sub("Move to Folder", "folder", sub => Folders(sub, space, space.AllFolders.Where(f => f != folder && f != parent && !folder.AllFolders.Contains(f)), into => browser.Move(folder, int.MaxValue, into: into)));
+        if (parent is not null) menu.Item("Remove from Folder", "folder.badge.minus", () => browser.TakeOut(folder));
+        if (browser.Spaces.Count > 1)
+            menu.Sub("Move to Space", "square.stack.3d.up", sub => { foreach (var other in browser.Spaces.Where(s => s != space)) sub.Item(other.Name, other.Icon, () => browser.Move(folder, int.MaxValue, other)); });
+        menu.Line().Item("New Subfolder", "folder.badge.plus", () => window.NameNew(browser.AddFolder(space, folder)));
+        if (isInTabs && folder.AllTabs.Any()) menu.Item("Close Tabs in Folder", "xmark.square", () => browser.CloseTabs(folder), color: Theme.Red);
+        return menu.Item("Ungroup Folder", "rectangle.stack.badge.minus", () => browser.Ungroup(folder)).Item("Delete Folder…", "trash", async () =>
+        {
+            var count = folder.AllTabs.Count();
+            if (count == 0 || await window.Prompts.Present(new Prompt { Symbol = "folder", Title = $"Delete “{folder.Name}”?", Message = count == 1 ? "The tab in it is deleted too." : $"The {count} tabs in it are deleted too.", Confirm = "Delete", Destructive = true }))
+                browser.Delete(folder);
+        }, color: Theme.Red);
     }
 
     public static Menu Space(MainWindow window, Space space)
@@ -93,7 +152,7 @@ public static class Menus
                     if (result.Confirmed) browser.SetProfile(space, browser.AddProfile(result.Fields[0].Trim() is { Length: > 0 } name ? name : "New Profile"));
                 });
             })
-            .Item("New Folder", "folder.badge.plus", () => browser.AddFolder(space))
+            .Item("New Folder", "folder.badge.plus", () => window.NameNew(browser.AddFolder(space)), App.Shortcuts.Keys("newFolder"))
             .Line()
             .Item("Move Left", "chevron.left", () => browser.MoveSpace(index, index - 1), enabled: index > 0)
             .Item("Move Right", "chevron.right", () => browser.MoveSpace(index, index + 1), enabled: index < browser.Spaces.Count - 1)
@@ -171,12 +230,12 @@ public static class AppMenu
             {
                 sub.Command("history").Command("reopenTab", enabled: window.Browser.ClosedTabs.Count > 0).Line();
                 foreach (var closed in window.Browser.ClosedTabs.AsEnumerable().Reverse().Take(10))
-                    sub.Item(Short(closed.CustomTitle ?? (closed.Title.Length > 0 ? closed.Title : closed.Url ?? "")), "globe", () => window.Browser.ReopenClosedTab(closed));
+                    sub.Item(Menu.Short(closed.CustomTitle ?? (closed.Title.Length > 0 ? closed.Title : closed.Url ?? "")), "globe", () => window.Browser.ReopenClosedTab(closed));
                 if (Devices.Others.Any(d => d.Tabs.Count > 0))
                     sub.Line().Sub("Tabs from Other Devices", "desktopcomputer", devices =>
                     {
                         foreach (var device in Devices.Others.Where(d => d.Tabs.Count > 0))
-                            devices.Sub(device.Name, device.Symbol, tabs => { foreach (var open in device.Tabs.Take(30)) tabs.Item(Short(open.Title.Length > 0 ? open.Title : open.Url), "globe", () => window.Browser.NewTab(open.Url)); });
+                            devices.Sub(device.Name, device.Symbol, tabs => { foreach (var open in device.Tabs.Take(30)) tabs.Item(Menu.Short(open.Title.Length > 0 ? open.Title : open.Url), "globe", () => window.Browser.NewTab(open.Url)); });
                     });
                 sub.Line().Command("clearHistory");
             })
@@ -200,9 +259,8 @@ public static class AppMenu
         if (ExtensionStores.Find(window.Browser.SelectedTab?.Url) is { } offered && App.Extensions.Find(offered.Id) is null)
             menu.Item("Add This Extension to Tuff…", "plus", () => _ = App.Extensions.AddFromStore(offered.Source, offered.Id, window)).Line();
         foreach (var record in App.Extensions.All.Where(r => r.Enabled && (!window.Browser.IsPrivate || r.AllowIncognito == true)))
-            menu.Item(Short(record.Name), "puzzlepiece.extension", () => ExtensionPopup.Click(window, record, at), image: App.Extensions.Icon(record));
+            menu.Item(Menu.Short(record.Name), "puzzlepiece.extension", () => ExtensionPopup.Click(window, record, at), image: App.Extensions.Icon(record));
         return menu.Line().Command("extensions", "Manage Extensions…");
     }
 
-    private static string Short(string text) => text.Length > 48 ? text[..47].TrimEnd() + "…" : text;
 }

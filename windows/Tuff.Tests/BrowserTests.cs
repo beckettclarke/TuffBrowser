@@ -128,16 +128,41 @@ public class BrowserTests
         var a = Open("a"); var b = Open("b"); var c = Open("c");
         Assert.True(_browser.SplitWith(a));
         Assert.Equal([c, a], _browser.VisibleTabs);
-        Assert.True(_browser.SplitWith(b, 1));
-        Assert.Equal([c, b, a], _browser.VisibleTabs);
+        Assert.True(_browser.SplitWith(b));
+        Assert.Equal([c, a, b], _browser.VisibleTabs);
         Assert.Equal(1, _browser.CurrentSpace.Split!.Weights.Sum(), 6);
         _browser.Close(c);
-        Assert.Equal([b, a], _browser.VisibleTabs);
+        Assert.Equal([a, b], _browser.VisibleTabs);
         _browser.FocusOtherPane();
         Assert.Equal(a, _browser.SelectedTab);
         _browser.LeaveSplit(a);
         Assert.Null(_browser.CurrentSpace.Split);
         Assert.Equal([b], _browser.VisibleTabs);
+        _browser.Place(a, 0);
+        Assert.Equal([a, b], _browser.VisibleTabs);
+        _browser.Place(b, 0);
+        Assert.Equal([b, a], _browser.VisibleTabs);
+        var d = Open("d");
+        _browser.Pair(a, d);
+        Assert.Equal([d, a], _browser.VisibleTabs);
+        Assert.Equal(a, _browser.SelectedTab);
+    }
+
+    [Fact]
+    public void TabsMoveBetweenWindows()
+    {
+        var a = Open("a"); var b = Open("b"); var c = Open("c");
+        _browser.Move(b, Section.Pinned);
+        var other = new Browser(() => _settings);
+        var there = other.NewTab("https://there.example/");
+        other.Receive([b, c], _browser, Section.Tabs, 0);
+        Assert.Equal([a], _browser.CurrentSpace.AllTabs);
+        Assert.Equal([b, c, there], other.CurrentSpace.Tabs);
+        Assert.Null(b.HomeUrl);
+        Assert.Equal("https://b.example/", b.Url);
+        Assert.Equal(b, other.SelectedTab);
+        Assert.Empty(_browser.ClosedTabs);
+        Assert.Contains(c, _released);
     }
 
     [Fact]
@@ -179,5 +204,66 @@ public class BrowserTests
         Assert.True(_browser.Delete(space));
         Assert.Equal(a, _browser.SelectedTab);
         Assert.False(_browser.Delete(_browser.CurrentSpace));
+    }
+
+    [Fact]
+    public void OneListForEverythingAndBack()
+    {
+        var a = Open("a"); var b = Open("b"); var c = Open("c"); var d = Open("d");
+        var space = _browser.CurrentSpace;
+        _browser.TogglePin(a);
+        var folder = _browser.AddFolder(tabs: [b]);
+        _settings.Tabs.UnifiedTabArea = true;
+        _browser.ApplyTabArea();
+        Assert.Empty(space.Pinned);
+        Assert.Equal([a, folder, c, d], space.TabItems);
+        Assert.Equal([a, b, c, d], space.Tabs);
+        Assert.Equal(Section.Tabs, _browser.SectionOf(b));
+        // A folder made here takes the first tab's place, and tabs move in and out of it.
+        var other = _browser.AddFolder(tabs: [c, d]);
+        Assert.Equal([a, folder, other], space.TabItems);
+        Assert.Equal("New Folder 2", other.Name);
+        _browser.TakeOut(c);
+        Assert.Equal([a, folder, other, c], space.TabItems);
+        _browser.MoveBy(other, -1);
+        Assert.Equal([a, other, folder, c], space.TabItems);
+        // What's saved opens the same, and a link opens beside its page inside the folder.
+        var link = _browser.NewTab("https://link.example/", select: false, opener: d);
+        Assert.Equal([d, link], other.Items);
+        var again = new Browser(() => _settings);
+        Session.Restore(again, Session.Take(_browser, keepOpenTabs: true));
+        Assert.Equal(space.Tabs.Select(t => t.Id), again.CurrentSpace.Tabs.Select(t => t.Id));
+        Assert.Equal(4, again.CurrentSpace.TabItems.Count);
+        Session.Restore(again, Session.Take(_browser, keepOpenTabs: false));
+        Assert.Equal([a.Id, other.Id, folder.Id], again.CurrentSpace.TabItems.Select(i => i.Id));
+        _settings.Tabs.UnifiedTabArea = false;
+        _browser.ApplyTabArea();
+        Assert.Equal([a, other, folder], space.Pinned);
+        Assert.Equal([c], space.TabItems);
+        Assert.Equal((a.Url, d.Url, null), (a.HomeUrl, d.HomeUrl, c.HomeUrl));
+    }
+
+    [Fact]
+    public void SeveralTabsMoveAndCloseTogether()
+    {
+        var all = "abcdef".Select(n => Open(n.ToString())).ToArray();
+        _browser.Select(all[1]);
+        _browser.Click(all[3], ctrl: false, shift: true);
+        Assert.Equal(all[1..4], _browser.Together(all[2]));
+        Assert.Equal([all[5]], _browser.Together(all[5]));
+        _browser.Click(all[2], ctrl: true, shift: false);
+        Assert.Equal([all[1], all[3]], _browser.Together(all[1]));
+        _browser.Move(_browser.Together(all[1]), Section.Tabs, 5);
+        Assert.Equal([all[0], all[2], all[4], all[1], all[3], all[5]], _browser.CurrentSpace.Tabs);
+        Assert.Equal(0, _browser.MarkedCount);
+        _browser.Click(all[3], ctrl: true, shift: false);
+        var woken = 0;
+        _browser.SelectionChanged += _ => woken++;
+        _browser.Close(_browser.Together(all[1]));
+        Assert.Equal([all[0], all[2], all[4], all[5]], _browser.CurrentSpace.Tabs);
+        Assert.Equal((all[5], 1), (_browser.SelectedTab, woken));
+        _browser.Click(all[4], ctrl: true, shift: false);
+        _browser.Move(_browser.Together(all[4]), Section.Favorites);
+        Assert.Equal([all[4], all[5]], _browser.CurrentProfile.Favorites);
     }
 }

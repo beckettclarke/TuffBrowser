@@ -62,7 +62,7 @@ public sealed class Page
             Listen(core);
             var made = clock.ElapsedMilliseconds;
             if (IsInternal) InternalView.Attach(this, core);
-            else await core.AddScriptToExecuteOnDocumentCreatedAsync(PageScripts.Keys);
+            else await Task.WhenAll(core.AddScriptToExecuteOnDocumentCreatedAsync(PageScripts.Keys).AsTask(), core.AddScriptToExecuteOnDocumentCreatedAsync(PageScripts.Capture).AsTask());
             if (!IsInternal) await Task.WhenAll(App.Blocker.Prepare(this), App.Shield.Prepare(this), App.Extensions.Prepare(this));
             if (_closed) return;
             core.IsMuted = Tab.IsMuted;
@@ -122,7 +122,7 @@ public sealed class Page
         _closed = true;
         _ready.TrySetResult(null);
         Tab.Page = null;
-        Tab.IsAwake = Tab.IsLoading = Tab.IsPlaying = false;
+        Tab.IsAwake = Tab.IsLoading = Tab.IsPlaying = Tab.IsFloating = Tab.UsesCamera = Tab.UsesMicrophone = false;
         Tab.Status = null;
         Card.CloseReader();
         if (!windowToo && App.Downloads.Needs(this)) FinishDownloads(); else End();
@@ -162,6 +162,8 @@ public sealed class Page
         core.NavigationStarting += (_, e) => Starting(e);
         core.SourceChanged += (_, e) => SourceChanged(core, e.IsNewDocument);
         core.ContentLoading += (_, e) => { if (!e.IsErrorPage) _upgraded = null; };
+        // Dark until there's a page, and then white, which pages without a colour of their own count on. Ones that say they're dark still are.
+        core.DOMContentLoaded += (_, _) => { if (!IsInternal && !_closed) View.DefaultBackgroundColor = Microsoft.UI.Colors.White; };
         core.NavigationCompleted += (_, e) => Completed(core, e);
         core.HistoryChanged += (_, _) => { if (_closed) return; Tab.CanGoBack = core.CanGoBack; Tab.CanGoForward = core.CanGoForward; };
         core.DocumentTitleChanged += (_, _) =>
@@ -188,21 +190,43 @@ public sealed class Page
         };
         core.DownloadStarting += (_, e) => App.Downloads.Take(this, e);
         core.ContextMenuRequested += (_, e) => PageMenu.Show(this, e);
-        if (!IsInternal) core.WebMessageReceived += (_, e) => Message(e);
+        if (!IsInternal) core.WebMessageReceived += (_, e) => Message(e, null);
         core.FrameCreated += (_, e) => Listen(e.Frame);
     }
 
+    private readonly List<CoreWebView2Frame> _capturing = [];
+
     private void Listen(CoreWebView2Frame frame)
     {
-        frame.WebMessageReceived += (_, e) => Message(e);
+        frame.WebMessageReceived += (_, e) => Message(e, frame);
         frame.FrameCreated += (_, e) => Listen(e.Frame);
+        frame.Destroyed += (_, _) => { if (_capturing.Remove(frame) && _capturing.Count == 0) (Tab.UsesCamera, Tab.UsesMicrophone) = (false, false); };
     }
 
-    private static void Message(CoreWebView2WebMessageReceivedEventArgs e)
+    /// <summary>What `PageScripts` says. A page can send these too, so they may only ever be about the page itself.</summary>
+    private void Message(CoreWebView2WebMessageReceivedEventArgs e, CoreWebView2Frame? frame)
     {
-        // Pages can send this too; it only ever answers for a key the user really pressed (`Keyboard`).
-        if (JsonNode.Parse(e.WebMessageAsJson) is JsonObject message && message["tuff"] is JsonValue kind && kind.TryGetValue<string>(out var name) && name == "key")
-            Keyboard.PageAnswered(message["taken"] is JsonValue taken && taken.TryGetValue<bool>(out var was) && was);
+        if (_closed || JsonNode.Parse(e.WebMessageAsJson) is not JsonObject message || message["tuff"] is not JsonValue kind || !kind.TryGetValue<string>(out var name)) return;
+        bool Is(string key) => message[key] is JsonValue value && value.TryGetValue<bool>(out var on) && on;
+        switch (name)
+        {
+            // It only ever answers for a key the user really pressed (`Keyboard`).
+            case "key": Keyboard.PageAnswered(Is("taken")); break;
+            case "float": Tab.IsFloating = Is("on"); break;
+            case "capture":
+                (Tab.UsesCamera, Tab.UsesMicrophone) = (Is("camera"), Is("microphone"));
+                if (frame is null) break;
+                _capturing.Remove(frame);
+                if (Tab.UsesCamera || Tab.UsesMicrophone) _capturing.Add(frame);
+                break;
+        }
+    }
+
+    public void StopCapture()
+    {
+        const string Stop = "{\"tuff\":\"capture.stop\"}";
+        Core?.PostWebMessageAsJson(Stop);
+        foreach (var frame in _capturing.ToList()) if (frame.IsDestroyed() == 0) frame.PostWebMessageAsJson(Stop);
     }
 
     private void Starting(CoreWebView2NavigationStartingEventArgs e)
@@ -253,7 +277,7 @@ public sealed class Page
         Card.CloseReader();
         Card.CloseSuggestions();
         Tab.IsLoading = true;
-        Tab.HasCrashed = false;
+        Tab.HasCrashed = Tab.IsFloating = Tab.UsesCamera = Tab.UsesMicrophone = false;
     }
 
     /// <summary>What was opened in place of an address, so it isn't changed again.</summary>

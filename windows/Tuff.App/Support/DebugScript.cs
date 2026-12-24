@@ -54,6 +54,8 @@ public static partial class DebugScript
         _ = Run(window, script);
     }
 
+    private static string Rows(IEnumerable<PinnedItem> items) => string.Join(" · ", items.Select(i => i is Folder f ? $"{f.Name}[{Rows(f.Items)}]" : ((Tab)i).DisplayTitle));
+
     private static void Say(string text)
     {
         Log.Write("script: " + text);
@@ -148,6 +150,24 @@ public static partial class DebugScript
                 held.Discard();
                 Backups.Relaunch("a debug script restores a backup");
                 break;
+            case "hover" or "drop":
+                // hover <title> x,y [window], then drop.
+                if (command == "drop") { TabDrag.End(drops: true); break; }
+                var named = rest.Split('|');
+                var spot = named[1].Split(',').Select(double.Parse).ToArray();
+                var dragged = (PinnedItem?)browser.AllTabs.FirstOrDefault(t => t.DisplayTitle == named[0]) ?? browser.CurrentSpace.AllFolders.First(f => f.Name == named[0]);
+                TabDrag.Begin(window, dragged);
+                TabDrag.Show(App.Windows[named.Length > 2 ? int.Parse(named[2]) : 0], dragged, new Point(spot[0], spot[1]));
+                break;
+            case "mark": browser.Click(browser.AllTabs.First(t => t.DisplayTitle == rest), ctrl: true, shift: false); break;
+            case "tabmenu":
+                var menuOf = browser.AllTabs.FirstOrDefault(t => t.DisplayTitle == rest);
+                (menuOf is not null ? Menus.Tab(window, menuOf) : Menus.Folder(window, browser.CurrentSpace.AllFolders.First(f => f.Name == rest), (Microsoft.UI.Xaml.FrameworkElement)window.Content)).Show((Microsoft.UI.Xaml.FrameworkElement)window.Content);
+                await Task.Delay(300);
+                Say(string.Join(" | ", Menu.Titles((window.OpenMenu as Microsoft.UI.Xaml.Controls.MenuFlyout)?.Items ?? [])));
+                window.OpenMenu?.Hide();
+                break;
+            case "rows": Say(string.Join(" · ", browser.CurrentProfile.Favorites.Select(t => t.DisplayTitle)) + " ‖ " + Rows(browser.CurrentSpace.Pinned) + " ‖ " + Rows(browser.CurrentSpace.TabItems)); break;
             case "addspace": browser.AddSpace(); break;
             case "folder":
                 var words = rest.Split(' ');

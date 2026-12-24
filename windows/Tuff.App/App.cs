@@ -163,6 +163,7 @@ public sealed partial class App : Application, IXamlMetadataProvider
     {
         Shortcuts = new Shortcuts(Settings.Current.WindowsShortcuts);
         foreach (var page in Pages) if (page.Core is { } core) Engine.Style(core);
+        foreach (var browser in Windows.Select(w => w.Browser).Append(MainBrowser).Distinct()) browser.ApplyTabArea();
         foreach (var window in Windows) window.SettingsChanged();
         TellCore();
     }

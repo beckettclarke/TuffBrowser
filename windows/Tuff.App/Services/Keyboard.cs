@@ -66,6 +66,7 @@ public static partial class Keyboard
         if (ctrl && alt) return false;
         if (window.Recorder is { } recorder) { recorder((ctrl ? "Ctrl+" : "") + (alt ? "Alt+" : "") + (shift ? "Shift+" : "") + name); return true; }
         if (!ctrl && !alt && window.FocusedPage?.Card is { Suggestions: { } list } card) return list.Key(name, card.CloseSuggestions);
+        if (name == "Escape" && !ctrl && !alt && !shift && window.Prompts.Current is null && window.Browser.ClearMarks()) return true;
         if (!ctrl && !alt && !(name[0] == 'F' && name.Length > 1) && name is not ("Escape" or "BrowserBack" or "BrowserForward")) return false;
         var keys = (ctrl ? "Ctrl+" : "") + (alt ? "Alt+" : "") + (shift ? "Shift+" : "") + name;
         if (App.Shortcuts.Find(keys) is not { } command) return false;

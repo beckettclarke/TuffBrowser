@@ -242,13 +242,18 @@ public sealed partial class SettingsWindow : Window
     {
         Group("Layout",
             Choice("Tabs show", null, [("In a sidebar", TabLayout.Vertical), ("Along the top", TabLayout.Horizontal)], Now.Tabs.Layout, (s, v) => s.Tabs.Layout = v),
+            Choice("In Incognito windows", null, [("In a sidebar", TabLayout.Vertical), ("Along the top", TabLayout.Horizontal)], Now.Tabs.IncognitoLayout, (s, v) => s.Tabs.IncognitoLayout = v),
             Choice("Sidebar is on the", null, [("Left", SidebarSide.Left), ("Right", SidebarSide.Right)], Now.Tabs.SidebarSide, (s, v) => s.Tabs.SidebarSide = v),
             Range("Sidebar width", null, 200, 420, 4, Now.General.SidebarWidth, v => $"{v:0}", (s, v) => s.General.SidebarWidth = v),
             Switch("Show a hidden sidebar at the window’s edge", null, Now.Behavior.PeekSidebarOnEdge, (s, on) => s.Behavior.PeekSidebarOnEdge = on),
             Switch("Hide the top bar", "It slides in, with the window’s buttons, when you move to the top of the window.", Now.Behavior.HideTopBar, (s, on) => s.Behavior.HideTopBar = on),
             Switch("Compact rows", null, Now.Tabs.CompactRows, (s, on) => s.Tabs.CompactRows = on),
+            Switch("Unified tab area", "Folders and tabs mix in one list, without a pinned section.", Now.Tabs.UnifiedTabArea, (s, on) => s.Tabs.UnifiedTabArea = on),
             Switch("Always show close buttons", null, Now.Tabs.AlwaysShowCloseButton, (s, on) => s.Tabs.AlwaysShowCloseButton = on),
             Switch("Bookmarks bar", "Shows with tabs along the top.", Now.Tabs.ShowBookmarksBar, (s, on) => s.Tabs.ShowBookmarksBar = on));
+        Group("Tabs along the top",
+            Choice("Folders open", "Sideways keeps a folder’s tabs in the strip, beside its name.", [("As a menu", FolderStyle.Dropdown), ("Sideways", FolderStyle.Sideways)], Now.Tabs.HorizontalFolderStyle, (s, v) => s.Tabs.HorizontalFolderStyle = v),
+            Choice("When there are too many tabs", null, [("Scroll", TabOverflow.Scroll), ("Shrink", TabOverflow.Shrink)], Now.Tabs.HorizontalTabOverflow, (s, v) => s.Tabs.HorizontalTabOverflow = v));
         Group("Opening and closing",
             Choice("New tabs go", null, [("At the top", NewTabPosition.Top), ("At the bottom", NewTabPosition.Bottom)], Now.Tabs.NewTabPosition, (s, v) => s.Tabs.NewTabPosition = v),
             Choice("Closing a tab shows", null, [("The one below", AfterClose.Below), ("The one above", AfterClose.Above), ("The last one used", AfterClose.Recent)], Now.Tabs.AfterClose, (s, v) => s.Tabs.AfterClose = v),

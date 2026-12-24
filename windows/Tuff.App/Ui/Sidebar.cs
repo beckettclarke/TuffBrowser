@@ -25,10 +25,9 @@ public sealed partial class Sidebar : Grid
     private Canvas _leaving;
     private readonly StackPanel _spaces = new() { Orientation = Orientation.Horizontal, Spacing = 2, HorizontalAlignment = HorizontalAlignment.Center };
     private readonly PlainButton _downloads;
-    private readonly Border _dropLine;
-    private readonly Canvas _dropLayer = new() { IsHitTestVisible = false };
     private readonly Dictionary<Guid, TabRow> _tabRows = [];
     private readonly Dictionary<Guid, FolderRow> _folderRows = [];
+    private SplitRow _split;
     private Tab? _followed;
 
     public Sidebar(MainWindow window)
@@ -53,7 +52,7 @@ public sealed partial class Sidebar : Grid
         SetRow(_url, 1);
         Children.Add(_url);
 
-        _favorites = new FavoritesGrid(window, this);
+        _favorites = new FavoritesGrid(window);
         SetRow(_favorites, 2);
         Children.Add(_favorites.At(top: 8));
 
@@ -64,11 +63,6 @@ public sealed partial class Sidebar : Grid
         var visual = Microsoft.UI.Xaml.Hosting.ElementCompositionPreview.GetElementVisual(_pager);
         visual.Clip = visual.Compositor.CreateInsetClip();
         MakeSpace();
-
-        _dropLine = new Border { Height = 2, CornerRadius = new CornerRadius(1), Background = _theme.Accent(), Visibility = Visibility.Collapsed };
-        _dropLayer.Children.Add(_dropLine);
-        SetRowSpan(_dropLayer, 6);
-        Children.Add(_dropLayer);
 
         _downloads = Views.IconButton(_theme, "arrow.down.to.line", "Downloads", () => DownloadsPopover.Show(window, DownloadsButton));
         var add = Views.IconButton(_theme, "plus", "New…", () => { });
@@ -95,7 +89,7 @@ public sealed partial class Sidebar : Grid
     }
 
     /// <summary>The views of one space: its name and the list of its tabs.</summary>
-    [System.Diagnostics.CodeAnalysis.MemberNotNull(nameof(_spaceView), nameof(_spaceHeader), nameof(_spaceIcon), nameof(_spaceName), nameof(_profileName), nameof(_list), nameof(_leaving), nameof(_divider), nameof(_newTab))]
+    [System.Diagnostics.CodeAnalysis.MemberNotNull(nameof(_spaceView), nameof(_spaceHeader), nameof(_spaceIcon), nameof(_spaceName), nameof(_profileName), nameof(_list), nameof(_leaving), nameof(_divider), nameof(_newTab), nameof(_split))]
     private void MakeSpace()
     {
         var window = _window;
@@ -119,6 +113,7 @@ public sealed partial class Sidebar : Grid
         _newTab = new PlainButton { Content = Views.Row(11, new Icon("plus", 15, _theme.Ink(0.6)), Views.Text("New Tab", 13.5, _theme.Ink(0.6))).At(left: 10), Height = 36, CornerRadius = new CornerRadius(10), Hover = _theme.Ink(0.07), HorizontalAlignment = HorizontalAlignment.Stretch };
         _newTab.Click += (_, _) => window.Run("newTab");
 
+        _split = new SplitRow(_theme);
         _list = new StackPanel { Spacing = 2 };
         _leaving = new Canvas { IsHitTestVisible = false };
         var scroll = new ScrollViewer { Content = new Grid { Children = { _leaving, _list } }, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollMode = ScrollMode.Disabled, Margin = new Thickness(0, 2, 0, 0), Padding = new Thickness(8, 0, 8, 0), Background = Theme.Clear };
@@ -210,29 +205,51 @@ public sealed partial class Sidebar : Grid
 
         var rows = new List<UIElement>();
         HashSet<Guid> used = [];
-        void AddTab(Tab tab, int depth)
+        var split = space.Split;
+        _split.Children.Clear();
+        TabRow Row(Tab tab, int depth, bool isHalf = false)
         {
-            if (!_tabRows.TryGetValue(tab.Id, out var row) || row.Tab != tab) _tabRows[tab.Id] = row = new TabRow(_window, this, tab);
-            row.Refresh(_browser.SelectedTab == tab, _browser.VisibleTabs.Contains(tab), depth);
+            if (!_tabRows.TryGetValue(tab.Id, out var row) || row.Tab != tab) _tabRows[tab.Id] = row = new TabRow(_window, tab);
+            row.Refresh(_browser.SelectedTab == tab, _browser.VisibleTabs.Contains(tab), depth, isHalf);
             used.Add(tab.Id);
-            rows.Add(row);
+            return row;
+        }
+        void AddItems(IReadOnlyList<PinnedItem> items, int depth)
+        {
+            // A split's tabs share a row, where the first of them is, when they're all in the same list.
+            var halves = split?.Tabs.Select(id => items.OfType<Tab>().FirstOrDefault(t => t.Id == id)).OfType<Tab>().ToList() ?? [];
+            if (halves.Count < 2 || halves.Count != split!.Tabs.Count) halves = [];
+            var hasRow = false;
+            foreach (var item in items)
+            {
+                if (item is Tab tab && halves.Contains(tab))
+                {
+                    // (`Parent` says nothing while the sidebar isn't in the window.)
+                    if (!hasRow) { foreach (var half in halves) if (_tabRows.TryGetValue(half.Id, out var row)) _list.Children.Remove(row); _split.Show([.. halves.Select(t => Row(t, 0, isHalf: true))], depth, halves.Contains(_browser.SelectedTab!)); rows.Add(_split); }
+                    hasRow = true;
+                }
+                else AddItem(item, depth);
+            }
         }
         void AddItem(PinnedItem item, int depth)
         {
-            if (item is Tab tab) { AddTab(tab, depth); return; }
+            if (item is Tab tab) { rows.Add(Row(tab, depth)); return; }
             var folder = (Folder)item;
-            if (!_folderRows.TryGetValue(folder.Id, out var row) || row.Folder != folder) _folderRows[folder.Id] = row = new FolderRow(_window, this, folder);
+            if (!_folderRows.TryGetValue(folder.Id, out var row) || row.Folder != folder) _folderRows[folder.Id] = row = new FolderRow(_window, folder);
             row.Refresh(depth);
             used.Add(folder.Id);
             rows.Add(row);
-            if (folder.IsOpen) foreach (var child in folder.Items) AddItem(child, depth + 1);
+            if (folder.IsOpen) AddItems(folder.Items, depth + 1);
             // The page showing stays in sight in a closed folder.
-            else if (folder.AllTabs.FirstOrDefault(t => t == _browser.SelectedTab) is { } shown) AddTab(shown, depth + 1);
+            else foreach (var shown in folder.AllTabs.Where(_browser.VisibleTabs.Contains)) rows.Add(Row(shown, depth + 1));
         }
-        foreach (var item in space.Pinned) AddItem(item, 0);
-        rows.Add(_divider);
+        if (!App.Settings.Current.Tabs.UnifiedTabArea)
+        {
+            AddItems(space.Pinned, 0);
+            rows.Add(_divider);
+        }
         rows.Add(_newTab);
-        foreach (var tab in space.Tabs) AddTab(tab, 0);
+        AddItems(space.TabItems, 0);
 
         Arrange(rows);
         foreach (var id in _tabRows.Keys.Where(id => !used.Contains(id)).ToList()) { _tabRows[id].Forget(); _tabRows.Remove(id); }
@@ -280,204 +297,91 @@ public sealed partial class Sidebar : Grid
     public void Rename(Tab tab) { if (_tabRows.TryGetValue(tab.Id, out var row)) row.StartRename(); }
     public void Rename(Folder folder) { if (_folderRows.TryGetValue(folder.Id, out var row)) row.StartRename(); }
 
-    // Dragging rows
+    // Dragging
 
-    private Border? _ghost;
-
-    /// <summary>Follows the pointer with what's dragged and shows where it'd go. The answer runs when it's let go there.</summary>
-    public Action? DragMoved(PinnedItem item, PointerRoutedEventArgs e, bool isDone)
+    /// <summary>Where something dropped at a point of the window would go. `item` is null for files and links.</summary>
+    public Spot? SpotAt(PinnedItem? item, Point at)
     {
-        var at = e.GetCurrentPoint(this).Position;
-        if (_ghost is null)
-        {
-            _ghost = new Border { Background = _theme.Panel(), BorderBrush = _theme.Ink(0.2), BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(10), Height = 34, MaxWidth = 220, Padding = new Thickness(12, 0, 12, 0), Opacity = 0.94,
-                Child = Views.Text(item is Tab t ? t.DisplayTitle : ((Folder)item).Name, 13, _theme.Ink()) };
-            _dropLayer.Children.Add(_ghost);
-        }
-        Canvas.SetLeft(_ghost, at.X + 10);
-        Canvas.SetTop(_ghost, at.Y - 12);
-        var drop = Landing(item, at);
-        if (isDone) EndDrag();
-        return drop;
-    }
-
-    public void EndDrag()
-    {
-        if (_ghost is not null) _dropLayer.Children.Remove(_ghost);
-        _ghost = null;
-        _dropLine.Visibility = Visibility.Collapsed;
-        foreach (var row in _folderRows.Values) row.IsTarget = false;
-    }
-
-    private Rect Frame(FrameworkElement element) => element.TransformToVisual(this).TransformBounds(new Rect(0, 0, element.ActualWidth, element.ActualHeight));
-
-    private void Line(double y, double left = 8)
-    {
-        _dropLine.Visibility = Visibility.Visible;
-        _dropLine.Width = Math.Max(0, ActualWidth - left - 16);
-        Canvas.SetLeft(_dropLine, left);
-        Canvas.SetTop(_dropLine, y - 1);
-    }
-
-    private Action? Landing(PinnedItem item, Point at)
-    {
-        _dropLine.Visibility = Visibility.Collapsed;
-        foreach (var row in _folderRows.Values) row.IsTarget = false;
-        // Past the sidebar's edge: beside the page showing.
-        if (at.X < -20 || at.X > ActualWidth + 20)
-            return item is Tab beside && beside != _browser.SelectedTab && !beside.IsBlank ? () => _browser.SplitWith(beside) : null;
         var space = _browser.CurrentSpace;
-        if (item is Tab favorite && _favorites.Place(at, this, out var index)) return () => _browser.Move(favorite, Section.Favorites, index);
+        var side = _window.FrameOf(this);
+        var unified = App.Settings.Current.Tabs.UnifiedTabArea;
+        Rect Line(double y, double indent = 0) => new(side.X + 8 + indent, y - 1, Math.Max(0, side.Width - 24 - indent), 2);
 
-        // The list holds places among a folder's or section's own items, counted before the move, as `Browser.Move` takes them.
-        var divider = Frame(_divider);
+        if (item is not Folder && _favorites.Place(new(at.X - side.X, at.Y - side.Y), this, out var index, out var tile))
+            return new Spot(tile is { } t ? new(t.X + side.X, t.Y + side.Y, t.Width, t.Height) : Line(side.Y + 84), true, Section.Favorites, null, index);
+        if (at.Y > _window.FrameOf(_pager).Bottom) return null;
+
         foreach (var child in _list.Children.OfType<FrameworkElement>())
         {
-            var frame = Frame(child);
+            if (child is not (FolderRow or TabRow or SplitRow)) continue;
+            var frame = _window.FrameOf(child);
             if (at.Y < frame.Top - 1 || at.Y >= frame.Bottom + 1) continue;
-            var below = at.Y > frame.Top + frame.Height / 2;
+            var part = (at.Y - frame.Top) / frame.Height;
             if (child is FolderRow { Folder: var folder } folderRow)
             {
-                if (folder == item) return null;
-                var part = (at.Y - frame.Top) / frame.Height;
-                if (part is > 0.25 and < 0.75 || below && folder.IsOpen)
-                {
-                    folderRow.IsTarget = true;
-                    return () => Move(item, folder, folder.IsOpen ? 0 : int.MaxValue);
-                }
-                return Beside(folder, below, frame, folderRow.Indent);
+                if (folder == item || item is Folder dragged && dragged.AllFolders.Contains(folder)) return null;
+                if (part is > 0.25 and < 0.75 || part >= 0.75 && folder.IsOpen)
+                    return new Spot(frame, false, space.IsTabFolder(folder) ? Section.Tabs : Section.Pinned, folder, folder.IsOpen ? 0 : int.MaxValue) { Opens = folder.IsOpen ? null : folder };
+                return Beside(folder, part > 0.5, frame, folderRow.Indent);
             }
-            if (child is TabRow { Tab: var tab } tabRow)
+            if (child is SplitRow split)
             {
-                if (tab == item) return null;
-                if (space.Tabs.IndexOf(tab) is var open && open >= 0)
-                {
-                    if (item is not Tab moved) return null;
-                    Line(below ? frame.Bottom + 1 : frame.Top - 1);
-                    return () => _browser.Move(moved, Section.Tabs, below ? open + 1 : open);
-                }
-                return Beside(tab, below, frame, tabRow.Indent);
+                if (split.Rows.Any(r => r.Tab == item)) return null;
+                var inOrder = split.Rows.Select(r => r.Tab).OrderBy(t => space.Find(t)?.Index).ToList();
+                return Beside(part > 0.5 ? inOrder[^1] : inOrder[0], part > 0.5, frame, split.Margin.Left);
             }
+            var row = (TabRow)child;
+            if (row.Tab == item) return null;
+            if (part is > 0.3 and < 0.7 && item is Tab tab && _browser.CanPair(tab, row.Tab)) return new Spot(frame, false) { Beside = row.Tab };
+            return Beside(row.Tab, part > 0.5, frame, row.Indent);
         }
-        if (at.Y < divider.Bottom) { Line(divider.Top); return () => Move(item, null, int.MaxValue); }
-        if (item is Tab last)
-        {
-            var isTop = at.Y < Frame(_newTab).Bottom;
-            Line(isTop ? Frame(_newTab).Bottom + 1 : _list.Children.Count > 0 ? Frame((FrameworkElement)_list.Children[^1]).Bottom + 1 : divider.Bottom);
-            return () => _browser.Move(last, Section.Tabs, isTop ? 0 : int.MaxValue);
-        }
-        return null;
+        var add = _window.FrameOf(_newTab);
+        if (!unified && at.Y < _window.FrameOf(_divider).Bottom) return new Spot(Line(_window.FrameOf(_divider).Top), true, Section.Pinned);
+        if (item is Folder && !unified) return null;
+        return at.Y < add.Bottom ? new Spot(Line(add.Bottom + 1), true, Section.Tabs, null, 0)
+            : new Spot(Line(_window.FrameOf((FrameworkElement)_list.Children[^1]).Bottom + 1), true, Section.Tabs);
 
-        Action? Beside(PinnedItem target, bool isBelow, Rect frame, double indent)
+        Spot? Beside(PinnedItem target, bool isBelow, Rect frame, double indent)
         {
-            var (folder, place) = Find(space.Pinned, null, target);
-            if (place < 0) return null;
-            Line(isBelow ? frame.Bottom + 1 : frame.Top - 1, 8 + indent);
-            return () => Move(item, folder, isBelow ? place + 1 : place);
+            if (space.Find(target) is not var (list, place, folder)) return null;
+            var section = list == space.TabItems || folder is not null && space.IsTabFolder(folder) ? Section.Tabs : Section.Pinned;
+            if (item is Folder moved && (section == Section.Tabs && !unified || folder is not null && (folder == moved || moved.AllFolders.Contains(folder)))) return null;
+            return new Spot(Line(isBelow ? frame.Bottom + 1 : frame.Top - 1, indent), true, section, folder, isBelow ? place + 1 : place);
         }
-    }
-
-    private void Move(PinnedItem item, Folder? into, int index)
-    {
-        if (item is Tab tab) _browser.Move(tab, Section.Pinned, index, folder: into);
-        else _browser.Move((Folder)item, index, into: into);
-    }
-
-    private static (Folder? Folder, int Index) Find(IReadOnlyList<PinnedItem> items, Folder? folder, PinnedItem target)
-    {
-        for (var i = 0; i < items.Count; i++)
-        {
-            if (items[i] == target) return (folder, i);
-            if (items[i] is Folder inner && Find(inner.Items, inner, target) is { Index: >= 0 } found) return found;
-        }
-        return (null, -1);
     }
 }
 
-/// <summary>Lets a row be picked up: after a few points' movement the press becomes a drag, and its click doesn't count.</summary>
-public abstract partial class DragRow : PlainButton
+/// <summary>The tabs of a split, side by side in one row.</summary>
+public sealed partial class SplitRow : Grid
 {
-    protected Sidebar Sidebar { get; }
-    private Point? _pressed;
-    private bool _dragging;
-    public double Indent { get; protected set; }
-    protected abstract PinnedItem Dragged { get; }
+    private readonly Theme _theme;
+    public List<TabRow> Rows { get; private set; } = [];
 
-    protected DragRow(Sidebar sidebar)
+    public SplitRow(Theme theme)
     {
-        Sidebar = sidebar;
-        AllowFocusOnInteraction = false;
-        HorizontalAlignment = HorizontalAlignment.Stretch;
-        Click += (_, _) => { if (_dragging) _dragging = false; else Chosen(); };
-        AddHandler(PointerMovedEvent, new PointerEventHandler(Moved), true);
+        _theme = theme;
+        CornerRadius = new CornerRadius(10);
+        BorderThickness = new Thickness(0.5);
+        BorderBrush = theme.Ink(0.06);
     }
 
-    protected abstract void Chosen();
-    protected virtual void MiddleClicked() { }
-
-    protected override void OnPointerPressed(PointerRoutedEventArgs e)
+    public void Show(List<TabRow> rows, int depth, bool showing)
     {
-        var point = e.GetCurrentPoint(this);
-        if (point.Properties.IsMiddleButtonPressed) { MiddleClicked(); e.Handled = true; return; }
-        _dragging = false;
-        if (point.Properties.IsLeftButtonPressed && e.Pointer.PointerDeviceType != Microsoft.UI.Input.PointerDeviceType.Touch) _pressed = point.Position;
-        base.OnPointerPressed(e);
-    }
-
-    private void Moved(object sender, PointerRoutedEventArgs e)
-    {
-        if (_pressed is not { } from) return;
-        var at = e.GetCurrentPoint(this).Position;
-        if (!_dragging && Math.Abs(at.X - from.X) + Math.Abs(at.Y - from.Y) < 7) return;
-        if (!_dragging) { _dragging = true; Opacity = 0.4; }
-        Sidebar.DragMoved(Dragged, e, isDone: false);
-    }
-
-    protected override void OnPointerReleased(PointerRoutedEventArgs e)
-    {
-        var wasDragging = _dragging;
-        _pressed = null;
-        base.OnPointerReleased(e);  // This is where the click comes from.
-        _dragging = false;
-        if (!wasDragging) return;
-        Opacity = 1;
-        Sidebar.DragMoved(Dragged, e, isDone: true)?.Invoke();
-    }
-
-    protected override void OnPointerCaptureLost(PointerRoutedEventArgs e)
-    {
-        base.OnPointerCaptureLost(e);
-        _pressed = null;
-        if (!_dragging) return;
-        Opacity = 1;
-        Sidebar.EndDrag();
-    }
-
-    /// <summary>Puts a text field where the title is, until Enter, Esc or a click elsewhere.</summary>
-    protected static void Edit(Grid title, Theme theme, string text, Action<string?> done)
-    {
-        if (title.Children.OfType<TextBox>().Any()) return;
-        var box = Fields.Box(theme, "", 13.5, text);
-        var label = title.Children[0];
-        var ended = false;
-        void End(bool keep)
+        Rows = rows;
+        Margin = new Thickness(depth * 14, 0, 0, 0);
+        Background = _theme.Ink(showing ? 0.08 : 0.04);
+        Children.Clear();
+        ColumnDefinitions.Clear();
+        for (var i = 0; i < rows.Count; i++)
         {
-            if (ended) return;
-            ended = true;
-            title.Children.Remove(box);
-            label.Visibility = Visibility.Visible;
-            done(keep ? box.Text : null);
+            ColumnDefinitions.Add(new ColumnDefinition());
+            SetColumn(rows[i], i);
+            Children.Add(rows[i]);
+            if (i == 0) continue;
+            var line = new Border { Width = 1, Height = 16, Background = _theme.Ink(0.14), HorizontalAlignment = HorizontalAlignment.Left };
+            SetColumn(line, i);
+            Children.Add(line);
         }
-        label.Visibility = Visibility.Collapsed;
-        title.Children.Add(box);
-        box.PreviewKeyDown += (_, e) =>
-        {
-            if (e.Key is not (Windows.System.VirtualKey.Enter or Windows.System.VirtualKey.Escape)) return;
-            e.Handled = true;
-            End(e.Key == Windows.System.VirtualKey.Enter);
-        };
-        box.LostFocus += (_, _) => End(true);
-        box.Loaded += (_, _) => { box.Focus(FocusState.Programmatic); box.SelectAll(); };
     }
 }
 
@@ -492,9 +396,9 @@ public sealed partial class TabRow : DragRow
     private readonly Grid _titleHolder = new();
     private readonly PlainButton _sound, _close;
     private bool _isSelected;
-    protected override PinnedItem Dragged => Tab;
+    public override PinnedItem Item => Tab;
 
-    public TabRow(MainWindow window, Sidebar sidebar, Tab tab) : base(sidebar)
+    public TabRow(MainWindow window, Tab tab) : base(window)
     {
         (_window, _theme, Tab) = (window, window.Theme, tab);
         _icon = new SiteIcon(_theme, 16);
@@ -514,7 +418,7 @@ public sealed partial class TabRow : DragRow
     public void Forget() => Tab.PropertyChanged -= Changed;
 
     private void CloseIt() => _window.Browser.Close(Tab);
-    protected override void Chosen() => _window.Browser.Select(Tab);
+    protected override void Chosen() => _window.Browser.Click(Tab, Views.IsCtrlDown, Views.IsShiftDown);
     protected override void MiddleClicked() => CloseIt();
 
     public void StartRename() => Edit(_titleHolder, _theme, Tab.DisplayTitle, text =>
@@ -524,14 +428,17 @@ public sealed partial class TabRow : DragRow
         _window.Browser.Edited();
     });
 
-    public void Refresh(bool selected, bool showing, int depth)
+    public void Refresh(bool selected, bool showing, int depth, bool isHalf)
     {
         _isSelected = selected;
+        var isMarked = _window.Browser.IsMarked(Tab) && !selected;
         Indent = depth * 14;
         Height = App.Settings.Current.Tabs.CompactRows ? 30 : 36;
-        Padding = new Thickness(10 + Indent, 0, 6, 0);
-        Rest = selected ? _theme.Ink(0.13) : showing ? _theme.Ink(0.06) : Theme.Clear;
-        Hover = selected ? _theme.Ink(0.15) : _theme.Ink(0.07);
+        BorderThickness = new Thickness(isMarked ? 1 : 0);
+        BorderBrush = _theme.Accent(0.6);
+        Padding = new Thickness((isHalf ? 9 : 10) + Indent - BorderThickness.Left, 0, 6 - BorderThickness.Left, 0);
+        Rest = selected ? _theme.Ink(0.13) : isMarked ? _theme.Ink(0.12) : showing && !isHalf ? _theme.Ink(0.06) : Theme.Clear;
+        Hover = selected || isMarked ? _theme.Ink(0.15) : _theme.Ink(0.07);
         Draw();
     }
 
@@ -574,9 +481,9 @@ public sealed partial class FolderRow : DragRow
     private readonly FolderIcon _icon;
     private readonly TextBlock _name, _count;
     private readonly Grid _nameHolder = new();
-    protected override PinnedItem Dragged => Folder;
+    public override PinnedItem Item => Folder;
 
-    public FolderRow(MainWindow window, Sidebar sidebar, Folder folder) : base(sidebar)
+    public FolderRow(MainWindow window, Folder folder) : base(window)
     {
         (_window, _theme, Folder) = (window, window.Theme, folder);
         _icon = new FolderIcon(_theme, 16);
@@ -585,13 +492,9 @@ public sealed partial class FolderRow : DragRow
         _count = Views.Text("", 11, _theme.Ink(0.4), bold: true);
         Content = Views.Columns("16,*,auto", _icon, _nameHolder.At(left: 10), _count.At(right: 6));
         CornerRadius = new CornerRadius(10);
-        BorderThickness = new Thickness(1.5);
-        BorderBrush = Theme.Clear;
         Hover = _theme.Ink(0.07);
         RightTapped += (_, e) => { Menus.Folder(window, folder, this).Show(this, e.GetPosition(this)); e.Handled = true; };
     }
-
-    public bool IsTarget { set => (Rest, BorderBrush) = value ? (_theme.Accent(0.14), _theme.Accent(0.85)) : (Theme.Clear, Theme.Clear); }
 
     protected override void Chosen() { Folder.IsOpen = !Folder.IsOpen; _window.Browser.Edited(); }
 
@@ -606,7 +509,7 @@ public sealed partial class FolderRow : DragRow
     {
         Indent = depth * 14;
         Height = App.Settings.Current.Tabs.CompactRows ? 30 : 36;
-        Padding = new Thickness(8.5 + Indent, 0, 4.5, 0);
+        Padding = new Thickness(10 + Indent, 0, 6, 0);
         var color = Look.FolderColors.FirstOrDefault(c => c.Name == Folder.Color);
         _icon.Show(Folder.IsOpen, color.Name is null ? null : color.Color, Folder.Icon);
         _name.Text = Folder.Name;
@@ -621,12 +524,11 @@ public sealed partial class FavoritesGrid : Grid
     private const int Columns = 3;
     private const double Gap = 6, TileHeight = 44;
     private readonly MainWindow _window;
-    private readonly Sidebar _sidebar;
     private readonly Dictionary<Guid, FavoriteTile> _tiles = [];
 
-    public FavoritesGrid(MainWindow window, Sidebar sidebar)
+    public FavoritesGrid(MainWindow window)
     {
-        (_window, _sidebar) = (window, sidebar);
+        _window = window;
         ColumnSpacing = RowSpacing = Gap;
         for (var i = 0; i < Columns; i++) ColumnDefinitions.Add(new ColumnDefinition());
     }
@@ -642,7 +544,7 @@ public sealed partial class FavoritesGrid : Grid
         for (var i = 0; i < tabs.Count; i++)
         {
             var tab = tabs[i];
-            if (!_tiles.TryGetValue(tab.Id, out var tile) || tile.Tab != tab) _tiles[tab.Id] = tile = new FavoriteTile(_window, _sidebar, tab);
+            if (!_tiles.TryGetValue(tab.Id, out var tile) || tile.Tab != tab) _tiles[tab.Id] = tile = new FavoriteTile(_window, tab);
             tile.Refresh(_window.Browser.SelectedTab == tab);
             SetRow(tile, i / Columns);
             SetColumn(tile, i % Columns);
@@ -652,14 +554,16 @@ public sealed partial class FavoritesGrid : Grid
     }
 
     /// <summary>The place a tab dropped at a point of the sidebar would take. With no favourites yet, just above the space's name.</summary>
-    public bool Place(Point at, Sidebar sidebar, out int index)
+    public bool Place(Point at, Sidebar sidebar, out int index, out Rect? line)
     {
-        index = 0;
+        (index, line) = (0, null);
         if (Visibility == Visibility.Collapsed) return at.Y is > 76 and < 92;
         var frame = TransformToVisual(sidebar).TransformBounds(new Rect(0, 0, ActualWidth, ActualHeight));
         if (at.Y < frame.Top - 4 || at.Y > frame.Bottom + 6) return false;
         var column = (int)Math.Clamp(Math.Round((at.X - frame.X) / (frame.Width / Columns)), 0, Columns);
-        index = Math.Max(0, (int)((at.Y - frame.Top) / (TileHeight + Gap))) * Columns + column;
+        var row = Math.Max(0, (int)((at.Y - frame.Top) / (TileHeight + Gap)));
+        index = row * Columns + column;
+        line = new(frame.X + column * (frame.Width + Gap) / Columns - Gap / 2 - 1, frame.Y + row * (TileHeight + Gap) + 4, 2, TileHeight - 8);
         return true;
     }
 }
@@ -670,9 +574,9 @@ public sealed partial class FavoriteTile : DragRow
     private readonly MainWindow _window;
     private readonly SiteIcon _icon;
     private readonly ProgressRing _loading;
-    protected override PinnedItem Dragged => Tab;
+    public override PinnedItem Item => Tab;
 
-    public FavoriteTile(MainWindow window, Sidebar sidebar, Tab tab) : base(sidebar)
+    public FavoriteTile(MainWindow window, Tab tab) : base(window)
     {
         (_window, Tab) = (window, tab);
         _icon = new SiteIcon(window.Theme, 18) { HorizontalAlignment = HorizontalAlignment.Center };

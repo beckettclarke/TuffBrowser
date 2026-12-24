@@ -48,6 +48,8 @@ public sealed record SpaceSnapshot
     public List<TabSnapshot> Pinned { get; set; } = [];
     public List<PinnedItemSnapshot>? PinnedItems { get; set; }
     public List<TabSnapshot> Tabs { get; set; } = [];
+    /// <summary>With the unified tab area, where folders are among the tabs.</summary>
+    public List<PinnedItemSnapshot>? TabItems { get; set; }
     public Guid? Selected { get; set; }
     public SplitSnapshot? Split { get; set; }
 }
@@ -104,7 +106,8 @@ public static class Session
             Id = space.Id, Name = space.Name, Icon = space.Icon, ColorHex = space.Color, Profile = space.ProfileId,
             Pinned = [.. space.PinnedTabs.Select(Take)],
             PinnedItems = [.. space.Pinned.Select(Take)],
-            Tabs = keepOpenTabs ? [.. space.Tabs.Where(t => !t.IsBlank).Select(Take)] : [],
+            Tabs = [.. OpenItems(space, keepOpenTabs).SelectMany(PinnedItems.Tabs).Select(Take)],
+            TabItems = space.TabItems.Any(i => i is Folder or Tab { HomeUrl: not null }) ? [.. OpenItems(space, keepOpenTabs).Select(Take)] : null,
             Selected = space.SelectedId,
             Split = space.Split is { } split ? new SplitSnapshot { Tabs = [.. split.Tabs], Weights = [.. split.Weights] } : null,
         })],
@@ -120,6 +123,9 @@ public static class Session
             Id = t.Id, Url = t.Url!, Title = t.Title, SpaceId = t.SpaceId, ArchivedAt = t.ClosedAt, ProfileId = t.ProfileId,
         })],
     };
+
+    /// <summary>Folders and tabs with a home stay even when open tabs don't.</summary>
+    private static IEnumerable<PinnedItem> OpenItems(Space space, bool keepOpenTabs) => space.TabItems.Where(i => i is Folder || i is Tab tab && !tab.IsBlank && (keepOpenTabs || tab.HomeUrl is not null));
 
     private static TabSnapshot Take(Tab tab) => new()
     {
@@ -157,13 +163,14 @@ public static class Session
             var profile = browser.Profiles.FirstOrDefault(p => p.Id == s.Profile) ?? browser.Profiles[0];
             var space = new Space { Id = s.Id, Name = s.Name, Icon = s.Icon, Color = s.ColorHex, ProfileId = profile.Id };
             space.Pinned.AddRange(Make(s.PinnedItems ?? [.. s.Pinned.Select(t => new PinnedItemSnapshot { Tab = t })], seen));
-            space.Tabs.AddRange(s.Tabs.Where(t => seen.Add(t.Id)).Select(t => Make(t, pinned: false)));
+            space.TabItems.AddRange(s.TabItems is { } items ? Make(items, seen, pinned: false) : s.Tabs.Where(t => seen.Add(t.Id)).Select(t => Make(t, pinned: false)));
             var showable = space.AllTabs.Concat(profile.Favorites).Select(t => t.Id).ToHashSet();
             space.SelectedId = s.Selected is { } id && showable.Contains(id) ? id : null;
             if (s.Split is { } split && split.Tabs.Count is >= 2 and <= Browser.MaxPanes && split.Tabs.All(showable.Contains) && split.Weights.Count == split.Tabs.Count)
                 space.Split = new Split { Tabs = [.. split.Tabs], Weights = [.. split.Weights] };
             browser.Spaces.Add(space);
         }
+        browser.ApplyTabArea();
         browser.EnsureSpace();
         browser.SidebarVisible = saved.SidebarVisible;
         browser.ClosedTabs.Clear();
@@ -182,21 +189,21 @@ public static class Session
 
     private static Tab Make(TabSnapshot t, bool pinned) => new()
     {
-        Id = t.Id, Url = t.Url, Title = t.Title, HomeUrl = pinned ? t.HomeUrl ?? t.Url : null,
+        Id = t.Id, Url = t.Url, Title = t.Title, HomeUrl = pinned ? t.HomeUrl ?? t.Url : t.HomeUrl,
         CustomTitle = t.CustomTitle, LastActive = t.LastActive ?? DateTimeOffset.UtcNow, FaviconUrl = t.Favicon,
     };
 
-    private static IEnumerable<PinnedItem> Make(List<PinnedItemSnapshot> items, HashSet<Guid> seen)
+    private static IEnumerable<PinnedItem> Make(List<PinnedItemSnapshot> items, HashSet<Guid> seen, bool pinned = true)
     {
         foreach (var item in items)
         {
             if (item.Folder is { } f && seen.Add(f.Id))
             {
                 var folder = new Folder { Id = f.Id, Name = f.Name, Icon = f.Icon, Color = f.Color, IsOpen = f.Open };
-                folder.Items.AddRange(Make(f.Items ?? [.. f.Tabs.Select(t => new PinnedItemSnapshot { Tab = t })], seen));
+                folder.Items.AddRange(Make(f.Items ?? [.. f.Tabs.Select(t => new PinnedItemSnapshot { Tab = t })], seen, pinned));
                 yield return folder;
             }
-            else if (item.Tab is { } t && seen.Add(t.Id)) yield return Make(t, pinned: true);
+            else if (item.Tab is { } t && seen.Add(t.Id)) yield return Make(t, pinned);
         }
     }
 }

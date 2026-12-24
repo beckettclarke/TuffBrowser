@@ -52,15 +52,15 @@ Written 24 December 2026 from reading both apps' code, and since then the runnin
 
 ### Tabs and sidebar
 
-- [ ] **Selecting several tabs:** no multi-select or bulk actions.
-- [ ] **Tab menu:** lacks Close Tabs Below, Use Page Title, Picture in Picture, and Stop Camera and Microphone. Close Duplicate Tabs is available elsewhere.
-- [ ] **Mute:** appears in the tab menu only while a tab is playing or already muted.
-- [ ] **Folder menu:** lacks Move Up/Down, Move to Folder, Move to Space, and Close Tabs in Folder.
-- [ ] **Unified tab area** (one list for all tabs): missing.
-- [ ] **Horizontal tabs:** folders are flattened, tabs can't be dragged to reorder, and there's no scrolling when the bar fills up.
-- [ ] **Split view:** up to four panes on both, but dragging a tab in is less precise.
+- [x] **Selecting several tabs:** Ctrl and Shift clicks, bulk menu, dragging together, Ctrl+W
+- [x] **Tab menu:** as the Mac's
+- [x] **Mute:** always in the tab menu
+- [x] **Folder menu:** as the Mac's; Delete Folder… (with its tabs) stays beside Ungroup
+- [x] **Unified tab area** (one list for all tabs): missing.
+- [x] **Horizontal tabs:** folders (menu or sideways), dragging, scrolling or shrinking
+- [x] **Split view:** a tab is dropped on the pane it should take, or on another tab
 - [ ] **Back and Forward:** no history list when the button is held. †
-- [ ] **Dragging tabs between windows:** missing. †
+- [x] **Dragging tabs between windows:** the page loads again in the other window, because WebView2 can't move there
 - [ ] **Switching spaces by swipe:** moves in steps instead of following the fingers.
 - [ ] **Extra windows:** aren't restored on relaunch; only the main window is. Reopen Closed Window is also missing.
 
@@ -135,12 +135,12 @@ Written 24 December 2026 from reading both apps' code, and since then the runnin
 
 ### Tabs
 
-- [ ] Separate Incognito layout
+- [x] Separate Incognito layout
 - [ ] New Tab page
 - [ ] Automatic Picture in Picture
 - [ ] Sites never unloaded
-- [ ] Folder style
-- [ ] Tab overflow
+- [x] Folder style
+- [x] Tab overflow
 
 ### Profiles
 
@@ -224,7 +224,7 @@ Changes to `shared/`, `core/` or `desktop/` that Windows can't build for the Mac
 
 ## Couldn't be tested here
 
-- Nothing yet
+- Dragging tabs with a real mouse, between two windows and from Explorer (the tests call the same code with made-up points); stopping the camera and microphone from the tab menu.
 
 ## Needs the user
 

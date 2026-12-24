@@ -26,11 +26,11 @@ public sealed partial class MainWindow
             case "newWindow": App.NewWindow(); break;
             case "newIncognito": App.NewWindow(isPrivate: true); break;
             case "newSpace": SpaceEditor.Show(this, browser.AddSpace()); break;
-            case "newFolder": { var folder = browser.AddFolder(); App.WhenIdle(() => Rename(folder)); break; }
+            case "newFolder": NameNew(browser.AddFolder()); break;
             case "openFile": if (await Pickers.Open(this) is { } file) browser.NewTab(new Uri(file).AbsoluteUri); break;
             case "closeTab":
                 if (_bar.Visibility == Visibility.Visible) _bar.Close();
-                else if (tab is not null) browser.Close(tab);
+                else if (tab is not null) browser.Close(browser.MarkedCount > 1 ? browser.Together(browser.TabsOf(browser.CurrentSpace).First(browser.IsMarked)) : [tab]);
                 // The Mac app stays open without a window. Here one press too many would quit Tuff.
                 else if (App.Windows.Count > 1) await AskToClose("closeTab with no tab");
                 else Toast("xmark", "No tab to close", "Close Window", () => Run("closeWindow"));
@@ -84,7 +84,7 @@ public sealed partial class MainWindow
                 try { if (Addresses.IsWebPage(tab?.Url)) Sharing.Show(this, tab!); }
                 catch (Exception e) { Log.Write($"Sharing: {e}"); Toast("exclamationmark.triangle", "Windows’ share window didn’t open"); }
                 break;
-            case "pictureInPicture": await Float(); break;
+            case "pictureInPicture": if (page is not null) await Float(page); break;
             case "devTools": if (App.Settings.Current.Advanced.WebInspector) page?.Core?.OpenDevToolsWindow(); break;
 
             case "back": page?.Back(); break;
@@ -141,7 +141,21 @@ public sealed partial class MainWindow
         }
     }
 
-    public void Rename(Folder folder) => _sidebar.Rename(folder);
+    /// <summary>A folder just made asks for its name.</summary>
+    public void NameNew(Folder folder) => App.WhenIdle(() => Rename(folder));
+
+    public void Rename(Folder folder)
+    {
+        if (!IsHorizontal && Browser.SidebarVisible) { _sidebar.Rename(folder); return; }
+        _ = Ask();
+        async Task Ask()
+        {
+            var result = await Prompts.Ask(new Prompt { Symbol = "folder", Title = "Rename folder", Confirm = "Rename", Fields = [new("Name", folder.Name)] });
+            if (!result.Confirmed || result.Fields[0].Trim().Length == 0) return;
+            folder.Name = result.Fields[0].Trim();
+            Browser.Edited();
+        }
+    }
 
     private async Task PasteAndGo()
     {
@@ -172,22 +186,24 @@ public sealed partial class MainWindow
         return true;
     }
 
-    private async Task Float()
+    public async Task Float(Page page)
     {
         // Playing first, then the biggest: the video someone would mean.
-        if (SelectedPage?.Core is not { } core) return;
-        await Engine.Devtools(core, "Runtime.evaluate", new JsonObject
+        if (page.Core is not { } core) return;
+        var answer = await Engine.Devtools(core, "Runtime.evaluate", new JsonObject
         {
-            ["userGesture"] = true, ["awaitPromise"] = true,
+            ["userGesture"] = true, ["awaitPromise"] = true, ["returnByValue"] = true,
             ["expression"] = """
                 (async () => {
-                  if (document.pictureInPictureElement) return document.exitPictureInPicture();
+                  if (document.pictureInPictureElement) { await document.exitPictureInPicture(); return true; }
                   const v = [...document.querySelectorAll('video')].filter(v => v.readyState > 0 && !v.disablePictureInPicture)
                     .sort((a, b) => (a.paused - b.paused) || b.clientWidth * b.clientHeight - a.clientWidth * a.clientHeight)[0];
                   if (v) await v.requestPictureInPicture();
+                  return !!v;
                 })()
                 """,
         }.ToJsonString());
+        if (JsonNode.Parse(answer)?["result"]?["value"] is JsonValue found && found.TryGetValue<bool>(out var did) && !did) Toast("pip", "No video to play in Picture in Picture");
     }
 
     // Cards over the window

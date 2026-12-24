@@ -16,9 +16,9 @@ public static class SyncBridge
         ["spaces"] = Array(browser.Spaces.Select(s => new JsonObject
         {
             ["id"] = Id(s.Id), ["name"] = s.Name, ["icon"] = s.Icon, ["color"] = s.Color, ["profile"] = Id(s.ProfileId),
-            ["pinned"] = Array(s.Pinned.Select(Describe)), ["tabs"] = Array(s.Tabs.Where(t => Addresses.IsWebPage(t.Url)).Select(Describe)),
+            ["pinned"] = Array(s.Sections.Pinned.Select(Describe)), ["tabs"] = Array(s.Sections.Tabs.OfType<Tab>().Where(t => Addresses.IsWebPage(t.Url)).Select(Describe)),
         })),
-        ["lastUsed"] = new JsonObject(browser.AllTabs.Where(t => t.IsAwake || browser.Spaces.Any(s => s.Tabs.Contains(t)))
+        ["lastUsed"] = new JsonObject(browser.AllTabs.Where(t => t.IsAwake || t.HomeUrl is null)
             .Select(t => KeyValuePair.Create<string, JsonNode?>(Id(t.Id), t.LastActive.ToUnixTimeMilliseconds() / 1000.0))),
     };
 
@@ -112,15 +112,16 @@ public static class SyncBridge
                 space.Icon = Text(o["icon"]) ?? space.Icon;
                 space.Color = Text(o["color"]) ?? space.Color;
                 space.ProfileId = Parse(o["profile"]);
+                var open = space.Sections.Tabs;
                 space.Pinned.Clear();
+                space.TabItems.Clear();
+                space.TabItems.AddRange(open);
                 space.Pinned.AddRange(Objects(o["pinned"]).Select(MakeItem));
                 if (includesTabs)
                 {
                     // Empty tabs and Tuff's own pages were never sent, so sync can't mean to close them.
-                    var own = space.Tabs.Where(t => !Addresses.IsWebPage(t.Url)).ToList();
-                    space.Tabs.Clear();
-                    space.Tabs.AddRange(own);
-                    space.Tabs.AddRange(Objects(o["tabs"]).Select(t => MakeTab(t, pinned: false)));
+                    space.TabItems.RemoveAll(t => t is Tab { Url: var url } && Addresses.IsWebPage(url));
+                    space.TabItems.AddRange(Objects(o["tabs"]).Select(t => MakeTab(t, pinned: false)));
                 }
                 return space;
             }).ToList();
@@ -128,10 +129,11 @@ public static class SyncBridge
             // A profile sync doesn't know has something of the user's in it, so it stays.
             browser.Profiles.RemoveAll(p => newProfiles.Contains(p));
             browser.Profiles.InsertRange(0, newProfiles);
-            foreach (var lost in browser.Spaces.Where(s => !newSpaces.Contains(s))) newSpaces[0].Tabs.AddRange(lost.Tabs);
+            foreach (var lost in browser.Spaces.Where(s => !newSpaces.Contains(s))) newSpaces[0].TabItems.AddRange(lost.Sections.Tabs);
             browser.Spaces.Clear();
             browser.Spaces.AddRange(newSpaces);
             browser.SetCurrentIndex(Math.Max(0, newSpaces.FindIndex(s => s.Id == current)));
+            browser.ApplyTabArea();
             browser.Edited();
         });
         browser.Settle(homes, selected);

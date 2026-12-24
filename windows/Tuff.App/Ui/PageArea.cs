@@ -271,6 +271,16 @@ public sealed partial class PageArea : Panel
         return size;
     }
 
+    /// <summary>The pane a tab dropped there takes: with one page, the half it would share with it.</summary>
+    public (int Pane, Rect Frame) PaneAt(double x)
+    {
+        var size = new Size(ActualWidth, ActualHeight);
+        var frames = Frames(size).Select(f => f.Frame).ToList();
+        if (frames.Count < 2) return x < ActualWidth / 2 ? (0, new(0, 0, ActualWidth / 2, ActualHeight)) : (1, new(ActualWidth / 2, 0, ActualWidth / 2, ActualHeight));
+        var pane = frames.FindIndex(f => x <= f.Right + Gap / 2);
+        return (pane < 0 ? frames.Count - 1 : pane, frames[pane < 0 ? ^1 : pane]);
+    }
+
     private IEnumerable<(PageCard Card, Rect Frame)> Frames(Size size)
     {
         double x = 0, width = Math.Max(0, size.Width - Gap * (_shown.Count - 1)), total = _weights.Sum();
