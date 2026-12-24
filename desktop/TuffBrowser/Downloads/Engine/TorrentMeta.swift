@@ -217,7 +217,11 @@ final class TorrentInfo {
         if out.allSatisfy({ $0 == "." }) { return "" }
         // Keep within the 255-byte name limit, cutting on a character boundary.
         while out.utf8.count > 240 { out.removeLast() }
+        #if os(Windows)
+        return WindowsFiles.name(out)
+        #else
         return out
+        #endif
     }
 
     func pieceSize(_ index: Int) -> Int {

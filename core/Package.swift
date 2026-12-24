@@ -9,20 +9,20 @@ import PackageDescription
 #if os(Windows) || os(Linux)
 /// Apple's modules the shared code imports, each a small stand-in with the same names (Sources/Shims). Not CommonCrypto's name:
 /// swift-crypto looks for that one, and would take the stand-in, which is made from swift-crypto, for the real thing.
-let shims = ["CryptoKit", "TuffCommonCrypto", "Security", "WebKit", "CloudKit", "SQLite3"]
+let shims = ["CryptoKit", "TuffCommonCrypto", "Security", "WebKit", "CloudKit", "SQLite3", "Network"]
 let shimTargets: [Target] = [
     .target(name: "CryptoKit", dependencies: [.product(name: "Crypto", package: "swift-crypto")], path: "Sources/Shims/CryptoKit"),
     .target(name: "TuffCommonCrypto", dependencies: [.product(name: "_CryptoExtras", package: "swift-crypto")], path: "Sources/Shims/TuffCommonCrypto"),
     .target(name: "Security", path: "Sources/Shims/Security"),
     .target(name: "WebKit", path: "Sources/Shims/WebKit"),
     .target(name: "CloudKit", path: "Sources/Shims/CloudKit"),
+    .target(name: "Network", path: "Sources/Shims/Network", swiftSettings: [.swiftLanguageMode(.v5)]),
     .systemLibrary(name: "SQLite3", path: "Sources/Shims/SQLite3"),
 ]
 let packages: [Package.Dependency] = [.package(url: "https://github.com/apple/swift-crypto.git", from: "3.10.0")]
-/// Not on Windows yet: they need Apple's Network framework and POSIX files (windows/PLAN.md, phase 7).
-let later = ["TorrentEngine", "Shared/Downloads/HTTPTransfer.swift"]
-/// Tests that run a page script in WebKit or JavaScriptCore, or a part that isn't there yet.
-let laterTests = ["TorrentTests.swift"]
+/// The Windows app has its own (windows/Tuff.Model/HttpTransfer.cs).
+let later = ["Shared/Downloads/HTTPTransfer.swift"]
+let laterTests: [String] = []
 #else
 let shims: [String] = []
 let shimTargets: [Target] = []

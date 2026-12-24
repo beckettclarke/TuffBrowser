@@ -226,6 +226,7 @@ Changes to `shared/`, `core/` or `desktop/` that Windows can't build for the Mac
 - `core/Sources/Tuff/Host/DataHandlers.swift`: new `bookmarks.export`, and `passwords.health` says more. Windows only
 - `MarkdownRenderer`, `JSONRenderer` and `TextRenderer` moved to `desktop/TuffBrowser/Web/Viewers` (a folder tuff-core links to), with their Apple-only parts (icons, content types, CFString encodings) in `#if canImport(AppKit)` and `import Security` added. Run `make` once so the project picks up the folder.
 - `core/Package.swift` and `ExtensionHandlers.swift` now build the Mac's extension converter files for Windows. The Mac app itself doesn't use either, but its extension files are shared, so add one Chrome and one Firefox extension.
+- The torrent engine now builds for Windows too. `Peer.swift`: a magnet link’s torrent that has no pieces yet no longer tells others it has them all (they hung up, so magnets could fail to start: a fix for the Mac and nothing else changes there). `PortMapper.swift`, `TorrentMeta.swift` and `TorrentStorage.swift` have `#if os(Windows)` branches; `PortMapper.localAddress` names a type (`let fd: Int32`). `TorrentTests.swift` has `#if`s around what only the Mac has. Run TorrentTests and add a magnet link.
 
 ## Couldn't be tested here
 

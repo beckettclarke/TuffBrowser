@@ -109,6 +109,9 @@ final class TorrentStorage {
     /// A flag the file already has (from an earlier run) is kept. Foundation only: the string
     /// values are LaunchServices' `kLSQuarantine…` constants.
     static func markDownloaded(_ file: URL) {
+        #if os(Windows)
+        WindowsFiles.markDownloaded(file)
+        #else
         var url = file
         if let existing = try? url.resourceValues(forKeys: [.quarantinePropertiesKey]).quarantineProperties,
            !existing.isEmpty { return }
@@ -118,6 +121,7 @@ final class TorrentStorage {
             "LSQuarantineAgentName": "Tuff",
         ]
         try? url.setResourceValues(values)
+        #endif
     }
 
     static func error(_ what: String) -> TorrentError {

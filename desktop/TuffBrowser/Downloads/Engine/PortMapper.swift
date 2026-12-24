@@ -195,6 +195,9 @@ final class PortMapper {
     // MARK: Finding the router
 
     static func defaultGateway() -> String? {
+        #if os(Windows)
+        return WindowsNetwork.gateway()
+        #else
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/sbin/route")
         process.arguments = ["-n", "get", "default"]
@@ -209,11 +212,12 @@ final class PortMapper {
             if parts.count == 2, parts[0] == "gateway" { return parts[1] }
         }
         return nil
+        #endif
     }
 
     /// Our address on the router's network: what a UDP socket aimed at it would use.
     static func localAddress(toward gateway: String) -> String? {
-        let fd = socket(AF_INET, SOCK_DGRAM, 0)
+        let fd: Int32 = socket(AF_INET, SOCK_DGRAM, 0)
         guard fd >= 0 else { return nil }
         defer { close(fd) }
         var to = sockaddr_in()

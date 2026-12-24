@@ -125,7 +125,8 @@ final class Peer {
     func notInterested() { if amInterested { amInterested = false; message(3) } }
     func sendHave(_ piece: Int) { message(4, ints(piece)) }
     func sendBitfield(_ b: Bitfield) {
-        if supportsFast, b.isFull { message(14) } else if supportsFast, b.setCount == 0 { message(15) } else { message(5, b.data) }
+        // A magnet link's torrent has no pieces yet: that isn't having them all.
+        if supportsFast, b.count > 0, b.isFull { message(14) } else if supportsFast, b.setCount == 0 { message(15) } else { message(5, b.data) }
     }
     func request(_ b: Block) {
         requests.insert(b)

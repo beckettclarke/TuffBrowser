@@ -82,7 +82,13 @@ enum CoreEvents {
 public enum CoreServer {
     typealias Handler = @MainActor (Params) async throws -> Any?
 
+    /// The process that only has the torrent client (TorrentHandlers.swift).
+    private nonisolated static let isTorrents = CommandLine.arguments.contains("--torrents")
+
     static var handlers: [String: Handler] = {
+        #if os(Windows)
+        if isTorrents { return CoreHandlers.torrents }
+        #endif
         var all: [String: Handler] = [:]
         for group in [CoreHandlers.basics, CoreHandlers.search, CoreHandlers.history, CoreHandlers.bookmarks,
                       CoreHandlers.passwords, CoreHandlers.sync, CoreHandlers.filters, CoreHandlers.imports, CoreHandlers.autofill, CoreHandlers.reader, CoreHandlers.backup, CoreHandlers.viewers, CoreHandlers.extensions] {
@@ -119,14 +125,22 @@ public enum CoreServer {
                 pending = Data(pending[start...])
             }
             // The app is gone, or is quitting and has said all it had to.
-            DispatchQueue.main.async { MainActor.assumeIsolated { CoreHandlers.saveEverything(); exit(0) } }
+            DispatchQueue.main.async { MainActor.assumeIsolated { save(); exit(0) } }
         }
         reader.stackSize = 1 << 20
-        CoreHandlers.noticeRestore()
+        if !isTorrents { MainActor.assumeIsolated { CoreHandlers.noticeRestore() } }
         reader.start()
         CoreEvents.send("ready", ["version": 1])
         RunLoop.main.run()
         dispatchMain()
+    }
+
+    private static func save() {
+        #if os(Windows)
+        // Trackers are told, and what's in memory is written.
+        if isTorrents { TorrentSession.shared.shutdown(); return }
+        #endif
+        CoreHandlers.saveEverything()
     }
 
     /// Standard output is the app's pipe, so anything that prints is sent to standard error instead.

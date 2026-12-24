@@ -85,7 +85,11 @@ final class TorrentTests: XCTestCase {
         creator.pieceLength = 16 * 1024
         let info = try XCTUnwrap(try TorrentSource.load(torrent: try creator.create(progress: { _ in }, cancelled: { false })).info)
         func quarantined(_ url: URL) -> Bool {
+            #if os(Windows)
+            (try? String(contentsOf: URL(fileURLWithPath: url.path + ":Zone.Identifier"), encoding: .utf8))?.contains("ZoneId=3") == true
+            #else
             !(((try? url.resourceValues(forKeys: [.quarantinePropertiesKey]))?.quarantineProperties ?? [:]).isEmpty)
+            #endif
         }
         // Seeding what the user made: every piece is read, nothing is written or flagged.
         let own = TorrentStorage(info: info, base: root)
@@ -382,6 +386,7 @@ final class TorrentTests: XCTestCase {
         XCTAssertEqual(state.2, 0)
     }
 
+    #if !os(Windows)  // Its app has its own engine for these.
     func testContentRangeAndFilenames() {
         XCTAssertEqual(HTTPTransfer.contentRange("bytes 100-199/1000")?.total, 1000)
         XCTAssertEqual(HTTPTransfer.contentRange("bytes 0-0/*")?.total, -1)
@@ -392,6 +397,7 @@ final class TorrentTests: XCTestCase {
         let named = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: ["Content-Disposition": "attachment; filename*=UTF-8''r%C3%A9sum%C3%A9.pdf"])!
         XCTAssertEqual(HTTPTransfer.filename(from: named, url: url), "résumé.pdf")
     }
+    #endif
 
     func testMetadataCompletesMagnetWithSavedResumeState() throws {
         let pieceLength = 32_768
@@ -616,6 +622,7 @@ final class TorrentTests: XCTestCase {
         }
     }
 
+    #if !os(Windows)  // Its app has its own engine for these.
     func testHTTPTransferReconcileSegmentsAndValidatorCheck() {
         var missing = HTTPTransfer.State(url: URL(string: "https://example.com/file.bin")!)
         missing.total = 10_000
@@ -640,6 +647,7 @@ final class TorrentTests: XCTestCase {
         XCTAssertFalse(HTTPTransfer.validatorsMatch(savedETag: "\"v1\"", savedLastModified: nil, responseETag: "\"v2\"", responseLastModified: nil))
         XCTAssertFalse(HTTPTransfer.validatorsMatch(savedETag: nil, savedLastModified: "Mon, 01 Jan 2026 00:00:00 GMT", responseETag: nil, responseLastModified: "Tue, 02 Jan 2026 00:00:00 GMT"))
     }
+    #endif
 
     func testDiskIOOverwriteReplacesBufferedBlockForWebSeed() throws {
         let pieceLength = 16_384
