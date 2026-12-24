@@ -113,7 +113,8 @@ public sealed class Page
         catch (Exception e) when (e is JsonException or System.Runtime.InteropServices.COMException or InvalidOperationException) { return null; }
     }
 
-    public void Close()
+    /// <summary>`windowToo`: nothing can go on, because the window it's in is closing as well.</summary>
+    public void Close(bool windowToo = false)
     {
         if (_closed) return;
         _closed = true;
@@ -122,8 +123,34 @@ public sealed class Page
         Tab.IsAwake = Tab.IsLoading = Tab.IsPlaying = false;
         Tab.Status = null;
         Card.CloseReader();
+        if (!windowToo && App.Downloads.Needs(this)) FinishDownloads(); else End();
+    }
+
+    private void End()
+    {
         try { View.Close(); }
         catch (Exception e) { Log.Write($"Closing a web view: {e.Message}"); }
+    }
+
+    /// <summary>The browser stops a download when its web view closes, so this one stays out of sight, on an empty page, until they're done.</summary>
+    private void FinishDownloads()
+    {
+        Card.Children.Remove(View);
+        (View.Width, View.Height, View.Opacity, View.IsTabStop) = (8, 8, 0, false);
+        Window.Backstage.Children.Add(View);
+        if (Core is { } core)
+        {
+            core.IsMuted = true;
+            core.Navigate("about:blank");
+        }
+        App.Downloads.Changed += Check;
+        void Check()
+        {
+            if (App.Downloads.Needs(this)) return;
+            App.Downloads.Changed -= Check;
+            // Not from inside the download's own event.
+            App.OnUi(() => { Window.Backstage.Children.Remove(View); End(); });
+        }
     }
 
     // What the page does
@@ -134,17 +161,17 @@ public sealed class Page
         core.SourceChanged += (_, e) => SourceChanged(core, e.IsNewDocument);
         core.ContentLoading += (_, e) => { if (!e.IsErrorPage) _upgraded = null; };
         core.NavigationCompleted += (_, e) => Completed(core, e);
-        core.HistoryChanged += (_, _) => { Tab.CanGoBack = core.CanGoBack; Tab.CanGoForward = core.CanGoForward; };
+        core.HistoryChanged += (_, _) => { if (_closed) return; Tab.CanGoBack = core.CanGoBack; Tab.CanGoForward = core.CanGoForward; };
         core.DocumentTitleChanged += (_, _) =>
         {
-            if (Failed is not null) return;
+            if (_closed || Failed is not null) return;
             Tab.Title = core.DocumentTitle == core.Source ? "" : core.DocumentTitle;
             if (_recorded is { } url && !_profile.IsPrivate) App.Core.Tell("history.title", new() { ["url"] = url, ["title"] = Tab.Title, ["profile"] = _profile.Id.ToString() });
         };
         core.FaviconChanged += async (_, _) => await TakeIcon(core);
         core.StatusBarTextChanged += (_, _) => Tab.Status = App.Settings.Current.Advanced.LinkPreviews ? core.StatusBarText : null;
-        core.IsDocumentPlayingAudioChanged += (_, _) => Tab.IsPlaying = core.IsDocumentPlayingAudio;
-        core.IsMutedChanged += (_, _) => Tab.IsMuted = core.IsMuted;
+        core.IsDocumentPlayingAudioChanged += (_, _) => Tab.IsPlaying = !_closed && core.IsDocumentPlayingAudio;
+        core.IsMutedChanged += (_, _) => { if (!_closed) Tab.IsMuted = core.IsMuted; };
         core.ContainsFullScreenElementChanged += (_, _) => Window.PageFullScreen(this, core.ContainsFullScreenElement);
         core.WindowCloseRequested += (_, _) => Window.Browser.Close(Tab, record: false);
         core.ProcessFailed += (_, e) => ProcessFailed(e);
@@ -178,6 +205,7 @@ public sealed class Page
 
     private void Starting(CoreWebView2NavigationStartingEventArgs e)
     {
+        if (_closed) return;
         var isInternal = InternalPages.Name(e.Uri) is not null;
         if (isInternal != IsInternal && e.Uri != "about:blank")
         {
@@ -267,7 +295,7 @@ public sealed class Page
 
     private void SourceChanged(CoreWebView2 core, bool isNewDocument)
     {
-        if (Failed is not null || core.Source is "about:blank" or "") return;
+        if (_closed || Failed is not null || core.Source is "about:blank" or "") return;
         Tab.Url = core.Source;
         // Pages that change their address without loading (most web apps) are visits as well.
         if (!isNewDocument) Record(core);
@@ -276,6 +304,7 @@ public sealed class Page
 
     private void Completed(CoreWebView2 core, CoreWebView2NavigationCompletedEventArgs e)
     {
+        if (_closed) return;
         Tab.IsLoading = false;
         if (IsInternal && !e.IsSuccess) Log.Write($"{core.Source} didn’t open: {e.WebErrorStatus} {e.HttpStatusCode}");
         if (!e.IsSuccess && e.WebErrorStatus is not (CoreWebView2WebErrorStatus.OperationCanceled or CoreWebView2WebErrorStatus.Unknown or CoreWebView2WebErrorStatus.ConnectionAborted)
@@ -301,6 +330,7 @@ public sealed class Page
 
     private async Task TakeIcon(CoreWebView2 core)
     {
+        if (_closed) return;
         var url = core.FaviconUri;
         if (string.IsNullOrEmpty(url)) { Tab.FaviconUrl = null; return; }
         try
