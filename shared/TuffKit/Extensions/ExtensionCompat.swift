@@ -3374,6 +3374,48 @@ enum ExtensionCompat {
             await call('tabs', 'highlight', { tabs: info && info.tabs });
             return root.windows.getLastFocused({ populate: true });
           }));
+          // A phone or tablet has one window, and WebKit leaves opening, changing and closing them out there. The
+          // pages of a new one are tabs, which its `remove` closes, and it's gone once they are.
+          let windows;
+          try { windows = root.windows; } catch (e) {}
+          if (windows && typeof windows === 'object' && absent(windows, 'create') && typeof windows.getLastFocused === 'function') {
+            const opened = [], removed = new Set();
+            const asWindow = async (info, tabs) => {
+              const window = await windows.getLastFocused();
+              return { ...window, type: (info && info.type) || window.type, state: 'normal', ...(tabs ? { tabs } : {}) };
+            };
+            add(windows, 'create', api(async (info) => {
+              const o = info || {}, urls = o.url === undefined || o.url === null ? [] : [].concat(o.url);
+              if (o.incognito) throw new Error('Incognito windows can’t be opened here.');
+              const front = o.focused !== false && o.state !== 'minimized', tabs = [];
+              if (typeof o.tabId === 'number') tabs.push(front ? await root.tabs.update(o.tabId, { active: true }) : await root.tabs.get(o.tabId));
+              else if (!urls.length) urls.push(undefined);
+              for (const url of urls) tabs.push(await root.tabs.create({ ...(url === undefined ? {} : { url }), active: front && !tabs.length }));
+              if (typeof o.tabId !== 'number') opened.push(new Set(tabs.map((tab) => tab.id)));
+              return asWindow(o, tabs);
+            }));
+            add(windows, 'update', api(async (id, info) => asWindow(info)));
+            add(windows, 'remove', api(async () => {
+              const last = opened[opened.length - 1];
+              if (last) await Promise.all([...last].map((id) => root.tabs.remove(id)));
+            }));
+            try {
+              root.tabs.onRemoved.addListener((id) => {
+                const at = opened.findIndex((tabs) => tabs.delete(id) && !tabs.size);
+                if (at < 0) return;
+                opened.splice(at, 1);
+                windows.getLastFocused().then((window) => { for (const listener of [...removed]) { try { listener(window.id); } catch (e) {} } });
+              });
+            } catch (e) {}
+            const native = windows.onRemoved;
+            if (native && typeof native === 'object') {
+              const { addListener, removeListener } = native;
+              add(native, 'addListener', (fn, ...rest) => { if (typeof fn === 'function') removed.add(fn); return addListener.call(native, fn, ...rest); });
+              add(native, 'removeListener', (fn) => { removed.delete(fn); return removeListener.call(native, fn); });
+              pins.push(native);
+            }
+            pins.push(windows);
+          }
           fill('tabs', 'getZoomSettings', api(async (tabId) => {
             const tabIndex = typeof tabId === 'number' ? await indexOf(tabId) : undefined;
             return call('tabs', 'zoomSettings', tabIndex === undefined ? {} : { tabIndex });

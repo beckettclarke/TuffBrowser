@@ -232,6 +232,14 @@ final class ExtensionTests: XCTestCase {
             return found.map(entry => entry.title)
             """, #"["Later"]"#)
         try await check("chrome.contextMenus.create({ id: 'a', title: 'A', contexts: ['page', 'tab'] }); return 1", "1")
+        // The one window there is stands in for others.
+        try await check("""
+            const before = (await chrome.tabs.query({})).length, gone = new Promise(resolve => chrome.windows.onRemoved.addListener(resolve));
+            const made = await chrome.windows.create({ url: chrome.runtime.getURL('page.html') + '#popup', type: 'popup' });
+            const after = (await chrome.tabs.query({})).length, focused = await chrome.windows.update(made.id, { focused: true });
+            await chrome.windows.remove(made.id);
+            return [made.tabs.length, made.type, after - before, focused.id === made.id, await gone === made.id, (await chrome.tabs.query({})).length - before]
+            """, #"[1,"popup",1,true,true,0]"#)
         // Not without its permission.
         try await check("return await chrome.downloads.search({})", "failed: This extension does not have the downloads permission.")
     }
