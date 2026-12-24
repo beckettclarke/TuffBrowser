@@ -202,13 +202,6 @@ magnet arrow_circle_down
 network cloud_flow
 ipad tablet
 desktopcomputer desktop
-book book_open
-pause.fill pause f
-play.fill play f
-forward.fill next f
-backward.fill previous f
-character.bubble translate
-archivebox archive
 """
 
 
@@ -226,7 +219,8 @@ def shape(line):
     return name, 0, icon
 
 
-rows = [l for l in ICONS.strip().splitlines()]
+rows = ICONS.strip().splitlines()
+assert len({r.split()[0] for r in rows}) == len(rows), "an icon is listed twice"
 with concurrent.futures.ThreadPoolExecutor(12) as pool:
     shapes = list(pool.map(shape, rows))
 for name, size, data in shapes:

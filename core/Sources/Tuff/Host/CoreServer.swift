@@ -85,7 +85,7 @@ public enum CoreServer {
     static var handlers: [String: Handler] = {
         var all: [String: Handler] = [:]
         for group in [CoreHandlers.basics, CoreHandlers.search, CoreHandlers.history, CoreHandlers.bookmarks,
-                      CoreHandlers.passwords, CoreHandlers.sync, CoreHandlers.filters, CoreHandlers.imports, CoreHandlers.autofill] {
+                      CoreHandlers.passwords, CoreHandlers.sync, CoreHandlers.filters, CoreHandlers.imports, CoreHandlers.autofill, CoreHandlers.reader] {
             all.merge(group) { _, new in new }
         }
         return all

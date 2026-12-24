@@ -83,3 +83,18 @@ public readonly record struct Rgb(byte R, byte G, byte B)
         return new((byte)Math.Round((r + m) * 255), (byte)Math.Round((g + m) * 255), (byte)Math.Round((b + m) * 255));
     }
 }
+
+/// <summary>How reader mode looks: the names and sizes the other apps use (`ReaderPreferences`).</summary>
+public sealed record ReaderLook
+{
+    public static readonly int[] Sizes = [13, 14, 15, 16, 17, 18, 20, 22, 24, 27, 30, 34];
+    public const int DefaultSize = 6;
+
+    private readonly string _theme = "auto", _font = "serif";
+    private readonly int _size = DefaultSize;
+    public string Theme { get => _theme; init => _theme = value is "light" or "sepia" or "dark" ? value : "auto"; }
+    public string Font { get => _font; init => _font = value == "sans" ? value : "serif"; }
+    /// <summary>A place in `Sizes`.</summary>
+    public int Size { get => _size; init => _size = Math.Clamp(value, 0, Sizes.Length - 1); }
+    [System.Text.Json.Serialization.JsonIgnore] public int Pixels => Sizes[Size];
+}

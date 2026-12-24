@@ -32,7 +32,7 @@ public sealed partial class MainWindow
             case "reopenTab": if (browser.ReopenClosedTab() is null) Toast("arrow.uturn.backward", "No closed tabs to reopen"); break;
             case "savePage": if (page?.Core is { } saved) await saved.ShowSaveAsUIAsync(); break;
             case "import": OpenSettings("import"); break;
-            case "print": page?.Core?.ShowPrintUI(Microsoft.Web.WebView2.Core.CoreWebView2PrintDialogKind.Browser); break;
+            case "print": (page?.Card.Reader?.Core ?? page?.Core)?.ShowPrintUI(Microsoft.Web.WebView2.Core.CoreWebView2PrintDialogKind.Browser); break;
 
             case "find": page?.Card.Find(); break;
             case "findNext": page?.Card.Find(1); break;
@@ -56,6 +56,8 @@ public sealed partial class MainWindow
             case "reloadHard": page?.Reload(fromOrigin: true); break;
             case "stop": page?.Stop(); break;
             case "viewSource": if (Addresses.IsWebPage(tab?.Url)) browser.NewTab("view-source:" + tab!.Url, opener: tab); break;
+            case "reader": if (page?.Card.Reader is not null) page.Card.CloseReader(); else if (page is not null) await Reader.Open(page); break;
+            case "zoomReset" or "zoomIn" or "zoomOut" when page?.Card.Reader is not null: Reader.Resize(id == "zoomIn" ? 1 : id == "zoomOut" ? -1 : 0); break;
             case "zoomReset": page?.ChooseZoom(App.Settings.Current.Advanced.DefaultZoom); break;
             case "zoomIn": page?.ZoomBy(1); break;
             case "zoomOut": page?.ZoomBy(-1); break;

@@ -109,4 +109,14 @@ final class ProtocolTests: XCTestCase {
         XCTAssertEqual((filled["whole"] as? [String: Any])?["cc-number"] as? String, "4111111111111111")
         XCTAssertNil((filled["name"] as? [String: Any])?["cc-number"])
     }
+
+    func testTheReadersPageIsMadeFromAnArticle() async throws {
+        let script = try await ask("reader.script") as? String
+        XCTAssertEqual(script?.contains("UNLIKELY"), true)
+        let page = try await ask("reader.page", ["article": ["title": "A <b>", "html": "<p>Hello</p>", "minutes": 3], "theme": "sepia", "font": "sans", "size": 0]) as! String
+        XCTAssertTrue(page.contains("A &lt;b&gt;") && page.contains("<p>Hello</p>") && page.contains("3 min read"))
+        XCTAssertTrue(page.contains("data-theme=\"sepia\" data-font=\"sans\" style=\"--size:13px\""))
+        let empty = await CoreServer.answer("reader.page", Params(values: ["article": ["title": "None"]]))
+        XCTAssertNotNil(empty["error"])
+    }
 }

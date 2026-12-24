@@ -43,6 +43,7 @@ public sealed class LenientEnumConverter<T> : JsonConverter<T> where T : struct,
 [JsonSerializable(typeof(SessionSnapshot))]
 [JsonSerializable(typeof(Dictionary<string, string>))]
 [JsonSerializable(typeof(List<ExtensionRecord>))]
+[JsonSerializable(typeof(ReaderLook))]
 [JsonSerializable(typeof(Dictionary<string, SiteOptions>))]
 public sealed partial class ModelJson : JsonSerializerContext;
 

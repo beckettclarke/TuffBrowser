@@ -121,6 +121,7 @@ public sealed class Page
         Tab.Page = null;
         Tab.IsAwake = Tab.IsLoading = Tab.IsPlaying = false;
         Tab.Status = null;
+        Card.CloseReader();
         try { View.Close(); }
         catch (Exception e) { Log.Write($"Closing a web view: {e.Message}"); }
     }
@@ -205,6 +206,7 @@ public sealed class Page
         }
         Failed = null;
         Card.HideError();
+        Card.CloseReader();
         Card.CloseSuggestions();
         Tab.IsLoading = true;
         Tab.HasCrashed = false;

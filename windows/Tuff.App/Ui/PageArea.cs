@@ -5,6 +5,7 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Hosting;
 using Microsoft.UI.Xaml.Input;
+using Microsoft.Web.WebView2.Core;
 using Tuff.Model;
 using Windows.Foundation;
 
@@ -110,6 +111,28 @@ public sealed partial class PageCard : Grid
         if (Suggestions is null) return;
         Children.Remove(Suggestions);
         Suggestions = null;
+    }
+
+    // Reader
+
+    public Reader? Reader { get; private set; }
+
+    public void ShowReader(Reader reader)
+    {
+        CloseFind();
+        Reader = reader;
+        Children.Insert(Children.IndexOf(_page.View) + 1, reader);
+        Views.Appear(reader, fromY: 0, fromScale: 1);
+    }
+
+    public void CloseReader()
+    {
+        if (Reader is not { } reader) return;
+        CloseFind();
+        Reader = null;
+        Children.Remove(reader);
+        reader.Close();
+        _page.View.Focus(FocusState.Programmatic);
     }
 
     // Find
@@ -278,6 +301,8 @@ public sealed partial class PageArea : Panel
 public sealed partial class FindBar : Grid
 {
     private readonly Page _page;
+    /// <summary>The page's, or its reader's.</summary>
+    private readonly CoreWebView2? _core;
     private readonly TextBox _field;
     private readonly TextBlock _count;
     private bool _listening;
@@ -286,6 +311,7 @@ public sealed partial class FindBar : Grid
     public FindBar(Page page)
     {
         _page = page;
+        _core = page.Card.Reader is { } reader ? reader.Core : page.Core;
         var theme = page.Window.Theme;
         _field = Fields.Box(theme, "Find in page", 13);
         _field.Width = 190;
@@ -319,7 +345,7 @@ public sealed partial class FindBar : Grid
 
     private async Task Search()
     {
-        if (_page.Core is not { } core) return;
+        if (_core is not { } core) return;
         var text = _searched = _field.Text;
         if (text.Length == 0) { core.Find.Stop(); _count.Text = ""; return; }
         if (!_listening)
@@ -340,19 +366,19 @@ public sealed partial class FindBar : Grid
 
     private void Count()
     {
-        if (_page.Core is not { } core) return;
+        if (_core is not { } core) return;
         var total = core.Find.MatchCount;
         _count.Text = _field.Text.Length == 0 ? "" : total <= 0 ? "None" : $"{Math.Max(1, core.Find.ActiveMatchIndex)} of {total}";
     }
 
     private void Move(int by)
     {
-        if (by > 0) _page.Core?.Find.FindNext(); else _page.Core?.Find.FindPrevious();
+        if (by > 0) _core?.Find.FindNext(); else _core?.Find.FindPrevious();
     }
 
     private void Close()
     {
-        _page.Core?.Find.Stop();
+        _core?.Find.Stop();
         _page.Card.CloseFind();
     }
 }
