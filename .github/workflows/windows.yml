@@ -12,6 +12,13 @@ on:
       - "core/**"
       - "shared/**"
       - ".github/workflows/windows.yml"
+  pull_request:
+    paths:
+      - "windows/**"
+      - "!windows/*.md"
+      - "core/**"
+      - "shared/**"
+      - ".github/workflows/windows.yml"
   workflow_dispatch:
 
 permissions:

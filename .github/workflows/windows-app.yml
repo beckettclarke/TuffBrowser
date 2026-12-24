@@ -9,6 +9,11 @@ on:
       - "windows/**"
       - "!windows/*.md"
       - ".github/workflows/windows-app.yml"
+  pull_request:
+    paths:
+      - "windows/**"
+      - "!windows/*.md"
+      - ".github/workflows/windows-app.yml"
   workflow_dispatch:
 
 permissions:
