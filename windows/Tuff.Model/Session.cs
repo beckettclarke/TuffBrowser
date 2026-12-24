@@ -96,7 +96,8 @@ public sealed record SessionSnapshot
 
 public static class Session
 {
-    public static SessionSnapshot Take(Browser browser, bool keepOpenTabs) => new()
+    /// <param name="keepClosed">Off with "Clear history when Tuff quits": closed and archived tabs stay off the disk.</param>
+    public static SessionSnapshot Take(Browser browser, bool keepOpenTabs, bool keepClosed = true) => new()
     {
         Spaces = [.. browser.Spaces.Select(space => new SpaceSnapshot
         {
@@ -110,11 +111,11 @@ public static class Session
         Profiles = [.. browser.Profiles.Select(p => new ProfileSnapshot { Id = p.Id, Name = p.Name, Icon = p.Icon, Favorites = [.. p.Favorites.Select(Take)] })],
         CurrentSpace = browser.CurrentIndex,
         SidebarVisible = browser.SidebarVisible,
-        ClosedTabs = [.. browser.ClosedTabs.Where(t => t.Url != null).Select(t => new ClosedTabSnapshot
+        ClosedTabs = [.. browser.ClosedTabs.Where(t => keepClosed && t.Url != null).Select(t => new ClosedTabSnapshot
         {
             Url = t.Url, Title = t.Title, CustomTitle = t.CustomTitle, SpaceId = t.SpaceId, Index = t.Index, Id = t.Id, ClosedAt = t.ClosedAt, ProfileId = t.ProfileId,
         })],
-        ArchivedTabs = [.. browser.ArchivedTabs.Where(t => t.Url != null).Select(t => new ArchivedTabSnapshot
+        ArchivedTabs = [.. browser.ArchivedTabs.Where(t => keepClosed && t.Url != null).Select(t => new ArchivedTabSnapshot
         {
             Id = t.Id, Url = t.Url!, Title = t.Title, SpaceId = t.SpaceId, ArchivedAt = t.ClosedAt, ProfileId = t.ProfileId,
         })],

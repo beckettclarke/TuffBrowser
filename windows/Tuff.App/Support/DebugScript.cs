@@ -31,12 +31,13 @@ namespace Tuff;
 ///   shotarea x,y,w,h  a screenshot of that part
 ///   addspace          a new space, without its card
 ///   folder &lt;n&gt; open|color &lt;name&gt;|icon &lt;symbol&gt;|pick  the space's folder
-///   settings &lt;section&gt; opens it in settings; snapsettings &lt;file&gt; takes a picture of that window
+///   settings &lt;section&gt; opens it in settings; scrollsettings &lt;y&gt; scrolls it; snapsettings &lt;file&gt; takes a picture of it
 ///   update [download|restart|later]  what the updater is doing; snapupdate &lt;file&gt; takes a picture of its window
 ///   menu              what Tuff's menu says
 ///   extension add|click|list &lt;id&gt;  one from the Chrome Web Store
 ///   dump              the tabs and spaces
 ///   register [off]    puts Tuff in Windows' list of browsers, or takes it out
+///   data [remove &lt;site&gt;|all]  which sites keep data
 ///   gc                clears unused memory now, which brings out crashes that would come at random
 ///   quit</summary>
 public static partial class DebugScript
@@ -121,7 +122,10 @@ public static partial class DebugScript
                 // The first button whose name for screen readers starts so.
                 static IEnumerable<Button> Buttons(Microsoft.UI.Xaml.DependencyObject of) => Enumerable.Range(0, Microsoft.UI.Xaml.Media.VisualTreeHelper.GetChildrenCount(of))
                     .Select(i => Microsoft.UI.Xaml.Media.VisualTreeHelper.GetChild(of, i)).SelectMany(child => child is Button b ? Buttons(child).Prepend(b) : Buttons(child));
-                var button = Buttons(window.Content).LastOrDefault(b => Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(b).StartsWith(rest, StringComparison.Ordinal));
+                static string Name(Button b) => Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(b) is { Length: > 0 } name ? name
+                    : b.Content as string ?? (b.Content as Microsoft.UI.Xaml.Controls.TextBlock)?.Text ?? "";
+                var button = Buttons(SettingsWindow.Shown?.Content ?? window.Content).LastOrDefault(b => Name(b).StartsWith(rest, StringComparison.Ordinal))
+                    ?? Buttons(window.Content).LastOrDefault(b => Name(b).StartsWith(rest, StringComparison.Ordinal));
                 if (button is null) Say("no such button"); else ((Microsoft.UI.Xaml.Automation.Provider.IInvokeProvider)new Microsoft.UI.Xaml.Automation.Peers.ButtonAutomationPeer(button)).Invoke();
                 break;
             case "shotarea": if (window.SelectedPage is { } shown) { var n = rest.Split(',').Select(double.Parse).ToArray(); await Screenshots.Take(shown, new Rect(n[0], n[1], n[2], n[3]), new Size(shown.Card.ActualWidth, shown.Card.ActualHeight)); } break;
@@ -136,6 +140,12 @@ public static partial class DebugScript
                 browser.Edited();
                 break;
             case "snapsettings": if (SettingsWindow.Shown is { } settings) await Snap(settings, rest); else Say("settings aren’t open"); break;
+            case "scrollsettings":
+                static Microsoft.UI.Xaml.Controls.ScrollViewer? Page(Microsoft.UI.Xaml.DependencyObject of) => Enumerable.Range(0, Microsoft.UI.Xaml.Media.VisualTreeHelper.GetChildrenCount(of))
+                    .Select(i => Microsoft.UI.Xaml.Media.VisualTreeHelper.GetChild(of, i))
+                    .Select(child => child is Microsoft.UI.Xaml.Controls.ScrollViewer { ScrollableHeight: > 0 } scroll ? scroll : Page(child)).LastOrDefault(found => found is not null);
+                if (SettingsWindow.Shown is { } long_) { Page(long_.Content)?.ChangeView(null, double.Parse(rest), null, true); await Task.Delay(200); }
+                break;
             case "settings": window.OpenSettings(rest); break;
             case "snapupdate": if (UpdateWindow.Shown is { } update) await Snap(update, rest); else Say("the update window isn’t open"); break;
             case "update":
@@ -155,6 +165,10 @@ public static partial class DebugScript
                 break;
             case "core": Say((await App.Core.Try(rest.Split(' ')[0], rest.Contains(' ') ? System.Text.Json.Nodes.JsonNode.Parse(rest[rest.IndexOf(' ')..]) as System.Text.Json.Nodes.JsonObject : null))?.ToJsonString() ?? "null"); break;
             case "register": if (rest == "off") DefaultBrowser.Unregister(); else DefaultBrowser.Register(); Say($"default: {DefaultBrowser.IsDefault}"); break;
+            case "data":
+                if (rest.StartsWith("remove ")) await WebsiteData.Remove(rest[7..]); else if (rest == "all") await WebsiteData.RemoveAll();
+                Say(string.Join(" | ", (await WebsiteData.Sites()).Select(s => $"{s.Name}: {string.Join(", ", s.Kinds)}")));
+                break;
             case "gc": for (var i = 0; i < 3; i++) { GC.Collect(); GC.WaitForPendingFinalizers(); await Task.Delay(100); } break;
             case "quit": foreach (var w in App.Windows.ToList()) w.Close(); break;
             default: Say("no such command"); break;

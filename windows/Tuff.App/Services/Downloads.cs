@@ -154,7 +154,11 @@ public sealed class Downloads
         Changed?.Invoke();
     }
 
-    private void Save() => JsonFile.Save(_file, Items.Where(i => !i.IsPrivate).Take(500).ToList(), DownloadsJson.Default.ListDownloadItem);
+    /// <summary>The list is kept only while history is. The files stay.</summary>
+    private static bool KeepsList => App.Settings.Current.Privacy is { SaveHistory: true, ClearHistoryOnQuit: false };
+    public void Forget() { try { File.Delete(_file); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { Log.Write($"Downloads: {e.Message}"); } }
+
+    private void Save() => JsonFile.Save(_file, Items.Where(i => !i.IsPrivate && KeepsList).Take(500).ToList(), DownloadsJson.Default.ListDownloadItem);
 
     // What the user does with them
 

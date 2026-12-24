@@ -12,6 +12,10 @@ enum CoreHandlers {
             }
             return nil
         },
+        /// The site each host belongs to: "mail.google.com" → "google.com".
+        "sites.names": { p in
+            Dictionary(p.strings("hosts").map { ($0, PublicSuffix.registrableDomain(of: $0) ?? $0) }, uniquingKeysWith: { a, _ in a })
+        },
         "host.save": { _ in saveEverything(); return nil },
     ]
 

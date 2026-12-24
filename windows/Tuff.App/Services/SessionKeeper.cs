@@ -48,7 +48,7 @@ public sealed class SessionKeeper
     public void Save()
     {
         if (!_restored) return;
-        var session = Session.Take(_browser, App.Settings.Current.General.RestoreSession);
+        var session = Session.Take(_browser, App.Settings.Current.General.RestoreSession, keepClosed: !App.Settings.Current.Privacy.ClearHistoryOnQuit);
         session.WindowPlacement = Placement;
         JsonFile.Save(_file, session, ModelJson.Default.SessionSnapshot);
         TellSync();

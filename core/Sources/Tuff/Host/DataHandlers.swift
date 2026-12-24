@@ -46,7 +46,7 @@ extension CoreHandlers {
             return nil
         },
         "history.clear": { p in
-            if let profile = p.optionalUUID("profile") { HistoryStore.shared.clear(profileID: profile) } else { HistoryStore.shared.clear() }
+            if let profile = p.optionalUUID("profile") { HistoryStore.shared.clear(profileID: profile) } else { HistoryStore.shared.clear(synchronously: p.bool("now")) }
             return nil
         },
     ]

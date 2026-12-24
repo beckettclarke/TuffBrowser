@@ -148,10 +148,10 @@ Written 24 December 2026 from reading both apps' code, and since then the runnin
 
 ### Privacy
 
-- [ ] Clear history on quit
-- [ ] Cookie and site data manager
-- [ ] Remove recent data
-- [ ] Empty cache
+- [x] Clear history on quit
+- [x] Cookie and site data manager
+- [x] Remove recent data
+- [x] Empty cache
 
 ### Websites
 
@@ -219,7 +219,7 @@ Most shortcuts simply swap ⌘ for Ctrl. These don't, on purpose: Windows' own h
 
 Changes to `shared/`, `core/` or `desktop/` that Windows can't build for the Mac and iPhone. Build and test these there.
 
-- None yet
+- `core/Sources/Tuff/Host`: `history.clear` can finish before it answers (`now`), and there's a new `sites.names`. Only the Windows app calls them; `swift build` in `core/` is enough.
 
 ## Couldn't be tested here
 

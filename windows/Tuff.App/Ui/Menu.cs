@@ -11,26 +11,30 @@ namespace Tuff;
 /// <summary>Tuff's menus, in its own colours. `new Menu(window).Item(…).Line().Show(element)`.</summary>
 public sealed class Menu
 {
-    private readonly MainWindow _window;
+    private readonly MainWindow? _window;
+    private readonly Theme _theme;
     private readonly MenuFlyout _flyout;
     private readonly IList<MenuFlyoutItemBase> _items;
 
-    public Menu(MainWindow window)
+    public Menu(MainWindow window) : this(window.Theme) => _window = window;
+
+    /// <summary>For a window that isn't a browser's: without commands.</summary>
+    public Menu(Theme theme)
     {
-        _window = window;
+        _theme = theme;
         _flyout = new MenuFlyout { AreOpenCloseAnimationsEnabled = !Motion.IsReduced };
         var style = new Style(typeof(MenuFlyoutPresenter));
         void Set(DependencyProperty property, object value) => style.Setters.Add(new Setter(property, value));
-        Set(Control.BackgroundProperty, window.Theme.Panel());
-        Set(Control.BorderBrushProperty, window.Theme.Ink(0.14));
+        Set(Control.BackgroundProperty, theme.Panel());
+        Set(Control.BorderBrushProperty, theme.Ink(0.14));
         Set(Control.CornerRadiusProperty, new CornerRadius(12));
         Set(Control.PaddingProperty, new Thickness(4));
-        Set(FrameworkElement.RequestedThemeProperty, window.Theme.ElementTheme);
+        Set(FrameworkElement.RequestedThemeProperty, theme.ElementTheme);
         _flyout.MenuFlyoutPresenterStyle = style;
         _items = _flyout.Items;
     }
 
-    private Menu(MainWindow window, MenuFlyoutSubItem parent) => (_window, _flyout, _items) = (window, new MenuFlyout(), parent.Items);
+    private Menu(MainWindow? window, Theme theme, MenuFlyoutSubItem parent) => (_window, _theme, _flyout, _items) = (window, theme, new MenuFlyout(), parent.Items);
 
     public bool IsEmpty => _items.Count == 0;
     public event Action? Closed;
@@ -46,7 +50,7 @@ public sealed class Menu
         (item.Text, item.IsEnabled, item.FontFamily) = (title, enabled, Views.Font);
         item.Icon = image is null ? Picture(symbol) : new ImageIcon { Source = image };
         if (keys is not null) item.KeyboardAcceleratorTextOverride = keys;
-        if (color is { } c && item.Icon is { } icon) icon.Foreground = _window.Theme.Fixed(c);
+        if (color is { } c && item.Icon is { } icon) icon.Foreground = _theme.Fixed(c);
         item.Click += (_, _) => run();
         _items.Add(item);
         return this;
@@ -56,7 +60,7 @@ public sealed class Menu
     public Menu Command(string id, string? title = null, bool enabled = true, bool ticked = false)
     {
         var command = Commands.Get(id);
-        return Item(title ?? command.Title, command.Symbol, () => _window.Run(id), App.Shortcuts.Keys(id), enabled, ticked);
+        return Item(title ?? command.Title, command.Symbol, () => _window!.Run(id), App.Shortcuts.Keys(id), enabled, ticked);
     }
 
     public Menu Line()
@@ -68,7 +72,7 @@ public sealed class Menu
     public Menu Sub(string title, string? symbol, Action<Menu> fill)
     {
         var sub = new MenuFlyoutSubItem { Text = title, FontFamily = Views.Font, Icon = Picture(symbol) };
-        var menu = new Menu(_window, sub);
+        var menu = new Menu(_window, _theme, sub);
         fill(menu);
         if (!menu.IsEmpty) _items.Add(sub);
         return this;
@@ -78,7 +82,7 @@ public sealed class Menu
     {
         if (_items.Count > 0 && _items[^1] is MenuFlyoutSeparator) _items.RemoveAt(_items.Count - 1);
         _flyout.Closed += (_, _) => Closed?.Invoke();
-        _window.OpenMenu = _flyout;
+        if (_window is not null) _window.OpenMenu = _flyout;
         if (point is { } p) _flyout.ShowAt(at, new FlyoutShowOptions { Position = p, Placement = FlyoutPlacementMode.BottomEdgeAlignedLeft });
         else _flyout.ShowAt(at, new FlyoutShowOptions { Placement = placement });
     }

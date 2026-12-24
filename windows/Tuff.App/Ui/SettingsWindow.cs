@@ -281,7 +281,9 @@ public sealed partial class SettingsWindow : Window
     {
         Group("History",
             Switch("Remember pages you visit", null, Now.Privacy.SaveHistory, (s, on) => s.Privacy.SaveHistory = on),
+            Switch("Clear history when Tuff quits", "Also closed and archived tabs, and the downloads list.", Now.Privacy.ClearHistoryOnQuit, (s, on) => s.Privacy.ClearHistoryOnQuit = on),
             Row("Clear history", null, Button("Clear…", () => { if (App.ActiveWindow is { } window) { window.BringForward(); window.Run("clearHistory"); } }, danger: true)));
+        SiteData();
         Group("Ads and trackers",
             Switch("Block ads and trackers", App.Blocker.Version is { } version ? $"Uses uBlock Origin Lite {version}, by Raymond Hill." : "Uses uBlock Origin Lite, by Raymond Hill, which Tuff downloads.", Now.Privacy.BlockAds, (s, on) => s.Privacy.BlockAds = on),
             Switch("Hide cookie notices", null, Now.Mods.HideCookieBanners, (s, on) => s.Mods.HideCookieBanners = on),
