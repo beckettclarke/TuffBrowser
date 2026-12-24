@@ -434,9 +434,11 @@ private struct ComingSoon: ViewModifier {
     }
 }
 
-/// This site's zoom, a step at a time (remembered per site).
+/// This site's zoom, a step at a time (remembered per site). Tapping the percentage asks for one, holding it goes back to 100%.
 private struct ZoomControl: View {
+    @Environment(Browser.self) private var browser
     let tab: WebTab
+    @State private var pressed = false
 
     var body: some View {
         HStack(spacing: 0) {
@@ -449,7 +451,20 @@ private struct ZoomControl: View {
             }
             .font(.system(size: 14, weight: .medium))
             .padding(.horizontal, 6)
-            .frame(maxWidth: .infinity)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .contentShape(Rectangle())
+            .scaleEffect(pressed ? 0.9 : 1)
+            .animation(.snappy(duration: 0.18), value: pressed)
+            // Not a button: that would also take the tap when a hold ends.
+            .onTapGesture { enter() }
+            .onLongPressGesture { reset() } onPressingChanged: { pressed = $0 }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("Zoom")
+            .accessibilityValue(zoom.formatted(Self.format))
+            .accessibilityHint("Enter a percentage")
+            .accessibilityAddTraits(.isButton)
+            .accessibilityAction { enter() }
+            .accessibilityAction(named: "Reset Zoom") { reset() }
             Divider().frame(height: 24)
             step("minus", zoomIn: false)
             Divider().frame(height: 24)
@@ -460,9 +475,32 @@ private struct ZoomControl: View {
     }
 
     private var percent: some View {
-        Text(tab.siteOptions.zoom(for: tab.url), format: .percent.precision(.fractionLength(0)))
+        Text(zoom, format: Self.format)
             .monospacedDigit()
             .lineLimit(1)
+    }
+
+    private static let format = FloatingPointFormatStyle<Double>.Percent.percent.precision(.fractionLength(0))
+    private var zoom: Double { tab.siteOptions.zoom(for: tab.url) }
+
+    private func reset() {
+        Haptics.thud()
+        tab.siteOptions.resetZoom(for: tab.url)
+        tab.applyZoom()
+    }
+
+    private func enter() {
+        Haptics.tap()
+        browser.closePanel()
+        let tab = tab, url = tab.url, steps = SiteOptions.zoomSteps
+        Task {
+            let result = await PromptPresenter.ask(Prompt(
+                symbol: "magnifyingglass", title: "Zoom", message: "From \(steps.first!.formatted(Self.format)) to \(steps.last!.formatted(Self.format)), for every page of this site.",
+                confirmTitle: "Set", fields: [Prompt.Field(placeholder: zoom.formatted(Self.format), keyboard: .numberPad)]))
+            guard result.confirmed, let value = result.fields.first.flatMap(SiteOptions.typedZoom) else { return }
+            tab.siteOptions.setZoom(value, for: url)
+            tab.applyZoom()
+        }
     }
 
     private func step(_ symbol: String, zoomIn: Bool) -> some View {

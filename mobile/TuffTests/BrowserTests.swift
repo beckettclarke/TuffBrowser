@@ -337,6 +337,21 @@ final class SiteOptionsTests: XCTestCase {
         XCTAssertEqual(again.wantsDesktop(URL(string: "https://other.example")!), SiteOptions.desktopByDefault)
     }
 
+    func testTypedZoom() {
+        XCTAssertEqual(SiteOptions.typedZoom("130"), 1.3)
+        XCTAssertEqual(SiteOptions.typedZoom(" 90% "), 0.9)
+        XCTAssertEqual(SiteOptions.typedZoom("5"), 0.5)
+        XCTAssertEqual(SiteOptions.typedZoom("9000"), 3)
+        for text in ["", "%", "big", "0", "-20"] { XCTAssertNil(SiteOptions.typedZoom(text), text) }
+
+        let options = SiteOptions(file: FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString)-site-options.json"))
+        let page = URL(string: "https://example.com")!
+        options.setZoom(1.3, for: page)
+        XCTAssertEqual(options.stepZoom(for: page, in: true), 1.5, "The next step from what was typed")
+        options.resetZoom(for: page)
+        XCTAssertTrue(options.entries.isEmpty)
+    }
+
     func testBackToNormalLeavesNothingStored() {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString)-site-options.json")
         let options = SiteOptions(file: file)

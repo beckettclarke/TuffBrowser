@@ -10,6 +10,7 @@ struct Prompt: Identifiable {
         var placeholder: String
         var text = ""
         var secure = false
+        var keyboard = UIKeyboardType.default
     }
 
     /// A line of a list on the card (what an extension may do).
@@ -261,6 +262,7 @@ private struct PromptCard: View {
                 TextField(prompt.fields[index].placeholder, text: $model.prompt.fields[index].text)
             }
         }
+        .keyboardType(prompt.fields[index].keyboard)
         .textInputAutocapitalization(.never)
         .autocorrectionDisabled()
         .focused($focused, equals: index)

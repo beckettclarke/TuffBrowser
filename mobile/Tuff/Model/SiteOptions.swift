@@ -58,8 +58,19 @@ final class SiteOptions {
         let current = zoom(for: url)
         let next = zoomIn ? Self.zoomSteps.first { $0 > current + 0.001 } : Self.zoomSteps.last { $0 < current - 0.001 }
         let value = next ?? current
-        update(url) { $0.zoom = abs(value - 1) < 0.001 ? nil : value }
+        setZoom(value, for: url)
         return value
+    }
+
+    func setZoom(_ value: Double, for url: URL?) {
+        update(url) { $0.zoom = abs(value - 1) < 0.001 ? nil : value }
+    }
+
+    /// The zoom typed as a percentage, "130" or "130%", kept within what the steps reach; nil if it isn't one.
+    static func typedZoom(_ text: String) -> Double? {
+        let number = text.trimmingCharacters(in: .whitespaces.union(CharacterSet(charactersIn: "%")))
+        guard let percent = try? Double(number, format: .number), percent.isFinite, percent > 0 else { return nil }
+        return min(max(percent.rounded() / 100, zoomSteps.first!), zoomSteps.last!)
     }
 
     func resetZoom(for url: URL?) { update(url) { $0.zoom = nil } }
