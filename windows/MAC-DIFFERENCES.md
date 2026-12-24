@@ -17,7 +17,7 @@ Written 24 December 2026 from reading both apps' code, and since then the runnin
 - [x] Saving any page's image as WebP, PNG or JPEG from its right-click menu
 - [x] Markdown, JSON and text viewers: the Mac's own pages, also for files on websites. An Office document opens in the app Windows has for it (PLAN.md).
 - [x] Translation inside the page and on the device: Mozilla's Bergamot models (what Firefox uses), downloaded once per language, in place of Apple's; Google Translate when the user chooses it
-- [ ] Page summary and "ask about this page". The button is there but disabled.
+- [~] Page summary and "ask about this page": Apple's model on the device has no equal Tuff can use. Windows' own (Copilot+ PCs) is only for packaged apps with an access token from Microsoft, and the Summarizer in WebView2 159 never says whether it can work (tried). The button is hidden
 - [ ] Speech to text
 - [x] Screenshot editor, also for marking up a picture from the image viewer
 
@@ -241,6 +241,7 @@ Changes to `shared/`, `core/` or `desktop/` that Windows can't build for the Mac
 
 - **The first Windows release.** `windows\scripts\installer.ps1 -Version <v> -Notes <file>` makes the files; they go on the GitHub release beside the Mac's. Until one is there, the updater finds nothing. Which version number Windows starts with is also yours to choose (it's 0.1.0).
 - **Code signing** (Azure Artifact Signing, about US$10 a month): `installer.ps1 -AzureSign metadata.json`. Without it Windows warns people who open the installer.
+- Page summaries, if you want them on Copilot+ PCs: ask Microsoft for access to Windows' language model (a Limited Access Feature); Tuff would also need package identity
 
 ## Suggested order
 

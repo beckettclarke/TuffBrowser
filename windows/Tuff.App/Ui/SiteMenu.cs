@@ -87,7 +87,6 @@ public sealed class SiteMenu
             Action("camera", App.Shortcuts.Help("screenshot", "Screenshot"), () => Turn(Captures()), isAwake),
             Command("reader", isReading ? "Exit Reader Mode" : "Reader Mode", isAwake && IsWeb, isReading),
             Command("translate", Page?.Translation.Title, isAwake && IsWeb, Page?.Translation.IsOn == true),
-            Action("text.line.2.summary", "Summaries aren’t in Tuff for Windows yet", () => { }, false),
         };
         if (App.Settings.Current.Privacy.BlockAds)
         {

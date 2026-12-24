@@ -161,7 +161,7 @@ Tuff.exe  (C#, WinUI 3)          windows, tabs, menus, settings, viewers
 | Office documents | macOS draws them with Quick Look. Windows has no equal without Office: open in the default app | Differs |
 | Translate | On device with Mozilla's Bergamot models in place of Apple's; Google's still optional | Rebuilt |
 | Speech to text | Windows speech recognition, with the same microphone order | Rebuilt |
-| Page assistant | Apple's on-device model has no equal on most PCs. Windows' own on Copilot+ PCs, hidden elsewhere | Differs |
+| Page assistant | Apple's on-device model has no equal on most PCs. Windows' own, on Copilot+ PCs, is only for packaged apps that Microsoft has given a token, and WebView2's never answers, so it's hidden | Differs |
 
 ### Privacy, passwords, extensions
 
