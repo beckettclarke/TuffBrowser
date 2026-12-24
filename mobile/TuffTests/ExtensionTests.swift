@@ -377,6 +377,24 @@ final class ExtensionTests: XCTestCase {
         XCTAssertEqual(name, "mine")
     }
 
+    /// A field with small text isn't zoomed to as the keyboard comes up.
+    func testPagesDontZoom() async throws {
+        for meta in ["", "<meta name=viewport content='width=device-width, initial-scale=1, maximum-scale=5'>"] {
+            let id = try await install(["manifest.json": """
+                { "manifest_version": 3, "name": "Fields", "version": "1.0", "key": "fields", "options_ui": { "page": "page.html" } }
+                """, "page.html": "<!doctype html>\(meta)<title>Fields</title><body data-ready=yes><input style='font-size: 11px'>"])
+            let tab = browser.newTab(url: try XCTUnwrap(manager.optionsPage(id: id)))
+            show(tab)
+            _ = try await text("document.body.dataset.ready", in: tab)
+            let content = try await text("document.querySelector('meta[name=viewport]')?.content", in: tab)
+            XCTAssertTrue(content.hasSuffix("maximum-scale=1"), content)
+            XCTAssertFalse(content.contains("=5"), content)
+            print("viewport:", content, try await text("innerWidth + ' ' + document.documentElement.clientWidth", in: tab))
+            try await wait { tab.webView.scrollView.maximumZoomScale <= 1 }
+            manager.uninstall(id: id)
+        }
+    }
+
     func testSidePanel() async throws {
         let id = try await install(["manifest.json": """
             { "manifest_version": 3, "name": "Paneled", "version": "1.0", "key": "paneled", "permissions": ["sidePanel"], "host_permissions": ["http://127.0.0.1/*"], "action": {},

@@ -1201,6 +1201,34 @@ enum ExtensionCompat {
     private static let firefoxPageScript = ""
     #endif
 
+    /// iOS zooms in on a field with small text as the keyboard comes up, and leaves the page zoomed. Extensions' pages are
+    /// part of the app, so theirs stay at their own size.
+    #if os(iOS)
+    private static let steadyPageScript = """
+      if (privileged && scope.document && scope.top === scope) {
+        const steady = () => {
+          const document = scope.document;
+          let metas = [...document.querySelectorAll('meta[name="viewport" i]')];
+          if (!metas.length && document.head) {
+            const meta = document.createElement('meta');
+            meta.name = 'viewport';
+            meta.content = 'width=' + (scope.innerWidth || 'device-width');
+            document.head.append(meta);
+            metas = [meta];
+          }
+          for (const meta of metas) {
+            const kept = meta.content.split(/[,;]/).map((part) => part.trim()).filter((part) => part && !/^maximum-scale\\s*=/i.test(part));
+            meta.content = [...kept, 'maximum-scale=1'].join(', ');
+          }
+        };
+        if (scope.document.readyState === 'loading') scope.document.addEventListener('DOMContentLoaded', steady, { once: true }); else steady();
+      }
+
+    """
+    #else
+    private static let steadyPageScript = ""
+    #endif
+
     /// Note for editors: module workers find their copy of the shim by `moduleStart` /
     /// `moduleEnd`. (Workers patched by older builds are found by the first 40 bytes and the
     /// first line reading exactly `})();`, so keep the opening line and that rule as they are.)
@@ -1227,7 +1255,7 @@ enum ExtensionCompat {
       }
 
     \(workerClientScript)
-    \(firefoxPageScript)
+    \(firefoxPageScript)\(steadyPageScript)
       // Chrome-only namespaces. Each is added only if WebKit has nothing under that name.
       const missing = [
         'tabGroups', 'privacy',
