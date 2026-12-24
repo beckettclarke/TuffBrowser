@@ -111,6 +111,7 @@ final class BottomBarController: UIViewController {
     /// positive): the bar goes with it. A quick swipe would only make it flash past, so that starts
     /// the glide instead, which takes its time however quick the swipe.
     func follow(_ distance: CGFloat, speed: CGFloat) {
+        guard browser.settings.barScrolling != .stay else { return }
         if abs(speed) > Self.topSpeed {
             browser.setBarCollapsed(speed > 0)
             return

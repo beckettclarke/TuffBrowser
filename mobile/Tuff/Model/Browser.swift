@@ -1308,6 +1308,7 @@ final class Browser {
 
     /// Slides the bar away or back, from wherever it is.
     func setBarCollapsed(_ collapsed: Bool) {
+        let collapsed = collapsed && settings.barScrolling != .stay
         if barCollapsed != collapsed { barCollapsed = collapsed }
         bottomBar?.glide(tucked: collapsed)
     }

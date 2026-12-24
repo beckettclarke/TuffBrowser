@@ -10,7 +10,13 @@ enum BarMetrics {
     static func full(safeBottom: CGFloat) -> CGFloat { height + max(0, safeBottom - 22) }
 
     /// Tucked away: the home indicator's strip, or where there's none, enough to tap.
-    static func tucked(safeBottom: CGFloat) -> CGFloat { max(20, safeBottom) }
+    static func tucked(safeBottom: CGFloat, scrolling: BarScrolling = .tuck) -> CGFloat {
+        switch scrolling {
+        case .tuck: max(20, safeBottom)
+        case .hide: 0
+        case .stay: full(safeBottom: safeBottom)
+        }
+    }
 }
 
 /// The page, the bottom bar under it, and the panels that open over both.
@@ -120,7 +126,7 @@ struct RootView: View {
     }
 
     private func pageAndBar(safeBottom: CGFloat) -> some View {
-        let full = BarMetrics.full(safeBottom: safeBottom), tucked = BarMetrics.tucked(safeBottom: safeBottom)
+        let full = BarMetrics.full(safeBottom: safeBottom), tucked = BarMetrics.tucked(safeBottom: safeBottom, scrolling: browser.settings.barScrolling)
         return ZStack(alignment: .bottom) {
             PageArea(tab: browser.shownTab, obscuredBottom: browser.barCollapsed ? tucked : full, minimumBottom: tucked, maximumBottom: full)
                 .ignoresSafeArea(edges: .bottom)
@@ -183,7 +189,7 @@ struct PageArea: View {
                         if let reader = tab.reader {
                             ReaderBar(tab: tab, reader: reader)
                                 .padding(.trailing, 14)
-                                .padding(.bottom, obscuredBottom + 12)
+                                .padding(.bottom, max(obscuredBottom, 20) + 12)
                                 .transition(.opacity.combined(with: .scale(scale: 0.9, anchor: .bottomTrailing)))
                         }
                     }
@@ -191,7 +197,7 @@ struct PageArea: View {
                     .animation(.spring(duration: 0.3), value: obscuredBottom)
                 }
                 .overlay(alignment: .top) { DebuggerBar(tab: tab).padding(.top, 10) }
-                .overlay(alignment: .bottom) { StoreBar(tab: tab).padding(.bottom, obscuredBottom + 12) }
+                .overlay(alignment: .bottom) { StoreBar(tab: tab).padding(.bottom, max(obscuredBottom, 20) + 12) }
                 .overlay {
                     if let failure = tab.failure {
                         LoadFailure(problem: failure, tab: tab)

@@ -23,6 +23,28 @@ enum BarStyle: String, Codable, CaseIterable, Identifiable {
     }
 }
 
+/// What the bar does as the page scrolls (Settings).
+enum BarScrolling: String, Codable, CaseIterable, Identifiable {
+    case tuck, hide, stay
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .tuck: "Leaves a Strip"
+        case .hide: "Hides Completely"
+        case .stay: "Stays"
+        }
+    }
+
+    var summary: String {
+        switch self {
+        case .tuck: "Scrolling down tucks the bar away to a strip. Scroll up or tap the strip to bring it back."
+        case .hide: "Scrolling down gives the page the whole screen. Scroll up to bring the bar back."
+        case .stay: "The bar is always there."
+        }
+    }
+}
+
 enum Appearance: String, Codable, CaseIterable, Identifiable {
     case system, light, dark, matchSpace
     var id: String { rawValue }

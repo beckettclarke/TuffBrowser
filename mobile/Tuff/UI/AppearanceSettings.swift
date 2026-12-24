@@ -74,6 +74,7 @@ struct AppearanceSettings: View {
                 }
             } header: { Text("While Pages Load") } footer: { Text("What a page’s place shows until the page appears.") }
             Section {
+                NavigationLink("Toolbar", value: SettingsPage.toolbar)
                 NavigationLink(value: SettingsPage.appIcon) {
                     HStack {
                         Text("App Icon")
