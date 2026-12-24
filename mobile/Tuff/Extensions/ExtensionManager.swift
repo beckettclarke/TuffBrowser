@@ -254,6 +254,7 @@ extension ExtensionManager {
                 }
             }
             revision += 1
+            if !context.commands.isEmpty { UIMenuSystem.main.setNeedsRebuild() }
             return nil
         } catch {
             trace("failed to load \(record.name): \(error) \(contexts[record.id]?.errors ?? [])")
@@ -279,8 +280,10 @@ extension ExtensionManager {
         ExtensionSidePanel.shared.extensionUnloaded(id)
         // They'd go on running the old code.
         for tab in browser?.allTabs ?? [] where tab.url?.host() == id { tab.extensionStopped() }
+        let hadCommands = !context.commands.isEmpty
         try? controller.unload(context)
         revision += 1
+        if hadCommands { UIMenuSystem.main.setNeedsRebuild() }
     }
 
     func reload(id: String) {
@@ -562,6 +565,39 @@ extension ExtensionManager {
         trace("performAction \(id)")
         if ExtensionSidePanel.shared.opensFromButton(id) { return ExtensionSidePanel.shared.toggle(id) }
         context.performAction(for: tab?.extensionTab)
+    }
+
+    /// The commands extensions have (`commands`), for the menu bar and the keyboard: each extension's under its name. Two
+    /// may want the same keys; the first gets them, and `taken` are Tuff's.
+    func commandMenus(taken: Set<[String]>, action: Selector) -> [UIMenu] {
+        var taken = taken
+        return records.compactMap { record in
+            guard let context = contexts[record.id] else { return nil }
+            let names = context.webExtension.manifest["commands"] as? [String: [String: Any]] ?? [:]
+            let commands = context.commands.map { command -> UIMenuElement in
+                let isButton = Self.buttonCommands.contains(command.id)
+                let title = isButton || command.title.isEmpty ? (names[command.id]?["description"] as? String ?? "Open") : command.title
+                guard let key = command.activationKey?.lowercased(), !key.isEmpty, taken.insert([key, "\(command.modifierFlags.rawValue)"]).inserted else {
+                    return UICommand(title: title, action: action, propertyList: [record.id, command.id])
+                }
+                let item = UIKeyCommand(title: title, action: action, input: key, modifierFlags: command.modifierFlags, propertyList: [record.id, command.id])
+                item.wantsPriorityOverSystemBehavior = true
+                return item
+            }
+            return commands.isEmpty ? nil : UIMenu(title: record.name, children: commands)
+        }
+    }
+
+    private static let buttonCommands: Set = ["_execute_action", "_execute_browser_action", "_execute_page_action"]
+
+    func performCommand(_ name: String, of id: String) {
+        guard let context = contexts[id], let command = context.commands.first(where: { $0.id == name }) else { return }
+        let tab = browser?.selectedTab
+        guard tab?.isPrivate != true || context.hasAccessToPrivateData else { return }
+        if Self.buttonCommands.contains(name) { return performAction(id: id) }
+        gaveAccess(to: context, on: tab)
+        if name == "_execute_sidebar_action" { return ExtensionSidePanel.shared.toggle(id) }
+        context.performCommand(command)
     }
 
     func usedMenu(of id: String, on tab: WebTab) {

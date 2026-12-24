@@ -334,6 +334,28 @@ final class ExtensionTests: XCTestCase {
         XCTAssertEqual(clicked, "tick   true /page")
     }
 
+    func testCommands() async throws {
+        let id = try await install(["manifest.json": """
+            { "manifest_version": 3, "name": "Keys", "version": "1.0", "key": "keys", "permissions": ["storage"], "options_ui": { "page": "page.html" },
+              "commands": { "mine": { "suggested_key": { "default": "Ctrl+Shift+7", "mac": "Command+Shift+7" }, "description": "Do it" },
+                            "same": { "suggested_key": { "default": "Ctrl+T", "mac": "Command+T" }, "description": "Clash" } },
+              "background": { "scripts": ["background.js"] } }
+            """, "page.html": "<!doctype html><body>", "background.js": "chrome.commands.onCommand.addListener((name) => chrome.storage.local.set({ name }));"])
+        let menu = try XCTUnwrap(manager.commandMenus(taken: [["t", "\(UIKeyModifierFlags.command.rawValue)"]], action: #selector(AppDelegate.runExtensionCommand)).first)
+        let commands = menu.children.compactMap { $0 as? UICommand }
+        XCTAssertEqual(Set(commands.map(\.title)), ["Do it", "Clash"])
+        let mine = commands.first { $0.title == "Do it" } as? UIKeyCommand
+        XCTAssertEqual(mine?.input, "7")
+        XCTAssertEqual(mine?.modifierFlags, [.command, .shift])
+        XCTAssertFalse(commands.first { $0.title == "Clash" } is UIKeyCommand)
+        let options = browser.newTab(url: try XCTUnwrap(manager.optionsPage(id: id)))
+        show(options)
+        try await wait { options.webView.title != nil && !options.isLoading }
+        manager.performCommand("mine", of: id)
+        let name = try await stored("name", in: options)
+        XCTAssertEqual(name, "mine")
+    }
+
     func testSidePanel() async throws {
         let id = try await install(["manifest.json": """
             { "manifest_version": 3, "name": "Paneled", "version": "1.0", "key": "paneled", "permissions": ["sidePanel"], "host_permissions": ["http://127.0.0.1/*"], "action": {},

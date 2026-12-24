@@ -213,6 +213,12 @@ extension AppDelegate {
             UIMenu(title: "Bookmarks", children: [group(.bookmark, .bookmarks, .bookmarksBar)]),
             UIMenu(title: "History", children: [group(.back, .forward), group(.history)]),
         ] { builder.insertSibling(menu, afterMenu: .view) }
+
+        // Extensions' own, as long as Tuff has no use for the keys.
+        let taken = Set(AppCommand.allCases.compactMap(\.item).map { [$0.input.lowercased(), "\($0.modifiers.rawValue)"] }
+            + (numbered + spaces).map { [$0.input ?? "", "\($0.modifierFlags.rawValue)"] })
+        let extensions = ExtensionManager.shared.commandMenus(taken: taken, action: #selector(runExtensionCommand))
+        if !extensions.isEmpty { builder.insertSibling(UIMenu(title: "Extensions", children: extensions), beforeMenu: .window) }
     }
 
     private func menuItem(_ command: AppCommand) -> UIMenuElement {
@@ -239,6 +245,7 @@ extension AppDelegate {
         case #selector(selectNumberedTab):
             guard let browser = commandedBrowser, let number = (sender as? UICommand)?.propertyList as? Int else { return false }
             return number == 9 ? !browser.orderedTabs.isEmpty : browser.orderedTabs.count >= number
+        case #selector(runExtensionCommand): return commandedBrowser != nil
         case #selector(selectNumberedSpace):
             guard let browser = commandedBrowser, let number = (sender as? UICommand)?.propertyList as? Int else { return false }
             return browser.spaces.count >= number
@@ -254,6 +261,11 @@ extension AppDelegate {
     @objc func runCommand(_ sender: Any?) {
         guard let browser = commandedBrowser, let command = AppCommand(sender), command.isEnabled(in: browser) else { return }
         command.run(in: browser)
+    }
+
+    @objc func runExtensionCommand(_ sender: UICommand) {
+        guard commandedBrowser != nil, let names = sender.propertyList as? [String], names.count == 2 else { return }
+        ExtensionManager.shared.performCommand(names[1], of: names[0])
     }
 
     @objc func selectNumberedTab(_ sender: UICommand) {
