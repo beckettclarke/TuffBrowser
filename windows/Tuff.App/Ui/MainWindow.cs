@@ -173,14 +173,15 @@ public sealed partial class MainWindow : Window
 
         if (hasSidebar) _peeking = false;
         // The same sidebar shows in its place or, hidden, on a card over the page.
-        if (_sidebar.Parent is Panel panel) panel.Children.Remove(_sidebar);
-        if (_peekPlate.Child == _sidebar) _peekPlate.Child = null;
+        var inRoot = _root.Children.IndexOf(_sidebar) >= 0;
+        if (inRoot && !hasSidebar) _root.Children.Remove(_sidebar);
+        if (!_peeking) _peekPlate.Child = null;
         _sidebar.Width = SidebarWidth;
         _peekPlate.Visibility = _peeking ? Visibility.Visible : Visibility.Collapsed;
         var side = OnRight ? HorizontalAlignment.Right : HorizontalAlignment.Left;
         _sidebar.HorizontalAlignment = _peekPlate.HorizontalAlignment = _edge.HorizontalAlignment = side;
         if (_peeking) { _peekPlate.Child = _sidebar; _peekPlate.Margin = new Thickness(6); }
-        else if (hasSidebar) _root.Children.Insert(_root.Children.IndexOf(_peekPlate), _sidebar);
+        else if (hasSidebar && !inRoot) _root.Children.Insert(_root.Children.IndexOf(_peekPlate), _sidebar);
         _edge.Visibility = !IsHorizontal && !hasSidebar && !isFull ? Visibility.Visible : Visibility.Collapsed;
         PlaceDragArea();
     }
