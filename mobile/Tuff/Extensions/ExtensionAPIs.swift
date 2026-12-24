@@ -133,9 +133,31 @@ final class ExtensionAPIBridge: ExtensionAPISupport {
         case ("storage.managed", "getKeys"): finish([String]())
         case ("storage.managed", "getBytesInUse"): finish(0)
 
-        case ("settings", "get"): finish(try ExtensionSettings.get(try Self.string(args["path"])))
-        case ("settings", "set"): try ExtensionSettings.change(try Self.string(args["path"]))
-        case ("settings", "clear"): finish(nil)
+        case ("settings", "get"): finish(try ExtensionSettings.shared.get(try Self.string(args["path"]), extensionID: id))
+        case ("settings", "set"):
+            try ExtensionSettings.shared.set(try Self.string(args["path"]), to: args["value"] ?? NSNull(), scope: args["scope"] as? String, extensionID: id)
+            finish(nil)
+        case ("settings", "clear"):
+            ExtensionSettings.shared.clear(try Self.string(args["path"]), extensionID: id)
+            finish(nil)
+        case ("proxy", "registerOnRequest"):
+            ExtensionProxyRelay.shared.registerOnRequest(extensionID: id, urls: args["urls"] as? [String] ?? [])
+            finish(nil)
+        case ("proxy", "unregisterOnRequest"):
+            ExtensionProxyRelay.shared.unregisterOnRequest(extensionID: id)
+            finish(nil)
+        case ("proxy", "replyOnRequest"):
+            ExtensionProxyRelay.shared.replyOnRequest(requestID: try Self.int(args["requestId"]), result: args["result"], error: args["error"] as? String)
+            finish(nil)
+        case ("webRequest", "registerBlockingAuth"):
+            ExtensionPasswordRequests.shared.register(id, urls: args["urls"] as? [String] ?? [])
+            finish(nil)
+        case ("webRequest", "unregisterBlockingAuth"):
+            ExtensionPasswordRequests.shared.extensionUnloaded(id)
+            finish(nil)
+        case ("webRequest", "replyBlockingAuth"):
+            ExtensionPasswordRequests.shared.reply(try Self.int(args["requestId"]), args["response"] as? [String: Any], from: id)
+            finish(nil)
         case ("fontSettings", "getFontList"): finish(ExtensionSettings.fontList())
 
         case ("idle", "queryState"): finish(ExtensionPresence.shared.queryState())

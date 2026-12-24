@@ -20,6 +20,7 @@ enum WebEngine {
     static func makeConfiguration(store: WKWebsiteDataStore) -> WKWebViewConfiguration {
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = store
+        ExtensionSettings.shared.prepare(store)
         configuration.applicationNameForUserAgent = applicationName
         configuration.allowsInlineMediaPlayback = true
         // As in Safari: video may start by itself when it has no sound.

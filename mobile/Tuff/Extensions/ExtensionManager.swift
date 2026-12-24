@@ -125,7 +125,12 @@ final class ExtensionManager: ExtensionPackages {
             guard let record = record(id) else { return }
             ExtensionEventPush.shared.emit(enabled ? "management.onEnabled" : "management.onDisabled",
                                            args: [ExtensionAPIBridge.shared.managementInfo(record)])
-            if enabled { Task { await self.load(record) } } else { unload(id) }
+            if enabled {
+                Task { await self.load(record) }
+            } else {
+                unload(id)
+                ExtensionSettings.shared.extensionRemoved(id)
+            }
         }
     }
 
@@ -274,6 +279,8 @@ extension ExtensionManager {
         ExtensionContentScripts.shared.extensionUnloaded(id)
         ExtensionExternalMessaging.shared.extensionUnloaded(id)
         ExtensionPageRedirects.shared.extensionUnloaded(id)
+        ExtensionProxyRelay.shared.extensionUnloaded(id)
+        ExtensionPasswordRequests.shared.extensionUnloaded(id)
         ExtensionOffscreen.shared.extensionUnloaded(id)
         ExtensionEventPush.shared.extensionUnloaded(id)
         ExtensionWorkerRecovery.shared.extensionUnloaded(id)
@@ -314,6 +321,7 @@ extension ExtensionManager {
         ExtensionEventPush.shared.forgetSavedSubscriptions(id)
         ExtensionMenus.shared.set([], for: id)
         ExtensionPageRedirects.shared.extensionUninstalled(id)
+        ExtensionSettings.shared.extensionRemoved(id)
         ExtensionSyncStorage.shared.extensionUninstalled(id, keepingSyncedData: Sync.isSignedIn)
         try? FileManager.default.removeItem(at: directory(for: record))
         icons[id] = nil

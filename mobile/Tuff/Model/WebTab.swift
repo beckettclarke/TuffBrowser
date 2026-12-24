@@ -843,8 +843,16 @@ private final class WebTabHandler: NSObject, WKNavigationDelegate, WKUIDelegate 
         async -> (URLSession.AuthChallengeDisposition, URLCredential?) {
         let space = challenge.protectionSpace
         let methods = [NSURLAuthenticationMethodHTTPBasic, NSURLAuthenticationMethodHTTPDigest, NSURLAuthenticationMethodNTLM]
-        guard methods.contains(space.authenticationMethod), let tab, tab.browser?.isShowing(tab) == true
-        else { return (.performDefaultHandling, nil) }
+        guard methods.contains(space.authenticationMethod), let tab else { return (.performDefaultHandling, nil) }
+        // Not again with what didn't work.
+        if challenge.previousFailureCount < 2 {
+            switch await ExtensionPasswordRequests.shared.answer(challenge, for: webView.url ?? tab.url, in: tab) {
+            case .cancel: return (.cancelAuthenticationChallenge, nil)
+            case .credential(let credential): return (.useCredential, credential)
+            case nil: break
+            }
+        }
+        guard tab.browser?.isShowing(tab) == true else { return (.performDefaultHandling, nil) }
         let result = await PromptPresenter.ask(Prompt(
             symbol: "lock.fill", title: "Sign in to \(space.host)",
             message: challenge.previousFailureCount > 0 ? "That username or password didn’t work. Try again." : space.realm,

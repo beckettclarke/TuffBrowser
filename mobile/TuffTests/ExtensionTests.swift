@@ -480,6 +480,54 @@ final class ExtensionTests: XCTestCase {
         XCTAssertTrue(ExtensionPageRedirects().list(extensionID: id, dynamic: true).isEmpty)
     }
 
+    /// An extension changes what's Tuff's, and where pages come from; both go back when it's turned off.
+    func testSettingsAndProxies() async throws {
+        let page = try await page(permissions: ["privacy", "proxy", "webRequest", "webRequestAuthProvider"], hosts: ["<all_urls>"])
+        let id = try XCTUnwrap(manager.records.last?.id), port = try XCTUnwrap(server.url("/").port)
+        func run(_ script: String) async throws -> String? {
+            try await page.webView.callAsyncJavaScript("try { \(script) } catch (e) { return 'failed: ' + e.message }", contentWorld: .page) as? String
+        }
+        func title(of address: String) async throws -> String? {
+            let tab = browser.newTab(url: URL(string: address)!)
+            show(tab)
+            let began = Date()
+            while Date().timeIntervalSince(began) < 6, tab.webView.title?.isEmpty != false { try await Task.sleep(for: .milliseconds(50)) }
+            defer { browser.close(tab) }
+            return tab.webView.title
+        }
+        AppSettings.shared.fillPasswords = true
+        defer { AppSettings.shared.fillPasswords = true }
+        let first = try await run("const s = chrome.privacy.services.passwordSavingEnabled; await s.set({ value: false }); return (await s.get({})).levelOfControl")
+        XCTAssertEqual(first, "controlled_by_this_extension")
+        XCTAssertFalse(AppSettings.shared.fillPasswords)
+
+        // By a script, through Tuff's own relay.
+        let script = try await run("""
+            await chrome.proxy.settings.set({ value: { mode: 'pac_script', pacScript: { data: "function FindProxyForURL(url, host) { return host === 'nowhere.test' ? 'PROXY 127.0.0.1:\(port)' : 'DIRECT'; }" } } });
+            return (await chrome.proxy.settings.get({})).value.mode
+            """)
+        XCTAssertEqual(script, "pac_script")
+        let scripted = try await title(of: "http://nowhere.test/")
+        XCTAssertEqual(scripted, "Page")
+
+        // A server, whose password the extension knows.
+        let server = try await run("""
+            chrome.webRequest.onAuthRequired.addListener((details) => ({ authCredentials: details.isProxy ? { username: 'me', password: 'open' } : undefined }), { urls: ['<all_urls>'] }, ['blocking']);
+            await chrome.proxy.settings.set({ value: { mode: 'fixed_servers', rules: { singleProxy: { scheme: 'http', host: '127.0.0.1', port: \(port) } } } });
+            return 'set'
+            """)
+        XCTAssertEqual(server, "set")
+        let served = try await title(of: "http://elsewhere.test/")
+        XCTAssertEqual(served, "Page")
+        let locked = try await title(of: "http://locked.test/")
+        XCTAssertEqual(locked, "Page")
+
+        manager.setEnabled(false, id: id)
+        XCTAssertTrue(AppSettings.shared.fillPasswords)
+        let gone = try await title(of: "http://nowhere.test/")
+        XCTAssertNotEqual(gone, "Page")
+    }
+
     func testDownloads() async throws {
         let page = try await page(permissions: ["downloads"])
         let address = server.url("/file").absoluteString
@@ -655,13 +703,29 @@ final class TestServer {
         listener = try NWListener(using: .tcp)
         listener.newConnectionHandler = { connection in
             connection.start(queue: .main)
-            connection.receive(minimumIncompleteLength: 1, maximumLength: 65536) { _, _, _, _ in
+            Self.answer(connection)
+        }
+        listener.start(queue: .main)
+    }
+
+    /// As a proxy it's every site, `locked.test` with a password.
+    private static func answer(_ connection: NWConnection) {
+            connection.receive(minimumIncompleteLength: 1, maximumLength: 65536) { data, _, _, _ in
+                let request = String(decoding: data ?? Data(), as: UTF8.self)
+                if request.hasPrefix("CONNECT ") {
+                    let password = Data("me:open".utf8).base64EncodedString()
+                    if request.hasPrefix("CONNECT locked.test"), !request.contains(password) {
+                        let refusal = "HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm=\"Test\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                        connection.send(content: Data(refusal.utf8), completion: .contentProcessed { _ in connection.cancel() })
+                    } else {
+                        connection.send(content: Data("HTTP/1.1 200 Connected\r\n\r\n".utf8), completion: .contentProcessed { _ in answer(connection) })
+                    }
+                    return
+                }
                 let page = "<!doctype html><title>Page</title><meta name=viewport content='width=device-width'><p>Hello</p>"
                 let answer = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: \(page.utf8.count)\r\nConnection: close\r\n\r\n\(page)"
                 connection.send(content: Data(answer.utf8), completion: .contentProcessed { _ in connection.cancel() })
             }
-        }
-        listener.start(queue: .main)
     }
 
     func url(_ path: String) -> URL { URL(string: "http://127.0.0.1:\(listener.port!.rawValue)\(path)")! }

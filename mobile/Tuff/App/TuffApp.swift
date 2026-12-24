@@ -86,6 +86,7 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         cover = nil
         browser.archiveIdleTabs()
         Downloads.shared.enteringForeground()
+        ExtensionSettings.shared.enteringForeground()
     }
 }
 
