@@ -65,11 +65,20 @@ public sealed partial class CommandBar : Grid
         Visibility = Visibility.Visible;
         _window.DragAreaChanged();
         if (!isOpen) Views.Appear(_card);
-        _field.Focus(FocusState.Programmatic);
-        _field.SelectAll();
+        // The first one opens before the window has been drawn, when nothing can have the keyboard yet.
+        if (_field.IsLoaded) Take(); else _field.Loaded += TakeOnce;
         App.Core.Tell("search.prepare");
         _ = Typed(isOpening: true);
     }
+
+    private void Take()
+    {
+        if (Visibility == Visibility.Collapsed) return;
+        _field.Focus(FocusState.Programmatic);
+        _field.SelectAll();
+    }
+
+    private void TakeOnce(object sender, RoutedEventArgs e) { _field.Loaded -= TakeOnce; Take(); }
 
     public void Close()
     {
