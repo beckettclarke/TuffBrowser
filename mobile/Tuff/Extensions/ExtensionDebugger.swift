@@ -846,7 +846,7 @@ final class ExtensionDebugger {
         for _ in 0..<8 {
             let answer: [String: Any]
             do {
-                answer = try await script("E.\(kind)(a)", params, in: document, of: view, session: session) as? [String: Any] ?? [:]
+                answer = try await script("E.quietly(() => E.\(kind)(a))", params, in: document, of: view, session: session) as? [String: Any] ?? [:]
             } catch where !view.isLoading && session.documents[document.context] != nil {
                 throw error
             } catch {
@@ -897,7 +897,7 @@ final class ExtensionDebugger {
                     throw Failure.server("Argument should belong to the same JavaScript world as target object")
                 }
             }
-            return result(try await script("E.call((\(function)\n), a)", params, in: document, of: view, session: session))
+            return result(try await script("E.quietly(() => E.call((\(function)\n), a))", params, in: document, of: view, session: session))
         case "getProperties": return result(try await script("E.properties(a)", params, in: try await document(params, session), of: view, session: session))
         case "awaitPromise": return result(try await script("E.awaitPromise(a)", params, in: try await document(params, session), of: view, session: session))
         case "releaseObject":
@@ -928,15 +928,15 @@ final class ExtensionDebugger {
         // One expression, first of all, which needn't be let by the page's rules for scripts.
         let expression = source.replacing(/[\s;]+$/, with: "")
         do {
-            return try await script("E.evaluate(\(repl ? "async " : "")function () { return (\(expression)\n); }, a)", options, in: document, of: view, session: session) as? [String: Any] ?? [:]
+            return try await script("E.quietly(() => E.evaluate(\(repl ? "async " : "")function () { return (\(expression)\n); }, a))", options, in: document, of: view, session: session) as? [String: Any] ?? [:]
         } catch ScriptError.syntax {}
         // Then a script, for what its last line comes to.
         if repl, source.contains("await") {
             do {
-                return try await script("E.evaluate(async function () { \(source)\n }, a)", options, in: document, of: view, session: session) as? [String: Any] ?? [:]
+                return try await script("E.quietly(() => E.evaluate(async function () { \(source)\n }, a))", options, in: document, of: view, session: session) as? [String: Any] ?? [:]
             } catch ScriptError.syntax {}
         }
-        let answer = try await script("E.script(a.source, a.options)", ["source": source, "options": options], in: document, of: view, session: session) as? [String: Any] ?? [:]
+        let answer = try await script("E.quietly(() => E.script(a.source, a.options))", ["source": source, "options": options], in: document, of: view, session: session) as? [String: Any] ?? [:]
         guard answer["blocked"] as? Bool == true else { return answer }
         return await withCheckedContinuation { continuation in
             view.evaluateJavaScript(source, in: document.frame, in: .page) { result in
@@ -1090,7 +1090,7 @@ final class ExtensionDebugger {
     /// As large as the page's own pixels, whatever the view shows it at: extensions work out places on the page from it.
     private func screenshot(_ params: [String: Any], _ session: Session, _ view: WKWebView) async throws -> String {
         resetZoom(view)
-        let about = "({ x: scrollX, y: scrollY, width: innerWidth, height: innerHeight, scale: devicePixelRatio, fullWidth: document.documentElement.scrollWidth, fullHeight: document.documentElement.scrollHeight })"
+        let about = "E.quietly(() => ({ x: scrollX, y: scrollY, width: innerWidth, height: innerHeight, scale: devicePixelRatio, fullWidth: document.documentElement.scrollWidth, fullHeight: document.documentElement.scrollHeight }))"
         guard let page = try await script(about, in: nil, of: view, session: session) as? [String: NSNumber] else { throw Failure.server("Unable to capture screenshot") }
         func value(_ key: String) -> Double { page[key]?.doubleValue ?? 0 }
         let shown = CGRect(x: value("x"), y: value("y"), width: value("width"), height: value("height"))

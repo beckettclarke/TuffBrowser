@@ -453,10 +453,23 @@ final class ExtensionTests: XCTestCase {
 
         // Clicking, typing, and the keys that do things.
         try await check("await click(150, 115); await type('Hi yu'); await press('ArrowLeft'); await type('o'); return await value('who.value')", "Hi you")
+        // A field an extension clicks doesn't call up the phone's keyboard, which would move the page.
+        try await check("await click(5, 250); return await value('document.activeElement.localName')", "body")
+        XCTAssertTrue(tab.webView.becomeFirstResponder())
+        try await Task.sleep(for: .seconds(1.5))
+        var keyboards = 0
+        let watch = NotificationCenter.default.addObserver(forName: Notification.Name("UITextInputResponderDidChangeNotification"), object: nil, queue: nil) { _ in keyboards += 1 }
+        try await check("await click(150, 115); return await value('document.activeElement.id')", "who")
+        try await Task.sleep(for: .milliseconds(500))
+        NotificationCenter.default.removeObserver(watch)
+        XCTAssertEqual(keyboards, 0)
+        window.endEditing(true)
         try await check("await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 150, y: 116 }); await press('a', 2); await press('Backspace'); await send('Input.insertText', { text: 'Ada' }); return await value('who.value + \" \" + document.activeElement.id + \" \" + (log[0] === \"focus\") + moved')", "Ada who truetrue")
         try await check("await click(150, 115, 3); await type('Bo'); await value('log.length = 0'); await send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Enter', text: '\\r' }); return await value('log.join()')", "change,click 0,submit Bo")
         try await check("await value('log.length = 0'); await click(150, 165); return await value('log.join()')", "click 1,submit Bo")
         try await check("await click(200, 210); return Math.abs(await value('Number(range.value)') - 50) < 4", "1")
+        // Sent past its end twice, WebKit has a page think it's further down than it is.
+        try await check("for (let i = 0; i < 2; i++) { await value('scrollTo(0, 99999)'); await new Promise((r) => setTimeout(r, 400)); } const right = await value('scrollY <= document.documentElement.scrollHeight - innerHeight + 1'); await value('scrollTo(0, 0)'); return right", "1")
         try await check("await send('Input.dispatchMouseEvent', { type: 'mouseWheel', x: 200, y: 500, deltaX: 0, deltaY: 300 }); const y = await value('scrollY'); await value('scrollTo(0, 0)'); return y", "300")
         try await check("await click(150, 115); await click(5, 250); return await value('document.activeElement.localName')", "body")
         try await check("const { stream } = await send('Page.printToPDF', { transferMode: 'ReturnAsStream' }); return atob((await send('IO.read', { handle: stream, size: 4 })).data)", "%PDF")

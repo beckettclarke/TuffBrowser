@@ -17,6 +17,16 @@ enum DebuggerPage {
     private static let source = #"""
     (context) => {
       const E = { context };
+      /** Does something from a timer. Straight from a script of an app's, WebKit takes giving a field the keyboard for the user's
+          doing: the phone's keyboard comes up, and the page moves from under the next click. */
+      const timer = window.setTimeout.bind(window);
+      /** Sent past its end when it's there already, a page goes on believing it went (`scrollY`, where everything is) though the
+          view stayed: it's told where it is before anything's done by it. */
+      const inBounds = () => {
+        const root = document.scrollingElement, end = root ? Math.max(0, root.scrollHeight - innerHeight) : 0;
+        if (root && window === window.top && scrollY > end + 1) scrollTo({ left: scrollX, top: end, behavior: 'instant' });
+      };
+      E.quietly = (work) => new Promise((done, failed) => timer(() => { try { inBounds(); done(work()); } catch (error) { failed(error); } }, 0));
       const objects = new Map(), nodes = new Map(), numbers = new WeakMap(), groups = new Map();
       let nextObject = 1, nextNode = context * 1000000 + 1;
       const fail = (message) => { throw new ProtocolError(message); };
@@ -585,7 +595,11 @@ enum DebuggerPage {
       E.mouse = (a) => {
         const found = hit(a.x, a.y);
         // A button let go of elsewhere than it was pressed still ends there.
-        if (found.into !== undefined) return { into: found.into, x: found.x, y: found.y };
+        if (found.into !== undefined) {
+          // A frame of another site's gets the keyboard from the page around it.
+          if (a.type === 'mousePressed' && document.activeElement !== found.node) focus(found.node);
+          return { into: found.into, x: found.x, y: found.y };
+        }
         const node = found.node, at = { x: found.x, y: found.y }, name = a.button || 'none';
         const button = buttonNumber[name] === undefined ? 0 : buttonNumber[name], count = a.clickCount || 1;
         if (!node) return {};
