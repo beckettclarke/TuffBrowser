@@ -42,9 +42,18 @@ public sealed partial class App : Application, IXamlMetadataProvider
     private static DispatcherQueue s_queue = null!;
     private static SessionKeeper s_session = null!;
 
-    public static void OnUi(Action action) => s_queue.TryEnqueue(() => action());
+    public static void OnUi(Action action) => s_queue.TryEnqueue(() => Do(action));
     /// <summary>After everything that's waiting to be drawn.</summary>
-    public static void WhenIdle(Action action) => s_queue.TryEnqueue(DispatcherQueuePriority.Low, () => action());
+    public static void WhenIdle(Action action) => s_queue.TryEnqueue(DispatcherQueuePriority.Low, () => Do(action));
+
+    private static bool s_isQuitting;
+    /// <summary>What was still waiting when Tuff quits has nothing left to work on, and a mistake then would end it as a crash.</summary>
+    private static void Do(Action action)
+    {
+        if (s_isQuitting) return;
+        try { action(); }
+        catch (Exception e) { Log.Write($"Unhandled: {e}"); }
+    }
 
     protected override void OnLaunched(Microsoft.UI.Xaml.LaunchActivatedEventArgs args)
     {
@@ -123,6 +132,8 @@ public sealed partial class App : Application, IXamlMetadataProvider
     /// <summary>The last window has closed.</summary>
     public static void Quit()
     {
+        Log.Write("Quitting: the last window closed");
+        s_isQuitting = true;
         s_session.Save();
         Core.Tell("host.save");
         Core.Dispose();

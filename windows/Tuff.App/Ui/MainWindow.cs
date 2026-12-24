@@ -40,7 +40,7 @@ public sealed partial class MainWindow : Window
     private readonly PlainButton _showSidebar;
     private readonly FrameworkElement _empty;
     private Page? _fullScreen;
-    private bool _peeking, _refreshing;
+    private bool _peeking, _refreshing, _isClosed;
 
     public MainWindow(Browser browser)
     {
@@ -198,7 +198,7 @@ public sealed partial class MainWindow : Window
     /// <summary>Tells Windows which parts of the top of the window are buttons, not somewhere to drag it by.</summary>
     private void PlaceDragArea() => App.WhenIdle(() =>
     {
-        if (_root.XamlRoot is not { } root) return;
+        if (_isClosed || _root.XamlRoot is not { } root) return;
         var scale = root.RasterizationScale;
         var rects = new List<RectInt32>();
         void Add(FrameworkElement element)
@@ -275,6 +275,7 @@ public sealed partial class MainWindow : Window
         App.OnUi(() =>
         {
             _refreshing = false;
+            if (_isClosed) return;
             ApplyTheme();
             _sidebar.Refresh();
             _tabs.Refresh();
@@ -435,13 +436,14 @@ public sealed partial class MainWindow : Window
     {
         if (_mayClose || Question(App.Windows.Count == 1) is null) return;
         e.Cancel = true;
-        _ = AskToClose();
+        _ = AskToClose("its close button");
     }
 
     /// <summary>Closes this window, or all of them, once the user has agreed to what that stops.</summary>
-    public async Task AskToClose(bool quit = false)
+    public async Task AskToClose(string why, bool quit = false)
     {
         if (Question(quit || App.Windows.Count == 1) is { } question && (Prompts.Current is not null || !await Prompts.Present(question))) return;
+        Log.Write($"Closing {(quit ? "every window" : "a window")}: {why}");
         foreach (var window in quit ? App.Windows.ToList() : [this])
         {
             window._mayClose = true;
@@ -461,6 +463,7 @@ public sealed partial class MainWindow : Window
 
     private void WindowClosed()
     {
+        _isClosed = true;
         App.Windows.Remove(this);
         App.Shield.WindowClosing(this);
         App.Downloads.Began -= DownloadBegan;

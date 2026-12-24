@@ -27,8 +27,14 @@ public sealed partial class MainWindow
             case "newSpace": SpaceEditor.Show(this, browser.AddSpace()); break;
             case "newFolder": { var folder = browser.AddFolder(); App.WhenIdle(() => Rename(folder)); break; }
             case "openFile": if (await Pickers.Open(this) is { } file) browser.NewTab(new Uri(file).AbsoluteUri); break;
-            case "closeTab": if (tab is null) await AskToClose(); else browser.Close(tab); break;
-            case "closeWindow": await AskToClose(); break;
+            case "closeTab":
+                if (_bar.Visibility == Visibility.Visible) _bar.Close();
+                else if (tab is not null) browser.Close(tab);
+                // The Mac app stays open without a window. Here one press too many would quit Tuff.
+                else if (App.Windows.Count > 1) await AskToClose("closeTab with no tab");
+                else Toast("xmark", "No tab to close", "Close Window", () => Run("closeWindow"));
+                break;
+            case "closeWindow": await AskToClose(id); break;
             case "reopenTab": if (browser.ReopenClosedTab() is null) Toast("arrow.uturn.backward", "No closed tabs to reopen"); break;
             case "savePage": if (page?.Core is { } saved) await saved.ShowSaveAsUIAsync(); break;
             case "import": OpenSettings("import"); break;
@@ -95,7 +101,7 @@ public sealed partial class MainWindow
             case "extensions": OpenSettings("extensions"); break;
             case "about": OpenSettings("about"); break;
             case "taskManager": page?.Core?.OpenTaskManagerWindow(); break;
-            case "quit": await AskToClose(quit: true); break;
+            case "quit": await AskToClose(id, quit: true); break;
             default: Toast("info.circle", $"{Commands.Get(id).Title.TrimEnd('…')} isn’t in Tuff for Windows yet"); break;
         }
     }

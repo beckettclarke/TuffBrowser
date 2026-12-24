@@ -21,7 +21,7 @@ public static class Paths
     private static string Make(string path) { Directory.CreateDirectory(path); return path; }
 }
 
-/// <summary>Notes for finding out what went wrong: this run's, in the cache folder, and to the console in debug scripts.</summary>
+/// <summary>Notes for finding out what went wrong: this run's and the one before's, in the cache folder, and to the console in debug scripts.</summary>
 public static class Log
 {
     private static readonly object s_lock = new();
@@ -29,8 +29,12 @@ public static class Log
 
     private static StreamWriter? Open()
     {
-        try { return new StreamWriter(Paths.Log, append: false) { AutoFlush = true }; }
-        catch (IOException) { return null; }
+        try
+        {
+            if (File.Exists(Paths.Log)) File.Move(Paths.Log, Path.ChangeExtension(Paths.Log, ".last.log"), overwrite: true);
+            return new StreamWriter(Paths.Log, append: false) { AutoFlush = true };
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return null; }
     }
 
     public static void Write(string message)
