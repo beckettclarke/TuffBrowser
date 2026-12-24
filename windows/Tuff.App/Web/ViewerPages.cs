@@ -39,17 +39,40 @@ public static partial class ViewerPages
         if (name.Length == 0) name = uri.Host;
         if (!Path.HasExtension(name)) name += "." + type.Split('/')[^1].Replace("jpeg", "jpg").Replace("vnd.microsoft.icon", "ico").Replace("x-", "");
         var (html, css, js) = (Read(viewer + ".html"), Read("viewer.css"), Read("viewer.js"));
-        var icons = new JsonObject();
-        foreach (var symbol in Icons().Matches(html + js).SelectMany(m => m.Groups.Values.Skip(1)).Where(g => g.Success).Select(g => g.Value).Append("play").Distinct())
-            if (IconData.All.TryGetValue(symbol, out var shape)) icons[symbol] = new JsonArray(shape.Size, shape.Path);
+        var icons = Shapes(Icons().Matches(html + js).SelectMany(m => m.Groups.Values.Skip(1)).Where(g => g.Success).Select(g => g.Value).Append("play"));
         var file = new JsonObject { ["name"] = name, ["type"] = type, ["data"] = data is null ? null : Convert.ToBase64String(data), ["path"] = uri.IsFile ? uri.LocalPath : null };
         var kept = App.Settings.Current.Viewers;
-        // "</" would end the script.
-        static string Js(JsonNode node) => node.ToJsonString().Replace("</", "<\\/");
         return html.Replace("{{css}}", Colors(page.Window.Theme) + css).Replace("{{js}}", js)
             .Replace("{{title}}", System.Net.WebUtility.HtmlEncode(name)).Replace("{{nonce}}", Convert.ToBase64String(RandomNumberGenerator.GetBytes(16)))
             .Replace("{{data}}", $"const ICONS = {Js(icons)}, FILE = {Js(file)}, KEPT = {Js(new JsonObject { ["info"] = kept.ImageInfo, ["grid"] = kept.TransparencyGrid })};");
     }
+
+    // "</" would end the script.
+    private static string Js(JsonNode node) => node.ToJsonString().Replace("</", "<\\/");
+
+    private static JsonObject Shapes(IEnumerable<string> symbols)
+    {
+        var icons = new JsonObject();
+        foreach (var symbol in symbols.Distinct()) if (IconData.All.TryGetValue(symbol, out var shape)) icons[symbol] = new JsonArray(shape.Size, shape.Path);
+        return icons;
+    }
+
+    /// <summary>The page that draws on a picture (`PictureEditor`). It gets the picture by message.</summary>
+    public static string Editor(Theme theme)
+    {
+        var (html, css, js) = (Read("editor.html"), Read("viewer.css"), Read("viewer.js"));
+        var icons = Shapes(EditorIcons().Matches(html).Select(m => m.Groups[1].Value));
+        var accent = theme.Tint.Accent();
+        var look = $":root {{ color-scheme: {(theme.IsDark ? "dark" : "light")} !important; --line: {accent}; --onAccent: {(accent.Luminance > 0.45 ? "rgb(0 0 0 / .85)" : "#fff")}; }}\n";
+        return html.Replace("{{back}}", Back(theme).ToString()).Replace("{{css}}", Colors(theme) + css + look).Replace("{{js}}", js)
+            .Replace("{{nonce}}", Convert.ToBase64String(RandomNumberGenerator.GetBytes(16))).Replace("{{data}}", $"const ICONS = {Js(icons)};");
+    }
+
+    /// <summary>Behind the editor, on its page and its card.</summary>
+    public static Rgb Back(Theme theme) => theme.IsDark ? theme.Tint.Mix(new(0, 0, 0), 0.18).Mix(new(255, 255, 255), 0.05) : theme.Tint.Mix(new(255, 255, 255), 0.82);
+
+    [GeneratedRegex("""["']([a-z0-9]+(?:\.[a-z0-9]+)*)["']""")]
+    private static partial Regex EditorIcons();
 
     /// <summary>The Mac's PDFPalette: the window's tint, darker or paler.</summary>
     private static string Colors(Theme theme)
@@ -76,6 +99,10 @@ public static partial class ViewerPages
             case "copyText": PageMenu.Copy(Text("text")); break;
             case "copy": await CopyPicture(Convert.FromBase64String(Text("png"))); window.Toast("photo.on.rectangle", "Copied image"); break;
             case "gif": await SaveCopy(page, await Encode(Convert.FromBase64String(Text("png")), BitmapEncoder.GifEncoderId), Text("name")); break;
+            case "markup":
+                var decoded = Convert.FromBase64String(Text("png"));
+                window.EditPicture(new(decoded, 1, "Markup – " + Text("name"), Text("name"), Text("name")));
+                break;
             case "openApp": if (path is not null) await Windows.System.Launcher.LaunchFileAsync(await Windows.Storage.StorageFile.GetFileFromPathAsync(path), new() { DisplayApplicationPicker = true }); break;
             case "reveal": if (path is not null) Downloads.Reveal(path); break;
             case "lens": await SearchImage(page, url); break;

@@ -66,10 +66,10 @@ public static partial class Keyboard
         if (ctrl && alt) return false;
         if (window.Recorder is { } recorder) { recorder((ctrl ? "Ctrl+" : "") + (alt ? "Alt+" : "") + (shift ? "Shift+" : "") + name); return true; }
         if (!ctrl && !alt && window.FocusedPage?.Card is { Suggestions: { } list } card) return list.Key(name, card.CloseSuggestions);
-        if (name == "Escape" && !ctrl && !alt && !shift && window.Prompts.Current is null && window.Browser.ClearMarks()) return true;
+        if (name == "Escape" && !ctrl && !alt && !shift && window.Prompts.Current is null && window.Editor is null && window.Browser.ClearMarks()) return true;
         if (!ctrl && !alt && !(name[0] == 'F' && name.Length > 1) && name is not ("Escape" or "BrowserBack" or "BrowserForward")) return false;
         var keys = (ctrl ? "Ctrl+" : "") + (alt ? "Alt+" : "") + (shift ? "Shift+" : "") + name;
-        if (window.Prompts.Current is not null) return false;
+        if (window.Prompts.Current is not null || window.Editor is not null) return false;
         if ((window.PeekCommand(keys) ?? App.Shortcuts.Find(keys)) is not { } command) return false;
         if (isRepeat && command.Id is not ("nextTab" or "previousTab" or "zoomIn" or "zoomOut" or "findNext" or "findPrevious")) return true;
 

@@ -153,6 +153,7 @@ public static partial class DebugScript
                     ?? Buttons(window.Content).LastOrDefault(b => Name(b).StartsWith(rest, StringComparison.Ordinal));
                 if (button is null) Say("no such button"); else ((Microsoft.UI.Xaml.Automation.Provider.IInvokeProvider)new Microsoft.UI.Xaml.Automation.Peers.ButtonAutomationPeer(button)).Invoke();
                 break;
+            case "editor": Say(window.Editor is { } editor ? await editor.Run(rest) : "no editor"); break;
             case "shotarea": if (window.SelectedPage is { } shown) { var n = rest.Split(',').Select(double.Parse).ToArray(); await Screenshots.Take(shown, new Rect(n[0], n[1], n[2], n[3]), new Size(shown.Card.ActualWidth, shown.Card.ActualHeight)); } break;
             case "openbackup": if (SettingsWindow.Shown is { } page) await page.OpenBackup(Path.GetFullPath(rest)); break;
             case "backup" or "restore":

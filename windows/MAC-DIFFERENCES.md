@@ -19,7 +19,7 @@ Written 24 December 2026 from reading both apps' code, and since then the runnin
 - [ ] Translation inside the page or on the device. Windows only opens Google Translate in a new tab.
 - [ ] Page summary and "ask about this page". The button is there but disabled.
 - [ ] Speech to text
-- [ ] Screenshot editor. Windows takes the same three kinds of screenshot, but only copies and saves them.
+- [x] Screenshot editor. Windows takes the same three kinds of screenshot, but only copies and saves them.
 
 ### Downloads
 

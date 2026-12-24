@@ -242,7 +242,7 @@ public sealed partial class MainWindow : Window
             }
             catch (ArgumentException) { }  // Not in the window at the moment.
         }
-        if (Prompts.Visibility == Visibility.Visible || _bar.Visibility == Visibility.Visible) Add(_root);
+        if (Prompts.Visibility == Visibility.Visible || _bar.Visibility == Visibility.Visible || Editor is not null) Add(_root);
         else
         {
             var hasTop = _header.Visibility == Visibility.Visible;
@@ -438,9 +438,28 @@ public sealed partial class MainWindow : Window
     public Page? FocusedPage =>
         _root.XamlRoot is { } root && FocusManager.GetFocusedElement(root) is WebView2 view ? Browser.VisibleTabs.Select(t => t.Page).OfType<Page>().Append(Peeked).FirstOrDefault(p => p?.View == view) : null;
 
+    /// <summary>The picture being drawn on, over everything else.</summary>
+    public PictureEditor? Editor { get; private set; }
+
+    public void EditPicture(EditedPicture picture)
+    {
+        Editor?.Close();
+        Editor = new PictureEditor(this, picture);
+        _root.Children.Insert(_root.Children.IndexOf(_toasts), Editor);
+        PlaceDragArea();
+    }
+
+    public void PictureEditorClosed(PictureEditor editor)
+    {
+        _root.Children.Remove(editor);
+        if (Editor == editor) Editor = null;
+        PlaceDragArea();
+        FocusPage();
+    }
+
     public void FocusPage()
     {
-        if (_bar.Visibility == Visibility.Visible || Prompts.Visibility == Visibility.Visible) return;
+        if (_bar.Visibility == Visibility.Visible || Prompts.Visibility == Visibility.Visible || Editor is not null) return;
         FrontPage?.View.Focus(FocusState.Programmatic);
     }
 

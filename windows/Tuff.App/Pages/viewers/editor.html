@@ -1,0 +1,337 @@
+<!doctype html><html><head><meta charset="utf-8"><title>Markup</title>
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src blob: data:; style-src 'unsafe-inline'; script-src 'nonce-{{nonce}}'">
+<style>{{css}}
+html, body { background: {{back}}; }
+body { display: flex; flex-direction: column; }
+header, footer { display: flex; align-items: center; gap: 10px; flex: none; }
+header { height: 46px; padding: 0 8px; } footer { height: 52px; padding: 0 10px; }
+header > .side { flex: 1 1 0; min-width: 0; display: flex; align-items: center; gap: 8px; font-weight: 600; }
+header > .side span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+header > .side:last-child { justify-content: flex-end; }
+#tools { display: flex; align-items: center; gap: 2px; padding: 4px; border-radius: 18px; background: color-mix(in srgb, var(--ink) 7%, transparent); border: 1px solid color-mix(in srgb, var(--ink) 8%, transparent); }
+.tb { width: 30px; height: 28px; border-radius: 14px; display: grid; place-items: center; flex: none; color: color-mix(in srgb, var(--ink) 65%, transparent); transition: background .12s, color .12s; }
+.tb:hover { background: color-mix(in srgb, var(--ink) 10%, transparent); color: var(--ink); }
+.tb.on { background: color-mix(in srgb, var(--accent) 35%, transparent); color: var(--ink); }
+.tb:disabled { opacity: .4; pointer-events: none; }
+.tb u { border-radius: 50%; background: currentColor; }
+.sw { width: 24px; height: 28px; display: grid; place-items: center; flex: none; }
+.sw u { width: 21px; height: 21px; border-radius: 50%; padding: 3px; border: 1.5px solid transparent; transition: transform .12s; }
+.sw u::before { content: ''; display: block; width: 100%; height: 100%; border-radius: 50%; background: var(--c); box-shadow: inset 0 0 0 .5px color-mix(in srgb, var(--ink) 25%, transparent); }
+.sw.on u { border-color: var(--ink); } .sw:hover:not(.on) u { transform: scale(1.1); }
+#view { flex: 1; min-height: 0; overflow: hidden; margin: 0 12px; display: grid; place-items: center; }
+#view.long { overflow-y: auto; place-items: start center; border-radius: 10px; }
+#pic { position: relative; border-radius: 10px; overflow: hidden; cursor: crosshair; touch-action: none; }
+#pic::after { content: ''; position: absolute; inset: 0; border-radius: 10px; box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ink) 16%, transparent); pointer-events: none; }
+#pic canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+#pic > button { position: absolute; width: 24px; height: 22px; border-radius: 11px; background: rgb(0 0 0 / .78); color: #fff; border: 1px solid rgb(255 255 255 / .18); display: grid; place-items: center; transform: translate(-50%, -50%); z-index: 3; }
+#typing { position: absolute; z-index: 3; border: 1px dashed; border-radius: 4px; background: none; padding: 0 3px; margin: 0; outline: none; font-weight: 700; font-family: var(--font); text-shadow: 0 0 2px rgb(0 0 0 / .4); field-sizing: content; -webkit-user-select: text; user-select: text; }
+#typing::placeholder { color: inherit; opacity: .5; }
+#says { flex: 1; font-size: 12px; font-weight: 500; color: color-mix(in srgb, var(--ink) 50%, transparent); font-variant-numeric: tabular-nums; }
+.act { height: 32px; border-radius: 9px; padding: 0 6px 0 12px; display: flex; align-items: center; gap: 7px; font-weight: 600; background: color-mix(in srgb, var(--ink) 10%, transparent); }
+.act:hover { background: color-mix(in srgb, var(--ink) 15%, transparent); }
+.act.main { background: var(--accent); color: var(--onAccent); } .act.main:hover { background: color-mix(in srgb, var(--accent) 88%, var(--ink)); }
+.act kbd { font: 600 11px var(--font); padding: 3px 6px; border-radius: 6px; background: color-mix(in srgb, currentColor 13%, transparent); opacity: .85; }
+@media (max-width: 760px) { header > .side:first-child span { display: none; } header > .side { flex: 0 0 auto; } header { justify-content: space-between; } }
+</style></head><body>
+<header><div class="side"><i id="what" class="dim"></i><span id="heading"></span></div><div id="tools"></div><div class="side"><button class="ib" data-i="xmark" data-s="13" title="Close (Esc)" id="close"></button></div></header>
+<div id="view" class="scroll"><div id="pic"><canvas id="base"></canvas><canvas id="marks"></canvas><canvas id="over"></canvas></div></div>
+<footer><div id="says"></div>
+<button class="act" id="save"><i data-i="arrow.down.to.line" data-s="14"></i>Save to Downloads<kbd>Ctrl+S</kbd></button>
+<button class="act main" id="copy"><i data-i="doc.on.doc" data-s="14"></i>Copy<kbd>Enter</kbd></button></footer>
+<script nonce="{{nonce}}">{{data}}
+{{js}}
+// The Mac's ScreenshotEditor and AnnotationSelection. Points are the picture's own size on screen, from the top left.
+const TOOLS = [['select', 'cursorarrow', 'Select', 'v'], ['pen', 'pencil.tip', 'Pen', 'p'], ['highlighter', 'highlighter', 'Highlighter', 'h'], ['arrow', 'arrow.up.right', 'Arrow', 'a'], ['box', 'rectangle', 'Box', 'r'], ['text', 'textformat', 'Text', 't']];
+const COLOURS = ['#FF453B', '#FFCC00', '#33D666', '#0A85FF', '#B052DE', '#FFFFFF', '#141417'], WIDTHS = [2.5, 4.5, 8];
+const base = $('#base'), marks = $('#marks'), over = $('#over'), pic = $('#pic'), view = $('#view');
+let image, W, H, ps = 1, edit = {}, k = 1;                       // points across and down, pixels per point, points → screen
+let notes = [], past = [], future = [], pending = null, draft = null, typing = null, selected = null, over1 = null;
+let tool = 'arrow', colour = COLOURS[0], width = 4.5, crop = null, cropping = false, ids = 0;
+
+const copyOf = list => structuredClone(list), same = (a, b) => JSON.stringify(a) === JSON.stringify(b), byId = id => notes.find(n => n.id === id);
+const checkpoint = () => { past.push(copyOf(notes)); if (past.length > 200) past.shift(); future = []; };
+const begin = () => pending ??= copyOf(notes);
+function end() { if (!pending) return; const before = pending; pending = null; if (!same(before, notes)) { past.push(before); future = []; } }
+function change(id, how) { const n = byId(id); if (!n) return; begin(); how(n); end(); draw(); }
+function undo() { endTyping(); if (!past.length) return; future.push(copyOf(notes)); notes = past.pop(); if (!byId(selected)) selected = null; draw(); }
+function redo() { endTyping(); if (!future.length) return; past.push(copyOf(notes)); notes = future.pop(); if (!byId(selected)) selected = null; draw(); }
+function clearAll() { if (!notes.length) return; typing = null; $('#typing')?.remove(); checkpoint(); notes = []; selected = null; draw(); }
+function remove(id) { if (!byId(id)) return; checkpoint(); notes = notes.filter(n => n.id !== id); if (selected === id) selected = null; draw(); }
+
+// Drawing
+
+const fontSize = a => 10 + a.width * 3, font = a => `700 ${fontSize(a)}px ${getComputedStyle(document.body).fontFamily}`;
+const bright = hex => { const v = [1, 3, 5].map(i => parseInt(hex.substr(i, 2), 16) / 255); return .299 * v[0] + .587 * v[1] + .114 * v[2]; };
+function paint(c, a) {
+  const p = a.points; if (!p.length) return;
+  c.save(); c.lineCap = c.lineJoin = 'round'; c.strokeStyle = c.fillStyle = a.color; c.lineWidth = a.width;
+  // A soft dark halo, so a shape reads on light and dark pages alike.
+  const halo = () => { c.shadowColor = 'rgb(0 0 0 / .35)'; c.shadowBlur = 3 * c.getTransform().a; };
+  if (a.tool === 'pen' || a.tool === 'highlighter') {
+    c.beginPath(); c.moveTo(p[0].x, p[0].y);
+    // Smooth through the midpoints, so fast strokes don't look jagged.
+    for (let i = 1; i < p.length; i++) c.quadraticCurveTo(p[i - 1].x, p[i - 1].y, (p[i - 1].x + p[i].x) / 2, (p[i - 1].y + p[i].y) / 2);
+    c.lineTo(p.at(-1).x, p.at(-1).y);
+    if (a.tool === 'highlighter') { c.globalCompositeOperation = 'multiply'; c.globalAlpha = .42; c.lineWidth = a.width * 3.6; c.lineCap = 'butt'; }
+    c.stroke();
+  } else if (a.tool === 'arrow' && p.length > 1) {
+    const [s, e] = p, length = Math.hypot(e.x - s.x, e.y - s.y), t = Math.atan2(e.y - s.y, e.x - s.x);
+    if (length > .5) {
+      const head = Math.min(Math.max(a.width * 4.2, 12), length * .6), spread = Math.PI / 7, at = (by, turn) => [e.x - by * Math.cos(t + turn), e.y - by * Math.sin(t + turn)];
+      // One layer, so the halo is round the whole arrow and not between its parts.
+      const layer = new OffscreenCanvas(c.canvas.width, c.canvas.height), l = layer.getContext('2d');
+      l.setTransform(c.getTransform()); l.strokeStyle = l.fillStyle = a.color; l.lineCap = l.lineJoin = 'round';
+      l.lineWidth = a.width; l.beginPath(); l.moveTo(s.x, s.y); l.lineTo(...at(head * .7, 0)); l.stroke();
+      l.lineWidth = a.width * .6; l.beginPath(); l.moveTo(e.x, e.y); l.lineTo(...at(head, -spread)); l.lineTo(...at(head, spread)); l.closePath(); l.fill(); l.stroke();
+      halo(); c.setTransform(1, 0, 0, 1, 0, 0); c.drawImage(layer, 0, 0);
+    }
+  } else if (a.tool === 'box' && p.length > 1) {
+    const r = rect(p[0], p[1]); halo();
+    c.beginPath(); c.roundRect(r.x, r.y, r.w, r.h, Math.min(a.width * 1.6, r.w / 2, r.h / 2)); c.stroke();
+  } else if (a.tool === 'text' && a.text) {
+    c.font = font(a); c.textBaseline = 'top';
+    // A contrasting outline first, so white reads on a white page and black on a black one.
+    c.strokeStyle = bright(a.color) > .55 ? 'rgb(0 0 0 / .7)' : 'rgb(255 255 255 / .9)'; c.lineWidth = fontSize(a) * .16;
+    c.strokeText(a.text, p[0].x, p[0].y + fontSize(a) * .16); c.fillText(a.text, p[0].x, p[0].y + fontSize(a) * .16);
+  }
+  c.restore();
+}
+
+// Geometry
+
+const rect = (a, b) => ({ x: Math.min(a.x, b.x), y: Math.min(a.y, b.y), w: Math.abs(b.x - a.x), h: Math.abs(b.y - a.y) });
+const grown = (r, by) => ({ x: r.x - by, y: r.y - by, w: r.w + 2 * by, h: r.h + 2 * by }), has = (r, p) => p.x >= r.x && p.y >= r.y && p.x <= r.x + r.w && p.y <= r.y + r.h;
+const far = (a, b) => Math.hypot(a.x - b.x, a.y - b.y), clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const ruler = new OffscreenCanvas(1, 1).getContext('2d');
+function frame(a) {
+  if (a.tool === 'box') return rect(...a.points);
+  if (a.tool === 'text') { ruler.font = font(a); return { ...a.points[0], w: ruler.measureText(a.text || ' ').width, h: fontSize(a) * 1.33 }; }
+  const xs = a.points.map(p => p.x), ys = a.points.map(p => p.y), x = Math.min(...xs), y = Math.min(...ys);
+  return grown({ x, y, w: Math.max(...xs) - x, h: Math.max(...ys) - y }, a.tool === 'highlighter' ? a.width * 1.8 : a.width / 2);
+}
+const corners = r => [['nw', { x: r.x, y: r.y }], ['ne', { x: r.x + r.w, y: r.y }], ['sw', { x: r.x, y: r.y + r.h }], ['se', { x: r.x + r.w, y: r.y + r.h }]];
+const handles = a => a.tool === 'arrow' ? [['start', a.points[0]], ['end', a.points[1]]] : corners(frame(a));
+function off(p, a, b) { const dx = b.x - a.x, dy = b.y - a.y, l = dx * dx + dy * dy, t = l ? clamp(((p.x - a.x) * dx + (p.y - a.y) * dy) / l, 0, 1) : 0; return far(p, { x: a.x + t * dx, y: a.y + t * dy }); }
+function onStroke(a, p, reach) {
+  reach += a.tool === 'highlighter' ? a.width * 1.8 : a.width / 2;
+  if (a.tool === 'arrow') return off(p, ...a.points) <= reach + a.width;
+  if (a.tool === 'box') { const [nw, ne, sw, se] = corners(rect(...a.points)).map(c => c[1]); return [[nw, ne], [ne, se], [se, sw], [sw, nw]].some(s => off(p, ...s) <= reach); }
+  if (a.tool === 'text') return has(frame(a), p);
+  return a.points.some((q, i) => i && off(p, a.points[i - 1], q) <= reach);
+}
+/** Strokes win over the insides of boxes and text, so an arrow drawn inside a box can still be picked. */
+const hit = (p, reach) => notes.findLast(a => onStroke(a, p, reach)) ?? notes.findLast(a => (a.tool === 'box' || a.tool === 'text') && has(grown(frame(a), reach), p));
+const moved = (a, dx, dy) => ({ ...a, points: a.points.map(p => ({ x: p.x + dx, y: p.y + dy })) });
+function resized(from, handle, to) {
+  const a = structuredClone(from);
+  if (handle === 'start') { a.points[0] = to; return a; }
+  if (handle === 'end') { a.points[1] = to; return a; }
+  const r = frame(from), at = Object.fromEntries(corners(r)), fixed = at[{ nw: 'se', ne: 'sw', sw: 'ne', se: 'nw' }[handle]], moving = at[handle];
+  if (from.tool === 'box') a.points = [fixed, to];
+  else if (from.tool === 'text') {
+    // Text scales evenly, by however far the corner was pulled along the diagonal.
+    const before = far(moving, fixed), after = before ? Math.max(0, ((to.x - fixed.x) * (moving.x - fixed.x) + (to.y - fixed.y) * (moving.y - fixed.y)) / before) : 0;
+    a.width = (Math.max(fontSize(from) * clamp(before ? after / before : 1, .25, 8), 8) - 10) / 3;
+    const f = frame(a);
+    a.points = [{ x: fixed.x === r.x ? r.x : fixed.x - f.w, y: fixed.y === r.y ? r.y : fixed.y - f.h }];
+  } else {
+    // Never collapses a stroke to nothing (it may flip it, though).
+    const by = (now, was) => { if (Math.abs(was) <= .5) return 1; const s = now / was; return Math.abs(s) < .05 ? (s < 0 ? -.05 : .05) : s; };
+    const sx = by(to.x - fixed.x, moving.x - fixed.x), sy = by(to.y - fixed.y, moving.y - fixed.y);
+    a.points = from.points.map(p => ({ x: fixed.x + (p.x - fixed.x) * sx, y: fixed.y + (p.y - fixed.y) * sy }));
+  }
+  return a;
+}
+
+// Showing
+
+function layout() {
+  if (!image) return;
+  const w = view.clientWidth, h = view.clientHeight, fit = Math.min(w, W), long = H * fit / W > h * (edit.name ? 3 : 1.35);
+  view.classList.toggle('long', long);
+  k = long ? fit / W : Math.min(w / W, h / H, 1);
+  pic.style.width = W * k + 'px'; pic.style.height = H * k + 'px';
+  const dpr = devicePixelRatio, most = Math.min(1, 16000 / (H * k * dpr));
+  for (const c of [base, marks, over]) { c.width = Math.max(1, Math.round(W * k * dpr * most)); c.height = Math.max(1, Math.round(H * k * dpr * most)); }
+  const b = base.getContext('2d'); b.imageSmoothingQuality = 'high'; b.drawImage(image, 0, 0, base.width, base.height);
+  draw();
+}
+new ResizeObserver(layout).observe(view);
+let waiting = 0;
+const draw = () => waiting ||= requestAnimationFrame(() => { waiting = 0; drawNow(); });
+function drawNow() {
+  const s = base.width / W, c = marks.getContext('2d');
+  c.setTransform(1, 0, 0, 1, 0, 0); c.clearRect(0, 0, marks.width, marks.height);
+  // The highlighter multiplies with the picture, so it has to be drawn on it.
+  c.drawImage(base, 0, 0); c.setTransform(s, 0, 0, s, 0, 0);
+  for (const a of draft ? [...notes, draft] : notes) if (a.id !== typing) paint(c, a);
+  const o = over.getContext('2d'), z = s / k, accent = getComputedStyle(document.documentElement).getPropertyValue('--line');
+  o.setTransform(1, 0, 0, 1, 0, 0); o.clearRect(0, 0, over.width, over.height); o.setTransform(z, 0, 0, z, 0, 0);
+  const box = r => { o.beginPath(); o.roundRect(r.x * k - 3, r.y * k - 3, r.w * k + 6, r.h * k + 6, 4); o.stroke(); };
+  if (crop) {
+    const r = { x: crop.x * k, y: crop.y * k, w: crop.w * k, h: crop.h * k };
+    o.fillStyle = `rgb(0 0 0 / ${cropping ? .55 : .7})`; o.beginPath(); o.rect(0, 0, W * k, H * k); o.rect(r.x, r.y, r.w, r.h); o.fill('evenodd');
+    if (cropping) {
+      o.strokeStyle = 'rgb(255 255 255 / .35)'; o.lineWidth = .5; o.beginPath();
+      for (const i of [1, 2]) { o.moveTo(r.x + r.w * i / 3, r.y); o.lineTo(r.x + r.w * i / 3, r.y + r.h); o.moveTo(r.x, r.y + r.h * i / 3); o.lineTo(r.x + r.w, r.y + r.h * i / 3); }
+      o.stroke(); o.strokeStyle = '#fff'; o.lineWidth = 1.5; o.strokeRect(r.x + .75, r.y + .75, r.w - 1.5, r.h - 1.5);
+      o.fillStyle = '#fff'; o.strokeStyle = 'rgb(0 0 0 / .35)'; o.lineWidth = .5;
+      for (const [, p] of corners(r)) { o.beginPath(); o.roundRect(p.x - 5, p.y - 5, 10, 10, 2); o.fill(); o.stroke(); }
+    }
+  }
+  $('#pic > button')?.remove();
+  const now = !cropping && byId(selected), under = !cropping && tool === 'select' && over1 !== selected && byId(over1);
+  o.strokeStyle = accent;
+  if (under) { o.globalAlpha = .55; o.lineWidth = 1; box(frame(under)); o.globalAlpha = 1; }
+  if (now && now.id !== typing) {
+    o.setLineDash(now.tool === 'arrow' ? [4, 3] : [5, 3]); o.lineWidth = now.tool === 'arrow' ? 1 : 1.25;
+    if (now.tool === 'arrow') { o.beginPath(); o.moveTo(now.points[0].x * k, now.points[0].y * k); o.lineTo(now.points[1].x * k, now.points[1].y * k); o.stroke(); } else box(frame(now));
+    o.setLineDash([]); o.fillStyle = '#fff'; o.lineWidth = 2;
+    for (const [, p] of handles(now)) { o.beginPath(); o.arc(p.x * k, p.y * k, 4, 0, 7); o.fill(); o.stroke(); }
+    const r = frame(now), b = document.createElement('button');
+    b.title = 'Delete (Del)'; b.append(icon('trash', 13)); b.onpointerdown = e => e.stopPropagation(); b.onclick = () => remove(now.id);
+    b.style.left = clamp((r.x + r.w) * k, 14, W * k - 14) + 'px'; b.style.top = (r.y * k < 24 ? Math.min((r.y + r.h) * k + 20, H * k - 13) : r.y * k - 20) + 'px';
+    pic.append(b);
+  }
+  toolbar();
+}
+const cut = () => { if (!crop) return null; const x = Math.floor(crop.x * ps), y = Math.floor(crop.y * ps); return { x, y, w: Math.min(image.width, Math.ceil((crop.x + crop.w) * ps)) - x, h: Math.min(image.height, Math.ceil((crop.y + crop.h) * ps)) - y }; };
+let shape = '';
+function toolbar() {
+  const now = JSON.stringify([tool, colour, width, cropping, !!crop, past.length > 0, future.length > 0, notes.length > 0, cut()]);
+  if (now === shape) return;
+  shape = now;
+  const bar = $('#tools'), b = (on, title, inside, run, off) => { const e = document.createElement('button'); e.className = 'tb' + (on ? ' on' : ''); e.title = title; e.setAttribute('aria-label', title); e.disabled = !!off; e.append(typeof inside === 'string' ? icon(inside, 16) : inside); e.onclick = run; return e; };
+  const line = () => { const e = document.createElement('div'); e.className = 'sep'; return e; };
+  bar.replaceChildren(b(cropping, 'Crop (C)', 'crop', toggleCrop), ...(crop ? [b(false, 'Undo Crop', 'arrow.counterclockwise', () => { crop = null; cropping = false; draw(); })] : []), line(),
+    ...TOOLS.map(([id, symbol, title, key]) => b(!cropping && tool === id, `${title} (${key.toUpperCase()})`, symbol, () => use(id))), line(),
+    ...COLOURS.map((c, i) => { const e = document.createElement('button'), u = document.createElement('u'); e.className = 'sw' + (c === colour ? ' on' : ''); e.style.setProperty('--c', c); e.setAttribute('aria-label', ['Red', 'Yellow', 'Green', 'Blue', 'Purple', 'White', 'Black'][i]); e.append(u); e.onclick = () => recolour(c); return e; }), line(),
+    ...WIDTHS.map(w => { const u = document.createElement('u'); u.style.width = u.style.height = w + 1.5 + 'px'; return b(w === width, 'Stroke Width', u, () => { width = w; if (selected) change(selected, n => n.width = w); draw(); }); }), line(),
+    b(false, 'Undo (Ctrl+Z)', 'arrow.uturn.backward', undo, !past.length), b(false, 'Redo (Ctrl+Shift+Z)', 'arrow.uturn.forward', redo, !future.length), b(false, 'Clear Markup', 'trash', clearAll, !notes.length));
+  const c = cut();
+  $('#says').textContent = (c ? `${c.w} × ${c.h} px · cropped from ${image.width} × ${image.height}` : `${image.width} × ${image.height} px`) + (edit.trimmed ? ` · Trimmed to the first ${edit.trimmed} points` : '');
+}
+function use(id) { endTyping(); cropping = false; tool = id; if (id !== 'select') selected = null; draw(); }
+function toggleCrop() { endTyping(); selected = null; cropping = !cropping; draw(); }
+function recolour(c) { colour = c; if (typing) { byId(typing).color = c; const t = $('#typing'); t.style.color = c; t.focus(); } if (selected) change(selected, n => n.color = c); draw(); }
+
+// The pointer
+
+const at = e => { const r = pic.getBoundingClientRect(); return { x: (e.clientX - r.left) / k, y: (e.clientY - r.top) / k }; };
+const inside = p => ({ x: clamp(p.x, 0, W), y: clamp(p.y, 0, H) });
+const grip = p => { const a = byId(selected); return a && handles(a).find(([, h]) => far(h, p) * k <= 9)?.[0]; };
+let drag = null, clicked = 0;
+pic.addEventListener('pointerdown', e => {
+  if (e.button || e.target.id === 'typing' || !image) return;
+  e.preventDefault(); pic.setPointerCapture(e.pointerId);
+  const p = at(e);
+  if (cropping) {
+    const corner = crop && corners(crop).find(([, c]) => far(c, p) * k <= 10);
+    if (corner) { const c = Object.fromEntries(corners(crop)); drag = { crop: 'corner', fixed: c[{ nw: 'se', ne: 'sw', sw: 'ne', se: 'nw' }[corner[0]]] }; }
+    else if (crop && has(crop, p)) drag = { crop: 'move', from: crop, p }; else drag = { crop: 'corner', fixed: inside(p) };
+    return;
+  }
+  const wasTyping = !!typing;
+  endTyping();
+  if (tool === 'select') {
+    const handle = grip(p), a = handle ? byId(selected) : hit(p, 5 / k);
+    selected = a?.id ?? null;
+    if (a) { colour = a.color; width = WIDTHS.reduce((x, y) => Math.abs(y - a.width) < Math.abs(x - a.width) ? y : x); begin(); }
+    drag = { a: a && structuredClone(a), handle, p }; over1 = null; draw(); return;
+  }
+  if (tool === 'text') { if (!wasTyping) drag = { text: true }; return; }
+  draft = { id: ++ids, tool, color: colour, width, points: tool === 'arrow' || tool === 'box' ? [p, p] : [p], text: '' };
+  drag = {}; draw();
+});
+pic.addEventListener('pointermove', e => {
+  const p = at(e);
+  if (!drag) {
+    let look = tool === 'text' ? 'text' : 'crosshair';
+    if (!cropping && tool === 'select') { const g = grip(p), was = over1; over1 = g ? null : hit(p, 5 / k)?.id ?? null; if (was !== over1) draw(); look = g ? { start: 'grab', end: 'grab', nw: 'nwse-resize', se: 'nwse-resize', ne: 'nesw-resize', sw: 'nesw-resize' }[g] : over1 ? 'grab' : 'default'; }
+    pic.style.cursor = look; return;
+  }
+  if (drag.crop === 'corner') crop = rect(drag.fixed, inside(p));
+  else if (drag.crop) crop = { ...drag.from, x: clamp(drag.from.x + p.x - drag.p.x, 0, W - drag.from.w), y: clamp(drag.from.y + p.y - drag.p.y, 0, H - drag.from.h) };
+  else if (drag.a) { drag.far ||= far(p, drag.p) * k > 2; notes[notes.findIndex(n => n.id === drag.a.id)] = drag.handle ? resized(drag.a, drag.handle, p) : moved(drag.a, p.x - drag.p.x, p.y - drag.p.y); if (!drag.handle) pic.style.cursor = 'grabbing'; }
+  else if (draft) { if (draft.points.length === 2 && (tool === 'arrow' || tool === 'box')) draft.points = [draft.points[0], p]; else for (const q of e.getCoalescedEvents?.() ?? [e]) draft.points.push(at(q)); }
+  draw();
+});
+function up(e) {
+  if (!drag) return;
+  const was = drag, p = at(e); drag = null;
+  if (was.crop) { if (crop && (crop.w * ps < 4 || crop.h * ps < 4)) crop = null; draw(); return; }
+  if (was.text) {
+    const a = { id: ++ids, tool: 'text', color: colour, width, points: [{ x: p.x, y: p.y - (10 + width * 3) * .6 }], text: '' };
+    checkpoint(); notes.push(a); type(a.id); return;
+  }
+  if (draft) {
+    const a = draft; draft = null;
+    // A click without a drag: a dot for the pen, nothing for shapes.
+    if (a.tool === 'arrow' || a.tool === 'box' ? far(...a.points) > 3 : true) { if (a.points.length === 1) a.points.push(a.points[0]); checkpoint(); notes.push(a); }
+    draw(); return;
+  }
+  end(); draw();
+  const twice = performance.now() - clicked < 400; clicked = performance.now();
+  if (was.a?.tool === 'text' && !was.handle && !was.far && twice) { begin(); selected = null; type(was.a.id); }
+}
+pic.addEventListener('pointerup', up); pic.addEventListener('pointercancel', up);
+
+function type(id) {
+  typing = id;
+  const a = byId(id), t = document.createElement('input');
+  t.id = 'typing'; t.value = a.text; t.placeholder = 'Type…'; t.spellcheck = false;
+  t.style.cssText = `color:${a.color};border-color:${a.color};font-size:${fontSize(a) * k}px;left:${a.points[0].x * k - 4}px;top:${a.points[0].y * k - 1}px;min-width:${60 * k}px`;
+  t.oninput = () => a.text = t.value;
+  t.onkeydown = e => { e.stopPropagation(); if (e.key === 'Enter' || e.key === 'Escape') { e.preventDefault(); endTyping(); } else if (e.ctrlKey && e.key.toLowerCase() === 's') { e.preventDefault(); give('save'); } };
+  t.onpointerdown = e => e.stopPropagation();
+  pic.append(t); draw(); t.focus();
+}
+function endTyping() {
+  if (!typing) return;
+  const id = typing; typing = null; $('#typing')?.remove();
+  if (!byId(id)?.text.trim()) notes = notes.filter(n => n.id !== id);
+  if (pending) end(); else if (past.length && same(past.at(-1), notes)) past.pop();
+  draw();
+}
+
+// What comes out: the picture with its marks, at full size, cropped last so marks running off the edge are cut, not squashed.
+async function rendered() {
+  const c = new OffscreenCanvas(image.width, image.height), t = c.getContext('2d');
+  t.drawImage(image, 0, 0); t.setTransform(ps, 0, 0, ps, 0, 0);
+  for (const a of notes) paint(t, a);
+  const part = cut();
+  if (!part) return toBase64(await c.convertToBlob({ type: 'image/png' }));
+  const o = new OffscreenCanvas(part.w, part.h); o.getContext('2d').drawImage(c, -part.x, -part.y);
+  return toBase64(await o.convertToBlob({ type: 'image/png' }));
+}
+let giving = false;
+async function give(how) {
+  if (giving || !image) return;
+  giving = true; endTyping(); selected = null;
+  try { tell(how, { png: await rendered() }); } catch { toast('exclamationmark.triangle', 'Couldn’t make the picture'); } finally { giving = false; }
+}
+const close = () => tell('close');
+$('#close').onclick = close; $('#save').onclick = () => give('save'); $('#copy').onclick = () => give('copy');
+addEventListener('keydown', e => {
+  const key = e.key.length === 1 ? e.key.toLowerCase() : e.key, by = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[key];
+  // Enter and Space press a button reached with Tab.
+  if ((key === 'Enter' || key === ' ') && document.activeElement?.matches('button:focus-visible')) return;
+  if (e.ctrlKey) { if (key === 'c') give('copy'); else if (key === 's') give('save'); else if (key === 'z') e.shiftKey ? redo() : undo(); else if (key === 'y') redo(); else return; }
+  else if (key === 'Escape') { if (cropping) toggleCrop(); else if (selected) { selected = null; draw(); } else close(); }
+  else if (key === 'Enter') { if (cropping) toggleCrop(); else give('copy'); }
+  else if ((key === 'Delete' || key === 'Backspace') && selected) remove(selected);
+  else if (by && selected) { const n = e.shiftKey ? 10 : 1; change(selected, a => a.points = moved(a, by[0] * n, by[1] * n).points); }
+  else if (key === 'c') toggleCrop();
+  else { const t = TOOLS.find(t => t[3] === key); if (!t) return; use(t[0]); }
+  e.preventDefault();
+});
+heard.edit = async what => {
+  edit = what;
+  image = await createImageBitmap(new Blob([fromBase64(what.png)]));
+  what.png = null; ps = what.scale; W = image.width / ps; H = image.height / ps;
+  $('#what').append(icon(what.name ? 'pencil.tip.crop.circle' : 'camera.fill', 15)); $('#heading').textContent = what.heading;
+  layout();
+};
+dress(document);
+tell('ready');
+</script></body></html>

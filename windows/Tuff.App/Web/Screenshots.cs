@@ -4,29 +4,34 @@ using Microsoft.UI.Input;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Tuff.Model;
-using Windows.ApplicationModel.DataTransfer;
 using Windows.Foundation;
 using Windows.Graphics.Imaging;
 using Windows.Storage.Streams;
 
 namespace Tuff;
 
-/// <summary>Pictures of a page: all of it, what's on screen, or a part the user drags over. Each is copied, and saved in Downloads.</summary>
+/// <summary>Pictures of a page: all of it, what's on screen, or a part the user drags over. Each opens in the editor (`PictureEditor`).</summary>
 public static class Screenshots
 {
+    /// <summary>The tallest picture of a whole page, in points, like the Mac's.</summary>
+    private const int Tallest = 12_000;
+
     public static async Task Take(Page page, bool isWhole)
     {
-        if (await Picture(page, isWhole) is { } png) await Keep(page, png);
+        if (await Picture(page, isWhole) is not { } made) return;
+        Edit(page, made.Png, made.Scale, isWhole ? "Full Page Screenshot" : "Visible Screenshot", made.IsTrimmed ? Tallest : null);
     }
+
+    private static void Edit(Page page, byte[] png, double scale, string heading, int? trimmed = null) => page.Window.EditPicture(new(png, scale, heading, null, page.Tab.DisplayTitle, trimmed));
 
     public static void PickArea(Page page) => page.Card.Children.Add(new AreaPicker(page, (area, of) => Take(page, area, of)));
 
     /// <summary>`area` of a page that's shown `of` this size.</summary>
     public static async Task Take(Page page, Rect area, Size of)
     {
-        if (await Picture(page, isWhole: false) is not { } png) return;
+        if (await Picture(page, isWhole: false) is not { } made) return;
         using var from = new InMemoryRandomAccessStream();
-        await from.WriteAsync(png.AsBuffer());
+        await from.WriteAsync(made.Png.AsBuffer());
         var decoder = await BitmapDecoder.CreateAsync(from);
         // The picture is in the screen's own pixels.
         var scale = decoder.PixelWidth / of.Width;
@@ -40,34 +45,31 @@ public static class Screenshots
         to.Seek(0);
         var cut = new byte[to.Size];
         await to.AsStreamForRead().ReadExactlyAsync(cut);
-        await Keep(page, cut);
+        Edit(page, cut, scale, "Area Screenshot");
     }
 
-    private static async Task<byte[]?> Picture(Page page, bool isWhole)
+    /// <summary>A picture of the page, and how many of its pixels go in a point.</summary>
+    private static async Task<(byte[] Png, double Scale, bool IsTrimmed)?> Picture(Page page, bool isWhole)
     {
-        var answer = await page.Devtools("Page.captureScreenshot", isWhole ? """{"format":"png","captureBeyondViewport":true}""" : """{"format":"png"}""");
-        if (answer is not null && JsonNode.Parse(answer)?["data"]?.GetValue<string>() is { } data) return Convert.FromBase64String(data);
-        page.Window.Toast("exclamationmark.triangle", "This page can’t be captured");
-        return null;
-    }
-
-    private static async Task Keep(Page page, byte[] png)
-    {
-        var name = string.Concat($"{page.Tab.DisplayTitle} {DateTime.Now:yyyy-MM-dd HH.mm}".Split(Path.GetInvalidFileNameChars()));
-        var file = Downloads.Free(Path.Combine(Downloads.Folder, (name.Length > 100 ? name[..100] : name) + ".png"));
-        await File.WriteAllBytesAsync(file, png);
-        var isCopied = true;
-        try
+        var (ask, scale, isTrimmed) = ("""{"format":"png"}""", page.Card.XamlRoot?.RasterizationScale ?? 1, false);
+        if (isWhole && await page.Devtools("Page.getLayoutMetrics") is { } metrics && JsonNode.Parse(metrics)?["cssContentSize"] is { } size)
         {
-            var picture = new InMemoryRandomAccessStream();
-            await picture.WriteAsync(png.AsBuffer());
-            var data = new DataPackage();
-            data.SetBitmap(RandomAccessStreamReference.CreateFromStream(picture));
-            Clipboard.SetContent(data);
+            // The page's own pixels: the zoom is in `ratio`.
+            var (width, height) = (size["width"]!.GetValue<double>(), size["height"]!.GetValue<double>());
+            var ratio = (await page.Run("devicePixelRatio"))?.GetValue<double>() ?? scale;
+            (isTrimmed, height) = (height * ratio / scale > Tallest, Math.Min(height, Tallest * scale / ratio));
+            // As sharp as the screen, unless that would make an enormous picture, or one too tall for the browser to draw.
+            var less = Math.Min(1, Math.Min(16_000 / (height * ratio), Math.Sqrt(60_000_000 / (width * height * ratio * ratio))));
+            scale *= less;
+            ask = new JsonObject
+            {
+                ["format"] = "png", ["captureBeyondViewport"] = true, ["clip"] = new JsonObject { ["x"] = 0, ["y"] = 0, ["width"] = width, ["height"] = height, ["scale"] = less },
+            }.ToJsonString();
         }
-        // Another program has the clipboard open.
-        catch (Exception e) { Log.Write($"Screenshot: {e.Message}"); isCopied = false; }
-        page.Window.Toast("camera", isCopied ? "Screenshot copied and saved" : "Screenshot saved", "Show", () => Downloads.Reveal(file));
+        var answer = await page.Devtools("Page.captureScreenshot", ask);
+        if (answer is not null && JsonNode.Parse(answer)?["data"]?.GetValue<string>() is { } data) return (Convert.FromBase64String(data), scale, isTrimmed);
+        page.Window.Toast("exclamationmark.triangle", "Couldn’t capture the page");
+        return null;
     }
 
     /// <summary>Dims the page until a part of it is dragged over.</summary>
