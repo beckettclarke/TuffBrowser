@@ -250,11 +250,13 @@ final class TabSwitcherController: UIViewController {
                                  size: pageSize, scale: scale, radius: 22 / scale, header: 0)
     }
 
+    private var tabsButtonX: CGFloat { BarRow.tabsCentre(in: view.bounds.width, swapped: browser.settings.barSwapped) }
+
     /// One of the tabs button's pictures, the first or second (`TabsButton` draws them there). Those
     /// further back start from behind the second.
     private func picture(_ rank: Int) -> TabCard.Placement {
         let front = rank == 0, scale = TabsButton.picture.width / pageSize.width
-        return TabCard.Placement(center: CGPoint(x: 52 + (front ? 6 : -6), y: barTop + BarMetrics.height / 2 + (front ? -1 : 2)),
+        return TabCard.Placement(center: CGPoint(x: tabsButtonX + (front ? 6 : -6), y: barTop + BarMetrics.height / 2 + (front ? -1 : 2)),
                                  size: CGSize(width: pageSize.width, height: TabsButton.picture.height / scale), scale: scale,
                                  angle: (front ? 9 : -9) * .pi / 180, radius: 5 / scale, header: 0, alpha: rank < 2 ? 1 : 0)
     }
@@ -283,7 +285,7 @@ final class TabSwitcherController: UIViewController {
         placeShelf()
         placeEmptyLabel()
         pictures.bounds.size = CGSize(width: 60, height: BarMetrics.height)
-        pictures.center = CGPoint(x: 52, y: row.midY)
+        pictures.center = CGPoint(x: tabsButtonX, y: row.midY)
         blank.bounds.size = pictures.bounds.size
         blank.center = pictures.center
     }

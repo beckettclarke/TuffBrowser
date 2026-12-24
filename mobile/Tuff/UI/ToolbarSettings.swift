@@ -18,6 +18,7 @@ struct ToolbarSettings: View {
             Section("Buttons") {
                 ActionPicker(title: "Left of +", selection: $settings.barLeft)
                 ActionPicker(title: "Right of +", selection: $settings.barRight)
+                Toggle("Tabs on the Right", isOn: $settings.barSwapped)
             }
             Section {
                 Picker("When You Scroll", selection: $settings.barScrolling) {

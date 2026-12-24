@@ -35,6 +35,8 @@ final class AppSettings {
         var accent = Accent.standard
         var barStyle = BarStyle.glass
         var barScrolling = BarScrolling.tuck
+        /// The tabs button is on the right and the page menu on the left.
+        var barSwapped = false
         /// The user's own buttons, on either side of the bar's +.
         var barLeft: PageAction?
         var barRight: PageAction?

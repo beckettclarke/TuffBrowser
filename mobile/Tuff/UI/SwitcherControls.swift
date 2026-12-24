@@ -39,17 +39,10 @@ struct SwitcherControls: View {
     }
 
     private var buttons: some View {
-        HStack(spacing: 0) {
-            Menu {
-                MoreMenuItems()
-            } label: {
-                Image(systemName: "ellipsis")
-                    .font(.system(size: 17, weight: .semibold))
-                    .frame(width: 40, height: 40)
-                    .barControl(in: Circle())
-            }
-            .accessibilityLabel("More")
-            .frame(maxWidth: .infinity, alignment: .leading)
+        let swapped = browser.settings.barSwapped
+        return HStack(spacing: 0) {
+            Group { if swapped { back } else { more } }
+                .frame(maxWidth: .infinity, alignment: .leading)
             Button {
                 Haptics.tap()
                 browser.searchFromTabs()
@@ -60,21 +53,38 @@ struct SwitcherControls: View {
                     .barControl(in: Capsule())
             }
             .accessibilityLabel("New Tab")
-            Button {
-                Haptics.tap()
-                browser.hideTabs()
-            } label: {
-                Image(systemName: "chevron.down")
-                    .font(.system(size: 17, weight: .semibold))
-                    .frame(width: 40, height: 40)
-                    .barControl(in: Circle())
-            }
-            .accessibilityLabel("Back to Page")
-            .frame(maxWidth: .infinity, alignment: .trailing)
+            Group { if swapped { more } else { back } }
+                .frame(maxWidth: .infinity, alignment: .trailing)
         }
         .buttonStyle(PressScale())
-        .padding(.horizontal, 22)
+        .padding(.horizontal, BarRow.margin)
         .frame(height: BarMetrics.height)
+    }
+
+    private var more: some View {
+        Menu {
+            MoreMenuItems()
+        } label: {
+            Image(systemName: "ellipsis")
+                .font(.system(size: 17, weight: .semibold))
+                .frame(width: 40, height: 40)
+                .barControl(in: Circle())
+        }
+        .accessibilityLabel("More")
+    }
+
+    /// Where the bar's ^ is.
+    private var back: some View {
+        Button {
+            Haptics.tap()
+            browser.hideTabs()
+        } label: {
+            Image(systemName: "chevron.down")
+                .font(.system(size: 17, weight: .semibold))
+                .frame(width: 40, height: 40)
+                .barControl(in: Circle())
+        }
+        .accessibilityLabel("Back to Page")
     }
 }
 

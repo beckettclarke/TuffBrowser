@@ -446,7 +446,7 @@ final class BarPanelController: UIViewController {
             if fromEdge > BarRow.margin + BarRow.outerWidth, let action = onLeft ? settings.barLeft : settings.barRight {
                 caught = .slot(action)
             } else {
-                caught = onLeft ? .tabs : .menu
+                caught = onLeft != settings.barSwapped ? .tabs : .menu
             }
         }
         return true

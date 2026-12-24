@@ -243,10 +243,7 @@ struct BarRow: View {
     var body: some View {
         HStack(spacing: 0) {
             side {
-                Group {
-                    if tabsSlot { TabsButton() } else { Color.clear }
-                }
-                .frame(width: Self.outerWidth)
+                if swapped { MenuButton() } else { tabs }
                 slot(browser.settings.barLeft)
             }
             if plusSlot {
@@ -256,11 +253,26 @@ struct BarRow: View {
             }
             side {
                 slot(browser.settings.barRight)
-                MenuButton().frame(width: Self.outerWidth)
+                if swapped { tabs } else { MenuButton() }
             }
         }
         .padding(.horizontal, Self.margin)
         .frame(height: BarMetrics.height)
+    }
+
+    private var swapped: Bool { browser.settings.barSwapped }
+
+    private var tabs: some View {
+        Group {
+            if tabsSlot { TabsButton() } else { Color.clear }
+        }
+        .frame(width: Self.outerWidth)
+    }
+
+    /// The middle of the tabs button, in a bar this wide.
+    static func tabsCentre(in width: CGFloat, swapped: Bool) -> CGFloat {
+        let x = margin + outerWidth / 2
+        return swapped ? width - x : x
     }
 
     static let margin: CGFloat = 22
@@ -479,7 +491,7 @@ private struct MenuButton: View {
         .buttonStyle(PressScale())
         .disabled(!enabled)
         .opacity(enabled ? 1 : 0.4)
-        .frame(width: 60, alignment: .trailing)
+        .frame(width: BarRow.outerWidth, alignment: browser.settings.barSwapped ? .leading : .trailing)
         .accessibilityLabel("Page Menu")
     }
 }
