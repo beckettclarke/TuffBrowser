@@ -99,6 +99,11 @@
   - `webNavigation`'s events for pages changing their own address, and for tabs pages open, are worked out by `ExtensionNavigation`.
   - In Swift regexes over extensions' code use `.wordBoundaryKind(.simple)`: by default `\b` finds no boundary in `self.onfetch`.
   - A test that awaits a call which never answers hangs `make mobile-test`; so does evaluating JavaScript in an extension's page that spins.
+- **Customization** (Settings → Appearance; `AppSettings.Values`): what can go on the bar, be a held button's second action or a page menu tile is `PageAction`
+  (`Model/PageAction.swift`), most of it by way of `AppCommand`. The bar's buttons are placed by `BarRow` alone: the panel and the tab view draw copies of it, taps on the
+  falling panel are worked out from its `margin` / `outerWidth`, and the cards fly from `tabsCentre`. Colours come from `Browser.chrome`, `surround`, `backdrop` and `barLook`, never
+  `Space.surface` or `PanelGlass.surround` straight, or True Black and the tint strength miss them. The accent is the window's `tintColor` (`RootController.matchAccent`).
+  Icons to choose from are `mobile/AppIcons`, drawn by `mobile/scripts/make-app-icons.py`; a new one also goes in `AppIcon` and `project.yml`.
 - Settings' pages are `SettingsPage` values; `Browser.openSettings(to:)` opens one from anywhere.
 - Downloads: `Tuff/Downloads`. `BackgroundDownloads` hands what `HTTPTransfer` hasn't fetched to a background `URLSession` when Tuff is left.
 - Dialogs: `Prompt` / `PromptPresenter` like desktop's (`UI/Prompt.swift`), never `.alert`.
