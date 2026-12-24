@@ -1198,13 +1198,13 @@ final class ExtensionAPIExpansionTests: XCTestCase {
         )
 
         // Chrome direct, auto_detect, pac_script, socks4 plans validate cleanly.
-        if case .relay(.direct) = try ExtensionSettings.validateAndPlanProxy(["mode": "direct"]) {} else { XCTFail("Expected direct relay") }
-        if case .autoDetect = try ExtensionSettings.validateAndPlanProxy(["mode": "auto_detect"]) {} else { XCTFail("Expected autoDetect") }
-        if case .relay(.pac) = try ExtensionSettings.validateAndPlanProxy([
+        if case .relay(.direct) = try ExtensionProxyPlan.make(["mode": "direct"]) {} else { XCTFail("Expected direct relay") }
+        if case .autoDetect = try ExtensionProxyPlan.make(["mode": "auto_detect"]) {} else { XCTFail("Expected autoDetect") }
+        if case .relay(.pac) = try ExtensionProxyPlan.make([
             "mode": "pac_script",
             "pacScript": ["data": "function FindProxyForURL(u, h) { return 'DIRECT'; }"],
         ]) {} else { XCTFail("Expected PAC relay") }
-        if case .relay(.staticRoutes(let routes, _)) = try ExtensionSettings.validateAndPlanProxy([
+        if case .relay(.staticRoutes(let routes, _)) = try ExtensionProxyPlan.make([
             "mode": "fixed_servers",
             "rules": ["singleProxy": ["scheme": "socks4", "host": "127.0.0.1", "port": 1080]],
         ]) {

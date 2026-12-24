@@ -267,170 +267,13 @@ final class ExtensionSettings {
             guard let config = value as? [String: Any], config["mode"] is String || config["proxyType"] is String else {
                 throw Failure("A proxy config with a mode is required.")
             }
-            let plan = try Self.validateAndPlanProxy(config)
+            let plan = try ExtensionProxyPlan.make(config)
             self.saved.values["proxy.settings"] = plan.isSystem ? nil : Self.encode(config)
             self.save()
-            self.activateProxyPlan(plan, stores: DataStores.allIncludingIncognito)
+            MainActor.assumeIsolated { plan.start { self.applyProxy(to: DataStores.allIncludingIncognito) } }
         }
-        if let existing = proxyConfig, let plan = try? Self.validateAndPlanProxy(existing), !plan.isSystem {
-            activateProxyPlan(plan, stores: [])
-        }
-    }
-
-    enum ProxyPlan {
-        case system
-        case native([nw_proxy_config_t])
-        case relay(ExtensionProxyRelay.RelayMode)
-        case fetchPAC(url: URL, mandatory: Bool)
-        case autoDetect
-
-        var isSystem: Bool {
-            if case .system = self { return true }
-            return false
-        }
-    }
-
-    /// Validates a Chrome or Firefox proxy config and determines whether it runs directly via
-    /// Network.framework (`nw_proxy_config_t`) or through Tuff's local loopback `ExtensionProxyRelay`.
-    static func validateAndPlanProxy(_ config: [String: Any]) throws -> ProxyPlan {
-        if let type = config["proxyType"] as? String {
-            return try firefoxProxyPlan(type: type, config: config)
-        }
-        switch config["mode"] as? String {
-        case "system", nil:
-            return .system
-        case "direct":
-            return .relay(.direct)
-        case "auto_detect":
-            return .autoDetect
-        case "pac_script":
-            let pac = config["pacScript"] as? [String: Any] ?? [:]
-            let mandatory = pac["mandatory"] as? Bool ?? false
-            if let data = pac["data"] as? String, !data.isEmpty {
-                let evaluator = try PACEvaluator(script: data)
-                return .relay(.pac(evaluator, mandatory: mandatory))
-            }
-            if let urlStr = pac["url"] as? String, let url = URL(string: urlStr), url.scheme != nil {
-                return .fetchPAC(url: url, mandatory: mandatory)
-            }
-            throw Failure("pac_script requires pacScript.data or pacScript.url.")
-        case "fixed_servers":
-            let rules = config["rules"] as? [String: Any] ?? [:]
-            let server = (rules["singleProxy"] ?? rules["proxyForHttps"] ?? rules["proxyForHttp"] ?? rules["fallbackProxy"]) as? [String: Any]
-            guard let server, let host = server["host"] as? String, !host.isEmpty else {
-                throw Failure("fixed_servers needs a proxy server.")
-            }
-            let scheme = (server["scheme"] as? String ?? "http").lowercased()
-            let defaultPort = scheme.hasPrefix("socks") ? 1080 : scheme == "https" ? 443 : 80
-            let port = server["port"] as? Int ?? defaultPort
-            guard (1...65535).contains(port) else { throw Failure("Invalid proxy port.") }
-            let bypass = rules["bypassList"] as? [String] ?? []
-            if scheme == "socks4" {
-                return .relay(.staticRoutes([.socks4(host: host, port: port)], bypassList: bypass))
-            }
-            let endpoint = nw_endpoint_create_host(host, String(port))
-            let proxy: nw_proxy_config_t
-            switch scheme {
-            case "http": proxy = nw_proxy_config_create_http_connect(endpoint, nil)
-            case "https": proxy = nw_proxy_config_create_http_connect(endpoint, nw_tls_create_options())
-            case "socks5": proxy = nw_proxy_config_create_socksv5(endpoint)
-            default: throw Failure("Tuff can’t use \(scheme) proxies (HTTP, HTTPS, SOCKS4 and SOCKS5 work).")
-            }
-            for domain in bypass {
-                let trimmed = domain.trimmingCharacters(in: .whitespaces)
-                guard !trimmed.isEmpty, trimmed != "<local>" else { continue }
-                nw_proxy_config_add_excluded_domain(proxy, trimmed.hasPrefix("*.") ? String(trimmed.dropFirst(2)) : trimmed)
-            }
-            return .native([proxy])
-        case let mode?:
-            throw Failure("Tuff can’t use the proxy mode “\(mode)”.")
-        }
-    }
-
-    private static func firefoxProxyPlan(type: String, config: [String: Any]) throws -> ProxyPlan {
-        switch type {
-        case "system":
-            return .system
-        case "none":
-            return .relay(.direct)
-        case "autoDetect":
-            return .autoDetect
-        case "autoConfig":
-            guard let urlStr = config["autoConfigUrl"] as? String, let url = URL(string: urlStr), url.scheme != nil else {
-                throw Failure("autoConfig requires autoConfigUrl.")
-            }
-            return .fetchPAC(url: url, mandatory: false)
-        case "manual":
-            func server(_ key: String) -> (host: String, port: Int?)? {
-                guard var text = config[key] as? String, !text.trimmingCharacters(in: .whitespaces).isEmpty else { return nil }
-                text = text.trimmingCharacters(in: .whitespaces)
-                if let range = text.range(of: "://") { text = String(text[range.upperBound...]) }
-                let parts = text.split(separator: ":", maxSplits: 1).map(String.init)
-                return (parts[0], parts.count > 1 ? Int(parts[1]) : nil)
-            }
-            var rules: [String: Any] = [:]
-            if let socks = server("socks") {
-                let version = config["socksVersion"] as? Int ?? 5
-                let scheme = version == 4 ? "socks4" : "socks5"
-                rules["singleProxy"] = ["scheme": scheme, "host": socks.host, "port": socks.port ?? 1080] as [String: Any]
-            } else if let web = server("ssl") ?? server("http") {
-                rules["singleProxy"] = ["scheme": "http", "host": web.host, "port": web.port ?? 80] as [String: Any]
-            } else {
-                throw Failure("A manual proxy needs a server.")
-            }
-            let passthrough = (config["passthrough"] as? String ?? "").split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
-            rules["bypassList"] = passthrough
-            return try validateAndPlanProxy(["mode": "fixed_servers", "rules": rules])
-        default:
-            throw Failure("Tuff can’t use the proxy type “\(type)”.")
-        }
-    }
-
-    /// Backwards-compatible helper returning native `nw_proxy_config_t` configurations for a proxy config.
-    static func proxyConfigurations(for config: [String: Any]) throws -> [nw_proxy_config_t]? {
-        switch try validateAndPlanProxy(config) {
-        case .system: return nil
-        case .native(let list): return list
-        case .relay, .fetchPAC, .autoDetect:
-            if let relayConfig = ExtensionProxyRelay.shared.proxyConfiguration() { return [relayConfig] }
-            return []
-        }
-    }
-
-    private func activateProxyPlan(_ plan: ProxyPlan, stores: [WKWebsiteDataStore]) {
-        switch plan {
-        case .system, .native:
-            ExtensionProxyRelay.shared.setMode(.none)
-            applyProxy(to: stores)
-        case .relay(let relayMode):
-            ExtensionProxyRelay.shared.setMode(relayMode)
-            applyProxy(to: stores)
-        case .fetchPAC(let url, let mandatory):
-            ExtensionProxyRelay.shared.setMode(.direct)
-            applyProxy(to: stores)
-            Task {
-                do {
-                    let (data, _) = try await URLSession.shared.data(from: url)
-                    guard let js = String(data: data, encoding: .utf8) else {
-                        throw Failure("Could not decode PAC script from \(url.absoluteString).")
-                    }
-                    let evaluator = try PACEvaluator(script: js)
-                    ExtensionProxyRelay.shared.setMode(.pac(evaluator, mandatory: mandatory))
-                    await MainActor.run { self.applyProxy(to: DataStores.allIncludingIncognito) }
-                } catch {
-                    ExtensionProxyRelay.shared.emitError(error.localizedDescription, fatal: mandatory)
-                }
-            }
-        case .autoDetect:
-            ExtensionProxyRelay.shared.setMode(.direct)
-            applyProxy(to: stores)
-            Task {
-                if let js = await ExtensionProxyRelay.loadAutoDetectScript(),
-                   let evaluator = try? PACEvaluator(script: js) {
-                    ExtensionProxyRelay.shared.setMode(.pac(evaluator, mandatory: false))
-                    await MainActor.run { self.applyProxy(to: DataStores.allIncludingIncognito) }
-                }
-            }
+        if let existing = proxyConfig, let plan = try? ExtensionProxyPlan.make(existing), !plan.isSystem {
+            MainActor.assumeIsolated { plan.start {} }
         }
     }
 
@@ -473,7 +316,7 @@ final class ExtensionSettings {
         if let relayConfig = relay.proxyConfiguration(isPrivate: isPrivate) {
             return [relayConfig]
         }
-        if reaches, let config = proxyConfig, case .native(let list) = (try? Self.validateAndPlanProxy(config)) {
+        if reaches, let config = proxyConfig, case .native(let list) = (try? ExtensionProxyPlan.make(config)) {
             return list
         }
         return []
@@ -584,4 +427,10 @@ final class ExtensionSettings {
             for tab in state.allTabs { if let view = tab.webView { applyFonts(to: view.configuration.preferences) } }
         }
     }
+}
+
+/// What the shared proxy code asks of the app (`shared/HostContract.swift`).
+@MainActor
+enum ExtensionProxyHost {
+    static func apply() { ExtensionSettings.shared.applyProxy(to: DataStores.allIncludingIncognito) }
 }

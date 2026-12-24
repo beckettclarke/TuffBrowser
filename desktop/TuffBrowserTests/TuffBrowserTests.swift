@@ -786,10 +786,10 @@ final class ExtensionAPITests: XCTestCase {
     }
 
     func testProxyConfigs() throws {
-        XCTAssertNil(try ExtensionSettings.proxyConfigurations(for: ["mode": "system"]))
-        XCTAssertNotNil(try ExtensionSettings.proxyConfigurations(for: ["mode": "direct"]))
-        XCTAssertNotNil(try ExtensionSettings.proxyConfigurations(for: ["proxyType": "none"]))
-        let chrome = try ExtensionSettings.proxyConfigurations(for: [
+        XCTAssertNil(try ExtensionProxyPlan.configurations(for: ["mode": "system"]))
+        XCTAssertNotNil(try ExtensionProxyPlan.configurations(for: ["mode": "direct"]))
+        XCTAssertNotNil(try ExtensionProxyPlan.configurations(for: ["proxyType": "none"]))
+        let chrome = try ExtensionProxyPlan.configurations(for: [
             "mode": "fixed_servers",
             "rules": ["singleProxy": ["scheme": "socks5", "host": "127.0.0.1", "port": 1080], "bypassList": ["*.local", "<local>", "example.com"]],
         ])
@@ -797,13 +797,13 @@ final class ExtensionAPITests: XCTestCase {
         var excluded: [String] = []
         if let proxy = chrome?.first { nw_proxy_config_enumerate_excluded_domains(proxy) { excluded.append(String(cString: $0)) } }
         XCTAssertEqual(excluded, ["local", "example.com"])
-        XCTAssertEqual(try ExtensionSettings.proxyConfigurations(for: ["proxyType": "manual", "http": "proxy.test:3128"])?.count, 1)
-        XCTAssertNil(try ExtensionSettings.proxyConfigurations(for: ["proxyType": "system"]))
-        XCTAssertThrowsError(try ExtensionSettings.proxyConfigurations(for: ["mode": "pac_script"]))
-        XCTAssertNotNil(try ExtensionSettings.proxyConfigurations(for: ["mode": "fixed_servers", "rules": ["singleProxy": ["scheme": "socks4", "host": "x"]]]))
-        XCTAssertNotNil(try ExtensionSettings.proxyConfigurations(for: ["proxyType": "manual", "socks": "x:1", "socksVersion": 4]))
-        XCTAssertThrowsError(try ExtensionSettings.proxyConfigurations(for: ["mode": "fixed_servers", "rules": ["singleProxy": ["scheme": "quic", "host": "x"]]]))
-        XCTAssertThrowsError(try ExtensionSettings.proxyConfigurations(for: ["mode": "bogus"]))
+        XCTAssertEqual(try ExtensionProxyPlan.configurations(for: ["proxyType": "manual", "http": "proxy.test:3128"])?.count, 1)
+        XCTAssertNil(try ExtensionProxyPlan.configurations(for: ["proxyType": "system"]))
+        XCTAssertThrowsError(try ExtensionProxyPlan.configurations(for: ["mode": "pac_script"]))
+        XCTAssertNotNil(try ExtensionProxyPlan.configurations(for: ["mode": "fixed_servers", "rules": ["singleProxy": ["scheme": "socks4", "host": "x"]]]))
+        XCTAssertNotNil(try ExtensionProxyPlan.configurations(for: ["proxyType": "manual", "socks": "x:1", "socksVersion": 4]))
+        XCTAssertThrowsError(try ExtensionProxyPlan.configurations(for: ["mode": "fixed_servers", "rules": ["singleProxy": ["scheme": "quic", "host": "x"]]]))
+        XCTAssertThrowsError(try ExtensionProxyPlan.configurations(for: ["mode": "bogus"]))
     }
 
     func testDeclarativeContentURLFilters() {

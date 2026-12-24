@@ -47,12 +47,12 @@ enum ProxyRoute: Equatable {
         let type = (info["type"] as? String ?? "direct").lowercased()
         if type == "direct" { return .direct }
         guard let host = info["host"] as? String, !host.isEmpty else {
-            throw ExtensionSettings.Failure("ProxyInfo '\(type)' requires a host.")
+            throw ExtensionAPISupport.APIError("ProxyInfo '\(type)' requires a host.")
         }
         let defaultPort = (type == "socks" || type == "socks4") ? 1080 : (type == "https" ? 443 : 80)
         let port = info["port"] as? Int ?? defaultPort
         guard (1...65535).contains(port) else {
-            throw ExtensionSettings.Failure("Invalid proxy port \(port).")
+            throw ExtensionAPISupport.APIError("Invalid proxy port \(port).")
         }
         let username = info["username"] as? String
         let password = info["password"] as? String
@@ -62,7 +62,7 @@ enum ProxyRoute: Equatable {
         case "socks", "socks5": return .socks5(host: host, port: port, username: username, password: password)
         case "socks4": return .socks4(host: host, port: port, userID: username)
         default:
-            throw ExtensionSettings.Failure("Unsupported proxy type '\(type)'.")
+            throw ExtensionAPISupport.APIError("Unsupported proxy type '\(type)'.")
         }
     }
 
@@ -84,6 +84,173 @@ enum ProxyRoute: Equatable {
     }
 }
 
+/// How a proxy an extension set is carried out.
+enum ExtensionProxyPlan {
+    case system
+    case native([nw_proxy_config_t])
+    case relay(ExtensionProxyRelay.RelayMode)
+    case fetchPAC(url: URL, mandatory: Bool)
+    case autoDetect
+
+    @MainActor private static var started = 0
+
+    var isSystem: Bool {
+        if case .system = self { return true }
+        return false
+    }
+
+    /// Validates a Chrome or Firefox proxy config and determines whether it runs directly via
+    /// Network.framework (`nw_proxy_config_t`) or through Tuff's local loopback `ExtensionProxyRelay`.
+    static func make(_ config: [String: Any]) throws -> ExtensionProxyPlan {
+        if let type = config["proxyType"] as? String {
+            return try firefoxPlan(type: type, config: config)
+        }
+        switch config["mode"] as? String {
+        case "system", nil:
+            return .system
+        case "direct":
+            return .relay(.direct)
+        case "auto_detect":
+            return .autoDetect
+        case "pac_script":
+            let pac = config["pacScript"] as? [String: Any] ?? [:]
+            let mandatory = pac["mandatory"] as? Bool ?? false
+            if let data = pac["data"] as? String, !data.isEmpty {
+                let evaluator = try PACEvaluator(script: data)
+                return .relay(.pac(evaluator, mandatory: mandatory))
+            }
+            if let urlStr = pac["url"] as? String, let url = URL(string: urlStr), url.scheme != nil {
+                return .fetchPAC(url: url, mandatory: mandatory)
+            }
+            throw ExtensionAPISupport.APIError("pac_script requires pacScript.data or pacScript.url.")
+        case "fixed_servers":
+            let rules = config["rules"] as? [String: Any] ?? [:]
+            let server = (rules["singleProxy"] ?? rules["proxyForHttps"] ?? rules["proxyForHttp"] ?? rules["fallbackProxy"]) as? [String: Any]
+            guard let server, let host = server["host"] as? String, !host.isEmpty else {
+                throw ExtensionAPISupport.APIError("fixed_servers needs a proxy server.")
+            }
+            let scheme = (server["scheme"] as? String ?? "http").lowercased()
+            let defaultPort = scheme.hasPrefix("socks") ? 1080 : scheme == "https" ? 443 : 80
+            let port = server["port"] as? Int ?? defaultPort
+            guard (1...65535).contains(port) else { throw ExtensionAPISupport.APIError("Invalid proxy port.") }
+            let bypass = rules["bypassList"] as? [String] ?? []
+            if scheme == "socks4" {
+                return .relay(.staticRoutes([.socks4(host: host, port: port)], bypassList: bypass))
+            }
+            let endpoint = nw_endpoint_create_host(host, String(port))
+            let proxy: nw_proxy_config_t
+            switch scheme {
+            case "http": proxy = nw_proxy_config_create_http_connect(endpoint, nil)
+            case "https": proxy = nw_proxy_config_create_http_connect(endpoint, nw_tls_create_options())
+            case "socks5": proxy = nw_proxy_config_create_socksv5(endpoint)
+            default: throw ExtensionAPISupport.APIError("Tuff can’t use \(scheme) proxies (HTTP, HTTPS, SOCKS4 and SOCKS5 work).")
+            }
+            for domain in bypass {
+                let trimmed = domain.trimmingCharacters(in: .whitespaces)
+                guard !trimmed.isEmpty, trimmed != "<local>" else { continue }
+                nw_proxy_config_add_excluded_domain(proxy, trimmed.hasPrefix("*.") ? String(trimmed.dropFirst(2)) : trimmed)
+            }
+            return .native([proxy])
+        case let mode?:
+            throw ExtensionAPISupport.APIError("Tuff can’t use the proxy mode “\(mode)”.")
+        }
+    }
+
+    private static func firefoxPlan(type: String, config: [String: Any]) throws -> ExtensionProxyPlan {
+        switch type {
+        case "system":
+            return .system
+        case "none":
+            return .relay(.direct)
+        case "autoDetect":
+            return .autoDetect
+        case "autoConfig":
+            guard let urlStr = config["autoConfigUrl"] as? String, let url = URL(string: urlStr), url.scheme != nil else {
+                throw ExtensionAPISupport.APIError("autoConfig requires autoConfigUrl.")
+            }
+            return .fetchPAC(url: url, mandatory: false)
+        case "manual":
+            func server(_ key: String) -> (host: String, port: Int?)? {
+                guard var text = config[key] as? String, !text.trimmingCharacters(in: .whitespaces).isEmpty else { return nil }
+                text = text.trimmingCharacters(in: .whitespaces)
+                if let range = text.range(of: "://") { text = String(text[range.upperBound...]) }
+                let parts = text.split(separator: ":", maxSplits: 1).map(String.init)
+                return (parts[0], parts.count > 1 ? Int(parts[1]) : nil)
+            }
+            var rules: [String: Any] = [:]
+            if let socks = server("socks") {
+                let version = config["socksVersion"] as? Int ?? 5
+                let scheme = version == 4 ? "socks4" : "socks5"
+                rules["singleProxy"] = ["scheme": scheme, "host": socks.host, "port": socks.port ?? 1080] as [String: Any]
+            } else if let web = server("ssl") ?? server("http") {
+                rules["singleProxy"] = ["scheme": "http", "host": web.host, "port": web.port ?? 80] as [String: Any]
+            } else {
+                throw ExtensionAPISupport.APIError("A manual proxy needs a server.")
+            }
+            let passthrough = (config["passthrough"] as? String ?? "").split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
+            rules["bypassList"] = passthrough
+            return try make(["mode": "fixed_servers", "rules": rules])
+        default:
+            throw ExtensionAPISupport.APIError("Tuff can’t use the proxy type “\(type)”.")
+        }
+    }
+
+    /// What it takes to have a website data store use a proxy config; nil for none.
+    static func configurations(for config: [String: Any]) throws -> [nw_proxy_config_t]? {
+        switch try make(config) {
+        case .system: return nil
+        case .native(let list): return list
+        case .relay, .fetchPAC, .autoDetect:
+            if let relayConfig = ExtensionProxyRelay.shared.proxyConfiguration() { return [relayConfig] }
+            return []
+        }
+    }
+
+    /// Puts the plan to work, and `apply` (the data stores' share of it) with it. A script that has to be fetched
+    /// first follows on its own.
+    @MainActor
+    func start(apply: () -> Void) {
+        let relay = ExtensionProxyRelay.shared
+        Self.started += 1
+        let turn = Self.started
+        switch self {
+        case .system, .native:
+            relay.setMode(.none)
+            apply()
+        case .relay(let relayMode):
+            relay.setMode(relayMode)
+            apply()
+        case .fetchPAC(let url, let mandatory):
+            relay.setMode(.direct)
+            apply()
+            Task {
+                do {
+                    let (data, _) = try await URLSession.shared.data(from: url)
+                    guard let js = String(data: data, encoding: .utf8) else {
+                        throw ExtensionAPISupport.APIError("Could not decode PAC script from \(url.absoluteString).")
+                    }
+                    let evaluator = try PACEvaluator(script: js)
+                    // Another may have taken its place, or none.
+                    guard turn == Self.started else { return }
+                    relay.setMode(.pac(evaluator, mandatory: mandatory))
+                    ExtensionProxyHost.apply()
+                } catch {
+                    relay.emitError(error.localizedDescription, fatal: mandatory)
+                }
+            }
+        case .autoDetect:
+            relay.setMode(.direct)
+            apply()
+            Task {
+                guard let js = await ExtensionProxyRelay.loadAutoDetectScript(), let evaluator = try? PACEvaluator(script: js),
+                      turn == Self.started else { return }
+                relay.setMode(.pac(evaluator, mandatory: false))
+                ExtensionProxyHost.apply()
+            }
+        }
+    }
+}
+
 /// Evaluates Proxy Auto-Config (PAC) JavaScript (`FindProxyForURL(url, host)`) using JavaScriptCore.
 final class PACEvaluator {
     private let lock = NSLock()
@@ -92,7 +259,7 @@ final class PACEvaluator {
 
     init(script: String) throws {
         guard let vm = JSVirtualMachine(), let ctx = JSContext(virtualMachine: vm) else {
-            throw ExtensionSettings.Failure("Could not initialize JavaScriptCore for PAC script.")
+            throw ExtensionAPISupport.APIError("Could not initialize JavaScriptCore for PAC script.")
         }
         self.context = ctx
         var jsError: String?
@@ -112,10 +279,10 @@ final class PACEvaluator {
         ctx.evaluateScript(Self.pacHelpers)
         ctx.evaluateScript(script)
         if let jsError {
-            throw ExtensionSettings.Failure("PAC script error: \(jsError)")
+            throw ExtensionAPISupport.APIError("PAC script error: \(jsError)")
         }
         guard let fn = ctx.objectForKeyedSubscript("FindProxyForURL"), !fn.isUndefined else {
-            throw ExtensionSettings.Failure("PAC script does not define FindProxyForURL.")
+            throw ExtensionAPISupport.APIError("PAC script does not define FindProxyForURL.")
         }
     }
 
@@ -128,11 +295,11 @@ final class PACEvaluator {
         }
         guard let fn = context.objectForKeyedSubscript("FindProxyForURL"),
               let result = fn.call(withArguments: [url, host]) else {
-            throw ExtensionSettings.Failure(jsError ?? "FindProxyForURL returned no result.")
+            throw ExtensionAPISupport.APIError(jsError ?? "FindProxyForURL returned no result.")
         }
         if let jsError {
             lastError = jsError
-            throw ExtensionSettings.Failure(jsError)
+            throw ExtensionAPISupport.APIError(jsError)
         }
         guard result.isString, let text = result.toString() else {
             return [.direct]
@@ -266,6 +433,15 @@ final class ExtensionProxyRelay {
     }
 
     private let queue = DispatchQueue(label: "tuff.extension-proxy-relay", qos: .userInitiated)
+    private let queueKey = DispatchSpecificKey<Bool>()
+
+    private init() { queue.setSpecific(key: queueKey, value: true) }
+
+    /// Connections are handled on `queue`, and ask for routes there: waiting for it from itself would never end.
+    private func onQueue<T>(_ work: () -> T) -> T {
+        DispatchQueue.getSpecific(key: queueKey) == true ? work() : queue.sync(execute: work)
+    }
+
     private var listener: NWListener?
     private(set) var port: UInt16 = 0
     private let authToken: String = {
@@ -276,6 +452,7 @@ final class ExtensionProxyRelay {
     private var expectedAuthHeader: String {
         "Basic " + Data("tuff:\(authToken)".utf8).base64EncodedString()
     }
+    fileprivate static let realm = "Tuff extension proxy"
     /// Incognito stores sign in under another name, so the relay knows their traffic.
     private static let privateUser = "tuff-private"
     private var privateAuthHeader: String {
@@ -303,7 +480,7 @@ final class ExtensionProxyRelay {
 
     /// Sets what Incognito traffic may reach (see `privateModeAllowed`).
     func setIncognitoAccess(mode allowed: Bool, extensionIDs: Set<String>) {
-        queue.sync {
+        onQueue {
             privateModeAllowed = allowed
             privateListenerIDs = extensionIDs
         }
@@ -311,7 +488,7 @@ final class ExtensionProxyRelay {
 
     /// Whether Incognito traffic has anything to do in the relay.
     var needsPrivateRelay: Bool {
-        queue.sync {
+        onQueue {
             if requestListeners.keys.contains(where: privateListenerIDs.contains) { return true }
             guard privateModeAllowed else { return false }
             if case .none = mode { return false }
@@ -322,27 +499,27 @@ final class ExtensionProxyRelay {
     // MARK: Lifecycle & configuration
 
     func setMode(_ newMode: RelayMode) {
-        queue.sync { mode = newMode }
+        onQueue { mode = newMode }
         syncListenerState()
     }
 
     func registerOnRequest(extensionID: String, urls: [String]) {
-        queue.sync {
+        onQueue {
             requestListeners[extensionID] = OnRequestListener(extensionID: extensionID, urlPatterns: urls)
         }
         syncListenerState()
         DispatchQueue.main.async {
-            ExtensionSettings.shared.applyProxy(to: DataStores.allIncludingIncognito)
+            ExtensionProxyHost.apply()
         }
     }
 
     func unregisterOnRequest(extensionID: String) {
-        queue.sync {
+        onQueue {
             _ = requestListeners.removeValue(forKey: extensionID)
         }
         syncListenerState()
         DispatchQueue.main.async {
-            ExtensionSettings.shared.applyProxy(to: DataStores.allIncludingIncognito)
+            ExtensionProxyHost.apply()
         }
     }
 
@@ -351,7 +528,7 @@ final class ExtensionProxyRelay {
     }
 
     func replyOnRequest(requestID: Int, result: Any?, error: String?) {
-        let callback: (([ProxyRoute]?) -> Void)? = queue.sync {
+        let callback: (([ProxyRoute]?) -> Void)? = onQueue {
             pendingOnRequest.removeValue(forKey: requestID)
         }
         guard let callback else { return }
@@ -385,7 +562,7 @@ final class ExtensionProxyRelay {
     func proxyConfiguration(isPrivate: Bool = false) -> nw_proxy_config_t? {
         guard isPrivate ? needsPrivateRelay : needsRelay else { return nil }
         ensureStarted()
-        let activePort = queue.sync { port }
+        let activePort = onQueue { port }
         guard activePort > 0 else { return nil }
         let endpoint = nw_endpoint_create_host("127.0.0.1", String(activePort))
         let config = nw_proxy_config_create_http_connect(endpoint, nil)
@@ -396,12 +573,12 @@ final class ExtensionProxyRelay {
     /// Starts the loopback listener synchronously (up to 1s) so its ephemeral port is known immediately.
     @discardableResult
     func ensureStarted() -> UInt16 {
-        let existing = queue.sync { port }
+        let existing = onQueue { port }
         if existing > 0 { return existing }
 
         let sem = DispatchSemaphore(value: 0)
         var boundPort: UInt16 = 0
-        queue.sync {
+        onQueue {
             if self.listener != nil && self.port > 0 {
                 boundPort = self.port
                 sem.signal()
@@ -438,8 +615,38 @@ final class ExtensionProxyRelay {
         return boundPort
     }
 
+    /// Looks whether the listener still answers, as iOS ends one while the app isn't in use, and starts it again if not:
+    /// `restarted` then has a new port to pass on.
+    func checkListening(restarted: @escaping @MainActor () -> Void) {
+        let port = onQueue { self.port }
+        let probe = port > 0 ? NWConnection(host: .ipv4(.loopback), port: NWEndpoint.Port(rawValue: port)!, using: .tcp) : nil
+        var settled = false
+        let settle = { (alive: Bool) in
+            // Always on `queue`.
+            guard !settled else { return }
+            settled = true
+            probe?.cancel()
+            guard !alive else { return }
+            DispatchQueue.main.async {
+                self.stop()
+                self.ensureStarted()
+                MainActor.assumeIsolated { restarted() }
+            }
+        }
+        guard let probe else { return queue.async { settle(false) } }
+        probe.stateUpdateHandler = { state in
+            switch state {
+            case .ready: settle(true)
+            case .failed, .waiting: settle(false)
+            default: break
+            }
+        }
+        probe.start(queue: queue)
+        queue.asyncAfter(deadline: .now() + 1) { settle(false) }
+    }
+
     func stop() {
-        queue.sync {
+        onQueue {
             listener?.cancel()
             listener = nil
             port = 0
@@ -505,7 +712,7 @@ final class ExtensionProxyRelay {
             return
         }
 
-        let matchingListeners: [String] = queue.sync {
+        let matchingListeners: [String] = onQueue {
             requestListeners.values.compactMap { listener in
                 if isPrivate, !privateListenerIDs.contains(listener.extensionID) { return nil }
                 return Self.matchesAnyPattern(url, patterns: listener.urlPatterns) ? listener.extensionID : nil
@@ -519,7 +726,7 @@ final class ExtensionProxyRelay {
 
         // Ask the first matching Firefox proxy.onRequest listener.
         let extID = matchingListeners[0]
-        let reqID: Int = queue.sync {
+        let reqID: Int = onQueue {
             let id = nextRequestID
             nextRequestID += 1
             pendingOnRequest[id] = { [weak self] routes in
@@ -554,7 +761,7 @@ final class ExtensionProxyRelay {
     private func resolveStaticOrPAC(
         url: String, host: String, isPrivate: Bool, completion: @escaping ([ProxyRoute], Bool) -> Void
     ) {
-        let currentMode: RelayMode = queue.sync { isPrivate && !privateModeAllowed ? .none : mode }
+        let currentMode: RelayMode = onQueue { isPrivate && !privateModeAllowed ? .none : mode }
         switch currentMode {
         case .none, .direct:
             completion([.direct], false)
@@ -921,7 +1128,7 @@ private final class RelayConnection {
 
     private func connectTCP(host: String, port: Int, tls: Bool, completion: @escaping (Result<NWConnection, Error>) -> Void) {
         guard let nwPort = NWEndpoint.Port(rawValue: UInt16(clamping: port)) else {
-            completion(.failure(ExtensionSettings.Failure("Invalid port \(port).")))
+            completion(.failure(ExtensionAPISupport.APIError("Invalid port \(port).")))
             return
         }
         let params: NWParameters = tls ? .tls : .tcp
@@ -939,7 +1146,7 @@ private final class RelayConnection {
                 completion(.failure(error))
             case .cancelled:
                 settled = true
-                completion(.failure(ExtensionSettings.Failure("Connection cancelled.")))
+                completion(.failure(ExtensionAPISupport.APIError("Connection cancelled.")))
             default:
                 break
             }
@@ -1093,7 +1300,9 @@ private final class RelayConnection {
     }
 
     private func sendErrorAndClose(_ status: String) {
-        let resp = Data("HTTP/1.1 \(status)\r\nConnection: close\r\nContent-Length: 0\r\n\r\n".utf8)
+        // Without the challenge nobody tries again with the password they have.
+        let challenge = status.hasPrefix("407") ? "Proxy-Authenticate: Basic realm=\"\(ExtensionProxyRelay.realm)\"\r\n" : ""
+        let resp = Data("HTTP/1.1 \(status)\r\n\(challenge)Connection: close\r\nContent-Length: 0\r\n\r\n".utf8)
         client.send(content: resp, completion: .contentProcessed { [weak self] _ in
             self?.cancel()
         })

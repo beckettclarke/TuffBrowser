@@ -61,6 +61,13 @@ enum PasswordHost {
     static func saved(addresses: [SavedAddress], cards: [SavedCard], in folder: URL, usingKeychain: Bool) {}
 }
 
+/// A proxy an extension set, or its answers to `proxy.onRequest`, changed (desktop: Extensions/ExtensionSettings.swift;
+/// mobile: Extensions/ExtensionSettings.swift): puts it on the website data stores in use.
+@MainActor
+enum ExtensionProxyHost {
+    static func apply() {}
+}
+
 /// The browser around `SyncManager` (desktop: Sync/SyncHost.swift).
 @MainActor
 enum SyncHost {
