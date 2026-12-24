@@ -12,9 +12,25 @@ enum Haptics {
     private static let selection = UISelectionFeedbackGenerator()
     private static let notification = UINotificationFeedbackGenerator()
 
-    static func tap() { light.impactOccurred() }
-    static func select() { selection.selectionChanged() }
-    static func thud() { rigid.impactOccurred(intensity: 0.7) }
-    static func refuse() { notification.notificationOccurred(.error) }
-    static func success() { notification.notificationOccurred(.success) }
+    private static var level: HapticLevel { AppSettings.shared.haptics }
+
+    static func tap() { if level == .all { light.impactOccurred() } }
+    static func select() { if level == .all { selection.selectionChanged() } }
+    static func thud() { if level != .off { rigid.impactOccurred(intensity: 0.7) } }
+    static func refuse() { if level != .off { notification.notificationOccurred(.error) } }
+    static func success() { if level != .off { notification.notificationOccurred(.success) } }
+}
+
+/// How much of that there is (Settings).
+enum HapticLevel: String, Codable, CaseIterable, Identifiable {
+    case all, fewer, off
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .all: "All"
+        case .fewer: "Fewer"
+        case .off: "Off"
+        }
+    }
 }

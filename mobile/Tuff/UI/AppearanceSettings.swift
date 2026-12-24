@@ -59,6 +59,16 @@ struct AppearanceSettings: View {
                     } set: { settings.loadingColor = "#" + PageColor.hex(UIColor($0)) }, supportsOpacity: false)
                 }
             } header: { Text("While Pages Load") } footer: { Text("What a page’s place shows until the page appears.") }
+            // An iPad has none.
+            if UIDevice.current.userInterfaceIdiom == .phone {
+                Section {
+                    Picker("Haptics", selection: $settings.haptics) {
+                        ForEach(HapticLevel.allCases) { Text($0.title).tag($0) }
+                    }
+                } footer: {
+                    Text("Fewer leaves out the taps for buttons, and keeps those that say something was done, closed or can’t be.")
+                }
+            }
         }
         .navigationTitle("Appearance")
         .navigationBarTitleDisplayMode(.inline)

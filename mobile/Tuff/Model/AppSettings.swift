@@ -40,6 +40,7 @@ final class AppSettings {
         /// What a page shows before it has drawn anything, and the colour for `LoadingBackdrop.color`.
         var loadingBackdrop = LoadingBackdrop.clear
         var loadingColor = "#1E2124"
+        var haptics = HapticLevel.all
 
         /// Offer saved passwords in pages, and to save new ones.
         var fillPasswords = true
