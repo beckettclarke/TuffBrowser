@@ -14,7 +14,7 @@ Written 24 December 2026 from reading both apps' code, and since then the runnin
 - [x] Peek (previewing a link without opening it): Shift+click or "Open Link in Peek"
 - [x] PDF viewer: markup, notes, signatures, forms, presentation mode (on pdf.js and pdf-lib; changes are written into the PDF, protected ones stay protected)
 - [x] Image viewer, with everything the Mac's has. HEIC, TIFF and JPEG XL pictures download instead: Chromium doesn't show them.
-- [ ] Saving any page's image as WebP, PNG or JPEG from its right-click menu
+- [x] Saving any page's image as WebP, PNG or JPEG from its right-click menu
 - [x] Markdown, JSON and text viewers: the Mac's own pages, also for files on websites. An Office document opens in the app Windows has for it (PLAN.md).
 - [ ] Translation inside the page or on the device. Windows only opens Google Translate in a new tab.
 - [ ] Page summary and "ask about this page". The button is there but disabled.
@@ -85,7 +85,7 @@ Written 24 December 2026 from reading both apps' code, and since then the runnin
 
 ### Right-click menu on pages
 
-- [ ] No Peek, image conversion, spelling, substitutions, speech or Services.
+- [x] Peek, image conversion, spelling suggestions (Chromium's) and speech are in the menu; substitutions and Services are macOS features
 
 ### Passwords
 
@@ -173,7 +173,7 @@ Written 24 December 2026 from reading both apps' code, and since then the runnin
 
 ### General
 
-- [ ] Native right-click menu
+- [x] Native right-click menu (shows WebView2's own)
 
 Usage statistics are in the settings file and do nothing yet.
 
@@ -195,7 +195,7 @@ To close:
 - [ ] **Task Manager:** Tuff's own instead of Edge's
 - [x] **Seamless background** takes the page header's colour; Windows only removes the border and rounded corners †
 - [x] **Download started** opens the downloads list; Windows shows a small message
-- [ ] **Page right-click menu:** a card with icon rows; Windows has a plain list
+- [x] **Page right-click menu:** icon rows at the top, as on the Mac
 - [x] **Bug:** animation speeds have different names on each platform (`relaxed`/`normal`/`snappy` on the Mac, `slow`/`normal`/`fast` on Windows). A Mac settings file set to `snappy` would load as **Slow** on Windows. It can't happen in normal use yet, because Windows has no settings import.
 
 ## 5. Shortcuts that differ

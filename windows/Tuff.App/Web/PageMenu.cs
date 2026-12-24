@@ -10,17 +10,25 @@ public static class PageMenu
     // WebView2's names for items Tuff has its own of, or that open something of Edge's.
     private static readonly HashSet<string> s_left = ["openLinkInNewTab", "openLinkInNewWindow", "openLinkInNewInPrivateWindow", "createQrCode", "share", "webCapture", "webSelect", "readAloud",
         "openLinkInSplitWindow", "openLinkAs", "sendTabToSelf", "addPageToCollections", "translate", "other", "searchWebFor", "openLinkInSidebar", "moreTools", "inspectElement",
-        "back", "forward", "reload", "print", "copyLinkLocation", "copyLinkToHighlight", "reopenInIEMode", "openImageInNewTab"];
+        "back", "forward", "reload", "print", "copyLinkLocation", "saveAs", "copyLinkToHighlight", "reopenInIEMode", "openImageInNewTab"];
 
     private static readonly Dictionary<string, string> s_symbols = new()
     {
         ["cut"] = "scissors", ["copy"] = "doc.on.doc", ["paste"] = "doc.on.clipboard", ["pasteAndMatchStyle"] = "doc.on.clipboard", ["undo"] = "arrow.uturn.backward",
-        ["selectAll"] = "textformat", ["saveAs"] = "square.and.arrow.down", ["saveImageAs"] = "square.and.arrow.down", ["copyImage"] = "photo", ["copyImageLocation"] = "link",
+        ["selectAll"] = "textformat", ["saveImageAs"] = "square.and.arrow.down", ["copyImage"] = "photo", ["copyImageLocation"] = "link",
         ["saveLinkAs"] = "square.and.arrow.down", ["saveMediaAs"] = "square.and.arrow.down", ["pictureInPicture"] = "pip", ["emoji"] = "sparkles",
+    };
+
+    // Its names for them, where Tuff's are others.
+    private static readonly Dictionary<string, string> s_titles = new()
+    {
+        ["saveImageAs"] = "Save Image As…", ["copyImage"] = "Copy Image", ["copyImageLocation"] = "Copy Image Address", ["saveLinkAs"] = "Save Linked File As…", ["saveMediaAs"] = "Save Video As…",
+        ["pasteAndMatchStyle"] = "Paste and Match Style", ["selectAll"] = "Select All", ["pictureInPicture"] = "Picture in Picture", ["emoji"] = "Emoji & Symbols",
     };
 
     public static async void Show(Page page, CoreWebView2ContextMenuRequestedEventArgs e)
     {
+        if (App.Settings.Current.Behavior.NativeContextMenu) return;
         e.Handled = true;
         var deferral = e.GetDeferral();
         var window = page.Window;
@@ -30,14 +38,34 @@ public static class PageMenu
         var chosen = -1;
         var closed = new TaskCompletionSource();
 
+        // As on the Mac, related items are a row of icons at the top.
+        var icons = new List<(string, string, Action, string?, bool)>();
+        void Command(string id, bool enabled = true) => icons.Add((Commands.Get(id).Title, Commands.Get(id).Symbol!, () => window.Run(id), App.Shortcuts.Keys(id), enabled));
+        if (target.Kind == CoreWebView2ContextMenuTargetKind.Page && !target.HasLinkUri && !target.HasSelection && !target.IsEditable)
+        {
+            Command("back", page.Tab.CanGoBack);
+            Command("forward", page.Tab.CanGoForward);
+            Command(page.Tab.IsLoading ? "stop" : "reload");
+        }
+        else
+        {
+            foreach (var item in e.MenuItems.Where(i => i.Name is "cut" or "copy" or "paste"))
+                icons.Add((Label(item), s_symbols[item.Name], () => chosen = item.CommandId, item.ShortcutKeyDescription is { Length: > 0 } keys ? keys : null, item.IsEnabled));
+            if (icons.Count < 2) icons.Clear();
+        }
+        var inIcons = target.IsEditable && icons.Count > 1;
+        if (icons.Count > 0) menu.Icons([.. icons]).Line();
+
         if (target.HasLinkUri && target.LinkUri is { Length: > 0 } link)
         {
             menu.Item("Open Link in New Tab", "plus", () => browser.NewTab(link, select: App.Settings.Current.Tabs.ForegroundLinks, opener: page.Tab))
                 .Item("Open Link in Split View", "rectangle.split.2x1", () => window.OpenBeside(link))
                 .Item("Open Link in Peek", "eye", () => window.Peek(link), enabled: window.Peeked != page && Addresses.IsWebPage(link))
                 .Item("Open Link in New Window", "macwindow.badge.plus", () => App.NewWindow(browser.IsPrivate).Open(link))
-                .Item("Open Link in Incognito Window", "eyeglasses", () => App.NewWindow(isPrivate: true).Open(link), enabled: !browser.IsPrivate || true)
-                .Line()
+                .Item("Open Link in Incognito Window", "eyeglasses", () => App.NewWindow(isPrivate: true).Open(link));
+            if (!browser.IsPrivate && browser.Spaces.Count > 1)
+                menu.Sub("Open Link in Space", "square.on.square", sub => { foreach (var space in browser.Spaces) sub.Item(space.Name, space.Icon, () => browser.NewTab(link, select: false, space: space)); });
+            menu.Line()
                 .Item("Copy Link", "link", () => Copy(link));
             if (App.Cleaner.Clean(link) is { } clean) menu.Item("Copy Clean Link", "link", () => Copy(clean));
             if (target.HasLinkText && target.LinkText is { Length: > 0 } words) menu.Item("Copy Link Text", "textformat", () => Copy(words));
@@ -46,7 +74,13 @@ public static class PageMenu
         if (target.Kind == CoreWebView2ContextMenuTargetKind.Image && target.HasSourceUri)
         {
             var source = target.SourceUri;
-            menu.Item("Open Image in New Tab", "photo", () => browser.NewTab(source, opener: page.Tab));
+            menu.Item("Open Image in New Tab", "photo", () => browser.NewTab(source, opener: page.Tab))
+                .Item("Download Image", "square.and.arrow.down", () => window.Download(source))
+                .Sub("Download Image As", null, sub =>
+                {
+                    sub.Item(ImageConversion.EndingOf(source) is { } ending ? $"Original (.{ending})" : "Original", null, () => window.Download(source)).Line();
+                    foreach (var (title, to, _) in ImageConversion.Formats) sub.Item(title, null, () => _ = ImageConversion.Save(page, source, to));
+                });
         }
         if (target.HasSelection && target.SelectionText.Trim() is { Length: > 0 } text)
         {
@@ -56,14 +90,15 @@ public static class PageMenu
                 var url = await App.Core.Try("search.url", new() { ["engine"] = App.Settings.Current.General.SearchEngine, ["template"] = App.Settings.Current.Search.CustomTemplate, ["query"] = text });
                 if (url?.GetValue<string>() is { } address) browser.NewTab(address, opener: page.Tab);
             });
+            if (Speech.IsSpeaking) menu.Item("Stop Speaking", "speaker.slash", Speech.Stop); else menu.Item("Start Speaking", "speaker.wave.2", () => Speech.Start(text));
         }
-        if (target.Kind == CoreWebView2ContextMenuTargetKind.Page && !target.HasLinkUri && !target.HasSelection && !target.IsEditable)
+        foreach (var item in e.MenuItems) if (!inIcons || item.Name is not ("cut" or "copy" or "paste")) Add(menu, item, id => chosen = id);
+        if (target.Kind == CoreWebView2ContextMenuTargetKind.Page && !target.HasLinkUri && !target.HasSelection && !target.IsEditable && !page.IsInternal)
         {
-            menu.Command("back", enabled: page.Tab.CanGoBack).Command("forward", enabled: page.Tab.CanGoForward).Command("reload").Line();
+            menu.Command("savePage").Command("print").Command("reader", page.Card.Reader is null ? "Open in Reader Mode" : "Exit Reader Mode").Line().Command("bookmark").Command("copyLink").Line();
+            if (page.Tab.Url is { } here && Addresses.IsWebPage(here) && !browser.IsPrivate) menu.Sub("Send to Device", "paperplane", sub => { foreach (var device in Devices.Targets) sub.Item(device.Name, device.Symbol, () => Devices.Send(page.Tab, device)); });
+            menu.Line().Command("viewSource");
         }
-        foreach (var item in e.MenuItems) Add(menu, item, id => chosen = id);
-        if (target.Kind == CoreWebView2ContextMenuTargetKind.Page && !target.HasSelection && !target.IsEditable && !page.IsInternal)
-            menu.Line().Command("bookmark").Command("copyLink").Command("print").Command("viewSource");
         if (App.Settings.Current.Advanced.WebInspector) menu.Line().Item("Inspect", "hammer", () => page.Core?.OpenDevToolsWindow());
 
         menu.Closed += () => App.OnUi(() => closed.TrySetResult());
@@ -74,12 +109,14 @@ public static class PageMenu
         deferral.Complete();
     }
 
+    /// <summary>Windows menus mark the underlined letter with "&".</summary>
+    private static string Label(CoreWebView2ContextMenuItem item) => s_titles.GetValueOrDefault(item.Name) ?? item.Label.Replace("&&", "\u0001").Replace("&", "").Replace('\u0001', '&');
+
     private static void Add(Menu menu, CoreWebView2ContextMenuItem item, Action<int> choose)
     {
         if (item.Kind == CoreWebView2ContextMenuItemKind.Separator) { menu.Line(); return; }
         if (s_left.Contains(item.Name)) return;
-        // Windows menus mark the underlined letter with "&".
-        var label = item.Label.Replace("&&", "\u0001").Replace("&", "").Replace('\u0001', '&');
+        var label = Label(item);
         if (item.Kind == CoreWebView2ContextMenuItemKind.Submenu) { menu.Sub(label, null, sub => { foreach (var child in item.Children) Add(sub, child, choose); }); return; }
         var id = item.CommandId;
         var isTicked = item.Kind is CoreWebView2ContextMenuItemKind.CheckBox or CoreWebView2ContextMenuItemKind.Radio && item.IsChecked;

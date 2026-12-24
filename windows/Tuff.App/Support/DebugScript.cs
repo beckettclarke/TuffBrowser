@@ -126,6 +126,28 @@ public static partial class DebugScript
                 SetCursorPos(window.AppWindow.Position.X + to[0], window.AppWindow.Position.Y + to[1]);
                 break;
             // What every menu under the open one says.
+            // rightclick <x> <y>: on the page, in its own points. pick <title>: an item of the open menu, or of its submenus.
+            case "rightclick":
+                foreach (var type in new[] { "mousePressed", "mouseReleased" })
+                    if (window.SelectedPage?.Core is { } clicked && rest.Split(' ') is [var rx, var ry]) await Engine.Devtools(clicked, "Input.dispatchMouseEvent", $$"""{"type":"{{type}}","x":{{rx}},"y":{{ry}},"button":"right","clickCount":1}""");
+                await Task.Delay(600);
+                break;
+            // The open menu, which is a window of its own that `snap` doesn't get.
+            case "snapmenu":
+                foreach (var popup in Microsoft.UI.Xaml.Media.VisualTreeHelper.GetOpenPopupsForXamlRoot(window.Content.XamlRoot).Where(p => p.Child is MenuFlyoutPresenter))
+                {
+                    var target = new RenderTargetBitmap();
+                    await target.RenderAsync(popup.Child);
+                    await Save(System.Runtime.InteropServices.WindowsRuntime.WindowsRuntimeBufferExtensions.ToArray(await target.GetPixelsAsync()), target.PixelWidth, target.PixelHeight, rest);
+                }
+                break;
+            case "pick":
+                static IEnumerable<MenuFlyoutItemBase> All(IEnumerable<MenuFlyoutItemBase> items) => items.SelectMany(i => i is MenuFlyoutSubItem sub ? All(sub.Items) : [i]);
+                if (All((window.OpenMenu as MenuFlyout)?.Items ?? []).OfType<MenuFlyoutItem>().FirstOrDefault(i => i.Text == rest) is { } picked)
+                    ((Microsoft.UI.Xaml.Automation.Provider.IInvokeProvider)new Microsoft.UI.Xaml.Automation.Peers.MenuFlyoutItemAutomationPeer(picked).GetPattern(Microsoft.UI.Xaml.Automation.Peers.PatternInterface.Invoke)).Invoke();
+                else Say("no such item");
+                window.OpenMenu?.Hide();
+                break;
             case "openmenu":
                 static string Deep(IEnumerable<MenuFlyoutItemBase> items) => string.Join(" | ", items.Select(i => i is MenuFlyoutSubItem sub ? $"{sub.Text} [{Deep(sub.Items)}]" : Menu.Titles([i]).First()));
                 Say(Deep((window.OpenMenu as MenuFlyout)?.Items ?? []));

@@ -23,6 +23,8 @@ public sealed partial class SettingsWindow
         Group("Startup & quitting",
             Switch("Reopen tabs", "Pick up where you left off when Tuff opens. Spaces, pinned tabs and favourites are always kept.", Now.General.RestoreSession, (s, on) => s.General.RestoreSession = on),
             Switch("Ask before quitting", null, Now.Behavior.ConfirmQuit, (s, on) => s.Behavior.ConfirmQuit = on));
+        Group("Menus",
+            Switch("Native right-click menu", "Use the browser engine’s own menu instead of Tuff’s when you right-click a page.", Now.Behavior.NativeContextMenu, (s, on) => s.Behavior.NativeContextMenu = on));
     }
 
     // Appearance

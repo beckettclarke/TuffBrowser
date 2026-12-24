@@ -56,6 +56,47 @@ public sealed class Menu
         return this;
     }
 
+    private static ControlTemplate? s_holder;
+
+    /// <summary>Related items as one row of icons (Back, Forward, Reload), each with its title as a tooltip. The arrow keys go along it.</summary>
+    public Menu Icons(params (string Title, string Symbol, Action Run, string? Keys, bool Enabled)[] all)
+    {
+        s_holder ??= (ControlTemplate)XamlReader.Load("""<ControlTemplate xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" TargetType="MenuFlyoutItem"><ContentPresenter Content="{TemplateBinding Tag}"/></ControlTemplate>""");
+        var row = new Grid { ColumnSpacing = 2, MinWidth = 220 };
+        var buttons = new List<PlainButton>();
+        var lit = -1;
+        void Light(int at)
+        {
+            lit = at;
+            for (var i = 0; i < buttons.Count; i++) buttons[i].Rest = i == at ? _theme.Ink(0.09) : Theme.Clear;
+        }
+        foreach (var (title, symbol, run, keys, enabled) in all)
+        {
+            var button = Views.IconButton(_theme, symbol, keys is null ? title : $"{title} ({keys})", () => { _flyout.Hide(); run(); }, 32, 16, enabled ? 0.8 : 0.3);
+            (button.Width, button.HorizontalAlignment, button.IsEnabled, button.IsTabStop) = (double.NaN, HorizontalAlignment.Stretch, enabled, false);
+            Grid.SetColumn(button, buttons.Count);
+            row.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) });
+            row.Children.Add(button);
+            buttons.Add(button);
+        }
+        void Move(int by)
+        {
+            for (var i = lit + by; i >= 0 && i < all.Length; i += by) if (all[i].Enabled) { Light(i); return; }
+        }
+        var item = new MenuFlyoutItem { Text = string.Join(", ", all.Select(a => a.Title)), Template = s_holder, Tag = row, Padding = default, MinHeight = 32 };
+        item.GotFocus += (_, _) => { if (item.FocusState == FocusState.Keyboard && lit < 0) Move(1); };
+        item.LostFocus += (_, _) => Light(-1);
+        item.PreviewKeyDown += (_, e) =>
+        {
+            if (e.Key is not (Windows.System.VirtualKey.Left or Windows.System.VirtualKey.Right)) return;
+            Move(e.Key == Windows.System.VirtualKey.Left ? -1 : 1);
+            e.Handled = true;
+        };
+        item.Click += (_, _) => { if (lit >= 0) all[lit].Run(); };
+        _items.Add(item);
+        return this;
+    }
+
     /// <summary>A tab, by its title and its site's icon.</summary>
     public Menu Tab(Tab tab, Action run, bool ticked = false)
     {
