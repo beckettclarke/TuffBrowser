@@ -495,6 +495,31 @@ final class ExtensionTests: XCTestCase {
         XCTAssertNil(tab.webView.window)
     }
 
+    func testReopensClosedTabs() async throws {
+        let one = browser.newTab(url: server.url("/one")), two = browser.newTab(url: server.url("/two"))
+        show(one)
+        try await wait { one.title == "Page" }
+        let agent = try await page(permissions: ["sessions", "tabs", "system.display"], hosts: ["<all_urls>"])
+        browser.close(one)
+        browser.close(two)
+        func run(_ script: String) async throws -> String? { try await agent.webView.callAsyncJavaScript(script, contentWorld: .page) as? String }
+        let listed = try await run("return (await chrome.sessions.getRecentlyClosed()).slice(0, 2).map((s) => new URL(s.tab.url).pathname).join()")
+        XCTAssertEqual(listed, "/two,/one")
+        let back = try await run("""
+            const [two, one] = await chrome.sessions.getRecentlyClosed();
+            const restored = await chrome.sessions.restore(one.tab.sessionId);
+            const left = (await chrome.sessions.getRecentlyClosed())[0].tab.sessionId === two.tab.sessionId;
+            const none = await chrome.sessions.restore('nothing').catch(() => 'refused');
+            return [new URL(restored.tab.url).pathname, left, none, (await chrome.system.display.getInfo())[0].bounds.width > 0].join();
+            """)
+        XCTAssertEqual(back, "/one,true,refused,true")
+        XCTAssertEqual(browser.selectedTab?.url?.path(), "/one")
+        show(try XCTUnwrap(browser.selectedTab))
+        try await wait { self.browser.selectedTab?.loadedWebView.map { !$0.isLoading && $0.title == "Page" } == true }
+        let shot = try await run("const tab = (await chrome.tabs.query({})).find((t) => t.url.endsWith('/one')); return (await chrome.tabs.captureTab(tab.id, { format: 'jpeg' })).slice(0, 22)")
+        XCTAssertEqual(shot, "data:image/jpeg;base64")
+    }
+
     func testGroupsTabs() async throws {
         let one = browser.newTab(url: server.url("/one")), two = browser.newTab(url: server.url("/two"))
         show(one)

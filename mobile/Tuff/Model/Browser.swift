@@ -565,6 +565,9 @@ final class Browser {
         var spaceID: UUID
         var savedID: UUID?
         var ownProfileID: UUID?
+        /// For extensions that list them (`ExtensionSessions`).
+        let id = UUID()
+        let closedAt = Date()
     }
 
     /// Keeps what's needed to open tabs again. Nothing of a private one.
@@ -574,10 +577,17 @@ final class Browser {
             closedTabs.append(ClosedTab(url: url, title: tab.title, history: tab.interactionState, spaceID: tab.spaceID, savedID: tab.savedID, ownProfileID: tab.ownProfileID))
         }
         closedTabs = closedTabs.suffix(25)
+        ExtensionSessions.changed()
+    }
+
+    func forgetClosedTab(_ id: UUID) {
+        closedTabs.removeAll { $0.id == id }
+        ExtensionSessions.changed()
     }
 
     /// Opens the tab closed last, back / forward list and all, in the space it was in.
-    func reopenClosedTab() {
+    func reopenClosedTab(_ id: UUID? = nil) {
+        if let id, let index = closedTabs.firstIndex(where: { $0.id == id }) { closedTabs.append(closedTabs.remove(at: index)) }
         guard let tab = takeBackClosedTab() else { return }
         if isIncognito { setIncognito(false) }
         if spaces.contains(where: { $0.id == tab.spaceID }) { switchSpace(to: tab.spaceID) }
@@ -588,6 +598,7 @@ final class Browser {
     @discardableResult
     private func takeBackClosedTab() -> WebTab? {
         guard let closed = closedTabs.popLast() else { return nil }
+        ExtensionSessions.changed()
         let tab = WebTab(url: closed.url, title: closed.title, restoring: closed.history)
         // Unless its pinned tab has gone, or has been opened again.
         if let id = closed.savedID, place(of: id) != nil, !allTabs.contains(where: { $0.savedID == id }) { tab.savedID = id }

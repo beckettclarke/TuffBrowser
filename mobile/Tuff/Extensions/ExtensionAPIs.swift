@@ -103,6 +103,16 @@ final class ExtensionAPIBridge: ExtensionAPISupport {
         case ("tabGroups", "query"): finish(ExtensionTabGroups.shared.query(args))
         case ("tabGroups", "update"): finish(try ExtensionTabGroups.shared.update(args))
         case ("tabGroups", "move"): finish(try ExtensionTabGroups.shared.move(args))
+        case ("tabs", "captureTab"): try captureTab(args, context: context, finish: finish, fail: fail)
+        case ("sessions", "getRecentlyClosed"): finish(ExtensionSessions.recentlyClosed(in: browser, limit: args["maxResults"] as? Int ?? 25))
+        case ("sessions", "restore"): finish(try ExtensionSessions.restore(args["sessionId"] as? String, in: browser))
+        case ("sessions", "forgetClosedTab"):
+            guard let closed = browser.closedTabs.first(where: { $0.id.uuidString == args["sessionId"] as? String }) else { throw APIError("Could not find closed tab using sessionId \(args["sessionId"] ?? "").") }
+            browser.forgetClosedTab(closed.id)
+            finish(nil)
+        case ("sessions", "getDevices"): finish(ExtensionSessions.devices(limit: args["maxResults"] as? Int ?? 25))
+        case ("system.display", "getInfo"): finish(Self.display())
+        case ("system.display", "getDisplayLayout"): finish([Any]())
         case ("tabs", "highlight"):
             let first = (args["tabs"] as? [Int])?.first ?? args["tabs"] as? Int
             guard let first else { throw APIError("No highlighted tab.") }
@@ -200,6 +210,39 @@ final class ExtensionAPIBridge: ExtensionAPISupport {
         case ("menus", "noteTitle"), ("menus", "overrideContext"): finish(nil)
 
         default: throw APIError("Unsupported API call: \(namespace).\(method)")
+        }
+    }
+
+    /// The screen, as Chrome's `DisplayUnitInfo`.
+    @MainActor
+    private static func display() -> [[String: Any]] {
+        guard let screen = UIApplication.shared.mainWindow?.screen else { return [] }
+        let area = ["left": 0, "top": 0, "width": Int(screen.bounds.width), "height": Int(screen.bounds.height)], dpi = 163 * screen.scale
+        return [["id": "0", "name": "Built-in Display", "isPrimary": true, "isInternal": true, "isEnabled": true, "isUnified": false, "dpiX": dpi, "dpiY": dpi, "rotation": 0,
+                 "bounds": area, "workArea": area, "overscan": ["left": 0, "top": 0, "right": 0, "bottom": 0], "mirroringSourceId": "", "mirroringDestinationIds": [String](),
+                 "displayZoomFactor": 1, "availableDisplayZoomFactors": [1], "hasTouchSupport": true, "hasAccelerometerSupport": true, "modes": [[String: Any]]()]]
+    }
+
+    /// Firefox's `tabs.captureTab`: a picture of any tab that's loaded.
+    @MainActor
+    private func captureTab(_ args: [String: Any], context: WKWebExtensionContext, finish: @escaping (Any?) -> Void, fail: @escaping (Error) -> Void) throws {
+        let tab = try tab(args["tabIndex"]), options = args["options"] as? [String: Any] ?? [:]
+        guard let url = tab.url, context.hasAccess(to: url, in: tab.extensionTab) else { throw APIError("Missing activeTab permission, or permission for the tab’s site.") }
+        guard let view = tab.loadedWebView else { throw APIError("The tab isn’t loaded.") }
+        let configuration = WKSnapshotConfiguration()
+        if let rect = options["rect"] as? [String: Any] {
+            func number(_ key: String) -> Double { (rect[key] as? NSNumber)?.doubleValue ?? 0 }
+            let insets = view.scrollView.adjustedContentInset
+            configuration.rect = CGRect(x: number("x") + insets.left, y: number("y") + insets.top, width: number("width"), height: number("height"))
+        }
+        let scale = (options["scale"] as? NSNumber)?.doubleValue, jpeg = options["format"] as? String == "jpeg", quality = (options["quality"] as? NSNumber)?.doubleValue ?? 92
+        view.takeSnapshot(with: configuration) { image, error in
+            guard let image else { return fail(error ?? APIError("The page couldn’t be captured.")) }
+            let format = UIGraphicsImageRendererFormat()
+            format.scale = min(max(scale ?? image.scale, 0.1), 4)
+            let drawn = UIGraphicsImageRenderer(size: image.size, format: format).image { _ in image.draw(at: .zero) }
+            guard let data = jpeg ? drawn.jpegData(compressionQuality: quality / 100) : drawn.pngData() else { return fail(APIError("The picture couldn’t be encoded.")) }
+            finish("data:image/\(jpeg ? "jpeg" : "png");base64," + data.base64EncodedString())
         }
     }
 
