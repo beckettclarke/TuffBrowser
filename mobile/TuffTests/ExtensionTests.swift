@@ -57,7 +57,7 @@ final class ExtensionTests: XCTestCase {
     func testWorkersRunInAPage() throws {
         let folder = try emptyFolder()
         let files = ["js/worker.js": "importScripts('./a.js', \"/lib/b.js\"); importScripts(`missing.js`); importScripts(name);",
-                     "js/a.js": "importScripts('../lib/c.js')", "lib/b.js": "", "lib/c.js": "importScripts('a.js')"]
+                     "js/a.js": "importScripts('../lib/c.js')", "lib/b.js": "", "lib/c.js": "self.importScripts('a.js')", "js/fetches.js": "self.onfetch = answer"]
         for (path, text) in files {
             let file = folder.appendingPathComponent(path)
             try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -68,6 +68,11 @@ final class ExtensionTests: XCTestCase {
         XCTAssertTrue(ExtensionCompat.runWorkerInPage(&background, in: folder))
         XCTAssertNil(background["service_worker"])
         XCTAssertEqual(background["scripts"] as? [String], ["__tuff_worker_page.js", "lib/c.js", "js/a.js", "lib/b.js", "js/worker.js"])
+        // One that answers its pages' requests can't from a page, and its pages have to know.
+        XCTAssertNil(background["__tuff_fetches"])
+        background = ["service_worker": "js/fetches.js"]
+        XCTAssertTrue(ExtensionCompat.runWorkerInPage(&background, in: folder))
+        XCTAssertEqual(background["__tuff_fetches"] as? Bool, true)
         // An extension that also has scripts for browsers without workers runs those.
         background = ["service_worker": "js/worker.js", "scripts": ["lib/b.js"]]
         XCTAssertTrue(ExtensionCompat.runWorkerInPage(&background, in: folder))

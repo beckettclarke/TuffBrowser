@@ -387,14 +387,25 @@ enum ExtensionCompat {
         let folder = (path as NSString).deletingLastPathComponent
         let source = workerPageScript.replacingOccurrences(of: "__LOADED__", with: loaded ?? "[]")
             .replacingOccurrences(of: "__FOLDER__", with: folder.isEmpty ? "/" : "/\(folder.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? "")/")
+            .replacingOccurrences(of: "__WORKER__", with: "'/\(path.replacingOccurrences(of: "'", with: "\\'"))'")
         guard (try? source.write(to: root.appendingPathComponent(workerPageName), atomically: true, encoding: .utf8)) != nil else { return false }
         if background["type"] as? String != "module", let text = try? String(contentsOf: file, encoding: .utf8), let changed = Self.waitingForChunks(text) {
             guard (try? changed.write(to: file, atomically: true, encoding: .utf8)) != nil else { return false }
         }
         background["service_worker"] = nil
         background["preferred_environment"] = nil
+        if answersRequests([path] + imports, in: root) { background["__tuff_fetches"] = true }
         background["scripts"] = [workerPageName] + imports + [path]
         return true
+    }
+
+    /// Whether a worker listens for its pages' requests, to answer them itself.
+    /// (Simple word boundaries: there's none in `self.onfetch` by Unicode's.)
+    private static func answersRequests(_ scripts: [String], in root: URL) -> Bool {
+        scripts.contains { path in
+            guard let file = confinedPackageFile(path, in: root), let source = try? String(contentsOf: file, encoding: .utf8) else { return false }
+            return source.firstMatch(of: #/\bonfetch\s*=[^=]|\baddEventListener\(\s*["'`]fetch["'`]/#.wordBoundaryKind(.simple)) != nil
+        }
     }
 
     /// The scripts a classic worker loads with `importScripts("…")`, and the ones those load, in the order they'd run.
@@ -404,7 +415,7 @@ enum ExtensionCompat {
         var found: [String] = [], seen: Set = [worker]
         func visit(_ path: String) {
             guard let file = confinedPackageFile(path, in: root), let source = try? String(contentsOf: file, encoding: .utf8) else { return }
-            for call in source.matches(of: #/\bimportScripts\s*\(((?:\s*(?:"[^"\n]*"|'[^'\n]*'|`[^`$\n]*`)\s*,?)+)\s*\)/#) {
+            for call in source.matches(of: #/\bimportScripts\s*\(((?:\s*(?:"[^"\n]*"|'[^'\n]*'|`[^`$\n]*`)\s*,?)+)\s*\)/#.wordBoundaryKind(.simple)) {
                 for literal in call.1.matches(of: #/["'`]([^"'`]+)["'`]/#) {
                     guard let url = URL(string: String(literal.1), relativeTo: base)?.absoluteURL, url.scheme == "x" else { continue }
                     let imported = packagePath(url.path)
@@ -486,7 +497,9 @@ enum ExtensionCompat {
           container.addEventListener('message', (event) => { if (handler) handler.call(container, event); });
           Object.defineProperty(container, 'onmessage', { get: () => handler, set: (value) => { handler = typeof value === 'function' ? value : null; } });
           Object.assign(container, {
-            controller: worker, ready: Promise.resolve(registration), oncontrollerchange: null, startMessages: () => {},
+            // A worker that answers its pages' requests can't here, so they aren't its own: they're then to ask
+            // for what they need (Stylus), as on a page's very first load.
+            controller: ((scope.chrome || scope.browser).runtime.getManifest().background || {}).__tuff_fetches ? null : worker, ready: Promise.resolve(registration), oncontrollerchange: null, startMessages: () => {},
             register: () => Promise.resolve(registration), getRegistration: () => Promise.resolve(registration),
             getRegistrations: () => Promise.resolve([registration]),
           });
@@ -570,6 +583,12 @@ enum ExtensionCompat {
           type: 'basic', title: String(title), message: String(options.body || ''), iconUrl: options.icon || ''
         })).then(() => undefined)
       });
+      addEventListener('install', (event) => { event.addRoutes = () => Promise.resolve(); });
+      // A lock under the worker's own address tells its pages it's alive (Stylus).
+      if (navigator.locks) {
+        const request = navigator.locks.request.bind(navigator.locks);
+        navigator.locks.request = (name, ...rest) => request(name === location.pathname ? __WORKER__ : name, ...rest);
+      }
       // A worker is told once per version that it's been installed, and that it now runs.
       addEventListener('load', async () => {
         const key = '__tuff_worker_version', version = chrome.runtime.getManifest().version;
@@ -1299,6 +1318,19 @@ enum ExtensionCompat {
           WindowState: enumOf({ NORMAL: 'normal', MINIMIZED: 'minimized', MAXIMIZED: 'maximized',
             FULLSCREEN: 'fullscreen', LOCKED_FULLSCREEN: 'locked-fullscreen' }),
           CreateType: enumOf({ NORMAL: 'normal', POPUP: 'popup', PANEL: 'panel' }),
+        },
+        // Stylus joins the last of these to its listener's options as it starts.
+        webRequest: {
+          OnBeforeRequestOptions: enumOf({ BLOCKING: 'blocking', REQUEST_BODY: 'requestBody', EXTRA_HEADERS: 'extraHeaders' }),
+          OnBeforeSendHeadersOptions: enumOf({ BLOCKING: 'blocking', REQUEST_HEADERS: 'requestHeaders', EXTRA_HEADERS: 'extraHeaders' }),
+          OnSendHeadersOptions: enumOf({ REQUEST_HEADERS: 'requestHeaders', EXTRA_HEADERS: 'extraHeaders' }),
+          OnHeadersReceivedOptions: enumOf({ BLOCKING: 'blocking', RESPONSE_HEADERS: 'responseHeaders', EXTRA_HEADERS: 'extraHeaders' }),
+          OnAuthRequiredOptions: enumOf({ RESPONSE_HEADERS: 'responseHeaders', BLOCKING: 'blocking',
+            ASYNC_BLOCKING: 'asyncBlocking', EXTRA_HEADERS: 'extraHeaders' }),
+          OnBeforeRedirectOptions: enumOf({ RESPONSE_HEADERS: 'responseHeaders', EXTRA_HEADERS: 'extraHeaders' }),
+          OnResponseStartedOptions: enumOf({ RESPONSE_HEADERS: 'responseHeaders', EXTRA_HEADERS: 'extraHeaders' }),
+          OnCompletedOptions: enumOf({ RESPONSE_HEADERS: 'responseHeaders', EXTRA_HEADERS: 'extraHeaders' }),
+          OnErrorOccurredOptions: enumOf({ EXTRA_HEADERS: 'extraHeaders' }),
         },
         notifications: {
           TemplateType: enumOf({ BASIC: 'basic', IMAGE: 'image', LIST: 'list', PROGRESS: 'progress' }),
