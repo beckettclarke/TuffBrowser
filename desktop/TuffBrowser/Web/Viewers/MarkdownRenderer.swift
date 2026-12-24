@@ -1,7 +1,12 @@
+#if canImport(AppKit)
 import AppKit
+#endif
 import CryptoKit
 import Foundation
+import Security
+#if canImport(AppKit)
 import UniformTypeIdentifiers
+#endif
 
 /// Parses CommonMark + GitHub Flavored Markdown and renders it as a styled HTML document for
 /// opening `.md` files (local `file://` or remote `http(s)://`) directly in a browser tab.
@@ -31,6 +36,7 @@ enum MarkdownRenderer {
     private static let maxLocalImageBytes = 10 * 1024 * 1024
     private static let maxTotalLocalImageBytes = 32 * 1024 * 1024
 
+    #if canImport(AppKit)
     /// Content types offered in File → Open File… (`NSOpenPanel`).
     static var contentTypes: [UTType] {
         var types: [UTType] = []
@@ -49,6 +55,7 @@ enum MarkdownRenderer {
         return NSImage(systemSymbolName: "doc.text.fill", accessibilityDescription: "Markdown")?
             .withSymbolConfiguration(config) ?? NSImage()
     }()
+    #endif
 
     static func isMarkdownURL(_ url: URL) -> Bool {
         extensions.contains(url.pathExtension.lowercased())
@@ -87,6 +94,7 @@ enum MarkdownRenderer {
     /// Decodes raw bytes using an optional HTTP charset name, BOM detection, UTF-8, then Latin-1.
     static func decodeText(_ data: Data, textEncodingName: String? = nil) -> String {
         if let name = textEncodingName, !name.isEmpty {
+            #if canImport(AppKit)
             let cfEnc = CFStringConvertIANACharSetNameToEncoding(name as CFString)
             if cfEnc != kCFStringEncodingInvalidId {
                 let nsEnc = CFStringConvertEncodingToNSStringEncoding(cfEnc)
@@ -94,6 +102,7 @@ enum MarkdownRenderer {
                     return decoded
                 }
             }
+            #endif
         }
         if data.starts(with: [0xFF, 0xFE]), let s = String(data: data, encoding: .utf16LittleEndian) { return s }
         if data.starts(with: [0xFE, 0xFF]), let s = String(data: data, encoding: .utf16BigEndian) { return s }

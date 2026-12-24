@@ -14,7 +14,7 @@ Written 24 December 2026 from reading both apps' code, and since then the runnin
 - [x] Peek (previewing a link without opening it): Shift+click or "Open Link in Peek"
 - [ ] PDF viewer: markup, notes, signatures, forms, presentation mode
 - [ ] Image viewer, and saving images as WebP, PNG or JPEG
-- [ ] Markdown, JSON, text and Office document viewers †
+- [x] Markdown, JSON and text viewers: the Mac's own pages, also for files on websites. An Office document opens in the app Windows has for it (PLAN.md).
 - [ ] Translation inside the page or on the device. Windows only opens Google Translate in a new tab.
 - [ ] Page summary and "ask about this page". The button is there but disabled.
 - [ ] Speech to text
@@ -223,6 +223,7 @@ Changes to `shared/`, `core/` or `desktop/` that Windows can't build for the Mac
 - core/Sources/Tuff/Host/BackupHandlers.swift is new (Windows' helper only); a backup made on Windows should open in the Mac app's Settings → Backup & Restore, and one from the Mac in Windows'
 - `core/Sources/Tuff/Host/FilterHandlers.swift` (new `filters.problems`) and `SearchHandlers.swift` (new `bangs.find`, `suggests` with each engine): Windows only, `swift build` in `core/` is enough.
 - `core/Sources/Tuff/Host/DataHandlers.swift`: new `bookmarks.export`, and `passwords.health` says more. Windows only
+- `MarkdownRenderer`, `JSONRenderer` and `TextRenderer` moved to `desktop/TuffBrowser/Web/Viewers` (a folder tuff-core links to), with their Apple-only parts (icons, content types, CFString encodings) in `#if canImport(AppKit)` and `import Security` added. Run `make` once so the project picks up the folder.
 
 ## Couldn't be tested here
 

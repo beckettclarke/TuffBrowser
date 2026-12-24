@@ -1,6 +1,11 @@
+#if canImport(AppKit)
 import AppKit
+#endif
 import Foundation
+import Security
+#if canImport(AppKit)
 import UniformTypeIdentifiers
+#endif
 
 /// Parses and renders JSON documents (`.json`, `.geojson`, `.webmanifest`, and remote
 /// `application/json` / `*+json` responses) as an interactive, syntax-highlighted page with
@@ -45,6 +50,7 @@ enum JSONRenderer {
     /// Above this node count, nodes at depth >= 2 start collapsed for instant initial layout.
     static let autoCollapseThreshold = 4_000
 
+    #if canImport(AppKit)
     static var contentTypes: [UTType] {
         var types: [UTType] = [.json]
         for ext in ["json", "geojson", "webmanifest"] {
@@ -60,6 +66,7 @@ enum JSONRenderer {
         return NSImage(systemSymbolName: "curlybraces", accessibilityDescription: "JSON")?
             .withSymbolConfiguration(config) ?? NSImage()
     }()
+    #endif
 
     static func isJSONURL(_ url: URL) -> Bool {
         extensions.contains(url.pathExtension.lowercased())

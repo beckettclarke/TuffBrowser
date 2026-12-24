@@ -1,3 +1,5 @@
 # Links to folders, which Git for Windows has to be told apart from links to files.
 Sources/Tuff/Shared symlink=dir
 Sources/Tuff/TorrentEngine symlink=dir
+Sources/Tuff/Import symlink=dir
+Sources/Tuff/Viewers symlink=dir

@@ -364,7 +364,7 @@ public sealed partial class SiteIcon : Grid
 
     public void Show(string? iconUrl, string? pageUrl, string fallback = "globe")
     {
-        _symbol.Symbol = InternalPages.Name(pageUrl) is { } page ? InternalPages.All.FirstOrDefault(p => p.Name == page).Symbol ?? "gearshape" : fallback;
+        _symbol.Symbol = InternalPages.Name(pageUrl) is { } page ? InternalPages.All.FirstOrDefault(p => p.Name == page).Symbol ?? "gearshape" : TextViewer.Symbol(pageUrl) ?? fallback;
         if (_shown == iconUrl) return;
         _shown = iconUrl;
         _image.Source = null;

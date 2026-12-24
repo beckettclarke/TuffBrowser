@@ -89,10 +89,13 @@ public sealed class Page
         catch (ArgumentException) { ShowFailure(url, CoreWebView2WebErrorStatus.Unknown); }
     }
 
-    public void Reload(bool fromOrigin = false)
+    /// <summary>Markdown, JSON and text files.</summary>
+    public TextViewer Texts => field ??= new(this);
+
+    public async void Reload(bool fromOrigin = false)
     {
         if (Failed is { } failed) { Navigate(failed); return; }
-        if (Core is not { } core) return;
+        if (Core is not { } core || !fromOrigin && await Texts.Update() || _closed) return;
         if (fromOrigin) _ = Devtools("Page.reload", "{\"ignoreCache\":true}");
         else core.Reload();
     }
@@ -167,6 +170,8 @@ public sealed class Page
         {
             Card.Progress(0.8);
             if (!Card.IsWaiting) Painted();
+            // Some sites' files may not run scripts, not even Tuff's own.
+            if (!IsInternal && Texts.IsHidingText) _ = Texts.Look();
             ReadHeader();
         };
         core.NavigationCompleted += (_, e) => Completed(core, e);
@@ -223,6 +228,7 @@ public sealed class Page
                 if (!Tab.IsFloating) { if (FloatedItself || !Window.Browser.VisibleTabs.Contains(Tab)) Unfloated(Is("playing")); FloatedItself = false; }
                 break;
             case "paint": if (frame is null) Painted(); break;
+            case "text": if (frame is null && !IsInternal && message["type"] is JsonValue type && type.TryGetValue<string>(out var mime)) _ = Texts.Show(mime); break;
             case "capture":
                 (Tab.UsesCamera, Tab.UsesMicrophone) = (Is("camera"), Is("microphone"));
                 if (frame is null) break;
@@ -248,6 +254,19 @@ public sealed class Page
             e.Cancel = true;
             // A page of Tuff's opening a website gets a web view without its privileges. A website can't open Tuff's pages.
             if (IsInternal) App.OnUi(() => Window.Navigate(Tab, e.Uri));
+            return;
+        }
+        // Windows has no viewer for office documents that Tuff could use, as the Mac has. The app the user has for them opens it.
+        if (Uri.TryCreate(e.Uri, UriKind.Absolute, out var document) && document.IsFile && s_office.Contains(Path.GetExtension(document.LocalPath).ToLowerInvariant()) && File.Exists(document.LocalPath))
+        {
+            e.Cancel = true;
+            var path = document.LocalPath;
+            App.OnUi(() =>
+            {
+                try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(path) { UseShellExecute = true }); }
+                catch (System.ComponentModel.Win32Exception) { Window.Toast("doc", $"No app here opens {Path.GetFileName(path)}"); }
+                if (Core?.Source is null or "" or "about:blank") Window.Close(this, record: false);
+            });
             return;
         }
         // Mozilla's sign-in ends at an address that's only there to be caught.
@@ -284,12 +303,15 @@ public sealed class Page
         }
         Failed = null;
         FollowSite(e.Uri);
+        if (!IsInternal && Texts.Starting(e.Uri) && !Card.IsWaiting) Card.Wait();
         Card.HideError();
         Card.CloseReader();
         Card.CloseSuggestions();
         Tab.IsLoading = true;
         Tab.HasCrashed = Tab.IsFloating = Tab.UsesCamera = Tab.UsesMicrophone = false;
     }
+
+    private static readonly HashSet<string> s_office = [".docx", ".doc", ".docm", ".dotx", ".dot", ".dotm", ".xlsx", ".xls", ".xlsm", ".xlsb", ".xltx", ".xlt", ".pptx", ".ppt", ".pptm", ".ppsx", ".pps", ".ppsm", ".potx", ".pot", ".rtf", ".odt", ".ods", ".odp"];
 
     /// <summary>What was opened in place of an address, so it isn't changed again.</summary>
     private string? _sentTo;
@@ -357,6 +379,7 @@ public sealed class Page
     {
         if (_closed) return;
         Tab.IsLoading = false;
+        if (!IsInternal) Texts.Finished();
         Painted();
         ReadHeaderLater();
         if (IsInternal && !e.IsSuccess) Log.Write($"{core.Source} didn’t open: {e.WebErrorStatus} {e.HttpStatusCode}");
@@ -455,9 +478,9 @@ public sealed class Page
 
     /// <summary>The page has drawn something. White behind it from now on, which pages without a colour of their own count on; ones that
     /// say they're dark still are.</summary>
-    private void Painted()
+    public void Painted()
     {
-        if (_closed || IsInternal) return;
+        if (_closed || IsInternal || Texts.IsHidingText) return;
         View.DefaultBackgroundColor = Microsoft.UI.Colors.White;
         Card.StopWaiting();
     }

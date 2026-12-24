@@ -1,6 +1,11 @@
+#if canImport(AppKit)
 import AppKit
+#endif
 import Foundation
+import Security
+#if canImport(AppKit)
 import UniformTypeIdentifiers
+#endif
 
 /// Renders plain text files (`.txt`, `.text`, `.log`, and remote `text/plain` responses) as a
 /// clean, dark/light-aware HTML document with a fixed top bar, line numbers, word wrap toggle,
@@ -19,6 +24,7 @@ enum TextRenderer {
     static let maxLineSpanBytes = 5 * 1024 * 1024
     static let maxLineSpanCount = 50_000
 
+    #if canImport(AppKit)
     static var contentTypes: [UTType] {
         var types: [UTType] = [.plainText]
         for ext in ["txt", "text", "log"] {
@@ -34,6 +40,7 @@ enum TextRenderer {
         return NSImage(systemSymbolName: "doc.plaintext.fill", accessibilityDescription: "Plain Text")?
             .withSymbolConfiguration(config) ?? NSImage()
     }()
+    #endif
 
     static func isTextURL(_ url: URL) -> Bool {
         extensions.contains(url.pathExtension.lowercased())
