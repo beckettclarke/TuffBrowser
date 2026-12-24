@@ -81,13 +81,13 @@ final class DataFileTests: XCTestCase {
     }
 
     func testPasswordsWithoutTheirKeyAreSetAsideNotReplaced() throws {
-        let store = PasswordStore(folder: folder)
+        let store = PasswordStore(folder: folder, keychain: nil)
         store.save(origin: "https://example.com", username: "me", password: "secret")
         settle()
         let sealed = try Data(contentsOf: folder.appendingPathComponent("passwords.sealed"))
         try FileManager.default.removeItem(at: folder.appendingPathComponent("passwords.key"))
 
-        let reopened = PasswordStore(folder: folder)
+        let reopened = PasswordStore(folder: folder, keychain: nil)
         XCTAssertTrue(reopened.logins.isEmpty)
         XCTAssertTrue(reopened.loadDamaged)
         XCTAssertFalse(reopened.unavailable)
@@ -98,18 +98,18 @@ final class DataFileTests: XCTestCase {
         reopened.save(origin: "https://new.example", username: "me", password: "new")
         settle()
         XCTAssertEqual(try Data(contentsOf: folder.appendingPathComponent(aside)), sealed)
-        XCTAssertEqual(PasswordStore(folder: folder).logins.map(\.password), ["new"])
+        XCTAssertEqual(PasswordStore(folder: folder, keychain: nil).logins.map(\.password), ["new"])
     }
 
     func testPasswordsWithTheWrongKeyKeepTheirKey() throws {
-        let store = PasswordStore(folder: folder)
+        let store = PasswordStore(folder: folder, keychain: nil)
         store.save(origin: "https://example.com", username: "me", password: "secret")
         settle()
         let keyFile = folder.appendingPathComponent("passwords.key")
         let rightKey = try Data(contentsOf: keyFile)
         try SymmetricKey(size: .bits256).withUnsafeBytes { Data($0) }.write(to: keyFile)
 
-        let reopened = PasswordStore(folder: folder)
+        let reopened = PasswordStore(folder: folder, keychain: nil)
         XCTAssertTrue(reopened.logins.isEmpty)
         XCTAssertTrue(reopened.loadDamaged)
         let sealedAside = try XCTUnwrap(names().first { $0.hasPrefix("passwords-unreadable-") && $0.hasSuffix(".sealed") })
@@ -119,7 +119,7 @@ final class DataFileTests: XCTestCase {
     }
 
     func testDamagedLoginCostsOnlyItself() throws {
-        let store = PasswordStore(folder: folder)
+        let store = PasswordStore(folder: folder, keychain: nil)
         store.save(origin: "https://a.example", username: "a", password: "1")
         store.save(origin: "https://b.example", username: "b", password: "2")
         settle()
@@ -133,7 +133,7 @@ final class DataFileTests: XCTestCase {
         vault["logins"] = logins
         try AES.GCM.seal(JSONSerialization.data(withJSONObject: vault), using: key).combined!.write(to: sealedFile)
 
-        let reopened = PasswordStore(folder: folder)
+        let reopened = PasswordStore(folder: folder, keychain: nil)
         XCTAssertEqual(reopened.logins.count, 1)
         XCTAssertTrue(reopened.loadDamaged)
         XCTAssertTrue(names().contains { $0.hasPrefix("passwords-unreadable-") && $0.hasSuffix(".sealed") })

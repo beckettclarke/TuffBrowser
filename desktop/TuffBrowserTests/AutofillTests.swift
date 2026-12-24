@@ -45,16 +45,18 @@ final class AutofillTests: XCTestCase {
     }
 
     func testAddressesSealedPerProfileAndReadBack() throws {
-        let store = AutofillStore(folder: folder)
+        let store = AutofillStore(folder: folder, keychain: nil)
         store.save(sample)
         store.save(SavedAddress(profile: UUID(), name: "Someone Else", line1: "1 Other Road"))
         settle()
         let sealed = try Data(contentsOf: folder.appendingPathComponent(AutofillStore.fileName))
         XCTAssertNil(sealed.range(of: Data("Example Street".utf8)), "addresses must not be on disk in the clear")
+        #if !os(Windows)
         let attributes = try FileManager.default.attributesOfItem(atPath: folder.appendingPathComponent(AutofillStore.keyName).path)
         XCTAssertEqual((attributes[.posixPermissions] as? NSNumber)?.intValue, 0o600)
+        #endif
 
-        let reopened = AutofillStore(folder: folder)
+        let reopened = AutofillStore(folder: folder, keychain: nil)
         XCTAssertEqual(reopened.addresses(for: profile).map(\.line1), ["12 Example Street"])
         XCTAssertEqual(reopened.addresses.count, 2)
 
@@ -72,12 +74,12 @@ final class AutofillTests: XCTestCase {
     }
 
     func testUnreadableFileIsSetAsideNotOverwritten() throws {
-        let store = AutofillStore(folder: folder)
+        let store = AutofillStore(folder: folder, keychain: nil)
         store.save(sample)
         settle()
         // Lose the key: the file can't be opened, so it goes aside with nothing written over it.
         try FileManager.default.removeItem(at: folder.appendingPathComponent(AutofillStore.keyName))
-        let reopened = AutofillStore(folder: folder)
+        let reopened = AutofillStore(folder: folder, keychain: nil)
         XCTAssertTrue(reopened.addresses.isEmpty)
         let names = try FileManager.default.contentsOfDirectory(atPath: folder.path)
         XCTAssertTrue(names.contains { $0.hasPrefix("autofill-unreadable-") }, "\(names)")
