@@ -25,6 +25,7 @@ namespace Tuff;
 ///   menu              what Tuff's menu says
 ///   extension add|click|list &lt;id&gt;  one from the Chrome Web Store
 ///   dump              the tabs and spaces
+///   register [off]    puts Tuff in Windows' list of browsers, or takes it out
 ///   gc                clears unused memory now, which brings out crashes that would come at random
 ///   quit</summary>
 public static partial class DebugScript
@@ -101,6 +102,7 @@ public static partial class DebugScript
                 Say(JsonSerializer.Serialize(Session.Take(browser, true), ModelJson.Default.SessionSnapshot));
                 break;
             case "core": Say((await App.Core.Try(rest.Split(' ')[0], rest.Contains(' ') ? System.Text.Json.Nodes.JsonNode.Parse(rest[rest.IndexOf(' ')..]) as System.Text.Json.Nodes.JsonObject : null))?.ToJsonString() ?? "null"); break;
+            case "register": if (rest == "off") DefaultBrowser.Unregister(); else DefaultBrowser.Register(); Say($"default: {DefaultBrowser.IsDefault}"); break;
             case "gc": for (var i = 0; i < 3; i++) { GC.Collect(); GC.WaitForPendingFinalizers(); await Task.Delay(100); } break;
             case "quit": foreach (var w in App.Windows.ToList()) w.Close(); break;
             default: Say("no such command"); break;

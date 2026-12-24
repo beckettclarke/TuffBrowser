@@ -199,7 +199,7 @@ public sealed partial class SettingsWindow : Window
         Group("When Tuff opens and closes",
             Switch("Reopen tabs from last time", null, Now.General.RestoreSession, (s, on) => s.General.RestoreSession = on),
             Switch("Ask before quitting", null, Now.Behavior.ConfirmQuit, (s, on) => s.Behavior.ConfirmQuit = on),
-            Row("Default browser", "Windows asks you to choose it in its own settings.", Button("Open Windows Settings", () => _ = global::Windows.System.Launcher.LaunchUriAsync(new Uri("ms-settings:defaultapps")))));
+            Row("Default browser", DefaultBrowser.IsDefault ? "Links from other apps open in Tuff." : "Links from other apps open in another browser. Windows asks you to choose in its own settings.", Button(DefaultBrowser.IsDefault ? "Open Windows Settings" : "Make Default…", () => _ = DefaultBrowser.Choose())));
         Group("Memory",
             Choice("Unload background tabs after", "An unloaded tab stays in the sidebar and loads again when you go to it.", [("5 minutes", 5), ("15 minutes", 15), ("30 minutes", 30), ("1 hour", 60), ("4 hours", 240), ("Never", 0)], Now.General.SleepAfterMinutes, (s, v) => s.General.SleepAfterMinutes = v));
         Group("Animations",
