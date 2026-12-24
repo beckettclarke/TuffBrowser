@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import WebKit
 
 /// The bar at the bottom: a strip of its own under the page, with the tabs
 /// button, + for a new search, and ^ for the page menu (which has the page's address). Loading
@@ -235,25 +236,93 @@ private extension View {
 /// it draws its own +) up with it as it opens, fading. The tab view fades one
 /// too (`tabsSlot: false`: its cards come out of the tabs button).
 struct BarRow: View {
+    @Environment(Browser.self) private var browser
     var plusSlot = true
     var tabsSlot = true
 
     var body: some View {
         HStack(spacing: 0) {
-            Group {
-                if tabsSlot { TabsButton() } else { Color.clear }
+            side {
+                Group {
+                    if tabsSlot { TabsButton() } else { Color.clear }
+                }
+                .frame(width: Self.outerWidth)
+                slot(browser.settings.barLeft)
             }
-                .frame(maxWidth: .infinity, alignment: .leading)
             if plusSlot {
                 NewSearchButton()
             } else {
                 Color.clear.frame(width: NewSearchButton.size.width, height: NewSearchButton.size.height)
             }
-            MenuButton()
-                .frame(maxWidth: .infinity, alignment: .trailing)
+            side {
+                slot(browser.settings.barRight)
+                MenuButton().frame(width: Self.outerWidth)
+            }
         }
-        .padding(.horizontal, 22)
+        .padding(.horizontal, Self.margin)
         .frame(height: BarMetrics.height)
+    }
+
+    static let margin: CGFloat = 22
+    /// Of the buttons at its ends.
+    static let outerWidth: CGFloat = 60
+
+    private func side(@ViewBuilder _ buttons: () -> some View) -> some View {
+        HStack(spacing: 0) { buttons() }.frame(maxWidth: .infinity)
+    }
+
+    /// The user's own button, in the middle of the room there is beside the +.
+    @ViewBuilder
+    private func slot(_ action: PageAction?) -> some View {
+        ZStack {
+            if let action { SlotButton(action: action) }
+        }
+        .frame(maxWidth: .infinity)
+    }
+}
+
+/// One of the user's own buttons on the bar. Holding back or forward lists the pages that way.
+private struct SlotButton: View {
+    @Environment(Browser.self) private var browser
+    let action: PageAction
+
+    var body: some View {
+        let enabled = action.isEnabled(in: browser)
+        Group {
+            if action == .back || action == .forward {
+                Menu { pages } label: { label } primaryAction: { run() }
+            } else {
+                Button { run() } label: { label }
+            }
+        }
+        .buttonStyle(PressScale())
+        .disabled(!enabled)
+        .opacity(enabled ? 1 : 0.4)
+        .accessibilityLabel(action.title)
+    }
+
+    private var label: some View {
+        Image(systemName: action.symbol(in: browser))
+            .font(.system(size: 16, weight: .semibold))
+            .foregroundStyle(action.isOn(in: browser) ? AnyShapeStyle(Color.accentColor) : AnyShapeStyle(.primary))
+            .contentTransition(.symbolEffect(.replace))
+            .frame(width: 40, height: 40)
+            .barControl(in: Circle())
+    }
+
+    @ViewBuilder
+    private var pages: some View {
+        if let view = browser.selectedTab?.loadedWebView {
+            let list = view.backForwardList
+            ForEach((action == .back ? list.backList.reversed() : list.forwardList).prefix(12), id: \.self) { item in
+                Button(item.title.flatMap { $0.isEmpty ? nil : $0 } ?? item.url.displayHost) { view.go(to: item) }
+            }
+        }
+    }
+
+    private func run() {
+        Haptics.tap()
+        action.run(in: browser)
     }
 }
 

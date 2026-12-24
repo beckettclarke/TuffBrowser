@@ -35,6 +35,9 @@ final class AppSettings {
         var accent = Accent.standard
         var barStyle = BarStyle.glass
         var barScrolling = BarScrolling.tuck
+        /// The user's own buttons, on either side of the bar's +.
+        var barLeft: PageAction?
+        var barRight: PageAction?
         /// Pure black in place of Tuff's near-blacks.
         var trueBlack = false
         /// How much of the space's colour the bars have, of what Tuff gives them itself.

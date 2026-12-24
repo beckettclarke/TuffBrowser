@@ -15,6 +15,10 @@ struct ToolbarSettings: View {
             } footer: {
                 if UIDevice.current.userInterfaceIdiom == .pad { Text("On an iPad, Tuff has this bar in narrow windows.") }
             }
+            Section("Buttons") {
+                ActionPicker(title: "Left of +", selection: $settings.barLeft)
+                ActionPicker(title: "Right of +", selection: $settings.barRight)
+            }
             Section {
                 Picker("When You Scroll", selection: $settings.barScrolling) {
                     ForEach(BarScrolling.allCases) { Text($0.title).tag($0) }
@@ -23,5 +27,18 @@ struct ToolbarSettings: View {
         }
         .navigationTitle("Toolbar")
         .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+/// One of the things to do, or none.
+struct ActionPicker: View {
+    let title: String
+    @Binding var selection: PageAction?
+
+    var body: some View {
+        Picker(title, selection: $selection) {
+            Text("None").tag(PageAction?.none)
+            ForEach(PageAction.forBar) { Label($0.title, systemImage: $0.symbol).tag(Optional($0)) }
+        }
     }
 }

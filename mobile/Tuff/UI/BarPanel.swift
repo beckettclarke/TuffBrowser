@@ -425,7 +425,7 @@ final class BarPanelController: UIViewController {
 
     // MARK: Taps
 
-    private enum Target { case plus, tabs, menu }
+    private enum Target { case plus, tabs, menu, slot(PageAction) }
     private var caught: Target?
 
     /// Whether a touch at `point` is the panel's. Up, all of them are. On the way down, only those on
@@ -441,7 +441,13 @@ final class BarPanelController: UIViewController {
         if plus.insetBy(dx: -10, dy: 0).contains(CGPoint(x: point.x, y: plus.midY)) {
             caught = .plus
         } else {
-            caught = point.x < plus.minX ? .tabs : .menu
+            let settings = browser.settings, onLeft = point.x < plus.minX
+            let fromEdge = onLeft ? point.x : view.bounds.width - point.x
+            if fromEdge > BarRow.margin + BarRow.outerWidth, let action = onLeft ? settings.barLeft : settings.barRight {
+                caught = .slot(action)
+            } else {
+                caught = onLeft ? .tabs : .menu
+            }
         }
         return true
     }
@@ -471,6 +477,9 @@ final class BarPanelController: UIViewController {
         case .menu where browser.selectedTab?.url != nil:
             Haptics.tap()
             browser.openPageMenu()
+        case .slot(let action) where action.isEnabled(in: browser):
+            Haptics.tap()
+            action.run(in: browser)
         default: break
         }
         return true
