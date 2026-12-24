@@ -591,9 +591,9 @@ private struct BarSurface: View {
         let look = browser.barLook, wash = Color(look.wash)
         VStack(spacing: 0) {
             if look.fill == nil {
-                LinearGradient(colors: [wash.opacity(0), wash.opacity(PanelGlass.wash)], startPoint: .top, endPoint: .bottom)
+                LinearGradient(colors: [wash.opacity(0), wash.opacity(look.washStrength)], startPoint: .top, endPoint: .bottom)
                     .frame(height: browser.barHeight ?? BarMetrics.full(safeBottom: 34))
-                wash.opacity(PanelGlass.wash)
+                wash.opacity(look.washStrength)
             } else {
                 Color.clear
             }

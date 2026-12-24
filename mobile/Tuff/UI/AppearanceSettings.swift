@@ -28,12 +28,22 @@ struct AppearanceSettings: View {
                         PictureChoice(title: style.title, selected: settings.barStyle == style, radius: 16) {
                             settings.barStyle = style
                         } picture: {
-                            MiniPhone(space: browser.space, bar: style, header: Mini.header).frame(height: 172)
+                            MiniPhone(space: browser.space, bar: style, tint: settings.tintStrength, header: Mini.header).frame(height: 172)
                         }
                         .frame(maxWidth: 112)
                     }
                 }
                 .choiceRow()
+                // A seamless bar is the page's colour.
+                if settings.barStyle != .seamless || UIDevice.current.userInterfaceIdiom == .pad {
+                    LabeledContent("Space’s Colour") {
+                        Slider(value: $settings.tintStrength, in: 0...3, step: 0.25) { Text("Space’s Colour") } minimumValueLabel: {
+                            Image(systemName: "drop").foregroundStyle(.secondary)
+                        } maximumValueLabel: { Image(systemName: "drop.fill").foregroundStyle(.secondary) }
+                            .frame(maxWidth: 220)
+                            .accessibilityValue(settings.tintStrength.formatted(.percent))
+                    }
+                }
             } header: { Text("Bars") } footer: { Text(settings.barStyle.summary) }
             // Where a window can be wide enough.
             if UIDevice.current.userInterfaceIdiom == .pad {
@@ -43,7 +53,7 @@ struct AppearanceSettings: View {
                             PictureChoice(title: layout.title, selected: settings.tabLayout == layout, radius: 13) {
                                 settings.tabLayout = layout
                             } picture: {
-                                MiniWindow(space: browser.space, layout: layout, bookmarks: settings.showsBookmarksBar).frame(height: 116)
+                                MiniWindow(space: browser.space, tint: settings.tintStrength, layout: layout, bookmarks: settings.showsBookmarksBar).frame(height: 116)
                             }
                             .frame(maxWidth: 168)
                         }
@@ -86,7 +96,7 @@ struct AppearanceSettings: View {
 
     @ViewBuilder
     private func appearance(_ choice: Appearance) -> some View {
-        let phone = MiniPhone(space: browser.space, bar: settings.barStyle)
+        let phone = MiniPhone(space: browser.space, bar: settings.barStyle, tint: settings.tintStrength)
         switch choice {
         case .light: phone.environment(\.colorScheme, .light)
         case .dark: phone.environment(\.colorScheme, .dark)
@@ -255,14 +265,15 @@ private enum Mini {
 private struct MiniChrome: View {
     let space: Space
     let bar: BarStyle
+    let tint: Double
     let header: Color
 
     var body: some View {
         switch bar {
         case .glass:
             Rectangle().fill(.ultraThinMaterial)
-                .overlay(LinearGradient(colors: [.clear, Color(space.tint).opacity(0.25)], startPoint: .top, endPoint: .bottom))
-        case .solid: Color(space.surface)
+                .overlay(LinearGradient(colors: [.clear, Color(space.tint).opacity(min(0.25 * tint, 1))], startPoint: .top, endPoint: .bottom))
+        case .solid: Color(space.surface(strength: tint))
         case .seamless: header
         }
     }
@@ -286,6 +297,7 @@ private struct MiniText: View {
 private struct MiniPhone: View {
     let space: Space
     let bar: BarStyle
+    var tint = 1.0
     /// The page's own colour at the top; nil for a page without one.
     var header: Color?
 
@@ -297,7 +309,7 @@ private struct MiniPhone: View {
                 buttons
                     .frame(maxWidth: .infinity)
                     .frame(height: 30)
-                    .background { MiniChrome(space: space, bar: bar, header: header ?? Mini.plainHeader) }
+                    .background { MiniChrome(space: space, bar: bar, tint: tint, header: header ?? Mini.plainHeader) }
             }
             .clipped()
     }
@@ -344,11 +356,12 @@ private struct MiniPhone: View {
 /// Tuff in a wide window, with its tabs beside the page or above it.
 private struct MiniWindow: View {
     let space: Space
+    var tint = 1.0
     let layout: TabLayout
     let bookmarks: Bool
 
     var body: some View {
-        Color(space.surface).overlay {
+        Color(space.surface(strength: tint)).overlay {
             if layout == .sidebar {
                 HStack(spacing: 0) {
                     VStack(alignment: .leading, spacing: 6) {

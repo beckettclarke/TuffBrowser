@@ -107,11 +107,11 @@ private struct ChromeBackground: View {
     let look: BarLook
 
     var body: some View {
-        let fill = look.fill ?? (browser.isIncognito ? UIColor(white: 0.12, alpha: 1) : browser.space.surface)
+        let fill = look.fill ?? browser.chrome
         Color(fill)
             .overlay {
                 if look.fill == nil {
-                    LinearGradient(colors: [Color(look.wash).opacity(0), Color(look.wash).opacity(PanelGlass.wash)], startPoint: .top, endPoint: .bottom)
+                    LinearGradient(colors: [Color(look.wash).opacity(0), Color(look.wash).opacity(look.washStrength)], startPoint: .top, endPoint: .bottom)
                 }
             }
             .animation(.easeOut(duration: 0.2), value: fill)

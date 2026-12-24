@@ -34,6 +34,8 @@ final class AppSettings {
         /// `Accent.standard`, `Accent.space` or a colour's hex.
         var accent = Accent.standard
         var barStyle = BarStyle.glass
+        /// How much of the space's colour the bars have, of what Tuff gives them itself.
+        var tintStrength = 1.0
         /// Of a wide window (an iPad's).
         var tabLayout = TabLayout.sidebar
         var showsSidebar = true

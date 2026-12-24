@@ -50,6 +50,8 @@ struct BarLook: Equatable {
     var fill: UIColor?
     /// Over the glass, stronger lower down.
     var wash: UIColor
+    /// How much of the wash there is at the bottom.
+    var washStrength = PanelGlass.wash
     /// Whether what's on it has to be for a dark or a light surface; nil to go with the app.
     var style = UIUserInterfaceStyle.unspecified
 }
@@ -58,13 +60,16 @@ extension Browser {
     var barLook: BarLook {
         let wash = isIncognito ? .clear : space.tint
         switch settings.barStyle {
-        case .glass: return BarLook(wash: wash)
-        case .solid: return BarLook(fill: isIncognito ? UIColor(white: 0.12, alpha: 1) : space.surface, wash: wash)
+        case .glass: return BarLook(wash: wash, washStrength: PanelGlass.wash * settings.tintStrength)
+        case .solid: return BarLook(fill: chrome, wash: wash)
         case .seamless:
             guard let color = shownTab?.pageColor else { return BarLook(fill: .systemBackground, wash: wash) }
             return BarLook(fill: color, wash: wash, style: PageColor.brightness(color) < 0.5 ? .dark : .light)
         }
     }
+
+    /// The Solid style's bar, and what's around the page in a wide window.
+    var chrome: UIColor { isIncognito ? UIColor(white: 0.12, alpha: 1) : space.surface(strength: settings.tintStrength) }
 
     /// Nil for the system's.
     var accent: UIColor? {
@@ -99,9 +104,9 @@ extension Space {
     /// The space's colour, bright enough to tell on glass or a white page.
     var tint: UIColor { shade(saturation: 0.7, brightness: 0.95) ?? UIColor(Color.accentColor) }
 
-    /// What the Solid style fills the bar with.
-    var surface: UIColor {
-        let light = shade(saturation: 0.08, brightness: 0.96) ?? .systemBackground, dark = backdrop
+    /// What the Solid style fills the bar with, with as much of the space's colour as Settings says: 1 as Tuff has it, 0 grey.
+    func surface(strength: CGFloat = 1) -> UIColor {
+        let light = shade(saturation: min(0.08 * strength, 1), brightness: 0.96) ?? .systemBackground, dark = backdrop(strength: strength)
         return UIColor { $0.userInterfaceStyle == .dark ? dark : light }
     }
 

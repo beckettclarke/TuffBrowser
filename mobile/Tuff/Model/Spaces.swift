@@ -152,11 +152,13 @@ struct Space: Codable, Identifiable, Equatable {
     var pinned: [SavedSite] { items.sites }
 
     /// Behind the cards: the space's colour, always dark enough for white text and for a page to stand out.
-    var backdrop: UIColor {
+    var backdrop: UIColor { backdrop(strength: 1) }
+
+    func backdrop(strength: CGFloat) -> UIColor {
         guard let color = PageColor.color(hex: colorHex) else { return PanelGlass.surround }
         var (h, s, b, a): (CGFloat, CGFloat, CGFloat, CGFloat) = (0, 0, 0, 0)
         color.getHue(&h, saturation: &s, brightness: &b, alpha: &a)
-        return UIColor(hue: h, saturation: min(s * 1.2, 0.6), brightness: 0.17, alpha: 1)
+        return UIColor(hue: h, saturation: min(min(s * 1.2, 0.6) * strength, 1), brightness: 0.17, alpha: 1)
     }
 }
 

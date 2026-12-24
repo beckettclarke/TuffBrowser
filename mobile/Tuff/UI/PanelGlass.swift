@@ -75,7 +75,7 @@ final class PanelGlass: UIView {
         spaceWash.alpha = clear ? 0 : 1
         blur.effect = clear ? nil : UIBlurEffect(style: dark ? .systemUltraThinMaterialDark : .systemMaterialLight)
         tint.backgroundColor = .black.withAlphaComponent(dark && !clear ? 0.1 : 0)
-        let strength = Self.wash * look.wash.cgColor.alpha
+        let strength = look.washStrength * look.wash.cgColor.alpha
         spaceWash.gradient?.colors = [look.wash.withAlphaComponent(0).cgColor, look.wash.withAlphaComponent(strength).cgColor]
     }
 
