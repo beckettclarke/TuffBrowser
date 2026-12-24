@@ -214,6 +214,7 @@ public sealed partial class App : Application, IXamlMetadataProvider
         Log.Write($"Closing every window: {why}");
         SettingsWindow.Shown?.Close();
         UpdateWindow.Close();
+        TaskWindow.Close();
         s_isClosingAll = true;
         foreach (var window in Windows.ToList()) window.CloseNow();
     }

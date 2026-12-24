@@ -30,6 +30,7 @@ public static partial class Torrents
     private static string s_folder = "";
 
     public static bool Enabled => s_choices.Enabled;
+    public static int ProcessId => s_client?.ProcessId ?? 0;
 
     public static void Start()
     {

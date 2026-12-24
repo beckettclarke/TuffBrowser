@@ -381,6 +381,13 @@ public sealed partial class SiteIcon : Grid
         _ = Load(iconUrl);
     }
 
+    /// <summary>A picture that's already here.</summary>
+    public void Show(ImageSource picture)
+    {
+        if (_image.Source == picture) return;
+        (_shown, _image.Source, _symbol.Visibility) = ("", picture, Visibility.Collapsed);
+    }
+
     private async Task Load(string url)
     {
         var source = await Favicons.Load(url, (int)Math.Ceiling(Width * 2));

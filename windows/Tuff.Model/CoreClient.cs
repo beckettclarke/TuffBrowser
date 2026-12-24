@@ -27,6 +27,8 @@ public sealed class CoreClient : IDisposable
     public event Action? Restarted;
     public event Action<string>? Log;
     public bool IsRunning => _process is { HasExited: false };
+    /// <summary>0 when it isn't running.</summary>
+    public int ProcessId => _process is { HasExited: false } process ? process.Id : 0;
 
     public CoreClient(string program, string dataFolder, string cacheFolder, Action<Action> onUi, string mode = "")
     {

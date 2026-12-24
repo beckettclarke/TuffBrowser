@@ -163,10 +163,15 @@ public static class Housekeeping
         if (minutes <= 0) return;
         foreach (var window in App.Windows)
         {
-            var showing = window.Browser.VisibleTabs;
-            foreach (var tab in window.Browser.AllTabs.ToList())
-                if (tab.Page is Page page && !showing.Contains(tab) && !tab.IsPlaying && !tab.IsLoading && !page.IsInternal && !tab.IsFloating && page.Viewer.Unsaved is null && !App.Sites.Allows(tab.Url, "neverSleep") && now - tab.LastActive > TimeSpan.FromMinutes(minutes))
-                    window.Sleep(tab);
+            foreach (var tab in Idle(window))
+                if (tab.Page is Page { IsInternal: false } && !App.Sites.Allows(tab.Url, "neverSleep") && now - tab.LastActive > TimeSpan.FromMinutes(minutes)) window.Sleep(tab);
         }
+    }
+
+    /// <summary>The tabs out of sight whose pages are doing nothing that unloading them would cut short.</summary>
+    public static List<Tab> Idle(MainWindow window)
+    {
+        var showing = window.Browser.VisibleTabs;
+        return [.. window.Browser.AllTabs.Where(tab => tab.Page is Page page && !showing.Contains(tab) && !tab.IsPlaying && !tab.IsLoading && !tab.IsFloating && page.Viewer.Unsaved is null)];
     }
 }

@@ -176,7 +176,7 @@ public static partial class DebugScript
                     .Select(i => Microsoft.UI.Xaml.Media.VisualTreeHelper.GetChild(of, i)).SelectMany(child => child is Button b ? Buttons(child).Prepend(b) : Buttons(child));
                 static string Name(Button b) => Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(b) is { Length: > 0 } name ? name
                     : b.Content as string ?? (b.Content as Microsoft.UI.Xaml.Controls.TextBlock)?.Text ?? "";
-                var button = Buttons(SettingsWindow.Shown?.Content ?? window.Content).LastOrDefault(b => Name(b).StartsWith(rest, StringComparison.Ordinal))
+                var button = Buttons((TaskWindow.Shown?.Content ?? SettingsWindow.Shown?.Content) ?? window.Content).LastOrDefault(b => Name(b).StartsWith(rest, StringComparison.Ordinal))
                     ?? Microsoft.UI.Xaml.Media.VisualTreeHelper.GetOpenPopupsForXamlRoot(window.Content.XamlRoot).SelectMany(p => Buttons(p.Child).Prepend(p.Child as Button)).OfType<Button>().LastOrDefault(b => Name(b).StartsWith(rest, StringComparison.Ordinal))
                     ?? Buttons(window.Content).LastOrDefault(b => Name(b).StartsWith(rest, StringComparison.Ordinal));
                 if (button is null) Say("no such button"); else ((Microsoft.UI.Xaml.Automation.Provider.IInvokeProvider)new Microsoft.UI.Xaml.Automation.Peers.ButtonAutomationPeer(button)).Invoke();
@@ -230,6 +230,7 @@ public static partial class DebugScript
                 else FolderIconPicker.Show(window, folder, (Microsoft.UI.Xaml.FrameworkElement)window.Content);
                 browser.Edited();
                 break;
+            case "snaptasks": if (TaskWindow.Shown is { } tasks) await Snap(tasks, rest); else Say("it isn’t open"); break;
             case "snapsettings": if (SettingsWindow.Shown is { } settings) await Snap(settings, rest); else Say("settings aren’t open"); break;
             case "scrollsettings":
                 static Microsoft.UI.Xaml.Controls.ScrollViewer? Page(Microsoft.UI.Xaml.DependencyObject of) => Enumerable.Range(0, Microsoft.UI.Xaml.Media.VisualTreeHelper.GetChildrenCount(of))

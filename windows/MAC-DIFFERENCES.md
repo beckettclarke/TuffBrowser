@@ -192,7 +192,7 @@ On purpose, settled in PLAN.md:
 
 To close:
 
-- [ ] **Task Manager:** Tuff's own instead of Edge's
+- [x] **Task Manager:** Tuff's own, with the Mac's rows, sorting, filter and actions. Parts of a page from another site have rows of their own, as they have processes of their own here. WebView2 doesn't say which extension a background worker belongs to, so those are "Extensions in the background"; an extension's open pages have its name. CPU is a share of the whole PC, as in Windows' own
 - [x] **Seamless background** takes the page header's colour; Windows only removes the border and rounded corners †
 - [x] **Download started** opens the downloads list; Windows shows a small message
 - [x] **Page right-click menu:** icon rows at the top, as on the Mac

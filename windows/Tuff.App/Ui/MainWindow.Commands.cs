@@ -146,7 +146,7 @@ public sealed partial class MainWindow
             case "extensions": OpenSettings("extensions"); break;
             case "about": OpenSettings("about"); break;
             case "checkUpdates": App.Updates.CheckNow(); break;
-            case "taskManager": page?.Core?.OpenTaskManagerWindow(); break;
+            case "taskManager": TaskWindow.Open(); break;
             case "quit": await AskToClose(id, quit: true); break;
             default: Toast("info.circle", $"{Commands.Get(id).Title.TrimEnd('…')} isn’t in Tuff for Windows yet"); break;
         }
