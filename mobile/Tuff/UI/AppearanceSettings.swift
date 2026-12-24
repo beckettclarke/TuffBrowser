@@ -76,6 +76,7 @@ struct AppearanceSettings: View {
             Section {
                 NavigationLink("Toolbar", value: SettingsPage.toolbar)
                 NavigationLink("Page Menu", value: SettingsPage.pageMenu)
+                NavigationLink("Start Screen", value: SettingsPage.startScreen)
                 NavigationLink(value: SettingsPage.appIcon) {
                     HStack {
                         Text("App Icon")

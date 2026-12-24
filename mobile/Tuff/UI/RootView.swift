@@ -128,7 +128,7 @@ struct RootView: View {
     private func pageAndBar(safeBottom: CGFloat) -> some View {
         let full = BarMetrics.full(safeBottom: safeBottom), tucked = BarMetrics.tucked(safeBottom: safeBottom, scrolling: browser.settings.barScrolling)
         return ZStack(alignment: .bottom) {
-            PageArea(tab: browser.shownTab, obscuredBottom: browser.barCollapsed ? tucked : full, minimumBottom: tucked, maximumBottom: full)
+            PageArea(tab: browser.shownTab, obscuredBottom: browser.barCollapsed ? tucked : full, minimumBottom: tucked, maximumBottom: full, reachAbove: statusBarHeight)
                 .ignoresSafeArea(edges: .bottom)
 
             BottomBar(browser: browser, tuckedHeight: tucked)
@@ -157,7 +157,13 @@ struct RootView: View {
     /// part of the page. A tab whose page hasn't been looked at yet keeps the last colour shown,
     /// rather than flashing the plain background until it is.
     private var statusBarColor: Color {
-        guard let tab = browser.selectedTab else { return Color(.systemBackground) }
+        guard let tab = browser.selectedTab else {
+            return switch browser.startBackground {
+            case .plain: Color(.systemBackground)
+            case .space: Color(browser.chrome)
+            case .photo: .black
+            }
+        }
         if tab.awaitingFirstPaint { return Color(browser.color(of: browser.settings.loadingBackdrop)) }
         if let color = tab.pageColor ?? lastStripColor { return Color(color) }
         return Color(.systemBackground)
@@ -171,6 +177,8 @@ struct PageArea: View {
     let obscuredBottom: CGFloat
     let minimumBottom: CGFloat
     let maximumBottom: CGFloat
+    /// The strip above it, which the start screen's background fills.
+    var reachAbove: CGFloat = 0
 
     var body: some View {
         if let tab {
@@ -204,7 +212,7 @@ struct PageArea: View {
                     }
                 }
         } else {
-            StartScreen()
+            StartScreen(reachAbove: reachAbove)
         }
     }
 }
