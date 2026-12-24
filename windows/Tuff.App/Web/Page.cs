@@ -277,6 +277,7 @@ public sealed class Page
     private void Completed(CoreWebView2 core, CoreWebView2NavigationCompletedEventArgs e)
     {
         Tab.IsLoading = false;
+        if (IsInternal && !e.IsSuccess) Log.Write($"{core.Source} didn’t open: {e.WebErrorStatus} {e.HttpStatusCode}");
         if (!e.IsSuccess && e.WebErrorStatus is not (CoreWebView2WebErrorStatus.OperationCanceled or CoreWebView2WebErrorStatus.Unknown or CoreWebView2WebErrorStatus.ConnectionAborted)
             && e.HttpStatusCode == 0)
         {

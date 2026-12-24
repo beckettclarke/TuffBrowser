@@ -26,7 +26,8 @@ public sealed class Engine
     {
         var options = new CoreWebView2EnvironmentOptions { AreBrowserExtensionsEnabled = true, ExclusiveUserDataFolderAccess = true };
         // Tuff's own pages. Only the views made for them answer it (`InternalView`), so a website that tries gets nothing.
-        options.CustomSchemeRegistrations.Add(new CoreWebView2CustomSchemeRegistration(InternalPages.Scheme) { HasAuthorityComponent = true, TreatAsSecure = 1 });
+        // The list has to be set: reading it gives a copy, and adding to that does nothing.
+        options.CustomSchemeRegistrations = [new CoreWebView2CustomSchemeRegistration(InternalPages.Scheme) { HasAuthorityComponent = true, TreatAsSecure = 1 }];
         if (App.Settings.Current.Privacy.Autoplay == AutoplayPolicy.Allow) options.AdditionalBrowserArguments = "--autoplay-policy=no-user-gesture-required";
         if (System.Environment.GetEnvironmentVariable("TUFF_BROWSER_ARGS") is { Length: > 0 } more) options.AdditionalBrowserArguments += " " + more;
         var environment = await CoreWebView2Environment.CreateWithOptionsAsync(null, Paths.Browser, options);
