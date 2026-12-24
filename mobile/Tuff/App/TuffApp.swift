@@ -124,6 +124,15 @@ final class RootController: UIViewController {
         view.addSubview(host.view)
         host.didMove(toParent: self)
         matchStyle()
+        matchAccent()
+    }
+
+    /// SwiftUI's accent colour is the window's tint, in the sheets over this too.
+    private func matchAccent() {
+        let accent = withObservationTracking { browser.accent } onChange: { [weak self] in
+            DispatchQueue.main.async { self?.matchAccent() }
+        }
+        view.window?.tintColor = accent
     }
 
     /// Light or dark, as Settings says: pages too. The private tabs are always dark.
@@ -145,5 +154,6 @@ final class RootController: UIViewController {
     override func viewIsAppearing(_ animated: Bool) {
         super.viewIsAppearing(animated)
         view.window?.overrideUserInterfaceStyle = overrideUserInterfaceStyle
+        view.window?.tintColor = browser.accent
     }
 }

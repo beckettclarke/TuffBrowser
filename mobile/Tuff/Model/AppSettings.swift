@@ -31,6 +31,8 @@ final class AppSettings {
         var profileID = UUID()
 
         var appearance = Appearance.system
+        /// `Accent.standard`, `Accent.space` or a colour's hex.
+        var accent = Accent.standard
         var barStyle = BarStyle.glass
         /// Of a wide window (an iPad's).
         var tabLayout = TabLayout.sidebar

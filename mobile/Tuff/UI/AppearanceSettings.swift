@@ -21,6 +21,7 @@ struct AppearanceSettings: View {
                 }
                 .choiceRow()
             }
+            Section("Accent Colour") { AccentPicker(settings: settings) }
             Section {
                 HStack(alignment: .top, spacing: 14) {
                     ForEach(BarStyle.allCases) { style in
@@ -133,6 +134,55 @@ struct AppearanceSettings: View {
             .onAppear { scroller.scrollTo(settings.loadingBackdrop, anchor: .center) }
         }
         .listRowInsets(EdgeInsets())
+    }
+}
+
+/// The accent colours: the system's, the space's, a few more, and any other.
+private struct AccentPicker: View {
+    @Environment(Browser.self) private var browser
+    @Bindable var settings: AppSettings
+
+    private var custom: Bool { settings.accent.hasPrefix("#") && !Accent.presets.contains(settings.accent) }
+
+    var body: some View {
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: 40), spacing: 10)], spacing: 12) {
+            swatch(Accent.standard, Color(.systemBlue), name: "Blue")
+            swatch(Accent.space, Color(browser.space.tint), name: "Space’s Colour", symbol: browser.space.icon)
+            ForEach(Array(zip(Accent.presets, ["Red", "Orange", "Yellow", "Green", "Teal", "Purple", "Pink", "Grey"])), id: \.0) { hex, name in
+                swatch(hex, Color(PageColor.color(hex: hex) ?? .gray), name: name)
+            }
+            ColorPicker("Another Colour", selection: Binding {
+                Color(browser.accent ?? .systemBlue)
+            } set: { settings.accent = "#" + PageColor.hex(UIColor($0)) }, supportsOpacity: false)
+                .labelsHidden()
+                .frame(width: 40, height: 40)
+                .overlay { ring(custom) }
+        }
+        .padding(.vertical, 6)
+    }
+
+    private func swatch(_ value: String, _ colour: Color, name: String, symbol: String? = nil) -> some View {
+        let selected = settings.accent == value
+        return Button {
+            Haptics.select()
+            settings.accent = value
+        } label: {
+            Circle().fill(colour)
+                .overlay {
+                    if let symbol { Image(systemName: symbol).font(.system(size: 12, weight: .bold)).foregroundStyle(.white) }
+                }
+                .frame(width: 30, height: 30)
+                .frame(width: 40, height: 40)
+                .overlay { ring(selected) }
+                .contentShape(Circle())
+        }
+        .buttonStyle(PressScale())
+        .accessibilityLabel(name)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    private func ring(_ shown: Bool) -> some View {
+        Circle().strokeBorder(.primary.opacity(0.7), lineWidth: 2).opacity(shown ? 1 : 0).allowsHitTesting(false)
     }
 }
 

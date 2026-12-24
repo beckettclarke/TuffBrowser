@@ -37,6 +37,13 @@ enum Appearance: String, Codable, CaseIterable, Identifiable {
     }
 }
 
+/// The colour of switches, ticks and the loading line (Settings).
+enum Accent {
+    /// The system's blue; the space's own colour; or else a colour's hex.
+    static let standard = "", space = "space"
+    static let presets = ["#E5484D", "#E8730C", "#C99700", "#2E9E4F", "#0E9AA7", "#7C5CFF", "#D6409F", "#8E8E93"]
+}
+
 /// The style worked out for what's showing now.
 struct BarLook: Equatable {
     /// Flat, or nil for glass.
@@ -56,6 +63,19 @@ extension Browser {
         case .seamless:
             guard let color = shownTab?.pageColor else { return BarLook(fill: .systemBackground, wash: wash) }
             return BarLook(fill: color, wash: wash, style: PageColor.brightness(color) < 0.5 ? .dark : .light)
+        }
+    }
+
+    /// Nil for the system's.
+    var accent: UIColor? {
+        switch settings.accent {
+        case Accent.standard: return nil
+        // Deep enough on white for white text to be read on it.
+        case Accent.space:
+            guard let onLight = space.shade(saturation: 1, brightness: 0.62) else { return nil }
+            let onDark = space.shade(saturation: 0.7, brightness: 0.85) ?? onLight
+            return UIColor { $0.userInterfaceStyle == .dark ? onDark : onLight }
+        default: return PageColor.color(hex: settings.accent)
         }
     }
 
