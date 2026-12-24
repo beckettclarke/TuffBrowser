@@ -166,7 +166,7 @@ Written 24 December 2026 from reading both apps' code, and since then the runnin
 
 ### Advanced
 
-- [ ] Safari/Chrome/Firefox user agent presets
+- [x] Safari/Chrome/Firefox user agent presets
 - [ ] Settings import and export
 - [ ] Reset All Settings
 
@@ -195,7 +195,7 @@ To close:
 - [ ] **Seamless background** takes the page header's colour; Windows only removes the border and rounded corners †
 - [x] **Download started** opens the downloads list; Windows shows a small message
 - [ ] **Page right-click menu:** a card with icon rows; Windows has a plain list
-- [ ] **Bug:** animation speeds have different names on each platform (`relaxed`/`normal`/`snappy` on the Mac, `slow`/`normal`/`fast` on Windows). A Mac settings file set to `snappy` would load as **Slow** on Windows. It can't happen in normal use yet, because Windows has no settings import.
+- [x] **Bug:** animation speeds have different names on each platform (`relaxed`/`normal`/`snappy` on the Mac, `slow`/`normal`/`fast` on Windows). A Mac settings file set to `snappy` would load as **Slow** on Windows. It can't happen in normal use yet, because Windows has no settings import.
 
 ## 5. Shortcuts that differ
 

@@ -95,7 +95,7 @@ public sealed partial class SettingsWindow : Window
             };
             button.Click += (_, _) => Show(id);
             // The buttons are made anew each time, which would leave the keyboard on the first one.
-            if (id == section) button.Loaded += (_, _) => button.Focus(byKeyboard ? FocusState.Keyboard : FocusState.Pointer);
+            if (id == section && !_again) button.Loaded += (_, _) => button.Focus(byKeyboard ? FocusState.Keyboard : FocusState.Pointer);
             _sections.Children.Add(button);
         }
         _page.Children.Clear();
@@ -166,6 +166,25 @@ public sealed partial class SettingsWindow : Window
         return Row(title, help, box);
     }
 
+    /// <summary>A choice other rows depend on: the page is drawn again when it changes, where it was.</summary>
+    private Grid Redrawing(Grid row)
+    {
+        if (row.Children.LastOrDefault() is ComboBox box) box.SelectionChanged += (_, _) => Again();
+        else if (row.Children.LastOrDefault() is ToggleSwitch toggle) toggle.Toggled += (_, _) => Again();
+        return row;
+    }
+
+    private bool _again;
+    private void Again()
+    {
+        var at = _scroll.VerticalOffset;
+        _again = true;
+        Show(_section);
+        _again = false;
+        _page.UpdateLayout();
+        _scroll.ChangeView(null, at, null, true);
+    }
+
     private Grid Range(string title, string? help, double low, double high, double step, double now, Func<double, string> show, Action<AppSettings, double> set)
     {
         var label = Views.Text(show(now), 12.5, _theme.Ink(0.7));
@@ -204,7 +223,7 @@ public sealed partial class SettingsWindow : Window
             Choice("Unload background tabs after", "An unloaded tab stays in the sidebar and loads again when you go to it.", [("5 minutes", 5), ("15 minutes", 15), ("30 minutes", 30), ("1 hour", 60), ("4 hours", 240), ("Never", 0)], Now.General.SleepAfterMinutes, (s, v) => s.General.SleepAfterMinutes = v));
         Group("Animations",
             Switch("Reduce motion", null, Now.General.ReduceMotion, (s, on) => s.General.ReduceMotion = on),
-            Choice("Speed", null, [("Slow", AnimationSpeed.Slow), ("Normal", AnimationSpeed.Normal), ("Fast", AnimationSpeed.Fast)], Now.General.AnimationSpeed, (s, v) => s.General.AnimationSpeed = v));
+            Choice("Speed", null, [("Relaxed", AnimationSpeed.Relaxed), ("Normal", AnimationSpeed.Normal), ("Snappy", AnimationSpeed.Snappy)], Now.General.AnimationSpeed, (s, v) => s.General.AnimationSpeed = v));
     }
 
     private void Appearance()
@@ -563,7 +582,8 @@ public sealed partial class SettingsWindow : Window
             Switch("Swipe to go back and forward", "On a touchscreen. Applies to tabs you open from now on.", Now.Advanced.SwipeNavigation, (s, on) => s.Advanced.SwipeNavigation = on),
             Switch("Show where links go", null, Now.Advanced.LinkPreviews, (s, on) => s.Advanced.LinkPreviews = on),
             Switch("Developer tools", null, Now.Advanced.WebInspector, (s, on) => s.Advanced.WebInspector = on),
-            Typed("User agent", "What Tuff tells sites it is. Leave it empty for the usual one.", "Default", Now.Advanced.CustomUserAgent, (s, v) => s.Advanced.CustomUserAgent = v));
+            Redrawing(Choice("User agent", "What Tuff tells sites it is. Applies to tabs you open from now on.", [("Tuff’s own", UserAgentMode.Safari), ("Chrome", UserAgentMode.Chrome), ("Firefox", UserAgentMode.Firefox), ("Safari on a Mac", UserAgentMode.MacSafari), ("Custom", UserAgentMode.Custom)], Now.Advanced.UserAgent, (s, v) => s.Advanced.UserAgent = v)),
+            Now.Advanced.UserAgent == UserAgentMode.Custom ? Typed("Custom user agent", null, "Mozilla/5.0 …", Now.Advanced.CustomUserAgent, (s, v) => s.Advanced.CustomUserAgent = v) : null);
         Group("Files",
             Row("Tuff’s data", Paths.Data, Button("Show", () => Downloads.Reveal(Path.Combine(Paths.Data, "settings.json")))),
             Row("Log", "What went wrong lately, if anything did.", Button("Show", () => Downloads.Reveal(Paths.Log))));

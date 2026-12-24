@@ -32,13 +32,22 @@ public sealed class LenientEnumConverter<T> : JsonConverter<T> where T : struct,
         writer.WriteStringValue(JsonNamingPolicy.CamelCase.ConvertName(value.ToString()));
 }
 
+/// <summary>The Mac's names. Tuff for Windows once wrote "slow" and "fast".</summary>
+public sealed class AnimationSpeedConverter : JsonConverter<AnimationSpeed>
+{
+    public override AnimationSpeed Read(ref Utf8JsonReader reader, Type type, JsonSerializerOptions options) =>
+        (reader.TokenType == JsonTokenType.String ? reader.GetString() : null) switch { "relaxed" or "slow" => AnimationSpeed.Relaxed, "snappy" or "fast" => AnimationSpeed.Snappy, _ => AnimationSpeed.Normal };
+    public override void Write(Utf8JsonWriter writer, AnimationSpeed value, JsonSerializerOptions options) => writer.WriteStringValue(value.ToString().ToLowerInvariant());
+}
+
 [JsonSourceGenerationOptions(
     PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase, DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
     WriteIndented = false, AllowTrailingCommas = true,
     Converters = [typeof(AppleDateConverter), typeof(UpperGuidConverter),
         typeof(LenientEnumConverter<BackgroundStyle>), typeof(LenientEnumConverter<TabLayout>), typeof(LenientEnumConverter<SidebarSide>),
         typeof(LenientEnumConverter<AppearanceMode>), typeof(LenientEnumConverter<NewTabPosition>), typeof(LenientEnumConverter<AfterClose>),
-        typeof(LenientEnumConverter<AutoplayPolicy>), typeof(LenientEnumConverter<AnimationSpeed>), typeof(LenientEnumConverter<ExtensionSource>)])]
+        typeof(LenientEnumConverter<AutoplayPolicy>), typeof(AnimationSpeedConverter), typeof(LenientEnumConverter<AnimationBounce>), typeof(LenientEnumConverter<UserAgentMode>),
+        typeof(LenientEnumConverter<FolderStyle>), typeof(LenientEnumConverter<TabOverflow>), typeof(LenientEnumConverter<LoadingBackdrop>), typeof(LenientEnumConverter<LoadingIndicator>), typeof(LenientEnumConverter<TranslationFallback>), typeof(LenientEnumConverter<ExtensionSource>)])]
 [JsonSerializable(typeof(AppSettings))]
 [JsonSerializable(typeof(SessionSnapshot))]
 [JsonSerializable(typeof(Dictionary<string, string>))]

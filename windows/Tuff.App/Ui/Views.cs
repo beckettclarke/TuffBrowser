@@ -292,7 +292,7 @@ public static class Motion
 
     private static readonly Windows.UI.ViewManagement.UISettings s_system = new();
     public static bool IsReduced => App.Settings.Current.General.ReduceMotion || !s_system.AnimationsEnabled;
-    public static double Speed => App.Settings.Current.General.AnimationSpeed switch { AnimationSpeed.Slow => 0.6, AnimationSpeed.Fast => 1.6, _ => 1 };
+    public static double Speed => App.Settings.Current.General.AnimationSpeed switch { AnimationSpeed.Relaxed => 1 / 1.4, AnimationSpeed.Snappy => 1 / 0.7, _ => 1 };
 }
 
 /// <summary>A number that moves to where it's sent like the Mac's springs, for what's drawn again at each step.</summary>

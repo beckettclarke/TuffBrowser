@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 
 namespace Tuff.Model;
@@ -13,13 +14,22 @@ public enum AppearanceMode { Auto, Light, Dark }
 public enum NewTabPosition { Top, Bottom }
 public enum AfterClose { Below, Above, Recent }
 public enum AutoplayPolicy { Allow, Muted, Never }
-public enum AnimationSpeed { Slow, Normal, Fast }
+public enum AnimationSpeed { Relaxed, Normal, Snappy }
+public enum AnimationBounce { Smooth, Normal, Bouncy }
+/// <summary>`Safari` is the browser's own on both: WebKit's on the Mac, Edge's here. `MacSafari` is Windows' only.</summary>
+public enum UserAgentMode { Safari, Chrome, Firefox, Custom, MacSafari }
+public enum FolderStyle { Dropdown, Sideways }
+public enum TabOverflow { Scroll, Shrink }
+public enum LoadingBackdrop { Blank, Clear, Color, LogoGlow, LogoShimmer, LogoFill, LogoBreathe }
+public enum LoadingIndicator { Spinner, Bar, Edge }
+public enum TranslationFallback { Ask, Download, Google }
 
 public sealed record ThemeSettings
 {
     public BackgroundStyle Style { get; set; } = BackgroundStyle.Glass;
     public string TintHex { get; set; } = "#0E1A1C";
     public double TintOpacity { get; set; } = 0.74;
+    public double BlurRadius { get; set; } = 36;
     public double Grain { get; set; } = 0.22;
     public double CardRadius { get; set; } = 12;
     public double CardInset { get; set; } = 8;
@@ -27,6 +37,14 @@ public sealed record ThemeSettings
     public bool UseSpaceColors { get; set; } = true;
     public double Sheen { get; set; } = 0.5;
     public bool IncognitoSeamless { get; set; }
+    /// <summary>What a page shows before it has drawn anything.</summary>
+    public LoadingBackdrop LoadingBackdrop { get; set; } = LoadingBackdrop.Clear;
+    public string LoadingColorHex { get; set; } = "#1E2124";
+    /// <summary>How a page already on screen shows it's loading.</summary>
+    public LoadingIndicator LoadingIndicator { get; set; } = LoadingIndicator.Bar;
+
+    /// <summary>The theme as a window of this kind shows it.</summary>
+    public ThemeSettings ForWindow(bool incognito) => incognito && IncognitoSeamless ? this with { Style = BackgroundStyle.Seamless } : this;
 }
 
 public sealed record GeneralSettings
@@ -40,6 +58,7 @@ public sealed record GeneralSettings
     public bool RestoreSession { get; set; } = true;
     public bool ReduceMotion { get; set; }
     public AnimationSpeed AnimationSpeed { get; set; } = AnimationSpeed.Normal;
+    public AnimationBounce AnimationBounce { get; set; } = AnimationBounce.Normal;
     public bool AutoUpdateExtensions { get; set; } = true;
 }
 
@@ -66,6 +85,11 @@ public sealed record TabSettings
     public bool CompactRows { get; set; }
     public bool AutoPictureInPicture { get; set; } = true;
     public bool ShowBookmarksBar { get; set; }
+    /// <summary>How folders open in the tab strip: down as a menu, or sideways in the strip.</summary>
+    public FolderStyle HorizontalFolderStyle { get; set; } = FolderStyle.Dropdown;
+    public TabOverflow HorizontalTabOverflow { get; set; } = TabOverflow.Scroll;
+    /// <summary>No pinned section of its own: folders and tabs mix in one list.</summary>
+    public bool UnifiedTabArea { get; set; }
     public bool NewTabPageHorizontal { get; set; } = true;
     public bool NewTabPageVertical { get; set; }
 }
@@ -84,6 +108,11 @@ public sealed record ModSettings
     public bool StripTrackingParams { get; set; } = true;
     public bool HideCookieBanners { get; set; }
     public bool MediaPlayer { get; set; } = true;
+    public bool MediaPlayerVisualizer { get; set; } = true;
+    public bool MediaPlayerProgress { get; set; } = true;
+    public bool MediaPlayerOnItsTab { get; set; } = true;
+    public bool MediaPlayerTint { get; set; } = true;
+    public bool MediaPlayerGlass { get; set; }
 }
 
 public sealed record PrivacySettings
@@ -97,6 +126,7 @@ public sealed record PrivacySettings
     [JsonPropertyName("httpsOnly")] public bool HttpsOnly { get; set; }
     public bool Passwords { get; set; } = true;
     public bool ContactAutofill { get; set; }
+    public TranslationFallback TranslationFallback { get; set; } = TranslationFallback.Ask;
     public bool FraudWarnings { get; set; } = true;
     public AutoplayPolicy Autoplay { get; set; } = AutoplayPolicy.Allow;
     public bool RememberMediaPermissions { get; set; } = true;
@@ -121,7 +151,9 @@ public sealed record DownloadSettings
 public sealed record AdvancedSettings
 {
     public double DefaultZoom { get; set; } = 1;
+    public bool TextOnlyZoom { get; set; }
     public double MinimumFontSize { get; set; }
+    public UserAgentMode UserAgent { get; set; } = UserAgentMode.Safari;
     public string CustomUserAgent { get; set; } = "";
     public bool SwipeNavigation { get; set; } = true;
     public bool LinkPreviews { get; set; } = true;
@@ -142,6 +174,8 @@ public sealed record AppSettings
     /// <summary>The user's keyboard shortcuts on Windows: command ID → keys ("Ctrl+Shift+K"), or "" for none. Not the Mac's
     /// "shortcuts", which name other keys and commands.</summary>
     public Dictionary<string, string> WindowsShortcuts { get; set; } = [];
+    /// <summary>Groups only the Mac knows, kept so an export goes back as it came.</summary>
+    [JsonExtensionData] public Dictionary<string, JsonElement>? Others { get; set; }
 }
 
 /// <summary>Settings on disk, and telling the app when they change.</summary>
@@ -155,6 +189,8 @@ public sealed class SettingsStore
     {
         _file = Path.Combine(folder, "settings.json");
         Current = JsonFile.Load(_file, ModelJson.Default.AppSettings) ?? new AppSettings();
+        // Before there was a choice of user agents, typing one was enough.
+        if (Current.Advanced is { UserAgent: UserAgentMode.Safari, CustomUserAgent.Length: > 0 } && !File.ReadAllText(_file).Contains("\"userAgent\"")) Current.Advanced.UserAgent = UserAgentMode.Custom;
     }
 
     public void Update(Action<AppSettings> change)
@@ -175,14 +211,17 @@ public sealed class SettingsStore
 
     public string Export() => JsonSerializer.Serialize(Current, ModelJson.Default.AppSettings);
 
-    /// <summary>Takes a settings export from this or the Mac app. False when it isn't one.</summary>
+    /// <summary>Takes a settings export from this or the Mac app: what it has replaces what's here, and the rest stays. False when it isn't one.</summary>
     public bool Import(string json)
     {
         try
         {
-            using var document = JsonDocument.Parse(json);
-            if (document.RootElement.ValueKind != JsonValueKind.Object || !document.RootElement.TryGetProperty("theme", out _)) return false;
-            if (JsonSerializer.Deserialize(json, ModelJson.Default.AppSettings) is not { } settings) return false;
+            if (JsonNode.Parse(json) is not JsonObject given || given["theme"] is not JsonObject) return false;
+            var merged = JsonNode.Parse(Export())!.AsObject();
+            foreach (var (name, value) in given.ToList())
+                if (value is JsonObject group && name != "windowsShortcuts" && merged[name] is JsonObject mine) foreach (var (key, one) in group.ToList()) mine[key] = one?.DeepClone();
+                else merged[name] = value?.DeepClone();
+            if (merged.Deserialize(ModelJson.Default.AppSettings) is not { } settings) return false;
             Replace(settings);
             return true;
         }

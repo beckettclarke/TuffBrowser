@@ -75,7 +75,7 @@ public sealed class Engine
         s.AreDevToolsEnabled = settings.Advanced.WebInspector;
         s.IsScriptEnabled = settings.Privacy.JavaScript || isInternal;
         s.IsReputationCheckingRequired = settings.Privacy.FraudWarnings;
-        if (settings.Advanced.CustomUserAgent is { Length: > 0 } agent) s.UserAgent = agent;
+        if (BrowserVersions.UserAgent(settings.Advanced.UserAgent, settings.Advanced.CustomUserAgent, DateTime.Now) is { } agent) s.UserAgent = agent;
         Style(core);
     }
 
