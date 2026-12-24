@@ -8,3 +8,6 @@ xcuserdata/
 dist/
 *.dmg
 *.zip
+
+# Pictures from windows/scripts/try.ps1
+/out/

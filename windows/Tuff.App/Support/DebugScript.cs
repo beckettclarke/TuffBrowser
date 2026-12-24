@@ -48,11 +48,9 @@ public static partial class DebugScript
     private static async Task Run(MainWindow first, string script)
     {
         await Task.Delay(500);
-        // Keys go to the window in front, which one started by another program isn't always.
-        Press(0x12);
-        SetForegroundWindow(first.Handle);
+        ToFront(first.Handle);
         await Task.Delay(200);
-        if (GetForegroundWindow() != first.Handle) Say("another window is in front: keys won’t reach Tuff");
+        if (!InFront()) Say("another window is in front: keys won’t be pressed");
         foreach (var line in script.Split(['\n', ';'], StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
         {
             Say("> " + line);
@@ -109,14 +107,34 @@ public static partial class DebugScript
 
     // Keys, as the keyboard sends them
 
-    [StructLayout(LayoutKind.Sequential)] private struct KeyInput { public uint Type; public ushort Key, Scan; public uint Flags, Time; public nint Extra; public long Pad; }
+    [StructLayout(LayoutKind.Sequential)] private struct KeyInput { public uint Type, Gap; public ushort Key, Scan; public uint Flags, Time; public nint Extra; public long Pad; }
     [LibraryImport("user32.dll")] private static unsafe partial uint SendInput(uint count, KeyInput* inputs, int size);
 
     [LibraryImport("user32.dll")] [return: MarshalAs(UnmanagedType.Bool)] private static partial bool SetForegroundWindow(nint window);
     [LibraryImport("user32.dll")] private static partial nint GetForegroundWindow();
+    [LibraryImport("user32.dll")] private static partial uint GetWindowThreadProcessId(nint window, out uint process);
+    [LibraryImport("user32.dll")] [return: MarshalAs(UnmanagedType.Bool)] private static partial bool AttachThreadInput(uint thread, uint to, [MarshalAs(UnmanagedType.Bool)] bool attach);
+    [LibraryImport("kernel32.dll")] private static partial uint GetCurrentThreadId();
+
+    /// <summary>Windows lets a program started by another one come to the front only as part of the window that's there.</summary>
+    private static void ToFront(nint window)
+    {
+        var (front, own) = (GetWindowThreadProcessId(GetForegroundWindow(), out _), GetCurrentThreadId());
+        var attached = front != 0 && front != own && AttachThreadInput(own, front, true);
+        SetForegroundWindow(window);
+        if (attached) AttachThreadInput(own, front, false);
+    }
+
+    /// <summary>Keys go to the window in front, which may be another program that someone is using.</summary>
+    private static bool InFront()
+    {
+        GetWindowThreadProcessId(GetForegroundWindow(), out var process);
+        return process == Environment.ProcessId;
+    }
 
     private static unsafe void Press(ushort key, char character = '\0', bool up = true, bool down = true)
     {
+        if (down && !InFront()) { Say("another window is in front: a key wasn’t pressed"); return; }
         var input = new KeyInput { Type = 1, Key = key, Scan = character, Flags = character == 0 ? 0u : 4u };
         if (down && SendInput(1, &input, 40) == 0) Say("the key couldn’t be sent");
         input.Flags |= 2;
@@ -131,6 +149,7 @@ public static partial class DebugScript
             "Ctrl" => 0x11, "Alt" => 0x12, "Shift" => 0x10, "Tab" => 0x09, "Enter" => 0x0D, "Escape" => 0x1B, "Left" => 0x25, "Up" => 0x26, "Right" => 0x27, "Down" => 0x28, "Back" => 0x08,
             { Length: > 1 } f when f[0] == 'F' => (ushort)(0x6F + int.Parse(f[1..])), _ => char.ToUpperInvariant(name[0]),
         };
+        if (!InFront()) { Say("another window is in front: the keys weren’t pressed"); return; }
         foreach (var part in parts) Press(Code(part), up: false);
         foreach (var part in parts.Reverse()) Press(Code(part), down: false);
     }
