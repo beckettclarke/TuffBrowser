@@ -59,6 +59,15 @@ struct AppearanceSettings: View {
                     } set: { settings.loadingColor = "#" + PageColor.hex(UIColor($0)) }, supportsOpacity: false)
                 }
             } header: { Text("While Pages Load") } footer: { Text("What a page’s place shows until the page appears.") }
+            Section {
+                NavigationLink(value: SettingsPage.appIcon) {
+                    HStack {
+                        Text("App Icon")
+                        Spacer()
+                        AppIconPicture(icon: .current).frame(width: 30, height: 30).clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                    }
+                }
+            }
             // An iPad has none.
             if UIDevice.current.userInterfaceIdiom == .phone {
                 Section {
@@ -141,7 +150,7 @@ private extension LoadingBackdrop {
 }
 
 /// A choice as a picture of it, with its name under it.
-private struct PictureChoice<Picture: View>: View {
+struct PictureChoice<Picture: View>: View {
     let title: String
     let selected: Bool
     let radius: CGFloat

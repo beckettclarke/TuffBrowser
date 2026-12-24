@@ -29,6 +29,8 @@ targets:
       - path: Tuff
       - path: SharedVault.swift
       - path: Outside
+      # The icons to choose from (scripts/make-app-icons.py).
+      - path: AppIcons
       # Code and resources shared with the desktop app (see AGENTS.md).
       - path: ../shared/TuffKit
       - path: ../shared/Resources
@@ -125,6 +127,7 @@ targets:
         TARGETED_DEVICE_FAMILY: "1,2"
         TUFF_ICLOUD: YES
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES: AppIcon-Light AppIcon-Black AppIcon-Blue AppIcon-Teal AppIcon-Purple AppIcon-Pink AppIcon-Orange AppIcon-Green
         GENERATE_INFOPLIST_FILE: NO
       configs:
         Debug:

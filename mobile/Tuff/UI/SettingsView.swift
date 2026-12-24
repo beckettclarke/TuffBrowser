@@ -3,7 +3,7 @@ import WebKit
 
 /// The pages of Settings.
 enum SettingsPage: Hashable {
-    case appearance, search, tabs, blocking, websites, connections, browsingData, history, sync, downloads
+    case appearance, appIcon, search, tabs, blocking, websites, connections, browsingData, history, sync, downloads
     /// A folder of bookmarks, or those not in one.
     case bookmarks(UUID?)
     /// A bookmark or folder, to change.
@@ -123,6 +123,7 @@ struct SettingsView: View {
         let settings = browser.settings
         switch page {
         case .appearance: AppearanceSettings(settings: settings)
+        case .appIcon: AppIconSettings()
         case .search: SearchSettings(settings: settings)
         case .tabs: TabSettings(settings: settings)
         case .blocking: BlockingSettings(settings: settings)
