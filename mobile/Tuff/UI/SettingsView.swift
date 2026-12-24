@@ -63,7 +63,7 @@ struct SettingsView: View {
         }
     }
 
-    /// What Tuff keeps, as a row of squares; as rows when the text is too big for squares.
+    /// What Tuff keeps, as tiles: a tall one for bookmarks and four small ones. As rows when the text is too big for tiles.
     @ViewBuilder
     private var saved: some View {
         if typeSize.isAccessibilitySize {
@@ -74,38 +74,52 @@ struct SettingsView: View {
             link(.forms, "Addresses and Cards", "creditcard.fill", .green)
         } else {
             HStack(spacing: 8) {
-                tile(.bookmarks(nil), "Bookmarks", "bookmark.fill", .orange)
-                tile(.history, "History", "clock.fill", .indigo)
-                tile(.downloads, "Downloads", "arrow.down", .blue)
-                tile(.passwords, "Passwords", "key.fill", .gray)
-                tile(.forms, "Autofill", "creditcard.fill", .green, spoken: "Addresses and Cards")
+                tile(.bookmarks(nil), "Bookmarks", "bookmark.fill", .orange, detail: bookmarkCount)
+                VStack(spacing: 8) {
+                    tile(.history, "History", "clock.fill", .indigo)
+                    tile(.passwords, "Passwords", "key.fill", .gray)
+                }
+                VStack(spacing: 8) {
+                    tile(.downloads, "Downloads", "arrow.down", .blue)
+                    tile(.forms, "Autofill", "creditcard.fill", .green, spoken: "Addresses and Cards")
+                }
             }
+            // The small tiles say how tall it is; the big one fills that.
+            .fixedSize(horizontal: false, vertical: true)
             .listRowInsets(EdgeInsets())
             .listRowBackground(Color.clear)
         }
     }
 
-    /// A button, not a `NavigationLink`: a list row with several links in it opens them all.
-    private func tile(_ page: SettingsPage, _ title: String, _ symbol: String, _ color: Color, spoken: String? = nil) -> some View {
+    private var bookmarkCount: String {
+        func count(_ items: [Bookmark]) -> Int { items.reduce(0) { $0 + ($1.url == nil ? 0 : 1) + count($1.children) } }
+        let saved = count(BookmarkStore.shared.items(for: browser.shownProfileID))
+        return saved == 0 ? "None yet" : "\(saved.formatted()) saved"
+    }
+
+    /// The big tile is the one with a `detail`. A button, not a `NavigationLink`: a list row with several links in it opens them all.
+    private func tile(_ page: SettingsPage, _ title: String, _ symbol: String, _ color: Color, detail: String? = nil, spoken: String? = nil) -> some View {
         Button {
             browser.settingsPath.append(page)
         } label: {
-            VStack(spacing: 6) {
-                SettingsIcon(symbol: symbol, color: color)
+            VStack(alignment: .leading, spacing: 0) {
+                SettingsIcon(symbol: symbol, color: color, scale: detail == nil ? 1 : 1.5)
+                Spacer(minLength: 10)
                 Text(title)
-                    .font(.caption2.weight(.medium))
+                    .font(detail == nil ? .subheadline.weight(.medium) : .body.weight(.semibold))
                     .foregroundStyle(.primary)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.7)
+                if let detail { Text(detail).font(.footnote).foregroundStyle(.secondary) }
             }
-            .padding(.horizontal, 2)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .aspectRatio(1, contentMode: .fit)
-            // As round as the list cuts the row's ends, so the outer squares match the others.
+            .lineLimit(1)
+            .minimumScaleFactor(0.7)
+            .padding(14)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+            // As round as the list cuts the row's corners, so all the tiles match.
             .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 26, style: .continuous))
         }
-        .buttonStyle(PressScale(scale: 0.94))
+        .buttonStyle(PressScale(scale: 0.96))
         .accessibilityLabel(spoken ?? title)
+        .accessibilityValue(detail ?? "")
     }
 
     private func link(_ page: SettingsPage, _ title: String, _ symbol: String, _ color: Color, value: String? = nil) -> some View {
@@ -157,9 +171,11 @@ struct SettingsView: View {
 private struct SettingsIcon: View {
     let symbol: String
     let color: Color
-    @ScaledMetric(relativeTo: .body) private var side = 29.0
+    var scale = 1.0
+    @ScaledMetric(relativeTo: .body) private var base = 29.0
 
     var body: some View {
+        let side = base * scale
         Image(systemName: symbol)
             .font(.system(size: side * 0.43, weight: .medium))
             .foregroundStyle(.white)
