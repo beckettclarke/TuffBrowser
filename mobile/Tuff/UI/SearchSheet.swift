@@ -396,7 +396,7 @@ struct SuggestionArea: View {
     }
 }
 
-/// The favourites, after a phone's own pins, for going straight to one, or holding for its menu. It takes the room of one suggestion.
+/// A phone's own pins, or an iPad's favourites (`Browser.quickSites`), for going straight to one, or holding for its menu. It takes the room of one suggestion.
 private struct FavouritesRow: View {
     @Environment(Browser.self) private var browser
 

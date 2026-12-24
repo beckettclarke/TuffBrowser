@@ -191,8 +191,8 @@ final class Browser {
     var pinnedItems: [PinnedItem] { isIncognito ? [] : space.items }
     var favourites: [SavedSite] { isIncognito ? [] : profile.favourites }
 
-    /// What the search panel offers to go straight to.
-    var quickSites: [SavedSite] { isIncognito ? [] : ownPins + favourites }
+    /// What the search panel offers to go straight to: a phone's own pins, never the synced favourites; an iPad's favourites.
+    var quickSites: [SavedSite] { isIncognito ? [] : hasOwnTabs ? ownPins : favourites }
 
     var space: Space { spaces.first { $0.id == spaceID } ?? spaces[0] }
 
