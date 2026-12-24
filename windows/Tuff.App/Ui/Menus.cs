@@ -88,7 +88,7 @@ public static class Menus
             .Item("Copy Link", "link", () => { PageMenu.Copy(tab.Url ?? ""); window.Toast("link", "Copied link"); }, enabled: isWeb);
         if (isWeb && !browser.IsPrivate) menu.Sub("Send to Device", "paperplane", sub => { foreach (var device in Devices.Targets) sub.Item(device.Name, device.Symbol, () => Devices.Send(tab, device)); });
         menu.Item(tab.IsMuted ? "Unmute" : "Mute", tab.IsMuted ? "speaker.wave.2" : "speaker.slash", () => Mute(tab, !tab.IsMuted));
-        if (tab.UsesCamera || tab.UsesMicrophone) menu.Item("Stop Camera and Microphone", "video.slash", () => (tab.Page as Page)?.StopCapture());
+        if (tab.CapturesWith is not null) Capture(menu, tab);
         if (tab.Page is Page awake && !awake.IsInternal) menu.Item(tab.IsFloating ? "Exit Picture in Picture" : "Picture in Picture", tab.IsFloating ? "pip.exit" : "pip.enter", () => _ = window.Float(awake));
         if (tab.IsAwake && !browser.VisibleTabs.Contains(tab)) menu.Item("Unload to Save Memory", "moon.zzz", () => window.Sleep(tab));
         menu.Line();
@@ -168,6 +168,35 @@ public static class Menus
     {
         var count = space.AllTabs.Count();
         return new Prompt { Symbol = space.Icon, Title = $"Delete “{space.Name}”?", Message = count == 0 ? "The space is empty." : $"Its {(count == 1 ? "tab closes" : $"{count} tabs close")}. This can’t be undone.", Confirm = "Delete", Destructive = true };
+    }
+
+    public static Menu Capture(Menu menu, Tab tab) => menu
+        .Item($"{(tab.IsCapturePaused ? "Resume" : "Pause")} {tab.CapturesWith}", tab.IsCapturePaused ? "play" : "pause", () => (tab.Page as Page)?.PauseCapture(!tab.IsCapturePaused))
+        .Item($"Stop Using {tab.CapturesWith}", "xmark.circle", () => (tab.Page as Page)?.StopCapture(), color: Theme.Red);
+
+    /// <summary>The button on a tab whose page records: red, or grey while that's paused.</summary>
+    public static PlainButton CaptureButton(MainWindow window, Tab tab, double size)
+    {
+        var button = Views.IconButton(window.Theme, "video", "", () => { }, size, 13);
+        button.Click += (_, _) => Capture(new Menu(window), tab).Show(button);
+        return button;
+    }
+
+    public static void ShowCapture(Theme theme, PlainButton button, Tab tab)
+    {
+        var icon = (Icon)button.Content;
+        icon.Symbol = (tab.UsesCamera ? "video" : "mic") + (tab.IsCapturePaused ? ".slash" : "");
+        icon.Brush = tab.IsCapturePaused ? theme.Ink(0.55) : theme.Fixed(Theme.Red);
+        var what = tab.CapturesWith?.ToLowerInvariant();
+        Views.Help(button, tab.IsCapturePaused ? $"This page’s {what} is paused" : $"This page is using your {what}");
+    }
+
+    public static Menu Address(MainWindow window)
+    {
+        var canPaste = Windows.ApplicationModel.DataTransfer.Clipboard.GetContent().Contains(Windows.ApplicationModel.DataTransfer.StandardDataFormats.Text);
+        var isPage = Addresses.IsWebPage(window.Browser.SelectedTab?.Url);
+        return new Menu(window).Command("pasteAndGo", enabled: canPaste).Item("Paste and Go in New Tab", "plus.square.on.square", () => _ = window.PasteAndGo(inNewTab: true), enabled: canPaste).Line()
+            .Command("copyLink", enabled: isPage).Command("copyMarkdown", enabled: isPage).Command("openLocation", "Edit Address").Line().Command("bookmark", enabled: isPage);
     }
 
     public static Menu Empty(MainWindow window) =>

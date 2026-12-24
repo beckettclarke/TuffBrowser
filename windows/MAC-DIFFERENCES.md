@@ -86,6 +86,8 @@ Written 24 December 2026 from reading both apps' code, and since then the runnin
 ### Right-click menu on pages
 
 - [x] Peek, image conversion, spelling suggestions (Chromium's) and speech are in the menu; substitutions and Services are macOS features
+- [x] The smaller menus: + in the sidebar, the address (Paste and Go in New Tab, Edit Address), the bookmarks bar, its bookmarks and separators.
+- [x] A camera or microphone sign on the tab of a page that records, to pause, resume or stop it. Only stopping was there, in the tab's menu.
 
 ### Passwords
 
@@ -93,8 +95,8 @@ Written 24 December 2026 from reading both apps' code, and since then the runnin
 
 ### Import
 
-- [ ] No direct Safari import; it needs Safari's exported ZIP.
-- [ ] Cookies and passwords from newer Chrome and Edge versions are locked, so passwords need a CSV file.
+- [~] No direct Safari import: there's no Safari on Windows to read from. The ZIP it exports on a Mac or iPhone works.
+- [~] Cookies and passwords from newer Chrome and Edge versions are locked to those browsers (app-bound encryption, made so that no other program can read them), so passwords need a CSV file. Settings says so. Getting around that is what malware does, so Tuff doesn't.
 
 ### Extensions
 
@@ -240,6 +242,7 @@ Changes to `shared/`, `core/` or `desktop/` that Windows can't build for the Mac
 - Speech to text with your own voice (it was tried with a recorded sentence, and with the microphone only as far as opening it), and with a microphone unplugged while it listens
 - Torrents: tried here between two copies on this PC, through a password-protected SOCKS proxy, and briefly with Ubuntu's own tracker and server. With `TUFF_TORRENTS_LOCAL` set, so Windows Firewall didn't ask. Still to try by hand: that Firewall question, DHT, UDP trackers, finding people on the same network, the router's port mapping, an HTTP proxy, picking files to open or share, and dropping a torrent file on the downloads page
 - Usage statistics: nothing was sent from here, so the first events come from the first installed copy. Look for ones with Windows as their system
+- The right-click menus of the bookmarks bar and the address; Task Manager's double-click, right-click menu and restarting an extension. Pausing the camera was tried with Chromium's made-up camera, not a real one.
 
 ## Needs the user
 

@@ -32,6 +32,8 @@ public static class BookmarkActions
     private static IEnumerable<string> Pages(JsonObject item) => item["children"] is JsonArray children
         ? children.OfType<JsonObject>().SelectMany(Pages) : Text(item["url"]) is { Length: > 0 } url ? [url] : [];
 
+    public static bool HasPages(JsonObject item) => Pages(item).Any();
+
     /// <summary>Bookmarks the page showing, or edits its bookmark.</summary>
     public static async Task BookmarkPage(MainWindow window)
     {
@@ -172,12 +174,13 @@ public static class BookmarkActions
         return menu;
     }
 
-    public static async Task NewFolder(MainWindow window, string? parent = null)
+    public static async Task NewFolder(MainWindow window, string? parent = null, int? place = null)
     {
         var result = await window.Prompts.Ask(new Prompt { Symbol = "folder.badge.plus", Title = "New folder", Confirm = "Create", Fields = [new("Name", "New Folder")] });
         if (!result.Confirmed) return;
         var add = new JsonObject { ["profile"] = ProfileId(window), ["name"] = result.Fields[0] };
         if (!string.IsNullOrEmpty(parent)) add["folder"] = parent;
+        if (place is { } index) add["index"] = index;
         await App.Core.Try("bookmarks.addFolder", add);
     }
 

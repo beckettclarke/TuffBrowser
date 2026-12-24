@@ -69,7 +69,7 @@ public sealed partial class Sidebar : Grid
 
         _downloads = Views.IconButton(_theme, "arrow.down.to.line", "Downloads", () => DownloadsPopover.Show(window, DownloadsButton));
         var add = Views.IconButton(_theme, "plus", "New…", () => { });
-        add.Click += (_, _) => new Menu(window).Command("newTab").Command("newFolder").Command("newSpace").Line().Command("newWindow").Command("newIncognito").Show(add);
+        add.Click += (_, _) => new Menu(window).Command("newTab").Command("newFolder").Command("newSpace").Line().Command("newWindow").Command("newIncognito").Line().Command("extensions").Command("settings").Show(add);
         var bottom = Views.Columns("auto,*,auto", _downloads, _spaces, add);
         bottom.VerticalAlignment = VerticalAlignment.Bottom;
         SetRow(bottom, 6);
@@ -507,7 +507,7 @@ public sealed partial class TabRow : DragRow
     private readonly ProgressRing _loading;
     private readonly TextBlock _title;
     private readonly Grid _titleHolder = new();
-    private readonly PlainButton _sound, _close;
+    private readonly PlainButton _sound, _capture, _close;
     private bool _isSelected;
     public override PinnedItem Item => Tab;
 
@@ -520,7 +520,8 @@ public sealed partial class TabRow : DragRow
         _titleHolder.Children.Add(_title);
         _sound = Views.IconButton(_theme, "speaker.wave.2", "Mute Tab", () => { (tab.Page as Page)?.SetMuted(!tab.IsMuted); }, 22, 13);
         _close = Views.IconButton(_theme, "xmark", "Close Tab", CloseIt, 22, 11);
-        Content = Views.Columns("16,*,auto,auto", new Grid { Children = { _icon, _loading } }, _titleHolder.At(left: 10), _sound, _close);
+        _capture = Menus.CaptureButton(window, tab, 22);
+        Content = Views.Columns("16,*,auto,auto,auto", new Grid { Children = { _icon, _loading } }, _titleHolder.At(left: 10), _sound, _capture, _close);
         CornerRadius = new CornerRadius(10);
         tab.PropertyChanged += Changed;
         OverChanged += ShowButtons;
@@ -557,7 +558,7 @@ public sealed partial class TabRow : DragRow
 
     private void Changed(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
     {
-        if (e.PropertyName is nameof(Tab.DisplayTitle) or nameof(Tab.FaviconUrl) or nameof(Tab.IsLoading) or nameof(Tab.IsPlaying) or nameof(Tab.IsMuted) or nameof(Tab.IsAwake) or nameof(Tab.HasLeftHome)) Draw();
+        if (e.PropertyName is nameof(Tab.DisplayTitle) or nameof(Tab.FaviconUrl) or nameof(Tab.IsLoading) or nameof(Tab.IsPlaying) or nameof(Tab.IsMuted) or nameof(Tab.IsAwake) or nameof(Tab.HasLeftHome) or nameof(Tab.UsesCamera) or nameof(Tab.UsesMicrophone) or nameof(Tab.IsCapturePaused)) Draw();
     }
 
     private void Draw()
@@ -579,6 +580,8 @@ public sealed partial class TabRow : DragRow
 
     private void ShowButtons()
     {
+        _capture.Visibility = Tab.CapturesWith is null ? Visibility.Collapsed : Visibility.Visible;
+        Menus.ShowCapture(_theme, _capture, Tab);
         _sound.Visibility = Tab.IsPlaying || Tab.IsMuted ? Visibility.Visible : Visibility.Collapsed;
         _close.Visibility = (IsOver || App.Settings.Current.Tabs.AlwaysShowCloseButton) && (Tab.HomeUrl is null || Tab.IsAwake) ? Visibility.Visible : Visibility.Collapsed;
         ((Icon)_close.Content).Symbol = Tab.HomeUrl is null ? "xmark" : "minus";
@@ -764,7 +767,7 @@ public sealed partial class UrlPill : PlainButton
         OverChanged += () => _copy.Visibility = IsOver && Addresses.IsWebPage(window.Browser.SelectedTab?.Url) ? Visibility.Visible : Visibility.Collapsed;
         RightTapped += (_, e) =>
         {
-            new Menu(window).Command("copyLink").Command("copyMarkdown").Command("pasteAndGo").Line().Command("bookmark").Show(this, e.GetPosition(this));
+            Menus.Address(window).Show(this, e.GetPosition(this));
             e.Handled = true;
         };
         _copy.Visibility = Visibility.Collapsed;

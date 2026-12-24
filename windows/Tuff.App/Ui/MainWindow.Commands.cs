@@ -191,12 +191,12 @@ public sealed partial class MainWindow
         }
     }
 
-    private async Task PasteAndGo()
+    public async Task PasteAndGo(bool inNewTab = false)
     {
         var data = Clipboard.GetContent();
         if (!data.Contains(StandardDataFormats.Text) || (await data.GetTextAsync()).Trim() is not { Length: > 0 } text) return;
         var url = await Resolve(text);
-        if (Browser.SelectedTab is { } tab) Navigate(tab, url); else Open(url);
+        if (!inNewTab && Browser.SelectedTab is { } tab) Navigate(tab, url); else Open(url);
     }
 
     /// <summary>The address typed text names, or a search for it.</summary>

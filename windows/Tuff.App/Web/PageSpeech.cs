@@ -49,6 +49,8 @@ public static class PageSpeech
     public static bool IsListening(CoreWebView2? core) => core is not null && s_session?.Core == core;
     public static void StopAll(CoreWebView2? core) { if (IsListening(core)) s_session!.Abort(); }
 
+    public static void Pause(CoreWebView2? core, bool pause) { if (IsListening(core)) s_session!.IsPaused = pause; }
+
     /// <summary>One `start()` to its `end`.</summary>
     private sealed class Session(CoreWebView2 core, MainWindow window, string id, string? who, string url, string language, bool isContinuous, bool wantsInterim, Action? changed)
     {
@@ -56,6 +58,8 @@ public static class PageSpeech
 
         public CoreWebView2 Core => core;
         public string Id => id;
+        /// <summary>It hears silence.</summary>
+        public bool IsPaused { get; set; }
         private readonly SpeechPhrases _phrases = new();
         private readonly DispatcherTimer _quiet = new() { Interval = TimeSpan.FromSeconds(8) };
         private Microphones? _microphone;
@@ -119,6 +123,7 @@ public static class PageSpeech
         private void Hear(float[] sound)
         {
             if (_phase != Phase.Listening) return;
+            if (IsPaused) sound = new float[sound.Length];
             if (!_hasStarted)
             {
                 _hasStarted = true;

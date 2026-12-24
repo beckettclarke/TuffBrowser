@@ -81,7 +81,8 @@ public sealed partial class TabStrip : Grid
         _downloads = Views.IconButton(_theme, "arrow.down.to.line", "Downloads", () => DownloadsPopover.Show(window, DownloadsButton));
         _url = new UrlPill(window) { Height = 32 };
         var tools = Views.Columns("auto,auto,auto,*,auto,auto,auto", _back, _forward, _reload, _url.At(6, 0, 6), _star, _downloads, _menu);
-        _bookmarksBar = new Border { Child = _bookmarks, Height = 30, Visibility = Visibility.Collapsed };
+        _bookmarksBar = new Border { Child = _bookmarks, Height = 30, Background = Theme.Clear, Visibility = Visibility.Collapsed };
+        _bookmarksBar.RightTapped += (_, e) => { e.Handled = true; BarMenu(new Menu(window)).Show(_bookmarksBar, e.GetPosition(_bookmarksBar)); };
         Toolbar = Views.Column(2, tools, _bookmarksBar);
         Toolbar.Margin = new Thickness(2, 0, 2, 6);
         App.Core.Event += CoreSays;
@@ -298,6 +299,10 @@ public sealed partial class TabStrip : Grid
         Views.Help(_add, App.Shortcuts.Help("newTab"));
     }
 
+    private Menu BarMenu(Menu menu, int? place = null) => menu
+        .Item("New Folder…", "folder.badge.plus", () => _ = BookmarkActions.NewFolder(_window, place: place)).Line()
+        .Command("bookmarksBar", "Hide Bookmarks Bar");
+
     private async void ShowBookmarks()
     {
         var shows = App.Settings.Current.Tabs.ShowBookmarksBar && Visibility == Visibility.Visible;
@@ -306,10 +311,16 @@ public sealed partial class TabStrip : Grid
         var items = await BookmarkActions.List(_window);
         _bookmarks.Children.Clear();
         if (items.Count == 0) _bookmarks.Children.Add(Views.Text("Bookmarks you add show here.", 12, _theme.Ink(0.45)).At(left: 8));
-        foreach (var item in items.OfType<JsonObject>().Take(60))
+        foreach (var (item, place) in items.OfType<JsonObject>().Take(60).Select((item, place) => (item, place)))
         {
             string Text(string key) => item[key] is JsonValue v && v.TryGetValue<string>(out var s) ? s : "";
-            if (item["separator"] is not null) { _bookmarks.Children.Add(new Border { Width = 1, Height = 16, Background = _theme.Ink(0.15), Margin = new Thickness(4, 0, 4, 0) }); continue; }
+            if (item["separator"] is not null) 
+            {
+                var line = new Grid { Width = 9, Height = 26, Background = Theme.Clear, Children = { new Border { Width = 1, Height = 16, Background = _theme.Ink(0.15), HorizontalAlignment = HorizontalAlignment.Center } } };
+                line.RightTapped += (_, e) => { e.Handled = true; new Menu(_window).Item("Delete Separator", "trash", () => _ = BookmarkActions.Delete(_window, Text("id")), color: Theme.Red).Show(line, e.GetPosition(line)); };
+                _bookmarks.Children.Add(line);
+                continue;
+            }
             var children = item["children"] as JsonArray;
             var url = Text("url");
             FrameworkElement icon = new Icon("folder", 14, _theme.Ink(0.6));
@@ -323,10 +334,16 @@ public sealed partial class TabStrip : Grid
             {
                 e.Handled = true;
                 var menu = new Menu(_window);
-                if (children is null) menu.Item("Open in New Tab", "plus", () => BookmarkActions.Open(_window, url, newTab: true)); else menu.Item("Open All", "square.on.square", () => _ = BookmarkActions.OpenAll(_window, item));
-                menu.Item(children is null ? "Edit…" : "Rename…", "pencil", () => _ = BookmarkActions.Edit(_window, item)).Line()
-                    .Item("New Folder…", "folder.badge.plus", () => _ = BookmarkActions.NewFolder(_window)).Line()
-                    .Item("Delete", "trash", () => _ = BookmarkActions.Delete(_window, Text("id")), color: Theme.Red).Show(button, e.GetPosition(button));
+                if (children is not null) menu.Item("Open All in New Tabs", "plus.square.on.square", () => _ = BookmarkActions.OpenAll(_window, item), enabled: BookmarkActions.HasPages(item));
+                else
+                {
+                    menu.Item("Open in New Tab", "arrow.up.right.square", () => BookmarkActions.Open(_window, url, newTab: true));
+                    if (_browser.SelectedTab is not null && Addresses.IsWebPage(url)) menu.Item("Open in Split View", "rectangle.split.2x1", () => _window.OpenBeside(url));
+                }
+                menu.Line().Item(children is null ? "Edit…" : "Rename…", "pencil", () => _ = BookmarkActions.Edit(_window, item));
+                if (children is null) menu.Item("Copy Link", "link", () => { PageMenu.Copy(url); _window.Toast("link", "Link copied"); });
+                menu.Item(children is null ? "Delete" : "Delete Folder", "trash", () => _ = BookmarkActions.Delete(_window, Text("id")), color: Theme.Red).Line();
+                BarMenu(menu, place + 1).Show(button, e.GetPosition(button));
             };
             Views.Help(button, children is null ? $"{Text("title")}\n{url}" : Text("title"));
             _bookmarks.Children.Add(button);
@@ -346,7 +363,7 @@ public sealed partial class StripTab : DragRow
     private readonly SiteIcon _icon;
     private readonly ProgressRing _loading;
     private readonly TextBlock _title;
-    private readonly PlainButton _close, _sound;
+    private readonly PlainButton _close, _sound, _capture;
     private readonly Grid _columns;
     private bool _isSelected;
     private double _width;
@@ -359,7 +376,8 @@ public sealed partial class StripTab : DragRow
         _title = Views.Text("", 12.5, _theme.Ink(0.85));
         _sound = Views.IconButton(_theme, "speaker.wave.2", "Mute Tab", () => (tab.Page as Page)?.SetMuted(!tab.IsMuted), 18, 12);
         _close = Views.IconButton(_theme, "xmark", "Close Tab", () => window.Browser.Close(tab), 18, 10);
-        _columns = Views.Columns("auto,*,auto,auto", new Grid { Children = { _icon, _loading } }, _title.At(left: 7), _sound, _close);
+        _capture = Menus.CaptureButton(window, tab, 18);
+        _columns = Views.Columns("auto,*,auto,auto,auto", new Grid { Children = { _icon, _loading } }, _title.At(left: 7), _sound, _capture, _close);
         Content = _columns;
         (Height, CornerRadius) = (30, new CornerRadius(9));
         OverChanged += Draw;
@@ -381,7 +399,7 @@ public sealed partial class StripTab : DragRow
     public void Forget() => Tab.PropertyChanged -= Changed;
     private void Changed(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
     {
-        if (e.PropertyName is nameof(Tab.DisplayTitle) or nameof(Tab.FaviconUrl) or nameof(Tab.IsLoading) or nameof(Tab.IsPlaying) or nameof(Tab.IsMuted) or nameof(Tab.IsAwake) or nameof(Tab.HasLeftHome)) Draw();
+        if (e.PropertyName is nameof(Tab.DisplayTitle) or nameof(Tab.FaviconUrl) or nameof(Tab.IsLoading) or nameof(Tab.IsPlaying) or nameof(Tab.IsMuted) or nameof(Tab.IsAwake) or nameof(Tab.HasLeftHome) or nameof(Tab.UsesCamera) or nameof(Tab.UsesMicrophone) or nameof(Tab.IsCapturePaused)) Draw();
     }
 
     public void Refresh(bool selected, bool small, bool showing)
@@ -416,7 +434,7 @@ public sealed partial class StripTab : DragRow
         // An icon alone stands in the middle.
         _columns.ColumnDefinitions[0].Width = onlyIcon && !close ? new GridLength(1, GridUnitType.Star) : GridLength.Auto;
         _columns.ColumnDefinitions[1].Width = onlyIcon && !(close && icon) ? new GridLength(0) : new GridLength(1, GridUnitType.Star);
-        _columns.ColumnDefinitions[3].Width = close && !icon ? new GridLength(1, GridUnitType.Star) : GridLength.Auto;
+        _columns.ColumnDefinitions[4].Width = close && !icon ? new GridLength(1, GridUnitType.Star) : GridLength.Auto;
         Padding = onlyIcon ? new Thickness(close && icon ? 5 : 0, 0, close && icon ? 5 : 0, 0) : new Thickness(tight ? 7 : 10, 0, close ? tight ? 4 : 6 : tight ? 7 : 10, 0);
 
         _title.Text = Tab.DisplayTitle;
@@ -429,6 +447,8 @@ public sealed partial class StripTab : DragRow
         _sound.Visibility = !onlyIcon && (Tab.IsPlaying || Tab.IsMuted) && (!tight || _isSelected) ? Visibility.Visible : Visibility.Collapsed;
         ((Icon)_sound.Content).Symbol = Tab.IsMuted ? "speaker.slash" : "speaker.wave.2";
         Views.Help(_sound, Tab.IsMuted ? "Unmute Tab" : "Mute Tab");
+        _capture.Visibility = !onlyIcon && Tab.CapturesWith is not null && (!tight || _isSelected) ? Visibility.Visible : Visibility.Collapsed;
+        Menus.ShowCapture(_theme, _capture, Tab);
         _close.Visibility = close ? Visibility.Visible : Visibility.Collapsed;
         ((Icon)_close.Content).Symbol = isPinned ? "minus" : "xmark";
         Views.Help(_close, isPinned ? "Unload Tab" : App.Shortcuts.Help("closeTab"));

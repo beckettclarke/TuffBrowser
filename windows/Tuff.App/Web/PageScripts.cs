@@ -20,7 +20,8 @@ public static class PageScripts
         })();
         """;
 
-    /// <summary>Says when the page uses the camera or microphone, or floats a video, and can stop the first two.</summary>
+    /// <summary>Says when the page uses the camera or microphone, or floats a video, and can pause and stop the first two. While they're
+    /// paused, the page's own switch for a track is only remembered.</summary>
     public const string Capture = """
         (() => {
           const view = window.chrome?.webview, media = window.MediaDevices?.prototype;
@@ -30,9 +31,26 @@ public static class PageScripts
           document.addEventListener('enterpictureinpicture', () => float(true), true);
           document.addEventListener('leavepictureinpicture', e => setTimeout(() => post({ tuff: 'float', on: false, playing: !e.target.paused })), true);
           if (!media?.getUserMedia) return;
-          const live = new Set();
+          const live = new Set(), wanted = new Map();
+          const tracks = MediaStreamTrack.prototype, enabled = Object.getOwnPropertyDescriptor(tracks, 'enabled');
+          let paused = false;
+          Object.defineProperty(tracks, 'enabled', { ...enabled, get: new Proxy(enabled.get, { apply: (target, self, args) => wanted.has(self) ? wanted.get(self) : Reflect.apply(target, self, args) }),
+            set: new Proxy(enabled.set, { apply(target, self, args) { if (wanted.has(self)) wanted.set(self, !!args[0]); else Reflect.apply(target, self, args); } }) });
+          const pause = track => { if (!wanted.has(track)) { wanted.set(track, enabled.get.call(track)); enabled.set.call(track, false); } };
+          const resume = () => { for (const [track, on] of wanted) enabled.set.call(track, on); wanted.clear(); };
+          const add = track => { live.add(track); track.addEventListener('ended', say); if (paused) pause(track); };
+          // A copy records as well.
+          tracks.clone = new Proxy(tracks.clone, { apply(target, self, args) {
+            const copy = Reflect.apply(target, self, args);
+            if (live.has(self)) { if (wanted.has(self)) enabled.set.call(copy, wanted.get(self)); add(copy); }
+            return copy;
+          } });
+          MediaStream.prototype.clone = new Proxy(MediaStream.prototype.clone, { apply(target, self, args) {
+            return self.getTracks().some(t => live.has(t)) ? new MediaStream(self.getTracks().map(t => t.clone())) : Reflect.apply(target, self, args);
+          } });
           const say = () => {
-            for (const track of live) if (track.readyState === 'ended') live.delete(track);
+            for (const track of live) if (track.readyState === 'ended') { live.delete(track); wanted.delete(track); }
+            if (!live.size) paused = false;
             const kinds = [...live].map(t => t.kind);
             post({ tuff: 'capture', camera: kinds.includes('video'), microphone: kinds.includes('audio') });
           };
@@ -44,12 +62,14 @@ public static class PageScripts
           media.getUserMedia = new Proxy(media.getUserMedia, { apply(target, self, args) {
             const asked = Reflect.apply(target, self, args);
             asked.then(stream => {
-              for (const track of stream.getTracks()) { live.add(track); track.addEventListener('ended', say); }
+              stream.getTracks().forEach(add);
               say();
             }, () => {});
             return asked;
           } });
           view.addEventListener('message', e => {
+            if (e.data?.tuff === 'capture.pause') { paused = live.size > 0; if (paused) live.forEach(pause); return; }
+            if (e.data?.tuff === 'capture.resume') { paused = false; resume(); return; }
             if (e.data?.tuff !== 'capture.stop') return;
             for (const track of live) { stop.call(track); track.dispatchEvent(new Event('ended')); }
             say();

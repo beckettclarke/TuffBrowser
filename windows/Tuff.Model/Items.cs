@@ -31,7 +31,7 @@ public sealed class Tab : PinnedItem
     private string? _url;
     private string _title = "";
     private string? _customTitle, _faviconUrl, _status;
-    private bool _isLoading, _canGoBack, _canGoForward, _isPlaying, _isMuted, _isAwake, _hasCrashed, _isFloating, _usesCamera, _usesMicrophone;
+    private bool _isLoading, _canGoBack, _canGoForward, _isPlaying, _isMuted, _isAwake, _hasCrashed, _isFloating, _usesCamera, _usesMicrophone, _isCapturePaused;
     private double _zoom = 1;
 
     /// <summary>The page's address; null for an empty tab.</summary>
@@ -55,6 +55,10 @@ public sealed class Tab : PinnedItem
     public bool IsFloating { get => _isFloating; set => Set(ref _isFloating, value); }
     public bool UsesCamera { get => _usesCamera; set => Set(ref _usesCamera, value); }
     public bool UsesMicrophone { get => _usesMicrophone; set => Set(ref _usesMicrophone, value); }
+    /// <summary>The user paused the camera and microphone.</summary>
+    public bool IsCapturePaused { get => _isCapturePaused; set => Set(ref _isCapturePaused, value); }
+    /// <summary>What it records with, for buttons and menus.</summary>
+    public string? CapturesWith => (UsesCamera, UsesMicrophone) switch { (true, true) => "Camera and Microphone", (true, _) => "Camera", (_, true) => "Microphone", _ => null };
     public bool HasCrashed { get => _hasCrashed; set => Set(ref _hasCrashed, value); }
     public double Zoom { get => _zoom; set => Set(ref _zoom, value); }
     /// <summary>The link under the pointer.</summary>

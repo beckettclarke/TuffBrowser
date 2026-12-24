@@ -131,7 +131,7 @@ public sealed class Page
         PageSpeech.StopAll(Core);
         _ready.TrySetResult(null);
         Tab.Page = null;
-        Tab.IsAwake = Tab.IsLoading = Tab.IsPlaying = Tab.IsFloating = Tab.UsesCamera = Tab.UsesMicrophone = false;
+        Tab.IsAwake = Tab.IsLoading = Tab.IsPlaying = Tab.IsFloating = Tab.UsesCamera = Tab.UsesMicrophone = Tab.IsCapturePaused = false;
         Tab.Status = null;
         Card.CloseReader();
         if (!windowToo && App.Downloads.Needs(this)) FinishDownloads(); else End();
@@ -255,20 +255,33 @@ public sealed class Page
                 SayMicrophone();
                 if (frame is null) break;
                 _capturing.Remove(frame);
-                if (Tab.UsesCamera || _records) _capturing.Add(frame);
+                if (Tab.UsesCamera || _records) { _capturing.Add(frame); if (Tab.IsCapturePaused) TellCapture("pause"); }
                 break;
         }
     }
 
     private bool _records;
-    private void SayMicrophone() { if (!_closed) Tab.UsesMicrophone = _records || PageSpeech.IsListening(Core); }
+    private void SayMicrophone() { if (!_closed) { Tab.UsesMicrophone = _records || PageSpeech.IsListening(Core); if (Tab.CapturesWith is null) Tab.IsCapturePaused = false; } }
 
     public void StopCapture()
     {
         PageSpeech.StopAll(Core);
-        const string Stop = "{\"tuff\":\"capture.stop\"}";
-        Core?.PostWebMessageAsJson(Stop);
-        foreach (var frame in _capturing.ToList()) if (frame.IsDestroyed() == 0) frame.PostWebMessageAsJson(Stop);
+        TellCapture("stop");
+    }
+
+    /// <summary>Paused, the page goes on with a black picture and silence.</summary>
+    public void PauseCapture(bool pause)
+    {
+        Tab.IsCapturePaused = pause;
+        PageSpeech.Pause(Core, pause);
+        TellCapture(pause ? "pause" : "resume");
+    }
+
+    private void TellCapture(string what)
+    {
+        var message = $$"""{"tuff":"capture.{{what}}"}""";
+        Core?.PostWebMessageAsJson(message);
+        foreach (var frame in _capturing.ToList()) if (frame.IsDestroyed() == 0) frame.PostWebMessageAsJson(message);
     }
 
     private void Starting(CoreWebView2NavigationStartingEventArgs e)
