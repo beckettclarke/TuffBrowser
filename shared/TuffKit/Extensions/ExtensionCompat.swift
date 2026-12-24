@@ -438,10 +438,64 @@ enum ExtensionCompat {
         return changed + source[done...]
     }
 
+    /// What an extension's worker, run as a page, and its other pages have to talk to each other: messages with ports,
+    /// over a `BroadcastChannel`, which can't carry ports itself. Each port is relayed by the ID it's given.
+    private static let workerChannelScript = """
+          const channel = new BroadcastChannel('__tuff_worker'), ports = new Map();
+          const newID = () => Math.random().toString(36).slice(2) + Date.now().toString(36);
+          const link = (id, port) => { ports.set(id, port); port.onmessage = (event) => channel.postMessage({ port: id, data: event.data }); };
+          const send = (to, from, data, transfer) => {
+            const list = Array.isArray(transfer) ? transfer : (transfer && transfer.transfer) || [];
+            const ids = list.filter((item) => item instanceof MessagePort).map((port) => { const id = newID(); link(id, port); return id; });
+            channel.postMessage({ to, from, data, ports: ids });
+          };
+          const received = (message) => {
+            const list = (message.ports || []).map((id) => { const pair = new MessageChannel(); link(id, pair.port1); return pair.port2; });
+            return new MessageEvent('message', { data: message.data, ports: list, origin: location.origin });
+          };
+          const relayed = (message) => {
+            const port = message.port && ports.get(message.port);
+            if (port) port.postMessage(message.data);
+            return !!message.port;
+          };
+    """
+
+    /// `navigator.serviceWorker` in an extension's pages, which iOS has only for apps that are the default browser.
+    private static let workerClientScript = """
+      if (privileged && scope.top === scope && scope.navigator && !scope.navigator.serviceWorker && typeof BroadcastChannel === 'function'
+          && !scope.__tuffWorkerPage) {
+        try {
+    \(workerChannelScript)
+          const id = newID(), container = new EventTarget();
+          const worker = Object.assign(new EventTarget(), { state: 'activated', postMessage: (data, transfer) => send('worker', id, data, transfer) });
+          const registration = Object.assign(new EventTarget(), {
+            active: worker, installing: null, waiting: null, scope: scope.location.origin + '/',
+            update: () => Promise.resolve(), unregister: () => Promise.resolve(false),
+          });
+          let handler = null;
+          container.addEventListener('message', (event) => { if (handler) handler.call(container, event); });
+          Object.defineProperty(container, 'onmessage', { get: () => handler, set: (value) => { handler = typeof value === 'function' ? value : null; } });
+          Object.assign(container, {
+            controller: worker, ready: Promise.resolve(registration), oncontrollerchange: null, startMessages: () => {},
+            register: () => Promise.resolve(registration), getRegistration: () => Promise.resolve(registration),
+            getRegistrations: () => Promise.resolve([registration]),
+          });
+          channel.onmessage = ({ data: message }) => {
+            if (relayed(message)) return;
+            if (message.who && !scope.__tuffWorkerPage) channel.postMessage({ client: { id, url: scope.location.href, focused: scope.document.hasFocus(), visibilityState: scope.document.visibilityState } });
+            else if (message.to === id) container.dispatchEvent(received(message));
+          };
+          Object.defineProperty(scope.navigator, 'serviceWorker', { value: container, configurable: true });
+        } catch (e) {}
+      }
+    """
+
     private static let workerPageName = "__tuff_worker_page.js"
     private static let workerPageScript = """
     // Added by Tuff: what a service worker has and a background page doesn't.
     (() => {
+      self.__tuffWorkerPage = true;
+      \(workerChannelScript)
       const folder = new URL('__FOLDER__', location.origin === 'null' ? location.href : location.origin);
       const loaded = new Set(__LOADED__.map((path) => new URL('/' + path, folder).href));
       const add = (name, value) => { if (!(name in self)) Object.defineProperty(self, name, { value, configurable: true, writable: true }); };
@@ -466,10 +520,32 @@ enum ExtensionCompat {
         return loading.get(url);
       })));
       add('skipWaiting', () => Promise.resolve());
+      const makeClient = (info) => ({ ...info, type: 'window', frameType: 'top-level',
+        postMessage: (data, transfer) => send(info.id, 'worker', data, transfer),
+        focus: () => Promise.resolve(), navigate: () => Promise.resolve(null) });
+      const asking = new Set();
+      channel.onmessage = ({ data: message }) => {
+        if (relayed(message)) return;
+        if (message.client) { for (const found of asking) found.push(makeClient(message.client)); return; }
+        if (message.to !== 'worker') return;
+        const event = received(message);
+        try { Object.defineProperty(event, 'source', { value: makeClient({ id: message.from, url: '' }) }); } catch (e) {}
+        event.waitUntil = () => {};
+        dispatchEvent(event);
+      };
+      // The extension's open pages: they answer at once, or aren't there.
+      const openPages = async () => {
+        const found = [];
+        asking.add(found);
+        channel.postMessage({ who: true });
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        asking.delete(found);
+        return found;
+      };
       add('clients', {
         claim: () => Promise.resolve(),
-        get: () => Promise.resolve(undefined),
-        matchAll: () => Promise.resolve([]),
+        get: async (id) => (await openPages()).find((client) => client.id === id),
+        matchAll: openPages,
         openWindow: (url) => chrome.tabs.create({ url: new URL(url, folder).href }).then(() => null)
       });
       const worker = { state: 'activated', scriptURL: location.href, postMessage() {}, addEventListener() {}, removeEventListener() {} };
@@ -1098,6 +1174,8 @@ enum ExtensionCompat {
       if (privileged && scope.top) {
         try { embedded = scope.top !== scope && !/-extension:$/.test(scope.top.location.protocol); } catch (e) { embedded = true; }
       }
+
+    \(workerClientScript)
 
       // Chrome-only namespaces. Each is added only if WebKit has nothing under that name.
       const missing = [
@@ -4461,6 +4539,43 @@ enum ExtensionCompat {
           let dnr;
           try { dnr = root.declarativeNetRequest; } catch (e) {}
           if (dnr && typeof dnr === 'object') {
+            // Session rules that send a page elsewhere by a regular expression, most of which WebKit refuses:
+            // Tuff applies them itself (ExtensionPageRedirects).
+            const updateSession = dnr.updateSessionRules, getSession = dnr.getSessionRules;
+            if (typeof updateSession === 'function' && typeof getSession === 'function' && !updateSession.__tuffRedirects) {
+              const known = ['regexFilter', 'isUrlFilterCaseSensitive', 'requestDomains', 'excludedRequestDomains', 'requestMethods', 'resourceTypes', 'tabIds', 'excludedTabIds'];
+              const isOurs = (rule) => {
+                const c = rule && rule.condition, a = rule && rule.action;
+                return !!c && !!a && a.type === 'redirect' && !!a.redirect && !a.redirect.transform && typeof c.regexFilter === 'string'
+                  && Array.isArray(c.resourceTypes) && c.resourceTypes.length === 1 && c.resourceTypes[0] === 'main_frame'
+                  && (!c.requestMethods || c.requestMethods.includes('get')) && Object.keys(c).every((key) => known.includes(key));
+              };
+              const places = async (ids) => {
+                if (!Array.isArray(ids)) return undefined;
+                const found = await Promise.all(ids.map((id) => indexOf(id).catch(() => undefined)));
+                return found.filter((index) => typeof index === 'number');
+              };
+              let given = false;
+              const wrappedUpdate = api(async (options) => {
+                const o = options || {}, rules = Array.isArray(o.addRules) ? o.addRules : [], remove = o.removeRuleIds || [];
+                const ours = rules.filter(isOurs), others = rules.filter((rule) => !isOurs(rule));
+                if (ours.length || (given && remove.length)) {
+                  given = true;
+                  await call('declarativeNetRequest', 'updatePageRedirects', { remove, add: await Promise.all(ours.map(async (rule) =>
+                    ({ rule, tabs: await places(rule.condition.tabIds), excludedTabs: await places(rule.condition.excludedTabIds) }))) });
+                }
+                if (others.length || remove.length || !ours.length) await updateSession.call(dnr, { ...o, addRules: others });
+              });
+              wrappedUpdate.__tuffRedirects = true;
+              add(dnr, 'updateSessionRules', wrappedUpdate);
+              add(dnr, 'getSessionRules', api(async (filter) => {
+                const list = (await (filter ? getSession.call(dnr, filter) : getSession.call(dnr))) || [];
+                const ours = (await call('declarativeNetRequest', 'pageRedirects', {})) || [];
+                if (ours.length) given = true;
+                const ids = filter && filter.ruleIds;
+                return list.concat(Array.isArray(ids) ? ours.filter((rule) => ids.includes(rule.id)) : ours);
+              }));
+            }
             const enabledRulesets = async () => {
               if (typeof dnr.getEnabledRulesets !== 'function') return undefined;
               try { return await dnr.getEnabledRulesets(); } catch (e) { return undefined; }

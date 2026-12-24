@@ -31,6 +31,7 @@ enum WebEngine {
         PagePasswords.install(into: configuration.userContentController)
         PageForms.install(into: configuration.userContentController)
         PageTranslator.install(into: configuration.userContentController) { ($0 as? PageWebView)?.tab }
+        ExtensionContentScripts.shared.attach(configuration.userContentController, incognito: !store.isPersistent)
         if usesBlocker { ContentBlocker.shared.attach(configuration.userContentController) }
         return configuration
     }

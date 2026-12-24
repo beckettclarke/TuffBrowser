@@ -41,7 +41,7 @@ final class ExtensionAPIBridge: ExtensionAPISupport {
 
     /// The tab at an index the shim gave (see `ExtensionEventHost.index`), or the showing one.
     @MainActor
-    private func tab(_ index: Any?) throws -> WebTab {
+    func tab(_ index: Any?) throws -> WebTab {
         let tabs = extensions.window.tabs
         guard let index, !(index is NSNull) else {
             guard let tab = extensions.window.activeTab else { throw APIError("There is no tab.") }

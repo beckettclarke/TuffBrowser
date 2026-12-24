@@ -1,6 +1,16 @@
 import Foundation
 import WebKit
 
+/// A tab an extension wants a script run in.
+struct ExtensionTargetPage {
+    var webView: WKWebView?
+    /// What it shows and is on its way to: the extension needs access to each.
+    var addresses: [URL]
+    /// Tuff's own pages, closed to every extension.
+    var isOwn: (URL) -> Bool = { _ in false }
+    var tab: (any WKWebExtensionTab)?
+}
+
 /// Content scripts that an extension registers at run time with *code* rather than files:
 /// Firefox's `contentScripts.register` and `userScripts.register`, and Chrome's MV3
 /// `userScripts` API (`register`, `update`, `unregister`, `getScripts`, `execute`,
@@ -152,9 +162,7 @@ final class ExtensionContentScripts {
             registrations[index].scripts = newScripts
             registrations[index].builtContextID = contextID
             for controller in controllers.allObjects {
-                if controller.responds(to: Self.removeSelector) {
-                    for script in oldScripts { controller.perform(Self.removeSelector, with: script) }
-                }
+                Self.remove(oldScripts, from: controller)
                 for script in newScripts { controller.addUserScript(script) }
             }
         }
@@ -290,9 +298,7 @@ final class ExtensionContentScripts {
         guard let bridge = messagingBridges.removeValue(forKey: key) else { return }
         for controller in controllers.allObjects {
             controller.removeScriptMessageHandler(forName: Self.messageHandlerName, contentWorld: bridge.world)
-            if controller.responds(to: Self.removeSelector) {
-                controller.perform(Self.removeSelector, with: bridge.script)
-            }
+            Self.remove([bridge.script], from: controller)
         }
     }
 
@@ -312,27 +318,27 @@ final class ExtensionContentScripts {
             guard let target = details["target"] as? [String: Any] else {
                 throw RegistrationError("target is required.")
             }
-            let tab = try ExtensionFind.tab(target["tabIndex"])
-            execute(in: tab, details: details, context: context, extensionID: extensionID, resources: resources, finish: finish, fail: fail)
+            let page = try ExtensionEventHost.page(at: target["tabIndex"])
+            execute(in: page, details: details, context: context, extensionID: extensionID, resources: resources, finish: finish, fail: fail)
         } catch {
             fail(error)
         }
     }
 
     func execute(
-        in tab: Tab, details: [String: Any], context: WKWebExtensionContext?, extensionID: String, resources: URL?,
+        in page: ExtensionTargetPage, details: [String: Any], context: WKWebExtensionContext?, extensionID: String, resources: URL?,
         finish: @escaping (Any?) -> Void, fail: @escaping (Error) -> Void
     ) {
         do {
-            for candidate in [tab.webView?.url, tab.url, tab.pendingURL].compactMap({ $0 }) {
-                if InternalPage.isInternal(candidate) {
+            for candidate in page.addresses {
+                if page.isOwn(candidate) {
                     throw RegistrationError("Cannot access contents of a \(candidate.scheme ?? "browser"):// page.")
                 }
-                if let context, !context.hasAccess(to: candidate, in: tab) {
+                if let context, !context.hasAccess(to: candidate, in: page.tab) {
                     throw RegistrationError("Cannot access contents of the page. Extension manifest must request permission to access the respective host.")
                 }
             }
-            guard let webView = tab.webView else {
+            guard let webView = page.webView else {
                 throw RegistrationError("Tab is not loaded.")
             }
             let jsEntries = details["js"] as? [[String: Any]] ?? []
@@ -486,7 +492,7 @@ final class ExtensionContentScripts {
             "origin": origin,
         ]
         if let url { dict["url"] = url.absoluteString }
-        let tabIndex = BrowserState.shared.allTabs.firstIndex { $0.webView === message.webView }
+        let tabIndex = message.webView.flatMap(ExtensionEventHost.index(of:))
         return (dict, tabIndex)
     }
 
@@ -682,9 +688,7 @@ final class ExtensionContentScripts {
     func extensionUnloaded(_ extensionID: String) {
         remove { $0.extensionID == extensionID }
         if let apiScript = apiScripts.removeValue(forKey: extensionID) {
-            for controller in controllers.allObjects where controller.responds(to: Self.removeSelector) {
-                controller.perform(Self.removeSelector, with: apiScript)
-            }
+            for controller in controllers.allObjects { Self.remove([apiScript], from: controller) }
         }
         worldConfigs[extensionID] = nil
         let keys = messagingBridges.keys.filter { $0.extensionID == extensionID }
@@ -705,11 +709,7 @@ final class ExtensionContentScripts {
         guard !gone.isEmpty else { return }
         registrations.removeAll(where: predicate)
         let scripts = gone.flatMap(\.scripts)
-        // `_removeUserScript:` is private but has been in WebKit for years; without it a removed
-        // script stays in tabs that already have it until they are reopened.
-        for controller in controllers.allObjects where controller.responds(to: Self.removeSelector) {
-            for script in scripts { controller.perform(Self.removeSelector, with: script) }
-        }
+        for controller in controllers.allObjects { Self.remove(scripts, from: controller) }
     }
 
     // MARK: Building scripts
@@ -970,20 +970,39 @@ final class ExtensionContentScripts {
 
     // MARK: WebKit
 
+    private static func remove(_ scripts: [WKUserScript], from controller: WKUserContentController) {
+        guard !scripts.isEmpty else { return }
+        #if os(macOS)
+        // Private, but it has been in WebKit for years; without it a removed script stays in tabs that already
+        // have it until they are reopened.
+        guard controller.responds(to: removeSelector) else { return }
+        for script in scripts { controller.perform(removeSelector, with: script) }
+        #else
+        // iOS apps keep to public API: every script comes off, and the others go back on.
+        let gone = Set(scripts.map(ObjectIdentifier.init)), others = controller.userScripts.filter { !gone.contains(ObjectIdentifier($0)) }
+        guard others.count < controller.userScripts.count else { return }
+        controller.removeAllUserScripts()
+        others.forEach(controller.addUserScript)
+        #endif
+    }
+
+    #if os(macOS)
     private static let removeSelector = NSSelectorFromString("_removeUserScript:")
     private static let initSelector = NSSelectorFromString(
         "_initWithSource:injectionTime:forMainFrameOnly:includeMatchPatternStrings:excludeMatchPatternStrings:associatedURL:contentWorld:")
     private typealias PatternInit = @convention(c) (
         AnyObject, Selector, NSString, Int, Bool, NSArray, NSArray, NSURL?, WKContentWorld
     ) -> Unmanaged<WKUserScript>
+    #endif
 
     /// A user script limited to `include` minus `exclude`. WebKit's public initializer has no
-    /// URL patterns (its own extension content scripts use this private one), so the fallback
-    /// checks the URL in the script itself.
+    /// URL patterns (its own extension content scripts use this private one), so on iPhone, and as the
+    /// fallback, the script itself checks the URL.
     static func makeScript(
         source: String, time: WKUserScriptInjectionTime, mainFrameOnly: Bool,
         include: [String], exclude: [String], world: WKContentWorld
     ) -> WKUserScript {
+        #if os(macOS)
         if let method = class_getInstanceMethod(WKUserScript.self, initSelector),
            let allocMethod = class_getClassMethod(WKUserScript.self, NSSelectorFromString("alloc")) {
             // alloc's +1 is handed to the initializer, which consumes it and returns its own +1.
@@ -994,11 +1013,12 @@ final class ExtensionContentScripts {
             return initialize(allocated, initSelector, source as NSString, time.rawValue, mainFrameOnly,
                               include as NSArray, exclude as NSArray, nil, world).takeRetainedValue()
         }
+        #endif
         let guarded = "if (\(urlTest(include: include, exclude: exclude))) {\n\(source)\n}"
         return WKUserScript(source: guarded, injectionTime: time, forMainFrameOnly: mainFrameOnly, in: world)
     }
 
-    /// A JavaScript condition matching `location.href` against the patterns (fallback only).
+    /// A JavaScript condition matching `location.href` against the patterns (where a script can't have patterns).
     private static func urlTest(include: [String], exclude: [String]) -> String {
         func regex(_ pattern: String) -> String {
             if pattern == "<all_urls>" { return "^(https?|file|ftp)://" }
@@ -1011,6 +1031,8 @@ final class ExtensionContentScripts {
             let escape = { (s: Substring) in NSRegularExpression.escapedPattern(for: String(s)).replacingOccurrences(of: "\\*", with: ".*") }
             var hostRegex = escape(host)
             if host == "*" { hostRegex = "[^/]*" } else if host.hasPrefix("*.") { hostRegex = "([^/]*\\.)?" + escape(host.dropFirst(2)) }
+            // A pattern without a port is for every one.
+            if !host.isEmpty, !host.contains(":") { hostRegex += "(:[0-9]+)?" }
             return "^" + escape(scheme) + "://" + hostRegex + (rest.isEmpty ? "/" : escape(rest)) + "$"
         }
         let encode = { (list: [String]) in

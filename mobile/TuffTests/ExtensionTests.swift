@@ -231,6 +231,92 @@ final class ExtensionTests: XCTestCase {
         try await check("return await chrome.downloads.search({})", "failed: This extension does not have the downloads permission.")
     }
 
+    /// Code an extension brings at run time, as Tampermonkey does, and what it says to the extension.
+    func testUserScripts() async throws {
+        let page = try await page(permissions: ["userScripts"], hosts: ["http://127.0.0.1/*"])
+        let done = try await page.webView.callAsyncJavaScript("""
+            chrome.runtime.onUserScriptMessage.addListener((message, sender, reply) => { reply('heard ' + message); });
+            await chrome.userScripts.configureWorld({ messaging: true });
+            await chrome.userScripts.register([
+                { id: 'one', matches: ['http://127.0.0.1/*'], excludeMatches: ['http://127.0.0.1/not*'], js: [{ code: `
+                    document.documentElement.dataset.world = typeof window.pageWord;
+                    chrome.runtime.sendMessage('hello').then(answer => { document.documentElement.dataset.heard = answer; });` }] },
+                { id: 'two', matches: ['*://*/*'], world: 'MAIN', runAt: 'document_start', js: [{ code: 'window.pageWord = "main"' }] },
+            ]);
+            return (await chrome.userScripts.getScripts()).map(script => script.id).join()
+            """, contentWorld: .page) as? String
+        XCTAssertEqual(done, "one,two")
+        let tab = browser.newTab(url: server.url("/page"))
+        show(tab)
+        let heard = try await text("document.documentElement.dataset.heard", in: tab)
+        XCTAssertEqual(heard, "heard hello")
+        let worlds = try await text("window.pageWord + ' ' + document.documentElement.dataset.world", in: tab)
+        XCTAssertEqual(worlds, "main undefined")
+
+        let excluded = browser.newTab(url: server.url("/not"))
+        show(excluded)
+        _ = try await text("window.pageWord", in: excluded)
+        try await Task.sleep(for: .milliseconds(300))
+        let world = try await excluded.webView.evaluateJavaScript("document.documentElement.dataset.world ?? 'none'") as? String
+        XCTAssertEqual(world, "none")
+
+        _ = try await page.webView.callAsyncJavaScript("await chrome.userScripts.unregister()", contentWorld: .page)
+        tab.load(server.url("/again"))
+        try await wait { tab.webView.url?.path() == "/again" && !tab.webView.isLoading }
+        let gone = try await tab.webView.evaluateJavaScript("typeof window.pageWord") as? String
+        XCTAssertEqual(gone, "undefined")
+    }
+
+    /// A worker, run as a page, talks to the extension's other pages as a real one does.
+    func testWorkersTalkToPages() async throws {
+        let id = try await install(["manifest.json": """
+            { "manifest_version": 3, "name": "Talker", "version": "1.0", "key": "talker", "permissions": ["storage"], "options_ui": { "page": "page.html" },
+              "background": { "service_worker": "worker.js" } }
+            """, "worker.js": """
+            self.addEventListener('message', async event => {
+                const page = (await clients.matchAll()).find(client => client.url.endsWith('/page.html'));
+                const { port1, port2 } = new MessageChannel();
+                port1.onmessage = answer => event.ports[0].postMessage(event.data + ' ' + answer.data);
+                page.postMessage('are you there?', [port2]);
+            });
+            """, "page.html": "<!doctype html><script src=page.js></script><body data-ready=yes>", "page.js": """
+            navigator.serviceWorker.onmessage = event => event.ports[0].postMessage(event.data === 'are you there?' ? 'yes' : 'no');
+            """])
+        let tab = browser.newTab(url: try XCTUnwrap(manager.optionsPage(id: id)))
+        show(tab)
+        _ = try await text("document.body.dataset.ready", in: tab)
+        let answer = try await tab.webView.callAsyncJavaScript("""
+            const { port1, port2 } = new MessageChannel();
+            const answer = new Promise(done => { port1.onmessage = event => done(event.data) });
+            await new Promise(done => setTimeout(done, 1000));
+            navigator.serviceWorker.controller.postMessage('page?', [port2]);
+            return await Promise.race([answer, new Promise(done => setTimeout(done, 5000, 'nothing'))]);
+            """, contentWorld: .page) as? String
+        XCTAssertEqual(answer, "page? yes")
+    }
+
+    /// A rule with an expression WebKit refuses, as Tampermonkey's for scripts to install.
+    func testRedirectsPages() async throws {
+        let page = try await page(permissions: ["declarativeNetRequest"], hosts: ["http://127.0.0.1/*"])
+        let ids = try await page.webView.callAsyncJavaScript(#"""
+            const condition = { regexFilter: '^(?:https?)://[^\\#\\?]+/[^\\#\\?]+\\.(?:user|tamper)\\.js[^/]*$', requestMethods: ['get'], resourceTypes: ['main_frame'] };
+            await chrome.declarativeNetRequest.updateSessionRules({ addRules: [
+                { id: 1, priority: 3, condition, action: { type: 'redirect', redirect: { regexSubstitution: chrome.runtime.getURL('page.html') + '#url=\\0' } } },
+                { id: 2, condition: { urlFilter: '/blocked', resourceTypes: ['image'] }, action: { type: 'block' } }] });
+            return (await chrome.declarativeNetRequest.getSessionRules()).map(rule => rule.id).sort().join()
+            """#, contentWorld: .page) as? String
+        XCTAssertEqual(ids, "1,2")
+        let tab = browser.newTab(url: server.url("/some.user.js"))
+        show(tab)
+        try await wait { tab.url?.fragment() == "url=" + self.server.url("/some.user.js").absoluteString }
+        XCTAssertEqual(tab.url?.path(), "/page.html")
+        _ = try await page.webView.callAsyncJavaScript("await chrome.declarativeNetRequest.updateSessionRules({ removeRuleIds: [1] })", contentWorld: .page)
+        let other = browser.newTab(url: server.url("/some.user.js"))
+        show(other)
+        try await wait { !other.webView.isLoading && other.webView.title == "Page" }
+        XCTAssertEqual(other.url?.path(), "/some.user.js")
+    }
+
     func testDownloads() async throws {
         let page = try await page(permissions: ["downloads"])
         let address = server.url("/file").absoluteString
@@ -261,10 +347,10 @@ final class ExtensionTests: XCTestCase {
     // MARK: Helpers
 
     /// A page of a new extension with these permissions.
-    private func page(permissions: [String]) async throws -> WebTab {
-        let list = permissions.map { "\"\($0)\"" }.joined(separator: ", ")
+    private func page(permissions: [String], hosts: [String] = []) async throws -> WebTab {
+        func list(_ names: [String]) -> String { names.map { "\"\($0)\"" }.joined(separator: ", ") }
         let id = try await install(["manifest.json": """
-            { "manifest_version": 3, "name": "Caller", "version": "1.0", "key": "caller", "permissions": [\(list)], "options_ui": { "page": "page.html" },
+            { "manifest_version": 3, "name": "Caller", "version": "1.0", "key": "caller", "permissions": [\(list(permissions))], "host_permissions": [\(list(hosts))], "options_ui": { "page": "page.html" },
               "background": { "scripts": ["background.js"] } }
             """, "background.js": "", "page.html": "<!doctype html><title>Caller</title><body data-ready=yes>"])
         let tab = browser.newTab(url: try XCTUnwrap(manager.optionsPage(id: id)))

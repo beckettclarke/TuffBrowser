@@ -370,6 +370,82 @@ class ExtensionAPISupport {
             guard !hostname.isEmpty else { throw APIError("A hostname is required.") }
             ExtensionDevice.resolve(hostname, flags: args["flags"] as? [String] ?? [], finish: finish, fail: fail)
 
+        // Firefox contentScripts / userScripts (MV2) and Chrome userScripts (MV3), with inline code.
+        case ("contentScripts", "register"), ("userScripts", "registerLegacy"):
+            let id = try ExtensionContentScripts.shared.register(
+                args, extensionID: context.uniqueIdentifier,
+                resources: extensions.resourcesDirectory(forID: context.uniqueIdentifier),
+                defaultWorld: namespace == "userScripts" ? "USER_SCRIPT" : "ISOLATED",
+                context: context)
+            finish(id)
+        case ("contentScripts", "unregister"):
+            ExtensionContentScripts.shared.unregister(
+                handle: args["id"] as? String ?? "",
+                extensionID: context.uniqueIdentifier)
+            finish(nil)
+        case ("userScripts", "register"):
+            try ExtensionContentScripts.shared.registerUserScripts(
+                args["scripts"] as? [[String: Any]] ?? [], extensionID: context.uniqueIdentifier,
+                resources: extensions.resourcesDirectory(forID: context.uniqueIdentifier),
+                context: context)
+            finish(nil)
+        case ("userScripts", "update"):
+            try ExtensionContentScripts.shared.updateUserScripts(
+                args["scripts"] as? [[String: Any]] ?? [], extensionID: context.uniqueIdentifier,
+                resources: extensions.resourcesDirectory(forID: context.uniqueIdentifier),
+                context: context)
+            finish(nil)
+        case ("userScripts", "unregister"):
+            ExtensionContentScripts.shared.unregisterUserScripts(ids: args["ids"] as? [String], extensionID: context.uniqueIdentifier)
+            finish(nil)
+        case ("userScripts", "getScripts"):
+            finish(ExtensionContentScripts.shared.userScripts(ids: args["ids"] as? [String], extensionID: context.uniqueIdentifier))
+        case ("userScripts", "configureWorld"):
+            try ExtensionContentScripts.shared.configureWorld(args["properties"] as? [String: Any] ?? args, extensionID: context.uniqueIdentifier)
+            finish(nil)
+        case ("userScripts", "resetWorldConfiguration"):
+            try ExtensionContentScripts.shared.resetWorldConfiguration(worldID: args["worldId"], extensionID: context.uniqueIdentifier)
+            finish(nil)
+        case ("userScripts", "getWorldConfigurations"):
+            finish(ExtensionContentScripts.shared.getWorldConfigurations(extensionID: context.uniqueIdentifier))
+        case ("userScripts", "execute"):
+            ExtensionContentScripts.shared.execute(
+                args, context: context, extensionID: context.uniqueIdentifier,
+                resources: extensions.resourcesDirectory(forID: context.uniqueIdentifier),
+                finish: finish, fail: fail
+            )
+        case ("userScripts", "replyMessage"):
+            ExtensionContentScripts.shared.replyToUserScriptMessage(
+                requestID: try Self.int(args["requestId"]),
+                response: args["response"],
+                error: args["error"] as? String
+            )
+            finish(nil)
+        case ("userScripts", "portMessage"):
+            ExtensionContentScripts.shared.sendToUserScriptPort(
+                portID: try Self.string(args["portId"]),
+                message: args["message"],
+                extensionID: context.uniqueIdentifier
+            )
+            finish(nil)
+        case ("userScripts", "portDisconnect"):
+            ExtensionContentScripts.shared.disconnectUserScriptPort(
+                portID: try Self.string(args["portId"]),
+                extensionID: context.uniqueIdentifier
+            )
+            finish(nil)
+
+        // Rules that send a page elsewhere, which WebKit can't take (ExtensionPageRedirects)
+        case ("declarativeNetRequest", "updatePageRedirects"):
+            guard context.currentPermissions.contains(.declarativeNetRequest) || context.currentPermissions.contains(.declarativeNetRequestWithHostAccess) else {
+                throw APIError("This extension does not have the declarativeNetRequest permission.")
+            }
+            try ExtensionPageRedirects.shared.update(extensionID: context.uniqueIdentifier, remove: args["remove"] as? [Int] ?? [],
+                                                     add: args["add"] as? [[String: Any]] ?? [])
+            finish(nil)
+        case ("declarativeNetRequest", "pageRedirects"):
+            finish(ExtensionPageRedirects.shared.list(extensionID: context.uniqueIdentifier))
+
         default:
             return false
         }

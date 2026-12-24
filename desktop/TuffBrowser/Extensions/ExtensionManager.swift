@@ -463,6 +463,7 @@ final class ExtensionManager: ExtensionPackages {
         ExtensionOffscreen.shared.extensionUnloaded(id)
         ExtensionEventPush.shared.extensionUnloaded(id)
         ExtensionContentScripts.shared.extensionUnloaded(id)
+        ExtensionPageRedirects.shared.extensionUnloaded(id)
         ExtensionExternalMessaging.shared.extensionUnloaded(id)
         ExtensionCookieAccess.shared.extensionUnloaded(id)
         ExtensionCapture.shared.extensionUnloaded(id)

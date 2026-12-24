@@ -20,6 +20,17 @@ enum ExtensionEventHost {
         }
     }
 
+    static func index(of webView: WKWebView) -> Int? {
+        MainActor.assumeIsolated { ExtensionManager.shared.window.tabs.firstIndex { $0.loadedWebView === webView } }
+    }
+
+    static func page(at index: Any?) throws -> ExtensionTargetPage {
+        try MainActor.assumeIsolated {
+            let tab = try ExtensionAPIBridge.shared.tab(index)
+            return ExtensionTargetPage(webView: tab.loadedWebView, addresses: [tab.loadedWebView?.url, tab.url].compactMap { $0 }, tab: tab.extensionTab)
+        }
+    }
+
     static var bookmarksProfileID: UUID? { MainActor.assumeIsolated { ExtensionManager.shared.browser?.shownProfileID } }
     static let notificationSettingsName = "Settings › Notifications › Tuff"
     static func answered(_ response: UNNotificationResponse) -> Bool { false }

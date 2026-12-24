@@ -187,7 +187,7 @@ final class ExtensionAPIExpansionTests: XCTestCase {
         // MAIN world sees pageSecret.
         let mainResult: Any? = try await withCheckedThrowingContinuation { cont in
             ExtensionContentScripts.shared.execute(
-                in: tab,
+                in: ExtensionTargetPage(tab),
                 details: ["world": "MAIN", "js": [["code": "window.pageSecret + 1"]]],
                 context: nil, extensionID: extID, resources: nil,
                 finish: { cont.resume(returning: $0) }, fail: { cont.resume(throwing: $0) }
@@ -200,7 +200,7 @@ final class ExtensionAPIExpansionTests: XCTestCase {
         try ExtensionContentScripts.shared.configureWorld(["messaging": true], extensionID: extID)
         let usResult: Any? = try await withCheckedThrowingContinuation { cont in
             ExtensionContentScripts.shared.execute(
-                in: tab,
+                in: ExtensionTargetPage(tab),
                 details: [
                     "world": "USER_SCRIPT",
                     "js": [["code": "({ secret: typeof window.pageSecret, id: chrome.runtime.id, send: typeof chrome.runtime.sendMessage, connect: typeof chrome.runtime.connect })"]],

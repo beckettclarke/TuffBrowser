@@ -177,6 +177,7 @@ final class WebTab: Identifiable {
         hostExtension = nil
         observations = []
         view.stopLoading()
+        ExtensionContentScripts.shared.pageGone(view)
         loadedWebView = nil
         awaitingFirstPaint = false
         passwordSuggestions = nil
@@ -626,6 +627,10 @@ private final class WebTabHandler: NSObject, WKNavigationDelegate, WKUIDelegate 
         if action.navigationType != .other { tab?.openingSaved = false }
         // The end of signing in to a Mozilla account: an address only Tuff knows what to do with.
         if let tab, SyncManager.shared.handleRedirect(url, tab: tab.id) { return (.cancel, preferences) }
+        if let tab, !tab.isPrivate, let goal = ExtensionPageRedirects.shared.destination(for: action.request, in: tab.extensionTab) {
+            Task { tab.load(goal) }
+            return (.cancel, preferences)
+        }
         let settings = AppSettings.shared
         if settings.stripTrackingParameters, action.navigationType == .linkActivated, lastCleaned != url,
            let cleaned = TrackingParameters.strip(from: url) {
@@ -677,6 +682,7 @@ private final class WebTabHandler: NSObject, WKNavigationDelegate, WKUIDelegate 
         pageDialogsBlocked = false
         goingElsewhere = false
         tab?.upgradingURL = nil
+        ExtensionContentScripts.shared.pageGone(webView)
         tab?.committed(webView)
     }
 

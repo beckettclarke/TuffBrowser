@@ -75,6 +75,14 @@ extension Tab: WKNavigationDelegate {
             return
         }
 
+        // An extension sends the page elsewhere (a userscript manager, to its install page).
+        if navigationAction.targetFrame?.isMainFrame ?? false, browser === BrowserState.shared, hostExtension == nil,
+           let goal = ExtensionPageRedirects.shared.destination(for: navigationAction.request, in: self) {
+            decisionHandler(.cancel, preferences)
+            DispatchQueue.main.async { [weak self] in self?.load(goal) }
+            return
+        }
+
         // Leaving (or entering) an extension's pages takes a web view of the other kind.
         if navigationAction.targetFrame?.isMainFrame ?? false, needsNewWebView(for: url) {
             decisionHandler(.cancel, preferences)

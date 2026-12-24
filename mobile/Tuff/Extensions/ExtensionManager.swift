@@ -137,6 +137,9 @@ final class ExtensionManager: ExtensionPackages {
         }
     }
 
+    /// Extensions are kept out of Incognito altogether.
+    func isAllowedInIncognito(_ id: String) -> Bool { false }
+
     func resourcesDirectory(forID id: String) -> URL? { record(id).map(directory) }
 
     func record(_ id: String?) -> ExtensionRecord? { records.first { $0.id == id } }
@@ -222,6 +225,7 @@ extension ExtensionManager {
             ExtensionEventPush.shared.extensionLoaded(record.id, context: context)
             ExtensionWorkerRecovery.shared.extensionLoaded(record.id, context: context)
             ExtensionTTS.shared.extensionLoaded(record.id, manifest: webExtension.manifest)
+            ExtensionContentScripts.shared.extensionLoaded(record.id, manifest: webExtension.manifest, resources: resources)
             // It's what hears of a notification the user taps.
             if context.currentPermissions.contains(.init(rawValue: "notifications")) { _ = ExtensionNotifications.shared }
             update(record.id) {
@@ -256,6 +260,8 @@ extension ExtensionManager {
         socketRelays.removeValue(forKey: id)?.stop()
         waitingBackgrounds.remove(id)
         ExtensionClickAccess.shared.extensionUnloaded(id)
+        ExtensionContentScripts.shared.extensionUnloaded(id)
+        ExtensionPageRedirects.shared.extensionUnloaded(id)
         ExtensionOffscreen.shared.extensionUnloaded(id)
         ExtensionEventPush.shared.extensionUnloaded(id)
         ExtensionWorkerRecovery.shared.extensionUnloaded(id)

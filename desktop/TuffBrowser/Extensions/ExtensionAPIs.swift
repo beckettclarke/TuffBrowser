@@ -208,50 +208,6 @@ final class ExtensionAPIBridge: ExtensionAPISupport {
                 "suggestUrl": suggestURL,
             ]])
 
-        // Firefox contentScripts / userScripts (MV2) and Chrome userScripts (MV3), with inline code.
-        case ("contentScripts", "register"), ("userScripts", "registerLegacy"):
-            let id = try ExtensionContentScripts.shared.register(
-                args, extensionID: context.uniqueIdentifier,
-                resources: extensions.resourcesDirectory(forID: context.uniqueIdentifier),
-                defaultWorld: namespace == "userScripts" ? "USER_SCRIPT" : "ISOLATED",
-                context: context)
-            finish(id)
-        case ("contentScripts", "unregister"):
-            ExtensionContentScripts.shared.unregister(
-                handle: args["id"] as? String ?? "",
-                extensionID: context.uniqueIdentifier)
-            finish(nil)
-        case ("userScripts", "register"):
-            try ExtensionContentScripts.shared.registerUserScripts(
-                args["scripts"] as? [[String: Any]] ?? [], extensionID: context.uniqueIdentifier,
-                resources: extensions.resourcesDirectory(forID: context.uniqueIdentifier),
-                context: context)
-            finish(nil)
-        case ("userScripts", "update"):
-            try ExtensionContentScripts.shared.updateUserScripts(
-                args["scripts"] as? [[String: Any]] ?? [], extensionID: context.uniqueIdentifier,
-                resources: extensions.resourcesDirectory(forID: context.uniqueIdentifier),
-                context: context)
-            finish(nil)
-        case ("userScripts", "unregister"):
-            ExtensionContentScripts.shared.unregisterUserScripts(ids: args["ids"] as? [String], extensionID: context.uniqueIdentifier)
-            finish(nil)
-        case ("userScripts", "getScripts"):
-            finish(ExtensionContentScripts.shared.userScripts(ids: args["ids"] as? [String], extensionID: context.uniqueIdentifier))
-        case ("userScripts", "configureWorld"):
-            try ExtensionContentScripts.shared.configureWorld(args["properties"] as? [String: Any] ?? args, extensionID: context.uniqueIdentifier)
-            finish(nil)
-        case ("userScripts", "resetWorldConfiguration"):
-            try ExtensionContentScripts.shared.resetWorldConfiguration(worldID: args["worldId"], extensionID: context.uniqueIdentifier)
-            finish(nil)
-        case ("userScripts", "getWorldConfigurations"):
-            finish(ExtensionContentScripts.shared.getWorldConfigurations(extensionID: context.uniqueIdentifier))
-        case ("userScripts", "execute"):
-            ExtensionContentScripts.shared.execute(
-                args, context: context, extensionID: context.uniqueIdentifier,
-                resources: extensions.resourcesDirectory(forID: context.uniqueIdentifier),
-                finish: finish, fail: fail
-            )
         case ("__external", "reply"):
             ExtensionExternalMessaging.shared.reply(
                 requestID: try Self.int(args["request"]), json: args["json"] as? String,
@@ -295,27 +251,6 @@ final class ExtensionAPIBridge: ExtensionAPISupport {
                 portID: try Self.string(args["portId"]),
                 senderID: context.uniqueIdentifier)
             finish(nil)
-        case ("userScripts", "replyMessage"):
-            ExtensionContentScripts.shared.replyToUserScriptMessage(
-                requestID: try Self.int(args["requestId"]),
-                response: args["response"],
-                error: args["error"] as? String
-            )
-            finish(nil)
-        case ("userScripts", "portMessage"):
-            ExtensionContentScripts.shared.sendToUserScriptPort(
-                portID: try Self.string(args["portId"]),
-                message: args["message"],
-                extensionID: context.uniqueIdentifier
-            )
-            finish(nil)
-        case ("userScripts", "portDisconnect"):
-            ExtensionContentScripts.shared.disconnectUserScriptPort(
-                portID: try Self.string(args["portId"]),
-                extensionID: context.uniqueIdentifier
-            )
-            finish(nil)
-
         // chrome.tabGroups and tabs.group / ungroup, on folders (ExtensionGroups). Tabs come as
         // indexes in the window; the shim converts ids.
         case ("tabGroups", "get"):

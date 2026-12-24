@@ -38,6 +38,9 @@ enum ExtensionEventHost {
         return BrowserState.shared.allTabs.firstIndex { $0 === tab }
     }
 
+    static func index(of webView: WKWebView) -> Int? { BrowserState.shared.allTabs.firstIndex { $0.webView === webView } }
+    static func page(at index: Any?) throws -> ExtensionTargetPage { ExtensionTargetPage(try ExtensionFind.tab(index)) }
+
     static var bookmarksProfileID: UUID? { BrowserState.shared.bookmarksProfileID }
     static let notificationSettingsName = "System Settings › Notifications"
 
@@ -46,5 +49,12 @@ enum ExtensionEventHost {
         guard WebNotifications.isWebNotification(response.notification.request.identifier) else { return false }
         MainActor.assumeIsolated { WebNotifications.shared.handle(response) }
         return true
+    }
+}
+
+extension ExtensionTargetPage {
+    init(_ tab: Tab) {
+        self.init(webView: tab.webView, addresses: [tab.webView?.url, tab.url, tab.pendingURL].compactMap { $0 },
+                  isOwn: InternalPage.isInternal, tab: tab)
     }
 }

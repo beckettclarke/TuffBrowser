@@ -135,6 +135,7 @@ final class ExtensionManager: ExtensionPackages {
     /// Asks, then removes. Whether it was removed.
     @MainActor func confirmUninstall(id: String) async -> Bool { false }
     func setEnabled(_ enabled: Bool, id: String) {}
+    func isAllowedInIncognito(_ id: String) -> Bool { false }
     /// The folder an extension is loaded from.
     func resourcesDirectory(forID id: String) -> URL? { nil }
     /// Asks the user for permissions of the extension's own optional ones.
@@ -148,6 +149,10 @@ enum ExtensionEventHost {
     static func unsubscribed(from event: String) {}
     /// The tab's place in the main window; nil for one extensions aren't told of.
     static func index(of tab: any WKWebExtensionTab) -> Int? { nil }
+    /// The tab with this web view, as `index(of:)` has it.
+    static func index(of webView: WKWebView) -> Int? { nil }
+    /// The tab at one of those places, or the showing one for none.
+    static func page(at index: Any?) throws -> ExtensionTargetPage { ExtensionTargetPage(addresses: []) }
     /// Whose bookmarks and reading list extensions see.
     static var bookmarksProfileID: UUID? { nil }
     static let notificationSettingsName = "Settings"
