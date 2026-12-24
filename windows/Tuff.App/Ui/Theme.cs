@@ -30,6 +30,7 @@ public sealed class Theme
     public SolidColorBrush Page => Brush(Kind.Page, 1);
     public SolidColorBrush Fixed(Rgb color, double opacity = 1) => Brush(Kind.Fixed, opacity, color);
     public static readonly Rgb Red = new(240, 87, 87);
+    public static readonly Rgb Orange = new(255, 159, 10);
 
     public ElementTheme ElementTheme => IsDark ? ElementTheme.Dark : ElementTheme.Light;
     public Color InkColor => IsDark ? Colors.White : Color.FromArgb(255, 20, 20, 22);

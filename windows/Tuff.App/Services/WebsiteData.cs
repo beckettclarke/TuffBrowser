@@ -21,7 +21,8 @@ public static partial class WebsiteData
     private const CoreWebView2BrowsingDataKinds Everything = CoreWebView2BrowsingDataKinds.AllSite | CoreWebView2BrowsingDataKinds.DiskCache;
 
     /// <summary>Does something with each profile, through a web view of its own: a profile can't be reached without one.</summary>
-    private static async Task Each(Func<CoreWebView2, Task> work)
+    private static Task Each(Func<CoreWebView2, Task> work) => Each((core, _) => work(core));
+    public static async Task Each(Func<CoreWebView2, Profile, Task> work)
     {
         if (App.Windows.FirstOrDefault() is not { } window) return;
         var environment = await App.Engine.Environment;
@@ -30,7 +31,7 @@ public static partial class WebsiteData
             try
             {
                 await using var view = await HiddenView.Open(window, environment, Engine.Options(environment, profile));
-                await work(view.Core);
+                await work(view.Core, profile);
             }
             catch (Exception e) { Log.Write($"Website data: {e.Message}"); }
         }

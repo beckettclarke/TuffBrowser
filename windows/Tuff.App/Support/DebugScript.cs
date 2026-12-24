@@ -39,6 +39,8 @@ namespace Tuff;
 ///   register [off]    puts Tuff in Windows' list of browsers, or takes it out
 ///   downloads [add &lt;url&gt;|pause|resume|wait]  the downloads list, after doing that
 ///   data [remove &lt;site&gt;|all]  which sites keep data
+///   backup &lt;file&gt; [password] [items…]   makes one; restore &lt;file&gt; [password] [items…] puts one back, and Tuff starts again
+///   openbackup &lt;file&gt;  shows it in settings
 ///   gc                clears unused memory now, which brings out crashes that would come at random
 ///   quit</summary>
 public static partial class DebugScript
@@ -130,6 +132,22 @@ public static partial class DebugScript
                 if (button is null) Say("no such button"); else ((Microsoft.UI.Xaml.Automation.Provider.IInvokeProvider)new Microsoft.UI.Xaml.Automation.Peers.ButtonAutomationPeer(button)).Invoke();
                 break;
             case "shotarea": if (window.SelectedPage is { } shown) { var n = rest.Split(',').Select(double.Parse).ToArray(); await Screenshots.Take(shown, new Rect(n[0], n[1], n[2], n[3]), new Size(shown.Card.ActualWidth, shown.Card.ActualHeight)); } break;
+            case "openbackup": if (SettingsWindow.Shown is { } page) await page.OpenBackup(Path.GetFullPath(rest)); break;
+            case "backup" or "restore":
+                var asked = rest.Split(' ');
+                var pass = asked.ElementAtOrDefault(1) is { Length: > 0 } p && p != "-" ? p : null;
+                HashSet<BackupItem> chosen = asked.Length > 2 ? [.. asked[2..].Select(BackupItems.Parse).OfType<BackupItem>()] : [.. BackupItems.All];
+                if (command == "backup") { await Backups.Create(chosen, Path.GetFullPath(asked[0]), pass); Say($"{new FileInfo(asked[0]).Length} bytes"); break; }
+                var held = OpenedBackup.Open(File.ReadAllBytes(asked[0]), pass);
+                chosen.IntersectWith(held.Manifest.Holds);
+                Say(string.Join(", ", chosen.Select(i => $"{i}: {held.Manifest.Summaries.GetValueOrDefault(i.Id())}")));
+                var missing = Backups.Missing(held, chosen, new Dictionary<Guid, Guid>());
+                if (missing is { IsComplete: false }) missing = Backups.Missing(held, chosen, missing.Sources.ToDictionary(s => s.Id, _ => missing.Destinations[0].Id));
+                if (missing is not null) Say($"moves {missing.DataNames}: {string.Join(", ", missing.Map.Select(m => $"{m.Key} to {m.Value}"))}");
+                await Backups.Stage(held, chosen, missing);
+                held.Discard();
+                Backups.Relaunch("a debug script restores a backup");
+                break;
             case "addspace": browser.AddSpace(); break;
             case "folder":
                 var words = rest.Split(' ');

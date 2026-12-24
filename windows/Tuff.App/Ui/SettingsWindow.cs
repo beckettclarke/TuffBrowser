@@ -17,7 +17,7 @@ public sealed partial class SettingsWindow : Window
     [
         ("general", "General", "gearshape"), ("theme", "Appearance", "paintbrush"), ("tabs", "Tabs", "square.on.square"), ("spaces", "Spaces & Profiles", "square.stack.3d.up"),
         ("search", "Search", "magnifyingglass"), ("privacy", "Privacy", "hand.raised"), ("passwords", "Passwords", "key"), ("autofill", "Addresses & Cards", "creditcard"), ("extensions", "Extensions", "puzzlepiece.extension"), ("websites", "Websites", "globe"), ("downloads", "Downloads", "arrow.down.circle"),
-        ("import", "Import", "square.and.arrow.down.on.square"), ("sync", "Sync", "arrow.triangle.2.circlepath"), ("shortcuts", "Shortcuts", "keyboard"), ("advanced", "Advanced", "slider.horizontal.3"), ("about", "About", "info.circle"),
+        ("import", "Import", "square.and.arrow.down.on.square"), ("sync", "Sync", "arrow.triangle.2.circlepath"), ("backup", "Backup & Restore", "archivebox"), ("shortcuts", "Shortcuts", "keyboard"), ("advanced", "Advanced", "slider.horizontal.3"), ("about", "About", "info.circle"),
     ];
 
     private readonly Theme _theme = new();
@@ -60,7 +60,7 @@ public sealed partial class SettingsWindow : Window
         Content = new Grid { Children = { new Border { Background = _theme.TintAt(0.6) }, root, drag, _prompts } };
         SetTitleBar(drag);
         App.Settings.Changed += Restyle;
-        Closed += (_, _) => { App.Settings.Changed -= Restyle; StopRecording(); };
+        Closed += (_, _) => { App.Settings.Changed -= Restyle; StopRecording(); _backup?.Discard(); };
         Restyle();
     }
 
@@ -115,6 +115,7 @@ public sealed partial class SettingsWindow : Window
             case "downloads": DownloadsPage(); break;
             case "import": Import(); break;
             case "sync": Sync(); break;
+            case "backup": BackupAndRestore(); break;
             case "shortcuts": Shortcuts(); break;
             case "advanced": Advanced(); break;
             case "about": About(); break;

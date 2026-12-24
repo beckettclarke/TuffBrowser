@@ -85,7 +85,7 @@ public enum CoreServer {
     static var handlers: [String: Handler] = {
         var all: [String: Handler] = [:]
         for group in [CoreHandlers.basics, CoreHandlers.search, CoreHandlers.history, CoreHandlers.bookmarks,
-                      CoreHandlers.passwords, CoreHandlers.sync, CoreHandlers.filters, CoreHandlers.imports, CoreHandlers.autofill, CoreHandlers.reader] {
+                      CoreHandlers.passwords, CoreHandlers.sync, CoreHandlers.filters, CoreHandlers.imports, CoreHandlers.autofill, CoreHandlers.reader, CoreHandlers.backup] {
             all.merge(group) { _, new in new }
         }
         return all
@@ -122,6 +122,7 @@ public enum CoreServer {
             DispatchQueue.main.async { MainActor.assumeIsolated { CoreHandlers.saveEverything(); exit(0) } }
         }
         reader.stackSize = 1 << 20
+        CoreHandlers.noticeRestore()
         reader.start()
         CoreEvents.send("ready", ["version": 1])
         RunLoop.main.run()

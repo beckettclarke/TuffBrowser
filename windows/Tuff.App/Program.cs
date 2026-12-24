@@ -16,6 +16,13 @@ public static class Program
     {
         // First of all: the installer runs Tuff to tell it what it did, and those runs end here.
         VelopackApp.Build().SetAutoApplyOnStartup(false).OnBeforeUninstallFastCallback(_ => DefaultBrowser.Forget()).Run();
+        // Started by the Tuff before this one, as it left: its windows, its core and its browser finish first.
+        if (args is ["--after", var process, ..])
+        {
+            try { using var old = System.Diagnostics.Process.GetProcessById(int.Parse(process)); old.WaitForExit(30_000); }
+            catch (Exception e) when (e is ArgumentException or FormatException or InvalidOperationException) { }
+            args = args[2..];
+        }
         Opened = args;
         AppDomain.CurrentDomain.UnhandledException += (_, e) => Log.Write($"Unhandled: {e.ExceptionObject}");
         WinRT.ComWrappersSupport.InitializeComWrappers();
@@ -28,6 +35,7 @@ public static class Program
             return;
         }
         instance.Activated += (_, e) => App.OnUi(() => App.Reactivate(Arguments(e)));
+        Backups.ApplyPending();
         Application.Start(start =>
         {
             SynchronizationContext.SetSynchronizationContext(new DispatcherQueueSynchronizationContext(DispatcherQueue.GetForCurrentThread()));

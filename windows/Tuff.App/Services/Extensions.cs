@@ -162,6 +162,13 @@ public sealed class Extensions
         finally { _busy = false; }
     }
 
+    /// <summary>The ones from a Mac's backup that aren't here, from their stores.</summary>
+    public async Task AddAgain(IEnumerable<ExtensionRecord> wanted, MainWindow window)
+    {
+        foreach (var record in wanted)
+            if (record.Source != ExtensionSource.Unpacked && record.Id.Length == 32 && Find(record.Id) is null) await AddFromStore(record.Source, record.Id, window);
+    }
+
     /// <summary>A file the user chose, or a folder with an extension they're making.</summary>
     public async Task AddLocal(string path, MainWindow window)
     {

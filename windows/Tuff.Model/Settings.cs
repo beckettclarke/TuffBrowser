@@ -209,22 +209,28 @@ public sealed class SettingsStore
 
     private void Save() => JsonFile.Save(_file, Current, ModelJson.Default.AppSettings);
 
-    public string Export() => JsonSerializer.Serialize(Current, ModelJson.Default.AppSettings);
+    public string Export() => Text(Current);
+    public static string Text(AppSettings settings) => JsonSerializer.Serialize(settings, ModelJson.Default.AppSettings);
 
     /// <summary>Takes a settings export from this or the Mac app: what it has replaces what's here, and the rest stays. False when it isn't one.</summary>
     public bool Import(string json)
     {
+        if (Merged(Current, json) is not { } settings) return false;
+        Replace(settings);
+        return true;
+    }
+
+    public static AppSettings? Merged(AppSettings current, string json)
+    {
         try
         {
-            if (JsonNode.Parse(json) is not JsonObject given || given["theme"] is not JsonObject) return false;
-            var merged = JsonNode.Parse(Export())!.AsObject();
+            if (JsonNode.Parse(json) is not JsonObject given || given["theme"] is not JsonObject) return null;
+            var merged = JsonNode.Parse(Text(current))!.AsObject();
             foreach (var (name, value) in given.ToList())
                 if (value is JsonObject group && name != "windowsShortcuts" && merged[name] is JsonObject mine) foreach (var (key, one) in group.ToList()) mine[key] = one?.DeepClone();
                 else merged[name] = value?.DeepClone();
-            if (merged.Deserialize(ModelJson.Default.AppSettings) is not { } settings) return false;
-            Replace(settings);
-            return true;
+            return merged.Deserialize(ModelJson.Default.AppSettings);
         }
-        catch (JsonException) { return false; }
+        catch (JsonException) { return null; }
     }
 }

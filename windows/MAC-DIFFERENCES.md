@@ -30,7 +30,7 @@ Written 24 December 2026 from reading both apps' code, and since then the runnin
 ### App and system
 
 - [x] Installer, updates, and the stable and nightly channels (Velopack; tried installing, updating by a small delta, restarting and uninstalling from a local folder)
-- [ ] Backup & Restore, including automatic backups
+- [x] Backup & Restore, including automatic backups (files open on both; Windows' extensions and downloads list only on Windows)
 - [ ] Installing sites as web apps
 - [ ] Welcome screens and What's New
 - [~] iCloud sync: not possible, Apple gives Windows no way to read the encrypted records or the key (PLAN.md). Windows syncs through a Mozilla account, which a Mac with iCloud on passes along.
@@ -220,6 +220,7 @@ Most shortcuts simply swap ⌘ for Ctrl. These don't, on purpose: Windows' own h
 Changes to `shared/`, `core/` or `desktop/` that Windows can't build for the Mac and iPhone. Build and test these there.
 
 - `core/Sources/Tuff/Host`: `history.clear` can finish before it answers (`now`), and there's a new `sites.names`. Only the Windows app calls them; `swift build` in `core/` is enough.
+- core/Sources/Tuff/Host/BackupHandlers.swift is new (Windows' helper only); a backup made on Windows should open in the Mac app's Settings → Backup & Restore, and one from the Mac in Windows'
 
 ## Couldn't be tested here
 

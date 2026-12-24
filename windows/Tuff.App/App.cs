@@ -28,6 +28,7 @@ public sealed partial class App : Application, IXamlMetadataProvider
     public static Sites Sites { get; } = new();
     public static Downloads Downloads { get; private set; } = null!;
     public static Updates Updates { get; } = new();
+    public static AutomaticBackups AutomaticBackups { get; } = new();
     public static Shortcuts Shortcuts { get; private set; } = new(Settings.Current.WindowsShortcuts);
     public static LinkCleaner Cleaner { get; } = new();
     public static SecureLinks SecureLinks { get; } = new();
@@ -78,7 +79,7 @@ public sealed partial class App : Application, IXamlMetadataProvider
         Core.Log += line => Log.Write("core: " + line);
         Core.Event += CoreSays;
         Core.Restarted += TellCore;
-        if (Core.Start()) TellCore();
+        if (Core.Start()) { Backups.MoveProfiles(); TellCore(); }
         LoadLinks();
 
         Blocker.Start();
@@ -99,6 +100,8 @@ public sealed partial class App : Application, IXamlMetadataProvider
         Housekeeping.Start();
         DefaultBrowser.Refresh();
         Updates.Start();
+        AutomaticBackups.Start();
+        Backups.Finish(window);
 #if DEBUG
         DebugScript.Start(window);
 #endif
@@ -153,6 +156,8 @@ public sealed partial class App : Application, IXamlMetadataProvider
         Updates.Quitting();
         Current.Exit();
     }
+
+    public static void SaveSession() => s_session.Save();
 
     private static void SettingsChanged()
     {
