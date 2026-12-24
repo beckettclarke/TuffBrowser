@@ -221,7 +221,7 @@ struct AddressPill: View {
                 Haptics.tap()
                 if tab?.url == nil { browser.openSearch() } else { browser.editAddress() }
             } label: {
-                Text(tab?.url.map { SuggestionList.searchQuery(in: $0) ?? $0.displayHost } ?? "Search or enter address")
+                Text(tab?.url.map { SuggestionList.searchQuery(in: $0) ?? ExtensionManager.shared.owner(of: $0) } ?? "Search or enter address")
                     .font(.system(size: 15, weight: .medium))
                     .foregroundStyle(tab?.url == nil ? PanelInk.typed : .primary)
                     .lineLimit(1)

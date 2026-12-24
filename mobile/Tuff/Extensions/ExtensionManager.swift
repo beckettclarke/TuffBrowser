@@ -68,6 +68,12 @@ final class ExtensionManager: ExtensionPackages {
         return controller.extensionContext(for: url)
     }
 
+    /// The extension a page belongs to, running or not.
+    func record(ofPage url: URL) -> ExtensionRecord? { Self.isExtensionPage(url) ? url.host().flatMap(record) : nil }
+
+    /// Who a page is from, for people: its site, or its extension.
+    func owner(of url: URL) -> String { record(ofPage: url)?.name ?? url.displayHost }
+
     func ensureBackgroundLoaded(_ id: String) {
         guard waitingBackgrounds.remove(id) != nil else { return }
         loadBackground(id)

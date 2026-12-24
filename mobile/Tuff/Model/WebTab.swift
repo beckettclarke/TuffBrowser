@@ -197,7 +197,7 @@ final class WebTab: Identifiable {
 
     var displayTitle: String {
         if !title.isEmpty { return title }
-        return url?.displayHost ?? "New Tab"
+        return url.map(ExtensionManager.shared.owner) ?? "New Tab"
     }
 
     func load(_ url: URL) {

@@ -216,7 +216,7 @@ struct NavigationRow: View {
 
     /// The search on a results page, the site anywhere else.
     private func pageLabel(_ tab: WebTab) -> some View {
-        Text(tab.url.map { SuggestionList.searchQuery(in: $0) ?? $0.displayHost } ?? tab.displayTitle)
+        Text(tab.url.map { SuggestionList.searchQuery(in: $0) ?? ExtensionManager.shared.owner(of: $0) } ?? tab.displayTitle)
             .font(.system(size: 16, weight: .medium))
             .lineLimit(1)
             .frame(minHeight: 44)

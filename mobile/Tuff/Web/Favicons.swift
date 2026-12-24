@@ -46,7 +46,9 @@ final class Favicons {
     /// The site's icon if there is one yet; asking starts looking (disk, then the site), and views
     /// that asked are redrawn when it arrives.
     func icon(for url: URL?) -> UIImage? {
-        guard let url, let key = Self.siteKey(for: url) else { return nil }
+        guard let url else { return nil }
+        if let owner = ExtensionManager.shared.record(ofPage: url) { return ExtensionManager.shared.icon(for: owner) }
+        guard let key = Self.siteKey(for: url) else { return nil }
         if let icon = icons[key] { return icon }
         if asked.insert(key).inserted {
             let file = file(for: key)
