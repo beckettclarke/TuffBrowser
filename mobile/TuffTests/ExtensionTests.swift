@@ -386,6 +386,9 @@ final class ExtensionTests: XCTestCase {
         manager.performAction(id: id)
         XCTAssertEqual(panel.openID, id)
         try await wait { panel.page?.webView.title == "1 panel.html refused" }
+        // Extensions take what isn't Chrome or Firefox for Safari, whose extensions come with an app they wait on.
+        let agent = try await panel.page?.webView.evaluateJavaScript("navigator.userAgent") as? String
+        XCTAssertTrue(agent?.contains(" Chrome/") == true, agent ?? "none")
         // One tab's own.
         _ = try await panel.page?.webView.evaluateJavaScript("dispatchEvent(new Event('next'))")
         try await wait { panel.page?.webView.title == "Other" }

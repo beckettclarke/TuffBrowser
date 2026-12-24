@@ -47,8 +47,10 @@ final class ExtensionManager: ExtensionPackages {
         let configuration = testing ? WKWebExtensionController.Configuration.nonPersistent() : .default()
         configuration.defaultWebsiteDataStore = testing ? .nonPersistent() : .default()
         // Extensions' own pages say what browser they're in, as pages do: some (Bitwarden) don't start without knowing.
+        // Chrome, not Safari: in Safari, Bitwarden waits on the Mac app Safari's extensions come in, over and over
+        // without a pause when nothing answers, and none of its pages ever opens.
         let pages = WKWebViewConfiguration()
-        pages.applicationNameForUserAgent = WebEngine.applicationName
+        pages.applicationNameForUserAgent = "Chrome/\(BrowserVersions.chromeMajorVersion()).0.0.0 Safari/537.36"
         pages.allowsInlineMediaPlayback = true
         configuration.webViewConfiguration = pages
         controller = WKWebExtensionController(configuration: configuration)
