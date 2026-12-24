@@ -83,6 +83,7 @@ if (-not $NoCore -and (-not $SkipCore -or -not (Test-Path "$core\tuff-core.exe")
 }
 
 & (Join-Path $windows "scripts\pdfjs.ps1")
+& (Join-Path $windows "scripts\bergamot.ps1")
 
 Write-Host "Building the app..."
 Get-Process Tuff, tuff-core -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$out\*" } | Stop-Process -Force

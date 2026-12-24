@@ -320,6 +320,8 @@ public sealed partial class SettingsWindow
             Switch("Upgrade to HTTPS", "Try a secure connection for every site, and use an insecure one only when the site has nothing else.", Now.Privacy.UpgradeToHttps, (s, on) => s.Privacy.UpgradeToHttps = on),
             Switch("Always use secure connections", "Warn before opening a site that doesn’t support HTTPS.", Now.Privacy.HttpsOnly, (s, on) => s.Privacy.HttpsOnly = on),
             Switch("Warn about fraudulent websites", "Uses Microsoft Defender SmartScreen. Applies to tabs opened from now on.", Now.Privacy.FraudWarnings, (s, on) => s.Privacy.FraudWarnings = on));
+        Group("Translation", Choice("When a language isn’t on this PC", "Download it, or translate with Google Translate.", [("Ask", TranslationFallback.Ask), ("Download it", TranslationFallback.Download), ("Use Google Translate", TranslationFallback.Google)], Now.Privacy.TranslationFallback, (s, v) => s.Privacy.TranslationFallback = v));
+        Footer("Translating on this PC is private, and works offline once a language is downloaded. Google Translate sends the page’s text to Google. Incognito windows always ask before using it.");
         Group("Tracking", Switch("Ask sites not to sell or share my data", "Sends Global Privacy Control with every request. Where the law backs it, as in California, sites must honour it. Applies to pages loaded from now on.", Now.Privacy.GlobalPrivacyControl, (s, on) => s.Privacy.GlobalPrivacyControl = on));
         Group(null, Row("Permissions, pop-ups, JavaScript and zoom", "What each site may do, and how its pages are shown.", Link("Websites", "websites"), "globe"));
     }

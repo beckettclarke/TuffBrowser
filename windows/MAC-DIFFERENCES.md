@@ -16,7 +16,7 @@ Written 24 December 2026 from reading both apps' code, and since then the runnin
 - [x] Image viewer, with everything the Mac's has. HEIC, TIFF and JPEG XL pictures download instead: Chromium doesn't show them.
 - [x] Saving any page's image as WebP, PNG or JPEG from its right-click menu
 - [x] Markdown, JSON and text viewers: the Mac's own pages, also for files on websites. An Office document opens in the app Windows has for it (PLAN.md).
-- [ ] Translation inside the page or on the device. Windows only opens Google Translate in a new tab.
+- [x] Translation inside the page and on the device: Mozilla's Bergamot models (what Firefox uses), downloaded once per language, in place of Apple's; Google Translate when the user chooses it
 - [ ] Page summary and "ask about this page". The button is there but disabled.
 - [ ] Speech to text
 - [x] Screenshot editor, also for marking up a picture from the image viewer

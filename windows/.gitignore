@@ -5,3 +5,4 @@ artifacts/
 *.user
 dist/
 Tuff.App/Pages/viewers/pdfjs/
+Tuff.App/Pages/translate/bergamot/

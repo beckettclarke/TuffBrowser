@@ -99,8 +99,7 @@ public sealed partial class MainWindow
             case "screenshot": case "screenshotVisible": if (page?.Core is not null) await Screenshots.Take(page, isWhole: id == "screenshot"); break;
             case "screenshotArea": if (page?.Core is not null) Screenshots.PickArea(page); break;
             case "translate":
-                // Google opens the page itself and shows it translated. The Mac's own way is Apple's translator.
-                if (Addresses.IsWebPage(tab?.Url)) browser.NewTab($"https://translate.google.com/translate?sl=auto&tl={System.Globalization.CultureInfo.CurrentUICulture.TwoLetterISOLanguageName}&u={Uri.EscapeDataString(tab!.Url!)}", opener: tab);
+                if (Addresses.IsWebPage(tab?.Url)) page?.Translation.Toggle();
                 break;
             case "zap": if (page is not null && Addresses.IsWebPage(tab?.Url)) await Zapper.Start(page); break;
             case "share":

@@ -56,7 +56,7 @@ public static class Commands
         new("screenshot", "Take Screenshot…", "View", "Ctrl+Shift+S", Symbol: "camera"),
         new("screenshotArea", "Screenshot of an Area…", "View", "", Symbol: "crop"),
         new("screenshotVisible", "Screenshot of the Visible Page", "View", "", Symbol: "camera"),
-        new("translate", "Translate with Google", "View", "", Symbol: "translate"),
+        new("translate", "Translate Page", "View", "Alt+Shift+T", Symbol: "translate"),
         new("zap", "Hide an Element on This Site…", "View", "", Symbol: "dot.circle.and.pointer.arrow"),
         new("pictureInPicture", "Picture in Picture", "View", "", Symbol: "pip"),
         new("reader", "Reader Mode", "View", "Alt+Shift+R", Symbol: "doc.plaintext"),

@@ -118,6 +118,7 @@ public static class SettingsIndex
         Row("Upgrade to HTTPS", "privacy", "Security", "secure ssl tls https-first"),
         Row("Always use secure connections", "privacy", "Security", "https-only https-first secure ssl tls insecure http warning"),
         Row("Warn about fraudulent websites", "privacy", "Security", "phishing malware safe browsing fraud smartscreen"),
+        Row("When a language isn’t on this PC", "privacy", "Translation", "translate page language download google translate offline foreign"),
         Row("Ask sites not to sell or share my data", "privacy", "Tracking", "global privacy control gpc sec-gpc do not track dnt sell share opt out ccpa"),
 
         Heading("What to sync", "sync", "What to sync", "sync bookmarks history passwords open tabs devices spaces sidebar pinned favorites essentials workspaces zen"),

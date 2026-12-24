@@ -96,7 +96,7 @@ public sealed partial class AppBar : Grid
         .Item("Open Tuff", "macwindow", () => App.TuffWindow().BringForward()).Item("Open Page in Tuff", "arrow.up.forward.square", () => Leave(window), OpenKeys).Line()
         .Command("copyLink").Command("share").Line()
         .Item("Home", "house", () => Home(window, app), HomeKeys).Command("reload").Line()
-        .Command("find").Command("print").Command("savePage").Command("screenshot").Command("translate").Command("pictureInPicture").Line()
+        .Command("find").Command("print").Command("savePage").Command("screenshot").Command("translate", window.SelectedPage?.Translation.Title).Command("pictureInPicture").Line()
         .Command("zoomIn").Command("zoomOut").Command("zoomReset").Command("fullScreen").Line()
         .Command("devTools", enabled: App.Settings.Current.Advanced.WebInspector)
         .Item($"Uninstall {Menu.Short(app.Name)}…", "trash", () => _ = WebApps.Uninstall(app, window.Prompts)).Line()

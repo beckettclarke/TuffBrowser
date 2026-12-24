@@ -17,6 +17,8 @@ public sealed class Page
     public MainWindow Window { get; }
     public WebView2 View { get; } = new();
     public PageCard Card { get; }
+    public PageTranslation Translation { get; }
+    public bool IsPrivate => _profile.IsPrivate;
     public CoreWebView2? Core { get; private set; }
     /// <summary>One of Tuff's own pages, which may ask the app things.</summary>
     public bool IsInternal { get; }
@@ -40,6 +42,7 @@ public sealed class Page
         (Window, Tab, _profile) = (window, tab, window.Browser.ProfileOf(tab));
         IsInternal = InternalPages.Name(tab.Url) is not null;
         View.DefaultBackgroundColor = window.Theme.PageColor;
+        Translation = new PageTranslation(this);
         Card = new PageCard(this);
         if (!IsInternal) Card.Wait();
         tab.Page = this;
@@ -166,7 +169,7 @@ public sealed class Page
     {
         core.NavigationStarting += (_, e) => Starting(e);
         core.SourceChanged += (_, e) => SourceChanged(core, e.IsNewDocument);
-        core.ContentLoading += (_, e) => { Mod(isStart: true); if (!e.IsErrorPage) _upgraded = null; Card.Progress(0.45); };
+        core.ContentLoading += (_, e) => { Translation.Moved(); Mod(isStart: true); if (!e.IsErrorPage) _upgraded = null; Card.Progress(0.45); };
         core.DOMContentLoaded += (_, _) =>
         {
             Card.Progress(0.8);
@@ -410,7 +413,7 @@ public sealed class Page
             return;
         }
         _upgraded = null;
-        if (e.IsSuccess) Record(core);
+        if (e.IsSuccess) { Record(core); Translation.Loaded(); }
         SetZoom(App.Sites.ZoomFor(core.Source));
         // A page with no icon of its own keeps the last site's otherwise.
         if (string.IsNullOrEmpty(core.FaviconUri)) Tab.FaviconUrl = null;

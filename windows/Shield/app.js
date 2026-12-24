@@ -102,6 +102,12 @@ const calls = {
     })));
     return names;
   },
+  // What language a text is in, as Chromium reads it.
+  async language({ text }) {
+    const { isReliable, languages } = await chrome.i18n.detectLanguage(text);
+    const [best] = languages ?? [];
+    return best ? { language: best.language, sure: isReliable && best.percentage > 60 } : {};
+  },
   async tabs() { return { tabs: await chrome.tabs.query({}), targets: await chrome.debugger.getTargets() }; },
 };
 

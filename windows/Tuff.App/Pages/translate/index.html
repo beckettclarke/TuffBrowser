@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<title>Translator</title>
+<!-- Mozilla's Bergamot, in a page nobody sees (Services/Translator.cs). The settings are Firefox's own (translations-engine.worker.js). -->
+<script src="bergamot/bergamot-translator.js"></script>
+<script>
+  const alignments = { model: 256, lex: 64, vocab: 64, srcvocab: 64, trgvocab: 64 };
+  const settings = {
+    'beam-size': '1', normalize: '1.0', 'word-penalty': '0', 'max-length-break': '128', 'mini-batch-words': '1024', workspace: '128', 'max-length-factor': '2.0', 'skip-cost': 'true',
+    'cpu-threads': '0', quiet: 'true', 'quiet-translation': 'true', alignment: 'soft',
+  };
+  let engine, service;
+  const models = new Map();
+
+  async function start() {
+    const wasmBinary = await (await fetch('bergamot/bergamot-translator.wasm')).arrayBuffer();
+    engine = await new Promise((done, failed) => {
+      const made = loadBergamot({ INITIAL_MEMORY: 41943040, print() {}, onAbort: () => failed(new Error('Bergamot didn’t start')), onRuntimeInitialized: () => Promise.resolve().then(() => done(made)), wasmBinary });
+    });
+    service = new engine.BlockingService({ cacheSize: 0 });
+  }
+  const started = start();
+
+  // files: { model: address, lex: address, … }, precise: the model's file says how its numbers are kept
+  async function load(name, from, to, files, precision) {
+    await started;
+    if (models.has(name)) return true;
+    const memory = {};
+    await Promise.all(Object.entries(files).map(async ([kind, address]) => {
+      const answer = await fetch(address);
+      if (!answer.ok) throw new Error(`${kind}: ${answer.status}`);
+      const bytes = new Uint8Array(await answer.arrayBuffer());
+      memory[kind] = new engine.AlignedMemory(bytes.byteLength, alignments[kind]);
+      memory[kind].getByteArrayView().set(bytes);
+    }));
+    const vocabularies = new engine.AlignedMemoryList();
+    if (memory.vocab) vocabularies.push_back(memory.vocab); else { vocabularies.push_back(memory.srcvocab); vocabularies.push_back(memory.trgvocab); }
+    // Its reader wants every line this far in.
+    const indent = ' '.repeat(12);
+    const text = '\n' + Object.entries({ ...settings, 'gemm-precision': precision }).map(([key, value]) => `${indent}${key}: ${value}\n`).join('') + indent;
+    models.set(name, new engine.TranslationModel(from, to, text, memory.model, memory.lex ?? null, vocabularies, null));
+    return true;
+  }
+
+  // One model, or two with English in between.
+  async function translate(names, texts) {
+    await started;
+    const messages = new engine.VectorString(), options = new engine.VectorResponseOptions();
+    // An empty one breaks it.
+    const kept = texts.map((text, i) => text.trim() ? i : -1).filter(i => i >= 0), out = [...texts];
+    if (!kept.length) return out;
+    try {
+      for (const i of kept) { messages.push_back(texts[i]); options.push_back({ qualityScores: false, alignment: false, html: false }); }
+      const [first, second] = names.map(name => models.get(name));
+      const answers = second ? service.translateViaPivoting(first, second, messages, options) : service.translate(first, messages, options);
+      kept.forEach((i, n) => { out[i] = answers.get(n).getTranslatedText(); });
+      answers.delete();
+      return out;
+    } finally { messages.delete(); options.delete(); }
+  }
+</script>

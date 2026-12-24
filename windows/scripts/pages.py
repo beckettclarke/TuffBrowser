@@ -14,6 +14,7 @@ PAGES = {
 
 
 SCRIPTS = {"media": (root / "shared/TuffKit/Web/MediaSessionHook.swift", 'private static let script = """\n'),
+           "translate": (root / "shared/TuffKit/Web/PageTranslation.swift", 'private static let script = #"""\n'),
            "webapp": (root / "desktop/TuffBrowser/WebApps/WebAppManifest.swift", 'static let script = """\n')}
 
 
@@ -30,7 +31,9 @@ def page(file, opening, closing='"""#'):
 stale = []
 made = [(name, out / f"{name}.html", page(*source)) for name, source in PAGES.items()]
 # In these, Swift puts in the property's name itself, and reads two backslashes as one.
-made += [(name, out / f"{name}.js", page(*source, '"""').replace("\\(key)", "{{key}}").replace("\\\\", "\\")) for name, source in SCRIPTS.items()]
+def script(file, opening):
+    return page(file, opening) if opening.endswith('#"""\n') else page(file, opening, '"""').replace("\\(key)", "{{key}}").replace("\\\\", "\\")
+made += [(name, out / f"{name}.js", script(*source)) for name, source in SCRIPTS.items()]
 for name, target, html in made:
     if target.exists() and target.read_text(encoding="utf-8") == html:
         continue

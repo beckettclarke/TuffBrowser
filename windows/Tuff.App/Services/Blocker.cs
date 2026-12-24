@@ -302,10 +302,10 @@ public sealed class HiddenView : IAsyncDisposable
     }
 
     /// <summary>What a script's promise comes to.</summary>
-    public async Task<JsonNode?> Ask(string script)
+    public async Task<JsonNode?> Ask(string script, TimeSpan? limit = null)
     {
         var answer = Engine.Devtools(Core, "Runtime.evaluate", new JsonObject { ["expression"] = script, ["awaitPromise"] = true, ["returnByValue"] = true }.ToJsonString());
-        if (await Task.WhenAny(answer, Task.Delay(30_000)) != answer) return null;
+        if (await Task.WhenAny(answer, Task.Delay(limit ?? TimeSpan.FromSeconds(30))) != answer) return null;
         var result = JsonNode.Parse(await answer);
         if (result?["exceptionDetails"] is { } error) { Log.Write($"Hidden page: {error.ToJsonString()}"); return null; }
         return result?["result"]?["value"];

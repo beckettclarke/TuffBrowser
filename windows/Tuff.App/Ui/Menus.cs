@@ -265,7 +265,7 @@ public static class AppMenu
             })
             .Command("downloads", "Downloads")
             .Sub("Extensions", "puzzlepiece.extension", sub => Extensions(window, sub, at)).Line()
-            .Sub("Page", "doc", sub => sub.Command("reader", enabled: Addresses.IsWebPage(tab?.Url), ticked: (tab?.Page as Page)?.Card.Reader is not null).Line().Command("find", enabled: isPage).Command("print", enabled: isPage).Command("savePage", enabled: isPage).Command("screenshot", enabled: isPage).Command("viewSource", enabled: isPage).Line()
+            .Sub("Page", "doc", sub => sub.Command("reader", enabled: Addresses.IsWebPage(tab?.Url), ticked: (tab?.Page as Page)?.Card.Reader is not null).Command("translate", (tab?.Page as Page)?.Translation.Title, enabled: isPage && Addresses.IsWebPage(tab?.Url)).Line().Command("find", enabled: isPage).Command("print", enabled: isPage).Command("savePage", enabled: isPage).Command("screenshot", enabled: isPage).Command("viewSource", enabled: isPage).Line()
                 .Command("zoomIn", enabled: isPage).Command("zoomOut", enabled: isPage).Command("zoomReset", tab is null ? null : $"Actual Size (now {Math.Round(tab.Zoom * 100)}%)", enabled: isPage).Line()
                 .Item("Block Ads on This Site", "hand.raised", () => _ = window.ToggleBlocking(tab!), enabled: App.Settings.Current.Privacy.BlockAds && Addresses.IsWebPage(tab?.Url),
                     ticked: App.Settings.Current.Privacy.BlockAds && !App.Settings.Current.Privacy.AllowsAds(Addresses.Host(tab?.Url)))
