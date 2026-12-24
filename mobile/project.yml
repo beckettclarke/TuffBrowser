@@ -85,6 +85,11 @@ targets:
           NSAllowsArbitraryLoadsInWebContent: true
           # The download engine's own connections, to a NAS at home, say.
           NSAllowsLocalNetworking: true
+          # Edge Add-ons hands extensions out over plain HTTP only; their signature is checked (`CRXSignature`).
+          NSExceptionDomains:
+            delivery.mp.microsoft.com:
+              NSIncludesSubdomains: true
+              NSExceptionAllowsInsecureHTTPLoads: true
         NSCameraUsageDescription: A website you opened in Tuff wants to use your camera.
         NSMicrophoneUsageDescription: Tuff listens when you search by voice, and when a website you opened asks to use your microphone.
         NSFaceIDUsageDescription: Tuff checks that it’s you before it shows or fills in your saved passwords.
