@@ -18,6 +18,11 @@ public sealed partial class MainWindow
         // What's about a page is about the one in the card, when there is one.
         if (Peeked is not null && (id is "reload" or "reloadHard" or "stop" or "back" or "forward" or "find" or "findNext" or "findPrevious" or "print" or "savePage" or "copyLink" or "copyCleanLink" or "copyMarkdown" or "devTools" || id.StartsWith("zoom", StringComparison.Ordinal))) (tab, page) = (FrontPage?.Tab, FrontPage);
         OpenMenu?.Hide();
+        if (WebApp is not null)
+        {
+            if (!AppBar.Allows(id)) return;
+            if (id is "quit" || id is "closeTab" && Peeked is null) id = "closeWindow";
+        }
         if (id.StartsWith("tab", StringComparison.Ordinal) && int.TryParse(id[3..], out var number)) { browser.SelectNumber(number); return; }
         if (id.StartsWith("space", StringComparison.Ordinal) && int.TryParse(id[5..], out number)) { browser.SwitchSpace(number - 1); return; }
         switch (id)
@@ -53,6 +58,7 @@ public sealed partial class MainWindow
             case "find" or "findNext" or "findPrevious" when page?.Viewer.Find(id == "find" ? 0 : id == "findNext" ? 1 : -1) == true: break;
             case "savePage": if (page?.Core is { } saved) await saved.ShowSaveAsUIAsync(); break;
             case "import": OpenSettings("import"); break;
+            case "installApp": await WebApps.Install(this); break;
             case "print": (page?.Card.Reader?.Core ?? page?.Core)?.ShowPrintUI(Microsoft.Web.WebView2.Core.CoreWebView2PrintDialogKind.Browser); break;
 
             case "find": page?.Card.Find(); break;

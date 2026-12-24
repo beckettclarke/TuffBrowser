@@ -433,10 +433,26 @@ public sealed partial class SettingsWindow
             Switch("Block cross-site cookies", "Stops known trackers from following you between sites.", Now.Privacy.BlockCrossSiteCookies, (s, on) => s.Privacy.BlockCrossSiteCookies = on),
             Switch("Allow JavaScript", "Most sites need it. Takes effect on the next page load.", Now.Privacy.JavaScript, (s, on) => s.Privacy.JavaScript = on),
             Choice("Autoplay video and audio", null, [("Allow", AutoplayPolicy.Allow), ("Muted only", AutoplayPolicy.Muted), ("Never", AutoplayPolicy.Never)], Now.Privacy.Autoplay, (s, v) => s.Privacy.Autoplay = v));
+        WebAppList();
         Group("Zoom & text",
             Choice("Default zoom", null, [.. s_zooms.Select(z => (Percent(z), z))], Now.Advanced.DefaultZoom, (s, v) => s.Advanced.DefaultZoom = v),
             Choice("Never use font sizes smaller than", null, [("No minimum", 0.0), .. new[] { 9.0, 10, 11, 12, 14, 16, 18, 20, 24 }.Select(f => ($"{f:0} px", f))], Now.Advanced.MinimumFontSize, (s, v) => s.Advanced.MinimumFontSize = v));
         Footer($"Zoom is remembered for each site. Default zoom applies to the rest; {App.Shortcuts.Keys("zoomReset") ?? "Actual Size"} puts a site back to it.");
+    }
+
+    /// <summary>The Mac's WebAppsGroup: the apps this Tuff installed, to open or remove.</summary>
+    private void WebAppList()
+    {
+        var apps = WebApps.Installed();
+        Group("Web apps", apps.Count == 0 ? [Row("No web apps installed", null, new Border(), "app.dashed")] : [.. apps.Select(app =>
+        {
+            var words = Views.Column(2, Views.Text(app.Name, 13.5, _theme.Ink()), Views.Text(app.Label, 12, _theme.Ink(0.5)));
+            words.VerticalAlignment = VerticalAlignment.Center;
+            var buttons = Views.Row(8, Views.IconButton(_theme, "folder", "Show in File Explorer", () => WebApps.Reveal(app), 26, 13), Button("Open", () => WebApps.Open(app)),
+                Button("Uninstall…", async () => { if (await WebApps.Uninstall(app, _prompts)) Again(); }, danger: true));
+            return Views.Columns("auto,*,auto", WebApps.Picture(app, 32), words.At(left: 12, right: 8), buttons).At(14, 9, 14, 9);
+        })]);
+        Footer("Install a site with the menu’s Page › Install Page as App… It gets a window and a taskbar button of its own, and keeps its own sign-ins and site data. Apps are in the Start menu, under Tuff Apps.");
     }
 
     private void SiteList()

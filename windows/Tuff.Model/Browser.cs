@@ -22,6 +22,8 @@ public sealed class Browser
     }
 
     public bool IsPrivate { get; }
+    /// <summary>Set for a web app's window, which has one page and no more tabs: opens an address where there are some.</summary>
+    public Func<string?, Tab>? Elsewhere { get; set; }
     public List<Profile> Profiles { get; } = [];
     public List<Space> Spaces { get; } = [];
     /// <summary>Oldest first.</summary>
@@ -100,6 +102,7 @@ public sealed class Browser
     /// <summary>Opens a tab. One opened from another goes right under it.</summary>
     public Tab NewTab(string? url, bool select = true, Tab? opener = null, Space? space = null)
     {
+        if (Elsewhere is { } elsewhere) return elsewhere(url);
         space ??= (opener is null ? null : SpaceOf(opener)) ?? CurrentSpace;
         var tab = new Tab { Url = url, Opener = opener };
         Insert(tab, opener, space);

@@ -3,7 +3,7 @@ Runs a Debug build with a debug script (Support/DebugScript.cs) on data of its o
   .\windows\scripts\try.ps1 "open https://example.com; load; snap out\page.png"  (or a file of commands)
 Prints the script's log, then the app's. -After is what the next Tuff runs, when the script makes Tuff start itself again.
 #>
-param([Parameter(Mandatory)][string]$Script, [int]$Seconds = 240, [string]$Data = (Join-Path $env:TEMP "tuff-try"), [switch]$Keep, [string]$After = "")
+param([Parameter(Mandatory)][string]$Script, [int]$Seconds = 240, [string]$Data = (Join-Path $env:TEMP "tuff-try"), [switch]$Keep, [string]$After = "", [string]$Arguments = " ")
 if (Test-Path $Script) { $Script = Get-Content $Script -Raw -Encoding UTF8 }
 $arch = if ([System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture -eq "Arm64") { "arm64" } else { "x64" }
 if (-not $Keep) { Remove-Item $Data -Recurse -Force -ErrorAction SilentlyContinue }
@@ -14,7 +14,7 @@ $env:TUFF_DATA_DIR = $Data; $env:TUFF_DEBUG_SCRIPT = $Script; $env:TUFF_DEBUG_LO
 $env:TUFF_DEBUG_SCRIPT_AFTER = $After
 Remove-Item "$log.after" -ErrorAction SilentlyContinue
 $dist = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot "..\dist\Debug-$arch"))
-$app = Start-Process "$dist\Tuff.exe" -PassThru
+$app = Start-Process "$dist\Tuff.exe" -ArgumentList $Arguments -PassThru
 $end = (Get-Date).AddSeconds($Seconds)
 do { Start-Sleep 1 } until ($app.HasExited -or (Get-Date) -gt $end -or (-not $After -and (Test-Path $log) -and (Select-String -Path $log -Pattern "^done$" -Quiet)))
 if ($After -and $app.HasExited) {

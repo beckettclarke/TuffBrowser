@@ -60,6 +60,9 @@ public sealed class SessionKeeper
     /// <summary>The windows that were open beside the main one when Tuff quit, until they're open again.</summary>
     public List<SessionSnapshot> Others { get; private set; } = [];
 
+    /// <summary>Tuff closed while a web app stayed open, and opens again.</summary>
+    public void Return() { Others.AddRange(_leaving); _leaving.Clear(); }
+
     /// <summary>A profile was deleted, and its spaces went to another, or its history was cleared.</summary>
     public void Forget(Guid profile, Guid? spacesTo)
     {
@@ -92,7 +95,7 @@ public sealed class SessionKeeper
     {
         if (!_restored) return;
         var session = Session.Take(_browser, App.Settings.Current.General.RestoreSession, keepClosed: !App.Settings.Current.Privacy.ClearHistoryOnQuit);
-        if (App.Settings.Current.General.RestoreSession) session.Windows = [.. Others, .. _leaving, .. App.Windows.Select(w => w.Browser).Where(b => b != _browser && !b.IsPrivate).Select(Take).Where(s => s.HasPages)];
+        if (App.Settings.Current.General.RestoreSession) session.Windows = [.. Others, .. _leaving, .. App.BrowserWindows.Select(w => w.Browser).Where(b => b != _browser && !b.IsPrivate).Select(Take).Where(s => s.HasPages)];
         if (!App.Settings.Current.Privacy.ClearHistoryOnQuit) session.ClosedWindows = _closed;
         JsonFile.Save(_file, session, ModelJson.Default.SessionSnapshot);
         JumpList.Update(_browser);

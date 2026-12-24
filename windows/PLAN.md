@@ -50,7 +50,7 @@ First run on a real PC (Windows 11 x64, WebView2 159) on 23 December 2026.
 | 3. Window | Cards, side by side and rounded pages draw right. Scrolling at 120 Hz, IME, drag and drop and touch are untried |
 | 4. Sites | YouTube plays. Google's sign-in page opens, but nobody has signed in. Widevine **and** PlayReady are both offered. The rest are untried |
 
-Not there yet: torrents, translation, speech and web apps. `MAC-DIFFERENCES.md` has the whole list.
+Not there yet: torrents, translation and speech. `MAC-DIFFERENCES.md` has the whole list.
 
 ## Phase 0: four tests before committing
 

@@ -39,6 +39,8 @@ public sealed partial class App : Application, IXamlMetadataProvider
     public static HashSet<string> TrustedHosts { get; } = [];
 
     public static List<MainWindow> Windows { get; } = [];
+    /// <summary>The ones with tabs: not web apps'.</summary>
+    public static IEnumerable<MainWindow> BrowserWindows => Windows.Where(w => w.WebApp is null);
     public static MainWindow? ActiveWindow { get; set; }
     /// <summary>The tabs and spaces that are kept: the main window's, whether or not it's open.</summary>
     public static Browser MainBrowser { get; private set; } = null!;
@@ -105,14 +107,21 @@ public sealed partial class App : Application, IXamlMetadataProvider
         Settings.Changed += SettingsChanged;
         Sites.Changed += () => { foreach (var page in Pages) page.FollowSettings(); };
         Keyboard.Start();
-        var window = new MainWindow(MainBrowser);
-        window.Activate();
-        if (s_session.Others.Count > 0) OpenOthers(window);
-        if (!CommandLine.Run(window, Program.Opened, LinkRoutes.Sender()) && MainBrowser.AllTabs.All(t => t.IsBlank)) window.Run("newTab");
+        var app = WebApps.Asked(Program.Opened);
+        MainWindow window;
+        if (app is var (asked, page)) window = WebApps.Open(asked, page);
+        else
+        {
+            window = new MainWindow(MainBrowser);
+            window.Activate();
+            if (s_session.Others.Count > 0) OpenOthers(window);
+        }
+        if (app is null && !CommandLine.Run(window, Program.Opened, LinkRoutes.Sender()) && MainBrowser.AllTabs.All(t => t.IsBlank)) window.Run("newTab");
         Housekeeping.Start();
         DefaultBrowser.Refresh();
         Updates.Start();
         AutomaticBackups.Start();
+        WebApps.Refresh();
         Backups.Finish(window);
 #if DEBUG
         DebugScript.Start(window);
@@ -135,6 +144,17 @@ public sealed partial class App : Application, IXamlMetadataProvider
         }
         var window = Open(browser);
         if (!isEmpty && browser.AllTabs.All(t => t.IsBlank)) window.Run("newTab");
+        return window;
+    }
+
+    /// <summary>A window with tabs, the one the user had last if there are more. Only web apps may be open, and the main window opens then.</summary>
+    /// <param name="isEmpty">Something is about to open in it.</param>
+    public static MainWindow TuffWindow(bool isEmpty = false)
+    {
+        if ((BrowserWindows.FirstOrDefault(w => w == ActiveWindow && !w.Browser.IsPrivate) ?? BrowserWindows.FirstOrDefault(w => !w.Browser.IsPrivate)) is { } open) return open;
+        var isFirst = !BrowserWindows.Any();
+        var window = NewWindow(isEmpty: isEmpty);
+        if (isFirst) { s_session.Return(); OpenOthers(window); }
         return window;
     }
 
@@ -172,13 +192,14 @@ public sealed partial class App : Application, IXamlMetadataProvider
     }
 
     public static void ForgetProfile(Guid profile, Guid? spacesTo = null) => s_session.Forget(profile, spacesTo);
-    public static void WindowClosing(Browser browser) => s_session.WindowClosing(browser, s_isClosingAll || Windows.Count == 0);
+    public static void WindowClosing(Browser browser) => s_session.WindowClosing(browser, s_isClosingAll || !BrowserWindows.Any());
     private static bool s_isClosingAll;
 
     /// <summary>Tuff was started again while it's running.</summary>
     public static void Reactivate(string[] opened)
     {
-        var window = Windows.FirstOrDefault(w => w == ActiveWindow && !w.Browser.IsPrivate) ?? Windows.FirstOrDefault(w => !w.Browser.IsPrivate) ?? NewWindow();
+        if (WebApps.Asked(opened) is var (app, page)) { WebApps.Open(app, page); return; }
+        var window = TuffWindow();
         if (!opened.Any(o => o is "--tabs" or "--new-window" or "--incognito" or "--reload" or "--close" or "--back" or "--forward")) window.BringForward();
         CommandLine.Run(window, opened, LinkRoutes.TakeSender());
     }

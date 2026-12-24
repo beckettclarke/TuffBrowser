@@ -58,12 +58,13 @@ public static class PageMenu
 
         if (target.HasLinkUri && target.LinkUri is { Length: > 0 } link)
         {
-            menu.Item("Open Link in New Tab", "plus", () => browser.NewTab(link, select: App.Settings.Current.Tabs.ForegroundLinks, opener: page.Tab))
+            if (window.WebApp is not null) menu.Item("Open Link in Tuff", "arrow.up.forward.square", () => WebApps.OpenInTuff(link)).Item("Open Link in Peek", "eye", () => window.Peek(link), enabled: window.Peeked != page && Addresses.IsWebPage(link));
+            else menu.Item("Open Link in New Tab", "plus", () => browser.NewTab(link, select: App.Settings.Current.Tabs.ForegroundLinks, opener: page.Tab))
                 .Item("Open Link in Split View", "rectangle.split.2x1", () => window.OpenBeside(link))
                 .Item("Open Link in Peek", "eye", () => window.Peek(link), enabled: window.Peeked != page && Addresses.IsWebPage(link))
                 .Item("Open Link in New Window", "macwindow.badge.plus", () => App.NewWindow(browser.IsPrivate).Open(link))
                 .Item("Open Link in Incognito Window", "eyeglasses", () => App.NewWindow(isPrivate: true).Open(link));
-            if (!browser.IsPrivate && browser.Spaces.Count > 1)
+            if (window.WebApp is null && !browser.IsPrivate && browser.Spaces.Count > 1)
                 menu.Sub("Open Link in Space", "square.on.square", sub => { foreach (var space in browser.Spaces) sub.Item(space.Name, space.Icon, () => browser.NewTab(link, select: false, space: space)); });
             menu.Line()
                 .Item("Copy Link", "link", () => Copy(link));
@@ -74,7 +75,7 @@ public static class PageMenu
         if (target.Kind == CoreWebView2ContextMenuTargetKind.Image && target.HasSourceUri)
         {
             var source = target.SourceUri;
-            menu.Item("Open Image in New Tab", "photo", () => browser.NewTab(source, opener: page.Tab))
+            menu.Item(window.WebApp is null ? "Open Image in New Tab" : "Open Image in Tuff", "photo", () => browser.NewTab(source, opener: page.Tab))
                 .Item("Download Image", "square.and.arrow.down", () => window.Download(source))
                 .Sub("Download Image As", null, sub =>
                 {
@@ -95,9 +96,10 @@ public static class PageMenu
         foreach (var item in e.MenuItems) if (!inIcons || item.Name is not ("cut" or "copy" or "paste")) Add(menu, item, id => chosen = id);
         if (target.Kind == CoreWebView2ContextMenuTargetKind.Page && !target.HasLinkUri && !target.HasSelection && !target.IsEditable && !page.IsInternal)
         {
-            menu.Command("savePage").Command("print").Command("reader", page.Card.Reader is null ? "Open in Reader Mode" : "Exit Reader Mode").Line().Command("bookmark").Command("copyLink").Line();
-            if (page.Tab.Url is { } here && Addresses.IsWebPage(here) && !browser.IsPrivate) menu.Sub("Send to Device", "paperplane", sub => { foreach (var device in Devices.Targets) sub.Item(device.Name, device.Symbol, () => Devices.Send(page.Tab, device)); });
-            menu.Line().Command("viewSource");
+            menu.Command("savePage").Command("print").Command("reader", page.Card.Reader is null ? "Open in Reader Mode" : "Exit Reader Mode").Line();
+            if (window.WebApp is not null) menu.Item("Open Page in Tuff", "arrow.up.forward.square", () => AppBar.Leave(window), AppBar.OpenKeys).Command("copyLink"); else menu.Command("bookmark").Command("copyLink").Command("installApp", enabled: !browser.IsPrivate && Addresses.Origin(page.Tab.Url) is not null).Line();
+            if (page.Tab.Url is { } here && Addresses.IsWebPage(here) && !browser.IsPrivate && window.WebApp is null) menu.Sub("Send to Device", "paperplane", sub => { foreach (var device in Devices.Targets) sub.Item(device.Name, device.Symbol, () => Devices.Send(page.Tab, device)); });
+            if (window.WebApp is null) menu.Line().Command("viewSource");
         }
         if (App.Settings.Current.Advanced.WebInspector) menu.Line().Item("Inspect", "hammer", () => page.Core?.OpenDevToolsWindow());
 

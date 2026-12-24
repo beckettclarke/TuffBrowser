@@ -50,29 +50,12 @@ public static class JumpList
     private static IObjectArray Links(List<(string Title, string Arguments)> items)
     {
         var all = (IObjectCollection)new ObjectCollection();
-        var program = Environment.ProcessPath!;
-        foreach (var (title, arguments) in items)
-        {
-            var link = (IShellLink)new ShellLink();
-            link.SetPath(program);
-            link.SetArguments(arguments);
-            link.SetIconLocation(program, 0);
-            var properties = (IPropertyStore)link;
-            var key = new PropertyKey { Format = new("F29F85E0-4FF9-1068-AB91-08002B27B3D9"), Id = 2 };
-            var value = new PropVariant { Kind = 31, Text = Marshal.StringToCoTaskMemUni(title) };
-            try { properties.SetValue(ref key, ref value); properties.Commit(); }
-            finally { Marshal.FreeCoTaskMem(value.Text); }
-            all.AddObject(link);
-        }
+        foreach (var (title, arguments) in items) all.AddObject(Shell.Link(arguments, title: title));
         return (IObjectArray)all;
     }
 
     [ComImport, Guid("77f10cf0-3db5-4966-b520-b7c54fd35ed6")] private class DestinationList;
     [ComImport, Guid("2d3468c1-36a7-43b6-ac24-d3f02fd9607a")] private class ObjectCollection;
-    [ComImport, Guid("00021401-0000-0000-C000-000000000046")] private class ShellLink;
-
-    [StructLayout(LayoutKind.Sequential, Pack = 4)] private struct PropertyKey { public Guid Format; public uint Id; }
-    [StructLayout(LayoutKind.Sequential)] private struct PropVariant { public ushort Kind, A, B, C; public nint Text, More; }
 
     [ComImport, Guid("6332debf-87b5-4670-90c0-5e57b408a49e"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
     private interface ICustomDestinationList
@@ -104,38 +87,5 @@ public static class JumpList
         void AddFromArray(IObjectArray items);
         void RemoveObjectAt(uint index);
         void Clear();
-    }
-
-    [ComImport, Guid("000214F9-0000-0000-C000-000000000046"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-    private interface IShellLink
-    {
-        void GetPath(nint text, int length, nint found, uint flags);
-        void GetIDList(out nint list);
-        void SetIDList(nint list);
-        void GetDescription(nint text, int length);
-        void SetDescription([MarshalAs(UnmanagedType.LPWStr)] string text);
-        void GetWorkingDirectory(nint text, int length);
-        void SetWorkingDirectory([MarshalAs(UnmanagedType.LPWStr)] string path);
-        void GetArguments(nint text, int length);
-        void SetArguments([MarshalAs(UnmanagedType.LPWStr)] string arguments);
-        void GetHotkey(out ushort key);
-        void SetHotkey(ushort key);
-        void GetShowCmd(out int show);
-        void SetShowCmd(int show);
-        void GetIconLocation(nint text, int length, out int index);
-        void SetIconLocation([MarshalAs(UnmanagedType.LPWStr)] string path, int index);
-        void SetRelativePath([MarshalAs(UnmanagedType.LPWStr)] string path, uint reserved);
-        void Resolve(nint window, uint flags);
-        void SetPath([MarshalAs(UnmanagedType.LPWStr)] string path);
-    }
-
-    [ComImport, Guid("886d8eeb-8cf2-4446-8d02-cdba1dbdcf99"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-    private interface IPropertyStore
-    {
-        void GetCount(out uint count);
-        void GetAt(uint index, out PropertyKey key);
-        void GetValue(ref PropertyKey key, out PropVariant value);
-        void SetValue(ref PropertyKey key, ref PropVariant value);
-        void Commit();
     }
 }

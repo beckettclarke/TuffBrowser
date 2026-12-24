@@ -23,7 +23,7 @@ public static class Autofill
     private static bool TheUserDidIt => DateTime.UtcNow - Keyboard.LastInput <= TimeSpan.FromSeconds(1);
 
     /// <summary>Whose addresses and cards: Incognito has the main window's, as with passwords.</summary>
-    private static string ProfileFor(Page page) => (page.Window.Browser.IsPrivate ? App.MainBrowser.CurrentProfile : page.Window.Browser.ProfileOf(page.Tab)).Id.ToString();
+    private static string ProfileFor(Page page) => (page.Window.WebApp is { } app ? app.ProfileId ?? App.MainBrowser.Profiles[0].Id : (page.Window.Browser.IsPrivate ? App.MainBrowser.CurrentProfile : page.Window.Browser.ProfileOf(page.Tab)).Id).ToString();
 
     /// <summary>A click on the list takes the keyboard from the page too; that's no reason to close it.</summary>
     private static async Task Left<T>(PageCard card, Shield.Message from) where T : SuggestionList

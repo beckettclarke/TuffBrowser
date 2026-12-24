@@ -27,6 +27,19 @@ public sealed partial class MainWindow
         DragAreaChanged();
     }
 
+    /// <summary>A web app's pop-up or sign-in window, which has no tab to go in. The site fills it, and it can talk to the page that opened it.</summary>
+    public Page PeekPopup(string? url)
+    {
+        ClosePeek();
+        var page = new Page(this, new Tab { Url = url, Opener = Browser.SelectedTab });
+        Peeked = page;
+        _pages.Add(page.Card);
+        _pages.ShowPeek(new PeekCard(this, page));
+        _ = page.Start(null);
+        DragAreaChanged();
+        return page;
+    }
+
     /// <summary>Closes the card and throws its page away.</summary>
     public void ClosePeek()
     {
@@ -40,6 +53,13 @@ public sealed partial class MainWindow
     /// <summary>Keeps the page as a tab after the current one, and shows it, or puts it beside the current tab.</summary>
     public void KeepPeek(bool split = false)
     {
+        if (WebApp is not null)
+        {
+            if (Peeked?.Tab.Url is not { } url) return;
+            ClosePeek();
+            WebApps.OpenInTuff(url);
+            return;
+        }
         var anchor = Browser.SelectedTab;
         if (TakePeek() is not { Tab: var tab }) return;
         Browser.Insert(tab, anchor);
@@ -105,8 +125,9 @@ public sealed partial class PeekCard : Grid
             button.Click += (_, _) => window.Run(command.Id);
             return button;
         }
-        var buttons = Views.Row(10, Button("Split View", "rectangle.split.2x1", "Ctrl+Shift+Enter", false, Split), Button("Open as Tab", "arrow.up.right.square", "Ctrl+Enter", true, Keep),
+        var buttons = Views.Row(10, Button(window.WebApp is null ? "Open as Tab" : "Open in Tuff", "arrow.up.right.square", "Ctrl+Enter", true, Keep),
             Views.IconButton(theme, "xmark", "Close (Esc)", window.ClosePeek, 26, 12));
+        if (window.WebApp is null) buttons.Children.Insert(0, Button("Split View", "rectangle.split.2x1", "Ctrl+Shift+Enter", false, Split));
         var header = Views.Columns("auto,*,auto", _icon, titles.At(left: 10, right: 8), buttons);
         header.Height = HeaderHeight;
         header.Padding = new Thickness(14, 0, 8, 0);

@@ -127,7 +127,7 @@ public static partial class TabDrag
         var over = from;
         if (!from.IsInside(at) && GetCursorPos(out var screen) && GetAncestor(WindowFromPoint(screen), 2) is var root)
         {
-            over = App.Windows.FirstOrDefault(w => w.Handle == root);
+            over = App.BrowserWindows.FirstOrDefault(w => w.Handle == root);
             if (over is not null && over != from && ScreenToClient(over.Handle, ref screen)) at = new Point(screen.X / over.Scale, screen.Y / over.Scale);
         }
         if (over != from && (from.Browser.IsPrivate || over?.Browser.IsPrivate == true || item is Folder)) over = null;

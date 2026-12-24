@@ -40,7 +40,7 @@ public sealed partial class LinkRoutes
     public (MainWindow Window, Space? Space) Destination(string url, string? sender, MainWindow fallback)
     {
         if (_all.Count > 0 && LinkRoute.For(_all, url, NamesOf(sender)) is { } rule)
-            foreach (var window in App.Windows.Where(w => !w.Browser.IsPrivate))
+            foreach (var window in App.BrowserWindows.Where(w => !w.Browser.IsPrivate))
                 if (window.Browser.Spaces.FirstOrDefault(s => s.Id == rule.SpaceId) is { } space) return (window, space);
         return (fallback, null);
     }

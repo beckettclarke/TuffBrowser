@@ -32,7 +32,7 @@ Written 24 December 2026 from reading both apps' code, and since then the runnin
 
 - [x] Installer, updates, and the stable and nightly channels (Velopack; tried installing, updating by a small delta, restarting and uninstalling from a local folder)
 - [x] Backup & Restore, including automatic backups (files open on both; Windows' extensions and downloads list only on Windows)
-- [ ] Installing sites as web apps
+- [x] Installing sites as web apps (Start menu shortcut and taskbar button of its own, in Tuff's process. A site's notifications come under Tuff's name, and Tuff goes on running while an app is open.)
 - [ ] Welcome screens and What's New
 - [~] iCloud sync: not possible, Apple gives Windows no way to read the encrypted records or the key (PLAN.md). Windows syncs through a Mozilla account, which a Mac with iCloud on passes along.
 - [x] Settings → Sync says so
@@ -234,6 +234,7 @@ Changes to `shared/`, `core/` or `desktop/` that Windows can't build for the Mac
 - Peek: opening it with a real Shift+click on a link (the card, its keys and buttons were tried).
 - PDF viewer: marking text by dragging, drawing a signature with a pen, printing on real paper, Export Pages' save dialog, a PDF signed with a certificate.
 - Extensions: signing in through an extension (`launchWebAuthFlow`), private windows, updates from the stores, and 1Password's popup.
+- Web apps: how the taskbar button, its badge and pinning look on the real taskbar. Only the window, install, links and uninstall were tried.
 
 ## Needs the user
 

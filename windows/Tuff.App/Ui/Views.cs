@@ -129,6 +129,14 @@ public static class Views
         return button;
     }
 
+    /// <summary>A picture from a file, as it is now: the file may be written again.</summary>
+    public static Image Picture(string file, double size)
+    {
+        var source = new Microsoft.UI.Xaml.Media.Imaging.BitmapImage();
+        try { source.SetSource(new MemoryStream(File.ReadAllBytes(file)).AsRandomAccessStream()); } catch (IOException) { }
+        return new Image { Source = source, Width = size, Height = size };
+    }
+
     /// <summary>Tuff's icon, from the biggest picture in the .ico: XAML would take the smallest.</summary>
     public static Image AppIcon(double size)
     {

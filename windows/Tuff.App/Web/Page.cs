@@ -65,7 +65,7 @@ public sealed class Page
             if (IsInternal) InternalView.Attach(this, core);
             else await Task.WhenAll(core.AddScriptToExecuteOnDocumentCreatedAsync(PageScripts.Keys).AsTask(), core.AddScriptToExecuteOnDocumentCreatedAsync(PageScripts.Capture).AsTask(), core.AddScriptToExecuteOnDocumentCreatedAsync(PageScripts.Paint).AsTask(),
                 App.Settings.Current.Mods.MediaPlayer ? core.AddScriptToExecuteOnDocumentCreatedAsync(NowPlaying.Hook).AsTask() : Task.CompletedTask, SetAutoplay());
-            if (!IsInternal) await Task.WhenAll(App.Blocker.Prepare(this), App.Shield.Prepare(this), App.Extensions.Prepare(this));
+            if (!IsInternal) await Task.WhenAll(App.Blocker.Prepare(this), App.Shield.Prepare(this), Window.WebApp is { } app ? core.AddScriptToExecuteOnDocumentCreatedAsync(WebApps.PageScript(app)).AsTask() : App.Extensions.Prepare(this));
             if (_closed) return;
             core.IsMuted = Tab.IsMuted;
             Log.Write($"A web view took {made} ms, and what goes in it {clock.ElapsedMilliseconds - made} ms");
@@ -183,7 +183,7 @@ public sealed class Page
             if (_closed || Failed is not null) return;
             Tab.Title = core.DocumentTitle == core.Source ? "" : core.DocumentTitle;
             // The next page can have its title before it has its place in the history.
-            if (_recorded is { } url && url == core.Source && !_profile.IsPrivate) App.Core.Tell("history.title", new() { ["url"] = url, ["title"] = Tab.Title, ["profile"] = _profile.Id.ToString() });
+            if (_recorded is { } url && url == core.Source && !_profile.IsPrivate && Window.WebApp is null) App.Core.Tell("history.title", new() { ["url"] = url, ["title"] = Tab.Title, ["profile"] = _profile.Id.ToString() });
         };
         core.FaviconChanged += async (_, _) => await TakeIcon(core);
         core.StatusBarTextChanged += (_, _) => Tab.Status = App.Settings.Current.Advanced.LinkPreviews ? core.StatusBarText : null;
@@ -242,6 +242,8 @@ public sealed class Page
                 if (!Tab.IsFloating) { if (FloatedItself || !Window.Browser.VisibleTabs.Contains(Tab)) Unfloated(Is("playing")); FloatedItself = false; }
                 break;
             case "paint": if (frame is null) Painted(); break;
+            case "leave": if (frame is null && Window.WebApp is not null && DateTime.UtcNow - Keyboard.LastInput < TimeSpan.FromSeconds(2) && message["url"] is JsonValue to && to.TryGetValue<string>(out var url) && Addresses.Origin(url) is not null) WebApps.OpenInTuff(url); break;
+            case "badge": if (frame is null && Window.WebApp is not null && this == Window.SelectedPage && message["value"] is JsonValue count && count.TryGetValue<double>(out var number)) WebApps.Badge(Window, number); break;
             case "viewer": if (frame is null && Viewer.Kind is not null) _ = Viewer.Hear(message); break;
             case "file": if (frame is null && !IsInternal && message["type"] is JsonValue type && type.TryGetValue<string>(out var mime)) _ = Viewer.Show(mime); break;
             case "capture":
@@ -416,7 +418,7 @@ public sealed class Page
 
     private void Record(CoreWebView2 core)
     {
-        if (_profile.IsPrivate || IsInternal || core.Source is not ("" or null) && !core.Source.StartsWith("http", StringComparison.Ordinal)) return;
+        if (_profile.IsPrivate || Window.WebApp is not null || IsInternal || core.Source is not ("" or null) && !core.Source.StartsWith("http", StringComparison.Ordinal)) return;
         if (_recorded == core.Source) return;
         _recorded = core.Source;
         App.Core.Tell("history.record", new() { ["url"] = core.Source, ["title"] = core.DocumentTitle, ["profile"] = _profile.Id.ToString() });
@@ -649,8 +651,8 @@ public sealed class Page
             // A click with Ctrl or the middle button opens behind; with Shift as well, in front.
             var behind = (Views.IsCtrlDown || Keyboard.MiddleClickedJustNow) != App.Settings.Current.Tabs.ForegroundLinks
                 ? !Views.IsShiftDown && !e.WindowFeatures.HasSize && (Views.IsCtrlDown || Keyboard.MiddleClickedJustNow) : false;
-            var tab = Window.Browser.NewTab(e.Uri is "about:blank" or "" ? null : e.Uri, select: !behind, opener: Tab);
-            var page = Window.Wake(tab, navigate: false);
+            var address = e.Uri is "about:blank" or "" ? null : e.Uri;
+            var page = Window.WebApp is not null ? Window.PeekPopup(address) : Window.Wake(Window.Browser.NewTab(address, select: !behind, opener: Tab), navigate: false);
             if (await page.Ready is { } core) e.NewWindow = core;
             if (e.Uri is "about:blank" or "") page.Painted();
             e.Handled = true;

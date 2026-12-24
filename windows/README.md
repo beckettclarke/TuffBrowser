@@ -61,6 +61,7 @@ runs the model's tests, and `cd core && swift test` the core's.
 | `--go <address or search>` | Goes there in the tab you're on |
 | `--space <name>` | Switches to a space |
 | `--tabs <file>` | Writes every tab to a file as JSON, with the `id` the next ones take |
+| `--app <id> [address]` | Opens an installed web app, as its shortcut in the Start menu does |
 | `--select <id>`, `--close <id>`, `--reload [id]`, `--back [id]`, `--forward [id]` | Does that to a tab, or to the one you're on |
 | `--command <name>` | Any command, by its name in `Tuff.Model/Commands.cs` |
 

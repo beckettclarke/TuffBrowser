@@ -219,6 +219,7 @@ public static class AppMenu
 
     public static async void Show(MainWindow window, FrameworkElement at)
     {
+        if (window.WebApp is { } app) { AppBar.ShowMenu(window, app, at); return; }
         _ = Devices.Refresh();
         // What the menu lists has to be there before it opens. It opens without if the core is busy.
         var recent = window.Browser.IsPrivate ? Task.FromResult<System.Text.Json.Nodes.JsonNode?>(null)
@@ -268,7 +269,7 @@ public static class AppMenu
                 .Command("zoomIn", enabled: isPage).Command("zoomOut", enabled: isPage).Command("zoomReset", tab is null ? null : $"Actual Size (now {Math.Round(tab.Zoom * 100)}%)", enabled: isPage).Line()
                 .Item("Block Ads on This Site", "hand.raised", () => _ = window.ToggleBlocking(tab!), enabled: App.Settings.Current.Privacy.BlockAds && Addresses.IsWebPage(tab?.Url),
                     ticked: App.Settings.Current.Privacy.BlockAds && !App.Settings.Current.Privacy.AllowsAds(Addresses.Host(tab?.Url)))
-                .Command("devTools", enabled: isPage))
+                .Command("installApp", enabled: Addresses.Origin(tab?.Url) is not null && !window.Browser.IsPrivate).Command("devTools", enabled: isPage))
             .Sub("View", "macwindow", sub => sub.Command("toggleSidebar").Command("toggleTopBar", ticked: App.Settings.Current.Behavior.HideTopBar).Command("toggleLayout", ticked: App.Settings.Current.Tabs.Layout == TabLayout.Horizontal).Command("split", enabled: isPage)
                 .Command("splitClose", enabled: window.Browser.CurrentSpace.Split is not null).Line().Command("fullScreen"))
             .Sub("Window", "macwindow.on.rectangle", sub =>

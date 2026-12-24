@@ -135,6 +135,7 @@ public static class SettingsIndex
         Row("Block cross-site cookies", "websites", "Content", "third party tracking cookies"),
         Row("Allow JavaScript", "websites", "Content", "js scripts disable"),
         Row("Autoplay video and audio", "websites", "Content", "media sound video mute"),
+        Heading("Web apps", "websites", "Web apps", "install site as app uninstall start menu"),
         Row("Default zoom", "websites", "Zoom & text", "page zoom size scale bigger smaller"),
         Row("Never use font sizes smaller than", "websites", "Zoom & text", "text font size small readability", "Minimum font size"),
 

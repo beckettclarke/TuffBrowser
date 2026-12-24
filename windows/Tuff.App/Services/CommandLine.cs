@@ -90,9 +90,10 @@ public static class CommandLine
     private static void Write(string file)
     {
         var all = new JsonArray();
-        for (var i = 0; i < App.Windows.Count; i++)
+        var windows = App.BrowserWindows.ToList();
+        for (var i = 0; i < windows.Count; i++)
         {
-            var browser = App.Windows[i].Browser;
+            var browser = windows[i].Browser;
             foreach (var tab in browser.AllTabs)
                 all.Add(new JsonObject
                 {

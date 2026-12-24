@@ -18,6 +18,9 @@ public sealed partial class MainWindow : Window
     public const double StripHeight = 36;
 
     public Browser Browser { get; }
+    /// <summary>The app this window is, if it is one: no tabs, one page (`WebApps`).</summary>
+    public WebApp? WebApp { get; }
+    private readonly AppBar? _appBar;
     public Theme Theme { get; } = new();
     public PromptHost Prompts { get; }
     public nint Handle { get; }
@@ -46,13 +49,13 @@ public sealed partial class MainWindow : Window
     private Page? _fullScreen;
     private bool _peeking, _refreshing, _isClosed;
 
-    public MainWindow(Browser browser)
+    public MainWindow(Browser browser, WebApp? app = null)
     {
-        Browser = browser;
+        (Browser, WebApp) = (browser, app);
         Handle = WinRT.Interop.WindowNative.GetWindowHandle(this);
         Title = "Tuff";
         ExtendsContentIntoTitleBar = true;
-        AppWindow.SetIcon(Paths.Beside("Tuff.ico"));
+        if (app is null) AppWindow.SetIcon(Paths.Beside("Tuff.ico")); else WebApps.Dress(this, app);
 
         Prompts = new PromptHost(Theme, FocusPage);
         _pages = new PageArea(this);
@@ -68,11 +71,10 @@ public sealed partial class MainWindow : Window
         _stripTitle = new PlainButton { Content = Views.Row(6, _stripIcon, _stripText), HorizontalAlignment = HorizontalAlignment.Center, IsHitTestVisible = false, IsTabStop = false, MaxWidth = 460 };
         _showSidebar = Views.IconButton(Theme, "sidebar.left", "Show Sidebar", () => Run("toggleSidebar"));
         _showSidebar.HorizontalAlignment = HorizontalAlignment.Left;
-        _strip.Children.Add(_stripTitle);
-        _strip.Children.Add(_showSidebar.At(left: 4));
-        _strip.Children.Add(_tabs);
+        if (app is not null) _strip.Children.Add(_appBar = new AppBar(this, app));
+        else foreach (var part in new FrameworkElement[] { _stripTitle, _showSidebar.At(left: 4), _tabs }) _strip.Children.Add(part);
 
-        _empty = Empty();
+        _empty = app is null ? Empty() : new Border();
         MakeHeader();
         _content.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         _content.RowDefinitions.Add(new RowDefinition());
@@ -94,7 +96,7 @@ public sealed partial class MainWindow : Window
         _peekPlate.PointerExited += (_, e) => { if (e.GetCurrentPoint(_peekPlate).Position is var p && (p.X > _peekPlate.ActualWidth || p.X < -40 || p.Y < 0 || p.Y > _peekPlate.ActualHeight)) PeekSidebar(false); };
         _edge.Width = 6;
         _edge.Background = Theme.Clear;
-        _edge.PointerEntered += (_, _) => { if (App.Settings.Current.Behavior.PeekSidebarOnEdge) PeekSidebar(true); };
+        _edge.PointerEntered += (_, _) => { if (WebApp is null && App.Settings.Current.Behavior.PeekSidebarOnEdge) PeekSidebar(true); };
 
         foreach (var child in new FrameworkElement[] { Backstage, _surface, _drag, _content, _edge, _sidebar, _peekPlate, _bar, _toasts, Prompts, _dragLayer }) _root.Children.Add(child);
         Content = _root;
@@ -137,7 +139,7 @@ public sealed partial class MainWindow : Window
         ShowPages();
     }
 
-    private ThemeSettings Look => App.Settings.Current.Theme.ForWindow(Browser.IsPrivate);
+    private ThemeSettings Look => WebApp is null ? App.Settings.Current.Theme.ForWindow(Browser.IsPrivate) : App.Settings.Current.Theme with { Style = BackgroundStyle.Seamless };
 
     /// <summary>A page's top has another colour, which a Seamless window takes on.</summary>
     public void HeaderChanged(Page page) { if (page == SelectedPage && Look.Style == BackgroundStyle.Seamless) ApplyTheme(); }
@@ -148,7 +150,7 @@ public sealed partial class MainWindow : Window
     private void ApplyTheme()
     {
         var theme = Look;
-        var tint = theme.Style == BackgroundStyle.Seamless && SelectedPage?.HeaderColor is { } header ? header : Browser.IsPrivate ? new Rgb(24, 20, 32) : Rgb.Parse(theme.UseSpaceColors ? Browser.CurrentSpace.Color : theme.TintHex, new(14, 26, 28));
+        var tint = theme.Style == BackgroundStyle.Seamless && SelectedPage?.HeaderColor is { } header ? header : WebApp?.ThemeColor is { } own ? Rgb.Parse(own, new(14, 26, 28)) : Browser.IsPrivate ? new Rgb(24, 20, 32) : Rgb.Parse(theme.UseSpaceColors ? Browser.CurrentSpace.Color : theme.TintHex, new(14, 26, 28));
         var pagesDark = theme.PageAppearance switch { AppearanceMode.Dark => true, AppearanceMode.Light => false, _ => Application.Current.RequestedTheme == ApplicationTheme.Dark };
         Theme.Apply(tint, pagesDark, theme.IsDark(tint));
         _root.RequestedTheme = Theme.ElementTheme;
@@ -169,7 +171,7 @@ public sealed partial class MainWindow : Window
         bar.ButtonPressedForegroundColor = Theme.InkColor;
     }
 
-    public bool IsHorizontal => (Browser.IsPrivate ? App.Settings.Current.Tabs.IncognitoLayout : App.Settings.Current.Tabs.Layout) == TabLayout.Horizontal;
+    public bool IsHorizontal => WebApp is null && (Browser.IsPrivate ? App.Settings.Current.Tabs.IncognitoLayout : App.Settings.Current.Tabs.Layout) == TabLayout.Horizontal;
     private static bool OnRight => App.Settings.Current.Tabs.SidebarSide == SidebarSide.Right;
     private static double SidebarWidth => Math.Clamp(App.Settings.Current.General.SidebarWidth, 200, 420);
 
@@ -252,6 +254,7 @@ public sealed partial class MainWindow : Window
         else
         {
             var hasTop = _header.Visibility == Visibility.Visible;
+            if (_appBar is not null) foreach (var button in _appBar.Buttons) Add(button);
             if (hasTop) { Add(_showSidebar); Add(_windowButtons); }
             if (_sidebar.XamlRoot is not null) foreach (var button in _sidebar.TopButtons) Add(button);
             if (hasTop && _tabs.Visibility == Visibility.Visible) foreach (var element in _tabs.Interactive) Add(element);
@@ -287,6 +290,7 @@ public sealed partial class MainWindow : Window
         else
         {
             int width = Math.Min(area.Width * 5 / 6, 2200), height = area.Height * 5 / 6;
+            if (WebApp is not null && GetDpiForWindow(Handle) / 96.0 is var scale) (width, height) = (Math.Min(width, (int)(1180 * scale)), Math.Min(height, (int)(820 * scale)));
             AppWindow.MoveAndResize(new RectInt32(area.X + (area.Width - width) / 2, area.Y + (area.Height - height) / 2, width, height));
         }
         if (AppWindow.Presenter is OverlappedPresenter presenter) (presenter.PreferredMinimumWidth, presenter.PreferredMinimumHeight) = (560, 400);
@@ -297,6 +301,8 @@ public sealed partial class MainWindow : Window
             else Browser.WindowPlacement = $"{AppWindow.Position.X},{AppWindow.Position.Y},{AppWindow.Size.Width},{AppWindow.Size.Height}";
         };
     }
+
+    [System.Runtime.InteropServices.LibraryImport("user32.dll")] private static partial uint GetDpiForWindow(nint window);
 
     private FrameworkElement Empty()
     {
@@ -363,6 +369,8 @@ public sealed partial class MainWindow : Window
     private void ShowTitle()
     {
         var tab = Browser.SelectedTab;
+        _appBar?.Follow(tab);
+        if (WebApp is not null) { Title = tab is { Title.Length: > 0 } ? tab.DisplayTitle : WebApp.Name; return; }
         Title = tab is null ? "Tuff" : $"{tab.DisplayTitle} – Tuff";
         _stripText.Text = tab?.DisplayTitle ?? "";
         _stripIcon.Visibility = tab is null ? Visibility.Collapsed : Visibility.Visible;
@@ -558,7 +566,7 @@ public sealed partial class MainWindow : Window
         var count = App.Downloads.Items.Count(i => i.State == DownloadState.Running && (isQuitting || i.Page?.Window == this));
         var (doing, does) = isQuitting ? ("Quit", "Quitting") : ("Close", "Closing this window");
         if (count > 0) return new Prompt { Symbol = "arrow.down.circle", Title = $"{doing} while downloading?", Message = count == 1 ? $"A download is still going. {Stops(does, "it")}" : $"{count} downloads are still going. {Stops(does, "them")}", Confirm = doing, Destructive = true };
-        if (!isQuitting || !App.Settings.Current.Behavior.ConfirmQuit) return null;
+        if (!isQuitting || WebApp is not null || !App.Settings.Current.Behavior.ConfirmQuit) return null;
         return new Prompt { Symbol = "power", Title = "Quit Tuff?", Message = App.Settings.Current.General.RestoreSession ? "Your tabs come back next time." : "Your open tabs will close.", Confirm = "Quit" };
     }
 
@@ -566,7 +574,7 @@ public sealed partial class MainWindow : Window
     {
         _isClosed = true;
         App.Windows.Remove(this);
-        App.WindowClosing(Browser);
+        if (WebApp is null) App.WindowClosing(Browser); else WebApps.WindowClosing(this);
         App.Shield.WindowClosing(this);
         App.Extensions.WindowClosing(this);
         App.ExtensionHost.Look();

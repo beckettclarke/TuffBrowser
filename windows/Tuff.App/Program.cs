@@ -15,7 +15,7 @@ public static class Program
     public static void Main(string[] args)
     {
         // First of all: the installer runs Tuff to tell it what it did, and those runs end here.
-        VelopackApp.Build().SetAutoApplyOnStartup(false).OnBeforeUninstallFastCallback(_ => DefaultBrowser.Forget()).Run();
+        VelopackApp.Build().SetAutoApplyOnStartup(false).OnBeforeUninstallFastCallback(_ => { DefaultBrowser.Forget(); WebApps.RemoveShortcuts(); }).Run();
         // Started by the Tuff before this one, as it left: its windows, its core and its browser finish first.
         if (args is ["--after", var process, ..])
         {

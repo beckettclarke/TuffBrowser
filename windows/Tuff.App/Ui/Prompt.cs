@@ -16,6 +16,8 @@ public sealed record Prompt
     public string Symbol { get; init; } = "info.circle";
     public Rgb? SymbolColor { get; init; }
     public string? IconUrl { get; init; }
+    /// <summary>A picture's file, in place of the icon on its plate.</summary>
+    public string? Picture { get; init; }
     public required string Title { get; init; }
     public string? Subtitle { get; init; }
     public string? Message { get; init; }
@@ -126,6 +128,7 @@ public sealed partial class PromptHost : Grid
             icon = site;
         }
         var plate = new Border { Width = 42, Height = 42, CornerRadius = new CornerRadius(10), Background = color is { } c ? _theme.Fixed(c) : _theme.Ink(0.08), Child = icon };
+        if (p.Picture is not null) plate = new Border { Width = 48, Height = 48, Child = Views.Picture(p.Picture, 48) };
         var titles = Views.Column(2, Views.Text(p.Title, 15, _theme.Ink(), bold: true, wrap: true));
         titles.VerticalAlignment = VerticalAlignment.Center;
         if (p.Subtitle is not null) titles.Children.Add(Views.Text(p.Subtitle, 12, _theme.Ink(0.6), wrap: true));

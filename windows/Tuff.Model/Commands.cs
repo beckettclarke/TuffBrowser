@@ -24,6 +24,7 @@ public static class Commands
         new("reopenWindow", "Reopen Closed Window", "File", "", Symbol: "macwindow"),
         new("reopenTab", "Reopen Closed Tab", "File", "Ctrl+Shift+T", Symbol: "arrow.uturn.backward") { IsReserved = true },
         new("savePage", "Save Page As…", "File", "Ctrl+S", Symbol: "square.and.arrow.down"),
+        new("installApp", "Install Page as App…", "File", "", Symbol: "app.badge"),
         new("import", "Import from Another Browser…", "File", "", Symbol: "square.and.arrow.down.on.square"),
         new("share", "Share Page…", "File", "", Symbol: "square.and.arrow.up"),
         new("print", "Print…", "File", "Ctrl+P", Symbol: "printer"),

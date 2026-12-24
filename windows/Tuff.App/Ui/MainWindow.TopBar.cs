@@ -22,7 +22,7 @@ public sealed partial class MainWindow
     /// <summary>For debug scripts, which have no pointer to keep there.</summary>
     public bool StaysOpen { get; set; }
 
-    private static bool HidesTop => App.Settings.Current.Behavior.HideTopBar;
+    private bool HidesTop => WebApp is null && App.Settings.Current.Behavior.HideTopBar;
 
     private void MakeHeader()
     {
