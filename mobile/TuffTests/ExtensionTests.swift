@@ -470,6 +470,17 @@ final class ExtensionTests: XCTestCase {
         try await check("await click(200, 210); return Math.abs(await value('Number(range.value)') - 50) < 4", "1")
         // Sent past its end twice, WebKit has a page think it's further down than it is.
         try await check("for (let i = 0; i < 2; i++) { await value('scrollTo(0, 99999)'); await new Promise((r) => setTimeout(r, 400)); } const right = await value('scrollY <= document.documentElement.scrollHeight - innerHeight + 1'); await value('scrollTo(0, 0)'); return right", "1")
+        // What captures the pointer goes on hearing of it off to the side, and gets the click.
+        try await check("""
+            await value(`(() => {
+              const knob = document.createElement('div'); knob.id = 'knob'; knob.style.cssText = 'left: 20px; top: 460px; width: 30px; height: 30px; background: blue'; document.body.append(knob); window.heard = [];
+              knob.onpointerdown = (e) => { knob.setPointerCapture(e.pointerId); heard.push('down ' + knob.hasPointerCapture(e.pointerId)); };
+              for (const name of ['gotpointercapture', 'pointermove', 'pointerup', 'lostpointercapture', 'click']) knob.addEventListener(name, (e) => heard.push(name + (name === 'pointermove' ? ' ' + e.clientX : '')));
+            })()`);
+            const mouse = (type, x, y) => send('Input.dispatchMouseEvent', { type, x, y, button: 'left', buttons: type === 'mouseReleased' ? 0 : 1, clickCount: 1 });
+            await mouse('mousePressed', 30, 470); await mouse('mouseMoved', 250, 480); await mouse('mouseReleased', 250, 480);
+            const found = await value('heard.join() + "," + knob.hasPointerCapture(1)'); await value('knob.remove()'); return found
+            """, "down true,gotpointercapture,pointermove 250,pointerup,lostpointercapture,click,false")
         try await check("await send('Input.dispatchMouseEvent', { type: 'mouseWheel', x: 200, y: 500, deltaX: 0, deltaY: 300 }); const y = await value('scrollY'); await value('scrollTo(0, 0)'); return y", "300")
         try await check("await click(150, 115); await click(5, 250); return await value('document.activeElement.localName')", "body")
         try await check("const { stream } = await send('Page.printToPDF', { transferMode: 'ReturnAsStream' }); return atob((await send('IO.read', { handle: stream, size: 4 })).data)", "%PDF")

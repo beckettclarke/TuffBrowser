@@ -529,6 +529,29 @@ enum DebuggerPage {
         }, keysHeld(a.modifiers), pointer ? { pointerId: 1, isPrimary: true, pointerType: a.pointerType || 'mouse', width: 1, height: 1, pressure: a.buttons ? 0.5 : 0 } : {}, more));
         return target.dispatchEvent(event);
       };
+      // A pointer that isn't there can't be captured: WebKit throws, in the middle of what the page does as it's pressed (sliders,
+      // drawing apps). So capturing it is done here: what has it hears of it wherever it goes, until it's let go of.
+      let pressing = false, captured = null, capturedTold = false;
+      const lent = new WeakSet();
+      const lendCapture = (w) => {
+        if (lent.has(w)) return;
+        lent.add(w);
+        const kind = w.Element.prototype, { setPointerCapture: set, releasePointerCapture: release, hasPointerCapture: has } = kind;
+        if (!set) return;
+        const put = (name, value) => Object.defineProperty(kind, name, { value, writable: true, configurable: true, enumerable: true });
+        put('setPointerCapture', { setPointerCapture(id) { if (id !== 1 || !pressing) return set.call(this, id); if (captured !== this) { letGo(); captured = this; } } }.setPointerCapture);
+        put('releasePointerCapture', { releasePointerCapture(id) { if (id !== 1 || !pressing) return release.call(this, id); if (captured === this) letGo(); } }.releasePointerCapture);
+        put('hasPointerCapture', { hasPointerCapture(id) { return id === 1 && pressing ? captured === this : has.call(this, id); } }.hasPointerCapture);
+      };
+      const tellCapture = (node, name) => node.dispatchEvent(new (view(node).PointerEvent)(name, { bubbles: true, composed: true, view: view(node), pointerId: 1, isPrimary: true, pointerType: 'mouse' }));
+      const letGo = () => { const node = captured, told = capturedTold; captured = null; capturedTold = false; if (node && told) tellCapture(node, 'lostpointercapture'); };
+      /** Who hears of the pointer at a node: what captured it, if anything did. */
+      const hearer = (node) => {
+        if (captured && !captured.isConnected) letGo();
+        if (!captured || view(captured) !== view(node)) return node;
+        if (!capturedTold) { capturedTold = true; tellCapture(captured, 'gotpointercapture'); }
+        return captured || node;
+      };
       const line = (node) => { const all = []; for (let item = node; item; item = parentOf(item)) all.push(item); return all; };
       const moveOver = (node, at, a) => {
         if (over === node) return;
@@ -605,10 +628,10 @@ enum DebuggerPage {
         if (!node) return {};
         if (a.type === 'mouseWheel') return wheel(node, at, a);
         if (a.type === 'mouseMoved') {
-          moveOver(node, at, a);
           const w = view(node);
-          fire(node, 'pointermove', at, a, { button: -1 });
-          fire(node, 'mousemove', at, a);
+          moveOver(hearer(node), at, a);
+          fire(hearer(node), 'pointermove', at, a, { button: -1 });
+          fire(hearer(node), 'mousemove', at, a);
           if (down && down.button === 0 && (a.buttons || a.button === 'left')) {
             if (sliding) slide(sliding, at.x);
             else if (dragging) {
@@ -632,8 +655,10 @@ enum DebuggerPage {
           moveOver(node, at, a);
           const held = Object.assign({}, a, { buttons: a.buttons || buttonBit[name] || 1 });
           down = { node, button, x: at.x, y: at.y, prevented: false, chain: line(node) };
+          lendCapture(view(node));
+          pressing = true;
           const pointer = fire(node, 'pointerdown', at, held, { button });
-          const allowed = disabled(node) ? true : pointer ? fire(node, 'mousedown', at, held, { button, detail: count }) : true;
+          const allowed = disabled(node) ? true : pointer ? fire(hearer(node), 'mousedown', at, held, { button, detail: count }) : true;
           down.prevented = !allowed;
           if (allowed && node.isConnected) {
             const range = node.closest && node.closest('input[type=range]');
@@ -646,7 +671,7 @@ enum DebuggerPage {
           return {};
         }
         if (a.type === 'mouseReleased') {
-          const pressed = down;
+          const pressed = down, node = hearer(found.node);
           const after = Object.assign({}, a, { buttons: 0 });
           down = null;
           if (dragging) {
@@ -654,11 +679,15 @@ enum DebuggerPage {
             if (target && takes) drag('drop', node, at, a); else if (target) drag('dragleave', target, at, a);
             drag('dragend', source, at, a);
             dragging = null;
+            letGo();
+            pressing = false;
             last = at;
             return {};
           }
           fire(node, 'pointerup', at, after, { button });
           if (!disabled(node)) fire(node, 'mouseup', at, after, { button, detail: count });
+          letGo();
+          pressing = false;
           if (sliding) { const slid = sliding; sliding = null; slid.dispatchEvent(new (view(slid).Event)('change', { bubbles: true })); }
           last = at;
           if (!pressed || pressed.button !== button) return {};
@@ -706,7 +735,9 @@ enum DebuggerPage {
         const at = { x: first.x - shift.x, y: first.y - shift.y }, name = { touchStart: 'touchstart', touchMove: 'touchmove', touchEnd: 'touchend', touchCancel: 'touchcancel' }[a.type] || fail('type: unknown touch event type');
         const ended = name === 'touchend' || name === 'touchcancel', how = { pointerType: 'touch', modifiers: a.modifiers, buttons: ended ? 0 : 1 };
         const pointer = { touchstart: 'pointerdown', touchmove: 'pointermove', touchend: 'pointerup', touchcancel: 'pointercancel' }[name];
-        fire(node, pointer, at, how, { button: name === 'touchmove' ? -1 : 0 });
+        if (name === 'touchstart') { lendCapture(w); pressing = true; }
+        fire(hearer(node), pointer, at, how, { button: name === 'touchmove' ? -1 : 0 });
+        if (ended) { letGo(); pressing = false; }
         let allowed = true;
         if (w.TouchEvent && w.Touch) {
           try {
