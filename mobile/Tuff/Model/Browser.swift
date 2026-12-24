@@ -209,7 +209,7 @@ final class Browser {
     func recordsHistory(of tab: WebTab) -> Bool { settings.saveHistory && !tab.isPrivate && !tab.isPreview }
 
     /// Behind the cards in the tab view.
-    var backdrop: UIColor { isIncognito ? UIColor(white: 0.075, alpha: 1) : hasOwnTabs ? PanelGlass.surround : space.backdrop }
+    var backdrop: UIColor { settings.trueBlack ? .black : isIncognito ? UIColor(white: 0.075, alpha: 1) : hasOwnTabs ? PanelGlass.surround : space.backdrop }
 
     /// Whose history and bookmarks are searched and listed: the showing space's, or on a phone the showing page's.
     var shownProfileID: UUID { hasOwnTabs ? selectedTab.map(profileID(of:)) ?? settings.profileID : space.profileID }

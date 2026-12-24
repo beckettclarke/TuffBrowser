@@ -29,7 +29,7 @@ extension Browser {
         switch backdrop {
         case .blank: .systemBackground
         case .color: PageColor.color(hex: settings.loadingColor) ?? .systemBackground
-        default: isIncognito ? .systemBackground : space.surface(strength: settings.tintStrength)
+        default: isIncognito ? .systemBackground : chrome
         }
     }
 }

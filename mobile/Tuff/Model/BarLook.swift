@@ -69,7 +69,14 @@ extension Browser {
     }
 
     /// The Solid style's bar, and what's around the page in a wide window.
-    var chrome: UIColor { isIncognito ? UIColor(white: 0.12, alpha: 1) : space.surface(strength: settings.tintStrength) }
+    var chrome: UIColor {
+        if isIncognito { return settings.trueBlack ? .black : UIColor(white: 0.12, alpha: 1) }
+        let surface = space.surface(strength: settings.tintStrength)
+        return settings.trueBlack ? UIColor { $0.userInterfaceStyle == .dark ? .black : surface.resolvedColor(with: $0) } : surface
+    }
+
+    /// Around the page behind the search, and a phone's cards.
+    var surround: UIColor { settings.trueBlack ? .black : PanelGlass.surround }
 
     /// Nil for the system's.
     var accent: UIColor? {

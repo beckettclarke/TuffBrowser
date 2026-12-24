@@ -104,13 +104,14 @@ private extension View {
 /// Around the page: what the narrow layout's bar is made of, but there's no page behind it to show through.
 private struct ChromeBackground: View {
     @Environment(Browser.self) private var browser
+    @Environment(\.colorScheme) private var scheme
     let look: BarLook
 
     var body: some View {
         let fill = look.fill ?? browser.chrome
         Color(fill)
             .overlay {
-                if look.fill == nil {
+                if look.fill == nil, !(browser.settings.trueBlack && scheme == .dark) {
                     LinearGradient(colors: [Color(look.wash).opacity(0), Color(look.wash).opacity(look.washStrength)], startPoint: .top, endPoint: .bottom)
                 }
             }

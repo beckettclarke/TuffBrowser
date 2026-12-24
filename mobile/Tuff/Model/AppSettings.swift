@@ -34,6 +34,8 @@ final class AppSettings {
         /// `Accent.standard`, `Accent.space` or a colour's hex.
         var accent = Accent.standard
         var barStyle = BarStyle.glass
+        /// Pure black in place of Tuff's near-blacks.
+        var trueBlack = false
         /// How much of the space's colour the bars have, of what Tuff gives them itself.
         var tintStrength = 1.0
         /// Of a wide window (an iPad's).

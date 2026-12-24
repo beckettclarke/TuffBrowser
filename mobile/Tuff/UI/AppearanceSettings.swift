@@ -8,7 +8,7 @@ struct AppearanceSettings: View {
 
     var body: some View {
         List {
-            Section("Theme") {
+            Section {
                 HStack(alignment: .top, spacing: 10) {
                     ForEach(Appearance.allCases) { choice in
                         PictureChoice(title: choice.title, selected: settings.appearance == choice, radius: 13) {
@@ -20,6 +20,9 @@ struct AppearanceSettings: View {
                     }
                 }
                 .choiceRow()
+                Toggle("True Black", isOn: $settings.trueBlack)
+            } header: { Text("Theme") } footer: {
+                Text("True Black makes solid bars in the dark theme, and what’s around your tabs, pure black.")
             }
             Section("Accent Colour") { AccentPicker(settings: settings) }
             Section {

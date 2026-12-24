@@ -269,7 +269,7 @@ final class BarPanelController: UIViewController {
         let plusFrame = plusFrame
         let barTop = plusFrame.midY - BarMetrics.height / 2
 
-        crop.place(in: view.bounds, top: statusBarHeight, cropped: face == .search, dimmed: isUp)
+        crop.place(in: view.bounds, top: statusBarHeight, cropped: face == .search, dimmed: isUp, surround: browser.surround)
         panel.layer.cornerRadius = isUp ? PanelGlass.radius : 0
         edge.frame = panel.bounds
         edge.layer.cornerRadius = panel.layer.cornerRadius
@@ -566,13 +566,13 @@ private final class PageCrop: UIView {
     override init(frame: CGRect) {
         super.init(frame: frame)
         layer.borderWidth = Self.border
-        layer.borderColor = PanelGlass.surround.cgColor
         layer.cornerCurve = .continuous
     }
 
     required init?(coder: NSCoder) { fatalError("not used") }
 
-    func place(in bounds: CGRect, top: CGFloat, cropped: Bool, dimmed: Bool) {
+    func place(in bounds: CGRect, top: CGFloat, cropped: Bool, dimmed: Bool, surround: UIColor) {
+        layer.borderColor = surround.cgColor
         let side: CGFloat = cropped ? 10 : 0
         let top = cropped ? top : 0
         let card = CGRect(x: side, y: top, width: bounds.width - 2 * side, height: bounds.height - top + 60)
