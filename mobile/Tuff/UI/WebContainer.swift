@@ -25,6 +25,8 @@ struct WebContainer: UIViewRepresentable {
         if webView.obscuredContentInsets != insets {
             webView.obscuredContentInsets = insets
             webView.scrollView.verticalScrollIndicatorInsets.bottom = obscuredBottom
+            // WebKit lets the page scroll this much further, but the scroll view takes it back without an inset of its own.
+            webView.scrollView.contentInset.bottom = obscuredBottom
         }
         webView.setMinimumViewportInset(UIEdgeInsets(top: 0, left: 0, bottom: minimumBottom, right: 0),
                                         maximumViewportInset: UIEdgeInsets(top: 0, left: 0, bottom: maximumBottom, right: 0))
