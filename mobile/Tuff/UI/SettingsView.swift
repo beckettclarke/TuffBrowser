@@ -24,6 +24,7 @@ enum SettingsPage: Hashable {
 struct SettingsView: View {
     @Environment(Browser.self) private var browser
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         let settings = browser.settings
@@ -32,13 +33,7 @@ struct SettingsView: View {
                 Section {
                     link(.sync, "Sync", "arrow.triangle.2.circlepath", .blue, value: Sync.isSignedIn ? "On" : "Off")
                 }
-                Section("Saved in Tuff") {
-                    link(.bookmarks(nil), "Bookmarks", "bookmark.fill", .orange)
-                    link(.history, "History", "clock.fill", .indigo)
-                    link(.downloads, "Downloads", "arrow.down", .blue)
-                    link(.passwords, "Passwords", "key.fill", .gray)
-                    link(.forms, "Addresses and Cards", "creditcard.fill", .green)
-                }
+                Section("Saved in Tuff") { saved }
                 Section("Browsing") {
                     link(.appearance, "Appearance", "paintbrush.fill", .pink)
                     link(.search, "Search", "magnifyingglass", .gray, value: settings.searchEngine == .custom ? "Custom" : settings.searchEngine.label)
@@ -66,6 +61,51 @@ struct SettingsView: View {
                 ToolbarItem(placement: .confirmationAction) { Button("Done", role: .confirm) { dismiss() } }
             }
         }
+    }
+
+    /// What Tuff keeps, as a row of squares; as rows when the text is too big for squares.
+    @ViewBuilder
+    private var saved: some View {
+        if typeSize.isAccessibilitySize {
+            link(.bookmarks(nil), "Bookmarks", "bookmark.fill", .orange)
+            link(.history, "History", "clock.fill", .indigo)
+            link(.downloads, "Downloads", "arrow.down", .blue)
+            link(.passwords, "Passwords", "key.fill", .gray)
+            link(.forms, "Addresses and Cards", "creditcard.fill", .green)
+        } else {
+            HStack(spacing: 8) {
+                tile(.bookmarks(nil), "Bookmarks", "bookmark.fill", .orange)
+                tile(.history, "History", "clock.fill", .indigo)
+                tile(.downloads, "Downloads", "arrow.down", .blue)
+                tile(.passwords, "Passwords", "key.fill", .gray)
+                tile(.forms, "Autofill", "creditcard.fill", .green, spoken: "Addresses and Cards")
+            }
+            .listRowInsets(EdgeInsets())
+            .listRowBackground(Color.clear)
+        }
+    }
+
+    /// A button, not a `NavigationLink`: a list row with several links in it opens them all.
+    private func tile(_ page: SettingsPage, _ title: String, _ symbol: String, _ color: Color, spoken: String? = nil) -> some View {
+        Button {
+            browser.settingsPath.append(page)
+        } label: {
+            VStack(spacing: 6) {
+                SettingsIcon(symbol: symbol, color: color)
+                Text(title)
+                    .font(.caption2.weight(.medium))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+            }
+            .padding(.horizontal, 2)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .aspectRatio(1, contentMode: .fit)
+            // As round as the list cuts the row's ends, so the outer squares match the others.
+            .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 26, style: .continuous))
+        }
+        .buttonStyle(PressScale(scale: 0.94))
+        .accessibilityLabel(spoken ?? title)
     }
 
     private func link(_ page: SettingsPage, _ title: String, _ symbol: String, _ color: Color, value: String? = nil) -> some View {
