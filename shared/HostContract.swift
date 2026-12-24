@@ -151,6 +151,8 @@ enum ExtensionEventHost {
     static func index(of tab: any WKWebExtensionTab) -> Int? { nil }
     /// The tab with this web view, as `index(of:)` has it.
     static func index(of webView: WKWebView) -> Int? { nil }
+    /// Whether it's the extension's side panel, which is in no tab.
+    static func isSidePanel(_ webView: WKWebView, of extensionID: String) -> Bool { false }
     /// The tab at one of those places, or the showing one for none.
     static func page(at index: Any?) throws -> ExtensionTargetPage { ExtensionTargetPage(addresses: []) }
     /// Whose bookmarks and reading list extensions see.

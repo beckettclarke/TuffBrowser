@@ -295,6 +295,23 @@ final class ExtensionTests: XCTestCase {
         XCTAssertEqual(answer, "page? yes")
     }
 
+    /// Messages from a page the extension names in `externally_connectable`.
+    func testPagesItNamesTalkToAnExtension() async throws {
+        let id = try await install(["manifest.json": """
+            { "manifest_version": 3, "name": "Reachable", "version": "1.0", "key": "reachable", "permissions": ["storage"],
+              "externally_connectable": { "matches": ["http://127.0.0.1/reach*"] }, "background": { "scripts": ["background.js"] } }
+            """, "background.js": "chrome.runtime.onMessageExternal.addListener((message, sender, reply) => reply(message + ' from ' + new URL(sender.url).pathname));"])
+        let tab = browser.newTab(url: server.url("/reach"))
+        show(tab)
+        try await wait { tab.webView.title == "Page" }
+        let answer = try await tab.webView.callAsyncJavaScript("return await chrome.runtime.sendMessage(id, 'hello')", arguments: ["id": id], contentWorld: .page) as? String
+        XCTAssertEqual(answer, "hello from /reach")
+        tab.load(server.url("/elsewhere"))
+        try await wait { tab.webView.url?.path() == "/elsewhere" && !tab.webView.isLoading }
+        let none = try await tab.webView.evaluateJavaScript("typeof chrome") as? String
+        XCTAssertEqual(none, "undefined")
+    }
+
     /// A rule with an expression WebKit refuses, as Tampermonkey's for scripts to install.
     func testRedirectsPages() async throws {
         let page = try await page(permissions: ["declarativeNetRequest"], hosts: ["http://127.0.0.1/*"])

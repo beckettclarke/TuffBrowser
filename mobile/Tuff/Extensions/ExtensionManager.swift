@@ -225,6 +225,7 @@ extension ExtensionManager {
             ExtensionEventPush.shared.extensionLoaded(record.id, context: context)
             ExtensionWorkerRecovery.shared.extensionLoaded(record.id, context: context)
             ExtensionTTS.shared.extensionLoaded(record.id, manifest: webExtension.manifest)
+            ExtensionExternalMessaging.shared.extensionLoaded(record.id, manifest: webExtension.manifest)
             ExtensionContentScripts.shared.extensionLoaded(record.id, manifest: webExtension.manifest, resources: resources)
             // It's what hears of a notification the user taps.
             if context.currentPermissions.contains(.init(rawValue: "notifications")) { _ = ExtensionNotifications.shared }
@@ -261,6 +262,7 @@ extension ExtensionManager {
         waitingBackgrounds.remove(id)
         ExtensionClickAccess.shared.extensionUnloaded(id)
         ExtensionContentScripts.shared.extensionUnloaded(id)
+        ExtensionExternalMessaging.shared.extensionUnloaded(id)
         ExtensionPageRedirects.shared.extensionUnloaded(id)
         ExtensionOffscreen.shared.extensionUnloaded(id)
         ExtensionEventPush.shared.extensionUnloaded(id)

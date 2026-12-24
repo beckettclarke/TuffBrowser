@@ -178,6 +178,7 @@ final class WebTab: Identifiable {
         observations = []
         view.stopLoading()
         ExtensionContentScripts.shared.pageGone(view)
+        ExtensionExternalMessaging.shared.pageGone(view)
         loadedWebView = nil
         awaitingFirstPaint = false
         passwordSuggestions = nil
@@ -683,6 +684,7 @@ private final class WebTabHandler: NSObject, WKNavigationDelegate, WKUIDelegate 
         goingElsewhere = false
         tab?.upgradingURL = nil
         ExtensionContentScripts.shared.pageGone(webView)
+        ExtensionExternalMessaging.shared.pageGone(webView)
         tab?.committed(webView)
     }
 

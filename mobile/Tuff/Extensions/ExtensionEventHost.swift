@@ -24,6 +24,8 @@ enum ExtensionEventHost {
         MainActor.assumeIsolated { ExtensionManager.shared.window.tabs.firstIndex { $0.loadedWebView === webView } }
     }
 
+    static func isSidePanel(_ webView: WKWebView, of extensionID: String) -> Bool { false }
+
     static func page(at index: Any?) throws -> ExtensionTargetPage {
         try MainActor.assumeIsolated {
             let tab = try ExtensionAPIBridge.shared.tab(index)

@@ -970,7 +970,7 @@ final class ExtensionContentScripts {
 
     // MARK: WebKit
 
-    private static func remove(_ scripts: [WKUserScript], from controller: WKUserContentController) {
+    static func remove(_ scripts: [WKUserScript], from controller: WKUserContentController) {
         guard !scripts.isEmpty else { return }
         #if os(macOS)
         // Private, but it has been in WebKit for years; without it a removed script stays in tabs that already

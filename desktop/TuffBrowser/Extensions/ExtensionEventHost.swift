@@ -38,7 +38,16 @@ enum ExtensionEventHost {
         return BrowserState.shared.allTabs.firstIndex { $0 === tab }
     }
 
-    static func index(of webView: WKWebView) -> Int? { BrowserState.shared.allTabs.firstIndex { $0.webView === webView } }
+    static func index(of webView: WKWebView) -> Int? {
+        let all = BrowserState.shared.allTabs
+        guard let index = all.firstIndex(where: { $0.webView === webView }), all[index].browser === BrowserState.shared,
+              all[index].browser?.isPrivate == false else { return nil }
+        return index
+    }
+    static func isSidePanel(_ webView: WKWebView, of extensionID: String) -> Bool {
+        guard let panel = SidePanelManager.shared.host else { return false }
+        return panel.extensionID == extensionID && panel.webView === webView
+    }
     static func page(at index: Any?) throws -> ExtensionTargetPage { ExtensionTargetPage(try ExtensionFind.tab(index)) }
 
     static var bookmarksProfileID: UUID? { BrowserState.shared.bookmarksProfileID }

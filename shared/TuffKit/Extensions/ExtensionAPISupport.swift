@@ -446,6 +446,51 @@ class ExtensionAPISupport {
         case ("declarativeNetRequest", "pageRedirects"):
             finish(ExtensionPageRedirects.shared.list(extensionID: context.uniqueIdentifier))
 
+        // Messages between extensions, and from pages an extension names
+        case ("__external", "reply"):
+            ExtensionExternalMessaging.shared.reply(
+                requestID: try Self.int(args["request"]), json: args["json"] as? String,
+                error: args["error"] as? String, extensionID: context.uniqueIdentifier)
+            finish(nil)
+        case ("__external", "portMessage"):
+            ExtensionExternalMessaging.shared.targetPortMessage(
+                portID: try Self.string(args["portId"]),
+                json: try Self.string(args["json"]),
+                extensionID: context.uniqueIdentifier)
+            finish(nil)
+        case ("__external", "portDisconnect"):
+            ExtensionExternalMessaging.shared.targetPortDisconnect(
+                portID: try Self.string(args["portId"]),
+                extensionID: context.uniqueIdentifier)
+            finish(nil)
+        case ("__external", "sendFromExtension"):
+            ExtensionExternalMessaging.shared.sendFromExtension(
+                targetID: try Self.string(args["id"]),
+                json: try Self.string(args["json"]),
+                senderContext: context,
+                senderURL: args["senderUrl"] as? String,
+                finish: finish,
+                fail: fail)
+        case ("__external", "connectFromExtension"):
+            try ExtensionExternalMessaging.shared.connectFromExtension(
+                targetID: try Self.string(args["id"]),
+                portID: try Self.string(args["portId"]),
+                name: args["name"] as? String ?? "",
+                senderContext: context,
+                senderURL: args["senderUrl"] as? String)
+            finish(nil)
+        case ("__external", "clientPortMessage"):
+            try ExtensionExternalMessaging.shared.clientPortMessage(
+                portID: try Self.string(args["portId"]),
+                json: try Self.string(args["json"]),
+                senderID: context.uniqueIdentifier)
+            finish(nil)
+        case ("__external", "clientPortDisconnect"):
+            ExtensionExternalMessaging.shared.clientPortDisconnect(
+                portID: try Self.string(args["portId"]),
+                senderID: context.uniqueIdentifier)
+            finish(nil)
+
         default:
             return false
         }

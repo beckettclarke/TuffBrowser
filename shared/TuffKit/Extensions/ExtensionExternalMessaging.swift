@@ -1,4 +1,3 @@
-import AppKit
 import WebKit
 
 /// `externally_connectable` and inter-extension messaging:
@@ -24,7 +23,6 @@ final class ExtensionExternalMessaging: NSObject, WKScriptMessageHandlerWithRepl
     static let clientPortMessageEvent = "runtime.__externalClientPortMessage"
     static let clientPortDisconnectEvent = "runtime.__externalClientPortDisconnect"
 
-    private static let removeSelector = NSSelectorFromString("_removeUserScript:")
     static let noReceiver = "Could not establish connection. Receiving end does not exist."
 
     enum PortEndpoint {
@@ -121,7 +119,7 @@ final class ExtensionExternalMessaging: NSObject, WKScriptMessageHandlerWithRepl
         script = include.isEmpty ? nil : ExtensionContentScripts.makeScript(
             source: Self.pageScript, time: .atDocumentStart, mainFrameOnly: false, include: include, exclude: [], world: .page)
         for controller in controllers.allObjects {
-            if let old, controller.responds(to: Self.removeSelector) { controller.perform(Self.removeSelector, with: old) }
+            if let old { ExtensionContentScripts.remove([old], from: controller) }
             if let script { controller.addUserScript(script) }
         }
     }
@@ -189,15 +187,9 @@ final class ExtensionExternalMessaging: NSObject, WKScriptMessageHandlerWithRepl
         let frame = message.frameInfo
         guard let url = frame.request.url, Self.sameOrigin(frame.securityOrigin, url),
               patterns.contains(where: { Self.matches($0, url) }) else { return nil }
-        let all = BrowserState.shared.allTabs
-        var index: Int?
-        if let found = all.firstIndex(where: { $0.webView === message.webView }) {
-            guard all[found].browser === BrowserState.shared, all[found].browser?.isPrivate == false else { return nil }
-            index = found
-        } else {
-            guard let panel = SidePanelManager.shared.host, panel.extensionID == targetID,
-                  panel.webView === message.webView else { return nil }
-        }
+        guard let webView = message.webView else { return nil }
+        let index = ExtensionEventHost.index(of: webView)
+        guard index != nil || ExtensionEventHost.isSidePanel(webView, of: targetID) else { return nil }
         let origin = Self.origin(of: url)
         return (index, ["url": url.absoluteString, "origin": origin, "frameId": frame.isMainFrame ? 0 : 1])
     }
