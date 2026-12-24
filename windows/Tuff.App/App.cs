@@ -25,6 +25,7 @@ public sealed partial class App : Application, IXamlMetadataProvider
     public static Blocker Blocker { get; } = new();
     public static Shield Shield { get; } = new();
     public static Extensions Extensions { get; } = new();
+    public static ExtensionHost ExtensionHost { get; } = new();
     public static Sites Sites { get; } = new();
     public static SiteMods SiteMods { get; } = new();
     public static LinkRoutes LinkRoutes { get; } = new();
@@ -97,6 +98,7 @@ public sealed partial class App : Application, IXamlMetadataProvider
         Engine.Lost += Shield.Reset;
         Engine.Lost += Extensions.Reset;
         Downloads = new Downloads();
+        Downloads.Changed += ExtensionHost.DownloadsChanged;
         MainBrowser = new Browser(() => Settings.Current);
         s_session = new SessionKeeper(MainBrowser);
         s_session.Restore();
@@ -231,6 +233,7 @@ public sealed partial class App : Application, IXamlMetadataProvider
     {
         string Text(string key) => data[key]?.GetValue<string>() ?? "";
         var window = ActiveWindow ?? Windows.FirstOrDefault();
+        ExtensionHost.CoreSays(name, data);
         switch (name)
         {
             case "sidebar.apply": s_session.Apply(data); break;

@@ -25,18 +25,45 @@ chrome.runtime.onMessage.addListener((message, sender) => {
   }));
 });
 
-// Extensions ask which tab the user is on, through what Tuff adds to them (`ExtensionLayer`). Only other extensions can: no site can
-// send this page anything.
-let current;
+// What other extensions ask of Tuff, through what Tuff adds to them (layer.js). Only extensions can: no site can send this page
+// anything. The app knows tabs by their target, so ids are turned into targets on the way there, and back on the way out.
+let last = 0;
+const asked = new Map();
 chrome.runtime.onMessageExternal.addListener((message, sender, reply) => {
-  if (message !== 'current tab' || current === undefined) return;
-  if (current === null) { reply(-1); return; }
-  tabOf(current).then(reply, () => reply(-1));
+  if (typeof message?.tuff !== 'string' || !sender.id) return;
+  (async () => {
+    const ids = {};
+    const find = async value => {
+      if (Number.isInteger(value) && value > 1000) { const target = await targetOf(value); if (target) ids[value] = target; }
+      else if (value && typeof value === 'object') for (const key in value) await find(value[key]);
+    };
+    if (message.tuff !== 'history.search' && message.tuff !== 'history.deleteRange') await find(message.args);
+    const call = ++last;
+    const answer = await new Promise(done => { asked.set(call, done); app.postMessage({ extension: sender.id, call, name: message.tuff, args: message.args ?? [], ids }); });
+    reply(answer.error ? { error: answer.error } : { value: await fill(answer.value) ?? null });
+  })().catch(error => reply({ error: String(error?.message ?? error) }));
   return true;
 });
+// {$id: target} is that tab's id, or null; {$new: target} that of one still opening; {$tab: target, …} the whole tab, with what Tuff says of it.
+async function fill(value) {
+  if (Array.isArray(value)) return await Promise.all(value.map(fill));
+  if (!value || typeof value !== 'object') return value;
+  if ('$id' in value) return await tabOf(value.$id).catch(() => null);
+  if ('$new' in value) {
+    for (let i = 0; i < 40; i++) { const id = await tabOf(value.$new).catch(() => null); if (id !== null) return id; await new Promise(done => setTimeout(done, 100)); }
+    throw new Error('The tab didn’t open.');
+  }
+  if ('$tab' in value) { const { $tab, ...rest } = value; return { ...await chrome.tabs.get(await tabOf($tab)), ...rest }; }
+  return Object.fromEntries(await Promise.all(Object.entries(value).map(async ([key, inner]) => [key, await fill(inner)])));
+}
 
 const calls = {
-  async current({ target }) { current = target ?? null; return true; },
+  // Tuff's answer to an extension, and what an extension listens for. The message wakes its worker.
+  async answer({ call, value, error }) { asked.get(call)?.({ value, error }); asked.delete(call); return true; },
+  async tell({ id, name, list, suggest }) {
+    await chrome.runtime.sendMessage(id, { tuff: name, args: await fill(list), suggest: suggest ?? undefined }).catch(() => {});
+    return true;
+  },
   // Something in a page's scripts: `document` is the one that asked, so a page that has moved on gets nothing.
   async page({ target, document, origin, on, call, arguments: list }) {
     const tab = await tabOf(target);
@@ -47,8 +74,6 @@ const calls = {
     const frames = await chrome.webNavigation.getAllFrames({ tabId: await tabOf(target) }) ?? [];
     return frames.map(frame => ({ frame: frame.frameId, document: frame.documentId, url: frame.url }));
   },
-  // The tab as extensions know it, for a click on another extension's button.
-  async tab({ target }) { return await chrome.tabs.get(await tabOf(target)); },
   // How many requests the ad blocker stopped there. Only it's told.
   async blocked({ target, blocker }) { return String(await chrome.runtime.sendMessage(blocker, { what: 'blocked count', tab: await tabOf(target) }) ?? ''); },
   async zoom({ target, factor }) {

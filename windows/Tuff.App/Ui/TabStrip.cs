@@ -23,6 +23,7 @@ public sealed partial class TabStrip : Grid
     private readonly Icon _spaceIcon;
     private readonly TextBlock _spaceName;
     private readonly UrlPill _url;
+    public FrameworkElement Address => _url;
     private readonly StackPanel _bookmarks = new() { Orientation = Orientation.Horizontal, Spacing = 2 };
     private readonly Border _bookmarksBar;
     private readonly Dictionary<Guid, StripTab> _items = [];

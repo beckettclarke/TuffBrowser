@@ -35,6 +35,9 @@ public sealed partial class MainWindow : Window
     private readonly TabStrip _tabs;
     private readonly CommandBar _bar;
     private readonly Toasts _toasts;
+    public SidePanel Panel { get; }
+    /// <summary>What a card about the page hangs from when nothing of its own was clicked.</summary>
+    public FrameworkElement AddressAnchor => IsHorizontal ? _tabs.Address : Browser.SidebarVisible ? _sidebar.Address : _strip;
     private readonly PlainButton _stripTitle;
     private readonly SiteIcon _stripIcon;
     private readonly TextBlock _stripText;
@@ -57,6 +60,8 @@ public sealed partial class MainWindow : Window
         _tabs = new TabStrip(this);
         _bar = new CommandBar(this);
         _toasts = new Toasts(Theme);
+        Panel = new SidePanel(this);
+        Panel.Changed += PlacePanel;
 
         _stripIcon = new SiteIcon(Theme, 13);
         _stripText = Views.Text("", 12, Theme.Ink(0.6));
@@ -71,7 +76,7 @@ public sealed partial class MainWindow : Window
         MakeHeader();
         _content.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         _content.RowDefinitions.Add(new RowDefinition());
-        var area = new Grid { Children = { _empty, _pages } };
+        var area = new Grid { Children = { _empty, _pages, Panel.Card } };
         Grid.SetRow(area, 1);
         Grid.SetRowSpan(_topEdge, 2);
         _content.Children.Add(area);
@@ -110,7 +115,7 @@ public sealed partial class MainWindow : Window
         {
             if (e.WindowActivationState == WindowActivationState.Deactivated) return;
             App.ActiveWindow = this;
-            App.Shield.Front(this);
+            App.ExtensionHost.Look();
             App.Core.Tell("app.active", new() { ["on"] = true });
         };
         Closed += (_, _) => WindowClosed();
@@ -316,6 +321,8 @@ public sealed partial class MainWindow : Window
             _sidebar.Refresh();
             _tabs.Refresh();
             ShowPages();
+            App.ExtensionHost.Look();
+            App.Extensions.Look();
         });
     }
 
@@ -342,7 +349,7 @@ public sealed partial class MainWindow : Window
         FloatVideo(previous);
         SelectedPage?.ReadHeader();
         Refresh();
-        if (App.ActiveWindow == this) App.Shield.Front(this);
+        Panel.Follow();
         // A page that opened by itself (a link from another program) isn't left under the bar.
         if (_bar.Visibility == Visibility.Visible && Browser.SelectedTab is { IsBlank: false }) _bar.Close();
         else if (_bar.Visibility != Visibility.Visible) FocusPage();
@@ -372,7 +379,17 @@ public sealed partial class MainWindow : Window
         var theme = Look;
         _pages.Show(pages, pages.Count > 1 && split is not null ? split.Weights : [1], _fullScreen is not null || theme.Style == BackgroundStyle.Seamless ? 0 : theme.CardRadius);
         foreach (var page in pages) page.Card.IsOutlined = pages.Count > 1 && page.Tab == Browser.SelectedTab;
+        Panel.Radius = theme.Style == BackgroundStyle.Seamless ? 0 : theme.CardRadius;
+        PlacePanel();
         _empty.Visibility = pages.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    /// <summary>The pages make room for an extension's panel.</summary>
+    private void PlacePanel()
+    {
+        Panel.Card.Opacity = _fullScreen is null ? 1 : 0;
+        var room = new Thickness(0, 0, Panel.IsShown && _fullScreen is null ? Panel.Card.Width + 8 : 0, 0);
+        if (_pages.Margin != room) _pages.Margin = _empty.Margin = room;
     }
 
     /// <summary>Gives a tab its web view.</summary>
@@ -551,6 +568,8 @@ public sealed partial class MainWindow : Window
         App.Windows.Remove(this);
         App.WindowClosing(Browser);
         App.Shield.WindowClosing(this);
+        App.Extensions.WindowClosing(this);
+        App.ExtensionHost.Look();
         App.Downloads.Began -= DownloadBegan;
         Browser.Changed -= Refresh;
         Browser.SelectionChanged -= Selected;

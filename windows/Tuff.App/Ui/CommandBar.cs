@@ -22,6 +22,8 @@ public sealed partial class CommandBar : Grid
     private IReadOnlyList<Suggestion> _items = [];
     private Suggestions? _found;
     private string? _bang;
+    /// <summary>The extension whose keyword was typed: the rest is for it.</summary>
+    private ExtensionRecord? _extension;
     private int _selected, _asked;
     private bool _changing, _deleting;
     private string _typed = "";
@@ -61,7 +63,7 @@ public sealed partial class CommandBar : Grid
         // The same shortcut again closes it.
         if (isOpen && mode == _barMode) { Close(); return; }
         _barMode = mode;
-        _bang = null;
+        (_bang, _extension) = (null, null);
         _chip.Visibility = Visibility.Collapsed;
         _mode.Text = mode switch { BarMode.NewTab => "New Tab", BarMode.SplitTab => "Split View", _ => "Current Tab" };
         SetText(mode == BarMode.EditCurrent ? _browser.SelectedTab?.Url ?? "" : "");
@@ -86,12 +88,33 @@ public sealed partial class CommandBar : Grid
     public void Close()
     {
         if (Visibility == Visibility.Collapsed) return;
+        LeaveExtension();
         Visibility = Visibility.Collapsed;
         _asked++;
         _list.Children.Clear();
         _items = [];
         _window.DragAreaChanged();
         _window.FocusPage();
+    }
+
+    private void LeaveExtension()
+    {
+        if (_extension is { } left) App.ExtensionHost.Tell(_window, left, "omnibox.onInputCancelled");
+        _extension = null;
+    }
+
+    /// <summary>What an extension suggests for the words after its keyword; what was typed comes first.</summary>
+    private void TypedForExtension(ExtensionRecord record, string text)
+    {
+        var name = record.Name;
+        var first = new Suggestion(SuggestionKind.Extension, "keyword:", text.Length == 0 ? name : text, App.ExtensionHost.Suggestion(_window, record)?.Replace("%s", text) ?? (text.Length == 0 ? "" : name), "puzzlepiece.extension") { Value = text };
+        Show([first]);
+        var ticket = _asked;
+        App.ExtensionHost.Typed(_window, record, text, found =>
+        {
+            if (ticket != _asked || _extension != record) return;
+            Show([first, .. found.Take(7).Select(f => new Suggestion(SuggestionKind.Extension, "keyword:" + f.Content, f.Description, f.Description == f.Content ? "" : f.Content, "puzzlepiece.extension") { Value = f.Content })], keepSelected: true);
+        });
     }
 
     private void SetText(string text)
@@ -108,6 +131,15 @@ public sealed partial class CommandBar : Grid
         // Completing over a deletion would put back what was just taken out.
         _deleting = !isOpening && text.Length < _typed.Length;
         _typed = text;
+        if (_extension is null && _bang is null && !isOpening && _barMode != BarMode.SplitTab && App.ExtensionHost.Keyword(_window, text) is { } match)
+        {
+            _extension = match.Record;
+            _chipText.Text = match.Record.Name;
+            _chip.Visibility = Visibility.Visible;
+            SetText(text = match.Text);
+            App.ExtensionHost.Tell(_window, match.Record, "omnibox.onInputStarted");
+        }
+        if (_extension is { } extension) { TypedForExtension(extension, text); return; }
         var settings = App.Settings.Current;
         // The page's own address was only put there to be changed: nothing has been typed yet.
         var query = isOpening && _barMode == BarMode.EditCurrent ? "" : text;
@@ -219,8 +251,9 @@ public sealed partial class CommandBar : Grid
                 break;
             case VirtualKey.Enter: e.Handled = true; Accept(Views.IsCtrlDown); break;
             case VirtualKey.Escape: e.Handled = true; Close(); break;
-            case VirtualKey.Back when _bang is not null && _field.SelectionStart == 0 && _field.SelectionLength == 0:
+            case VirtualKey.Back when (_bang is not null || _extension is not null) && _field.SelectionStart == 0 && _field.SelectionLength == 0:
                 _bang = null;
+                LeaveExtension();
                 _chip.Visibility = Visibility.Collapsed;
                 e.Handled = true;
                 _ = Typed();
@@ -232,6 +265,14 @@ public sealed partial class CommandBar : Grid
     private async void Accept(bool behind)
     {
         var (mode, text) = (_barMode, _field.Text.Trim());
+        if (_extension is { } extension)
+        {
+            var chosen = _selected > 0 ? _items.ElementAtOrDefault(_selected)?.Value ?? text : _field.Text;
+            _extension = null;
+            Close();
+            App.ExtensionHost.Tell(_window, extension, "omnibox.onInputEntered", chosen, behind ? "newBackgroundTab" : mode == BarMode.NewTab ? "newForegroundTab" : "currentTab");
+            return;
+        }
         // Enter can beat the answer for the last letters typed: then what was typed counts, not an old row.
         var item = _found is { } found && (_selected > 0 || found.Query == _typed.Trim() || _bang is not null || mode == BarMode.EditCurrent && _typed == _browser.SelectedTab?.Url && _selected > 0) ? _items.ElementAtOrDefault(_selected) : null;
         if (item is null && text.Length == 0) return;

@@ -8,4 +8,8 @@
     <IsAotCompatible>true</IsAotCompatible>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
   </PropertyGroup>
+  <ItemGroup>
+    <!-- What goes into every extension (ExtensionLayer). -->
+    <EmbeddedResource Include="Layer\*.js" LogicalName="%(Filename)%(Extension)" />
+  </ItemGroup>
 </Project>

@@ -62,7 +62,7 @@ public sealed class ExtensionTests : IDisposable
         var (data, id) = Sign(Zip(
             ("manifest.json", "\uFEFF" + """
             { // a note
-              "name": "__MSG_appName__", "version": "2026.1", "version_name": "1.2", "default_locale": "en", "update_url": "https://x.example",
+              "manifest_version": 3, "name": "__MSG_appName__", "version": "2026.1", "version_name": "1.2", "default_locale": "en", "update_url": "https://x.example",
               "background": { "service_worker": "js/back.js", "type": "module" }, "icons": { "16": "i16.png", "128": "/i128.png" }, "options_ui": { "page": "o.html" }, }
             """),
             ("_metadata/verified_contents.json", "[]"), ("js/back.js", "1"), ("_locales/en/messages.json", """{"APPNAME":{"message":"Näme"}}""")));
@@ -72,7 +72,8 @@ public sealed class ExtensionTests : IDisposable
         Assert.Null(manifest.Json["update_url"]);
         Assert.Equal("js/tuff-worker.js", manifest.Json["background"]!["service_worker"]!.ToString());
         Assert.Equal("import './tuff-layer.js';\nimport \"./back.js\";\n", File.ReadAllText(At("a/js/tuff-worker.js")));
-        Assert.True(File.Exists(At("a/tuff.html")) && File.Exists(At("a/js/tuff-layer.js")));
+        Assert.True(File.Exists(At("a/tuff-layer.js")) && File.Exists(At("a/js/tuff-layer.js")));
+        Assert.False(ExtensionLayer.Renew(At("a")));
         Assert.False(Directory.Exists(At("a/_metadata")));
     }
 
@@ -116,6 +117,88 @@ public sealed class ExtensionTests : IDisposable
         Assert.Null(ExtensionStores.Newer("""<updatecheck status="noupdate"/>""", "2.0"));
         Assert.Contains("x=id%3D" + id, ExtensionStores.Download(ExtensionSource.Chrome, id, "150.0.0.0", false));
     }
+
+    private JsonObject Manifest(string name, string json, params (string, string)[] files)
+    {
+        ExtensionPackage.Local(Zip([("manifest.json", json), .. files])).Unpack(At(name));
+        return (JsonObject)JsonNode.Parse(File.ReadAllText(At(name + "/manifest.json")))!;
+    }
+
+    [Fact]
+    public void OneForManifestV2IsMadeToRun()
+    {
+        var m = Manifest("old", """
+            {"manifest_version":2,"name":"Old","version":"1","permissions":["storage","menus","webRequest","webRequestBlocking","https://a.example/*"],
+             "background":{"scripts":["a.js","b.js"]},"browser_action":{"default_popup":"p.html","default_icon":"i.svg"},"icons":{"48":"i.svg"},
+             "content_scripts":[{"matches":["https://a.example/*"],"js":["c.js"]}],"web_accessible_resources":["x.png"],"applications":{"gecko":{"id":"x@y"}},
+             "commands":{"_execute_browser_action":{"suggested_key":{"default":"Alt+Shift+O"}}}}
+            """, ("a.js", ""), ("b.js", ""), ("p.html", "<!doctype html><html><head></head></html>"));
+        Assert.Equal("3", m["manifest_version"]!.ToString());
+        Assert.Equal(["storage", "contextMenus", "webRequest", "scripting"], m["permissions"]!.AsArray().Select(p => p!.ToString()));
+        Assert.Equal("https://a.example/*", m["host_permissions"]![0]!.ToString());
+        Assert.Null(m["background"]);
+        Assert.Null(m["icons"]);
+        Assert.Equal("tuff-compat.js", m["content_scripts"]![0]!["js"]![0]!.ToString());
+        Assert.Contains("src=\"/b.js\"", File.ReadAllText(At("old/tuff-background.html")));
+        Assert.Contains("tuff-compat.js", File.ReadAllText(At("old/p.html")));
+        var read = new ExtensionManifest(At("old"));
+        Assert.True(ExtensionConversion.Blocks(read));
+        Assert.Equal(("i.svg", "tuff-background.html"), (read.Icon, read.Background));
+        Assert.Equal(("_execute_action", "Alt+Shift+O"), (read.Commands()[0].Name, read.Commands()[0].Keys));
+    }
+
+    [Fact]
+    public void AccessIsWhatTheUserAllows()
+    {
+        var original = (JsonObject)JsonNode.Parse("""
+            {"permissions":["tabs","storage"],"optional_permissions":["history"],"host_permissions":["*://*/*"],"content_scripts":[{"matches":["<all_urls>"],"js":["c.js"]},{"matches":["https://b.example/*"],"js":["d.js"]}]}
+            """)!;
+        static string[] List(JsonNode? list) => [.. (list as JsonArray ?? []).Select(v => v!.ToString())];
+        var record = new ExtensionRecord();
+        Assert.Equal(original.ToJsonString(), ExtensionLayer.Limited(original, record, []).ToJsonString());
+        (record.DeniedPermissions, record.MorePermissions) = (["tabs"], ["history", "debugger"]);
+        var limited = ExtensionLayer.Limited(original, record, []);
+        Assert.Equal(["storage", "history"], List(limited["permissions"]));
+        record.SiteAccess = SiteAccess.Specific;
+        record.AllowedSites = ["*://a.example/*"];
+        limited = ExtensionLayer.Limited(original, record, []);
+        Assert.Equal(["*://a.example/*"], List(limited["host_permissions"]));
+        Assert.Equal(["*://a.example/*"], List(Assert.Single(limited["content_scripts"]!.AsArray())!["matches"]));
+        record.SiteAccess = SiteAccess.OnClick;
+        limited = ExtensionLayer.Limited(original, record, []);
+        Assert.Null(limited["host_permissions"]);
+        Assert.Null(limited["content_scripts"]);
+        Assert.Equal(["*://b.example/*"], List(ExtensionLayer.Limited(original, record, ["*://b.example/*"])["host_permissions"]));
+        record.SiteAccess = SiteAccess.None;
+        Assert.Null(ExtensionLayer.Limited(original, record, ["*://b.example/*"])["host_permissions"]);
+    }
+
+    [Theory]
+    [InlineData("<all_urls>", "https://a.example/x", true), InlineData("*://*.a.example/*", "http://a.example/", true), InlineData("*://*.a.example/*", "https://b.a.example/x?y", true)]
+    [InlineData("*://*.a.example/*", "https://nota.example/", false), InlineData("https://a.example/x*", "https://a.example/y", false), InlineData("https://a.example/*", "http://a.example/", false), InlineData("<all_urls>", "chrome://x/", false)]
+    public void PatternsMatch(string pattern, string url, bool does) => Assert.Equal(does, MatchPattern.Parse(pattern)!.Matches(url));
+
+    [Fact]
+    public void PatternsFromWhatsTyped()
+    {
+        Assert.Equal("*://a.example/*", MatchPattern.ForSite("a.example"));
+        Assert.Equal("*://a.example/*", MatchPattern.ForSite("https://a.example/some/page"));
+        Assert.Equal("*://*.a.example/*", MatchPattern.ForSite("*.a.example"));
+        Assert.Null(MatchPattern.ForSite("not a site"));
+        Assert.Null(MatchPattern.Parse("https://*foo/*x"));
+        Assert.Null(MatchPattern.Parse("*://*.a.example/*")!.And(MatchPattern.Parse("*://b.example/*")!));
+        Assert.Equal("https://b.a.example/*", MatchPattern.Parse("*://*.a.example/*")!.And(MatchPattern.Parse("https://b.a.example/*")!)!.ToString());
+    }
+
+    [Fact]
+    public void FirefoxsStoreIsKnownByName()
+    {
+        Assert.Equal((ExtensionSource.Firefox, "ublock-origin"), ExtensionStores.Find("https://addons.mozilla.org/en-US/firefox/addon/ublock-origin/?utm=x"));
+        Assert.Null(ExtensionStores.Find("https://addons.mozilla.org/en-US/firefox/extensions/"));
+    }
+
+    [Theory, InlineData("Ctrl+Shift+Comma", "Ctrl+Shift+,"), InlineData("Command+Shift+Y", "Ctrl+Shift+Y"), InlineData("Ctrl+Alt+Y", ""), InlineData("MediaPlayPause", ""), InlineData("F8", "F8"), InlineData(null, "")]
+    public void KeysAreTuffs(string? theirs, string ours) => Assert.Equal(ours, ExtensionManifest.Keys(theirs));
 
     [Fact]
     public void RecordsReadBack()

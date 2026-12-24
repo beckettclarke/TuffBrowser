@@ -4,14 +4,14 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.Web.WebView2.Core;
 using Tuff.Model;
-using Windows.Foundation;
 
 namespace Tuff;
 
-/// <summary>What a click on an extension's button does. WebView2 has no toolbar, so Tuff asks the extension (through its own page in
-/// it, `ExtensionLayer.Page`) what the button should do, then shows its popup on a card or passes the click to its worker.</summary>
+/// <summary>What a click on an extension's button does. WebView2 has no toolbar, so Tuff shows the popup on a card of its own, opens the side panel,
+/// or passes the click to the extension's worker.</summary>
 public sealed class ExtensionPopup
 {
+    private static ExtensionPopup? s_open;
     private readonly MainWindow _window;
     private readonly ExtensionRecord _record;
     private readonly WebView2 _view = new() { Width = 360, Height = 200 };
@@ -21,9 +21,21 @@ public sealed class ExtensionPopup
 
     private ExtensionPopup(MainWindow window, ExtensionRecord record) => (_window, _record) = (window, record);
 
-    public static async void Click(MainWindow window, ExtensionRecord record, FrameworkElement at)
+    public static bool IsOpen(ExtensionRecord record) => s_open?._record == record;
+
+    /// <param name="at">Its button. Without one (a shortcut) it's by the address.</param>
+    public static async void Click(MainWindow window, ExtensionRecord record, FrameworkElement? at)
     {
-        try { await new ExtensionPopup(window, record).Open(at); }
+        try
+        {
+            var host = App.ExtensionHost;
+            if (host.OpensPanel(window, record)) { window.Panel.Toggle(record); return; }
+            if (!App.Extensions.ManifestOf(record).HasButton) { window.Toast("puzzlepiece.extension", $"{record.Name} has no button. It works by itself."); return; }
+            if (!host.Look(window, record).IsEnabled) { window.Toast("puzzlepiece.extension", $"{record.Name} has nothing to do on this page"); return; }
+            await App.Extensions.Clicked(record, window);
+            if (host.PopupUrl(window, record) is { } popup) await new ExtensionPopup(window, record).Open(popup, at is { XamlRoot: not null, ActualWidth: > 0 } ? at : window.AddressAnchor);
+            else host.Tell(window, record, "action.onClicked", host.TabFor(window));
+        }
         catch (Exception e)
         {
             Log.Write($"Extensions: {record.Name}’s button: {e.Message}");
@@ -31,64 +43,50 @@ public sealed class ExtensionPopup
         }
     }
 
-    private async Task Open(FrameworkElement at)
+    /// <summary>For a page of an extension's that isn't in a tab: a popup or a side panel.</summary>
+    public static void Prepare(MainWindow window, CoreWebView2 core, ExtensionRecord record, Action? left = null)
     {
-        var page = _window.SelectedPage;
-        var environment = await App.Engine.Environment;
-        // The tab as extensions know it. On Tuff's own pages there's none.
-        var tab = page is { IsInternal: false } ? await App.Shield.Ask(page, "tab", []) as JsonObject : null;
-        var id = tab?["id"]?.GetValue<int>() ?? -1;
+        var settings = core.Settings;
+        (settings.AreBrowserAcceleratorKeysEnabled, settings.IsStatusBarEnabled, settings.AreDefaultScriptDialogsEnabled, settings.IsZoomControlEnabled) = (false, false, false, false);
+        (settings.IsPasswordAutosaveEnabled, settings.IsGeneralAutofillEnabled, settings.AreDevToolsEnabled) = (false, false, App.Settings.Current.Advanced.WebInspector);
+        core.NewWindowRequested += (_, e) =>
+        {
+            e.Handled = true;
+            left?.Invoke();
+            if (Uri.TryCreate(e.Uri, UriKind.Absolute, out var uri) && (Addresses.IsWebPage(e.Uri) || uri.Scheme == "chrome-extension" && uri.Host == record.Id)) window.Browser.NewTab(e.Uri);
+        };
+        core.ScriptDialogOpening += async (_, e) => await PageDialogs.Script(window, record.Name, null, e);
+    }
 
+    private async Task Open(string popup, FrameworkElement at)
+    {
+        s_open?._close();
+        var environment = await App.Engine.Environment;
         _card = _window.ShowPopup(_view, at, Closed, out _close);
+        s_open = this;
+        _window.Browser.SelectionChanged += Left;
         await _view.EnsureCoreWebView2Async(environment, Engine.Options(environment, _window.Browser.CurrentProfile));
         if (_closed) return;
         var core = _view.CoreWebView2;
-        var settings = core.Settings;
-        (settings.AreBrowserAcceleratorKeysEnabled, settings.IsStatusBarEnabled, settings.AreDefaultScriptDialogsEnabled, settings.IsZoomControlEnabled) = (false, false, false, false);
-        (settings.IsPasswordAutosaveEnabled, settings.IsGeneralAutofillEnabled) = (false, false);
+        Prepare(_window, core, _record, () => _close());
         core.WindowCloseRequested += (_, _) => _close();
-        core.NewWindowRequested += (_, e) => { e.Handled = true; Leave(e.Uri); };
-        core.ScriptDialogOpening += async (_, e) => await PageDialogs.Script(_window, _record.Name, null, e);
         core.WebMessageReceived += (_, e) => Heard(e.WebMessageAsJson);
         core.ProcessFailed += (_, _) => App.OnUi(() => _close());
-
-        var root = $"chrome-extension://{_record.Id}/";
-        if (!await Go(core, root + ExtensionLayer.Page)) throw new InvalidOperationException("its page didn’t open");
-        var button = await Ask(core, $$"""
-            (async tab => {
-              const about = tab < 0 ? {} : { tabId: tab }, action = chrome.action;
-              return action ? { popup: await action.getPopup(about), on: await action.isEnabled(tab < 0 ? undefined : tab) } : null;
-            })({{id}})
-            """) as JsonObject;
-        if (button is null || button["on"]?.GetValue<bool>() == false)
-        {
-            _close();
-            _window.Toast("puzzlepiece.extension", button is null ? $"{_record.Name} has no button. It works by itself." : $"{_record.Name} has nothing to do on this page");
-            return;
-        }
-        if (button["popup"]?.GetValue<string>() is { Length: > 0 } popup && popup.StartsWith(root, StringComparison.Ordinal))
-        {
-            await core.AddScriptToExecuteOnDocumentCreatedAsync(Script(id));
-            if (!_closed && !await Go(core, popup)) throw new InvalidOperationException("its popup didn’t open");
-            // One that never says how big it is.
-            await Task.Delay(600);
-            if (!_closed) Show();
-            return;
-        }
-        await Ask(core, $$"""
-            (async tab => {
-              const worker = (await navigator.serviceWorker.getRegistration())?.active;
-              worker?.postMessage({ tuff: 'click', tab });
-              await new Promise(done => setTimeout(done, 300));
-              return !!worker;
-            })({{(tab ?? new JsonObject()).ToJsonString()}})
-            """);
-        _close();
+        await core.AddScriptToExecuteOnDocumentCreatedAsync(Script);
+        if (!_closed && !await Go(core, popup) && !_closed) { _close(); throw new InvalidOperationException("its popup didn’t open"); }
+        // One that never says how big it is.
+        await Task.Delay(600);
+        if (!_closed) Show();
     }
+
+    /// <summary>Another tab came to the front, which the popup may have opened itself.</summary>
+    private void Left(Tab? previous) { if (_window.Browser.SelectedTab != previous) _close(); }
 
     private void Closed()
     {
         _closed = true;
+        if (s_open == this) s_open = null;
+        _window.Browser.SelectionChanged -= Left;
         try { _view.Close(); } catch (Exception e) { Log.Write($"Extensions: closing a popup: {e.Message}"); }
     }
 
@@ -98,12 +96,6 @@ public sealed class ExtensionPopup
         _card.Opacity = 1;
         _card.IsHitTestVisible = true;
         _view.Focus(FocusState.Programmatic);
-    }
-
-    private void Leave(string url)
-    {
-        _close();
-        if (Uri.TryCreate(url, UriKind.Absolute, out var uri) && (Addresses.IsWebPage(url) || uri.Scheme == "chrome-extension" && uri.Host == _record.Id)) _window.Browser.NewTab(url);
     }
 
     private void Heard(string json)
@@ -118,7 +110,6 @@ public sealed class ExtensionPopup
                     _view.Height = Math.Clamp(message["height"]!.GetValue<double>(), 25, 600);
                     Show();
                     break;
-                case "open": Leave(message["url"]!.GetValue<string>()); break;
                 case "close": _close(); break;
             }
         }
@@ -132,49 +123,15 @@ public sealed class ExtensionPopup
         core.NavigationCompleted += Completed;
         core.Navigate(url);
         await Task.WhenAny(done.Task, Task.Delay(8000));
-        core.NavigationCompleted -= Completed;
+        try { core.NavigationCompleted -= Completed; } catch (Exception e) when (e is InvalidOperationException or System.Runtime.InteropServices.COMException) { }
         return done.Task is { IsCompletedSuccessfully: true, Result: true };
     }
 
-    private static async Task<JsonNode?> Ask(CoreWebView2 core, string script)
-    {
-        var answer = Engine.Devtools(core, "Runtime.evaluate", new JsonObject { ["expression"] = script, ["awaitPromise"] = true, ["returnByValue"] = true, ["userGesture"] = true }.ToJsonString());
-        if (await Task.WhenAny(answer, Task.Delay(8000)) != answer) return null;
-        var result = JsonNode.Parse(await answer);
-        if (result?["exceptionDetails"] is { } error) Log.Write($"Extensions: {error.ToJsonString()}");
-        return result?["result"]?["value"];
-    }
-
-    /// <summary>To the browser a popup in a web view of ours is a tab, and the tab in front. This makes "the current tab" the page
-    /// the user is on, opens what it opens in Tuff, and says how big the popup is.</summary>
-    private static string Script(int tab) => $$"""
-        (current => {
+    /// <summary>Says how big the popup is, and closes it with Escape.</summary>
+    private const string Script = """
+        (() => {
           if (window !== top || location.protocol !== 'chrome-extension:' || !globalThis.chrome?.webview) return;
           const post = chrome.webview.postMessage.bind(chrome.webview);
-          const answer = (promise, back) => { if (typeof back !== 'function') return promise; promise.then(back, () => back()); };
-          const put = (on, name, value) => { try { Object.defineProperty(on, name, { value, configurable: true, writable: true }); } catch {} };
-          const tabs = chrome.tabs;
-          if (tabs) {
-            const query = tabs.query.bind(tabs), get = tabs.get.bind(tabs), here = chrome.windows?.WINDOW_ID_CURRENT ?? -2;
-            const isCurrent = q => q?.active === true && Object.keys(q).every(key => key === 'active' || (key === 'currentWindow' || key === 'lastFocusedWindow') && q[key] || key === 'windowId' && q[key] === here || key === 'windowType' && q[key] === 'normal');
-            put(tabs, 'query', (q, back) => answer(isCurrent(q) ? (current < 0 ? Promise.resolve([]) : get(current).then(tab => [{ ...tab, active: true, highlighted: true }])) : query(q), back));
-            put(tabs, 'getCurrent', back => answer(Promise.resolve(undefined), back));
-            put(tabs, 'create', (o, back) => {
-              const url = new URL(o?.url ?? 'about:blank', location.origin + '/').href;
-              post({ tuff: 'open', url });
-              return answer(Promise.resolve({ id: -1, index: 0, windowId: here, url, active: true, pinned: false, incognito: false }), back);
-            });
-          }
-          if (chrome.windows) put(chrome.windows, 'create', (o, back) => {
-            const url = [o?.url].flat()[0];
-            if (url) post({ tuff: 'open', url: new URL(url, location.origin + '/').href });
-            return answer(Promise.resolve({ id: -1, focused: true }), back);
-          });
-          if (chrome.runtime?.getManifest) put(chrome.runtime, 'openOptionsPage', back => {
-            const manifest = chrome.runtime.getManifest(), page = manifest.options_ui?.page ?? manifest.options_page;
-            if (page) post({ tuff: 'open', url: new URL(page, location.origin + '/').href });
-            return answer(Promise.resolve(), back);
-          });
           addEventListener('keydown', e => { if (e.key === 'Escape' && !e.defaultPrevented) post({ tuff: 'close' }); });
 
           let last = '', waiting = 0;
@@ -197,6 +154,6 @@ public sealed class ExtensionPopup
             new ResizeObserver(soon).observe(document.body);
             new MutationObserver(soon).observe(document.body, { childList: true, subtree: true });
           });
-        })({{tab}});
+        })();
         """;
 }

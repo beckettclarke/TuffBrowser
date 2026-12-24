@@ -284,6 +284,8 @@ public sealed class Page
             });
             return;
         }
+        // An extension's sign-in ends at an address of its own.
+        if (App.ExtensionHost.Finishes(this, e.Uri)) { e.Cancel = true; return; }
         // Mozilla's sign-in ends at an address that's only there to be caught.
         if (Tab == SessionKeeper.SignInTab && e.Uri.StartsWith("https://accounts.firefox.com/oauth/success/", StringComparison.Ordinal))
         {
@@ -385,6 +387,7 @@ public sealed class Page
     {
         if (_closed || Failed is not null || core.Source is "about:blank" or "") return;
         Tab.Url = core.Source;
+        if (isNewDocument) App.ExtensionHost.Navigated(Tab);
         // Pages that change their address without loading (most web apps) are visits as well.
         if (!isNewDocument) Record(core);
         Window.Browser.Edited();
@@ -417,6 +420,7 @@ public sealed class Page
         if (_recorded == core.Source) return;
         _recorded = core.Source;
         App.Core.Tell("history.record", new() { ["url"] = core.Source, ["title"] = core.DocumentTitle, ["profile"] = _profile.Id.ToString() });
+        App.ExtensionHost.Visited(_profile, core.Source ?? "", core.DocumentTitle);
     }
 
     private async Task TakeIcon(CoreWebView2 core)

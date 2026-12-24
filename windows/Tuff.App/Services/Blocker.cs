@@ -158,6 +158,9 @@ public sealed partial class Blocker
         return task.IsCompleted ? task : Task.WhenAny(task, Task.Delay(4000));
     }
 
+    /// <summary>What the browser calls it, once it's been seen.</summary>
+    public string? ExtensionId { get; private set; }
+
     private static CoreWebView2BrowserExtension? Find(IEnumerable<CoreWebView2BrowserExtension> extensions) => extensions.FirstOrDefault(e => e.Name.StartsWith("uBlock Origin Lite", StringComparison.Ordinal) || e.Name.StartsWith("uBO Lite", StringComparison.Ordinal));
 
     private async Task Add(CoreWebView2 core, string name, MainWindow window)
@@ -166,13 +169,14 @@ public sealed partial class Blocker
         {
             var blocks = App.Settings.Current.Privacy.BlockAds;
             var extension = Find(await core.Profile.GetBrowserExtensionsAsync());
+            ExtensionId = extension?.Id ?? ExtensionId;
             if (extension is not null && _versions.GetValueOrDefault(name) != Stamp) { await extension.RemoveAsync(); extension = null; }
             var isNew = extension is null;
             if (extension is null)
             {
                 if (!blocks) return;
                 extension = await core.Profile.AddBrowserExtensionAsync(Folder);
-                _versions[name] = Stamp;
+                (_versions[name], ExtensionId) = (Stamp, extension.Id);
                 JsonFile.Save(_versionsFile, _versions, ModelJson.Default.DictionaryStringString);
             }
             if (extension.IsEnabled != blocks) await extension.EnableAsync(blocks);

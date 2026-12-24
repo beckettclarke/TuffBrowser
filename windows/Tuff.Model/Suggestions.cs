@@ -2,7 +2,7 @@ using System.Text.Json.Nodes;
 
 namespace Tuff.Model;
 
-public enum SuggestionKind { Go, Search, History, Bookmark, Tab, Copy, Command, Archived, Space, Setting }
+public enum SuggestionKind { Go, Search, History, Bookmark, Tab, Copy, Command, Archived, Space, Setting, Extension }
 
 /// <summary>A row of the command bar.</summary>
 public sealed record Suggestion(SuggestionKind Kind, string Id, string Title, string Subtitle, string Symbol)

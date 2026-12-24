@@ -63,6 +63,7 @@ public sealed partial class MainWindow
             case "copyMarkdown": if (tab?.Url is { } url) { PageMenu.Copy($"[{tab.DisplayTitle.Replace("[", "\\[").Replace("]", "\\]")}]({url})"); Toast("link", "Markdown link copied"); } break;
             case "pasteAndGo": await PasteAndGo(); break;
 
+            case "toggleSidePanel": Panel.ToggleLast(); break;
             case "toggleSidebar":
                 if (IsHorizontal) break;
                 browser.SidebarVisible = !browser.SidebarVisible;

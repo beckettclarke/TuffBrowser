@@ -19,12 +19,12 @@ public sealed class Shield
 
     private sealed class Profile
     {
+        public required string Name;
         public required MainWindow Window;
         public required Task<bool> Opened;
         public HiddenView? View;
         public string Rules = "";
         public double FontSize;
-        public string? Front;
         public readonly Dictionary<int, TaskCompletionSource<JsonNode?>> Asked = [];
     }
 
@@ -50,32 +50,15 @@ public sealed class Shield
         }
         catch (JsonException) { }
         await Task.WhenAny(Open(core, page.Window), Task.Delay(3000));
-        if (_front is { } front && front.SelectedPage == page) Front(front);
     }
 
-    private MainWindow? _front;
-
-    /// <summary>The page the user is on, which other extensions ask for.</summary>
-    public void Front(MainWindow window)
-    {
-        _front = window;
-        foreach (var profile in _profiles.Values) _ = SetFront(profile);
-    }
-
-    private async Task SetFront(Profile profile)
-    {
-        if (_front is not { } window || profile.View is not { } view) return;
-        var target = window.SelectedPage is { IsInternal: false, Core: { } core } page && Name(core) == Name(view.Core) ? page.Target : null;
-        if (profile.Front == (target ?? "")) return;
-        profile.Front = target ?? "";
-        await Ask(profile, "current", new() { ["target"] = target });
-    }
+    public Page? PageOf(string target) => _targets.TryGetValue(target, out var reference) && reference.TryGetTarget(out var page) && page.Core is not null ? page : null;
 
     private Task<bool> Open(CoreWebView2 core, MainWindow window)
     {
         var name = Name(core);
         if (_profiles.TryGetValue(name, out var open)) return open.Opened;
-        var profile = _profiles[name] = new Profile { Window = window, Opened = Task.FromResult(false) };
+        var profile = _profiles[name] = new Profile { Name = name, Window = window, Opened = Task.FromResult(false) };
         return profile.Opened = Start(profile, core, name);
     }
 
@@ -101,7 +84,6 @@ public sealed class Shield
             view.Core.ProcessFailed += (_, _) => App.OnUi(() => Lost(name));
             if (!await view.Go($"chrome-extension://{Id}/app.html")) { Log.Write($"Shield: its page didn’t open in {name}"); return false; }
             await SetRules(profile);
-            await SetFront(profile);
             Log.Write($"Shield: on in {name}");
             return true;
         }
@@ -118,7 +100,6 @@ public sealed class Shield
     /// <summary>Its page lived in this window: another window of the same profile takes it over.</summary>
     public void WindowClosing(MainWindow window)
     {
-        if (_front == window) _front = null;
         foreach (var name in _profiles.Where(p => p.Value.Window == window).Select(p => p.Key).ToList())
         {
             Lost(name);
@@ -140,12 +121,37 @@ public sealed class Shield
                 if (profile.Asked.Remove(id.GetValue<int>(), out var asked)) asked.TrySetResult(message["value"]?.DeepClone());
                 return;
             }
+            if (message["extension"]?.GetValue<string>() is { } extension)
+            {
+                Asked(profile, extension, message["call"]!.GetValue<int>(), message["name"]?.GetValue<string>() ?? "", message["args"] as JsonArray ?? [], message["ids"] as JsonObject ?? []);
+                return;
+            }
             if (message["kind"]?.GetValue<string>() is not { } kind || message["body"] is not JsonObject body || message["origin"]?.GetValue<string>() is not { } origin) return;
             if (message["target"]?.GetValue<string>() is not { } target || !_targets.TryGetValue(target, out var reference) || !reference.TryGetTarget(out var page) || page.Core is null) return;
             if (!origin.StartsWith("https://") && !origin.StartsWith("http://")) return;
             Said?.Invoke(new(page, kind, body, origin, message["document"]?.GetValue<string>(), message["frame"]?.GetValue<int>() == 0));
         }
         catch (Exception e) when (e is JsonException or InvalidOperationException or FormatException) { Log.Write($"Shield: {e.Message}"); }
+    }
+
+    /// <summary>Another extension asks something of Tuff (`ExtensionHost`). Which one is the browser's word.</summary>
+    private async void Asked(Profile profile, string extension, int call, string name, JsonArray args, JsonObject ids)
+    {
+        var answer = new JsonObject { ["call"] = call };
+        try { answer["value"] = (await App.ExtensionHost.Answer(profile.Name, extension, name, args, ids))?.DeepClone(); }
+        catch (Exception e)
+        {
+            if (e is not ExtensionException) Log.Write($"Extensions: {extension} {name}: {e}");
+            answer["error"] = e.Message;
+        }
+        await Ask(profile, "answer", answer);
+    }
+
+    /// <summary>Tells an extension of something, in one profile or all that are open.</summary>
+    public void Tell(string? profile, string extension, string name, JsonArray list, int? suggest)
+    {
+        foreach (var each in _profiles.Values.Where(p => profile is null || p.Name == profile).ToList())
+            _ = Ask(each, "tell", new() { ["id"] = extension, ["name"] = name, ["list"] = list.DeepClone(), ["suggest"] = suggest });
     }
 
     private async Task<JsonNode?> Ask(Profile profile, string call, JsonObject with)

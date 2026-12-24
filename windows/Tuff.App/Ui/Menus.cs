@@ -284,11 +284,11 @@ public static class AppMenu
     /// <summary>Clicking one is clicking its button.</summary>
     public static Menu Extensions(MainWindow window, Menu menu, FrameworkElement at)
     {
-        if (ExtensionStores.Find(window.Browser.SelectedTab?.Url) is { } offered && App.Extensions.Find(offered.Id) is null)
+        if (ExtensionStores.Find(window.Browser.SelectedTab?.Url) is { } offered && App.Extensions.FromStore(offered.Source, offered.Id) is null)
             menu.Item("Add This Extension to Tuff…", "plus", () => _ = App.Extensions.AddFromStore(offered.Source, offered.Id, window)).Line();
-        foreach (var record in App.Extensions.All.Where(r => r.Enabled && (!window.Browser.IsPrivate || r.AllowIncognito == true)))
+        foreach (var record in App.Extensions.Running(window.Browser))
             menu.Item(Menu.Short(record.Name), "puzzlepiece.extension", () => ExtensionPopup.Click(window, record, at), image: App.Extensions.Icon(record));
-        return menu.Line().Command("extensions", "Manage Extensions…");
+        return menu.Line().Command("toggleSidePanel", window.Panel.Record is null ? "Open Extension Panel" : "Close Extension Panel").Command("extensions", "Manage Extensions…");
     }
 
 }

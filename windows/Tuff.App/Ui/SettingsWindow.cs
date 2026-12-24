@@ -136,6 +136,7 @@ public sealed partial class SettingsWindow : Window
             case "about": About(); break;
             default:
                 if (section.StartsWith("mods/", StringComparison.Ordinal)) ModPage(section[5..]);
+                else if (section.StartsWith("extensions/", StringComparison.Ordinal)) ExtensionPage(section[11..]);
                 else if (section.StartsWith("websites/", StringComparison.Ordinal)) SitePage(section[9..]);
                 break;
         }

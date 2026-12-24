@@ -38,6 +38,8 @@ public sealed class DownloadItem
     /// <summary>The page it came from. The browser stops it when that web view closes.</summary>
     [JsonIgnore] public Page? Page { get; set; }
     [JsonIgnore] public bool IsPrivate { get; set; }
+    /// <summary>The name an extension gave it.</summary>
+    [JsonIgnore] public string? Wanted { get; init; }
     [JsonIgnore] public double Speed { get; set; }
     [JsonIgnore] internal long LastReceived { get; set; }
 
@@ -165,17 +167,19 @@ public sealed class Downloads
     private int Active => Items.Count(i => i.Engine is not null && i.State == DownloadState.Running);
 
     /// <summary>Downloads an address with a window's cookies.</summary>
-    public void Add(string url, MainWindow window, string? referrer = null)
+    /// <param name="name">What it's to be called, in the downloads folder; "folder\\name" for a folder in that.</param>
+    public DownloadItem Add(string url, MainWindow window, string? referrer = null, string? name = null)
     {
         var browser = window.Browser;
         var state = new TransferState { Url = url };
         if (App.Pages.FirstOrDefault(p => p.Core is not null)?.Core is { } core) state.Headers["User-Agent"] = core.Settings.UserAgent;
         if (HttpTransfer.Referrer(referrer, url) is { } from) state.Headers["Referer"] = from;
-        var name = HttpTransfer.CleanName(Uri.UnescapeDataString(new Uri(url).Segments[^1].Trim('/')) is { Length: > 0 } last ? last : new Uri(url).Host);
-        var item = new DownloadItem { Url = url, Path = Path.Combine(Folder, name), IsPrivate = browser.IsPrivate, Profile = browser.IsPrivate ? null : browser.CurrentProfile.Id };
+        var called = name ?? HttpTransfer.CleanName(Uri.UnescapeDataString(new Uri(url).Segments[^1].Trim('/')) is { Length: > 0 } last ? last : new Uri(url).Host);
+        var item = new DownloadItem { Url = url, Path = Path.Combine(Folder, called), Wanted = name, IsPrivate = browser.IsPrivate, Profile = browser.IsPrivate ? null : browser.CurrentProfile.Id };
         Items.Insert(0, item);
         Began?.Invoke(item, window);
         Start(item, state);
+        return item;
     }
 
     private void Start(DownloadItem item, TransferState state)
@@ -197,8 +201,9 @@ public sealed class Downloads
 
     private async Task<string?> Decide(DownloadItem item, string name, string? type)
     {
+        if (item.Wanted is { } wanted) name = wanted;
         // "download.php" that brings a PDF, or no ending at all: Windows goes by the ending, so it gets the usual one.
-        if (Path.GetExtension(name).ToLowerInvariant() is "" or ".php" or ".aspx" or ".ashx" or ".cgi" && Ending(type) is { } ending) name = Path.GetFileNameWithoutExtension(name) + ending;
+        if (Path.GetExtension(name).ToLowerInvariant() is "" or ".php" or ".aspx" or ".ashx" or ".cgi" && Ending(type) is { } ending) name = Path.ChangeExtension(name, ending);
         var path = Free(Path.Combine(Folder, name), item);
         if (App.Settings.Current.Downloads.AskWhereToSave && (App.ActiveWindow ?? App.Windows.FirstOrDefault()) is { } window)
         {

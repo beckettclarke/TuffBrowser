@@ -8,6 +8,14 @@ import concurrent.futures, pathlib, re, urllib.request
 VERSION = "1.1.311"
 ICONS = """
 plus add
+alarm clock_alarm
+app.connected.to.app.below.fill plug_connected
+arrow.triangle.turn.up.right.diamond directions
+circle.hexagongrid cookies
+contextualmenu.and.cursorarrow cursor_click
+ladybug bug
+lock.shield shield_lock
+network.badge.shield.half.filled shield_globe
 xmark dismiss
 xmark.square dismiss_square
 chevron.left chevron_left

@@ -565,7 +565,9 @@ public sealed partial class SettingsWindow
         static FrameworkElement Aligned(PlainButton button) { button.HorizontalAlignment = HorizontalAlignment.Right; button.Margin = new Thickness(0, 0, 4, 0); return button; }
     }
 
-    private void Record(Command command, PlainButton chip)
+    private void Record(Command command, PlainButton chip) => Record(chip, keys => Change(s => s.WindowsShortcuts[command.Id] = keys));
+
+    private void Record(PlainButton chip, Action<string> set)
     {
         StopRecording();
         void Label(string text) => chip.Content = Views.Text(text, 12.5, _theme.Ink(), bold: true).At(14, 0, 14, 1);
@@ -579,7 +581,7 @@ public sealed partial class SettingsWindow
             var usable = keys.Contains("Ctrl+") || keys.Contains("Alt+") || key.Length > 1 && key[0] == 'F';
             if (!isRemoval && !usable) { Label("Use Ctrl or Alt"); return; }
             StopRecording();
-            Change(s => s.WindowsShortcuts[command.Id] = isRemoval ? "" : keys);
+            set(isRemoval ? "" : keys);
             Again();
         };
         foreach (var window in App.Windows) window.Recorder = keys => _recording?.Invoke(keys);

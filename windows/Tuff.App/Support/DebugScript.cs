@@ -1,3 +1,4 @@
+using System.Text.Json.Nodes;
 using System.Runtime.InteropServices;
 using System.Text.Json;
 using Microsoft.UI.Xaml.Controls;
@@ -34,7 +35,7 @@ namespace Tuff;
 ///   settings &lt;section&gt; opens it in settings; scrollsettings &lt;y&gt; scrolls it; snapsettings &lt;file&gt; takes a picture of it
 ///   update [download|restart|later]  what the updater is doing; snapupdate &lt;file&gt; takes a picture of its window
 ///   menu              what Tuff's menu says
-///   extension add|click|list &lt;id&gt;  one from the Chrome Web Store
+///   extension add|load|click|list &lt;id or path&gt;  one from the Chrome Web Store
 ///   dump              the tabs and spaces
 ///   register [off]    puts Tuff in Windows' list of browsers, or takes it out
 ///   downloads [add &lt;url&gt;|pause|resume|wait]  the downloads list, after doing that
@@ -243,10 +244,24 @@ public static partial class DebugScript
                 Say($"{App.Updates.Phase}: {App.Updates.Status}");
                 break;
             case "menu": AppMenu.Show(window, (Microsoft.UI.Xaml.FrameworkElement)window.Content); await Task.Delay(300); Say(string.Join(" | ", Menu.Titles((window.OpenMenu as Microsoft.UI.Xaml.Controls.MenuFlyout)?.Items ?? []))); break;
+            // eval <code>  as js, but as if the user had clicked, awaiting what it gives.
+            case "eval":
+                if (window.SelectedPage?.Core is { } evaluated)
+                    Say(JsonNode.Parse(await Engine.Devtools(evaluated, "Runtime.evaluate", new JsonObject { ["expression"] = rest, ["awaitPromise"] = true, ["returnByValue"] = true, ["userGesture"] = true }.ToJsonString()))?["result"] is { } got ? (got["value"] ?? got["description"] ?? got).ToString() : "");
+                break;
             case "extension":
+                // An extension by its ID, or a part of its name with no spaces.
+                ExtensionRecord? Known(string name) => App.Extensions.All.FirstOrDefault(r => r.Id == name || r.Name.Replace(" ", "").Contains(name, StringComparison.OrdinalIgnoreCase));
                 var (what, id) = (rest.Split(' ')[0], rest.Split(' ')[^1]);
                 if (what == "add") _ = App.Extensions.AddFromStore(ExtensionSource.Chrome, id, window);
-                else if (what == "click" && App.Extensions.Find(id) is { } record) ExtensionPopup.Click(window, record, (Microsoft.UI.Xaml.FrameworkElement)window.Content);
+                else if (what == "load") _ = App.Extensions.AddLocal(id, window);
+                else if (what == "click" && Known(id) is { } record) ExtensionPopup.Click(window, record, null);
+                else if (what == "firefox") _ = App.Extensions.AddFromStore(ExtensionSource.Firefox, id, window);
+                else if (what == "pin" && Known(id) is { } pinned) App.Extensions.SetPinned(pinned, true);
+                else if (what == "menu" && Known(id) is { } its2) ExtensionButtons.Menu(window, its2).Show(window.AddressAnchor);
+                else if (what == "access" && Known(rest.Split(' ')[1]) is { } limited) await App.Extensions.ChangeAccess(limited, r => r.SiteAccess = Enum.Parse<SiteAccess>(id));
+                else if (what == "page" && Known(rest.Split(' ')[1]) is { } its3) window.Open($"chrome-extension://{its3.Id}/{id}");
+                else if (what == "link" && Known(id) is { } linked) await App.Extensions.ToggleLink(linked, browser.CurrentSpace.Id);
                 else foreach (var one in App.Extensions.All) Say($"{one.Id} {one.Name} {one.Version}{(one.Enabled ? "" : " off")}");
                 break;
             case "focus": Say(window.FocusedPage is null ? "not in a page" : "in the page"); break;

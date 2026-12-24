@@ -14,6 +14,7 @@ public sealed partial class Sidebar : Grid
     private readonly Theme _theme;
     private readonly PlainButton _menu, _toggle, _back, _forward, _reload;
     private readonly UrlPill _url;
+    public FrameworkElement Address => _url;
     private readonly FavoritesGrid _favorites;
     private readonly Grid _pager = new();
     // One space's, made anew for each (`MakeSpace`).
@@ -750,7 +751,8 @@ public sealed partial class UrlPill : PlainButton
         _page = Views.IconButton(theme, "slider.horizontal.3", "Page Menu", OpenMenu, 26, 14);
         Content = Views.Columns("auto,*,auto,auto,auto", _warning.At(right: 6), _text.At(bottom: 1), _copy, _extensions, _page);
         App.Extensions.Changed += ShowExtensions;
-        window.Closed += (_, _) => App.Extensions.Changed -= ShowExtensions;
+        App.ExtensionHost.Changed += ShowExtensions;
+        window.Closed += (_, _) => { App.Extensions.Changed -= ShowExtensions; App.ExtensionHost.Changed -= ShowExtensions; };
         Height = 36;
         Padding = new Thickness(12, 0, 5, 0);
         CornerRadius = new CornerRadius(11);
@@ -776,24 +778,23 @@ public sealed partial class UrlPill : PlainButton
     private void ShowExtensions()
     {
         var window = _window;
-        var all = App.Extensions.All.Where(r => r.Enabled && (!window.Browser.IsPrivate || r.AllowIncognito == true)).ToList();
-        var isOffered = ExtensionStores.Find(window.Browser.SelectedTab?.Url) is { } offered && App.Extensions.Find(offered.Id) is null;
+        var isOffered = ExtensionStores.Find(window.Browser.SelectedTab?.Url) is { } offered && App.Extensions.FromStore(offered.Source, offered.Id) is null;
         ((Icon)_page.Content).Brush = isOffered ? window.Theme.Accent() : window.Theme.Ink(0.7);
         Views.Help(_page, isOffered ? "Add This Extension to Tuff" : "Page Menu");
-        var pinned = all.Where(r => r.Pinned == true).ToList();
-        var shown = string.Join(" ", pinned.Select(r => r.Id + r.Version));
+        var pinned = App.Extensions.Running(window.Browser).Where(r => r.Pinned == true).ToList();
+        var shown = string.Join(" ", pinned.Select(r => ExtensionButtons.Stamp(window, r)));
         if (shown == _shownExtensions) return;
         _shownExtensions = shown;
         _extensions.Children.Clear();
         foreach (var record in pinned)
         {
-            var button = Views.IconButton(window.Theme, "puzzlepiece.extension", record.Name, () => { }, 26, 14);
-            if (App.Extensions.Icon(record) is { } icon) button.Content = new Image { Source = icon, Width = 16, Height = 16, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
+            var button = Views.IconButton(window.Theme, "puzzlepiece.extension", ExtensionButtons.Title(window, record), () => { }, 26, 14);
+            button.Content = ExtensionButtons.Face(window, record);
             button.Click += (_, _) => ExtensionPopup.Click(window, record, button);
             button.RightTapped += (_, e) =>
             {
                 e.Handled = true;
-                new Menu(window).Item("Unpin", "pin.slash", () => App.Extensions.SetPinned(record, false)).Command("extensions", "Manage Extensions…").Show(button, e.GetPosition(button));
+                ExtensionButtons.Menu(window, record).Show(button, e.GetPosition(button));
             };
             _extensions.Children.Add(button);
         }

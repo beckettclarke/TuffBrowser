@@ -70,7 +70,7 @@ public static partial class Keyboard
         if (!ctrl && !alt && !(name[0] == 'F' && name.Length > 1) && name is not ("Escape" or "BrowserBack" or "BrowserForward")) return false;
         var keys = (ctrl ? "Ctrl+" : "") + (alt ? "Alt+" : "") + (shift ? "Shift+" : "") + name;
         if (window.Prompts.Current is not null || window.Editor is not null) return false;
-        if ((window.PeekCommand(keys) ?? App.Shortcuts.Find(keys)) is not { } command) return false;
+        if ((window.PeekCommand(keys) ?? App.Shortcuts.Find(keys)) is not { } command) return !isRepeat && App.ExtensionHost.Press(window, keys);
         if (isRepeat && command.Id is not ("nextTab" or "previousTab" or "zoomIn" or "zoomOut" or "findNext" or "findPrevious")) return true;
 
         var inPage = window.FocusedPage;

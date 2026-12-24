@@ -44,7 +44,7 @@ public sealed class SiteMenu
     private FrameworkElement Main()
     {
         var column = Views.Column(14, Actions());
-        if (ExtensionStores.Find(_tab?.Url) is { } offered && App.Extensions.Find(offered.Id) is null)
+        if (ExtensionStores.Find(_tab?.Url) is { } offered && App.Extensions.FromStore(offered.Source, offered.Id) is null)
         {
             var add = new PlainButton
             {
@@ -126,12 +126,9 @@ public sealed class SiteMenu
     {
         const double size = (Inner - Gap * 5) / 6;
         var tiles = new List<FrameworkElement>();
-        foreach (var record in App.Extensions.All.Where(r => r.Enabled && r.Pinned != true && (!_window.Browser.IsPrivate || r.AllowIncognito == true)))
+        foreach (var record in App.Extensions.Running(_window.Browser).Where(r => r.Pinned != true))
         {
-            FrameworkElement picture = App.Extensions.Icon(record) is { } icon
-                ? new Image { Source = icon, Width = 16, Height = 16, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center }
-                : new Icon("puzzlepiece.extension", 16, _theme.Ink(0.7)) { HorizontalAlignment = HorizontalAlignment.Center };
-            var tile = Tile(picture, record.Name, () => Then(() => ExtensionPopup.Click(_window, record, _at)), size);
+            var tile = Tile(ExtensionButtons.Face(_window, record), ExtensionButtons.Title(_window, record), () => Then(() => ExtensionPopup.Click(_window, record, _at)), size);
             void Pin() { App.Extensions.SetPinned(record, true); _holder.Children.Clear(); _holder.Children.Add(Main()); }
             var pin = new PlainButton
             {
@@ -146,10 +143,7 @@ public sealed class SiteMenu
             cell.RightTapped += (_, e) =>
             {
                 e.Handled = true;
-                var menu = new Menu(_window).Item("Pin Beside the Address", "pin", Pin);
-                if (new ExtensionManifest(Extensions.Folder(record.Id)).OptionsPage is { } options)
-                    menu.Item("Options…", "gearshape", () => Then(() => _window.Open($"chrome-extension://{record.Id}/{options.TrimStart('/')}")));
-                menu.Line().Item("Manage Extensions…", "puzzlepiece.extension", () => Then(() => _window.Run("extensions"))).Show(tile, e.GetPosition(tile));
+                ExtensionButtons.Menu(_window, record, Pin).Show(tile, e.GetPosition(tile));
             };
             tiles.Add(cell);
         }
