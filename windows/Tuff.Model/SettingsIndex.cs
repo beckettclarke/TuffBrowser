@@ -120,6 +120,7 @@ public static class SettingsIndex
         Row("Warn about fraudulent websites", "privacy", "Security", "phishing malware safe browsing fraud smartscreen"),
         Row("When a language isn’t on this PC", "privacy", "Translation", "translate page language download google translate offline foreign"),
         Row("Ask sites not to sell or share my data", "privacy", "Tracking", "global privacy control gpc sec-gpc do not track dnt sell share opt out ccpa"),
+        Row("Share anonymous usage statistics", "privacy", "Analytics", "analytics telemetry tracking posthog usage data statistics"),
 
         Heading("What to sync", "sync", "What to sync", "sync bookmarks history passwords open tabs devices spaces sidebar pinned favorites essentials workspaces zen"),
 
@@ -169,6 +170,7 @@ public static class SettingsIndex
         Row("Software update", "about", null, "version update about upgrade new release", "Check for updates"),
         Row("Channel", "about", null, "nightly stable releases builds", "Update channel"),
         Row("Check automatically", "about", null, "update daily background", "Check for updates automatically"),
+        Heading("Crash reports", "about", "Crash reports", "crash report quit unexpectedly bug issue github log"),
     ];
 
     /// <summary>In lower case, with one spelling of words written two ways, so "color" finds "colour".</summary>

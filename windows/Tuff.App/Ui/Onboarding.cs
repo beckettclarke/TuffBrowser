@@ -41,7 +41,14 @@ public static class Setup
         return false;
     }
 
-    public static void Done() { if (Environment.GetEnvironmentVariable("TUFF_DATA_DIR") is not { Length: > 0 }) Keep("done", true); }
+    /// <summary>The welcome card is up, and hasn't been answered.</summary>
+    public static bool IsUnfinished => s_kept["started"] is not null && s_kept["done"] is null;
+
+    public static void Done()
+    {
+        if (Environment.GetEnvironmentVariable("TUFF_DATA_DIR") is not { Length: > 0 }) Keep("done", true);
+        UsageStats.Start();
+    }
 }
 
 /// <summary>A big card over the whole window, which nothing behind it can be used through.</summary>

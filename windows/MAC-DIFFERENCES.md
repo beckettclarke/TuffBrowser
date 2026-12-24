@@ -36,7 +36,7 @@ Written 24 December 2026 from reading both apps' code, and since then the runnin
 - [x] Welcome screens and What's New. Help › Set Up Tuff… and What’s New in Tuff bring them back. The search engines have a letter where the Mac shows a logo.
 - [~] iCloud sync: not possible, Apple gives Windows no way to read the encrypted records or the key (PLAN.md). Windows syncs through a Mozilla account, which a Mac with iCloud on passes along.
 - [x] Settings → Sync says so
-- [ ] Crash reports and anonymous usage statistics
+- [x] Crash reports and anonymous usage statistics, by the Mac's rules. Crashes are read from Windows' own log, said once in a toast at the next start, and listed in Settings › About. Usage counts go to the same project as the Mac's with Windows as the system, and only from an installed copy: never a Debug build, one run from its folder, or one on test data
 - [x] AppleScript’s equivalent: `Tuff.exe` takes commands from scripts, also while it runs (windows/README.md)
 - [x] Taskbar jump list, the equivalent of the Mac's Dock menu
 - [~] A menu bar: PLAN.md chose one menu button, which Alt opens.
@@ -239,6 +239,7 @@ Changes to `shared/`, `core/` or `desktop/` that Windows can't build for the Mac
 - The welcome card on a really new profile (test folders never show it by themselves), and its animations
 - Speech to text with your own voice (it was tried with a recorded sentence, and with the microphone only as far as opening it), and with a microphone unplugged while it listens
 - Torrents: tried here between two copies on this PC, through a password-protected SOCKS proxy, and briefly with Ubuntu's own tracker and server. With `TUFF_TORRENTS_LOCAL` set, so Windows Firewall didn't ask. Still to try by hand: that Firewall question, DHT, UDP trackers, finding people on the same network, the router's port mapping, an HTTP proxy, picking files to open or share, and dropping a torrent file on the downloads page
+- Usage statistics: nothing was sent from here, so the first events come from the first installed copy. Look for ones with Windows as their system
 
 ## Needs the user
 

@@ -323,6 +323,8 @@ public sealed partial class SettingsWindow
         Group("Translation", Choice("When a language isn’t on this PC", "Download it, or translate with Google Translate.", [("Ask", TranslationFallback.Ask), ("Download it", TranslationFallback.Download), ("Use Google Translate", TranslationFallback.Google)], Now.Privacy.TranslationFallback, (s, v) => s.Privacy.TranslationFallback = v));
         Footer("Translating on this PC is private, and works offline once a language is downloaded. Google Translate sends the page’s text to Google. Incognito windows always ask before using it.");
         Group("Tracking", Switch("Ask sites not to sell or share my data", "Sends Global Privacy Control with every request. Where the law backs it, as in California, sites must honour it. Applies to pages loaded from now on.", Now.Privacy.GlobalPrivacyControl, (s, on) => s.Privacy.GlobalPrivacyControl = on));
+        Group("Analytics", Switch("Share anonymous usage statistics", null, Now.Privacy.ShareUsageStats, (s, on) => s.Privacy.ShareUsageStats = on));
+        Footer("A count of how many people use Tuff each day: the app and Windows version, updates, and how settings like tab layout and search engine are set. Never the pages you visit, what you search for, or anything that identifies you.");
         Group(null, Row("Permissions, pop-ups, JavaScript and zoom", "What each site may do, and how its pages are shown.", Link("Websites", "websites"), "globe"));
     }
 
@@ -690,5 +692,15 @@ public sealed partial class SettingsWindow
             Row("Tuff for Windows", $"Version {Updates.Version}, an early build", new Border()),
             Row("WebView2", Engine.InstalledVersion ?? "Not installed", new Border()),
             Row("tuff-core", App.Core.IsRunning ? "Running" : "Not running. Suggestions, history, bookmarks and sync need it.", new Border()));
+        Group("Crash reports", Row("Looking…", null, new Border()));
+        Footer("Crash reports come from Windows and stay on this PC unless you share them. Report Issue opens a draft on GitHub with the report filled in.");
+        ShowCrashes(_footed!);
+    }
+
+    private async void ShowCrashes(StackPanel group)
+    {
+        var found = await Task.Run(() => CrashReports.Load(3));
+        group.Children[1] = Pieces.Plate(_theme, found.Count == 0 ? [Row("No crashes", "Windows hasn’t kept a report of Tuff crashing.", new Border())]
+            : [.. found.Select(report => Row(report.Date.ToLocalTime().ToString("g"), report.Summary, Button("View…", () => CrashReports.Show(report, _prompts))))]);
     }
 }

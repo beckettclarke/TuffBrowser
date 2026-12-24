@@ -125,6 +125,8 @@ public sealed partial class App : Application, IXamlMetadataProvider
         AutomaticBackups.Start();
         WebApps.Refresh();
         Backups.Finish(window);
+        UsageStats.Start();
+        if (app is null) CrashReports.CheckAfterLaunch(window);
 #if DEBUG
         DebugScript.Start(window);
 #endif
@@ -240,6 +242,7 @@ public sealed partial class App : Application, IXamlMetadataProvider
         foreach (var page in Pages) if (page.Core is { } core) { Engine.Style(core); page.FollowSettings(); }
         foreach (var browser in Windows.Select(w => w.Browser).Append(MainBrowser).Distinct()) browser.ApplyTabArea();
         foreach (var window in Windows) window.SettingsChanged();
+        if (!Settings.Current.Privacy.ShareUsageStats) UsageStats.Forget();
         TellCore();
     }
 

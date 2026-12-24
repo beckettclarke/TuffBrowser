@@ -119,6 +119,7 @@ public sealed partial class MainWindow : Window
             App.ActiveWindow = this;
             App.ExtensionHost.Look();
             App.Core.Tell("app.active", new() { ["on"] = true });
+            UsageStats.Daily();
         };
         Closed += (_, _) => WindowClosed();
         AppWindow.Closing += Closing;

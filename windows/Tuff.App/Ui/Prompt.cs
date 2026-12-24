@@ -22,6 +22,8 @@ public sealed record Prompt
     public string? Subtitle { get; init; }
     public string? Message { get; init; }
     public (string Symbol, string Text)[] Items { get; init; } = [];
+    /// <summary>A long text to read and select, which scrolls.</summary>
+    public string? Report { get; init; }
     public string? Note { get; init; }
     public Field[] Fields { get; init; } = [];
     public string? Checkbox { get; init; }
@@ -140,6 +142,12 @@ public sealed partial class PromptHost : Grid
             foreach (var (symbol, text) in p.Items) items.Children.Add(Views.Columns("26,*", new Icon(symbol, 14, _theme.Ink(0.65)) { HorizontalAlignment = HorizontalAlignment.Left }, Views.Text(text, 13, _theme.Ink(0.9), wrap: true)));
             column.Children.Add(new Border { Child = items, Padding = new Thickness(12), CornerRadius = new CornerRadius(11), Background = _theme.Ink(0.06) });
         }
+        if (p.Report is not null)
+        {
+            var report = Views.Text(p.Report, 11, _theme.Ink(0.85), wrap: true);
+            (report.FontFamily, report.IsTextSelectionEnabled, report.VerticalAlignment) = (Views.Mono, true, VerticalAlignment.Top);
+            column.Children.Add(new Border { Child = new ScrollViewer { Content = report.At(10, 10, 10, 10) }, Height = 220, CornerRadius = new CornerRadius(8), Background = _theme.Ink(0.05) });
+        }
         foreach (var field in p.Fields)
         {
             FrameworkElement box = field.Secure ? Fields.Secret(_theme, field.Placeholder, 13, field.Text) : Fields.Box(_theme, field.Placeholder, 13, field.Text);
@@ -174,7 +182,7 @@ public sealed partial class PromptHost : Grid
 
         return new Border
         {
-            Child = column, Width = p.Fields.Any(f => f.Lines > 0) ? 560 : 400, Padding = new Thickness(20), CornerRadius = new CornerRadius(18), Background = _theme.Panel(), Tag = confirm,
+            Child = column, Width = p.Report is not null || p.Fields.Any(f => f.Lines > 0) ? 560 : 400, Padding = new Thickness(20), CornerRadius = new CornerRadius(18), Background = _theme.Panel(), Tag = confirm,
             BorderBrush = _theme.Ink(0.14), BorderThickness = new Thickness(1), HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center,
         };
     }
