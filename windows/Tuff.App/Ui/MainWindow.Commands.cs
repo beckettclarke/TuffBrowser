@@ -15,6 +15,8 @@ public sealed partial class MainWindow
     public async void Run(string id)
     {
         var (browser, tab, page) = (Browser, Browser.SelectedTab, SelectedPage);
+        // What's about a page is about the one in the card, when there is one.
+        if (Peeked is not null && (id is "reload" or "reloadHard" or "stop" or "back" or "forward" or "find" or "findNext" or "findPrevious" or "print" or "savePage" or "copyLink" or "copyCleanLink" or "copyMarkdown" or "devTools" || id.StartsWith("zoom", StringComparison.Ordinal))) (tab, page) = (FrontPage?.Tab, FrontPage);
         OpenMenu?.Hide();
         if (id.StartsWith("tab", StringComparison.Ordinal) && int.TryParse(id[3..], out var number)) { browser.SelectNumber(number); return; }
         if (id.StartsWith("space", StringComparison.Ordinal) && int.TryParse(id[5..], out number)) { browser.SwitchSpace(number - 1); return; }
@@ -33,6 +35,10 @@ public sealed partial class MainWindow
             case "newSpace": SpaceEditor.Show(this, browser.AddSpace()); break;
             case "newFolder": NameNew(browser.AddFolder()); break;
             case "openFile": if (await Pickers.Open(this) is { } file) browser.NewTab(new Uri(file).AbsoluteUri); break;
+            case "peekClose": ClosePeek(); break;
+            case "peekKeep": KeepPeek(); break;
+            case "peekSplit": KeepPeek(split: true); break;
+            case "closeTab" when Peeked is not null && _bar.Visibility != Visibility.Visible: ClosePeek(); break;
             case "closeTab":
                 if (_bar.Visibility == Visibility.Visible) _bar.Close();
                 else if (tab is not null) browser.Close(browser.MarkedCount > 1 ? browser.Together(browser.TabsOf(browser.CurrentSpace).First(browser.IsMarked)) : [tab]);

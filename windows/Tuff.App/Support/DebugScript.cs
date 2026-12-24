@@ -131,6 +131,7 @@ public static partial class DebugScript
                 Say(Deep((window.OpenMenu as MenuFlyout)?.Items ?? []));
                 window.OpenMenu?.Hide();
                 break;
+            case "peek": window.Peek(rest); break;
             case "swipe": foreach (var step in rest.Split(' ')) { window.Swipe(double.Parse(step)); await Task.Delay(16); } break;
             case "backlist": await BackList.Show(window, (Microsoft.UI.Xaml.FrameworkElement)window.Content, rest == "forward" ? 1 : -1); break;
             case "count": if (window.SelectedPage is { } counted) Say((await App.Blocker.Count(counted)).ToString()); break;

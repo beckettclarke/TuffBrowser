@@ -86,10 +86,10 @@ public sealed partial class MainWindow : Window
         _peekPlate.Background = Theme.Panel();
         _peekPlate.BorderBrush = Theme.Ink(0.14);
         _peekPlate.BorderThickness = new Thickness(1);
-        _peekPlate.PointerExited += (_, e) => { if (e.GetCurrentPoint(_peekPlate).Position is var p && (p.X > _peekPlate.ActualWidth || p.X < -40 || p.Y < 0 || p.Y > _peekPlate.ActualHeight)) Peek(false); };
+        _peekPlate.PointerExited += (_, e) => { if (e.GetCurrentPoint(_peekPlate).Position is var p && (p.X > _peekPlate.ActualWidth || p.X < -40 || p.Y < 0 || p.Y > _peekPlate.ActualHeight)) PeekSidebar(false); };
         _edge.Width = 6;
         _edge.Background = Theme.Clear;
-        _edge.PointerEntered += (_, _) => { if (App.Settings.Current.Behavior.PeekSidebarOnEdge) Peek(true); };
+        _edge.PointerEntered += (_, _) => { if (App.Settings.Current.Behavior.PeekSidebarOnEdge) PeekSidebar(true); };
 
         foreach (var child in new FrameworkElement[] { Backstage, _surface, _drag, _content, _edge, _sidebar, _peekPlate, _bar, _toasts, Prompts, _dragLayer }) _root.Children.Add(child);
         Content = _root;
@@ -218,7 +218,7 @@ public sealed partial class MainWindow : Window
         });
     }
 
-    private void Peek(bool on)
+    private void PeekSidebar(bool on)
     {
         if (_peeking == on || on && Browser.SidebarVisible) return;
         _peeking = on;
@@ -327,6 +327,8 @@ public sealed partial class MainWindow : Window
 
     private void Selected(Tab? previous)
     {
+        // Another tab coming to the front (a link in the card that opens one) ends the peek.
+        if (Browser.SelectedTab != previous) ClosePeek();
         if (Browser.SelectedTab is { } tab && tab.Page is null && !tab.IsBlank) Wake(tab);
         if (previous?.Page is Page { Card.IsFinding: true } old && !Browser.VisibleTabs.Contains(previous)) old.Card.CloseFind();
         if (_titled is not null) _titled.PropertyChanged -= TitleChanged;
@@ -382,6 +384,7 @@ public sealed partial class MainWindow : Window
 
     private void Release(Tab tab)
     {
+        if (tab.Page is Page peeked && peeked == Peeked) { ClosePeek(); return; }
         if (tab.Page is not Page page) return;
         if (_fullScreen == page) PageFullScreen(page, false);
         page.Close();
@@ -399,6 +402,7 @@ public sealed partial class MainWindow : Window
     /// <summary>Starts a tab's page again in a new web view, after a crash or when the old one can't show what's next.</summary>
     public void Reopen(Tab tab)
     {
+        if (tab.Page is Page peeked && peeked == Peeked) { ClosePeek(); if (tab.Url is { } url) Peek(url); return; }
         Release(tab);
         Wake(tab);
         ShowPages();
@@ -432,12 +436,12 @@ public sealed partial class MainWindow : Window
 
     /// <summary>The page that has the keyboard, if one does.</summary>
     public Page? FocusedPage =>
-        _root.XamlRoot is { } root && FocusManager.GetFocusedElement(root) is WebView2 view ? Browser.VisibleTabs.Select(t => t.Page).OfType<Page>().FirstOrDefault(p => p.View == view) : null;
+        _root.XamlRoot is { } root && FocusManager.GetFocusedElement(root) is WebView2 view ? Browser.VisibleTabs.Select(t => t.Page).OfType<Page>().Append(Peeked).FirstOrDefault(p => p?.View == view) : null;
 
     public void FocusPage()
     {
         if (_bar.Visibility == Visibility.Visible || Prompts.Visibility == Visibility.Visible) return;
-        SelectedPage?.View.Focus(FocusState.Programmatic);
+        FrontPage?.View.Focus(FocusState.Programmatic);
     }
 
     public void PageFullScreen(Page page, bool on)
@@ -504,6 +508,7 @@ public sealed partial class MainWindow : Window
         App.Downloads.Began -= DownloadBegan;
         Browser.Changed -= Refresh;
         Browser.SelectionChanged -= Selected;
+        Peeked?.Close(windowToo: true);
         foreach (var tab in Browser.AllTabs.ToList()) (tab.Page as Page)?.Close(windowToo: true);
         if (App.ActiveWindow == this) App.ActiveWindow = App.Windows.FirstOrDefault();
         if (Browser.IsPrivate && !App.Windows.Any(w => w.Browser.IsPrivate)) App.Downloads.ForgetPrivate();

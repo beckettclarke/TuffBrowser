@@ -183,7 +183,7 @@ public sealed class Page
         core.IsDocumentPlayingAudioChanged += (_, _) => Tab.IsPlaying = !_closed && core.IsDocumentPlayingAudio;
         core.IsMutedChanged += (_, _) => { if (!_closed) Tab.IsMuted = core.IsMuted; };
         core.ContainsFullScreenElementChanged += (_, _) => Window.PageFullScreen(this, core.ContainsFullScreenElement);
-        core.WindowCloseRequested += (_, _) => Window.Browser.Close(Tab, record: false);
+        core.WindowCloseRequested += (_, _) => Window.Close(this, record: false);
         core.ProcessFailed += (_, e) => ProcessFailed(e);
         core.NewWindowRequested += (_, e) => NewWindow(e);
         core.ScriptDialogOpening += async (_, e) => await PageDialogs.Script(this, e);
@@ -340,7 +340,7 @@ public sealed class Page
         var host = Addresses.DisplayHost(upgraded.From);
         (Failed, Tab.Url, Tab.Title) = (upgraded.From, upgraded.From, "");
         Card.ShowError("lock.open", $"{host} doesn’t support a secure connection", "Tuff tried to open it over HTTPS and couldn’t. If you continue, anyone on your network could see or change what you send to it, such as passwords or card numbers.",
-            "Go Back", () => { if (Core?.CanGoBack == true) Back(); else Window.Browser.Close(Tab); }, "Continue to Site", () => { App.SecureLinks.Allow(upgraded.From); Navigate(upgraded.From); });
+            "Go Back", () => { if (Core?.CanGoBack == true) Back(); else Window.Close(this); }, "Continue to Site", () => { App.SecureLinks.Allow(upgraded.From); Navigate(upgraded.From); });
         return true;
     }
 
@@ -429,7 +429,7 @@ public sealed class Page
             _ => ("exclamationmark.triangle", "This page couldn’t load", $"Something went wrong opening {host}."),
         };
         if (symbol == "lock.open" && uri is not null)
-            Card.ShowError(symbol, title, text, "Go Back", () => { if (Core?.CanGoBack == true) Back(); else Window.Browser.Close(Tab); }, "Visit Anyway", () => { App.TrustedHosts.Add(uri.Authority); Navigate(url); });
+            Card.ShowError(symbol, title, text, "Go Back", () => { if (Core?.CanGoBack == true) Back(); else Window.Close(this); }, "Visit Anyway", () => { App.TrustedHosts.Add(uri.Authority); Navigate(url); });
         else Card.ShowError(symbol, title, text, "Try Again", () => Navigate(url));
     }
 
@@ -591,6 +591,14 @@ public sealed class Page
         {
             e.Handled = true;
             Window.Toast("macwindow", "Pop-up blocked", "Allow", () => { App.Sites.Set(Tab.Url, "popups", "allow"); if (Addresses.IsWebPage(e.Uri)) Window.Browser.NewTab(e.Uri, opener: Tab); });
+            return;
+        }
+        // Shift+click: the link in a card over the page. Not for a jump within this page, nor from the card itself.
+        if (e.IsUserInitiated && Views.IsShiftDown && !Views.IsCtrlDown && !Keyboard.MiddleClickedJustNow && !e.WindowFeatures.HasSize && Addresses.IsWebPage(e.Uri) && Window.Peeked != this)
+        {
+            e.Handled = true;
+            var url = e.Uri;
+            App.OnUi(() => { if (Addresses.IsSamePage(url, Tab.Url)) Navigate(url); else Window.Peek(url); });
             return;
         }
         var deferral = e.GetDeferral();

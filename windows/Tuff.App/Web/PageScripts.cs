@@ -14,7 +14,7 @@ public static class PageScripts
           const post = window.chrome?.webview?.postMessage?.bind(window.chrome.webview);
           if (!post) return;
           addEventListener('keydown', e => {
-            if (!e.isTrusted || !(e.ctrlKey || e.altKey || /^F\d+$/.test(e.key))) return;
+            if (!e.isTrusted || !(e.ctrlKey || e.altKey || /^(F\d+|Escape)$/.test(e.key))) return;
             post({ tuff: 'key', taken: e.defaultPrevented });
           });
         })();

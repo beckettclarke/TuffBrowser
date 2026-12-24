@@ -39,7 +39,7 @@ public sealed partial class App : Application, IXamlMetadataProvider
     public static MainWindow? ActiveWindow { get; set; }
     /// <summary>The tabs and spaces that are kept: the main window's, whether or not it's open.</summary>
     public static Browser MainBrowser { get; private set; } = null!;
-    public static IEnumerable<Page> Pages => Windows.SelectMany(w => w.Browser.AllTabs).Select(t => t.Page).OfType<Page>();
+    public static IEnumerable<Page> Pages => Windows.SelectMany(w => w.Browser.AllTabs.Select(t => t.Page).Append(w.Peeked)).OfType<Page>();
 
     private static DispatcherQueue s_queue = null!;
     private static SessionKeeper s_session = null!;

@@ -127,7 +127,7 @@ public sealed class Downloads
         }
         finally { deferral.Complete(); }
         // A tab opened only for this download has nothing to show.
-        if (page.Tab.HomeUrl is null && page.Core?.Source is null or "" or "about:blank") page.Window.Browser.Close(page.Tab, record: false);
+        if (page.Tab.HomeUrl is null && page.Core?.Source is null or "" or "about:blank") page.Window.Close(page, record: false);
     }
 
     /// <summary>Whether Tuff's engine has taken it, so the browser's own has to stop.</summary>

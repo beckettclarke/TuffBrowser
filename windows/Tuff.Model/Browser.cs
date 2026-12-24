@@ -102,11 +102,18 @@ public sealed class Browser
     {
         space ??= (opener is null ? null : SpaceOf(opener)) ?? CurrentSpace;
         var tab = new Tab { Url = url, Opener = opener };
+        Insert(tab, opener, space);
+        if (select) Select(tab);
+        return tab;
+    }
+
+    /// <summary>Puts a tab that's in no space into one: under `opener`, after others it opened.</summary>
+    public void Insert(Tab tab, Tab? opener, Space? space = null)
+    {
+        space ??= (opener is null ? null : SpaceOf(opener)) ?? CurrentSpace;
         if (opener is not null && SectionOf(opener) == Section.Tabs && space.Find(opener) is var (list, at, _)) list.Insert(LastOpenedBy(opener, list, at) + 1, tab);
         else space.TabItems.Insert(_settings().Tabs.NewTabPosition == NewTabPosition.Top ? 0 : space.TabItems.Count, tab);
         Notify();
-        if (select) Select(tab);
-        return tab;
     }
 
     /// <summary>Several links opened in the background from one page keep their order.</summary>

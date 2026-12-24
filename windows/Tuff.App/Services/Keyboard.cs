@@ -69,8 +69,8 @@ public static partial class Keyboard
         if (name == "Escape" && !ctrl && !alt && !shift && window.Prompts.Current is null && window.Browser.ClearMarks()) return true;
         if (!ctrl && !alt && !(name[0] == 'F' && name.Length > 1) && name is not ("Escape" or "BrowserBack" or "BrowserForward")) return false;
         var keys = (ctrl ? "Ctrl+" : "") + (alt ? "Alt+" : "") + (shift ? "Shift+" : "") + name;
-        if (App.Shortcuts.Find(keys) is not { } command) return false;
         if (window.Prompts.Current is not null) return false;
+        if ((window.PeekCommand(keys) ?? App.Shortcuts.Find(keys)) is not { } command) return false;
         if (isRepeat && command.Id is not ("nextTab" or "previousTab" or "zoomIn" or "zoomOut" or "findNext" or "findPrevious")) return true;
 
         var inPage = window.FocusedPage;

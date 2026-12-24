@@ -113,12 +113,15 @@ public sealed partial class PageCard : Grid
 
     private double _radius = 12;
     public double Radius { get => _radius; set { _radius = value; _outline.CornerRadius = new CornerRadius(value); Trim(); } }
+    /// <summary>In a Peek card, below its title.</summary>
+    public bool IsUnderHeader { get; set { field = value; Trim(); } }
     public bool IsOutlined { set => _outline.Visibility = value ? Visibility.Visible : Visibility.Collapsed; }
 
     private void Trim()
     {
         (_clip.Left, _clip.Top, _clip.Right, _clip.Bottom) = (0, 0, (float)ActualWidth, (float)ActualHeight);
-        _clip.TopLeftRadius = _clip.TopRightRadius = _clip.BottomLeftRadius = _clip.BottomRightRadius = new Vector2((float)_radius);
+        _clip.BottomLeftRadius = _clip.BottomRightRadius = new Vector2((float)_radius);
+        _clip.TopLeftRadius = _clip.TopRightRadius = new Vector2(IsUnderHeader ? 0 : (float)_radius);
     }
 
     private void TabChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
@@ -279,11 +282,39 @@ public sealed partial class PageArea : Panel
         _shown.Remove(card);
     }
 
+    private PeekCard? _peek;
+    private double _radius = 12;
+
+    /// <summary>A page in a card over the others, or none. Its own card stays in here when it goes.</summary>
+    public void ShowPeek(PeekCard? peek)
+    {
+        if (_peek is { } old)
+        {
+            Children.Remove(old);
+            old.Leave();
+            SetZIndex(old.Page.Card, 0);
+            old.Page.Card.IsUnderHeader = false;
+        }
+        _peek = peek;
+        if (peek is null) return;
+        peek.Radius = peek.Page.Card.Radius = Math.Max(10, _radius + 2);
+        peek.Page.Card.IsUnderHeader = true;
+        peek.Page.Card.Visibility = Visibility.Visible;
+        SetZIndex(peek, 10);
+        SetZIndex(peek.Page.Card, 11);
+        Children.Add(peek);
+        InvalidateMeasure();
+    }
+
+    private static void SetZIndex(UIElement element, int to) => Canvas.SetZIndex(element, to);
+
     public void Show(IReadOnlyList<Page> pages, IReadOnlyList<double> weights, double radius)
     {
         var cards = pages.Select(p => p.Card).ToList();
+        _radius = radius;
         foreach (var card in Children.OfType<PageCard>())
         {
+            if (card == _peek?.Page.Card) continue;
             card.Visibility = cards.Contains(card) ? Visibility.Visible : Visibility.Collapsed;
             card.Radius = radius;
         }
@@ -317,6 +348,12 @@ public sealed partial class PageArea : Panel
         var size = new Size(double.IsInfinity(available.Width) ? 800 : available.Width, double.IsInfinity(available.Height) ? 600 : available.Height);
         foreach (var (card, frame) in Frames(size)) card.Measure(new Size(frame.Width, frame.Height));
         foreach (var splitter in _splitters) splitter.Measure(new Size(Gap, size.Height));
+        if (_peek is { } peek)
+        {
+            var inside = peek.Place(size);
+            peek.Measure(size);
+            if (!_shown.Contains(peek.Page.Card)) peek.Page.Card.Measure(new Size(inside.Width, inside.Height));
+        }
         return size;
     }
 
@@ -325,6 +362,11 @@ public sealed partial class PageArea : Panel
         var frames = Frames(size).ToList();
         foreach (var (card, frame) in frames) card.Arrange(frame);
         for (var i = 0; i < _splitters.Count && i < frames.Count; i++) _splitters[i].Arrange(new Rect(frames[i].Frame.Right, 0, Gap, size.Height));
+        if (_peek is { } peek)
+        {
+            peek.Arrange(new Rect(0, 0, size.Width, size.Height));
+            if (!_shown.Contains(peek.Page.Card)) peek.Page.Card.Arrange(peek.Place(size));
+        }
         return size;
     }
 

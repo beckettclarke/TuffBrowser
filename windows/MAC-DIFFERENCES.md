@@ -11,7 +11,7 @@ Written 24 December 2026 from reading both apps' code, and since then the runnin
 
 ### Pages and viewers
 
-- [ ] Peek (previewing a link without opening it)
+- [x] Peek (previewing a link without opening it): Shift+click or "Open Link in Peek"
 - [ ] PDF viewer: markup, notes, signatures, forms, presentation mode
 - [ ] Image viewer, and saving images as WebP, PNG or JPEG
 - [ ] Markdown, JSON, text and Office document viewers †
@@ -228,6 +228,7 @@ Changes to `shared/`, `core/` or `desktop/` that Windows can't build for the Mac
 
 - Dragging tabs with a real mouse, between two windows and from Explorer (the tests call the same code with made-up points); stopping the camera and microphone from the tab menu.
 - Switching spaces with two fingers on a real touchpad (tested with made-up wheel steps), and clicking the items of the taskbar’s list (the list itself was written and read back).
+- Peek: opening it with a real Shift+click on a link (the card, its keys and buttons were tried).
 
 ## Needs the user
 

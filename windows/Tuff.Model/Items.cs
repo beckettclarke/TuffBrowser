@@ -225,6 +225,9 @@ public static class Addresses
     public static string? Origin(string? url) =>
         Uri.TryCreate(url, UriKind.Absolute, out var uri) && uri.Scheme is "http" or "https" ? uri.GetLeftPart(UriPartial.Authority) : null;
 
+    /// <summary>Whether `url` is `current` apart from its fragment (a link to a heading on the page).</summary>
+    public static bool IsSamePage(string url, string? current) => current is not null && url.Contains('#') && url.Split('#')[0] == current.Split('#')[0];
+
     /// <summary>A page history keeps and bookmarks can hold.</summary>
     public static bool IsWebPage(string? url) => Uri.TryCreate(url, UriKind.Absolute, out var uri) && uri.Scheme is "http" or "https" or "file";
 }
