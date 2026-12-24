@@ -25,6 +25,8 @@ public static class InternalView
           window.webkit = { messageHandlers: { tuff: { postMessage: body => new Promise((ok, no) => {
             const id = ++next; waiting.set(id, [ok, no]); web.postMessage({ id, body });
           }) } } };
+          // Only the app can be told where a dropped file is.
+          window.tuffDropped = files => web.postMessageWithAdditionalObjects({ dropped: true }, files);
         })();
         """;
 
@@ -37,7 +39,14 @@ public static class InternalView
         core.WebMessageReceived += async (_, e) =>
         {
             // The page asking is what counts, not what the view shows by now.
-            if (InternalPages.Name(e.Source) is null || JsonNode.Parse(e.WebMessageAsJson) is not JsonObject message || message["body"] is not JsonObject body) return;
+            if (InternalPages.Name(e.Source) is null || JsonNode.Parse(e.WebMessageAsJson) is not JsonObject message) return;
+            if (message["dropped"] is not null)
+            {
+                var opened = e.AdditionalObjects.OfType<CoreWebView2File>().Select(f => f.Path).ToList().Count(path => Torrents.Open(page.Window, path));
+                if (opened == 0) page.Window.Toast("doc", "Only torrent files can be dropped here");
+                return;
+            }
+            if (message["body"] is not JsonObject body) return;
             var answer = new JsonObject { ["id"] = message["id"]?.DeepClone() };
             try { answer["result"] = (await Answer(page, body["cmd"]?.GetValue<string>() ?? "", body))?.DeepClone(); }
             catch (Exception error) when (error is CoreException or InvalidOperationException or IOException or FormatException) { answer["error"] = error.Message; }
@@ -81,12 +90,8 @@ public static class InternalView
                 .Replace("-apple-system, ", "'Segoe UI Variable Text', 'Segoe UI', ").Replace("ui-rounded, ", "'Segoe UI Variable Display', ").Replace("ui-monospace, ", "'Cascadia Mono', Consolas, ")
                 .Replace("⌘-click", "Ctrl-click").Replace("⌘click", "Ctrl-click").Replace("Show in Finder", "Show in Folder").Replace("Move to Trash", "Move to Recycle Bin")
                 .Replace("the Trash", "the Recycle Bin").Replace("Apps & Disk Images", "Apps & Installers")
-                // Torrents aren't in Tuff for Windows yet, so the page doesn't offer them.
-                .Replace("Paste a link or magnet, drop a .torrent file on this page, or open one from Finder.", "To download from an address, add it here.")
-                .Replace("Add Address or Magnet…", "Add Address…").Replace("Addresses or magnet links, one per line", "Addresses, one per line").Replace("https://… or magnet:?xt=…", "https://…")
-                .Replace("Web addresses download with several connections when the server allows it. Magnet links and .torrent addresses open as torrents.", "Tuff downloads the files at these addresses.")
-                .Replace("Drop torrent files or links to download them", "Drop links to download them")
-                .Replace("</head>", "<style>#torrentSwitch, #openBtn, #createBtn, #addOpenTorrent { display: none !important; }</style></head>");
+                .Replace("toast('Use Open Torrent File… to pick torrent files from Finder')", "window.tuffDropped([...e.dataTransfer.files])")
+                .Replace("from Finder", "from File Explorer").Replace("Like en0 or utun3;", "Like Ethernet or Wi-Fi;").Replace("'WebKit downloads", "'The browser downloads");
         }
         var keys = App.Shortcuts.Keys("bookmark") is { } bookmark ? new JsonObject { ["bookmark"] = bookmark } : [];
         return html.Replace("__ACCENT__", theme.Tint.Accent().ToString()).Replace("__KEYS__", keys.ToJsonString().Replace("</", "<\\/"));

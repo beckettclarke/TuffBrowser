@@ -50,7 +50,7 @@ First run on a real PC (Windows 11 x64, WebView2 159) on 23 December 2026.
 | 3. Window | Cards, side by side and rounded pages draw right. Scrolling at 120 Hz, IME, drag and drop and touch are untried |
 | 4. Sites | YouTube plays. Google's sign-in page opens, but nobody has signed in. Widevine **and** PlayReady are both offered. The rest are untried |
 
-Not there yet: torrents. `MAC-DIFFERENCES.md` has the whole list.
+`MAC-DIFFERENCES.md` has the whole list of what differs from the Mac, and why.
 
 ## Phase 0: four tests before committing
 
@@ -95,7 +95,8 @@ Tuff.exe  (C#, WinUI 3)          windows, tabs, menus, settings, viewers
  │   ├─ Tuff Shield               blocking, hiding, autofill, page scripts
  │   └─ the user's extensions     each with the compatibility layer added
  ├─ WebView2: tuff:// pages       separate views, never used for websites
- └─ tuff-core.exe  (Swift)        sync, passwords, history, bookmarks, filters, import, downloads, torrents
+ ├─ tuff-core.exe  (Swift)        sync, passwords, history, bookmarks, filters, import
+ └─ tuff-core.exe --torrents      the torrent client, started only when torrents are used
 ```
 
 - **Tuff Shield** takes the place of WebKit's rule lists and isolated scripts. Requests are blocked by
@@ -117,7 +118,7 @@ Tuff.exe  (C#, WinUI 3)          windows, tabs, menus, settings, viewers
   engine, import, backup format).
 - `shared/WebAssets/`: the JavaScript, HTML and CSS now inside Swift strings, as files all apps load.
 - `shared/HostContract.swift` stays the boundary. CryptoKit becomes swift-crypto on Windows, and the torrent engine's use of Apple's Network
-  framework (3 files) goes behind a small socket interface.
+  framework (3 files) is met by a stand-in for it over Windows' sockets (`core/Sources/Shims/Network`).
 - The Mac and iPhone apps must keep building and passing tests after each move.
 
 ## Feature parity
@@ -185,7 +186,7 @@ Tuff.exe  (C#, WinUI 3)          windows, tabs, menus, settings, viewers
 | Import: Firefox, Zen | Same decryption | Same |
 | Import: Chrome, Edge, Brave and others | History, bookmarks and tabs directly. Newer versions lock passwords and cookies to their own app: passwords come from an exported CSV, cookies don't come | Differs |
 | Import: Safari | Only from an exported file | Differs |
-| Turbo downloads, torrents | Same core code; Windows Firewall will ask on first use | Same |
+| Turbo downloads, torrents | Turbo downloads in C#, torrents the same core code; Windows Firewall will ask on first use | Same |
 | Updates, stable and nightly | Velopack in place of Flint | Rebuilt |
 | Crash reports, analytics | Same rules; analytics gets a platform property | Rebuilt |
 | AppleScript, Services menu, Spelling panel | macOS features. Command-line options, Windows' Share dialog and Chromium's spell check | Differs |

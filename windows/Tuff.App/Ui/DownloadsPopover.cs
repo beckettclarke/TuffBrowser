@@ -20,7 +20,7 @@ public sealed class DownloadsPopover : StackPanel
         var list = new DownloadsPopover(window);
         void Update() => list.Update();
         App.Downloads.Changed += Update;
-        list.Close = window.ShowPopover(list, at, () => { window.HasDownloadsOpen = false; App.Downloads.Changed -= Update; });
+        window.CloseDownloads = list.Close = window.ShowPopover(list, at, () => { (window.HasDownloadsOpen, window.CloseDownloads) = (false, null); App.Downloads.Changed -= Update; });
     }
 
     private Action Close { get; set; } = () => { };

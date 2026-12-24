@@ -27,6 +27,8 @@ extension CoreHandlers {
         },
         "torrents.enable": { p in session.setEnabled(p.bool("on")); return true },
         "torrents.folder": { p in session.setDefaultSavePath(folder(try p.string("path"))); return true },
+        /// Before a backup.
+        "torrents.save": { _ in session.flushSync(); return true },
         "torrents.woke": { _ in session.networkChanged(); return true },
 
         /// Everything the page shows, with one torrent's details when it's open there.

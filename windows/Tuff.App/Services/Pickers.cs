@@ -26,6 +26,13 @@ public static class Pickers
         return (await picker.PickSingleFileAsync())?.Path;
     }
 
+    public static async Task<List<string>> OpenAll(Microsoft.UI.Xaml.Window window, string type)
+    {
+        var picker = Owned(new FileOpenPicker(), window);
+        picker.FileTypeFilter.Add(type);
+        return [.. (await picker.PickMultipleFilesAsync()).Select(f => f.Path)];
+    }
+
     public static async Task<string?> Folder(Microsoft.UI.Xaml.Window window)
     {
         var picker = Owned(new FolderPicker(), window);

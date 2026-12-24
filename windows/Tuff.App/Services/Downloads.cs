@@ -254,6 +254,8 @@ public sealed class Downloads
     private void Done(DownloadItem item)
     {
         Ended?.Invoke(item);
+        if (Http.OpenTorrents && item.Path.EndsWith(".torrent", StringComparison.OrdinalIgnoreCase) && App.Windows.Where(w => w.Browser.IsPrivate == item.IsPrivate).OrderByDescending(w => w == App.ActiveWindow).FirstOrDefault() is { } window)
+            _ = Torrents.Offer(window, "file", item.Path);
         if (App.Settings.Current.Downloads.OpenSafeFiles && s_safe.Contains(Path.GetExtension(item.Path).ToLowerInvariant())) Open(item);
     }
 
@@ -451,22 +453,29 @@ public sealed class Downloads
         Changed?.Invoke();
     }
 
-    public static void Open(DownloadItem item)
+    public static void Open(DownloadItem item) => Open(item.Path);
+    public static void Open(string path)
     {
-        if (!File.Exists(item.Path)) return;
-        try { Process.Start(new ProcessStartInfo(item.Path) { UseShellExecute = true }); }
+        if (!Path.Exists(path)) return;
+        try { Process.Start(new ProcessStartInfo(path) { UseShellExecute = true }); }
         catch (System.ComponentModel.Win32Exception) { }  // The user said no to Windows' own warning.
     }
 
     public static void Reveal(string path)
     {
         if (File.Exists(path)) Process.Start("explorer.exe", $"/select,\"{path}\"");
+        else if (Directory.Exists(path)) Process.Start("explorer.exe", $"/select,\"{path}\"");
         else if (Path.GetDirectoryName(path) is { } folder && Directory.Exists(folder)) Process.Start("explorer.exe", $"\"{folder}\"");
     }
 
     public static bool Recycle(string path)
     {
-        try { Microsoft.VisualBasic.FileIO.FileSystem.DeleteFile(path, Microsoft.VisualBasic.FileIO.UIOption.OnlyErrorDialogs, Microsoft.VisualBasic.FileIO.RecycleOption.SendToRecycleBin); return true; }
+        try
+        {
+            if (Directory.Exists(path)) Microsoft.VisualBasic.FileIO.FileSystem.DeleteDirectory(path, Microsoft.VisualBasic.FileIO.UIOption.OnlyErrorDialogs, Microsoft.VisualBasic.FileIO.RecycleOption.SendToRecycleBin);
+            else Microsoft.VisualBasic.FileIO.FileSystem.DeleteFile(path, Microsoft.VisualBasic.FileIO.UIOption.OnlyErrorDialogs, Microsoft.VisualBasic.FileIO.RecycleOption.SendToRecycleBin);
+            return true;
+        }
         catch (Exception e) when (e is IOException or OperationCanceledException or UnauthorizedAccessException) { return false; }
     }
 
@@ -490,9 +499,15 @@ public sealed class Downloads
     }
 }
 
-/// <summary>What the downloads page asks for (`dl.*`), as the Mac's DownloadsPage answers it. Torrents come later, so they're off.</summary>
+/// <summary>What the downloads page asks for (`dl.*`), as the Mac's DownloadsPage answers it.</summary>
 public static class DownloadsPage
 {
+    /// <summary>What was picked in Windows' own pickers: the only places the page can name.</summary>
+    private static readonly HashSet<string> s_picked = new(StringComparer.OrdinalIgnoreCase);
+    private static string? s_source;
+
+    private static string? Picked(string? path) { if (path is not null) s_picked.Add(path); return path; }
+
     public static async Task<JsonNode?> Answer(Page page, string command, JsonObject body)
     {
         var downloads = App.Downloads;
@@ -508,7 +523,7 @@ public static class DownloadsPage
                 var state = new JsonObject
                 {
                     ["http"] = new JsonArray([.. list.Select(i => (JsonNode)Describe(i))]), ["torrents"] = new JsonArray(), ["global"] = new JsonObject(), ["events"] = new JsonArray(),
-                    ["httpSpeed"] = list.Sum(i => i.State == DownloadState.Running ? i.Speed : 0), ["pending"] = new JsonArray(), ["private"] = isPrivate, ["torrentsEnabled"] = false, ["advanced"] = downloads.Http.Advanced,
+                    ["httpSpeed"] = list.Sum(i => i.State == DownloadState.Running ? i.Speed : 0), ["pending"] = new JsonArray(), ["private"] = isPrivate, ["torrentsEnabled"] = !isPrivate && Torrents.Enabled, ["advanced"] = downloads.Http.Advanced,
                 };
                 if (Guid.TryParse(Text("detail"), out var shown) && list.FirstOrDefault(i => i.Id == shown) is { } detail)
                 {
@@ -526,8 +541,14 @@ public static class DownloadsPage
                     if (detail.State == DownloadState.Finished && File.Exists(detail.Path)) (d["exists"], d["fileSize"]) = (true, new FileInfo(detail.Path).Length);
                     state["detail"] = d;
                 }
+                else if (!isPrivate && await Torrents.State(Text("detail"), body["files"]?.GetValue<string>()) is { } torrents)
+                {
+                    foreach (var name in new[] { "torrents", "global", "events", "pending", "detail" })
+                        if (torrents[name] is { } value) state[name] = value.DeepClone();
+                }
                 return state;
             }
+            case "dl.torrent": return isPrivate ? throw new CoreException(NoTorrents) : await Torrent(window, Text("action"), Text("id"), body);
             case "dl.http":
                 if (item is null) return false;
                 switch (Text("action"))
@@ -553,22 +574,125 @@ public static class DownloadsPage
             {
                 var added = 0;
                 foreach (var line in Text("text").Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
-                    if (Uri.TryCreate(line, UriKind.Absolute, out var uri) && uri.Scheme is "http" or "https") { window.Download(line); added++; }
-                return added > 0 ? added : throw new CoreException("That isn’t a web address");
+                {
+                    var magnet = line.StartsWith("magnet:", StringComparison.OrdinalIgnoreCase) ? line : line.Length == 40 && line.All(char.IsAsciiHexDigit) ? "magnet:?xt=urn:btih:" + line : null;
+                    if (magnet is not null) _ = Torrents.Offer(window, "magnet", magnet);
+                    else if (!Uri.TryCreate(line, UriKind.Absolute, out var uri) || uri.Scheme is not ("http" or "https")) continue;
+                    // With torrents off it's just a file: once it's here, it asks.
+                    else if (uri.AbsolutePath.EndsWith(".torrent", StringComparison.OrdinalIgnoreCase) && downloads.Http.OpenTorrents && Torrents.Enabled) _ = Torrents.Offer(window, "url", line);
+                    else window.Download(line);
+                    added++;
+                }
+                return added > 0 ? added : throw new CoreException("That isn’t a web address or magnet link");
             }
-            case "dl.chooseFolder": return await Pickers.Folder(window);
-            case "dl.settings": return new JsonObject { ["http"] = JsonSerializer.SerializeToNode(downloads.Http, DownloadsJson.Default.HttpDownloadSettings), ["torrent"] = new JsonObject(), ["folder"] = Downloads.Folder };
+            case "dl.openTorrent":
+            {
+                var chosen = await Pickers.OpenAll(window, ".torrent");
+                foreach (var file in chosen) await Torrents.Offer(window, "file", file);
+                return chosen.Count;
+            }
+            case "dl.pending":
+                body.Remove("cmd");
+                if (isPrivate) throw new CoreException(NoTorrents);
+                return await Torrents.Ask("answer", (JsonObject)body.DeepClone());
+            case "dl.chooseFolder": return Picked(await Pickers.Folder(window));
+            case "dl.chooseSource": return Picked(await Pickers.Folder(window)) is { } folder ? s_source = folder : null;
+            case "dl.chooseFile": return Picked(await Pickers.Open(window)) is { } source ? s_source = source : null;
+            case "dl.create": return isPrivate ? throw new CoreException(NoTorrents) : await Create(window, body);
+            case "dl.settings": return new JsonObject { ["http"] = JsonSerializer.SerializeToNode(downloads.Http, DownloadsJson.Default.HttpDownloadSettings), ["torrent"] = !isPrivate && Torrents.Enabled ? (await Torrents.Ask("settings"))?.DeepClone() : new JsonObject(), ["folder"] = Downloads.Folder };
             case "dl.setting":
                 if (Text("scope") == "http") { downloads.SetHttp(Text("key"), body["value"]); return true; }
-                if (Text("key") != "folder" || !Directory.Exists(Text("value"))) return false;
-                App.Settings.Update(s => s.Downloads.FolderPath = Text("value"));
-                return true;
-            case "dl.pauseAll": foreach (var i in downloads.For(isPrivate).ToList()) downloads.Pause(i); return true;
-            case "dl.resumeAll": foreach (var i in downloads.For(isPrivate).Where(i => i.State == DownloadState.Paused).ToList()) downloads.Resume(i, window); return true;
+                if (Text("key") == "folder")
+                {
+                    if (!s_picked.Contains(Text("value"))) throw new CoreException("Choose a folder with the folder picker");
+                    App.Settings.Update(s => s.Downloads.FolderPath = Text("value"));
+                    return true;
+                }
+                if (isPrivate) throw new CoreException(NoTorrents);
+                if (Text("key") == "ipFilterPath" && Text("value").Length > 0 && !s_picked.Contains(Text("value"))) throw new CoreException("Choose a filter file with the file picker");
+                return (await Torrents.Ask("set", new() { ["values"] = new JsonObject { [Text("key")] = body["value"]?.DeepClone() } }))?.DeepClone();
+            case "dl.pauseAll": foreach (var i in downloads.For(isPrivate).ToList()) downloads.Pause(i); return isPrivate || await All("pause", _ => true);
+            case "dl.resumeAll": foreach (var i in downloads.For(isPrivate).Where(i => i.State == DownloadState.Paused).ToList()) downloads.Resume(i, window); return isPrivate || await All("resume", state => state == "paused");
             case "dl.clear": downloads.ClearFinished(isPrivate); return true;
-            case "dl.torrents": return false;
-            default: throw new CoreException("Torrents aren’t in Tuff for Windows yet");
+            case "dl.torrents":
+                if (isPrivate) throw new CoreException(NoTorrents);
+                Torrents.SetEnabled(body["enabled"]?.GetValue<bool>() == true);
+                return Torrents.Enabled;
+            default: throw new CoreException("Unknown command");
         }
+    }
+
+    private const string NoTorrents = "Torrents aren’t available in Incognito";
+
+    private static async Task<bool> All(string action, Func<string?, bool> which)
+    {
+        var all = (await Torrents.State("", null))?["torrents"] as JsonArray ?? [];
+        var ids = all.Where(t => which(t?["state"]?.GetValue<string>())).Select(t => t?["id"]?.DeepClone()).ToArray();
+        if (ids.Length > 0) await Torrents.Ask("act", new() { ["action"] = action, ["ids"] = new JsonArray(ids) });
+        return true;
+    }
+
+    private static async Task<JsonNode?> Torrent(MainWindow window, string action, string id, JsonObject body)
+    {
+        string Text(string name) => body[name] is JsonValue v && v.TryGetValue<string>(out var s) ? s : "";
+        async Task<JsonNode?> Ask(string method, JsonObject ask) { ask["id"] = id; return (await Torrents.Ask(method, ask))?.DeepClone(); }
+        // Only those of its own torrent's: the page can't name a path.
+        async Task<string?> Where() => (await Ask("path", new() { ["file"] = body["file"]?.DeepClone() }))?.GetValue<string>() is { } path ? Path.GetFullPath(path) : null;
+        async Task<string> Name() => ((await Torrents.State("", null))?["torrents"] as JsonArray)?.FirstOrDefault(t => t?["id"]?.GetValue<string>() == id)?["name"]?.GetValue<string>() ?? "this torrent";
+        switch (action)
+        {
+            case "removeWithFiles":
+            {
+                var ids = body["ids"] as JsonArray ?? [id];
+                if (!await window.Prompts.Present(new Prompt
+                {
+                    Symbol = "trash", Title = ids.Count > 1 ? $"Remove {ids.Count} torrents and their files?" : $"Remove “{await Name()}” and its files?",
+                    Message = "The downloaded files go to the Recycle Bin.", Confirm = "Remove and Recycle", Destructive = true,
+                })) return false;
+                return await Ask("act", new() { ["action"] = action, ["ids"] = ids.DeepClone() });
+            }
+            case "open": if (await Where() is { } whole) Downloads.Open(whole); return true;
+            case "openFile":
+            case "reveal":
+            case "revealFile":
+                if (await Where() is not { } path) throw new CoreException("File not found");
+                if (action == "openFile" && Path.Exists(path)) Downloads.Open(path); else Downloads.Reveal(path);
+                return true;
+            case "copyMagnet": PageMenu.Copy((await Torrents.State(id, null))?["detail"]?["magnet"]?.GetValue<string>() ?? ""); return true;
+            case "export":
+                return await Pickers.Save(window, await Name() + ".torrent") is { } to ? await Ask("export", new() { ["path"] = to }) : false;
+            case "rename":
+            {
+                var name = await Name();
+                var result = await window.Prompts.Ask(new Prompt
+                {
+                    Symbol = "pencil", Title = body["file"] is null ? $"Rename “{name}”" : "Rename file", Message = "The name on disk changes too.", Confirm = "Rename",
+                    Fields = [new("Name", body["current"] is null ? name : Text("current"))],
+                });
+                return result.Confirmed && result.Fields[0].Trim() is { Length: > 0 } next ? await Ask("rename", new() { ["file"] = body["file"]?.DeepClone(), ["name"] = next }) : false;
+            }
+            case "move": return await Pickers.Folder(window) is { } folder ? await Ask("move", new() { ["path"] = folder }) : false;
+            case "limits": return await Ask("limits", new() { ["down"] = body["down"]?.DeepClone(), ["up"] = body["up"]?.DeepClone() });
+            case "files": return await Ask("files", new() { ["changes"] = body["changes"]?.DeepClone() });
+            case "stream": return await Ask("stream", new() { ["file"] = body["file"]?.DeepClone() });
+            case "addTrackers": return await Ask("addTrackers", new() { ["text"] = Text("text") });
+            case "removeTracker": return await Ask("removeTracker", new() { ["url"] = Text("url") });
+            case "addPeer": return await Ask("addPeer", new() { ["addr"] = Text("addr") });
+            default: return await Ask("act", new() { ["action"] = action, ["ids"] = body["ids"]?.DeepClone() ?? new JsonArray(id), ["value"] = body["value"]?.DeepClone() });
+        }
+    }
+
+    private static async Task<JsonNode?> Create(MainWindow window, JsonObject body)
+    {
+        if (s_source is not { } source) throw new CoreException("Choose a file or folder first");
+        if (body["path"]?.GetValue<string>() is { Length: > 0 } asked && !asked.Equals(source, StringComparison.OrdinalIgnoreCase)) throw new CoreException("Choose a file or folder with the picker first");
+        if (await Pickers.Save(window, Path.GetFileName(source) + ".torrent") is not { } to) return false;
+        var ask = (JsonObject)body.DeepClone();
+        ask.Remove("cmd");
+        (ask["path"], ask["to"]) = (source, to);
+        // Seeding needs torrents on; otherwise the .torrent is just saved.
+        ask["seed"] = Torrents.Enabled && body["seed"]?.GetValue<bool>() != false;
+        return (await Torrents.Ask("create", ask))?.DeepClone();
     }
 
     private static JsonObject Describe(DownloadItem i)

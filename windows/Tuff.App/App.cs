@@ -101,6 +101,7 @@ public sealed partial class App : Application, IXamlMetadataProvider
         Engine.Lost += Extensions.Reset;
         Downloads = new Downloads();
         Downloads.Changed += ExtensionHost.DownloadsChanged;
+        Torrents.Start();
         MainBrowser = new Browser(() => Settings.Current);
         s_session = new SessionKeeper(MainBrowser);
         s_session.Restore();
@@ -224,7 +225,9 @@ public sealed partial class App : Application, IXamlMetadataProvider
         Downloads.Quitting();
         if (Settings.Current.Privacy.ClearHistoryOnQuit) { Core.Tell("history.clear", new() { ["now"] = true }); Downloads.Forget(); }
         Core.Tell("host.save");
+        var torrents = Task.Run(Torrents.Quitting);
         Core.Dispose();
+        torrents.Wait();
         Updates.Quitting();
         Current.Exit();
     }

@@ -13,7 +13,7 @@ public static partial class DefaultBrowser
     private const string Name = "Tuff", Kind = "TuffHTML";
 #endif
     private const string Client = @"Software\Clients\StartMenuInternet\" + Name, Class = @"Software\Classes\" + Kind, List = @"Software\RegisteredApplications";
-    private static readonly string[] s_links = ["http", "https"], s_files = [".htm", ".html", ".xhtml", ".pdf"];
+    private static readonly string[] s_links = ["http", "https", "magnet"], s_files = [".htm", ".html", ".xhtml", ".pdf", ".torrent"];
 
     private static string Program => Environment.ProcessPath!;
     private static string Command => $"\"{Program}\" --open \"%1\"";

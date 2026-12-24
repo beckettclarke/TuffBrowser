@@ -73,4 +73,6 @@ A Debug build runs the commands in `TUFF_DEBUG_SCRIPT` (listed in `Tuff.App/Supp
 .\windows\scripts\try.ps1 "open https://example.com; load; snap out\page.png"
 ```
 
+With `TUFF_TORRENTS_LOCAL=1` torrents only listen on this PC and leave the router alone, so Windows Firewall has nothing to ask.
+
 CI does this on x64 and ARM64 for every push, and keeps the pictures.

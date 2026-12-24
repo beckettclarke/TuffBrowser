@@ -157,6 +157,7 @@ public sealed partial class MainWindow
     /// <summary>Opens one of Tuff's own pages, or goes to it if it's open in this space.</summary>
     public void OpenOwn(string name)
     {
+        if (name == "downloads") CloseDownloads?.Invoke();  // The page has the whole list.
         if (Browser.CurrentSpace.Tabs.FirstOrDefault(t => InternalPages.Name(t.Url) == name) is { } open) Browser.Select(open);
         else Browser.NewTab(InternalPages.Url(name));
     }

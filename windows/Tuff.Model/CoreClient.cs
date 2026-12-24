@@ -12,7 +12,7 @@ public sealed class CoreException(string message) : Exception(message);
 /// stops, it is started again and what it was told about the app (`Replay`) is said again; questions that were waiting fail.</summary>
 public sealed class CoreClient : IDisposable
 {
-    private readonly string _program, _dataFolder, _cacheFolder;
+    private readonly string _program, _dataFolder, _cacheFolder, _mode;
     private readonly Action<Action> _onUi;
     private readonly ConcurrentDictionary<int, TaskCompletionSource<JsonNode?>> _waiting = new();
     private readonly object _writing = new();
@@ -28,14 +28,14 @@ public sealed class CoreClient : IDisposable
     public event Action<string>? Log;
     public bool IsRunning => _process is { HasExited: false };
 
-    public CoreClient(string program, string dataFolder, string cacheFolder, Action<Action> onUi)
+    public CoreClient(string program, string dataFolder, string cacheFolder, Action<Action> onUi, string mode = "")
     {
-        (_program, _dataFolder, _cacheFolder, _onUi) = (program, dataFolder, cacheFolder, onUi);
+        (_program, _dataFolder, _cacheFolder, _onUi, _mode) = (program, dataFolder, cacheFolder, onUi, mode);
     }
 
     public bool Start()
     {
-        var info = new ProcessStartInfo(_program)
+        var info = new ProcessStartInfo(_program, _mode)
         {
             UseShellExecute = false, CreateNoWindow = true,
             RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true,

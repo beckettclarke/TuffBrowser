@@ -165,7 +165,8 @@ func freeifaddrs(_ list: UnsafeMutablePointer<ifaddrs>?) {
 enum WindowsNetwork {
     /// The router's IPv4 address, on the interface that has one.
     static func gateway() -> String? {
-        Winsock.interfaces().lazy.flatMap(\.gateways).compactMap(UDPSocket.address).first { !$0.isV6 && $0.ip != "0.0.0.0" }?.ip
+        if Winsock.isLocalOnly { return nil }
+        return Winsock.interfaces().lazy.flatMap(\.gateways).compactMap(UDPSocket.address).first { !$0.isV6 && $0.ip != "0.0.0.0" }?.ip
     }
 }
 

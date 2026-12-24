@@ -63,7 +63,7 @@ public static class BackupItems
     /// <summary>Files only Tuff for Windows reads.</summary>
     public static string[] Own(this BackupItem item) => item switch
     {
-        BackupItem.Settings => ["http-downloads.json", "reader.json"], BackupItem.Sites => ["sites.json"], BackupItem.Downloads => ["downloads.json", "Torrents"], BackupItem.Extensions => ["extensions.json", "Extensions"], _ => [],
+        BackupItem.Settings => ["http-downloads.json", "reader.json"], BackupItem.Sites => ["sites.json"], BackupItem.Downloads => ["downloads.json", "torrents.json", "Torrents"], BackupItem.Extensions => ["extensions.json", "Extensions"], _ => [],
     };
 
     /// <summary>Each means something on a Mac too. The others would replace the Mac's with nothing, so its list doesn't have them.</summary>

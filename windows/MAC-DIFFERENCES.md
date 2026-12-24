@@ -23,7 +23,7 @@ Written 24 December 2026 from reading both apps' code, and since then the runnin
 
 ### Downloads
 
-- [ ] Torrents
+- [x] Torrents: the Mac's own engine, in a process of its own that starts only when torrents are used. Everything on the downloads page works: magnet links, torrent files (opened, dropped or downloaded), the add sheet, files, peers, trackers, settings and making torrents. Off until someone says so
 - [x] Multi-connection ("turbo") downloads. Tuff takes over from the browser for files of 2 MB and up whose server allows ranges, like the Mac.
 - [x] Resuming downloads after Tuff closes, for those same files. The browser itself can't resume the others, so they start over.
 - [x] "Open safe files after downloading" and "Clear Finished" in Settings
@@ -238,6 +238,7 @@ Changes to `shared/`, `core/` or `desktop/` that Windows can't build for the Mac
 - Web apps: how the taskbar button, its badge and pinning look on the real taskbar. Only the window, install, links and uninstall were tried.
 - The welcome card on a really new profile (test folders never show it by themselves), and its animations
 - Speech to text with your own voice (it was tried with a recorded sentence, and with the microphone only as far as opening it), and with a microphone unplugged while it listens
+- Torrents: tried here between two copies on this PC, through a password-protected SOCKS proxy, and briefly with Ubuntu's own tracker and server. With `TUFF_TORRENTS_LOCAL` set, so Windows Firewall didn't ask. Still to try by hand: that Firewall question, DHT, UDP trackers, finding people on the same network, the router's port mapping, an HTTP proxy, picking files to open or share, and dropping a torrent file on the downloads page
 
 ## Needs the user
 

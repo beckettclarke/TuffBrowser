@@ -599,6 +599,7 @@ public sealed partial class MainWindow : Window
     }
 
     public bool HasDownloadsOpen { get; set; }
+    public Action? CloseDownloads { get; set; }
     private FrameworkElement? DownloadsButton => IsHorizontal ? _tabs.DownloadsButton : Browser.SidebarVisible ? _sidebar.DownloadsButton : null;
 
     public void Toast(string symbol, string text, string? action = null, Action? run = null) => _toasts.Show(symbol, text, action, run);

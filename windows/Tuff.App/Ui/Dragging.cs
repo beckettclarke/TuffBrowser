@@ -306,6 +306,7 @@ public sealed partial class MainWindow
 
     public void OpenAt(Spot spot, IReadOnlyList<string> urls)
     {
+        urls = [.. urls.Where(u => !Torrents.Open(this, u))];
         if (urls.Count == 0) return;
         List<Tab> tabs = [];
         Browser.Batch(() =>

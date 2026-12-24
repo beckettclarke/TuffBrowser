@@ -64,7 +64,8 @@ public static class CommandLine
         {
             if (word.StartsWith('-')) continue;
             // Never one of Tuff's own pages: any app or website can start Tuff with a link.
-            if (File.Exists(word)) window.Browser.NewTab(new Uri(Path.GetFullPath(word)).AbsoluteUri);
+            if (Torrents.Open(window, word)) { }
+            else if (File.Exists(word)) window.Browser.NewTab(new Uri(Path.GetFullPath(word)).AbsoluteUri);
             else if (Uri.TryCreate(word, UriKind.Absolute, out var uri) && uri.Scheme is "http" or "https")
             {
                 var (to, space) = App.LinkRoutes.Destination(uri.AbsoluteUri, sender, window);

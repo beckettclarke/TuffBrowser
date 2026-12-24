@@ -105,6 +105,8 @@ public static class PageDialogs
     {
         e.Cancel = true;
         if (!Uri.TryCreate(e.Uri, UriKind.Absolute, out var uri)) return;
+        // Nothing starts before its add sheet is answered.
+        if (Torrents.Open(page.Window, e.Uri)) return;
         var origin = string.IsNullOrEmpty(e.InitiatingOrigin) ? page.Tab.Url : e.InitiatingOrigin;
         var app = await Windows.System.Launcher.FindUriSchemeHandlersAsync(uri.Scheme) is { Count: > 0 } found ? found[0].DisplayInfo.DisplayName : null;
         if (!App.Sites.Allows(origin, "app:" + uri.Scheme))

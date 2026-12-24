@@ -32,6 +32,7 @@ public static class Backups
             }
 
             App.SaveSession();
+            if (Has(BackupItem.Downloads)) await Torrents.Flush();
             var said = await App.Core.Ask("backup.prepare", new() { ["keys"] = Has(BackupItem.Passwords) }) as JsonObject ?? throw new BackupException("The part of Tuff that keeps your data isn’t running. Start Tuff again.");
             var manifest = new BackupManifest
             {
