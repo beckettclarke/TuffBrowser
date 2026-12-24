@@ -222,6 +222,10 @@ Most shortcuts simply swap ⌘ for Ctrl. These don't, on purpose: Windows' own h
 
 Changes to `shared/`, `core/` or `desktop/` that Windows can't build for the Mac and iPhone. Build and test these there.
 
+**Checked on a Mac on 24 December 2026:** the app builds and its 618 tests pass (TorrentTests among them), so do `core`'s 140. Backups with and without
+a password restore both ways: bookmarks, passwords, history, tabs and settings. JSON files draw right; Markdown and text ones have the right contents but
+the screen was locked, so nobody has seen them drawn. Still to do by hand: a real magnet link, and adding one Chrome and one Firefox extension.
+
 - `core/Sources/Tuff/Host`: `history.clear` can finish before it answers (`now`), and there's a new `sites.names`. Only the Windows app calls them; `swift build` in `core/` is enough.
 - core/Sources/Tuff/Host/BackupHandlers.swift is new (Windows' helper only); a backup made on Windows should open in the Mac app's Settings → Backup & Restore, and one from the Mac in Windows'
 - `core/Sources/Tuff/Host/FilterHandlers.swift` (new `filters.problems`) and `SearchHandlers.swift` (new `bangs.find`, `suggests` with each engine): Windows only, `swift build` in `core/` is enough.
