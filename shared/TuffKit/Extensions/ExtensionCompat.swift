@@ -1161,6 +1161,13 @@ enum ExtensionCompat {
     })();
     """
 
+    /// iOS leaves extensions' menu items out of pages' menus, where macOS puts them: there Tuff keeps the items itself.
+    #if os(iOS)
+    private static let ownMenus = "true"
+    #else
+    private static let ownMenus = "false"
+    #endif
+
     /// Note for editors: module workers find their copy of the shim by `moduleStart` /
     /// `moduleEnd`. (Workers patched by older builds are found by the first 40 bytes and the
     /// first line reading exactly `})();`, so keep the opening line and that rule as they are.)
@@ -4710,6 +4717,7 @@ enum ExtensionCompat {
             let m;
             try { m = root[menuNs]; } catch (e) { continue; }
             if (!m || typeof m !== 'object') continue;
+            const customEv = event('menus.onCustomClicked');
             if (typeof m.create === 'function' && !m.create.__tuffOverrideTrack) {
               const prevCreate = m.create;
               const tracked = (props, ...rest) => {
@@ -4717,6 +4725,21 @@ enum ExtensionCompat {
                 // Which extension a page menu item is from (for its icon): WebKit's items don't say.
                 if (props && typeof props.title === 'string' && props.id != null) {
                   call('menus', 'noteTitle', { id: String(props.id), title: props.title }).catch(() => {});
+                }
+                if (\(ownMenus)) {
+                  // WebKit shows none of them in pages on iOS, so Tuff keeps them all and does.
+                  let made;
+                  try { made = prevCreate(props, ...rest); } catch (err) {
+                    if (!ctxs.includes('bookmark') && !ctxs.includes('tab')) throw err;
+                  }
+                  const id = props && props.id != null ? props.id : made;
+                  if (id != null) {
+                    call('menus', 'registerItem', Object.assign({}, props, { id: id, onclick: undefined })).catch(() => {});
+                    if (typeof props.onclick === 'function') {
+                      customEv.addListener((info, tab) => { if (info && info.menuItemId === id) props.onclick(info, tab); });
+                    }
+                  }
+                  return id;
                 }
                 if (ctxs.includes('tab') || ctxs.includes('bookmark') || ctxs.includes('all')) {
                   call('menus', 'registerItem', {
@@ -4755,7 +4778,9 @@ enum ExtensionCompat {
             if (typeof m.update === 'function' && !m.update.__tuffOverrideTrack) {
               const prevUpdate = m.update;
               const trackedUpdate = (id, props, ...rest) => {
-                if (props && typeof props.title === 'string') {
+                if (\(ownMenus)) {
+                  call('menus', 'updateItem', { id: id, changes: Object.assign({}, props, { onclick: undefined }) }).catch(() => {});
+                } else if (props && typeof props.title === 'string') {
                   call('menus', 'noteTitle', { id: String(id), title: props.title }).catch(() => {});
                 }
                 return prevUpdate(id, props, ...rest);
@@ -4766,7 +4791,6 @@ enum ExtensionCompat {
             if (m.onClicked && typeof m.onClicked.addListener === 'function' && !m.onClicked.__tuffCustomWired) {
               const origAdd = m.onClicked.addListener;
               const origRem = m.onClicked.removeListener;
-              const customEv = event('menus.onCustomClicked');
               add(m.onClicked, 'addListener', (fn, ...rest) => {
                 if (typeof fn === 'function') customEv.addListener(fn);
                 return origAdd(fn, ...rest);

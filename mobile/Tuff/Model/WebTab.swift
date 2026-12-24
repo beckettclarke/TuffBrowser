@@ -755,9 +755,10 @@ private final class WebTabHandler: NSObject, WKNavigationDelegate, WKUIDelegate 
                     browser.showPage(url)
                 }, at: 2)
             }
+            let extensions = ExtensionMenus.shared.elements(for: .init(context: "link", link: url), in: tab)
             return UIMenu(children: [UIMenu(options: .displayInline, children: opening)] + suggested.filter { item in
                 !spare.contains((item as? UIAction)?.identifier.rawValue ?? "")
-            })
+            } + (extensions.isEmpty ? [] : [UIMenu(options: .displayInline, children: extensions)]))
         }
     }
 

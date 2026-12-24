@@ -149,8 +149,16 @@ final class ExtensionAPIBridge: ExtensionAPISupport {
             UIPasteboard.general.image = image
             finish(nil)
 
-        // Items for tabs' and bookmarks' menus, which Tuff keeps count of on the Mac to show them there.
-        case ("menus", "registerItem"), ("menus", "noteTitle"), ("menus", "removeItem"), ("menus", "overrideContext"): finish(nil)
+        case ("menus", "registerItem"):
+            ExtensionMenus.shared.add(args, extensionID: id)
+            finish(nil)
+        case ("menus", "updateItem"):
+            ExtensionMenus.shared.update(args["id"], args["changes"] as? [String: Any] ?? [:], extensionID: id)
+            finish(nil)
+        case ("menus", "removeItem"):
+            ExtensionMenus.shared.remove(args["id"], extensionID: id)
+            finish(nil)
+        case ("menus", "noteTitle"), ("menus", "overrideContext"): finish(nil)
 
         default: throw APIError("Unsupported API call: \(namespace).\(method)")
         }

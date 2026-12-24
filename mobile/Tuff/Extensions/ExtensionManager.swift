@@ -230,6 +230,7 @@ extension ExtensionManager {
             ExtensionSyncStorage.shared.extensionLoaded(record.id, manifest: webExtension.manifest)
             ExtensionEventPush.shared.extensionLoaded(record.id, context: context)
             ExtensionWorkerRecovery.shared.extensionLoaded(record.id, context: context)
+            ExtensionMenus.shared.extensionLoaded(record.id, manifest: webExtension.manifest)
             ExtensionTTS.shared.extensionLoaded(record.id, manifest: webExtension.manifest)
             ExtensionExternalMessaging.shared.extensionLoaded(record.id, manifest: webExtension.manifest)
             ExtensionContentScripts.shared.extensionLoaded(record.id, manifest: webExtension.manifest, resources: resources)
@@ -306,6 +307,7 @@ extension ExtensionManager {
         ExtensionEventPush.shared.emit("management.onUninstalled", args: [id])
         unload(id)
         ExtensionEventPush.shared.forgetSavedSubscriptions(id)
+        ExtensionMenus.shared.set([], for: id)
         ExtensionSyncStorage.shared.extensionUninstalled(id, keepingSyncedData: Sync.isSignedIn)
         try? FileManager.default.removeItem(at: directory(for: record))
         icons[id] = nil
@@ -495,6 +497,9 @@ extension ExtensionManager {
         var reason: [String: Any] = ["reason": "update"]
         if !existing.version.isEmpty { reason["previousVersion"] = existing.version }
         installReasons[id] = reason
+        // The new version makes its own.
+        let menus = ExtensionMenus.shared.items(of: id)
+        ExtensionMenus.shared.set([], for: id)
         if let error = await load(updated, reloaded: true, checkingUpdate: true) {
             unload(id)
             guard record(id) != nil else {
@@ -503,6 +508,7 @@ extension ExtensionManager {
             }
             try replacement.rollBack()
             ExtensionEventPush.shared.restoreSavedEvents(subscriptions, for: id)
+            ExtensionMenus.shared.set(menus, for: id)
             icons[id] = nil
             update(id) { $0 = Self.preservingState(of: $0, into: existing) }
             try? await Task.sleep(for: .milliseconds(500))
@@ -558,6 +564,10 @@ extension ExtensionManager {
         context.performAction(for: tab?.extensionTab)
     }
 
+    func usedMenu(of id: String, on tab: WebTab) {
+        if let context = contexts[id] { gaveAccess(to: context, on: tab) }
+    }
+
     /// The user turned to the extension on this page, which gives it the page if it only has it when asked.
     private func gaveAccess(to context: WKWebExtensionContext, on tab: WebTab?) {
         guard let tab, let record = record(context.uniqueIdentifier) else { return }
@@ -571,6 +581,11 @@ extension ExtensionManager {
         var groups: [[UIMenuElement]] = []
         if let tab = browser.selectedTab?.extensionTab {
             groups = [context.action(for: tab)?.menuItems ?? [], context.menuItems(for: tab)]
+            // WebKit shows the ones for every place itself.
+            let known = Set(groups.joined().map(\.title))
+            if let page = browser.selectedTab {
+                groups.append(ExtensionMenus.shared.elements(of: id, for: .init(context: "page"), in: page).filter { !known.contains($0.title) || $0.title.isEmpty })
+            }
         }
         var own: [UIMenuElement] = []
         let panel = ExtensionSidePanel.shared

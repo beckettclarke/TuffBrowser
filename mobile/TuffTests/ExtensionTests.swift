@@ -295,6 +295,45 @@ final class ExtensionTests: XCTestCase {
         XCTAssertEqual(answer, "page? yes")
     }
 
+    func testMenus() async throws {
+        let id = try await install(["manifest.json": """
+            { "manifest_version": 3, "name": "Menus", "version": "1.0", "key": "menus", "permissions": ["contextMenus", "storage"], "action": {}, "host_permissions": ["http://127.0.0.1/*"],
+              "options_ui": { "page": "page.html" }, "background": { "scripts": ["background.js"] } }
+            """, "page.html": "<!doctype html><body>", "background.js": """
+            chrome.contextMenus.onClicked.addListener((info, tab) => {
+              chrome.storage.local.set({ clicked: [info.menuItemId, info.linkUrl, info.selectionText, info.checked, new URL(tab.url).pathname].join(' ') });
+            });
+            chrome.runtime.onInstalled.addListener(() => {
+              chrome.contextMenus.create({ id: 'link', title: 'Open && keep', contexts: ['link'], targetUrlPatterns: ['*://example.com/*'] });
+              chrome.contextMenus.create({ id: 'text', title: 'Look up “%s”', contexts: ['selection'] });
+              chrome.contextMenus.create({ id: 'more', title: 'More', contexts: ['page', 'selection'] });
+              chrome.contextMenus.create({ id: 'tick', parentId: 'more', title: 'Tick', type: 'checkbox', contexts: ['page'] });
+              chrome.contextMenus.create({ id: 'gone', title: 'Gone', contexts: ['page'] });
+              chrome.contextMenus.update('tick', { title: 'Tick me' });
+              chrome.contextMenus.remove('gone');
+            });
+            """])
+        let menus = ExtensionMenus.shared, tab = browser.newTab(url: server.url("/page"))
+        show(tab)
+        try await wait { menus.items(of: id).count == 4 && menus.items(of: id).last?.title == "Tick me" && tab.url?.path() == "/page" && !tab.isLoading }
+        func titles(_ elements: [UIMenuElement]) -> [String] { elements.map(\.title) }
+        XCTAssertEqual(titles(menus.elements(for: .init(context: "link", link: URL(string: "https://example.com/a")), in: tab)), ["Open & keep"])
+        XCTAssertEqual(titles(menus.elements(for: .init(context: "link", link: URL(string: "https://example.org/a")), in: tab)), [])
+        let text = menus.elements(for: .init(context: "selection", text: "word"), in: tab)
+        XCTAssertEqual(titles(text), ["Menus"])
+        XCTAssertEqual(titles((text.first as? UIMenu)?.children ?? []), ["Look up “word”", "More"])
+        let page = menus.elements(of: id, for: .init(context: "page"), in: tab)
+        XCTAssertEqual(titles(page), ["More"])
+        let tick = try XCTUnwrap((page.first as? UIMenu)?.children.first as? UIAction)
+        XCTAssertEqual(tick.state, .off)
+        tick.performWithSender(nil, target: nil)
+        XCTAssertTrue(menus.items(of: id).last?.checked == true)
+        let options = browser.newTab(url: try XCTUnwrap(manager.optionsPage(id: id)))
+        show(options)
+        let clicked = try await stored("clicked", in: options)
+        XCTAssertEqual(clicked, "tick   true /page")
+    }
+
     func testSidePanel() async throws {
         let id = try await install(["manifest.json": """
             { "manifest_version": 3, "name": "Paneled", "version": "1.0", "key": "paneled", "permissions": ["sidePanel"], "host_permissions": ["http://127.0.0.1/*"], "action": {},
@@ -445,6 +484,16 @@ final class ExtensionTests: XCTestCase {
             return !found.isEmpty
         }
         return found
+    }
+
+    /// What an extension keeps under a name, once it does.
+    private func stored(_ key: String, in page: WebTab) async throws -> String {
+        var found: String?
+        try await wait {
+            found = try? await page.webView.callAsyncJavaScript("return (await chrome.storage.local.get(key))[key]", arguments: ["key": key], contentWorld: .page) as? String
+            return found != nil
+        }
+        return found ?? ""
     }
 
     private func wait(seconds: Double = 15, for condition: () async throws -> Bool, line: UInt = #line) async throws {
