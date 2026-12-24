@@ -4,7 +4,7 @@ import UIKit
 /// The iPhone app's side of `SyncManager` (shared/HostContract.swift).
 @MainActor
 enum SyncHost {
-    nonisolated static let kinds: [SyncKind] = [.bookmarks, .history, .passwords, .tabs, .spaces]
+    nonisolated static let kinds: [SyncKind] = [.bookmarks, .history, .passwords, .tabs, .spaces, .extensionStorage]
     /// An iPhone's own tabs aren't in the spaces, so nothing of it is mixed in with the other devices'.
     static var includesOpenTabs: Bool { browser?.hasOwnTabs == true }
     nonisolated static let didBecomeActive = UIApplication.didBecomeActiveNotification
@@ -40,8 +40,8 @@ enum SyncHost {
         return { _ in browser?.openSettings(to: .sync) }
     }
 
-    static var extensionStores: [String: [String: String]] { [:] }
-    static func applyExtensionStores(_ stores: [String: [String: String]]) {}
+    static var extensionStores: [String: [String: String]] { ExtensionSyncStorage.shared.allStores() }
+    static func applyExtensionStores(_ stores: [String: [String: String]]) { ExtensionSyncStorage.shared.applySync(stores) }
 
     /// The app is going to the background: what changed here is sent before iOS suspends it, if that takes no
     /// longer than iOS gives.
