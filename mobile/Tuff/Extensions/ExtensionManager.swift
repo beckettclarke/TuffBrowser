@@ -235,7 +235,7 @@ extension ExtensionManager {
             revision += 1
             return nil
         } catch {
-            trace("failed to load \(record.name): \(error)")
+            trace("failed to load \(record.name): \(error) \(contexts[record.id]?.errors ?? [])")
             update(record.id) { $0.lastError = error.localizedDescription }
             return error
         }

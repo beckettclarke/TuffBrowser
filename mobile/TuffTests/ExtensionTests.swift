@@ -41,7 +41,7 @@ final class ExtensionTests: XCTestCase {
         XCTAssertEqual(try String(contentsOf: folder.appendingPathComponent("b.txt"), encoding: .utf8), "x")
         XCTAssertThrowsError(try ZipArchive.unpack(archive.prefix(archive.count - 30), to: folder))
         var damaged = archive
-        damaged[75] ^= 0xFF
+        damaged[135] ^= 0xFF
         XCTAssertThrowsError(try ZipArchive.unpack(damaged, to: folder))
     }
 
@@ -51,6 +51,27 @@ final class ExtensionTests: XCTestCase {
             XCTAssertThrowsError(try ZipArchive.unpack(zip([path: "x"]), to: folder), path)
         }
         XCTAssertFalse(FileManager.default.fileExists(atPath: folder.deletingLastPathComponent().appendingPathComponent("out.txt").path))
+    }
+
+    /// iOS runs no service workers, so a worker becomes a page's scripts, with those it imports ahead of it.
+    func testWorkersRunInAPage() throws {
+        let folder = try emptyFolder()
+        let files = ["js/worker.js": "importScripts('./a.js', \"/lib/b.js\"); importScripts(`missing.js`); importScripts(name);",
+                     "js/a.js": "importScripts('../lib/c.js')", "lib/b.js": "", "lib/c.js": "importScripts('a.js')"]
+        for (path, text) in files {
+            let file = folder.appendingPathComponent(path)
+            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try text.write(to: file, atomically: true, encoding: .utf8)
+        }
+        XCTAssertEqual(ExtensionCompat.importedScripts(of: "js/worker.js", in: folder), ["lib/c.js", "js/a.js", "lib/b.js"])
+        var background: [String: Any] = ["service_worker": "/js/worker.js"]
+        XCTAssertTrue(ExtensionCompat.runWorkerInPage(&background, in: folder))
+        XCTAssertNil(background["service_worker"])
+        XCTAssertEqual(background["scripts"] as? [String], ["__tuff_worker_page.js", "lib/c.js", "js/a.js", "lib/b.js", "js/worker.js"])
+        // An extension that also has scripts for browsers without workers runs those.
+        background = ["service_worker": "js/worker.js", "scripts": ["lib/b.js"]]
+        XCTAssertTrue(ExtensionCompat.runWorkerInPage(&background, in: folder))
+        XCTAssertEqual(background["scripts"] as? [String], ["lib/b.js"])
     }
 
     // MARK: Running
@@ -197,6 +218,7 @@ final class ExtensionTests: XCTestCase {
             if try await condition() { return }
             try await Task.sleep(for: .milliseconds(50))
         }
+        for context in manager.contexts.values { print("extensions: errors", context.errors.map { ($0 as NSError).userInfo }) }
         XCTFail("Nothing came of it in \(seconds) seconds", line: line)
         throw CancellationError()
     }
@@ -215,7 +237,10 @@ final class ExtensionTests: XCTestCase {
           "background": { "service_worker": "background.js" },
           "content_scripts": [{ "matches": ["http://127.0.0.1/*"], "js": ["content.js"] }] }
         """,
+         "lib.js": "self.libWord = 'kept';",
          "background.js": """
+        importScripts('lib.js');
+        self.addEventListener('install', event => event.waitUntil(self.skipWaiting()));
         const log = [];
         chrome.tabs.onCreated.addListener(() => log.push('created'));
         chrome.tabs.onRemoved.addListener(() => log.push('removed'));
@@ -226,7 +251,7 @@ final class ExtensionTests: XCTestCase {
                     setTimeout(() => chrome.tabs.remove(tab.id), 1000);
                     return reply({});
                 }
-                await chrome.storage.sync.set({ word: 'kept' });
+                await chrome.storage.sync.set({ word: libWord });
                 const synced = (await chrome.storage.sync.get('word')).word;
                 chrome.action.setBadgeText({ text: '7' });
                 chrome.action.setBadgeBackgroundColor({ color: '#ff0000' });

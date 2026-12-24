@@ -173,6 +173,9 @@ enum ExtensionCompat {
         var changed = false
 
         if var background = manifest["background"] as? [String: Any] {
+            #if os(iOS)
+            if Self.runWorkerInPage(&background, in: root) { changed = true }
+            #endif
             // Manifest V3 service worker.
             if let worker = background["service_worker"] as? String, !worker.contains(workerName),
                let workerURL = confinedPackageFile(worker, in: root) {
@@ -353,6 +356,110 @@ enum ExtensionCompat {
         }
         try? level.write(to: root.appendingPathComponent(markerName), atomically: true, encoding: .utf8)
     }
+
+    /// Has an extension's service worker run as a background page. iOS starts service workers only for apps Apple has
+    /// given its default-browser entitlement, so on an iPhone every Manifest V3 extension's background would stay dead.
+    ///
+    /// The worker's file goes in the page's list of scripts, after the ones it asks for with `importScripts` (which a page
+    /// can't load on the spot, as its content security policy rules out `eval`) and `workerPageScript`, which has the few
+    /// things a worker finds in its global scope and a page doesn't.
+    static func runWorkerInPage(_ background: inout [String: Any], in root: URL) -> Bool {
+        guard let worker = background["service_worker"] as? String else { return false }
+        // Made for browsers without workers too: its own list of scripts is what those run.
+        if background["scripts"] is [String] || background["page"] is String {
+            background["service_worker"] = nil
+            return true
+        }
+        let path = packagePath(worker)
+        guard let file = confinedPackageFile(path, in: root), FileManager.default.fileExists(atPath: file.path) else { return false }
+        let imports = background["type"] as? String == "module" ? [] : importedScripts(of: path, in: root)
+        let loaded = (try? JSONSerialization.data(withJSONObject: imports, options: [.withoutEscapingSlashes])).map { String(decoding: $0, as: UTF8.self) }
+        let folder = (path as NSString).deletingLastPathComponent
+        let source = workerPageScript.replacingOccurrences(of: "__LOADED__", with: loaded ?? "[]")
+            .replacingOccurrences(of: "__FOLDER__", with: folder.isEmpty ? "/" : "/\(folder.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? "")/")
+        guard (try? source.write(to: root.appendingPathComponent(workerPageName), atomically: true, encoding: .utf8)) != nil else { return false }
+        background["service_worker"] = nil
+        background["preferred_environment"] = nil
+        background["scripts"] = [workerPageName] + imports + [path]
+        return true
+    }
+
+    /// The scripts a classic worker loads with `importScripts("…")`, and the ones those load, in the order they'd run.
+    static func importedScripts(of worker: String, in root: URL) -> [String] {
+        // Always relative to the worker, whichever script asks.
+        let base = URL(string: "x://x/")!.appendingPathComponent(worker)
+        var found: [String] = [], seen: Set = [worker]
+        func visit(_ path: String) {
+            guard let file = confinedPackageFile(path, in: root), let source = try? String(contentsOf: file, encoding: .utf8) else { return }
+            for call in source.matches(of: #/\bimportScripts\s*\(((?:\s*(?:"[^"\n]*"|'[^'\n]*'|`[^`$\n]*`)\s*,?)+)\s*\)/#) {
+                for literal in call.1.matches(of: #/["'`]([^"'`]+)["'`]/#) {
+                    guard let url = URL(string: String(literal.1), relativeTo: base)?.absoluteURL, url.scheme == "x" else { continue }
+                    let imported = packagePath(url.path)
+                    guard seen.insert(imported).inserted, let file = confinedPackageFile(imported, in: root),
+                          FileManager.default.fileExists(atPath: file.path) else { continue }
+                    visit(imported)
+                    found.append(imported)
+                }
+            }
+        }
+        visit(worker)
+        return found
+    }
+
+    private static let workerPageName = "__tuff_worker_page.js"
+    private static let workerPageScript = """
+    // Added by Tuff: what a service worker has and a background page doesn't.
+    (() => {
+      const folder = new URL('__FOLDER__', location.origin === 'null' ? location.href : location.origin);
+      const loaded = new Set(__LOADED__.map((path) => new URL('/' + path, folder).href));
+      const add = (name, value) => { if (!(name in self)) Object.defineProperty(self, name, { value, configurable: true, writable: true }); };
+      add('importScripts', (...files) => {
+        for (const file of files) {
+          const url = new URL(file, folder).href;
+          if (loaded.has(url)) continue;
+          loaded.add(url);
+          // Late, but better than never: only names put together as it runs come here.
+          const script = document.createElement('script');
+          script.src = url;
+          script.async = false;
+          document.head.append(script);
+        }
+      });
+      add('skipWaiting', () => Promise.resolve());
+      add('clients', {
+        claim: () => Promise.resolve(),
+        get: () => Promise.resolve(undefined),
+        matchAll: () => Promise.resolve([]),
+        openWindow: (url) => chrome.tabs.create({ url: new URL(url, folder).href }).then(() => null)
+      });
+      const worker = { state: 'activated', scriptURL: location.href, postMessage() {}, addEventListener() {}, removeEventListener() {} };
+      add('serviceWorker', worker);
+      add('registration', {
+        active: worker, installing: null, waiting: null, scope: new URL('/', folder).href,
+        addEventListener() {}, removeEventListener() {},
+        update: () => Promise.resolve(), unregister: () => Promise.resolve(false),
+        getNotifications: () => Promise.resolve([]),
+        showNotification: (title, options = {}) => Promise.resolve(chrome.notifications.create(options.tag || '', {
+          type: 'basic', title: String(title), message: String(options.body || ''), iconUrl: options.icon || ''
+        })).then(() => undefined)
+      });
+      // A worker is told once per version that it's been installed, and that it now runs.
+      addEventListener('load', async () => {
+        const key = '__tuff_worker_version', version = chrome.runtime.getManifest().version;
+        try { if (localStorage.getItem(key) === version) return; } catch (e) {}
+        for (const type of ['install', 'activate']) {
+          const waits = [];
+          const event = new Event(type);
+          event.waitUntil = (promise) => { waits.push(promise); };
+          dispatchEvent(event);
+          if (typeof self['on' + type] === 'function') { try { self['on' + type](event); } catch (e) { console.error(e); } }
+          await Promise.allSettled(waits);
+        }
+        try { localStorage.setItem(key, version); } catch (e) {}
+      }, { once: true });
+    })();
+
+    """
 
     /// Generates a tiny (~500-byte) isolated-world loader that fetches and runs an extension's
     /// large content scripts synchronously when a matching page actually loads.
