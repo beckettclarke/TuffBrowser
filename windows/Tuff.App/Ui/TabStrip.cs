@@ -73,6 +73,8 @@ public sealed partial class TabStrip : Grid
         _menu.Click += (_, _) => AppMenu.Show(window, _menu);
         _back = Views.IconButton(_theme, "arrow.left", "Back", () => window.Run("back"));
         _forward = Views.IconButton(_theme, "arrow.right", "Forward", () => window.Run("forward"));
+        BackList.Add(window, _back, -1);
+        BackList.Add(window, _forward, 1);
         _reload = Views.IconButton(_theme, "arrow.clockwise", "Reload", () => window.Run(_browser.SelectedTab?.IsLoading == true ? "stop" : "reload"));
         _star = Views.IconButton(_theme, "star", "Bookmark", () => window.Run("bookmark"));
         _downloads = Views.IconButton(_theme, "arrow.down.to.line", "Downloads", () => DownloadsPopover.Show(window, DownloadsButton));
@@ -314,13 +316,13 @@ public sealed partial class TabStrip : Grid
             var title = Views.Text(Text("title"), 12, _theme.Ink(0.85));
             title.MaxWidth = 150;
             var button = new PlainButton { Content = Views.Row(6, icon, title).At(8, 0, 8), Height = 26, CornerRadius = new CornerRadius(7), Hover = _theme.Ink(0.1), AllowFocusOnInteraction = false };
-            if (children is not null) button.Click += (_, _) => Fill(new Menu(_window), children).Show(button);
-            else button.Click += (_, _) => { if (Views.IsCtrlDown || _browser.SelectedTab is not { } tab) _browser.NewTab(url, select: !Views.IsCtrlDown); else _window.Navigate(tab, url); };
+            if (children is not null) button.Click += (_, _) => BookmarkActions.Fill(_window, new Menu(_window), children).Show(button);
+            else button.Click += (_, _) => BookmarkActions.Open(_window, url, Views.IsCtrlDown, select: false);
             button.RightTapped += (_, e) =>
             {
                 e.Handled = true;
                 var menu = new Menu(_window);
-                if (children is null) menu.Item("Open in New Tab", "plus", () => _browser.NewTab(url)); else menu.Item("Open All", "square.on.square", () => _ = BookmarkActions.OpenAll(_window, item));
+                if (children is null) menu.Item("Open in New Tab", "plus", () => BookmarkActions.Open(_window, url, newTab: true)); else menu.Item("Open All", "square.on.square", () => _ = BookmarkActions.OpenAll(_window, item));
                 menu.Item(children is null ? "Edit…" : "Rename…", "pencil", () => _ = BookmarkActions.Edit(_window, item)).Line()
                     .Item("New Folder…", "folder.badge.plus", () => _ = BookmarkActions.NewFolder(_window)).Line()
                     .Item("Delete", "trash", () => _ = BookmarkActions.Delete(_window, Text("id")), color: Theme.Red).Show(button, e.GetPosition(button));
@@ -330,18 +332,6 @@ public sealed partial class TabStrip : Grid
         }
     }
 
-    private Menu Fill(Menu menu, JsonArray items)
-    {
-        foreach (var item in items.OfType<JsonObject>())
-        {
-            string Text(string key) => item[key] is JsonValue v && v.TryGetValue<string>(out var s) ? s : "";
-            if (item["separator"] is not null) menu.Line();
-            else if (item["children"] is JsonArray children) menu.Sub(Text("title"), "folder", sub => Fill(sub, children));
-            else menu.Item(Text("title"), "globe", () => _browser.NewTab(Text("url")));
-        }
-        if (menu.IsEmpty) menu.Item("Empty", null, () => { }, enabled: false);
-        return menu;
-    }
 }
 
 /// <summary>A tab in the strip: its icon only for what's pinned, and a title and buttons as far as there's room.</summary>

@@ -98,8 +98,8 @@ public sealed partial class App : Application, IXamlMetadataProvider
         Keyboard.Start();
         var window = new MainWindow(MainBrowser);
         window.Activate();
-        window.OpenAll(Program.Opened);
-        if (MainBrowser.AllTabs.All(t => t.IsBlank)) window.Run("newTab");
+        if (s_session.Others.Count > 0) OpenOthers(window);
+        if (!CommandLine.Run(window, Program.Opened) && MainBrowser.AllTabs.All(t => t.IsBlank)) window.Run("newTab");
         Housekeeping.Start();
         DefaultBrowser.Refresh();
         Updates.Start();
@@ -110,7 +110,8 @@ public sealed partial class App : Application, IXamlMetadataProvider
 #endif
     }
 
-    public static MainWindow NewWindow(bool isPrivate = false)
+    /// <param name="isEmpty">Something is about to open in it.</param>
+    public static MainWindow NewWindow(bool isPrivate = false, bool isEmpty = false)
     {
         // The main window's tabs come back before anything new, if it was closed while another stayed.
         var browser = isPrivate || Windows.Any(w => w.Browser == MainBrowser) ? new Browser(() => Settings.Current, isPrivate) : MainBrowser;
@@ -123,18 +124,54 @@ public sealed partial class App : Application, IXamlMetadataProvider
             browser.CurrentSpace.ProfileId = profile.Id;
             (browser.CurrentSpace.Name, browser.CurrentSpace.Icon, browser.CurrentSpace.Color) = (space.Name, space.Icon, space.Color);
         }
-        var window = new MainWindow(browser);
-        window.Activate();
-        if (browser.AllTabs.All(t => t.IsBlank)) window.Run("newTab");
+        var window = Open(browser);
+        if (!isEmpty && browser.AllTabs.All(t => t.IsBlank)) window.Run("newTab");
         return window;
     }
+
+    /// <summary>The windows that were open beside the main one, once its page is on the way: web views made for several windows at once never finish.</summary>
+    private static async void OpenOthers(MainWindow window)
+    {
+        await Shown(window);
+        while (!s_isQuitting && s_session.Others.FirstOrDefault() is { } saved)
+        {
+            s_session.Others.Remove(saved);
+            var other = Open(s_session.Reopen(saved));
+            await Shown(other);
+        }
+        if (Windows.Contains(window)) window.BringForward();
+
+        static async Task Shown(MainWindow window) { for (var i = 0; i < 100 && window.Browser.SelectedTab is { IsBlank: false } && window.SelectedPage?.Core is null; i++) await Task.Delay(50); }
+    }
+
+    private static MainWindow Open(Browser browser)
+    {
+        if (!browser.IsPrivate && browser != MainBrowser) s_session.Watch(browser);
+        var window = new MainWindow(browser);
+        window.Activate();
+        return window;
+    }
+
+    /// <summary>Windows closed while others stayed, the last one first, and the main one if it's among them.</summary>
+    public static IEnumerable<(string Title, Action Open)> ClosedWindows
+    {
+        get
+        {
+            if (Windows.All(w => w.Browser != MainBrowser)) yield return ("Main Window", () => NewWindow());
+            foreach (var saved in s_session.ClosedWindows.ToList()) yield return (saved.WindowTitle, () => Open(s_session.Reopen(saved)));
+        }
+    }
+
+    public static void ForgetProfile(Guid profile, Guid? spacesTo = null) => s_session.Forget(profile, spacesTo);
+    public static void WindowClosing(Browser browser) => s_session.WindowClosing(browser, s_isClosingAll || Windows.Count == 0);
+    private static bool s_isClosingAll;
 
     /// <summary>Tuff was started again while it's running.</summary>
     public static void Reactivate(string[] opened)
     {
         var window = Windows.FirstOrDefault(w => w == ActiveWindow && !w.Browser.IsPrivate) ?? Windows.FirstOrDefault(w => !w.Browser.IsPrivate) ?? NewWindow();
-        window.BringForward();
-        window.OpenAll(opened);
+        if (!opened.Any(o => o is "--tabs" or "--new-window" or "--incognito" or "--reload" or "--close" or "--back" or "--forward")) window.BringForward();
+        CommandLine.Run(window, opened);
     }
 
     /// <summary>Closes every window without asking, which quits.</summary>
@@ -143,6 +180,7 @@ public sealed partial class App : Application, IXamlMetadataProvider
         Log.Write($"Closing every window: {why}");
         SettingsWindow.Shown?.Close();
         UpdateWindow.Close();
+        s_isClosingAll = true;
         foreach (var window in Windows.ToList()) window.CloseNow();
     }
 

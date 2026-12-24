@@ -16,7 +16,7 @@ public static partial class DefaultBrowser
     private static readonly string[] s_links = ["http", "https"], s_files = [".htm", ".html", ".xhtml", ".pdf"];
 
     private static string Program => Environment.ProcessPath!;
-    private static string Command => $"\"{Program}\" \"%1\"";
+    private static string Command => $"\"{Program}\" --open \"%1\"";
 
     public static bool IsDefault => Chosen("https") == Kind;
 

@@ -18,8 +18,53 @@ public sealed class SessionKeeper
     {
         _browser = browser;
         _wait.Tick += (_, _) => { _wait.Stop(); Save(); };
+        Watch(browser);
+    }
+
+    // The other windows
+
+    private readonly List<SessionSnapshot> _closed = [], _leaving = [];
+    private const int ClosedLimit = 10;
+
+    /// <summary>Another window's tabs are kept too, with the main one's.</summary>
+    public void Watch(Browser browser)
+    {
         browser.Changed += Changed;
         browser.SelectionChanged += _ => Changed();
+    }
+
+    private static SessionSnapshot Take(Browser browser) => Session.Take(browser, keepOpenTabs: true, keepClosed: !App.Settings.Current.Privacy.ClearHistoryOnQuit);
+
+    /// <summary>A window is closing. The last one, and all of them when Tuff quits, open again next time; one that's closed while others stay can be
+    /// reopened from the History menu.</summary>
+    public void WindowClosing(Browser browser, bool isQuitting)
+    {
+        if (browser.IsPrivate || browser == _browser || Take(browser) is not { HasPages: true } saved) return;
+        if (isQuitting) { _leaving.Add(saved); return; }
+        _closed.Insert(0, saved);
+        if (_closed.Count > ClosedLimit) _closed.RemoveAt(_closed.Count - 1);
+        Changed();
+    }
+
+    public IReadOnlyList<SessionSnapshot> ClosedWindows => _closed;
+
+    public Browser Reopen(SessionSnapshot saved)
+    {
+        _closed.Remove(saved);
+        var browser = new Browser(() => App.Settings.Current);
+        Session.Restore(browser, saved);
+        browser.Adopt(_browser.Profiles);
+        return browser;
+    }
+
+    /// <summary>The windows that were open beside the main one when Tuff quit, until they're open again.</summary>
+    public List<SessionSnapshot> Others { get; private set; } = [];
+
+    /// <summary>A profile was deleted, and its spaces went to another, or its history was cleared.</summary>
+    public void Forget(Guid profile, Guid? spacesTo)
+    {
+        for (var i = _closed.Count - 1; i >= 0; i--) if (_closed[i].Without(profile, spacesTo) is { } left) _closed[i] = left; else _closed.RemoveAt(i);
+        Changed();
     }
 
     public void Restore()
@@ -28,15 +73,13 @@ public sealed class SessionKeeper
         {
             if (!App.Settings.Current.General.RestoreSession) foreach (var space in saved.Spaces) { space.Tabs.Clear(); space.TabItems?.RemoveAll(i => i.Folder is null && i.Tab?.HomeUrl is null); }
             Session.Restore(_browser, saved);
-            Placement = saved.WindowPlacement;
+            if (App.Settings.Current.General.RestoreSession) Others = saved.Windows ?? [];
+            _closed.AddRange(saved.ClosedWindows ?? []);
         }
         _browser.EnsureSpace();
         _restored = true;
         TellSync();
     }
-
-    /// <summary>Where the window was: "x,y,width,height" and " max" when it filled the screen.</summary>
-    public static string? Placement { get; set; }
 
     private void Changed()
     {
@@ -49,8 +92,10 @@ public sealed class SessionKeeper
     {
         if (!_restored) return;
         var session = Session.Take(_browser, App.Settings.Current.General.RestoreSession, keepClosed: !App.Settings.Current.Privacy.ClearHistoryOnQuit);
-        session.WindowPlacement = Placement;
+        if (App.Settings.Current.General.RestoreSession) session.Windows = [.. Others, .. _leaving, .. App.Windows.Select(w => w.Browser).Where(b => b != _browser && !b.IsPrivate).Select(Take).Where(s => s.HasPages)];
+        if (!App.Settings.Current.Privacy.ClearHistoryOnQuit) session.ClosedWindows = _closed;
         JsonFile.Save(_file, session, ModelJson.Default.SessionSnapshot);
+        JumpList.Update(_browser);
         TellSync();
     }
 

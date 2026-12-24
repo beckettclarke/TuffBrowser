@@ -92,8 +92,45 @@ public sealed record SessionSnapshot
     public bool SidebarVisible { get; set; } = true;
     public List<ClosedTabSnapshot>? ClosedTabs { get; set; }
     public List<ArchivedTabSnapshot>? ArchivedTabs { get; set; }
-    /// <summary>Windows only: where the window was, as "x,y,width,height,maximized".</summary>
+    /// <summary>Windows only: where the window was, as "x,y,width,height" and " max" when it filled the screen.</summary>
     public string? WindowPlacement { get; set; }
+    /// <summary>The windows that were open beside the main one.</summary>
+    public List<SessionSnapshot>? Windows { get; set; }
+    /// <summary>The last one closed first.</summary>
+    public List<SessionSnapshot>? ClosedWindows { get; set; }
+    [System.Text.Json.Serialization.JsonPropertyName("windowID")] public Guid? WindowId { get; set; }
+
+    private IEnumerable<TabSnapshot> AllTabs => Spaces.SelectMany(s => s.Tabs.Concat(s.Pinned)).Concat((Profiles ?? []).SelectMany(p => p.Favorites));
+    [System.Text.Json.Serialization.JsonIgnore] public bool HasPages => AllTabs.Any(t => t.Url is not null);
+
+    /// <summary>What a menu calls it: the site it showed and how many tabs it had.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string WindowTitle
+    {
+        get
+        {
+            var space = Spaces.ElementAtOrDefault(CurrentSpace) ?? Spaces.FirstOrDefault();
+            var tabs = AllTabs.ToList();
+            var shown = tabs.FirstOrDefault(t => t.Id == space?.Selected) ?? tabs.FirstOrDefault();
+            return $"{shown?.CustomTitle ?? (shown?.Url is { } url ? Addresses.DisplayHost(url) : space?.Name)} — {tabs.Count} {(tabs.Count == 1 ? "tab" : "tabs")}";
+        }
+    }
+
+    /// <summary>This window without a profile's part of it, or nothing when no page is left. With `spacesTo` the profile was deleted: its spaces move
+    /// there, as in open windows. Without, its history was cleared: they go too.</summary>
+    public SessionSnapshot? Without(Guid profile, Guid? spacesTo)
+    {
+        var owned = Spaces.Where(s => s.Profile == profile).Select(s => s.Id).ToHashSet();
+        var current = Spaces.ElementAtOrDefault(CurrentSpace)?.Id;
+        List<SpaceSnapshot> spaces = spacesTo is { } to ? [.. Spaces.Select(s => s.Profile == profile ? s with { Profile = to } : s)] : [.. Spaces.Where(s => !owned.Contains(s.Id))];
+        bool Goes(Guid? of, Guid space) => of is { } id ? id == profile : spacesTo is null && owned.Contains(space);
+        var left = this with
+        {
+            Spaces = spaces, CurrentSpace = Math.Max(0, spaces.FindIndex(s => s.Id == current)), Profiles = Profiles?.Where(p => p.Id != profile).ToList(),
+            ClosedTabs = ClosedTabs?.Where(t => !Goes(t.ProfileId, t.SpaceId)).ToList(), ArchivedTabs = ArchivedTabs?.Where(t => !Goes(t.ProfileId, t.SpaceId)).ToList(),
+        };
+        return left.Spaces.Count > 0 && left.HasPages ? left : null;
+    }
 }
 
 public static class Session
@@ -114,6 +151,7 @@ public static class Session
         Profiles = [.. browser.Profiles.Select(p => new ProfileSnapshot { Id = p.Id, Name = p.Name, Icon = p.Icon, Favorites = [.. p.Favorites.Select(Take)] })],
         CurrentSpace = browser.CurrentIndex,
         SidebarVisible = browser.SidebarVisible,
+        WindowId = browser.WindowId, WindowPlacement = browser.WindowPlacement,
         ClosedTabs = [.. browser.ClosedTabs.Where(t => keepClosed && t.Url != null).Select(t => new ClosedTabSnapshot
         {
             Url = t.Url, Title = t.Title, CustomTitle = t.CustomTitle, SpaceId = t.SpaceId, Index = t.Index, Id = t.Id, ClosedAt = t.ClosedAt, ProfileId = t.ProfileId,
@@ -173,6 +211,8 @@ public static class Session
         browser.ApplyTabArea();
         browser.EnsureSpace();
         browser.SidebarVisible = saved.SidebarVisible;
+        browser.WindowPlacement = saved.WindowPlacement;
+        if (saved.WindowId is { } window) browser.WindowId = window;
         browser.ClosedTabs.Clear();
         browser.ClosedTabs.AddRange((saved.ClosedTabs ?? []).Select(t => new ClosedTab
         {

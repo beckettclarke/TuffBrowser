@@ -52,6 +52,9 @@ public sealed partial class CommandBar : Grid
         SizeChanged += (_, e) => { _card.Width = Math.Min(640, Math.Max(300, e.NewSize.Width - 32)); _card.Margin = new Thickness(16, Math.Min(120, Math.Max(24, e.NewSize.Height * 0.16)), 16, 0); };
     }
 
+    /// <summary>For debug scripts.</summary>
+    public string Says => string.Join(" | ", _items.Select(i => $"{i.Kind}: {i.Title} — {i.Subtitle}"));
+
     public void Open(BarMode mode)
     {
         var isOpen = Visibility == Visibility.Visible;
@@ -237,6 +240,8 @@ public sealed partial class CommandBar : Grid
         switch (item?.Kind)
         {
             case SuggestionKind.Command: _window.Run(item.Value!); return;
+            case SuggestionKind.Setting: SettingsWindow.Open(item.Value!, item.Anchor); return;
+            case SuggestionKind.Bookmark when BookmarkActions.IsScript(item.Url): BookmarkActions.Open(_window, item.Url!, mode == BarMode.NewTab); return;
             case SuggestionKind.Copy: PageMenu.Copy(item.Value ?? item.Title); _window.Toast("doc.on.doc", "Copied"); return;
             case SuggestionKind.Space: if (_browser.Spaces.FindIndex(s => s.Id.ToString() == item.Value) is >= 0 and var i) _browser.SwitchSpace(i); return;
             case SuggestionKind.Tab: if (mode == BarMode.SplitTab) _browser.SplitWith(item.Tab!); else _browser.Select(item.Tab!); return;

@@ -49,6 +49,8 @@ const calls = {
   },
   // The tab as extensions know it, for a click on another extension's button.
   async tab({ target }) { return await chrome.tabs.get(await tabOf(target)); },
+  // How many requests the ad blocker stopped there. Only it's told.
+  async blocked({ target, blocker }) { return String(await chrome.runtime.sendMessage(blocker, { what: 'blocked count', tab: await tabOf(target) }) ?? ''); },
   async zoom({ target, factor }) {
     const tab = await tabOf(target);
     // Chromium keeps it for the site, in every tab of the profile, and has it before the next page draws.

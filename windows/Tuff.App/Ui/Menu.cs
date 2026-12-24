@@ -64,6 +64,14 @@ public sealed class Menu
         return this;
     }
 
+    /// <summary>A page, by its title and its site's icon.</summary>
+    public Menu Page(string title, string url, Action run)
+    {
+        Item(Short(title.Trim() is { Length: > 0 } text ? text : Addresses.DisplayHost(url)), "globe", run);
+        if (Favicons.AddressForHost(url) is { } icon) _ = Load((MenuFlyoutItem)_items[^1], icon);
+        return this;
+    }
+
     private static async Task Load(MenuFlyoutItem item, string url) { if (await Favicons.Load(url, 32) is { } source) item.Icon = new ImageIcon { Source = source }; }
 
     public static string Short(string text) => text.Length > 48 ? text[..47].TrimEnd() + "…" : text;

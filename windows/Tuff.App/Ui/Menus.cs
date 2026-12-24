@@ -215,27 +215,53 @@ public static class SpaceEditor
 /// <summary>Tuff's one menu, behind the button at the top (and Alt): Windows has no menu bar to put it in.</summary>
 public static class AppMenu
 {
-    public static void Show(MainWindow window, FrameworkElement at)
+    private const int RecentLimit = 15;
+
+    public static async void Show(MainWindow window, FrameworkElement at)
     {
         _ = Devices.Refresh();
+        // What the menu lists has to be there before it opens. It opens without if the core is busy.
+        var recent = window.Browser.IsPrivate ? Task.FromResult<System.Text.Json.Nodes.JsonNode?>(null)
+            : App.Core.Try("history.browse", new() { ["profile"] = window.Browser.CurrentProfile.Id.ToString(), ["limit"] = RecentLimit });
+        var bookmarks = BookmarkActions.List(window);
+        await Task.WhenAny(Task.WhenAll(recent, bookmarks), Task.Delay(250));
+        var visited = recent.IsCompletedSuccessfully ? (recent.Result?["items"] as System.Text.Json.Nodes.JsonArray)?.OfType<System.Text.Json.Nodes.JsonObject>().ToList() ?? [] : [];
         var tab = window.Browser.SelectedTab;
         var isPage = tab is { IsBlank: false };
         new Menu(window)
             .Command("newTab").Command("newWindow").Command("newIncognito").Line()
             .Sub("History", "clock", sub =>
             {
-                sub.Command("history").Command("reopenTab", enabled: window.Browser.ClosedTabs.Count > 0).Line();
-                foreach (var closed in window.Browser.ClosedTabs.AsEnumerable().Reverse().Take(10))
-                    sub.Item(Menu.Short(closed.CustomTitle ?? (closed.Title.Length > 0 ? closed.Title : closed.Url ?? "")), "globe", () => window.Browser.ReopenClosedTab(closed));
+                sub.Command("back", enabled: tab?.CanGoBack == true).Command("forward", enabled: tab?.CanGoForward == true).Line()
+                    .Command("reopenTab", enabled: window.Browser.ClosedTabs.Count > 0)
+                    .Sub("Recently Closed", "arrow.uturn.backward", old =>
+                    {
+                        if (!window.Browser.IsPrivate) foreach (var (title, open) in App.ClosedWindows) old.Item(title, "macwindow", open);
+                        old.Line();
+                        foreach (var closed in window.Browser.ClosedTabs.AsEnumerable().Reverse().Where(t => t.Url is not null).Take(RecentLimit)) old.Page(closed.CustomTitle ?? closed.Title, closed.Url!, () => window.Browser.ReopenClosedTab(closed));
+                        if (old.IsEmpty) old.Item("No Recently Closed Tabs", null, () => { }, enabled: false);
+                    });
                 if (Devices.Others.Any(d => d.Tabs.Count > 0))
-                    sub.Line().Sub("Tabs from Other Devices", "desktopcomputer", devices =>
+                    sub.Sub("Tabs from Other Devices", "desktopcomputer", devices =>
                     {
                         foreach (var device in Devices.Others.Where(d => d.Tabs.Count > 0))
-                            devices.Sub(device.Name, device.Symbol, tabs => { foreach (var open in device.Tabs.Take(30)) tabs.Item(Menu.Short(open.Title.Length > 0 ? open.Title : open.Url), "globe", () => window.Browser.NewTab(open.Url)); });
+                            devices.Sub(device.Name, device.Symbol, tabs => { foreach (var open in device.Tabs.Take(25)) tabs.Page(open.Title, open.Url, () => window.Browser.NewTab(open.Url)); });
                     });
-                sub.Line().Command("clearHistory");
+                sub.Line();
+                if (visited.Count > 0) sub.Item("Recently Visited", null, () => { }, enabled: false);
+                foreach (var entry in visited)
+                {
+                    var url = entry["url"]!.GetValue<string>();
+                    sub.Page(entry["title"]?.GetValue<string>() ?? "", url, () => BookmarkActions.Open(window, url, Views.IsCtrlDown, select: false));
+                }
+                sub.Line().Command("history").Command("clearHistory").Command("import", "Import History & Bookmarks…");
             })
-            .Sub("Bookmarks", "star", sub => sub.Command("bookmark", enabled: isPage).Command("bookmarks").Command("bookmarksBar", ticked: App.Settings.Current.Tabs.ShowBookmarksBar))
+            .Sub("Bookmarks", "star", sub =>
+            {
+                sub.Command("bookmark", enabled: isPage).Command("bookmarks").Command("bookmarksBar", ticked: App.Settings.Current.Tabs.ShowBookmarksBar).Command("newBookmarkFolder").Line()
+                    .Command("importBookmarks").Command("exportBookmarks", enabled: bookmarks.IsCompletedSuccessfully && bookmarks.Result.Count > 0).Line();
+                if (bookmarks.IsCompletedSuccessfully) BookmarkActions.Fill(window, sub, bookmarks.Result, "No Bookmarks");
+            })
             .Command("downloads", "Downloads")
             .Sub("Extensions", "puzzlepiece.extension", sub => Extensions(window, sub, at)).Line()
             .Sub("Page", "doc", sub => sub.Command("reader", enabled: Addresses.IsWebPage(tab?.Url), ticked: (tab?.Page as Page)?.Card.Reader is not null).Line().Command("find", enabled: isPage).Command("print", enabled: isPage).Command("savePage", enabled: isPage).Command("screenshot", enabled: isPage).Command("viewSource", enabled: isPage).Line()
@@ -245,6 +271,12 @@ public static class AppMenu
                 .Command("devTools", enabled: isPage))
             .Sub("View", "macwindow", sub => sub.Command("toggleSidebar").Command("toggleTopBar", ticked: App.Settings.Current.Behavior.HideTopBar).Command("toggleLayout", ticked: App.Settings.Current.Tabs.Layout == TabLayout.Horizontal).Command("split", enabled: isPage)
                 .Command("splitClose", enabled: window.Browser.CurrentSpace.Split is not null).Line().Command("fullScreen"))
+            .Sub("Window", "macwindow.on.rectangle", sub =>
+            {
+                sub.Command("minimize").Command("maximize").Line().Command("reopenWindow", enabled: !window.Browser.IsPrivate && App.ClosedWindows.Any()).Command("taskManager").Line().Command("allToFront", enabled: App.Windows.Count > 1).Line();
+                foreach (var other in App.Windows.ToList()) sub.Item(Menu.Short(other.Title), other.Browser.IsPrivate ? "eyeglasses" : "macwindow", other.BringForward, ticked: other == window);
+            })
+            .Sub("Help", "questionmark.circle", sub => sub.Command("shortcuts"))
             .Line().Command("settings").Command("checkUpdates").Command("about").Line().Command("quit")
             .Show(at);
     }

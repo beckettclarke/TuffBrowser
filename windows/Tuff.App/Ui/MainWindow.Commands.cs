@@ -42,6 +42,7 @@ public sealed partial class MainWindow
                 break;
             case "closeWindow": await AskToClose(id); break;
             case "reopenTab": if (browser.ReopenClosedTab() is null) Toast("arrow.uturn.backward", "No closed tabs to reopen"); break;
+            case "reopenWindow": if (App.ClosedWindows.FirstOrDefault() is { Open: { } reopen }) reopen(); else Toast("macwindow", "No closed windows to reopen"); break;
             case "savePage": if (page?.Core is { } saved) await saved.ShowSaveAsUIAsync(); break;
             case "import": OpenSettings("import"); break;
             case "print": (page?.Card.Reader?.Core ?? page?.Core)?.ShowPrintUI(Microsoft.Web.WebView2.Core.CoreWebView2PrintDialogKind.Browser); break;
@@ -50,6 +51,7 @@ public sealed partial class MainWindow
             case "findNext": page?.Card.Find(1); break;
             case "findPrevious": page?.Card.Find(-1); break;
             case "copyLink": if (tab?.Url is { } link) { PageMenu.Copy(link); Toast("link", "Link copied"); } break;
+            case "copyCleanLink": if (tab?.Url is { } full) { PageMenu.Copy(App.Cleaner.Clean(full) ?? full); Toast("link", "Clean link copied"); } break;
             case "copyMarkdown": if (tab?.Url is { } url) { PageMenu.Copy($"[{tab.DisplayTitle.Replace("[", "\\[").Replace("]", "\\]")}]({url})"); Toast("link", "Markdown link copied"); } break;
             case "pasteAndGo": await PasteAndGo(); break;
 
@@ -98,6 +100,15 @@ public sealed partial class MainWindow
             case "clearHistory": await ClearHistory(browser.CurrentProfile.Id.ToString()); break;
             case "bookmark": await BookmarkActions.BookmarkPage(this); break;
             case "bookmarksBar": App.Settings.Update(s => s.Tabs.ShowBookmarksBar = !s.Tabs.ShowBookmarksBar); break;
+
+            case "newBookmarkFolder": await BookmarkActions.NewFolder(this); break;
+            case "importBookmarks": OpenSettings("import"); break;
+            case "exportBookmarks": if (await BookmarkActions.Export(this, BookmarkActions.ProfileId(this)) is { } exported) Toast("square.and.arrow.up", exported); break;
+
+            case "minimize": (AppWindow.Presenter as OverlappedPresenter)?.Minimize(); break;
+            case "maximize": if (AppWindow.Presenter is OverlappedPresenter frame) { if (frame.State == OverlappedPresenterState.Maximized) frame.Restore(); else frame.Maximize(); } break;
+            case "allToFront": foreach (var other in App.Windows.Where(w => w != this).Append(this).ToList()) other.BringForward(); break;
+            case "shortcuts": OpenSettings("shortcuts"); break;
 
             case "nextTab": browser.SelectAdjacent(1); break;
             case "previousTab": browser.SelectAdjacent(-1); break;
@@ -187,6 +198,7 @@ public sealed partial class MainWindow
         await App.Core.Try("history.clear", new() { ["profile"] = profile });
         Browser.ClosedTabs.RemoveAll(t => t.ProfileId?.ToString() == profile);
         Browser.ArchivedTabs.RemoveAll(t => t.ProfileId?.ToString() == profile);
+        App.ForgetProfile(Guid.Parse(profile));
         Browser.Edited();
         return true;
     }

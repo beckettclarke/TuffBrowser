@@ -85,6 +85,11 @@ extension CoreHandlers {
             return nil
         },
         "bookmarks.isShared": { _ in BookmarkStore.shared.isShared },
+        "bookmarks.export": { p in
+            let list = BookmarkStore.shared.items(for: try p.uuid("profile"))
+            let count = list.reduce(0) { $0 + ($1.isFolder ? $1.pages.count : ($1.url == nil ? 0 : 1)) }
+            return ["html": BookmarksHTML.export(list), "count": count] as [String: Any]
+        },
     ]
 
     private static func bookmark(_ b: Bookmark) -> [String: Any] {
@@ -148,10 +153,10 @@ extension CoreHandlers {
         "passwords.importCSV": { p in PasswordStore.shared.importCSV(try p.string("text")) },
         "passwords.exportCSV": { _ in PasswordStore.shared.exportCSV() },
         "passwords.health": { _ in
-            let logins = PasswordStore.shared.logins
-            return logins.compactMap { login -> [String: Any]? in
-                PasswordHealth.weaknessReason(for: login.password).map { ["id": login.id.uuidString, "reason": $0] }
-            }
+            let health = PasswordHealth.analyze(PasswordStore.shared.logins)
+            var issues: [String: [String]] = [:]
+            for (id, found) in health.issuesByLogin { issues[id.uuidString] = found.map(\.label) }
+            return ["issues": issues, "weak": health.weakCount, "reused": health.reusedCount, "insecure": health.insecureCount] as [String: Any]
         },
     ]
 

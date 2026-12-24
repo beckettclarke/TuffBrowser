@@ -29,6 +29,9 @@ public sealed class Browser
     public List<ClosedTab> ArchivedTabs { get; } = [];
     public int CurrentIndex { get; private set; }
     public bool SidebarVisible { get; set; } = true;
+    /// <summary>What its window is known by when it's closed, and where it was.</summary>
+    public Guid WindowId { get; set; } = Guid.NewGuid();
+    public string? WindowPlacement { get; set; }
 
     /// <summary>Lists, folders, spaces or their order changed.</summary>
     public event Action? Changed;
@@ -612,6 +615,21 @@ public sealed class Browser
         foreach (var tab in space.AllTabs.ToList()) Released?.Invoke(tab);
         Notify();
         if (space == CurrentSpace) SelectionChanged?.Invoke(null);
+    }
+
+    /// <summary>A window opened again takes the profiles as they are now: names may have changed, and what one lost goes to the first.</summary>
+    public void Adopt(IReadOnlyList<Profile> profiles)
+    {
+        var old = Profiles.ToList();
+        Profiles.Clear();
+        foreach (var profile in profiles)
+        {
+            var mine = new Profile { Id = profile.Id, Name = profile.Name, Icon = profile.Icon };
+            if (old.FirstOrDefault(p => p.Id == profile.Id) is { } was) mine.Favorites.AddRange(was.Favorites);
+            if (Spaces.Any(s => s.ProfileId == profile.Id)) Profiles.Add(mine);
+        }
+        if (Profiles.Count == 0) Profiles.Add(new Profile { Id = profiles[0].Id, Name = profiles[0].Name, Icon = profiles[0].Icon });
+        foreach (var space in Spaces.Where(s => Profiles.All(p => p.Id != s.ProfileId))) space.ProfileId = Profiles[0].Id;
     }
 
     /// <summary>Its spaces go to the first of the others.</summary>

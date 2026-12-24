@@ -125,6 +125,21 @@ public static partial class DebugScript
                 var to = rest.Split(',').Select(int.Parse).ToArray();
                 SetCursorPos(window.AppWindow.Position.X + to[0], window.AppWindow.Position.Y + to[1]);
                 break;
+            // What every menu under the open one says.
+            case "openmenu":
+                static string Deep(IEnumerable<MenuFlyoutItemBase> items) => string.Join(" | ", items.Select(i => i is MenuFlyoutSubItem sub ? $"{sub.Text} [{Deep(sub.Items)}]" : Menu.Titles([i]).First()));
+                Say(Deep((window.OpenMenu as MenuFlyout)?.Items ?? []));
+                window.OpenMenu?.Hide();
+                break;
+            case "swipe": foreach (var step in rest.Split(' ')) { window.Swipe(double.Parse(step)); await Task.Delay(16); } break;
+            case "backlist": await BackList.Show(window, (Microsoft.UI.Xaml.FrameworkElement)window.Content, rest == "forward" ? 1 : -1); break;
+            case "count": if (window.SelectedPage is { } counted) Say((await App.Blocker.Count(counted)).ToString()); break;
+            case "cli": App.Reactivate(rest.Split(' ')); break;
+            case "windows": Say(string.Join(" | ", App.Windows.Select(w => $"{w.Title}{(w.Browser == App.MainBrowser ? " (main)" : "")} {w.Browser.WindowPlacement}")) + " closed: " + string.Join(" | ", App.ClosedWindows.Select(c => c.Title))); break;
+            case "closewindow": App.Windows[int.Parse(rest)].CloseNow(); break;
+            case "suggest": window.Run("newTab"); await Task.Delay(400); foreach (var c in rest) { Press(0, c); await Task.Delay(12); } await Task.Delay(500); Say(window.BarSays); window.CloseBar(); break;
+            case "exportbookmarks": Say(await BookmarkActions.Export(window, BookmarkActions.ProfileId(window), Path.GetFullPath(rest)) ?? "none"); break;
+            case "jumplist": if (rest == "remove") JumpList.Remove(); else JumpList.Update(browser); break;
             case "pagemenu": window.OpenPageMenu(); break;
             case "click":
                 // The first button whose name for screen readers starts so.
@@ -211,7 +226,7 @@ public static partial class DebugScript
             case "dump":
                 Say(JsonSerializer.Serialize(Session.Take(browser, true), ModelJson.Default.SessionSnapshot));
                 break;
-            case "core": Say((await App.Core.Try(rest.Split(' ')[0], rest.Contains(' ') ? System.Text.Json.Nodes.JsonNode.Parse(rest[rest.IndexOf(' ')..]) as System.Text.Json.Nodes.JsonObject : null))?.ToJsonString() ?? "null"); break;
+            case "core": rest = rest.Replace("$profile", browser.CurrentProfile.Id.ToString()); Say((await App.Core.Try(rest.Split(' ')[0], rest.Contains(' ') ? System.Text.Json.Nodes.JsonNode.Parse(rest[rest.IndexOf(' ')..]) as System.Text.Json.Nodes.JsonObject : null))?.ToJsonString() ?? "null"); break;
             case "register": if (rest == "off") DefaultBrowser.Unregister(); else DefaultBrowser.Register(); Say($"default: {DefaultBrowser.IsDefault}"); break;
             case "downloads":
                 if (rest.StartsWith("add ")) window.Download(rest[4..]);

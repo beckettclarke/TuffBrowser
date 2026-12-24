@@ -10,6 +10,7 @@ namespace Tuff;
 public sealed partial class SettingsWindow
 {
     private string _search = "";
+    private bool _onlyIssues;
 
     private async void Passwords()
     {
@@ -22,6 +23,20 @@ public sealed partial class SettingsWindow
             return;
         }
         var logins = found["logins"]!.AsArray().OfType<JsonObject>().OrderBy(l => Said(l, "host"), StringComparer.OrdinalIgnoreCase).ToList();
+        var health = await App.Core.Try("passwords.health") as JsonObject;
+        if (_section != "passwords") return;
+        var issues = health?["issues"] as JsonObject ?? [];
+        // Looked at on this PC only.
+        if (logins.Count > 0 && health is not null)
+        {
+            int Count(string key) => health[key]?.GetValue<int>() ?? 0;
+            string[] parts = [.. new[] { (Count("weak"), "weak"), (Count("reused"), "reused"), (Count("insecure"), "on HTTP") }.Where(p => p.Item1 > 0).Select(p => $"{p.Item1} {p.Item2}")];
+            Group("Password health", Row(issues.Count == 0 ? "No issues found" : $"{issues.Count} {(issues.Count == 1 ? "login needs" : "logins need")} attention",
+                issues.Count == 0 ? $"All {logins.Count} saved passwords look strong and unique." : string.Join(" · ", parts),
+                issues.Count == 0 ? new Border() : Button(_onlyIssues ? "Show All" : "Show At-Risk", () => { _onlyIssues = !_onlyIssues; Again(); }), issues.Count == 0 ? "checkmark.shield" : "exclamationmark.shield"));
+            Footer("Checked on this PC. No passwords or hashes are sent to any server.");
+        }
+        if (issues.Count == 0) _onlyIssues = false;
         var list = new StackPanel { Spacing = 0 };
         var field = Fields.Box(_theme, $"Search {logins.Count} {(logins.Count == 1 ? "password" : "passwords")}", 13, _search);
         field.TextChanged += (_, _) => { _search = field.Text; Fill(); };
@@ -36,11 +51,11 @@ public sealed partial class SettingsWindow
         void Fill()
         {
             list.Children.Clear();
-            var shown = logins.Where(l => _search.Length == 0 || Said(l, "host").Contains(_search, StringComparison.OrdinalIgnoreCase) || Said(l, "username").Contains(_search, StringComparison.OrdinalIgnoreCase)).Take(300).ToList();
+            var shown = logins.Where(l => !_onlyIssues || issues.ContainsKey(Said(l, "id"))).Where(l => _search.Length == 0 || Said(l, "host").Contains(_search, StringComparison.OrdinalIgnoreCase) || Said(l, "username").Contains(_search, StringComparison.OrdinalIgnoreCase)).Take(300).ToList();
             foreach (var login in shown)
             {
                 if (list.Children.Count > 0) list.Children.Add(new Border { Height = 1, Background = _theme.Ink(0.07), Margin = new Thickness(14, 0, 14, 0) });
-                list.Children.Add(Row(Said(login, "host"), Said(login, "username") is { Length: > 0 } name ? name : "No username", Views.Row(6,
+                list.Children.Add(Row(Said(login, "host"), (Said(login, "username") is { Length: > 0 } name ? name : "No username") + (issues[Said(login, "id")] is JsonArray wrong ? " · " + string.Join(", ", wrong.Select(w => w!.GetValue<string>())) : ""), Views.Row(6,
                     Button("Copy", async () =>
                     {
                         if (await Reveal(login) is not { } secret) return;

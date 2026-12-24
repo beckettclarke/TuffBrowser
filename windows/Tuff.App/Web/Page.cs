@@ -175,7 +175,8 @@ public sealed class Page
         {
             if (_closed || Failed is not null) return;
             Tab.Title = core.DocumentTitle == core.Source ? "" : core.DocumentTitle;
-            if (_recorded is { } url && !_profile.IsPrivate) App.Core.Tell("history.title", new() { ["url"] = url, ["title"] = Tab.Title, ["profile"] = _profile.Id.ToString() });
+            // The next page can have its title before it has its place in the history.
+            if (_recorded is { } url && url == core.Source && !_profile.IsPrivate) App.Core.Tell("history.title", new() { ["url"] = url, ["title"] = Tab.Title, ["profile"] = _profile.Id.ToString() });
         };
         core.FaviconChanged += async (_, _) => await TakeIcon(core);
         core.StatusBarTextChanged += (_, _) => Tab.Status = App.Settings.Current.Advanced.LinkPreviews ? core.StatusBarText : null;

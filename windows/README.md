@@ -49,6 +49,20 @@ repo's GitHub Releases once a day (Settings → About); a build that wasn't inst
 On a Mac: `dotnet build -p:TypeCheck=true windows/Tuff.App` finds compile errors without Windows, `dotnet test windows/Tuff.Tests`
 runs the model's tests, and `cd core && swift test` the core's.
 
+## Telling it what to do
+
+`Tuff.exe` takes commands, also while Tuff runs: the taskbar's list uses them, and scripts can, as AppleScript does on the Mac.
+
+| Command | Does |
+|---|---|
+| `<address or file>` | Opens it in a new tab |
+| `--new-tab [address or search]`, `--new-window [address]`, `--incognito [address]` | Opens one |
+| `--go <address or search>` | Goes there in the tab you're on |
+| `--space <name>` | Switches to a space |
+| `--tabs <file>` | Writes every tab to a file as JSON, with the `id` the next ones take |
+| `--select <id>`, `--close <id>`, `--reload [id]`, `--back [id]`, `--forward [id]` | Does that to a tab, or to the one you're on |
+| `--command <name>` | Any command, by its name in `Tuff.Model/Commands.cs` |
+
 ## Trying things without hands
 
 A Debug build runs the commands in `TUFF_DEBUG_SCRIPT` (listed in `Tuff.App/Support/DebugScript.cs`), on the data in `TUFF_DATA_DIR`:

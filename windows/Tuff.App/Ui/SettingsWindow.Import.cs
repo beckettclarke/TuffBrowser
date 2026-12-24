@@ -58,6 +58,15 @@ public sealed partial class SettingsWindow
         });
         choose.IsEnabled = !_isImporting;
         Group("From a file", Row("A file another browser exported", "Passwords as CSV, bookmarks as HTML, cookies.txt, or the ZIP Safari makes. Chrome and Edge keep newer passwords locked to themselves: export those from their password settings.", choose));
+        var exports = Pick("Export bookmarks", [.. profiles.Select(p => p.Name)], -1, i => _ = ExportBookmarks(profiles[i]), "An HTML file that other browsers can import.");
+        Group("To a file", profiles.Count > 1 ? exports : Row("Export bookmarks", "An HTML file that other browsers can import.", Button("Export…", () => _ = ExportBookmarks(profiles[0]))));
+    }
+
+    private async Task ExportBookmarks(Profile profile)
+    {
+        if (await BookmarkActions.Export(this, profile.Id.ToString()) is not { } said) return;
+        _imported = new(!said.StartsWith("Couldn’t"), said);
+        if (s_open == this && _section == "import") Show("import");
     }
 
     private async Task Run(Func<PromptHost, Task<Importer.Outcome>> import)

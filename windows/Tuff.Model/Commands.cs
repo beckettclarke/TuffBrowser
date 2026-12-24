@@ -21,6 +21,7 @@ public static class Commands
         new("openFile", "Open File…", "File", "Ctrl+O", Symbol: "doc"),
         new("closeTab", "Close Tab", "File", "Ctrl+W", ["Ctrl+F4"], "xmark") { IsReserved = true },
         new("closeWindow", "Close Window", "File", "Ctrl+Shift+W", Symbol: "xmark.square") { IsReserved = true },
+        new("reopenWindow", "Reopen Closed Window", "File", "", Symbol: "macwindow"),
         new("reopenTab", "Reopen Closed Tab", "File", "Ctrl+Shift+T", Symbol: "arrow.uturn.backward") { IsReserved = true },
         new("savePage", "Save Page As…", "File", "Ctrl+S", Symbol: "square.and.arrow.down"),
         new("import", "Import from Another Browser…", "File", "", Symbol: "square.and.arrow.down.on.square"),
@@ -31,6 +32,7 @@ public static class Commands
         new("findNext", "Find Next", "Edit", "Ctrl+G", ["F3"], "chevron.down"),
         new("findPrevious", "Find Previous", "Edit", "Ctrl+Shift+G", ["Shift+F3"], "chevron.up"),
         new("copyLink", "Copy Link", "Edit", "Ctrl+Shift+C", Symbol: "link"),
+        new("copyCleanLink", "Copy Clean Link", "Edit", "", Symbol: "link"),
         new("copyMarkdown", "Copy as Markdown Link", "Edit", "", Symbol: "link"),
         new("pasteAndGo", "Paste and Go", "Edit", "", Symbol: "doc.on.clipboard"),
 
@@ -68,6 +70,10 @@ public static class Commands
         new("bookmarks", "Show All Bookmarks", "Bookmarks", "Ctrl+Shift+O", Symbol: "star"),
         new("bookmarksBar", "Show Bookmarks Bar", "Bookmarks", "Ctrl+Shift+B", Symbol: "menubar.rectangle"),
 
+        new("newBookmarkFolder", "New Bookmark Folder…", "Bookmarks", "", Symbol: "folder.badge.plus"),
+        new("importBookmarks", "Import Bookmarks…", "Bookmarks", "", Symbol: "square.and.arrow.down"),
+        new("exportBookmarks", "Export Bookmarks…", "Bookmarks", "", Symbol: "square.and.arrow.up"),
+
         new("nextTab", "Next Tab", "Tabs", "Ctrl+Tab", ["Ctrl+PageDown"], "arrow.down") { IsReserved = true },
         new("previousTab", "Previous Tab", "Tabs", "Ctrl+Shift+Tab", ["Ctrl+PageUp"], "arrow.up") { IsReserved = true },
         new("pin", "Pin Tab", "Tabs", "Alt+P", Symbol: "pin"),
@@ -82,9 +88,15 @@ public static class Commands
         new("previousSpace", "Previous Space", "Spaces", "Alt+Shift+Left", Symbol: "chevron.left"),
         .. Enumerable.Range(1, 9).Select(n => new Command($"space{n}", $"Space {n}", "Spaces", $"Alt+{n}", Symbol: "square.stack.3d.up")),
 
+        new("minimize", "Minimize", "Window", "", Symbol: "minus"),
+        new("maximize", "Maximize", "Window", "", Symbol: "macwindow"),
+        new("allToFront", "Bring All to Front", "Window", "", Symbol: "macwindow.on.rectangle"),
+        new("taskManager", "Task Manager", "Window", "Shift+Escape", Symbol: "chart.bar"),
+
+        new("shortcuts", "Keyboard Shortcuts", "Help", "Ctrl+Shift+/", Symbol: "keyboard"),
+
         new("settings", "Settings…", "Tuff", "Ctrl+,", Symbol: "gearshape"),
         new("extensions", "Extensions…", "Tuff", "Ctrl+Shift+E", Symbol: "puzzlepiece.extension"),
-        new("taskManager", "Task Manager", "Tuff", "Shift+Escape", Symbol: "chart.bar"),
         new("about", "About Tuff", "Tuff", "", Symbol: "info.circle"),
         new("checkUpdates", "Check for Updates…", "Tuff", "", Symbol: "arrow.down.circle"),
         new("quit", "Quit Tuff", "Tuff", "", Symbol: "power"),

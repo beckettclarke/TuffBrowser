@@ -36,10 +36,10 @@ Written 24 December 2026 from reading both apps' code, and since then the runnin
 - [~] iCloud sync: not possible, Apple gives Windows no way to read the encrypted records or the key (PLAN.md). Windows syncs through a Mozilla account, which a Mac with iCloud on passes along.
 - [x] Settings → Sync says so
 - [ ] Crash reports and anonymous usage statistics
-- [ ] AppleScript, or any Windows equivalent
-- [ ] Taskbar jump list, the equivalent of the Mac's Dock menu
+- [x] AppleScript’s equivalent: `Tuff.exe` takes commands from scripts, also while it runs (windows/README.md)
+- [x] Taskbar jump list, the equivalent of the Mac's Dock menu
 - [~] A menu bar: PLAN.md chose one menu button, which Alt opens.
-- [ ] The Window and Help menus' commands in that menu
+- [x] The Window and Help menus' commands in that menu
 
 ### Mods
 
@@ -59,26 +59,26 @@ Written 24 December 2026 from reading both apps' code, and since then the runnin
 - [x] **Unified tab area** (one list for all tabs): missing.
 - [x] **Horizontal tabs:** folders (menu or sideways), dragging, scrolling or shrinking
 - [x] **Split view:** a tab is dropped on the pane it should take, or on another tab
-- [ ] **Back and Forward:** no history list when the button is held. †
+- [x] **Back and Forward:** no history list when the button is held. †
 - [x] **Dragging tabs between windows:** the page loads again in the other window, because WebView2 can't move there
-- [ ] **Switching spaces by swipe:** moves in steps instead of following the fingers.
-- [ ] **Extra windows:** aren't restored on relaunch; only the main window is. Reopen Closed Window is also missing.
+- [x] **Switching spaces by swipe:** moves in steps instead of following the fingers.
+- [x] **Extra windows:** aren't restored on relaunch; only the main window is. Reopen Closed Window is also missing.
 
 ### Command bar
 
-- [ ] Can't find Settings pages or individual settings ("settings: passwords").
+- [x] Can't find Settings pages or individual settings ("settings: passwords").
 - [ ] No extension keywords.
 
 ### Bookmarks and history
 
-- [ ] No HTML bookmark export.
-- [ ] No Bookmarks menu listing the bookmarks.
-- [ ] The History menu lacks recently visited pages.
-- [ ] Bookmarklets don't run.
+- [x] No HTML bookmark export.
+- [x] No Bookmarks menu listing the bookmarks.
+- [x] The History menu lacks recently visited pages.
+- [x] Bookmarklets don't run.
 
 ### Page menu and site settings
 
-- [ ] No count of blocked requests.
+- [x] No count of blocked requests.
 - [x] The site panel covered only camera, microphone, location, notifications and pop-ups. It now also has JavaScript, autoplay, user agent, unloading and Clear Website Data.
 - [x] Settings → Websites can only reset a site, not edit each permission.
 
@@ -88,7 +88,7 @@ Written 24 December 2026 from reading both apps' code, and since then the runnin
 
 ### Passwords
 
-- [ ] No warnings about weak or reused passwords.
+- [x] No warnings about weak or reused passwords.
 
 ### Import
 
@@ -222,10 +222,12 @@ Changes to `shared/`, `core/` or `desktop/` that Windows can't build for the Mac
 - `core/Sources/Tuff/Host`: `history.clear` can finish before it answers (`now`), and there's a new `sites.names`. Only the Windows app calls them; `swift build` in `core/` is enough.
 - core/Sources/Tuff/Host/BackupHandlers.swift is new (Windows' helper only); a backup made on Windows should open in the Mac app's Settings → Backup & Restore, and one from the Mac in Windows'
 - `core/Sources/Tuff/Host/FilterHandlers.swift` (new `filters.problems`) and `SearchHandlers.swift` (new `bangs.find`, `suggests` with each engine): Windows only, `swift build` in `core/` is enough.
+- `core/Sources/Tuff/Host/DataHandlers.swift`: new `bookmarks.export`, and `passwords.health` says more. Windows only
 
 ## Couldn't be tested here
 
 - Dragging tabs with a real mouse, between two windows and from Explorer (the tests call the same code with made-up points); stopping the camera and microphone from the tab menu.
+- Switching spaces with two fingers on a real touchpad (tested with made-up wheel steps), and clicking the items of the taskbar’s list (the list itself was written and read back).
 
 ## Needs the user
 

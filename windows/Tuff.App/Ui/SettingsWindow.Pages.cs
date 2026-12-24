@@ -236,6 +236,7 @@ public sealed partial class SettingsWindow
             App.Core.Tell("sidebar.profileDeleted", new() { ["id"] = profile.Id.ToString() });
             await window.DeleteProfileData(profile);
             browser.Delete(profile);
+            App.ForgetProfile(profile.Id, browser.Profiles[0].Id);
             Again();
         }, danger: true)));
     }

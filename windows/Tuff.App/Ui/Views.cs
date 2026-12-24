@@ -280,7 +280,7 @@ public static class Motion
     public static void Rest(FrameworkElement element) => Put(element, default);
 
     /// <summary>By an animation as well, only a very short one: setting the place itself doesn't always win from one that was running.</summary>
-    private static void Put(FrameworkElement element, Vector2 at)
+    public static void Put(FrameworkElement element, Vector2 at)
     {
         ElementCompositionPreview.SetIsTranslationEnabled(element, true);
         var visual = ElementCompositionPreview.GetElementVisual(element);

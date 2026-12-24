@@ -10,7 +10,7 @@ namespace Tuff;
 public sealed class Shield
 {
     /// <summary>Follows from the key in its manifest.</summary>
-    private const string Id = "klionaaimldpejdpfcfjpnpgaphhllom";
+    public const string Id = "klionaaimldpejdpfcfjpnpgaphhllom";
     private static string Folder => Paths.Beside("Shield");
 
     /// <summary>What a script in a page said. `Origin` and `Document` come from the browser, not the page.</summary>

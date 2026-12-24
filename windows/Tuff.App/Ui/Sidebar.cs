@@ -43,6 +43,8 @@ public sealed partial class Sidebar : Grid
         _toggle = Views.IconButton(_theme, "sidebar.left", "Hide Sidebar", () => window.Run("toggleSidebar"));
         _back = Views.IconButton(_theme, "arrow.left", "Back", () => window.Run("back"));
         _forward = Views.IconButton(_theme, "arrow.right", "Forward", () => window.Run("forward"));
+        BackList.Add(window, _back, -1);
+        BackList.Add(window, _forward, 1);
         _reload = Views.IconButton(_theme, "arrow.clockwise", "Reload", () => window.Run(_browser.SelectedTab?.IsLoading == true ? "stop" : "reload"));
         var top = Views.Columns("auto,auto,*,auto,auto,auto", _menu, _toggle, new Border(), _back, _forward, _reload);
         top.VerticalAlignment = VerticalAlignment.Center;
@@ -72,18 +74,14 @@ public sealed partial class Sidebar : Grid
         SetRow(bottom, 5);
         Children.Add(bottom);
 
-        // A swipe on a touchpad goes to the next space, as on the Mac.
         PointerWheelChanged += (_, e) =>
         {
             var wheel = e.GetCurrentPoint(this).Properties;
             if (!wheel.IsHorizontalMouseWheel) return;
             e.Handled = true;
-            if (DateTime.UtcNow - _swiped < TimeSpan.FromMilliseconds(450)) return;
-            _swipe += wheel.MouseWheelDelta;
-            if (Math.Abs(_swipe) < 120) return;
-            _browser.SwitchSpaceBy(Math.Sign(_swipe));
-            (_swipe, _swiped) = (0, DateTime.UtcNow);
+            Swipe(wheel.MouseWheelDelta);
         };
+        _swipeEnd.Tick += (_, _) => EndSwipe();
         App.Downloads.Changed += ShowDownloads;
         window.Closed += (_, _) => App.Downloads.Changed -= ShowDownloads;
     }
@@ -139,8 +137,109 @@ public sealed partial class Sidebar : Grid
         MakeSpace();
         if (width == 0 || Motion.IsReduced) { _pager.Children.Remove(old); return; }
         old.IsHitTestVisible = false;
-        Motion.Slide(old, new(0), new(-way * width, 0), 0.42, 0.88, done: () => _pager.Children.Remove(old));
-        Motion.Slide(_spaceView, new(way * width, 0), new(0), 0.42, 0.88);
+        // From where the fingers left it, if a swipe did this.
+        var moved = way == Math.Sign(_swipe) ? (float)_swipe : 0;
+        _swipe = 0;
+        Motion.Slide(old, new(-moved, 0), new(-way * width, 0), 0.42, 0.88, done: () => _pager.Children.Remove(old));
+        Motion.Slide(_spaceView, new(way * width - moved, 0), new(0), 0.42, 0.88);
+    }
+
+    // Swiping between spaces
+
+    /// <summary>How far to the next space two fingers on the touchpad have pulled, as they do on the Mac.</summary>
+    private double _swipe;
+    private DateTime _swiped;
+    /// <summary>What's beside this space while it's pulled, and which way.</summary>
+    private FrameworkElement? _beside;
+    private int _besideWay;
+    /// <summary>Windows doesn't say when fingers lift, only that nothing more comes.</summary>
+    private readonly DispatcherTimer _swipeEnd = new() { Interval = TimeSpan.FromMilliseconds(110) };
+
+    public void Swipe(double delta)
+    {
+        // What's left of the push that got here isn't the next one.
+        if (_browser.IsPrivate || _browser.Spaces.Count < 2 || DateTime.UtcNow - _swiped < TimeSpan.FromMilliseconds(420)) return;
+        var width = _pager.ActualWidth;
+        if (width == 0) return;
+        _swipe = Math.Clamp(_swipe + delta, -width, width);
+        var way = Math.Sign(_swipe);
+        var next = way == 0 ? null : _browser.Spaces.ElementAtOrDefault(_browser.CurrentIndex + way);
+        if (Motion.IsReduced) { if (Math.Abs(_swipe) >= 120) EndSwipe(); return; }
+        if (_besideWay != way || _beside is null && next is not null)
+        {
+            if (_beside is not null) _pager.Children.Remove(_beside);
+            (_beside, _besideWay) = (next is null ? null : Preview(next), way);
+            if (_beside is not null) _pager.Children.Add(_beside);
+        }
+        // Past the last space it gives a little.
+        if (next is null) _swipe = Math.Clamp(_swipe, -width * 0.6, width * 0.6);
+        var x = (float)(next is null ? _swipe * 0.25 : _swipe);
+        Motion.Put(_spaceView, new(-x, 0));
+        if (_beside is { } beside) Motion.Put(beside, new((float)(way * width) - x, 0));
+        _swipeEnd.Stop();
+        if (next is not null && Math.Abs(_swipe) >= width) EndSwipe(); else _swipeEnd.Start();
+    }
+
+    private void EndSwipe()
+    {
+        _swipeEnd.Stop();
+        var (way, width, beside, x) = (Math.Sign(_swipe), (float)_pager.ActualWidth, _beside, (float)_swipe);
+        (_beside, _besideWay) = (null, 0);
+        if (way != 0 && _browser.Spaces.ElementAtOrDefault(_browser.CurrentIndex + way) is not null && Math.Abs(_swipe) > Math.Min(100, width * 0.4))
+        {
+            _swiped = DateTime.UtcNow;
+            _browser.SwitchSpaceBy(way);
+            App.WhenIdle(() => _swipe = 0);
+            return;
+        }
+        _swipe = 0;
+        Motion.Slide(_spaceView, new(beside is null ? -x * 0.25f : -x, 0), new(0), 0.3, 0.86);
+        if (beside is not null) Motion.Slide(beside, new(way * width - x, 0), new(way * width, 0), 0.3, 0.86, done: () => _pager.Children.Remove(beside));
+    }
+
+    /// <summary>A space as it's about to be, to look at while it comes in: its rows only become real ones when it's there.</summary>
+    private Grid Preview(Space space)
+    {
+        var tabs = App.Settings.Current.Tabs;
+        double height = tabs.CompactRows ? 30 : 36;
+        var list = new StackPanel { Spacing = 2, Margin = new Thickness(8, 0, 8, 0) };
+        void Add(FrameworkElement icon, string title, int depth, bool chosen = false, bool bold = false) => list.Children.Add(new Border
+        {
+            Height = height, CornerRadius = new CornerRadius(10), Padding = new Thickness(10 + depth * 14, 0, 6, 0), Background = chosen ? _theme.Ink(0.13) : null,
+            Child = Views.Columns("16,*", icon, Views.Text(title, 13.5, _theme.Ink(0.85), bold: bold).At(left: 10)),
+        });
+        void Items(IEnumerable<PinnedItem> items, int depth)
+        {
+            foreach (var item in items)
+            {
+                if (list.Children.Count > 40) return;
+                if (item is Tab tab)
+                {
+                    var icon = new SiteIcon(_theme, 16);
+                    icon.Show(tab.FaviconUrl, tab.Url);
+                    Add(icon, tab.DisplayTitle, depth, tab.Id == space.SelectedId);
+                    continue;
+                }
+                var folder = (Folder)item;
+                var color = Look.FolderColors.FirstOrDefault(c => c.Name == folder.Color);
+                var picture = new FolderIcon(_theme, 16);
+                picture.Show(folder.IsOpen, color.Name is null ? null : color.Color, folder.Icon);
+                Add(picture, folder.Name, depth, bold: true);
+                if (folder.IsOpen) Items(folder.Items, depth + 1);
+            }
+        }
+        if (!tabs.UnifiedTabArea)
+        {
+            Items(space.Pinned, 0);
+            list.Children.Add(new Border { Height = 20, Child = new Border { Height = 1, Background = _theme.Ink(0.1), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(8, 0, 8, 0) } });
+        }
+        Add(new Icon("plus", 15, _theme.Ink(0.6)), "New Tab", 0);
+        Items(space.TabItems, 0);
+        var name = Views.Columns("auto,auto", new Icon(space.Icon, 13, _theme.Ink(0.6)).At(9), Views.Text(space.Name, 13, _theme.Ink(0.6), bold: true).At(9));
+        name.Height = 32;
+        var view = Views.Rows("auto,*", name.At(8, 0, 8), list.At(8, 2, 8));
+        view.IsHitTestVisible = false;
+        return view;
     }
 
     /// <summary>Puts rows in the list, and lets the ones that stay slide to their new places: a folder opens, a tab closes.</summary>
@@ -176,8 +275,6 @@ public sealed partial class Sidebar : Grid
     }
 
     private Space? _shown;
-    private double _swipe;
-    private DateTime _swiped;
 
     public void OpenPageMenu() => _url.OpenMenu();
     public IEnumerable<FrameworkElement> TopButtons => [_menu, _toggle, _back, _forward, _reload];

@@ -2,7 +2,7 @@ using System.Text.Json.Nodes;
 
 namespace Tuff.Model;
 
-public enum SuggestionKind { Go, Search, History, Bookmark, Tab, Copy, Command, Archived, Space }
+public enum SuggestionKind { Go, Search, History, Bookmark, Tab, Copy, Command, Archived, Space, Setting }
 
 /// <summary>A row of the command bar.</summary>
 public sealed record Suggestion(SuggestionKind Kind, string Id, string Title, string Subtitle, string Symbol)
@@ -11,6 +11,8 @@ public sealed record Suggestion(SuggestionKind Kind, string Id, string Title, st
     public string? Value { get; init; }
     public string? Icon { get; init; }
     public string? Keys { get; init; }
+    /// <summary>The row of a Settings page.</summary>
+    public string? Anchor { get; init; }
     public Tab? Tab { get; init; }
 }
 
@@ -43,6 +45,7 @@ public static class SuggestionMixer
             return new(Trim(result), null, null, null, query);
         }
 
+        if (AsksForSettings(query) is not null) items = [.. items.Take(1)];
         var first = core["first"]?.GetValue<int>() ?? items.Count;
         result.AddRange(items.Take(first));
         if (bang is null)
@@ -53,8 +56,9 @@ public static class SuggestionMixer
                 var spaces = browser.Spaces.Where(s => s != browser.CurrentSpace && query.Length >= 2 && s.Name.StartsWith(query, StringComparison.CurrentCultureIgnoreCase))
                     .Take(2).Select(s => new Suggestion(SuggestionKind.Space, "space:" + s.Id, s.Name, "Space", s.Icon) { Value = s.Id.ToString() });
                 commands.AddRange(spaces);
+                commands.AddRange(SettingRows(query, 3 - Math.Min(3, commands.Count)));
                 // A command named in full comes before the search for its name.
-                if (commands.FirstOrDefault() is { } exact && string.Equals(exact.Title, query, StringComparison.CurrentCultureIgnoreCase)) result.InsertRange(0, commands);
+                if (commands.FirstOrDefault() is { } exact && (string.Equals(exact.Title, query, StringComparison.CurrentCultureIgnoreCase) || AsksForSettings(query) is not null && query[8] == ':')) result.InsertRange(0, commands);
                 else result.AddRange(commands);
             }
             var openTabs = settings.Search.OpenTabSuggestions || mode == BarMode.SplitTab
@@ -77,6 +81,25 @@ public static class SuggestionMixer
             result.AddRange(items.Skip(first).Where(i => !shown.Contains(i.Url)));
         }
         return new(Trim(result), Text(core["completion"]), bang, settings.General.SearchSuggestions ? Text(core["suggestURL"]) : null, query);
+    }
+
+    /// <summary>What "settings: passwords" (or "settings passwords") looks for in Settings; null for any other text.</summary>
+    private static string? AsksForSettings(string query) => query.StartsWith("settings", StringComparison.OrdinalIgnoreCase) && query.Length > 8 && query[8] is ':' or ' ' ? query[9..].Trim() : null;
+
+    /// <summary>Pages of Settings that a query names, and down to single settings when it asks for those.</summary>
+    private static IEnumerable<Suggestion> SettingRows(string query, int limit)
+    {
+        static Suggestion Page(SettingsPageInfo p) => new(SuggestionKind.Setting, "settings:" + p.Id, p.Title, "Settings", p.Symbol) { Value = p.Id };
+        if (AsksForSettings(query) is { } rest)
+        {
+            if (rest.Length == 0) return SettingsIndex.Pages.Take(Limit - 1).Select(Page);
+            return SettingsIndex.FindPages(rest).Select(Page)
+                .Concat(SettingsIndex.Find(rest).Select(e => new Suggestion(SuggestionKind.Setting, $"setting:{e.Page}/{e.Title}", e.Title, "Settings › " + e.Location, SettingsIndex.Page(e.Page).Symbol) { Value = e.Page, Keys = null, Anchor = e.Anchor })).Take(Limit - 1);
+        }
+        var words = SettingsIndex.Normalize(query).Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        if (query.Length < 3 || words.Length == 0) return [];
+        return SettingsIndex.Pages.Where(p => words.All(w => $"{p.Title} settings {p.Keywords}".Split(' ').Any(k => SettingsIndex.Normalize(k).StartsWith(w, StringComparison.Ordinal))))
+            .OrderByDescending(p => SettingsIndex.Normalize(p.Title).StartsWith(words[0], StringComparison.Ordinal)).Take(limit).Select(Page);
     }
 
     /// <summary>The search engine's own suggestions go last, without repeating what's there.</summary>

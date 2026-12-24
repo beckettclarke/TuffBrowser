@@ -10,7 +10,7 @@ public static class BookmarkActions
     private static readonly List<(JsonObject Bookmark, string? Folder, int Index, string Profile)> s_deleted = [];
 
     /// <summary>Incognito windows show the main window's.</summary>
-    private static string ProfileId(MainWindow window) => (window.Browser.IsPrivate ? App.MainBrowser : window.Browser).CurrentProfile.Id.ToString();
+    public static string ProfileId(MainWindow window) => (window.Browser.IsPrivate ? App.MainBrowser : window.Browser).CurrentProfile.Id.ToString();
 
     public static async Task<JsonArray> List(MainWindow window) =>
         await App.Core.Try("bookmarks.list", new() { ["profile"] = ProfileId(window) }) as JsonArray ?? [];
@@ -95,8 +95,10 @@ public static class BookmarkActions
         {
             case "bm.tree": return new JsonObject { ["items"] = new JsonArray([.. (await List(window)).OfType<JsonObject>().Select(i => (JsonNode)ForPage(i))]), ["canUndo"] = s_deleted.LastOrDefault().Profile == profile };
             case "bm.open":
-                // Only what the page can't link to itself comes here: bookmarklets, which run in the page behind it.
-                return false;
+                // Only what the page can't link to itself comes here, like a bookmarklet. It never runs in this page.
+                if (Find(await List(window), id) is not { Item: var opened } || Text(opened["url"]) is not { Length: > 0 } address) return false;
+                Open(window, address, newTab: true);
+                return true;
             case "bm.openAll":
                 if (Find(await List(window), id) is not { } folder) return false;
                 await OpenAll(window, folder.Item);
@@ -120,10 +122,54 @@ public static class BookmarkActions
                 return true;
             }
             case "bm.newFolder": await NewFolder(window, Text(body["folder"])); return true;
-            case "bm.importFile" or "bm.exportFile" or "bm.importBrowser": window.OpenSettings("import"); return true;
+            case "bm.importFile" or "bm.importBrowser": window.OpenSettings("import"); return true;
+            case "bm.exportFile": window.Run("exportBookmarks"); return true;
             case "bm.bookmarksBar": window.Run("bookmarksBar"); return App.Settings.Current.Tabs.ShowBookmarksBar;
             default: throw new CoreException("Unknown command");
         }
+    }
+
+    public static bool IsScript(string? url) => url?.StartsWith("javascript:", StringComparison.OrdinalIgnoreCase) == true;
+
+    /// <summary>Goes to a bookmark in the tab you're on. A bookmarklet runs in the page there, and never in one of Tuff's own.</summary>
+    public static void Open(MainWindow window, string url, bool newTab = false, bool select = true)
+    {
+        if (!IsScript(url))
+        {
+            if (newTab || window.Browser.SelectedTab is not { } tab) window.Browser.NewTab(url, select); else window.Navigate(tab, url);
+            return;
+        }
+        if (!newTab && window.SelectedPage is { IsInternal: false, Core: not null } page && Addresses.IsWebPage(page.Tab.Url)) _ = page.Evaluate(Uri.UnescapeDataString(url["javascript:".Length..]), gesture: true);
+        else window.Toast("star", "Open a page first, then this bookmark: it runs in the page");
+    }
+
+    /// <summary>Saves the bookmarks as an HTML file other browsers can import, and says what happened.</summary>
+    public static async Task<string?> Export(Microsoft.UI.Xaml.Window window, string profile, string? to = null)
+    {
+        if ((to ?? await Pickers.Save(window, "Tuff Bookmarks.html")) is not { } file) return null;
+        if (await App.Core.Try("bookmarks.export", new() { ["profile"] = profile }) is not JsonObject made) return "Couldn’t read the bookmarks.";
+        try { await File.WriteAllTextAsync(file, Text(made["html"])); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return $"Couldn’t save {Path.GetFileName(file)}."; }
+        var count = made["count"]!.GetValue<int>();
+        return $"Exported {count:N0} {(count == 1 ? "bookmark" : "bookmarks")} to {Path.GetFileName(file)}.";
+    }
+
+    /// <summary>A menu's rows for them, with folders as menus of their own.</summary>
+    public static Menu Fill(MainWindow window, Menu menu, JsonArray items, string empty = "Empty Folder")
+    {
+        foreach (var item in items.OfType<JsonObject>())
+        {
+            if (item["separator"] is not null) menu.Line();
+            else if (item["children"] is JsonArray children)
+                menu.Sub(Menu.Short(Text(item["title"])), "folder", sub =>
+                {
+                    Fill(window, sub, children);
+                    if (Pages(item).Count() > 1) sub.Line().Item("Open All in New Tabs", "square.on.square", () => _ = OpenAll(window, item));
+                });
+            else { var url = Text(item["url"]); menu.Page(Text(item["title"]), url, () => Open(window, url, Views.IsCtrlDown, select: false)); }
+        }
+        if (items.Count == 0) menu.Item(empty, null, () => { }, enabled: false);
+        return menu;
     }
 
     public static async Task NewFolder(MainWindow window, string? parent = null)

@@ -254,14 +254,17 @@ public sealed partial class MainWindow : Window
     });
 
     public void OpenPageMenu() => _sidebar.OpenPageMenu();
+    public void Swipe(double delta) => _sidebar.Swipe(delta);
+    public string BarSays => _bar.Says;
+    public void CloseBar() => _bar.Close();
     public void DragAreaChanged() => PlaceDragArea();
 
     private void Place()
     {
         var area = DisplayArea.GetFromWindowId(AppWindow.Id, DisplayAreaFallback.Nearest).WorkArea;
-        var parts = (SessionKeeper.Placement ?? "").Split(' ');
+        var parts = (Browser.WindowPlacement ?? "").Split(' ');
         var numbers = parts[0].Split(',').Select(p => int.TryParse(p, out var n) ? n : int.MinValue).ToArray();
-        if (Browser == App.MainBrowser && numbers.Length == 4 && !numbers.Contains(int.MinValue) && numbers[2] >= 400 && numbers[3] >= 300)
+        if (numbers.Length == 4 && !numbers.Contains(int.MinValue) && numbers[2] >= 400 && numbers[3] >= 300)
         {
             var saved = new RectInt32(numbers[0], numbers[1], numbers[2], numbers[3]);
             // A screen it was on may be gone.
@@ -281,9 +284,9 @@ public sealed partial class MainWindow : Window
         if (AppWindow.Presenter is OverlappedPresenter presenter) (presenter.PreferredMinimumWidth, presenter.PreferredMinimumHeight) = (560, 400);
         AppWindow.Changed += (_, e) =>
         {
-            if (Browser != App.MainBrowser || !e.DidPositionChange && !e.DidSizeChange && !e.DidPresenterChange || AppWindow.Presenter is not OverlappedPresenter now || now.State == OverlappedPresenterState.Minimized) return;
-            if (now.State == OverlappedPresenterState.Maximized) SessionKeeper.Placement = (SessionKeeper.Placement ?? "").Split(' ')[0] + " max";
-            else SessionKeeper.Placement = $"{AppWindow.Position.X},{AppWindow.Position.Y},{AppWindow.Size.Width},{AppWindow.Size.Height}";
+            if (!e.DidPositionChange && !e.DidSizeChange && !e.DidPresenterChange || AppWindow.Presenter is not OverlappedPresenter now || now.State == OverlappedPresenterState.Minimized) return;
+            if (now.State == OverlappedPresenterState.Maximized) Browser.WindowPlacement = (Browser.WindowPlacement ?? "").Split(' ')[0] + " max";
+            else Browser.WindowPlacement = $"{AppWindow.Position.X},{AppWindow.Position.Y},{AppWindow.Size.Width},{AppWindow.Size.Height}";
         };
     }
 
@@ -419,17 +422,6 @@ public sealed partial class MainWindow : Window
     }
 
     /// <summary>Links and files given to Tuff from outside.</summary>
-    public void OpenAll(IEnumerable<string> items)
-    {
-        foreach (var item in items)
-        {
-            if (item.StartsWith('-')) continue;
-            // Never one of Tuff's own pages: any app or website can start Tuff with a link.
-            if (File.Exists(item)) Browser.NewTab(new Uri(Path.GetFullPath(item)).AbsoluteUri);
-            else if (Uri.TryCreate(item, UriKind.Absolute, out var uri) && uri.Scheme is "http" or "https") Browser.NewTab(uri.AbsoluteUri);
-        }
-    }
-
     /// <summary>Fetches an address as a file. A tab that turns out to be a download closes itself (`Downloads.Take`).</summary>
     public void Download(string url)
     {
@@ -485,9 +477,9 @@ public sealed partial class MainWindow : Window
     public async Task AskToClose(string why, bool quit = false)
     {
         if (Question(quit || App.Windows.Count == 1) is { } question && (Prompts.Current is not null || !await Prompts.Present(question))) return;
-        Log.Write($"Closing {(quit ? "every window" : "a window")}: {why}");
-        foreach (var window in quit ? App.Windows.ToList() : [this])
-            window.CloseNow();
+        if (quit) { App.CloseEverything(why); return; }
+        Log.Write($"Closing a window: {why}");
+        CloseNow();
     }
 
     public void CloseNow() { _mayClose = true; Close(); }
@@ -507,6 +499,7 @@ public sealed partial class MainWindow : Window
     {
         _isClosed = true;
         App.Windows.Remove(this);
+        App.WindowClosing(Browser);
         App.Shield.WindowClosing(this);
         App.Downloads.Began -= DownloadBegan;
         Browser.Changed -= Refresh;

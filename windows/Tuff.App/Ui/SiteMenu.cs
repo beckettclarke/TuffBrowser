@@ -92,12 +92,34 @@ public sealed class SiteMenu
         if (App.Settings.Current.Privacy.BlockAds)
         {
             var isAllowed = App.Settings.Current.Privacy.AllowsAds(Host);
-            tiles.Add(Action(isAllowed ? "shield.slash" : "shield", isAllowed ? "Block Ads on This Site" : "Allow Ads on This Site", () => Then(() => _ = _window.ToggleBlocking(_tab!)), IsWeb));
+            var shield = Action(isAllowed ? "shield.slash" : "shield", isAllowed ? "Block Ads on This Site" : "Allow Ads on This Site", () => Then(() => _ = _window.ToggleBlocking(_tab!)), IsWeb);
+            tiles.Add(shield);
+            if (!isAllowed && IsWeb && Page is { } page) _ = ShowCount(shield, page);
         }
         tiles.Add(Command("zap", null, isAwake && IsWeb));
         tiles.Add(Command("pictureInPicture", null, isAwake));
         tiles.Add(Command("share", null, IsWeb));
         return Views.Cells(4, tiles, Gap);
+    }
+
+    /// <summary>How many requests the blocker stopped on the page, beside its shield.</summary>
+    private async Task ShowCount(PlainButton tile, Page page)
+    {
+        var count = await App.Blocker.Count(page);
+        if (count <= 0) return;
+        var icon = tile.Content as FrameworkElement;
+        tile.Content = null;
+        tile.Content = new Grid
+        {
+            HorizontalAlignment = HorizontalAlignment.Center,
+            Children =
+            {
+                icon!,
+                new Border { Child = new TextBlock { Text = count > 999 ? "999+" : count.ToString(), FontSize = 9.5, FontWeight = Microsoft.UI.Text.FontWeights.Bold, FontFamily = Views.Font, Foreground = _theme.Fixed(new(255, 255, 255)), HorizontalAlignment = HorizontalAlignment.Center },
+                    Background = _theme.Accent(), CornerRadius = new CornerRadius(7.5), MinWidth = 16, Height = 15, Padding = new Thickness(4, 0.5, 4, 0), Margin = new Thickness(18, -14, -18, 0), VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Center },
+            },
+        };
+        Views.Help(tile, $"Allow Ads on This Site\n{(count == 1 ? "1 request" : $"{count} requests")} blocked on this page");
     }
 
     private Grid ExtensionTiles()

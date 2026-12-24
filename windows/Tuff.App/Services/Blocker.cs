@@ -59,11 +59,47 @@ public sealed partial class Blocker
             }
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { Log.Write($"Blocker: {e.Message}"); }
+        AddCount(Folder);
         ReadVersion();
         _applied = Wanted();
         App.Settings.Changed += SettingsChanged;
         _ = Refresh();
     }
+
+    /// <summary>Chromium counts what was blocked in each tab, and only tells the extension that did it. A line added to the blocker's own script passes
+    /// it on to Tuff's (Shield/app.js), when the page menu asks.</summary>
+    private static void AddCount(string folder)
+    {
+        try
+        {
+            if (!File.Exists(Manifest(folder)) || JsonNode.Parse(File.ReadAllText(Manifest(folder))) is not JsonObject manifest || manifest["permissions"] is not JsonArray permissions) return;
+            const string permission = "declarativeNetRequestFeedback";
+            if (permissions.Any(p => p?.GetValue<string>() == permission) || manifest["background"]?["service_worker"]?.GetValue<string>() is not { } script) return;
+            var file = Path.Combine(folder, script.TrimStart('/').Replace('/', '\\'));
+            File.WriteAllText(file, $$"""
+                chrome.runtime.onMessageExternal.addListener((message, sender, reply) => {
+                    if (sender.id !== '{{Shield.Id}}' || message?.what !== 'blocked count') return;
+                    chrome.declarativeNetRequest.setExtensionActionOptions({ displayActionCountAsBadgeText: true })
+                        .then(() => chrome.action.getBadgeText({ tabId: message.tab })).then(reply, () => reply(''));
+                    return true;
+                });
+
+                """ + File.ReadAllText(file));
+            permissions.Add(permission);
+            File.WriteAllText(Manifest(folder), manifest.ToJsonString());
+        }
+        catch (Exception e) when (e is IOException or JsonException or InvalidOperationException or UnauthorizedAccessException) { Log.Write($"Blocker: {e.Message}"); }
+    }
+
+    /// <summary>How many requests it stopped on a page.</summary>
+    public async Task<int> Count(Page page)
+    {
+        if (!IsReady || page.Core is not { } core || Find(await core.Profile.GetBrowserExtensionsAsync()) is not { IsEnabled: true } extension) return 0;
+        return await App.Shield.Ask(page, "blocked", new() { ["blocker"] = extension.Id }) is JsonValue value && value.TryGetValue<string>(out var text) && int.TryParse(text, out var count) ? count : 0;
+    }
+
+    /// <summary>The blocker's files with Tuff's line in them: a profile that had them without gets them anew.</summary>
+    private string Stamp => Version + " counted";
 
     private void ReadVersion()
     {
@@ -101,6 +137,7 @@ public sealed partial class Blocker
                 Directory.Move(unpacked, place);
             });
             Log.Write($"Blocker: got {tag}");
+            AddCount(Folder);
             if (IsReady) { Directory.SetLastWriteTimeUtc(Folder, DateTime.UtcNow); return; }
             ReadVersion();
             _profiles.Clear();
@@ -129,13 +166,13 @@ public sealed partial class Blocker
         {
             var blocks = App.Settings.Current.Privacy.BlockAds;
             var extension = Find(await core.Profile.GetBrowserExtensionsAsync());
-            if (extension is not null && _versions.GetValueOrDefault(name) != Version) { await extension.RemoveAsync(); extension = null; }
+            if (extension is not null && _versions.GetValueOrDefault(name) != Stamp) { await extension.RemoveAsync(); extension = null; }
             var isNew = extension is null;
             if (extension is null)
             {
                 if (!blocks) return;
                 extension = await core.Profile.AddBrowserExtensionAsync(Folder);
-                _versions[name] = Version!;
+                _versions[name] = Stamp;
                 JsonFile.Save(_versionsFile, _versions, ModelJson.Default.DictionaryStringString);
             }
             if (extension.IsEnabled != blocks) await extension.EnableAsync(blocks);
