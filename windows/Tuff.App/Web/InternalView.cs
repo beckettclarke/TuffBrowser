@@ -80,7 +80,13 @@ public static class InternalView
                 // The pages ask for Apple's fonts first; Windows' are named here.
                 .Replace("-apple-system, ", "'Segoe UI Variable Text', 'Segoe UI', ").Replace("ui-rounded, ", "'Segoe UI Variable Display', ").Replace("ui-monospace, ", "'Cascadia Mono', Consolas, ")
                 .Replace("⌘-click", "Ctrl-click").Replace("⌘click", "Ctrl-click").Replace("Show in Finder", "Show in Folder").Replace("Move to Trash", "Move to Recycle Bin")
-                .Replace("the Trash", "the Recycle Bin");
+                .Replace("the Trash", "the Recycle Bin").Replace("Apps & Disk Images", "Apps & Installers")
+                // Torrents aren't in Tuff for Windows yet, so the page doesn't offer them.
+                .Replace("Paste a link or magnet, drop a .torrent file on this page, or open one from Finder.", "To download from an address, add it here.")
+                .Replace("Add Address or Magnet…", "Add Address…").Replace("Addresses or magnet links, one per line", "Addresses, one per line").Replace("https://… or magnet:?xt=…", "https://…")
+                .Replace("Web addresses download with several connections when the server allows it. Magnet links and .torrent addresses open as torrents.", "Tuff downloads the files at these addresses.")
+                .Replace("Drop torrent files or links to download them", "Drop links to download them")
+                .Replace("</head>", "<style>#torrentSwitch, #openBtn, #createBtn, #addOpenTorrent { display: none !important; }</style></head>");
         }
         var keys = App.Shortcuts.Keys("bookmark") is { } bookmark ? new JsonObject { ["bookmark"] = bookmark } : [];
         return html.Replace("__ACCENT__", theme.Tint.Accent().ToString()).Replace("__KEYS__", keys.ToJsonString().Replace("</", "<\\/"));
