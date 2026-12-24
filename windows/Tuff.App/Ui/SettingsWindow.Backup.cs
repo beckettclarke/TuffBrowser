@@ -81,7 +81,6 @@ public sealed partial class SettingsWindow
         if (_restoreError is { } error) Footer(error);
     }
 
-    private void Footer(string text) => _page.Children.Add(Views.Text(text, 12, _theme.Ink(0.55), wrap: true).At(left: 4, top: -10));
 
     private void AutomaticGroup()
     {

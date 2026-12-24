@@ -41,6 +41,7 @@ public sealed class Page
         IsInternal = InternalPages.Name(tab.Url) is not null;
         View.DefaultBackgroundColor = window.Theme.PageColor;
         Card = new PageCard(this);
+        if (!IsInternal) Card.Wait();
         tab.Page = this;
         tab.IsAwake = true;
         tab.HasCrashed = false;
@@ -62,7 +63,7 @@ public sealed class Page
             Listen(core);
             var made = clock.ElapsedMilliseconds;
             if (IsInternal) InternalView.Attach(this, core);
-            else await Task.WhenAll(core.AddScriptToExecuteOnDocumentCreatedAsync(PageScripts.Keys).AsTask(), core.AddScriptToExecuteOnDocumentCreatedAsync(PageScripts.Capture).AsTask());
+            else await Task.WhenAll(core.AddScriptToExecuteOnDocumentCreatedAsync(PageScripts.Keys).AsTask(), core.AddScriptToExecuteOnDocumentCreatedAsync(PageScripts.Capture).AsTask(), core.AddScriptToExecuteOnDocumentCreatedAsync(PageScripts.Paint).AsTask(), SetAutoplay());
             if (!IsInternal) await Task.WhenAll(App.Blocker.Prepare(this), App.Shield.Prepare(this), App.Extensions.Prepare(this));
             if (_closed) return;
             core.IsMuted = Tab.IsMuted;
@@ -161,9 +162,13 @@ public sealed class Page
     {
         core.NavigationStarting += (_, e) => Starting(e);
         core.SourceChanged += (_, e) => SourceChanged(core, e.IsNewDocument);
-        core.ContentLoading += (_, e) => { if (!e.IsErrorPage) _upgraded = null; };
-        // Dark until there's a page, and then white, which pages without a colour of their own count on. Ones that say they're dark still are.
-        core.DOMContentLoaded += (_, _) => { if (!IsInternal && !_closed) View.DefaultBackgroundColor = Microsoft.UI.Colors.White; };
+        core.ContentLoading += (_, e) => { if (!e.IsErrorPage) _upgraded = null; Card.Progress(0.45); };
+        core.DOMContentLoaded += (_, _) =>
+        {
+            Card.Progress(0.8);
+            if (!Card.IsWaiting) Painted();
+            ReadHeader();
+        };
         core.NavigationCompleted += (_, e) => Completed(core, e);
         core.HistoryChanged += (_, _) => { if (_closed) return; Tab.CanGoBack = core.CanGoBack; Tab.CanGoForward = core.CanGoForward; };
         core.DocumentTitleChanged += (_, _) =>
@@ -212,7 +217,11 @@ public sealed class Page
         {
             // It only ever answers for a key the user really pressed (`Keyboard`).
             case "key": Keyboard.PageAnswered(Is("taken")); break;
-            case "float": Tab.IsFloating = Is("on"); break;
+            case "float":
+                Tab.IsFloating = Is("on");
+                if (!Tab.IsFloating) { if (FloatedItself || !Window.Browser.VisibleTabs.Contains(Tab)) Unfloated(Is("playing")); FloatedItself = false; }
+                break;
+            case "paint": if (frame is null) Painted(); break;
             case "capture":
                 (Tab.UsesCamera, Tab.UsesMicrophone) = (Is("camera"), Is("microphone"));
                 if (frame is null) break;
@@ -273,6 +282,7 @@ public sealed class Page
             if (e.Uri == upgraded.To) FallBackSoon(upgraded); else _upgraded = null;
         }
         Failed = null;
+        FollowSite(e.Uri);
         Card.HideError();
         Card.CloseReader();
         Card.CloseSuggestions();
@@ -346,6 +356,8 @@ public sealed class Page
     {
         if (_closed) return;
         Tab.IsLoading = false;
+        Painted();
+        ReadHeaderLater();
         if (IsInternal && !e.IsSuccess) Log.Write($"{core.Source} didn’t open: {e.WebErrorStatus} {e.HttpStatusCode}");
         if (!e.IsSuccess && e.WebErrorStatus is not (CoreWebView2WebErrorStatus.OperationCanceled or CoreWebView2WebErrorStatus.Unknown or CoreWebView2WebErrorStatus.ConnectionAborted)
             && e.HttpStatusCode == 0)
@@ -438,6 +450,107 @@ public sealed class Page
         Card.ShowError("exclamationmark.triangle", "This page crashed", "Reload it to carry on.", "Reload", () => Window.Reopen(Tab));
     }
 
+    // What it looks like
+
+    /// <summary>The page has drawn something. White behind it from now on, which pages without a colour of their own count on; ones that
+    /// say they're dark still are.</summary>
+    private void Painted()
+    {
+        if (_closed || IsInternal) return;
+        View.DefaultBackgroundColor = Microsoft.UI.Colors.White;
+        Card.StopWaiting();
+    }
+
+    /// <summary>The colour along the page's top, for a Seamless window.</summary>
+    public Rgb? HeaderColor { get; private set; }
+
+    public async void ReadHeader()
+    {
+        if (_closed || IsInternal || Failed is not null || !Window.IsSeamless || Window.SelectedPage != this) return;
+        if (await Run(PageScripts.TopColor) is not JsonValue value || !value.TryGetValue<string>(out var css) || _closed || Rgb.FromCss(css) is not { } color || color == HeaderColor) return;
+        HeaderColor = color;
+        Window.HeaderChanged(this);
+    }
+
+    /// <summary>Headers often come with a page's scripts, after it has loaded.</summary>
+    private async void ReadHeaderLater()
+    {
+        ReadHeader();
+        if (!Window.IsSeamless) return;
+        await Task.Delay(800);
+        ReadHeader();
+        await Task.Delay(1700);
+        ReadHeader();
+    }
+
+    // What the user chose for its site
+
+    /// <summary>A setting or a site's own choice changed. Most only count from the next page.</summary>
+    public void FollowSettings()
+    {
+        if (_closed || IsInternal) return;
+        _ = SetAutoplay();
+        if (!Tab.IsLoading) SetZoom(App.Sites.ZoomFor(Tab.Url));
+    }
+
+    private string? _autoplayScript, _ownAgent;
+    private string _autoplay = "";
+
+    /// <summary>Which sites may start video and sound by themselves, for the next pages here.</summary>
+    public async Task SetAutoplay()
+    {
+        if (IsInternal || _closed || Core is not { } core) return;
+        var script = PageScripts.Autoplay(App.Settings.Current.Privacy.Autoplay, App.Sites.All.Where(s => s.Value.Permissions.ContainsKey("autoplay")).ToDictionary(s => s.Key, s => s.Value.Permissions["autoplay"]));
+        if (script == _autoplay) return;
+        _autoplay = script;
+        var old = _autoplayScript;
+        _autoplayScript = script.Length == 0 ? null : await core.AddScriptToExecuteOnDocumentCreatedAsync(script);
+        if (old is not null) core.RemoveScriptToExecuteOnDocumentCreated(old);
+    }
+
+    /// <summary>JavaScript and the user agent, set before each page is asked for.</summary>
+    private void FollowSite(string url)
+    {
+        if (IsInternal || Core is not { } core) return;
+        var settings = App.Settings.Current;
+        core.Settings.IsScriptEnabled = App.Sites.Get(url, "javascript") is { } javascript ? javascript == "allow" : settings.Privacy.JavaScript;
+        _ownAgent ??= Engine.OwnUserAgent ?? core.Settings.UserAgent;
+        var (mode, custom) = App.Sites.Get(url, "userAgent") is { } chosen && Enum.TryParse<UserAgentMode>(chosen, true, out var own) ? (own, App.Sites.Get(url, "customUserAgent") ?? "") : (settings.Advanced.UserAgent, settings.Advanced.CustomUserAgent);
+        var agent = BrowserVersions.UserAgent(mode, custom, DateTime.Now) ?? _ownAgent;
+        if (core.Settings.UserAgent != agent) core.Settings.UserAgent = agent;
+    }
+
+    // Picture in Picture
+
+    /// <summary>Its video floats because its tab was left, so it stops when the tab is back.</summary>
+    public bool FloatedItself { get; private set; }
+
+    public async Task FloatItself()
+    {
+        FloatedItself = await Evaluate(PageScripts.FloatItself, gesture: true) is JsonValue value && value.TryGetValue<bool>(out var did) && did;
+        // The tab may have been gone back to in the meantime.
+        if (FloatedItself && Window.Browser.VisibleTabs.Contains(Tab)) await Unfloat();
+    }
+
+    public async Task Unfloat()
+    {
+        FloatedItself = false;
+        await Evaluate("document.pictureInPictureElement ? document.exitPictureInPicture().then(() => true) : false", gesture: true);
+    }
+
+    /// <summary>The floating window's own button for going back to the page leaves the video playing; closing it pauses.</summary>
+    private void Unfloated(bool isPlaying)
+    {
+        if (!isPlaying || Window.Browser.VisibleTabs.Contains(Tab)) return;
+        Window.Browser.Select(Tab);
+        Window.BringForward();
+    }
+
+    /// <summary>Runs a script as DevTools does: it may stand in for a click, and may wait.</summary>
+    public async Task<JsonNode?> Evaluate(string script, bool gesture = false) =>
+        await Devtools("Runtime.evaluate", new JsonObject { ["userGesture"] = gesture, ["awaitPromise"] = true, ["returnByValue"] = true, ["expression"] = script }.ToJsonString()) is { } answer
+            ? JsonNode.Parse(answer)?["result"]?["value"]?.DeepClone() : null;
+
     // Zoom
 
     public static readonly double[] ZoomSteps = [0.25, 0.33, 0.5, 0.67, 0.75, 0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2, 2.5, 3, 4, 5];
@@ -488,6 +601,7 @@ public sealed class Page
             var tab = Window.Browser.NewTab(e.Uri is "about:blank" or "" ? null : e.Uri, select: !behind, opener: Tab);
             var page = Window.Wake(tab, navigate: false);
             if (await page.Ready is { } core) e.NewWindow = core;
+            if (e.Uri is "about:blank" or "") page.Painted();
             e.Handled = true;
         }
         finally { deferral.Complete(); }

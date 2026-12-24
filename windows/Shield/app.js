@@ -61,6 +61,11 @@ const calls = {
     await chrome.declarativeNetRequest.updateDynamicRules({ removeRuleIds: old, addRules: rules });
     return rules.length;
   },
+  // The smallest text any page may use; 0 for none.
+  async fonts({ size }) {
+    if (size) await chrome.fontSettings.setMinimumFontSize({ pixelSize: size }); else await chrome.fontSettings.clearMinimumFontSize();
+    return (await chrome.fontSettings.getMinimumFontSize()).pixelSize;
+  },
   // Scripts for pages' own world, by name.
   async scripts({ names }) {
     const old = (await chrome.scripting.getRegisteredContentScripts()).map(script => script.id);

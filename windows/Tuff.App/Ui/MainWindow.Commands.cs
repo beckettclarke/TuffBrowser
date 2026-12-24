@@ -20,8 +20,13 @@ public sealed partial class MainWindow
         if (id.StartsWith("space", StringComparison.Ordinal) && int.TryParse(id[5..], out number)) { browser.SwitchSpace(number - 1); return; }
         switch (id)
         {
-            case "newTab": _bar.Open(BarMode.NewTab); break;
-            case "openLocation": _bar.Open(tab is null ? BarMode.NewTab : BarMode.EditCurrent); break;
+            case "newTab":
+                // An empty tab of its own, if the user likes that in this layout; the bar then fills it.
+                var tabs = App.Settings.Current.Tabs;
+                if ((IsHorizontal ? tabs.NewTabPageHorizontal : tabs.NewTabPageVertical) && tab is not { IsBlank: true, Page: null }) browser.NewTab(null);
+                _bar.Open(BarMode.NewTab);
+                break;
+            case "openLocation": _bar.Open(tab is null or { IsBlank: true } ? BarMode.NewTab : BarMode.EditCurrent); break;
             case "split": _bar.Open(BarMode.SplitTab); break;
             case "newWindow": App.NewWindow(); break;
             case "newIncognito": App.NewWindow(isPrivate: true); break;

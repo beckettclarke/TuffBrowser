@@ -195,7 +195,8 @@ public sealed class SiteMenu
 
     private static readonly (string Key, string Symbol, string Title)[] s_permissions =
     [
-        ("camera", "video", "Camera"), ("microphone", "mic", "Microphone"), ("geolocation", "location", "Location"), ("notifications", "bell", "Notifications"), ("popups", "macwindow", "Pop-ups"),
+        ("camera", "video", "Camera"), ("microphone", "mic", "Microphone"), ("geolocation", "location", "Location"), ("notifications", "bell", "Notifications"), ("popups", "macwindow.on.rectangle", "Pop-ups"),
+        ("javascript", "curlybraces", "JavaScript"), ("autoplay", "play.rectangle", "Autoplay"), ("userAgent", "desktopcomputer", "User Agent"), ("neverSleep", "moon.zzz", "Unloading"),
     ];
 
     private StackPanel Site()
@@ -205,10 +206,17 @@ public sealed class SiteMenu
         foreach (var (key, symbol, title) in s_permissions)
         {
             var choice = new PlainButton { Height = 26, CornerRadius = new CornerRadius(8), Rest = _theme.Ink(0.08), Hover = _theme.Ink(0.15) };
-            // Pop-ups are never asked about: a site either may or may not.
-            (string? Value, string Label)[] options = key == "popups"
-                ? App.Settings.Current.Privacy.BlockPopups ? [(null, "Block"), ("allow", "Allow")] : [(null, "Allow")]
-                : [(null, "Ask"), ("allow", "Allow"), ("block", "Block")];
+            var usual = App.Settings.Current.Privacy;
+            string Usual(bool allows) => $"Default ({(allows ? "Allow" : "Block")})";
+            (string? Value, string Label)[] options = key switch
+            {
+                "popups" => [(null, Usual(!usual.BlockPopups)), ("allow", "Allow"), ("block", "Block")],
+                "javascript" => [(null, Usual(usual.JavaScript)), ("allow", "Allow"), ("block", "Block")],
+                "autoplay" => [(null, $"Default ({(usual.Autoplay switch { AutoplayPolicy.Muted => "Muted only", AutoplayPolicy.Never => "Never", _ => "Allow" })})"), ("allow", "Allow"), ("muted", "Muted only"), ("never", "Never")],
+                "userAgent" => [(null, "Default"), ("safari", "Tuff’s own"), ("chrome", "Chrome"), ("firefox", "Firefox"), ("macSafari", "Safari on a Mac")],
+                "neverSleep" => [(null, "Default"), ("allow", "Never")],
+                _ => [(null, "Ask"), ("allow", "Allow"), ("block", "Block")],
+            };
             void Say() => choice.Content = Views.Row(4, Views.Text(options.FirstOrDefault(o => o.Value == App.Sites.Get(url, key), options[0]).Label, 12, _theme.Ink(0.85), bold: true), new Icon("chevron.down", 10, _theme.Ink(0.5))).At(9, 0, 7);
             Say();
             choice.Click += (_, _) =>
@@ -222,6 +230,22 @@ public sealed class SiteMenu
             row.Height = 32;
             column.Children.Add(row);
         }
-        return Titled(Addresses.DisplayHost(url ?? ""), column.At(left: 2), Views.Text("Reload the page for a change to count.", 11, _theme.Ink(0.45), wrap: true).At(left: 2));
+        var name = Addresses.DisplayHost(url ?? "");
+        PlainButton Wide(string title, Action run)
+        {
+            var button = new PlainButton { Content = Views.Text(title, 12.5, _theme.Ink(0.9), bold: true).At(11, 0, 11, 1), Height = 30, CornerRadius = new CornerRadius(9), Rest = _theme.Ink(0.08), Hover = _theme.Ink(0.15), HorizontalAlignment = HorizontalAlignment.Stretch };
+            button.Click += (_, _) => Then(run);
+            return button;
+        }
+        return Titled(name, column.At(left: 2), Views.Text("Reload the page for a change to count.", 11, _theme.Ink(0.45), wrap: true).At(left: 2),
+            Views.Column(6, Wide("Clear Website Data…", () => _ = ClearData(url, name)), Wide("All Settings for This Site…", () => SettingsWindow.Open("websites/" + Addresses.Origin(url)))));
+    }
+
+    private async Task ClearData(string? url, string name)
+    {
+        if (await WebsiteData.SiteOf(url) is not { } site) return;
+        if (!await _window.Prompts.Present(new Prompt { Symbol = "trash", IconUrl = _tab?.FaviconUrl, Title = $"Clear {site}’s website data?", Message = $"Its cookies and site storage are removed in every profile. You may be signed out of {site}.", Confirm = "Clear", Destructive = true })) return;
+        await WebsiteData.Remove(site);
+        _window.Toast("trash", $"Cleared {name}’s data");
     }
 }

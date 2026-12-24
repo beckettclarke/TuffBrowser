@@ -29,13 +29,13 @@ public sealed partial class SettingsWindow
         {
             if (await pick(this) is { } path && Front() is { } window) await App.Extensions.AddLocal(path, window);
         }
-        Group(null,
+        Group("Add extensions",
             Row("Get extensions", "Open one’s page in a store and add it with the button there.", Views.Row(6, Button("Chrome Web Store", () => Visit("https://chromewebstore.google.com/category/extensions")), Button("Edge Add-ons", () => Visit("https://microsoftedge.microsoft.com/addons")))),
             Row("Add by address", null, Views.Row(6, frame, Button("Add", Add))),
             Row("Add your own", "A folder with an extension you’re making, or a CRX or ZIP file.", Views.Row(6, Button("Folder…", () => Load(Pickers.Folder)), Button("File…", () => Load(w => Pickers.Open(w, ".crx", ".zip"))))));
 
         var all = App.Extensions.All;
-        if (all.Count == 0) Group(null, Row("No extensions yet", "Ad blocking, passwords and translation are already part of Tuff.", new Border()));
+        if (all.Count == 0) Group("Installed", Row("No extensions yet", "Ad blocking, passwords and translation are already part of Tuff.", new Border()));
         foreach (var record in all)
         {
             var on = new ToggleSwitch { IsOn = record.Enabled, OnContent = null, OffContent = null, MinWidth = 0 };
@@ -45,7 +45,7 @@ public sealed partial class SettingsWindow
             more.Click += (_, _) => More(record, more);
             var icon = App.Extensions.Icon(record) is { } image ? (UIElement)new Image { Source = image, Width = 22, Height = 22 } : new Icon("puzzlepiece.extension", 18, _theme.Ink(0.6));
             var from = record.Source switch { ExtensionSource.Chrome => "Chrome Web Store", ExtensionSource.Edge => "Edge Add-ons", _ => "Added by you" };
-            Group(null, Row(record.Name, $"Version {record.VersionName ?? record.Version} · {from}{(App.Extensions.HasUpdate(record) ? " · Updates when Tuff next starts" : "")}", Views.Row(8, icon, on, more)));
+            Group(record == all[0] ? "Installed" : null, Row(record.Name, $"Version {record.VersionName ?? record.Version} · {from}{(App.Extensions.HasUpdate(record) ? " · Updates when Tuff next starts" : "")}", Views.Row(8, icon, on, more)));
         }
         if (all.Any(r => r.Source != ExtensionSource.Unpacked))
             Group(null, Switch("Update extensions by themselves", "An update that asks for more access waits until you add the extension again.", Now.General.AutoUpdateExtensions, (s, value) => s.General.AutoUpdateExtensions = value),

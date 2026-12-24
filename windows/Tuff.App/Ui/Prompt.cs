@@ -23,6 +23,8 @@ public sealed record Prompt
     public string? Note { get; init; }
     public Field[] Fields { get; init; } = [];
     public string? Checkbox { get; init; }
+    /// <summary>The checkbox starts ticked.</summary>
+    public bool IsChecked { get; init; }
     public required string Confirm { get; init; }
     public string? Cancel { get; init; } = "Cancel";
     public string? Alternate { get; init; }
@@ -148,7 +150,7 @@ public sealed partial class PromptHost : Grid
                 Padding = new Thickness(12), CornerRadius = new CornerRadius(11), Background = _theme.Fixed(yellow, 0.12), BorderBrush = _theme.Fixed(yellow, 0.28), BorderThickness = new Thickness(1),
             });
         }
-        if (p.Checkbox is not null) column.Children.Add(Toggle(p.Checkbox));
+        if (p.Checkbox is not null) column.Children.Add(Toggle(p.Checkbox, p.IsChecked));
 
         var buttons = Views.Row(8);
         buttons.HorizontalAlignment = HorizontalAlignment.Right;
@@ -180,17 +182,19 @@ public sealed partial class PromptHost : Grid
         return button;
     }
 
-    private PlainButton Toggle(string text)
+    private PlainButton Toggle(string text, bool on)
     {
         var tick = new Icon("checkmark", 11, _theme.Fixed(new(255, 255, 255))) { HorizontalAlignment = HorizontalAlignment.Center, Visibility = Visibility.Collapsed };
         var box = new Border { Width = 17, Height = 17, CornerRadius = new CornerRadius(5), Background = _theme.Ink(0.1), BorderBrush = _theme.Ink(0.18), BorderThickness = new Thickness(1), Child = tick };
         var button = new PlainButton { Content = Views.Row(8, box, Views.Text(text, 12.5, _theme.Ink(0.85))), HorizontalAlignment = HorizontalAlignment.Left };
-        button.Click += (_, _) =>
+        void Set(bool to)
         {
-            _checked = !_checked;
+            _checked = to;
             tick.Visibility = _checked ? Visibility.Visible : Visibility.Collapsed;
             box.Background = _checked ? _theme.Accent() : _theme.Ink(0.1);
-        };
+        }
+        button.Click += (_, _) => Set(!_checked);
+        Set(on);
         return button;
     }
 }

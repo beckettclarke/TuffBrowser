@@ -1,4 +1,5 @@
 using System.Globalization;
+using Tuff.Model;
 
 namespace Tuff;
 
@@ -27,7 +28,7 @@ public static class PageScripts
           const post = view.postMessage.bind(view);
           const float = on => post({ tuff: 'float', on });
           document.addEventListener('enterpictureinpicture', () => float(true), true);
-          document.addEventListener('leavepictureinpicture', () => float(false), true);
+          document.addEventListener('leavepictureinpicture', e => setTimeout(() => post({ tuff: 'float', on: false, playing: !e.target.paused })), true);
           if (!media?.getUserMedia) return;
           const live = new Set();
           const say = () => {
@@ -54,6 +55,109 @@ public static class PageScripts
             say();
           });
         })();
+        """;
+
+    /// <summary>Says when a page has drawn something, once.</summary>
+    public const string Paint = """
+        (() => {
+          const view = window.chrome?.webview;
+          if (window !== top || !view?.postMessage) return;
+          const post = view.postMessage.bind(view);
+          try { new PerformanceObserver((_, o) => { o.disconnect(); post({ tuff: 'paint' }); }).observe({ type: 'paint', buffered: true }); } catch {}
+        })();
+        """;
+
+    /// <summary>Holds back video and sound that start by themselves. `sites` have their own choice, by origin. Nothing at all where every
+    /// site may. The browser's own rule can't be changed once it runs, nor for one site.</summary>
+    public static string Autoplay(AutoplayPolicy policy, IReadOnlyDictionary<string, string> sites) => policy == AutoplayPolicy.Allow && sites.Count == 0 ? "" : $$"""
+        ((usual, sites) => {
+          const above = location.ancestorOrigins, site = above?.length ? above[above.length - 1] : location.origin;
+          const policy = sites[site] ?? usual;
+          if (policy === 'allow') return;
+          const started = new WeakSet();
+          const may = el => {
+            if (started.has(el)) return true;
+            if (navigator.userActivation?.isActive) { started.add(el); return true; }
+            return policy === 'muted' && (el.muted || el.volume === 0);
+          };
+          const media = HTMLMediaElement.prototype, pause = media.pause;
+          media.play = new Proxy(media.play, { apply: (play, el, args) => el instanceof HTMLMediaElement && !may(el)
+            ? Promise.reject(new DOMException('play() failed because the user didn\'t interact with the document first.', 'NotAllowedError')) : Reflect.apply(play, el, args) });
+          const check = e => { if (e.target instanceof HTMLMediaElement && !e.target.paused && !may(e.target)) pause.call(e.target); };
+          document.addEventListener('play', check, true);
+          document.addEventListener('volumechange', check, true);
+        })('{{policy.ToString().ToLowerInvariant()}}', {{System.Text.Json.JsonSerializer.Serialize(new Dictionary<string, string>(sites), ModelJson.Default.DictionaryStringString)}});
+        """;
+
+    /// <summary>Floats what the user was watching, not something small or silent.</summary>
+    public const string FloatItself = """
+        (async () => {
+          if (document.pictureInPictureElement || document.fullscreenElement) return false;
+          const v = [...document.querySelectorAll('video')].filter(v => v.readyState > 0 && !v.paused && !v.ended && !v.muted && v.volume > 0 && v.clientWidth * v.clientHeight >= 200 * 120)
+            .sort((a, b) => b.clientWidth * b.clientHeight - a.clientWidth * a.clientHeight)[0];
+          if (!v) return false;
+          if (v.disablePictureInPicture) v.disablePictureInPicture = false;
+          await v.requestPictureInPicture();
+          return true;
+        })()
+        """;
+
+    /// <summary>The colour of what's painted along the page's top: the Mac's `headerColorScript` (Web/Tab+Web.swift).</summary>
+    public const string HeaderColor = """
+        (() => {
+          const solid = (c) => {
+            const m = /^rgba?\(([^)]+)\)$/.exec(c || '');
+            if (!m) return false;
+            const p = m[1].split(/[\s,\/]+/).filter(Boolean).map(Number);
+            return p.length < 4 || p[3] >= 0.6;
+          };
+          const loadingBar = (el) => {
+            for (; el && el.getBoundingClientRect().height <= 6; el = el.parentElement) {
+              if (/^(fixed|absolute)$/.test(getComputedStyle(el).position)) return true;
+            }
+            return false;
+          };
+          const paint = (el) => {
+            for (; el && el.nodeType === 1; el = el.parentElement) {
+              const cs = getComputedStyle(el);
+              if (solid(cs.backgroundColor)) return cs.backgroundColor;
+              if (cs.backgroundImage && cs.backgroundImage !== 'none' && el !== document.body && el !== document.documentElement) return '';
+            }
+            return null;
+          };
+          const w = innerWidth;
+          const seen = [];
+          for (const x of [w * 0.5, w * 0.2, w * 0.8]) {
+            const c = paint(document.elementsFromPoint(x, 1).find((el) => !loadingBar(el)));
+            if (c === '') return '';
+            if (c) seen.push(c);
+          }
+          if (seen.length) {
+            const counts = {};
+            for (const c of seen) counts[c] = (counts[c] || 0) + 1;
+            return Object.keys(counts).sort((a, b) => counts[b] - counts[a])[0];
+          }
+          for (const el of [document.body, document.documentElement]) {
+            if (el && solid(getComputedStyle(el).backgroundColor)) return getComputedStyle(el).backgroundColor;
+          }
+          return '';
+        })()
+        """;
+
+    /// <summary>The same, or without a colour there the page's `theme-color`, or what an empty page looks like.</summary>
+    public const string TopColor = $$"""
+        (() => {
+          const painted = {{HeaderColor}}
+          if (painted) return painted;
+          const named = [...document.querySelectorAll('meta[name="theme-color"]')].find(m => m.content && (!m.media || matchMedia(m.media).matches));
+          if (named) {
+            const brush = new OffscreenCanvas(1, 1).getContext('2d');
+            brush.fillStyle = named.content;
+            if (/^#[0-9a-f]{6}$/.test(brush.fillStyle)) return brush.fillStyle;
+          }
+          const scheme = getComputedStyle(document.documentElement).colorScheme;
+          return scheme.includes('dark') && matchMedia('(prefers-color-scheme: dark)').matches ? 'rgb(18, 18, 18)' : 'rgb(255, 255, 255)';
+        })()
         """;
 
     /// <summary>The page's zoom. WebView2's own is out of reach of WinUI's control.</summary>

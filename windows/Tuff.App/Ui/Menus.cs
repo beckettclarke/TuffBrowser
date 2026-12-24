@@ -159,11 +159,15 @@ public static class Menus
             .Line().Command("newSpace")
             .Item("Delete Space…", "trash", async () =>
             {
-                var count = space.AllTabs.Count();
-                if (await window.Prompts.Present(new Prompt { Symbol = space.Icon, Title = $"Delete “{space.Name}”?", Message = count == 0 ? "The space is empty." : $"Its {(count == 1 ? "tab closes" : $"{count} tabs close")}. This can’t be undone.", Confirm = "Delete", Destructive = true }))
-                    browser.Delete(space);
+                if (await window.Prompts.Present(DeletingSpace(space))) browser.Delete(space);
             }, enabled: browser.Spaces.Count > 1, color: Theme.Red);
         return menu;
+    }
+
+    public static Prompt DeletingSpace(Space space)
+    {
+        var count = space.AllTabs.Count();
+        return new Prompt { Symbol = space.Icon, Title = $"Delete “{space.Name}”?", Message = count == 0 ? "The space is empty." : $"Its {(count == 1 ? "tab closes" : $"{count} tabs close")}. This can’t be undone.", Confirm = "Delete", Destructive = true };
     }
 
     public static Menu Empty(MainWindow window) =>
@@ -178,33 +182,25 @@ public static class SpaceEditor
         var (theme, browser) = (window.Theme, window.Browser);
         var name = Fields.Box(theme, "Name", 13.5, space.Name);
         name.TextChanged += (_, _) => { space.Name = name.Text.Trim() is { Length: > 0 } text ? text : "Space"; browser.Edited(); };
-        var column = Views.Column(12, Fields.Framed(theme, name, 34), Heading("Colour"), Swatches(), Heading("Icon"), Icons());
-        column.Width = 268;
+        var column = Look(theme, browser, space);
+        column.Children.Insert(0, Fields.Framed(theme, name, 34));
         window.ShowCard(column);
+    }
+
+    /// <summary>Its colour and icon.</summary>
+    public static StackPanel Look(Theme theme, Browser browser, Space space)
+    {
+        var column = Views.Column(12, new TintPicker(theme, space.Color, color => { space.Color = color; browser.Edited(); }), Heading("Icon"), Icons());
+        column.Width = 268;
+        return column;
 
         TextBlock Heading(string text) => Views.Text(text, 11, theme.Ink(0.55), bold: true);
-
-        Grid Swatches()
-        {
-            List<PlainButton> all = [];
-            void Mark() { for (var i = 0; i < all.Count; i++) all[i].BorderBrush = Look.SpaceColors[i] == space.Color ? theme.Ink() : theme.Ink(0.18); }
-            foreach (var color in Look.SpaceColors)
-            {
-                var fill = theme.Fixed(Rgb.Parse(color));
-                var button = new PlainButton { Height = 28, CornerRadius = new CornerRadius(14), Rest = fill, Hover = fill, BorderThickness = new Thickness(2), HorizontalAlignment = HorizontalAlignment.Stretch };
-                Views.Help(button, color);
-                button.Click += (_, _) => { space.Color = color; browser.Edited(); Mark(); };
-                all.Add(button);
-            }
-            Mark();
-            return Views.Cells(6, all);
-        }
 
         Grid Icons()
         {
             List<PlainButton> all = [];
-            void Mark() { for (var i = 0; i < all.Count; i++) all[i].Rest = Look.SpaceIcons[i] == space.Icon ? theme.Ink(0.2) : Theme.Clear; }
-            foreach (var icon in Look.SpaceIcons)
+            void Mark() { for (var i = 0; i < all.Count; i++) all[i].Rest = Tuff.Model.Look.SpaceIcons[i] == space.Icon ? theme.Ink(0.2) : Theme.Clear; }
+            foreach (var icon in Tuff.Model.Look.SpaceIcons)
             {
                 var button = Views.IconButton(theme, icon, icon.Replace(".fill", "").Replace('.', ' '), () => { space.Icon = icon; browser.Edited(); Mark(); }, 30, 16, 0.85);
                 button.HorizontalAlignment = HorizontalAlignment.Center;

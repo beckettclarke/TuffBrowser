@@ -38,7 +38,7 @@ enum CoreHandlers {
             ["prefixes": TrackingParameters.globalPrefixes, "names": Array(TrackingParameters.globalExact),
              "hosts": TrackingParameters.hostSpecific.map { ["host": $0.suffix, "names": Array($0.params)] as [String: Any] }] as [String: Any]
         },
-        "search.engines": { _ in SearchEngine.allCases.map { ["id": $0.rawValue, "label": $0.label] } },
+        "search.engines": { _ in SearchEngine.allCases.map { ["id": $0.rawValue, "label": $0.label, "suggests": $0.suggestURL(for: "a") != nil] } },
         /// The address that typed text names, or a search for it. A bang in it wins.
         "search.resolve": { p in
             let (engine, template) = engine(p)
@@ -68,6 +68,7 @@ enum CoreHandlers {
                                             replacing: p["replacing"] as? String).map(bang)
         },
         "bangs.remove": { p in BangStore.shared.removeCustomBang(trigger: try p.string("trigger")); return nil },
+        "bangs.find": { p in BangStore.shared.bang(for: p.text("trigger")).map(bang) },
         "bangs.update": { _ in BangStore.shared.update(); return nil },
         "bangs.status": { _ in
             ["count": BangStore.shared.count, "updating": BangStore.shared.isUpdating,

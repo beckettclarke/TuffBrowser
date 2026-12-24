@@ -34,7 +34,7 @@ Written 24 December 2026 from reading both apps' code, and since then the runnin
 - [ ] Installing sites as web apps
 - [ ] Welcome screens and What's New
 - [~] iCloud sync: not possible, Apple gives Windows no way to read the encrypted records or the key (PLAN.md). Windows syncs through a Mozilla account, which a Mac with iCloud on passes along.
-- [ ] Settings → Sync says so
+- [x] Settings → Sync says so
 - [ ] Crash reports and anonymous usage statistics
 - [ ] AppleScript, or any Windows equivalent
 - [ ] Taskbar jump list, the equivalent of the Mac's Dock menu
@@ -46,7 +46,7 @@ Written 24 December 2026 from reading both apps' code, and since then the runnin
 - [ ] Link routing (sending certain links to a chosen space)
 - [ ] Custom CSS or JavaScript per site. Windows only has the element zapper.
 - [ ] Media player card in the sidebar
-- [ ] Custom bangs, bang lookup and the bang list setting. Basic bangs do work.
+- [x] Custom bangs, bang lookup and the bang list setting. Basic bangs do work.
 
 ## 2. Partly there
 
@@ -79,8 +79,8 @@ Written 24 December 2026 from reading both apps' code, and since then the runnin
 ### Page menu and site settings
 
 - [ ] No count of blocked requests.
-- [ ] The site panel covers only camera, microphone, location, notifications and pop-ups. The Mac also has JavaScript, autoplay, user agent, "never unload" and Clear Website Data.
-- [ ] Settings → Websites can only reset a site, not edit each permission.
+- [x] The site panel covered only camera, microphone, location, notifications and pop-ups. It now also has JavaScript, autoplay, user agent, unloading and Clear Website Data.
+- [x] Settings → Websites can only reset a site, not edit each permission.
 
 ### Right-click menu on pages
 
@@ -109,42 +109,42 @@ Written 24 December 2026 from reading both apps' code, and since then the runnin
 
 ### Settings window
 
-- [ ] Search
-- [ ] The Sync page has fewer options
-- [ ] Backup, Mods, Layout and Animations have no pages of their own
+- [x] Search
+- [x] The Sync page has fewer options (what’s left out is iCloud’s own, which can’t work here)
+- [x] Backup, Mods, Layout and Animations have no pages of their own
 
 ### Theme
 
-- [ ] Tint picker
-- [ ] Blur
-- [ ] Grain
-- [ ] Sheen
-- [ ] Sidebar text colour
-- [ ] Seamless in Incognito
-- [ ] Reset Theme
+- [x] Tint picker
+- [~] Blur: Windows’ Mica and Acrylic have a fixed blur. The background can be Solid, Mica or Acrylic instead
+- [x] Grain
+- [x] Sheen
+- [x] Sidebar text colour
+- [x] Seamless in Incognito
+- [x] Reset Theme
 
 ### Space colours
 
-- [ ] Custom colour picker (Windows has 24 fixed swatches)
+- [x] Custom colour picker (Windows has 24 fixed swatches)
 
 ### Animations
 
-- [ ] Bounce
-- [ ] Loading colour
-- [ ] Loading indicator style
+- [x] Bounce
+- [x] Loading colour
+- [x] Loading indicator style
 
 ### Tabs
 
 - [x] Separate Incognito layout
-- [ ] New Tab page
-- [ ] Automatic Picture in Picture
-- [ ] Sites never unloaded
+- [x] New Tab page
+- [x] Automatic Picture in Picture
+- [x] Sites never unloaded
 - [x] Folder style
 - [x] Tab overflow
 
 ### Profiles
 
-- [ ] Same bookmarks in every profile
+- [x] Same bookmarks in every profile
 
 ### Privacy
 
@@ -155,26 +155,26 @@ Written 24 December 2026 from reading both apps' code, and since then the runnin
 
 ### Websites
 
-- [ ] Autoplay
-- [ ] Remember permissions by default
-- [ ] Minimum font size
-- [ ] Zoom text only
+- [x] Autoplay
+- [x] Remember permissions by default
+- [x] Minimum font size
+- [~] Zoom text only: Chromium has no such zoom on a PC (`text-size-adjust` does nothing there). Minimum font size covers the need
 
 ### Filter rules
 
-- [ ] List of rules that couldn't be used, with reasons
+- [x] List of rules that couldn't be used, with reasons
 
 ### Advanced
 
 - [x] Safari/Chrome/Firefox user agent presets
-- [ ] Settings import and export
-- [ ] Reset All Settings
+- [x] Settings import and export
+- [x] Reset All Settings
 
 ### General
 
 - [ ] Native right-click menu
 
-Several of these already exist in the Windows settings file but do nothing: grain, sheen, Seamless in Incognito, automatic Picture in Picture, New Tab page, clear history on quit, minimum font size and usage statistics.
+Usage statistics are in the settings file and do nothing yet.
 
 ## 4. Works differently
 
@@ -192,7 +192,7 @@ On purpose, settled in PLAN.md:
 To close:
 
 - [ ] **Task Manager:** Tuff's own instead of Edge's
-- [ ] **Seamless background** takes the page header's colour; Windows only removes the border and rounded corners †
+- [x] **Seamless background** takes the page header's colour; Windows only removes the border and rounded corners †
 - [x] **Download started** opens the downloads list; Windows shows a small message
 - [ ] **Page right-click menu:** a card with icon rows; Windows has a plain list
 - [x] **Bug:** animation speeds have different names on each platform (`relaxed`/`normal`/`snappy` on the Mac, `slow`/`normal`/`fast` on Windows). A Mac settings file set to `snappy` would load as **Slow** on Windows. It can't happen in normal use yet, because Windows has no settings import.
@@ -213,7 +213,7 @@ Most shortcuts simply swap ⌘ for Ctrl. These don't, on purpose: Windows' own h
 | Downloads | ⌥⌘L | Ctrl+J |
 | View source | ⌥⌘U | Ctrl+U |
 
-- [ ] New space (⌃⌘N) and New folder (⌥⌘N) have none on Windows
+- [x] New space is Alt+Shift+S and New folder Alt+Shift+N (the Mac’s ⌃⌘N and ⌥⌘N)
 
 ## Check on the Mac
 
@@ -221,6 +221,7 @@ Changes to `shared/`, `core/` or `desktop/` that Windows can't build for the Mac
 
 - `core/Sources/Tuff/Host`: `history.clear` can finish before it answers (`now`), and there's a new `sites.names`. Only the Windows app calls them; `swift build` in `core/` is enough.
 - core/Sources/Tuff/Host/BackupHandlers.swift is new (Windows' helper only); a backup made on Windows should open in the Mac app's Settings → Backup & Restore, and one from the Mac in Windows'
+- `core/Sources/Tuff/Host/FilterHandlers.swift` (new `filters.problems`) and `SearchHandlers.swift` (new `bangs.find`, `suggests` with each engine): Windows only, `swift build` in `core/` is enough.
 
 ## Couldn't be tested here
 

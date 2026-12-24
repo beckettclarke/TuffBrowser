@@ -60,6 +60,9 @@ public sealed class Engine
         return options;
     }
 
+    /// <summary>What the browser calls itself when it isn't told otherwise.</summary>
+    public static string? OwnUserAgent { get; private set; }
+
     public static void Configure(CoreWebView2 core, bool isInternal)
     {
         var settings = App.Settings.Current;
@@ -75,6 +78,7 @@ public sealed class Engine
         s.AreDevToolsEnabled = settings.Advanced.WebInspector;
         s.IsScriptEnabled = settings.Privacy.JavaScript || isInternal;
         s.IsReputationCheckingRequired = settings.Privacy.FraudWarnings;
+        OwnUserAgent ??= s.UserAgent;
         if (BrowserVersions.UserAgent(settings.Advanced.UserAgent, settings.Advanced.CustomUserAgent, DateTime.Now) is { } agent) s.UserAgent = agent;
         Style(core);
     }
@@ -83,7 +87,7 @@ public sealed class Engine
     public static void Style(CoreWebView2 core)
     {
         var settings = App.Settings.Current;
-        core.Profile.PreferredColorScheme = settings.Theme.Appearance switch
+        core.Profile.PreferredColorScheme = settings.Theme.PageAppearance switch
         {
             AppearanceMode.Light => CoreWebView2PreferredColorScheme.Light,
             AppearanceMode.Dark => CoreWebView2PreferredColorScheme.Dark,

@@ -20,7 +20,7 @@ public sealed partial class SettingsWindow
         if (_section != "autofill" || _page.Children.Count > 1) return;
 
         Group(null,
-            Switch("Offer to fill addresses", "Under name, email, phone and address fields. Tuff fills a form only when you choose an address.", Now.Privacy.ContactAutofill, (s, on) => s.Privacy.ContactAutofill = on),
+            Switch("Autofill contact details", "Under name, email, phone and address fields. Tuff fills a form only when you choose an address.", Now.Privacy.ContactAutofill, (s, on) => s.Privacy.ContactAutofill = on),
             profiles.Count > 1 ? Pick("Profile", [.. profiles.Select(p => p.Name)], profiles.IndexOf(profile), i => { _autofillProfile = profiles[i].Id; Show("autofill"); }) : null);
         Group("Addresses", [.. addresses.OfType<JsonObject>().Select(a => Row(Said(a, "title"), Said(a, "detail") is { Length: > 0 } detail ? detail : null, Button("Edit…", () => _ = EditAddress(profile, a)))),
             Row(addresses.Count == 0 ? "No saved addresses" : "", null, Button("Add…", () => _ = EditAddress(profile, null)))]);

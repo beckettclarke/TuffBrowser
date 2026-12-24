@@ -74,6 +74,8 @@ public sealed partial class App : Application, IXamlMetadataProvider
         Log.Write($"Tuff {typeof(App).Assembly.GetName().Version?.ToString(3)} on Windows {Environment.OSVersion.Version}");
         s_queue = DispatcherQueue.GetForCurrentThread();
         Resources.MergedDictionaries.Add(new XamlControlsResources());
+        // Web views fill themselves with this until a page draws, which has to let what's behind the window through (`PageCard.Wait`).
+        Resources["SolidBackgroundFillColorBase"] = Microsoft.UI.Colors.Transparent;
 
         Core = new CoreClient(Environment.GetEnvironmentVariable("TUFF_CORE") ?? Paths.Beside(@"core\tuff-core.exe"), Paths.Data, Paths.Cache, OnUi);
         Core.Log += line => Log.Write("core: " + line);
@@ -92,6 +94,7 @@ public sealed partial class App : Application, IXamlMetadataProvider
         s_session = new SessionKeeper(MainBrowser);
         s_session.Restore();
         Settings.Changed += SettingsChanged;
+        Sites.Changed += () => { foreach (var page in Pages) page.FollowSettings(); };
         Keyboard.Start();
         var window = new MainWindow(MainBrowser);
         window.Activate();
@@ -162,7 +165,7 @@ public sealed partial class App : Application, IXamlMetadataProvider
     private static void SettingsChanged()
     {
         Shortcuts = new Shortcuts(Settings.Current.WindowsShortcuts);
-        foreach (var page in Pages) if (page.Core is { } core) Engine.Style(core);
+        foreach (var page in Pages) if (page.Core is { } core) { Engine.Style(core); page.FollowSettings(); }
         foreach (var browser in Windows.Select(w => w.Browser).Append(MainBrowser).Distinct()) browser.ApplyTabArea();
         foreach (var window in Windows) window.SettingsChanged();
         TellCore();

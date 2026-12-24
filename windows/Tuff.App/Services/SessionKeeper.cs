@@ -113,7 +113,7 @@ public static class Housekeeping
         {
             var showing = window.Browser.VisibleTabs;
             foreach (var tab in window.Browser.AllTabs.ToList())
-                if (tab.Page is Page page && !showing.Contains(tab) && !tab.IsPlaying && !tab.IsLoading && !page.IsInternal && now - tab.LastActive > TimeSpan.FromMinutes(minutes))
+                if (tab.Page is Page page && !showing.Contains(tab) && !tab.IsPlaying && !tab.IsLoading && !page.IsInternal && !tab.IsFloating && !App.Sites.Allows(tab.Url, "neverSleep") && now - tab.LastActive > TimeSpan.FromMinutes(minutes))
                     window.Sleep(tab);
         }
     }

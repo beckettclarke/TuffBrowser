@@ -49,6 +49,16 @@ public readonly record struct Rgb(byte R, byte G, byte B)
             ? new((byte)(n >> 16), (byte)(n >> 8), (byte)n) : fallback;
     }
 
+    /// <summary>CSS's "rgb(r, g, b)" or "rgba(r, g, b, a)", as pages give computed colours, or "#rrggbb". Null for anything else.</summary>
+    public static Rgb? FromCss(string css)
+    {
+        if (css is ['#', _, _, _, _, _, _]) return Parse(css);
+        var parts = css.StartsWith("rgb", StringComparison.Ordinal) && css.Contains('(') ? css[(css.IndexOf('(') + 1)..].TrimEnd(')').Split([',', ' ', '/'], StringSplitOptions.RemoveEmptyEntries) : [];
+        return parts.Length >= 3 && parts.Take(3).All(p => double.TryParse(p, CultureInfo.InvariantCulture, out _))
+            ? new(Part(parts[0]), Part(parts[1]), Part(parts[2])) : null;
+        static byte Part(string text) => (byte)Math.Clamp(Math.Round(double.Parse(text, CultureInfo.InvariantCulture)), 0, 255);
+    }
+
     public override string ToString() => $"#{R:X2}{G:X2}{B:X2}";
     /// <summary>As the Mac app weighs a tint when it picks light or dark text.</summary>
     public double Luminance => (0.2126 * R + 0.7152 * G + 0.0722 * B) / 255;

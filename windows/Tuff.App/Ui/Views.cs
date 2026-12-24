@@ -201,6 +201,7 @@ public static class Views
     {
         "auto" => GridLength.Auto,
         "*" => new GridLength(1, GridUnitType.Star),
+        var n when n.EndsWith('*') => new GridLength(double.Parse(n[..^1], System.Globalization.CultureInfo.InvariantCulture), GridUnitType.Star),
         var n => new GridLength(double.Parse(n, System.Globalization.CultureInfo.InvariantCulture)),
     };
 
@@ -261,7 +262,7 @@ public static class Motion
         var batch = compositor.CreateScopedBatch(CompositionBatchTypes.Animation);
         var move = compositor.CreateSpringVector3Animation();
         // A spring's period here isn't a whole swing, as `response` is, but a radian of one.
-        (move.InitialValue, move.FinalValue, move.DampingRatio, move.Period) = (new(from, 0), new(to, 0), (float)damping, TimeSpan.FromSeconds(response / (2 * Math.PI) / Speed));
+        (move.InitialValue, move.FinalValue, move.DampingRatio, move.Period) = (new(from, 0), new(to, 0), (float)Damped(damping), TimeSpan.FromSeconds(response / (2 * Math.PI) / Speed));
         visual.StartAnimation("Translation", move);
         if (fade is { } f)
         {
@@ -289,6 +290,9 @@ public static class Motion
         move.Duration = TimeSpan.FromMilliseconds(1);
         visual.StartAnimation("Translation", move);
     }
+
+    /// <summary>How much a spring holds back, with the user's choice of bounce (Settings → Animations).</summary>
+    public static double Damped(double damping) => App.Settings.Current.General.AnimationBounce switch { AnimationBounce.Smooth => 1, AnimationBounce.Bouncy => Math.Max(0.4, damping - 0.24), _ => damping };
 
     private static readonly Windows.UI.ViewManagement.UISettings s_system = new();
     public static bool IsReduced => App.Settings.Current.General.ReduceMotion || !s_system.AnimationsEnabled;
@@ -331,10 +335,10 @@ public sealed class Spring(double response, double damping, Action<double> chang
         var now = System.Diagnostics.Stopwatch.GetTimestamp();
         var time = Math.Min(0.05, System.Diagnostics.Stopwatch.GetElapsedTime(_last, now).TotalSeconds) * Motion.Speed;
         _last = now;
-        var pull = 2 * Math.PI / response;
+        var (pull, hold) = (2 * Math.PI / response, Motion.Damped(damping));
         for (; time > 0; time -= 0.001)
         {
-            _speed += (pull * pull * (_target - Value) - 2 * damping * pull * _speed) * Math.Min(time, 0.001);
+            _speed += (pull * pull * (_target - Value) - 2 * hold * pull * _speed) * Math.Min(time, 0.001);
             Value += _speed * Math.Min(time, 0.001);
         }
         if (Math.Abs(_target - Value) < 0.002 && Math.Abs(_speed) < 0.02) { Stop(); (Value, _speed) = (_target, 0); }

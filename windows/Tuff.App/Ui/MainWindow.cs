@@ -28,7 +28,8 @@ public sealed partial class MainWindow : Window
     /// <summary>Web views that work without being seen. Behind everything, but in the window, or they wouldn't run.</summary>
     public Grid Backstage { get; } = new() { IsHitTestVisible = false, HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top };
     private readonly Grid _root = new(), _content = new(), _strip = new(), _drag = new();
-    private readonly Border _tint = new(), _peekPlate = new(), _edge = new();
+    private readonly WindowSurface _surface = new();
+    private readonly Border _peekPlate = new(), _edge = new();
     private readonly PageArea _pages;
     private readonly Sidebar _sidebar;
     private readonly TabStrip _tabs;
@@ -90,7 +91,7 @@ public sealed partial class MainWindow : Window
         _edge.Background = Theme.Clear;
         _edge.PointerEntered += (_, _) => { if (App.Settings.Current.Behavior.PeekSidebarOnEdge) Peek(true); };
 
-        foreach (var child in new FrameworkElement[] { Backstage, _tint, _drag, _content, _edge, _sidebar, _peekPlate, _bar, _toasts, Prompts, _dragLayer }) _root.Children.Add(child);
+        foreach (var child in new FrameworkElement[] { Backstage, _surface, _drag, _content, _edge, _sidebar, _peekPlate, _bar, _toasts, Prompts, _dragLayer }) _root.Children.Add(child);
         Content = _root;
         TakeDrops(_sidebar);
         TakeDrops(_strip);
@@ -130,25 +131,28 @@ public sealed partial class MainWindow : Window
         ShowPages();
     }
 
+    private ThemeSettings Look => App.Settings.Current.Theme.ForWindow(Browser.IsPrivate);
+
+    /// <summary>A page's top has another colour, which a Seamless window takes on.</summary>
+    public void HeaderChanged(Page page) { if (page == SelectedPage && Look.Style == BackgroundStyle.Seamless) ApplyTheme(); }
+    /// <summary>The window's tint, as see-through as it is.</summary>
+    public SolidColorBrush SurfaceBrush { get; private set; } = Theme.Clear;
+    public bool IsSeamless => Look.Style == BackgroundStyle.Seamless;
+
     private void ApplyTheme()
     {
-        var theme = App.Settings.Current.Theme;
-        var tint = Browser.IsPrivate ? new Rgb(24, 20, 32) : Rgb.Parse(theme.UseSpaceColors ? Browser.CurrentSpace.Color : theme.TintHex, new(14, 26, 28));
-        var pagesDark = theme.Appearance switch { AppearanceMode.Dark => true, AppearanceMode.Light => false, _ => Application.Current.RequestedTheme == ApplicationTheme.Dark };
-        Theme.Apply(tint, pagesDark);
+        var theme = Look;
+        var tint = theme.Style == BackgroundStyle.Seamless && SelectedPage?.HeaderColor is { } header ? header : Browser.IsPrivate ? new Rgb(24, 20, 32) : Rgb.Parse(theme.UseSpaceColors ? Browser.CurrentSpace.Color : theme.TintHex, new(14, 26, 28));
+        var pagesDark = theme.PageAppearance switch { AppearanceMode.Dark => true, AppearanceMode.Light => false, _ => Application.Current.RequestedTheme == ApplicationTheme.Dark };
+        Theme.Apply(tint, pagesDark, theme.IsDark(tint));
         _root.RequestedTheme = Theme.ElementTheme;
         var isClear = theme.Style is BackgroundStyle.Glass or BackgroundStyle.Vibrancy;
         // Windows draws these itself; a window with neither costs nothing extra to draw.
         if (theme.Style == BackgroundStyle.Glass) { if (SystemBackdrop is not DesktopAcrylicBackdrop) SystemBackdrop = new DesktopAcrylicBackdrop(); }
         else if (theme.Style == BackgroundStyle.Vibrancy) { if (SystemBackdrop is not MicaBackdrop) SystemBackdrop = new MicaBackdrop { Kind = MicaKind.BaseAlt }; }
         else SystemBackdrop = null;
-        // A brush of its own, not the theme's: going to another space fades its colour in.
-        var color = Theme.TintAt(isClear ? theme.TintOpacity : 1).Color;
-        if ((_tint.Background as SolidColorBrush)?.Color != color)
-        {
-            _tint.BackgroundTransition = Motion.IsReduced ? null : new BrushTransition { Duration = TimeSpan.FromSeconds(0.3 / Motion.Speed) };
-            _tint.Background = new SolidColorBrush(color);
-        }
+        SurfaceBrush = Theme.TintAt(isClear ? theme.TintOpacity : 1);
+        _surface.Show(theme, tint, SurfaceBrush.Color, fades: true);
         var bar = AppWindow.TitleBar;
         bar.ButtonBackgroundColor = bar.ButtonInactiveBackgroundColor = Colors.Transparent;
         bar.ButtonForegroundColor = Theme.InkColor;
@@ -166,7 +170,7 @@ public sealed partial class MainWindow : Window
     /// <summary>Puts the sidebar and the pages where settings, full screen and peeking say.</summary>
     private void ArrangeChrome(bool animated = false)
     {
-        var theme = App.Settings.Current.Theme;
+        var theme = Look;
         var isFull = _fullScreen is not null;
         var hasSidebar = !IsHorizontal && Browser.SidebarVisible && !isFull;
         var inset = isFull || theme.Style == BackgroundStyle.Seamless ? 0 : theme.CardInset;
@@ -285,10 +289,7 @@ public sealed partial class MainWindow : Window
 
     private FrameworkElement Empty()
     {
-        var column = Views.Column(14, new Icon("macwindow", 34, Theme.Ink(0.25)) { HorizontalAlignment = HorizontalAlignment.Center }, Views.Text("No tab open", 14, Theme.Ink(0.45)));
-        column.HorizontalAlignment = HorizontalAlignment.Center;
-        column.VerticalAlignment = VerticalAlignment.Center;
-        var button = new PlainButton { Content = column, Rest = Theme.Ink(0.04), Hover = Theme.Ink(0.06), HorizontalAlignment = HorizontalAlignment.Stretch, VerticalAlignment = VerticalAlignment.Stretch, CornerRadius = new CornerRadius(12) };
+        var button = new PlainButton { Content = Logo.Faded(Theme), Rest = Theme.Ink(0.05), Hover = Theme.Ink(0.05), HorizontalAlignment = HorizontalAlignment.Stretch, VerticalAlignment = VerticalAlignment.Stretch, CornerRadius = new CornerRadius(12) };
         button.Click += (_, _) => Run("newTab");
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(button, "New Tab");
         return button;
@@ -312,6 +313,13 @@ public sealed partial class MainWindow : Window
         });
     }
 
+    /// <summary>A video playing with sound goes on in a window of its own when its tab is left, and comes back with it.</summary>
+    private void FloatVideo(Tab? previous)
+    {
+        if (SelectedPage is { FloatedItself: true } back) _ = back.Unfloat();
+        if (App.Settings.Current.Tabs.AutoPictureInPicture && previous?.Page is Page { FloatedItself: false } left && !Browser.VisibleTabs.Contains(previous) && previous is { IsPlaying: true, IsMuted: false, IsFloating: false }) _ = left.FloatItself();
+    }
+
     private Tab? _titled;
 
     private void Selected(Tab? previous)
@@ -323,6 +331,8 @@ public sealed partial class MainWindow : Window
         if (_titled is not null) _titled.PropertyChanged += TitleChanged;
         ShowTitle();
         ShowPages();
+        FloatVideo(previous);
+        SelectedPage?.ReadHeader();
         Refresh();
         if (App.ActiveWindow == this) App.Shield.Front(this);
         // A page that opened by itself (a link from another program) isn't left under the bar.
@@ -351,7 +361,7 @@ public sealed partial class MainWindow : Window
         var pages = visible.Select(t => t.Page).OfType<Page>().ToList();
         if (_fullScreen is { } full) pages = [full];
         var split = Browser.CurrentSpace.Split;
-        var theme = App.Settings.Current.Theme;
+        var theme = Look;
         _pages.Show(pages, pages.Count > 1 && split is not null ? split.Weights : [1], _fullScreen is not null || theme.Style == BackgroundStyle.Seamless ? 0 : theme.CardRadius);
         foreach (var page in pages) page.Card.IsOutlined = pages.Count > 1 && page.Tab == Browser.SelectedTab;
         _empty.Visibility = pages.Count == 0 ? Visibility.Visible : Visibility.Collapsed;

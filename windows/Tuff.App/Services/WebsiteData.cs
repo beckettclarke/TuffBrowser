@@ -112,7 +112,7 @@ public static partial class WebsiteData
             if (names.GetValueOrDefault(cookie.Domain.TrimStart('.').ToLowerInvariant()) == site) core.CookieManager.DeleteCookie(cookie);
         var mine = hosts.Where(f => names[f.Host] == site).ToList();
         // A host known only by its cookies may keep storage that wasn't found.
-        var origins = mine.Select(f => f.Origin).OfType<string>().Concat(mine.Select(f => f.Host).Append(site).Append("www." + site).SelectMany(h => new[] { "https://" + h, "http://" + h })).Distinct();
+        var origins = mine.Select(f => f.Origin).OfType<string>().Concat(mine.Select(f => f.Host).Append(site).Concat(System.Net.IPAddress.TryParse(site, out _) ? [] : ["www." + site]).SelectMany(h => new[] { "https://" + h, "http://" + h })).Distinct();
         foreach (var origin in origins) await Engine.Devtools(core, "Storage.clearDataForOrigin", new JsonObject { ["origin"] = origin, ["storageTypes"] = "all" }.ToJsonString());
     });
 

@@ -8,6 +8,7 @@
   "permissions": [
     "debugger",
     "declarativeNetRequest",
+    "fontSettings",
     "scripting",
     "tabs",
     "webNavigation"

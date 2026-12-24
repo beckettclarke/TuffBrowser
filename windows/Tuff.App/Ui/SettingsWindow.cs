@@ -1,29 +1,28 @@
-using System.Text.Json.Nodes;
 using Microsoft.UI;
+using Microsoft.UI.Input;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Media.Animation;
 using Tuff.Model;
 using Windows.Graphics;
+using Windows.System;
 
 namespace Tuff;
 
-/// <summary>Settings, in a window of their own: sections down the side, rows of switches and choices.</summary>
+/// <summary>Settings, in a window of their own: pages down the side with a search over them, and rows of switches and choices.
+/// What each page holds is in the other parts of this class; what a search finds, in `SettingsIndex`.</summary>
 public sealed partial class SettingsWindow : Window
 {
     private static SettingsWindow? s_open;
-    private static readonly (string Id, string Title, string Symbol)[] s_sections =
-    [
-        ("general", "General", "gearshape"), ("theme", "Appearance", "paintbrush"), ("tabs", "Tabs", "square.on.square"), ("spaces", "Spaces & Profiles", "square.stack.3d.up"),
-        ("search", "Search", "magnifyingglass"), ("privacy", "Privacy", "hand.raised"), ("passwords", "Passwords", "key"), ("autofill", "Addresses & Cards", "creditcard"), ("extensions", "Extensions", "puzzlepiece.extension"), ("websites", "Websites", "globe"), ("downloads", "Downloads", "arrow.down.circle"),
-        ("import", "Import", "square.and.arrow.down.on.square"), ("sync", "Sync", "arrow.triangle.2.circlepath"), ("backup", "Backup & Restore", "archivebox"), ("shortcuts", "Shortcuts", "keyboard"), ("advanced", "Advanced", "slider.horizontal.3"), ("about", "About", "info.circle"),
-    ];
 
     private readonly Theme _theme = new();
+    private readonly WindowSurface _surface = new();
     private readonly StackPanel _sections = new() { Spacing = 2 };
     private readonly StackPanel _page = new() { Spacing = 18, MaxWidth = 620 };
     private readonly ScrollViewer _scroll;
+    private readonly TextBox _query;
     private string _section = "general";
     private Action<string>? _recording;
     private readonly PromptHost _prompts;
@@ -31,10 +30,12 @@ public sealed partial class SettingsWindow : Window
     /// <summary>For debug scripts.</summary>
     public static SettingsWindow? Shown => s_open;
 
-    public static void Open(string? section)
+    /// <summary>`anchor` is a row to go to: its title, or "group:" and a heading.</summary>
+    public static void Open(string? section, string? anchor = null)
     {
         if (s_open is null) { s_open = new SettingsWindow(); s_open.Closed += (_, _) => s_open = null; }
-        s_open.Show(section is null ? s_open._section : s_sections.Any(s => s.Id == section) ? section : "general");
+        s_open.Show(section is null ? s_open._section : SettingsIndex.Has(section) ? section : "general");
+        if (anchor is not null) s_open.GoTo(anchor);
         s_open.Activate();
     }
 
@@ -48,16 +49,35 @@ public sealed partial class SettingsWindow : Window
         SystemBackdrop = new MicaBackdrop { Kind = Microsoft.UI.Composition.SystemBackdrops.MicaKind.BaseAlt };
         AppWindow.SetIcon(Paths.Beside("Tuff.ico"));
         var scale = App.ActiveWindow is { } window ? window.Content.XamlRoot?.RasterizationScale ?? 1 : 1;
-        AppWindow.Resize(new SizeInt32((int)(880 * scale), (int)(660 * scale)));
+        AppWindow.Resize(new SizeInt32((int)(900 * scale), (int)(680 * scale)));
+        if (AppWindow.Presenter is OverlappedPresenter presenter) (presenter.PreferredMinimumWidth, presenter.PreferredMinimumHeight) = ((int)(720 * scale), (int)(460 * scale));
         if (App.ActiveWindow is { } over)
             AppWindow.Move(new PointInt32(over.AppWindow.Position.X + (over.AppWindow.Size.Width - AppWindow.Size.Width) / 2, over.AppWindow.Position.Y + (over.AppWindow.Size.Height - AppWindow.Size.Height) / 2));
 
         _scroll = new ScrollViewer { Content = _page, Padding = new Thickness(28, 44, 28, 28), HorizontalScrollMode = ScrollMode.Disabled };
-        var side = new Border { Child = _sections, Padding = new Thickness(10, 44, 10, 10) };
-        var root = Views.Columns("210,*", side, new Border { Child = _scroll, Background = _theme.Ink(0.04), CornerRadius = new CornerRadius(12, 0, 0, 0) });
+        _query = Fields.Box(_theme, "Search", 13);
+        _query.TextChanged += (_, _) => Side();
+        _query.PreviewKeyDown += (_, e) =>
+        {
+            if (e.Key == VirtualKey.Escape && _query.Text.Length > 0) { _query.Text = ""; e.Handled = true; }
+            if (e.Key == VirtualKey.Enter && SettingsIndex.Best(_query.Text) is { } best) { Go(best.Page, best.Anchor); e.Handled = true; }
+        };
+        var search = Fields.Framed(_theme, Views.Columns("22,*", new Icon("magnifyingglass", 13, _theme.Ink(0.5)) { HorizontalAlignment = HorizontalAlignment.Left }, _query));
+        var pages = new ScrollViewer { Content = _sections, HorizontalScrollMode = ScrollMode.Disabled, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+        var side = Views.Rows("auto,*", search.At(bottom: 10), pages);
+        side.Padding = new Thickness(10, 44, 10, 0);
+        var root = Views.Columns("220,*", side, new Border { Child = _scroll, Background = _theme.Ink(0.04), CornerRadius = new CornerRadius(12, 0, 0, 0) });
         var drag = new Grid { Height = 36, VerticalAlignment = VerticalAlignment.Top, Background = Theme.Clear, HorizontalAlignment = HorizontalAlignment.Stretch };
         _prompts = new PromptHost(_theme, () => { });
-        Content = new Grid { Children = { new Border { Background = _theme.TintAt(0.6) }, root, drag, _prompts } };
+        var content = new Grid { Children = { _surface, root, drag, _prompts } };
+        content.PreviewKeyDown += (_, e) =>
+        {
+            if (e.Key != VirtualKey.F || !InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Control).HasFlag(global::Windows.UI.Core.CoreVirtualKeyStates.Down)) return;
+            _query.Focus(FocusState.Programmatic);
+            _query.SelectAll();
+            e.Handled = true;
+        };
+        Content = content;
         SetTitleBar(drag);
         App.Settings.Changed += Restyle;
         Closed += (_, _) => { App.Settings.Changed -= Restyle; StopRecording(); _backup?.Discard(); };
@@ -66,7 +86,10 @@ public sealed partial class SettingsWindow : Window
 
     private void Restyle()
     {
-        _theme.Apply(Rgb.Parse(Now.Theme.UseSpaceColors ? App.MainBrowser.CurrentSpace.Color : Now.Theme.TintHex), true);
+        var theme = Now.Theme;
+        var tint = Rgb.Parse(theme.UseSpaceColors ? App.MainBrowser.CurrentSpace.Color : theme.TintHex);
+        _theme.Apply(tint, true, theme.IsDark(tint));
+        _surface.Show(theme, tint, _theme.TintAt(theme.Style is BackgroundStyle.Glass or BackgroundStyle.Vibrancy ? Math.Max(0.6, theme.TintOpacity) : 1).Color, fades: false);
         ((Grid)Content).RequestedTheme = _theme.ElementTheme;
         var bar = AppWindow.TitleBar;
         bar.ButtonBackgroundColor = bar.ButtonInactiveBackgroundColor = Colors.Transparent;
@@ -84,26 +107,17 @@ public sealed partial class SettingsWindow : Window
     {
         StopRecording();
         _section = section;
-        var byKeyboard = _sections.Children.OfType<PlainButton>().Any(b => b.FocusState == FocusState.Keyboard);
-        _sections.Children.Clear();
-        foreach (var (id, title, symbol) in s_sections)
-        {
-            var button = new PlainButton
-            {
-                Content = Views.Row(11, new Icon(symbol, 15, _theme.Ink(id == section ? 1 : 0.65)), Views.Text(title, 13.5, _theme.Ink(id == section ? 1 : 0.8))).At(left: 10), Height = 34, CornerRadius = new CornerRadius(9),
-                Rest = id == section ? _theme.Ink(0.13) : Theme.Clear, Hover = _theme.Ink(0.08), HorizontalAlignment = HorizontalAlignment.Stretch,
-            };
-            button.Click += (_, _) => Show(id);
-            // The buttons are made anew each time, which would leave the keyboard on the first one.
-            if (id == section && !_again) button.Loaded += (_, _) => button.Focus(byKeyboard ? FocusState.Keyboard : FocusState.Pointer);
-            _sections.Children.Add(button);
-        }
+        Side();
         _page.Children.Clear();
-        _page.Children.Add(Views.Text(s_sections.First(s => s.Id == section).Title, 22, _theme.Ink(), bold: true));
+        _footed = null;
+        var info = SettingsIndex.Page(section);
+        if (section == info.Id) _page.Children.Add(Views.Text(info.Title, 22, _theme.Ink(), bold: true));
         switch (section)
         {
             case "general": General(); break;
-            case "theme": Appearance(); break;
+            case "theme": ThemePage(); break;
+            case "layout": Layout(); break;
+            case "animations": Animations(); break;
             case "tabs": Tabs(); break;
             case "spaces": Spaces(); break;
             case "search": Search(); break;
@@ -116,11 +130,122 @@ public sealed partial class SettingsWindow : Window
             case "import": Import(); break;
             case "sync": Sync(); break;
             case "backup": BackupAndRestore(); break;
+            case "mods": Mods(); break;
             case "shortcuts": Shortcuts(); break;
             case "advanced": Advanced(); break;
             case "about": About(); break;
+            default:
+                if (section.StartsWith("mods/", StringComparison.Ordinal)) ModPage(section[5..]);
+                else if (section.StartsWith("websites/", StringComparison.Ordinal)) SitePage(section[9..]);
+                break;
         }
         _scroll.ChangeView(null, 0, null, true);
+    }
+
+    // The side
+
+    private void Side()
+    {
+        var byKeyboard = _sections.Children.OfType<PlainButton>().Any(b => b.FocusState == FocusState.Keyboard);
+        _sections.Children.Clear();
+        if (_query.Text.Trim().Length > 0) { Results(); return; }
+        var current = SettingsIndex.Page(_section).Id;
+        foreach (var (heading, pages) in SettingsIndex.Groups)
+        {
+            if (_sections.Children.Count > 0) _sections.Children.Add(new Border { Height = heading is null ? 10 : 6 });
+            if (heading is not null) _sections.Children.Add(Views.Text(heading, 11, _theme.Ink(0.5), bold: true).At(left: 10, bottom: 2));
+            foreach (var page in pages)
+            {
+                var isOn = page.Id == current;
+                var row = Views.Columns("26,*,auto", new Icon(page.Symbol, 15, _theme.Ink(isOn ? 1 : 0.65)) { HorizontalAlignment = HorizontalAlignment.Left }, Views.Text(page.Title, 13.5, _theme.Ink(isOn ? 1 : 0.8)));
+                if (page.Id == "extensions" && App.Extensions.All.Count is > 0 and var count)
+                {
+                    var badge = new Border { Child = Views.Text($"{count}", 10.5, _theme.Ink(0.6), bold: true), Background = _theme.Ink(0.08), CornerRadius = new CornerRadius(8.5), Height = 17, Padding = new Thickness(6, 0, 6, 1) };
+                    Grid.SetColumn(badge, 2);
+                    row.Children.Add(badge);
+                }
+                var button = new PlainButton { Content = row.At(10, 0, 8), Height = 32, CornerRadius = new CornerRadius(9), Rest = isOn ? _theme.Ink(0.13) : Theme.Clear, Hover = _theme.Ink(0.08), HorizontalAlignment = HorizontalAlignment.Stretch };
+                Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(button, page.Title);
+                button.Click += (_, _) => Show(page.Id);
+                // The buttons are made anew each time, which would leave the keyboard on the first one.
+                if (isOn && !_again && _query.FocusState == FocusState.Unfocused) button.Loaded += (_, _) => button.Focus(byKeyboard ? FocusState.Keyboard : FocusState.Pointer);
+                _sections.Children.Add(button);
+            }
+        }
+        _sections.Children.Add(new Border { Height = 10 });
+    }
+
+    private void Results()
+    {
+        var (pages, entries) = (SettingsIndex.FindPages(_query.Text), SettingsIndex.Find(_query.Text));
+        foreach (var page in pages) Add(page.Symbol, page.Title, null, () => Go(page.Id, null));
+        foreach (var entry in entries.Take(40)) Add(SettingsIndex.Page(entry.Page).Symbol, entry.Title, entry.Location, () => Go(entry.Page, entry.Anchor));
+        if (pages.Count + entries.Count == 0) _sections.Children.Add(Views.Text("No settings found", 12.5, _theme.Ink(0.5)).At(left: 10, top: 6));
+
+        void Add(string symbol, string title, string? place, Action run)
+        {
+            var words = Views.Column(1, Views.Text(title, 13, _theme.Ink(0.9), wrap: true));
+            if (place is not null) words.Children.Add(Views.Text(place, 11, _theme.Ink(0.5)));
+            words.VerticalAlignment = VerticalAlignment.Center;
+            var button = new PlainButton
+            {
+                Content = Views.Columns("26,*", new Icon(symbol, 14, _theme.Ink(0.5)) { HorizontalAlignment = HorizontalAlignment.Left }, words).At(10, 6, 8, 6), MinHeight = 32, CornerRadius = new CornerRadius(9), Hover = _theme.Ink(0.08), HorizontalAlignment = HorizontalAlignment.Stretch,
+            };
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(button, title);
+            button.Click += (_, _) => run();
+            _sections.Children.Add(button);
+        }
+    }
+
+    private void Go(string page, string? anchor)
+    {
+        Show(page);
+        if (anchor is not null) GoTo(anchor);
+    }
+
+    /// <summary>Scrolls to a row and lights it up for a moment. Some pages ask the core first, so it may take a while to be there.</summary>
+    private async void GoTo(string anchor)
+    {
+        var section = _section;
+        for (var i = 0; i < 20; i++)
+        {
+            await Task.Delay(i == 0 ? 60 : 100);
+            if (_section != section) return;
+            if (Anchored(_page).FirstOrDefault(e => e.Tag as string == anchor) is not { } found) continue;
+            var y = found.TransformToVisual(_page).TransformPoint(default).Y;
+            _scroll.ChangeView(null, Math.Max(0, y - 90), null, Motion.IsReduced);
+            Light(found);
+            return;
+        }
+    }
+
+    private static IEnumerable<FrameworkElement> Anchored(Panel panel) =>
+        panel.Children.OfType<FrameworkElement>().SelectMany(child => (IEnumerable<FrameworkElement>)[.. child.Tag is string ? [child] : Array.Empty<FrameworkElement>(),
+            .. child is Panel inner ? Anchored(inner) : child is Border { Child: Panel framed } ? Anchored(framed) : []]);
+
+    private void Light(FrameworkElement element)
+    {
+        if (element is not Panel panel) return;
+        var glow = new SolidColorBrush(_theme.Accent(0.3).Color);
+        panel.Background = glow;
+        var fade = new ColorAnimation { To = Colors.Transparent, BeginTime = TimeSpan.FromSeconds(1.3), Duration = TimeSpan.FromSeconds(0.9), EnableDependentAnimation = true };
+        Storyboard.SetTarget(fade, glow);
+        Storyboard.SetTargetProperty(fade, "Color");
+        new Storyboard { Children = { fade } }.Begin();
+    }
+
+    /// <summary>For debug scripts: which search results have no row on their page.</summary>
+    public async Task<List<string>> CheckIndex()
+    {
+        var missing = new List<string>();
+        foreach (var page in SettingsIndex.Entries.GroupBy(e => e.Page))
+        {
+            Show(page.Key);
+            await Task.Delay(1500);
+            var there = Anchored(_page).Select(e => (string)e.Tag).ToHashSet();
+            missing.AddRange(page.Where(e => e.Anchor is not null && !there.Contains(e.Anchor)).Select(e => $"{e.Page}: {e.Anchor}"));
+        }
+        return missing;
     }
 
     // Pieces
@@ -134,31 +259,57 @@ public sealed partial class SettingsWindow : Window
             stack.Children.Add(row);
         }
         var plate = new Border { Child = stack, Background = _theme.Ink(0.05), BorderBrush = _theme.Ink(0.07), BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(12) };
-        _page.Children.Add(title is null ? plate : Views.Column(7, Views.Text(title, 12.5, _theme.Ink(0.6), bold: true).At(left: 4), plate));
+        _footed = Views.Column(7, plate);
+        if (title is not null) { _footed.Children.Insert(0, Views.Text(title, 12.5, _theme.Ink(0.6), bold: true).At(left: 4)); _footed.Tag = "group:" + title; }
+        _page.Children.Add(_footed);
     }
 
-    private Grid Row(string title, string? help, FrameworkElement control)
+    private StackPanel? _footed;
+    /// <summary>Small print under the group that was just made.</summary>
+    private void Footer(string text) => _footed?.Children.Add(Views.Text(text, 11.5, _theme.Ink(0.5), wrap: true).At(4, 0, 4));
+
+    private void Subtitle(string text)
+    {
+        var words = Views.Text(text, 13, _theme.Ink(0.6), wrap: true);
+        words.Margin = new Thickness(0, -14, 0, 0);
+        _page.Children.Add(words);
+    }
+
+    /// <summary>A button on its own under the groups, at the side.</summary>
+    private void Below(PlainButton button, string? anchor = null)
+    {
+        button.HorizontalAlignment = HorizontalAlignment.Right;
+        _page.Children.Add(new Grid { Children = { button }, Tag = anchor, CornerRadius = new CornerRadius(10) });
+    }
+
+    private Grid Row(string title, string? help, FrameworkElement control, string? symbol = null)
     {
         var words = Views.Column(2, Views.Text(title, 13.5, _theme.Ink(), wrap: true));
         if (help is not null) words.Children.Add(Views.Text(help, 12, _theme.Ink(0.55), wrap: true));
         words.VerticalAlignment = VerticalAlignment.Center;
         control.VerticalAlignment = VerticalAlignment.Center;
-        var row = Views.Columns("*,auto", words, control.At(left: 16));
+        var row = Views.Columns("*,auto", symbol is null ? words : words.At(left: 26), control.At(left: 16));
+        if (symbol is not null) row.Children.Add(new Icon(symbol, 15, _theme.Ink(0.6)) { HorizontalAlignment = HorizontalAlignment.Left });
         row.Padding = new Thickness(14, 10, 14, 10);
         row.MinHeight = 46;
+        row.Tag = title;
         return row;
     }
 
-    private Grid Switch(string title, string? help, bool on, Action<AppSettings, bool> set)
+    private Grid Switch(string title, string? help, bool on, Action<AppSettings, bool> set) => Told(title, help, on, value => Change(s => set(s, value)));
+
+    private Grid Told(string title, string? help, bool on, Action<bool> tell)
     {
         var toggle = new ToggleSwitch { IsOn = on, OnContent = null, OffContent = null, MinWidth = 0 };
-        toggle.Toggled += (_, _) => Change(s => set(s, toggle.IsOn));
+        toggle.Toggled += (_, _) => tell(toggle.IsOn);
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(toggle, title);
         return Row(title, help, toggle);
     }
 
     private Grid Choice<T>(string title, string? help, (string Label, T Value)[] options, T now, Action<AppSettings, T> set)
     {
+        // A few short ones are all in sight; more go in a list.
+        if (options.Length <= 4 && options.Sum(o => o.Label.Length) <= 30) return Row(title, help, Segments(title, options, now, value => Change(s => set(s, value))));
         var box = new ComboBox { MinWidth = 150, FontSize = 13, CornerRadius = new CornerRadius(8) };
         foreach (var (label, _) in options) box.Items.Add(label);
         box.SelectedIndex = Array.FindIndex(options, o => EqualityComparer<T>.Default.Equals(o.Value, now));
@@ -167,15 +318,34 @@ public sealed partial class SettingsWindow : Window
         return Row(title, help, box);
     }
 
-    /// <summary>A choice other rows depend on: the page is drawn again when it changes, where it was.</summary>
-    private Grid Redrawing(Grid row)
+    private Border Segments<T>(string title, (string Label, T Value)[] options, T now, Action<T> pick)
     {
-        if (row.Children.LastOrDefault() is ComboBox box) box.SelectionChanged += (_, _) => Again();
-        else if (row.Children.LastOrDefault() is ToggleSwitch toggle) toggle.Toggled += (_, _) => Again();
-        return row;
+        var row = Views.Row(2);
+        void Fill()
+        {
+            row.Children.Clear();
+            foreach (var (label, value) in options)
+            {
+                var isOn = EqualityComparer<T>.Default.Equals(value, now);
+                var button = new PlainButton { Content = Views.Text(label, 12.5, _theme.Ink(isOn ? 1 : 0.7), bold: isOn).At(11, 0, 11, 1), Height = 24, CornerRadius = new CornerRadius(7), Rest = isOn ? _theme.Ink(0.17) : Theme.Clear, Hover = _theme.Ink(isOn ? 0.17 : 0.07) };
+                Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(button, $"{title}: {label}{(isOn ? ", chosen" : "")}");
+                button.Click += (_, _) =>
+                {
+                    if (EqualityComparer<T>.Default.Equals(value, now)) return;
+                    now = value;
+                    Fill();
+                    (row.Children[Array.FindIndex(options, o => EqualityComparer<T>.Default.Equals(o.Value, value))] as Control)?.Focus(FocusState.Pointer);
+                    pick(value);
+                };
+                row.Children.Add(button);
+            }
+        }
+        Fill();
+        return new Border { Child = row, Background = _theme.Ink(0.07), CornerRadius = new CornerRadius(9), Padding = new Thickness(2) };
     }
 
     private bool _again;
+    /// <summary>Draws the page again where it was, when what's on it depends on what was just changed.</summary>
     private void Again()
     {
         var at = _scroll.VerticalOffset;
@@ -199,7 +369,7 @@ public sealed partial class SettingsWindow : Window
     private Grid Typed(string title, string? help, string placeholder, string now, Action<AppSettings, string> set)
     {
         var field = Fields.Box(_theme, placeholder, 13, now);
-        field.LostFocus += (_, _) => Change(s => set(s, field.Text.Trim()));
+        field.LostFocus += (_, _) => { if (field.Text.Trim() is var text && text != now) { now = text; Change(s => set(s, text)); } };
         var frame = Fields.Framed(_theme, field);
         frame.Width = 260;
         return Row(title, help, frame);
@@ -212,403 +382,25 @@ public sealed partial class SettingsWindow : Window
         return button;
     }
 
-    // Sections
-
-    private void General()
+    /// <summary>To another page, and a row on it.</summary>
+    private PlainButton Link(string title, string page, string? anchor = null)
     {
-        Group("When Tuff opens and closes",
-            Switch("Reopen tabs from last time", null, Now.General.RestoreSession, (s, on) => s.General.RestoreSession = on),
-            Switch("Ask before quitting", null, Now.Behavior.ConfirmQuit, (s, on) => s.Behavior.ConfirmQuit = on),
-            Row("Default browser", DefaultBrowser.IsDefault ? "Links from other apps open in Tuff." : "Links from other apps open in another browser. Windows asks you to choose in its own settings.", Button(DefaultBrowser.IsDefault ? "Open Windows Settings" : "Make Default…", () => _ = DefaultBrowser.Choose())));
-        Group("Memory",
-            Choice("Unload background tabs after", "An unloaded tab stays in the sidebar and loads again when you go to it.", [("5 minutes", 5), ("15 minutes", 15), ("30 minutes", 30), ("1 hour", 60), ("4 hours", 240), ("Never", 0)], Now.General.SleepAfterMinutes, (s, v) => s.General.SleepAfterMinutes = v));
-        Group("Animations",
-            Switch("Reduce motion", null, Now.General.ReduceMotion, (s, on) => s.General.ReduceMotion = on),
-            Choice("Speed", null, [("Relaxed", AnimationSpeed.Relaxed), ("Normal", AnimationSpeed.Normal), ("Snappy", AnimationSpeed.Snappy)], Now.General.AnimationSpeed, (s, v) => s.General.AnimationSpeed = v));
+        var button = Button(title, () => Go(page, anchor));
+        button.Content = Views.Row(5, Views.Text(title, 12.5, _theme.Ink(), bold: true).At(bottom: 1), new Icon("chevron.right", 9, _theme.Ink(0.7))).At(14, 0, 11);
+        return button;
     }
 
-    private void Appearance()
+    /// <summary>A choice drawn as a picture with its name under it, ringed when it's the one.</summary>
+    private PlainButton Tile(FrameworkElement picture, string title, bool isOn, double height, Action pick)
     {
-        Group("Window",
-            Choice("Background", "Glass and Vibrancy let your desktop show through. Solid uses the least graphics power.", [("Glass", BackgroundStyle.Glass), ("Vibrancy", BackgroundStyle.Vibrancy), ("Solid", BackgroundStyle.Solid), ("Seamless", BackgroundStyle.Seamless)], Now.Theme.Style, (s, v) => s.Theme.Style = v),
-            Switch("Use each space’s colour", null, Now.Theme.UseSpaceColors, (s, on) => s.Theme.UseSpaceColors = on),
-            Range("Tint strength", null, 0.2, 1, 0.02, Now.Theme.TintOpacity, v => $"{v * 100:0}%", (s, v) => s.Theme.TintOpacity = v),
-            Range("Page corners", null, 0, 24, 1, Now.Theme.CardRadius, v => $"{v:0}", (s, v) => s.Theme.CardRadius = v),
-            Range("Space around pages", null, 0, 16, 1, Now.Theme.CardInset, v => $"{v:0}", (s, v) => s.Theme.CardInset = v));
-        Group("Pages", Choice("Colours websites use", null, [("Same as Windows", AppearanceMode.Auto), ("Light", AppearanceMode.Light), ("Dark", AppearanceMode.Dark)], Now.Theme.Appearance, (s, v) => s.Theme.Appearance = v));
+        var frame = new Border { Child = picture, Height = height, CornerRadius = new CornerRadius(9), BorderBrush = _theme.Ink(isOn ? 0.85 : 0.12), BorderThickness = new Thickness(isOn ? 2 : 1) };
+        var name = Views.Text(title, 12, _theme.Ink(isOn ? 0.95 : 0.7), bold: isOn);
+        name.HorizontalAlignment = HorizontalAlignment.Center;
+        var button = new PlainButton { Content = Views.Column(7, frame, name).At(5, 5, 5, 6), CornerRadius = new CornerRadius(12), Hover = _theme.Ink(0.07), HorizontalAlignment = HorizontalAlignment.Stretch };
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(button, title + (isOn ? ", chosen" : ""));
+        button.Click += (_, _) => pick();
+        return button;
     }
 
-    private void Tabs()
-    {
-        Group("Layout",
-            Choice("Tabs show", null, [("In a sidebar", TabLayout.Vertical), ("Along the top", TabLayout.Horizontal)], Now.Tabs.Layout, (s, v) => s.Tabs.Layout = v),
-            Choice("In Incognito windows", null, [("In a sidebar", TabLayout.Vertical), ("Along the top", TabLayout.Horizontal)], Now.Tabs.IncognitoLayout, (s, v) => s.Tabs.IncognitoLayout = v),
-            Choice("Sidebar is on the", null, [("Left", SidebarSide.Left), ("Right", SidebarSide.Right)], Now.Tabs.SidebarSide, (s, v) => s.Tabs.SidebarSide = v),
-            Range("Sidebar width", null, 200, 420, 4, Now.General.SidebarWidth, v => $"{v:0}", (s, v) => s.General.SidebarWidth = v),
-            Switch("Show a hidden sidebar at the window’s edge", null, Now.Behavior.PeekSidebarOnEdge, (s, on) => s.Behavior.PeekSidebarOnEdge = on),
-            Switch("Hide the top bar", "It slides in, with the window’s buttons, when you move to the top of the window.", Now.Behavior.HideTopBar, (s, on) => s.Behavior.HideTopBar = on),
-            Switch("Compact rows", null, Now.Tabs.CompactRows, (s, on) => s.Tabs.CompactRows = on),
-            Switch("Unified tab area", "Folders and tabs mix in one list, without a pinned section.", Now.Tabs.UnifiedTabArea, (s, on) => s.Tabs.UnifiedTabArea = on),
-            Switch("Always show close buttons", null, Now.Tabs.AlwaysShowCloseButton, (s, on) => s.Tabs.AlwaysShowCloseButton = on),
-            Switch("Bookmarks bar", "Shows with tabs along the top.", Now.Tabs.ShowBookmarksBar, (s, on) => s.Tabs.ShowBookmarksBar = on));
-        Group("Tabs along the top",
-            Choice("Folders open", "Sideways keeps a folder’s tabs in the strip, beside its name.", [("As a menu", FolderStyle.Dropdown), ("Sideways", FolderStyle.Sideways)], Now.Tabs.HorizontalFolderStyle, (s, v) => s.Tabs.HorizontalFolderStyle = v),
-            Choice("When there are too many tabs", null, [("Scroll", TabOverflow.Scroll), ("Shrink", TabOverflow.Shrink)], Now.Tabs.HorizontalTabOverflow, (s, v) => s.Tabs.HorizontalTabOverflow = v));
-        Group("Opening and closing",
-            Choice("New tabs go", null, [("At the top", NewTabPosition.Top), ("At the bottom", NewTabPosition.Bottom)], Now.Tabs.NewTabPosition, (s, v) => s.Tabs.NewTabPosition = v),
-            Choice("Closing a tab shows", null, [("The one below", AfterClose.Below), ("The one above", AfterClose.Above), ("The last one used", AfterClose.Recent)], Now.Tabs.AfterClose, (s, v) => s.Tabs.AfterClose = v),
-            Switch("Links opened in a new tab come to the front", null, Now.Tabs.ForegroundLinks, (s, on) => s.Tabs.ForegroundLinks = on),
-            Choice("Archive tabs I haven’t viewed in", "Archived tabs are kept on the History page for 30 days.", [("12 hours", 12), ("1 day", 24), ("1 week", 168), ("30 days", 720), ("Never", 0)], Now.Tabs.CloseIdleAfterHours, (s, v) => s.Tabs.CloseIdleAfterHours = v));
-    }
-
-    private void Spaces()
-    {
-        var browser = App.MainBrowser;
-        var window = App.Windows.FirstOrDefault(w => w.Browser == browser);
-        Group("Spaces", [.. browser.Spaces.Select(space => Row(space.Name, browser.ProfileOf(space).Name, Button("Edit…", () => { if (window is null) return; window.BringForward(); SpaceEditor.Show(window, space); })))]);
-        Group("Profiles", [.. browser.Profiles.Select(profile => Row(profile.Name, profile == browser.Profiles[0] ? "The first profile can’t be deleted." : "Its own sign-ins, history and favourites.",
-            Views.Row(8, Button("Rename…", async () =>
-            {
-                if (window is null) return;
-                window.BringForward();
-                var result = await window.Prompts.Ask(new Prompt { Symbol = "person", Title = "Rename profile", Confirm = "Rename", Fields = [new("Name", profile.Name)] });
-                if (result.Confirmed && result.Fields[0].Trim().Length > 0) { profile.Name = result.Fields[0].Trim(); browser.Edited(); Show("spaces"); }
-            }), profile == browser.Profiles[0] ? new Border() : Button("Delete…", async () =>
-            {
-                if (window is null) return;
-                window.BringForward();
-                if (!await window.Prompts.Present(new Prompt { Symbol = "person", Title = $"Delete “{profile.Name}”?", Message = "Its sign-ins, history and favourites are deleted. Its spaces move to your first profile.", Confirm = "Delete", Destructive = true })) return;
-                await App.Core.Try("history.clear", new() { ["profile"] = profile.Id.ToString() });
-                App.Core.Tell("sidebar.profileDeleted", new() { ["id"] = profile.Id.ToString() });
-                await window.DeleteProfileData(profile);
-                browser.Delete(profile);
-                Show("spaces");
-            }, danger: true))))]);
-    }
-
-    private async void Search()
-    {
-        var engines = await App.Core.Try("search.engines") as JsonArray;
-        if (_section != "search") return;
-        var options = (engines ?? []).OfType<JsonObject>().Select(e => (e["label"]!.GetValue<string>(), e["id"]!.GetValue<string>())).ToArray();
-        Group("Search engine",
-            options.Length == 0 ? null : Choice("Search with", null, options, Now.General.SearchEngine, (s, v) => s.General.SearchEngine = v),
-            Typed("Custom address", "Used when “Custom” is chosen. Put %s where the words go.", "https://example.com/?q=%s", Now.Search.CustomTemplate, (s, v) => s.Search.CustomTemplate = v),
-            Switch("Suggestions from the search engine", "What you type in the command bar is sent to it as you type.", Now.General.SearchSuggestions, (s, on) => s.General.SearchSuggestions = on));
-        Group("The command bar also finds",
-            Switch("History", null, Now.Search.HistorySuggestions, (s, on) => s.Search.HistorySuggestions = on),
-            Switch("Open tabs", null, Now.Search.OpenTabSuggestions, (s, on) => s.Search.OpenTabSuggestions = on),
-            Switch("Bookmarks", null, Now.Search.BookmarkSuggestions, (s, on) => s.Search.BookmarkSuggestions = on),
-            Switch("Bangs", "Type !w cats to search Wikipedia, !yt for YouTube, and thousands more.", Now.Mods.Bangs, (s, on) => s.Mods.Bangs = on));
-    }
-
-    private void Privacy()
-    {
-        Group("History",
-            Switch("Remember pages you visit", null, Now.Privacy.SaveHistory, (s, on) => s.Privacy.SaveHistory = on),
-            Switch("Clear history when Tuff quits", "Also closed and archived tabs, and the downloads list.", Now.Privacy.ClearHistoryOnQuit, (s, on) => s.Privacy.ClearHistoryOnQuit = on),
-            Row("Clear history", null, Button("Clear…", () => { if (App.ActiveWindow is { } window) { window.BringForward(); window.Run("clearHistory"); } }, danger: true)));
-        SiteData();
-        Group("Ads and trackers",
-            Switch("Block ads and trackers", App.Blocker.Version is { } version ? $"Uses uBlock Origin Lite {version}, by Raymond Hill." : "Uses uBlock Origin Lite, by Raymond Hill, which Tuff downloads.", Now.Privacy.BlockAds, (s, on) => s.Privacy.BlockAds = on),
-            Switch("Hide cookie notices", null, Now.Mods.HideCookieBanners, (s, on) => s.Mods.HideCookieBanners = on),
-            Row("Sites where ads are allowed", Now.Privacy.AdBlockAllowlist.Count == 0 ? "None. Add one from the Page menu while you’re on it." : string.Join(", ", Now.Privacy.AdBlockAllowlist),
-                Now.Privacy.AdBlockAllowlist.Count == 0 ? new Border() : Button("Clear", () => { Change(s => s.Privacy.AdBlockAllowlist.Clear()); Show("privacy"); })));
-        Group("Lists for other languages", [.. Blocker.Regions.Select(region => Switch(region.Name, null, Now.Privacy.RegionalFilterLists.Contains(region.Id), (s, on) => { s.Privacy.RegionalFilterLists.Remove(region.Id); if (on) s.Privacy.RegionalFilterLists.Add(region.Id); }))]);
-        MyFilterRules();
-        Group("Tracking and safety",
-            Switch("Block tracking cookies", "Stops known trackers from following you between sites.", Now.Privacy.BlockCrossSiteCookies, (s, on) => s.Privacy.BlockCrossSiteCookies = on),
-            Switch("Remove tracking from links", "Takes out the parts of an address that only tell sites where you came from.", Now.Mods.StripTrackingParams, (s, on) => s.Mods.StripTrackingParams = on),
-            Switch("Upgrade to HTTPS", "Tries a secure connection first, and uses HTTP if the site has none.", Now.Privacy.UpgradeToHttps, (s, on) => s.Privacy.UpgradeToHttps = on),
-            Switch("Always use secure connections", "Warns you before opening a site that has no HTTPS.", Now.Privacy.HttpsOnly, (s, on) => s.Privacy.HttpsOnly = on),
-            Switch("Ask sites not to sell or share my data", "Sends the Global Privacy Control signal.", Now.Privacy.GlobalPrivacyControl, (s, on) => s.Privacy.GlobalPrivacyControl = on),
-            Switch("Warn about dangerous sites", "Uses Microsoft Defender SmartScreen. Applies to tabs you open from now on.", Now.Privacy.FraudWarnings, (s, on) => s.Privacy.FraudWarnings = on));
-        Group("What pages may do",
-            Switch("Block pop-ups", null, Now.Privacy.BlockPopups, (s, on) => s.Privacy.BlockPopups = on),
-            Switch("Block all location requests", null, Now.Privacy.BlockLocationRequests, (s, on) => s.Privacy.BlockLocationRequests = on),
-            Switch("JavaScript", "Most sites need it. Applies to tabs you open from now on.", Now.Privacy.JavaScript, (s, on) => s.Privacy.JavaScript = on));
-    }
-
-    private string _search = "";
-
-    private async void Passwords()
-    {
-        var found = await App.Core.Try("passwords.list") as JsonObject;
-        if (_section != "passwords") return;
-        Group(null, Switch("Offer to save and fill passwords", "They’re kept on this PC, encrypted, and shared by all your profiles.", Now.Privacy.Passwords, (s, on) => s.Privacy.Passwords = on));
-        if (found is null || found["unavailable"]?.GetValue<bool>() == true)
-        {
-            Group(null, Row("Your passwords can’t be opened", "The key that protects them couldn’t be read. They’re still on this PC.", new Border()));
-            return;
-        }
-        var logins = found["logins"]!.AsArray().OfType<JsonObject>().OrderBy(l => Said(l, "host"), StringComparer.OrdinalIgnoreCase).ToList();
-        var list = new StackPanel { Spacing = 0 };
-        var field = Fields.Box(_theme, $"Search {logins.Count} {(logins.Count == 1 ? "password" : "passwords")}", 13, _search);
-        field.TextChanged += (_, _) => { _search = field.Text; Fill(); };
-        _page.Children.Add(Views.Columns("*,auto,auto", Fields.Framed(_theme, field), Button("Add…", () => _ = EditPassword(null)).At(left: 8), Button("Import…", () => Show("import")).At(left: 8)));
-        _page.Children.Add(new Border { Child = list, Background = _theme.Ink(0.05), BorderBrush = _theme.Ink(0.07), BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(12) });
-        Fill();
-        var never = found["never"]?.AsArray().Select(n => n!.GetValue<string>()).ToList() ?? [];
-        if (never.Count > 0)
-            Group("Never saved for", [.. never.Select(site => Row(Addresses.DisplayHost(site), null, Button("Remove", async () => { await App.Core.Try("passwords.removeNever", new() { ["origin"] = site }); Show("passwords"); })))]);
-        if (logins.Count > 0) Group(null, Row("Export", "Makes a file of every password that anyone can read. Delete it once you’ve used it.", Button("Export…", () => _ = ExportPasswords())));
-
-        void Fill()
-        {
-            list.Children.Clear();
-            var shown = logins.Where(l => _search.Length == 0 || Said(l, "host").Contains(_search, StringComparison.OrdinalIgnoreCase) || Said(l, "username").Contains(_search, StringComparison.OrdinalIgnoreCase)).Take(300).ToList();
-            foreach (var login in shown)
-            {
-                if (list.Children.Count > 0) list.Children.Add(new Border { Height = 1, Background = _theme.Ink(0.07), Margin = new Thickness(14, 0, 14, 0) });
-                list.Children.Add(Row(Said(login, "host"), Said(login, "username") is { Length: > 0 } name ? name : "No username", Views.Row(6,
-                    Button("Copy", async () =>
-                    {
-                        if (await Reveal(login) is not { } secret) return;
-                        PageMenu.Copy(secret["password"]!.GetValue<string>(), isSecret: true);
-                        App.ActiveWindow?.Toast("key", "Password copied");
-                    }), Button("Edit…", () => _ = EditPassword(login)))));
-            }
-            if (shown.Count == 0) list.Children.Add(Row(logins.Count == 0 ? "No saved passwords" : "Nothing matches", logins.Count == 0 ? "Sign in to a site and Tuff offers to save it." : null, new Border()));
-        }
-    }
-
-    private static string Said(JsonObject from, string key) => from[key]?.GetValue<string>() ?? "";
-
-    private async Task<JsonObject?> Reveal(JsonObject login) =>
-        await OwnerCheck.Pass(WinRT.Interop.WindowNative.GetWindowHandle(this), $"See the password for {Said(login, "host")}")
-            ? await App.Core.Try("passwords.reveal", new() { ["id"] = Said(login, "id") }) as JsonObject : null;
-
-    private async Task EditPassword(JsonObject? login)
-    {
-        var secret = login is null ? null : await Reveal(login);
-        if (login is not null && secret is null) return;
-        var result = await _prompts.Ask(new Prompt
-        {
-            Symbol = "key", Title = login is null ? "Add password" : Said(login, "host"), Confirm = "Save", Alternate = login is null ? null : "Delete",
-            Fields = [.. login is null ? [new Prompt.Field("example.com")] : Array.Empty<Prompt.Field>(), new("Username", login is null ? "" : Said(login, "username")), new("Password", secret is null ? "" : Said(secret, "password"), Secure: true),
-                new("One-time code key (optional)", secret is null ? "" : Said(secret, "totp"))],
-        });
-        if (result.Alternate)
-        {
-            if (await _prompts.Present(new Prompt { Symbol = "key", Title = $"Delete the password for {Said(login!, "host")}?", Message = "It’s also deleted from your other devices if passwords sync.", Confirm = "Delete", Destructive = true }))
-                await App.Core.Try("passwords.remove", new() { ["id"] = Said(login!, "id") });
-        }
-        else if (result.Confirmed)
-        {
-            var at = login is null ? 1 : 0;
-            var (name, password, code) = (result.Fields[at].Trim(), result.Fields[at + 1], result.Fields[at + 2].Trim());
-            if (password.Length == 0) return;
-            var with = new JsonObject { ["username"] = name, ["password"] = password, ["totp"] = code.Length > 0 ? code : null };
-            if (login is not null) { with["id"] = Said(login, "id"); await App.Core.Try("passwords.update", with); }
-            else
-            {
-                var site = result.Fields[0].Trim();
-                if (Addresses.Origin(site.Contains("://") ? site : "https://" + site) is not { } origin) return;
-                with["origin"] = origin;
-                await App.Core.Try("passwords.save", with);
-            }
-        }
-        else return;
-        Show("passwords");
-    }
-
-    private async Task ExportPasswords()
-    {
-        if (!await _prompts.Present(new Prompt { Symbol = "key", Title = "Export every password?", Message = "Anyone who opens the file can read them.", Confirm = "Export", Destructive = true })) return;
-        if (!await OwnerCheck.Pass(WinRT.Interop.WindowNative.GetWindowHandle(this), "Export your passwords", always: true)) return;
-        if (await Pickers.Save(this, "Passwords.csv") is not { } file || await App.Core.Try("passwords.exportCSV") is not { } text) return;
-        await File.WriteAllTextAsync(file, text.GetValue<string>());
-    }
-
-    private string _syncShown = "";
-
-    /// <summary>Redraws itself while it shows, when something changed: sync goes on in the core.</summary>
-    private async void Sync()
-    {
-        _syncShown = "";
-        var place = Views.Column(18);
-        _page.Children.Add(place);
-        while (_page.Children.Contains(place) && s_open == this)
-        {
-            var status = await App.Core.Try("sync.status") as JsonObject;
-            if (!_page.Children.Contains(place)) return;
-            var text = status?.ToJsonString() ?? "none";
-            if (text != _syncShown)
-            {
-                _syncShown = text;
-                // Groups go on the page: moved from there to their place.
-                var before = _page.Children.Count;
-                if (status is null) Group(null, Row("Sync isn’t available", "The part of Tuff that syncs isn’t running. Start Tuff again.", new Border()));
-                else SyncGroups(status);
-                var made = _page.Children.Skip(before).ToList();
-                foreach (var group in made) _page.Children.Remove(group);
-                place.Children.Clear();
-                foreach (var group in made) place.Children.Add(group);
-            }
-            await Task.Delay(1000);
-        }
-    }
-
-    private void SyncGroups(JsonObject status)
-    {
-        bool On(string key) => status[key]?.GetValue<bool>() == true;
-        void Tell(string method, JsonObject? with = null) { App.Core.Tell(method, with); _syncShown = ""; }
-        var error = status["error"]?.GetValue<string>();
-        if (!On("signedIn"))
-        {
-            Group("Mozilla account",
-                Row(On("finishing") ? "Setting up your account…" : "Sync with Firefox, Zen and Tuff on your other devices", "Sign in on Mozilla’s page, in a new tab. Make an account there if you don’t have one.",
-                    On("finishing") ? new Border() : Button("Sign In…", () => { Tell("sync.signIn"); App.Windows.FirstOrDefault(w => w.Browser == App.MainBrowser)?.BringForward(); })),
-                error is null ? null : Row("Couldn’t sign in", error, new Border()));
-            Group("Tuff on Apple devices", Row("iCloud works only on Apple’s devices", "Sign in to the same Mozilla account in Tuff on your Mac. It can use iCloud at the same time, and passes everything on to your iPhone.", new Border()));
-            return;
-        }
-        var last = status["lastSynced"] is { } time ? $"Last synced {Ago(DateTimeOffset.FromUnixTimeSeconds((long)time.GetValue<double>()))}" : "Not synced yet";
-        Group("Mozilla account",
-            Row(status["email"]?.GetValue<string>() is { Length: > 0 } email ? email : "Signed in", null, Button("Sign Out…", async () =>
-            {
-                if (await _prompts.Present(new Prompt { Symbol = "arrow.triangle.2.circlepath", Title = "Sign out of sync?", Message = "What’s on this PC stays here, and stops changing with your other devices.", Confirm = "Sign Out" })) Tell("sync.signOut");
-            })),
-            Row(On("syncing") ? "Syncing…" : error is null ? "Up to date" : "Couldn’t sync", error ?? last,
-                On("needsSignIn") ? Button("Sign In Again…", () => Tell("sync.signIn")) : Button("Sync Now", () => Tell("sync.now"))));
-        Group("What to sync", [.. status["kinds"]!.AsArray().OfType<JsonObject>().Select(kind => Told(Said(kind, "title"), null, kind["on"]?.GetValue<bool>() == true, on => Tell("sync.setKind", new() { ["kind"] = Said(kind, "id"), ["on"] = on }))),
-            Told("Include open tabs", "Also sync each space’s open tabs, not just pinned tabs and favourites.", On("includesOpenTabs"), on => Tell("sync.setOpenTabs", new() { ["on"] = on }))]);
-        var profiles = App.MainBrowser.Profiles;
-        if (On("needsProfile") || profiles.Count > 1)
-        {
-            var box = new ComboBox { MinWidth = 150, FontSize = 13, CornerRadius = new CornerRadius(8), PlaceholderText = "Choose…" };
-            foreach (var profile in profiles) box.Items.Add(profile.Name);
-            box.SelectedIndex = profiles.FindIndex(p => p.Id.ToString().Equals(status["profile"]?.GetValue<string>(), StringComparison.OrdinalIgnoreCase));
-            box.SelectionChanged += (_, _) => { if (box.SelectedIndex >= 0) Tell("sync.setProfile", new() { ["profile"] = profiles[box.SelectedIndex].Id.ToString() }); };
-            Group(null, Row("Profile", On("needsProfile") ? "Choose whose bookmarks and history sync. Sync waits until you do." : "Whose bookmarks and history sync. Changing it merges that profile’s with what’s synced.", box));
-        }
-        var devices = status["devices"]?.AsArray().OfType<JsonObject>().ToList() ?? [];
-        if (devices.Count > 0)
-            Group("Your other devices", [.. devices.Select(device => { var count = device["tabs"]?.AsArray().Count ?? 0; return Row(Said(device, "name"), count == 1 ? "1 tab open" : $"{count} tabs open", new Border()); })]);
-    }
-
-    private Grid Told(string title, string? help, bool on, Action<bool> tell)
-    {
-        var toggle = new ToggleSwitch { IsOn = on, OnContent = null, OffContent = null, MinWidth = 0 };
-        toggle.Toggled += (_, _) => tell(toggle.IsOn);
-        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(toggle, title);
-        return Row(title, help, toggle);
-    }
-
-    public static string Ago(DateTimeOffset when) => (DateTimeOffset.UtcNow - when) switch
-    {
-        { TotalMinutes: < 1 } => "just now", { TotalMinutes: < 2 } => "a minute ago", { TotalHours: < 1 } ago => $"{ago.TotalMinutes:0} minutes ago",
-        { TotalHours: < 2 } => "an hour ago", { TotalDays: < 1 } ago => $"{ago.TotalHours:0} hours ago", var ago => $"{Math.Max(1, ago.TotalDays):0} days ago",
-    };
-
-    private void MyFilterRules()
-    {
-        var box = new TextBox
-        {
-            Text = Blocker.MyRules, AcceptsReturn = true, TextWrapping = TextWrapping.NoWrap, Height = 130, FontFamily = new FontFamily("Cascadia Mono, Consolas"), FontSize = 12.5, IsSpellCheckEnabled = false,
-            PlaceholderText = "||ads.example.com^\nexample.com##.banner", CornerRadius = new CornerRadius(9),
-        };
-        box.LostFocus += (_, _) => { var text = box.Text.ReplaceLineEndings("\n"); if (text != Blocker.MyRules) App.Blocker.SetMyRules(text); };
-        var stack = Views.Column(8, Views.Text("One rule on each line, as uBlock Origin writes them.", 12, _theme.Ink(0.55), wrap: true), box);
-        stack.Padding = new Thickness(14, 12, 14, 14);
-        Group("My filter rules", stack);
-    }
-
-    private void Websites()
-    {
-        var sites = App.Sites.All.OrderBy(s => s.Key).ToList();
-        if (sites.Count == 0) { Group(null, Row("No sites here yet", "Sites you zoom, or give a permission to, show here.", new Border())); return; }
-        Group(null, [.. sites.Select(site =>
-        {
-            var says = site.Value.Permissions.Select(p => $"{(p.Value == "allow" ? "May use" : "Can’t use")} {p.Key.Replace("app:", "links to ")}").ToList();
-            if (site.Value.Zoom is { } zoom) says.Add($"Zoom {zoom * 100:0}%");
-            return Row(Addresses.DisplayHost(site.Key), string.Join(" · ", says), Button("Reset", () => { App.Sites.Remove(site.Key); Show("websites"); }));
-        })]);
-    }
-
-    private void DownloadsPage()
-    {
-        Group("Location",
-            Row("Save files to", Downloads.Folder, Button("Change…", async () => { if (App.ActiveWindow is { } window && await Pickers.Folder(window) is { } folder) { Change(s => s.Downloads.FolderPath = folder); Show("downloads"); } })),
-            Switch("Ask where to save each file", null, Now.Downloads.AskWhereToSave, (s, on) => s.Downloads.AskWhereToSave = on),
-            null);
-        Group("During and after",
-            Switch("Show the downloads list when a download starts", null, Now.Downloads.ShowPanelOnStart, (s, on) => s.Downloads.ShowPanelOnStart = on),
-            Switch("Open safe files after downloading", "PDFs, pictures, audio, video and text files.", Now.Downloads.OpenSafeFiles, (s, on) => s.Downloads.OpenSafeFiles = on));
-        // Settings belong to the normal windows: Incognito downloads aren't counted here.
-        var list = App.Downloads.For(false).ToList();
-        var going = list.Count(i => i.State == DownloadState.Running);
-        var ended = list.Count(i => i.State is DownloadState.Finished or DownloadState.Failed);
-        var clear = Button("Clear Finished", () => { App.Downloads.ClearFinished(false); Show("downloads"); });
-        clear.IsEnabled = ended > 0;
-        Group("This session", Row("Downloads list", list.Count == 0 ? "Nothing downloaded yet." : $"{going} in progress, {ended} finished", clear));
-    }
-
-    private void Shortcuts()
-    {
-        _page.Children.Add(Views.Text("Click a shortcut, then press the new keys. Backspace removes it and Esc leaves it as it was.", 13, _theme.Ink(0.6), wrap: true));
-        foreach (var group in Commands.All.Where(c => !char.IsDigit(c.Id[^1])).GroupBy(c => c.Group))
-            Group(group.Key, [.. group.Select(command =>
-            {
-                var chip = Button(App.Shortcuts.Keys(command.Id) ?? "None", () => { });
-                chip.Click += (_, _) => Record(command, chip);
-                var row = Row(command.Title.TrimEnd('…'), null, chip);
-                if (Now.WindowsShortcuts.ContainsKey(command.Id))
-                    ((Grid)row).Children.Add(Aligned(Views.IconButton(_theme, "arrow.uturn.backward", "Back to the usual shortcut", () => { Change(s => s.WindowsShortcuts.Remove(command.Id)); Show("shortcuts"); }, 24, 12)));
-                return row;
-            })]);
-
-        static FrameworkElement Aligned(PlainButton button) { button.HorizontalAlignment = HorizontalAlignment.Right; button.Margin = new Thickness(0, 0, 4, 0); return button; }
-    }
-
-    private void Record(Command command, PlainButton chip)
-    {
-        StopRecording();
-        void Label(string text) => chip.Content = Views.Text(text, 12.5, _theme.Ink(), bold: true).At(14, 0, 14, 1);
-        Label("Press keys…");
-        // The keyboard hook looks at the active browser window, so every one of them gets the recorder.
-        _recording = keys =>
-        {
-            var key = keys.Split('+')[^1];
-            if (keys == "Escape") { StopRecording(); Show("shortcuts"); return; }
-            var isRemoval = keys is "Back" or "Delete";
-            var usable = keys.Contains("Ctrl+") || keys.Contains("Alt+") || key.Length > 1 && key[0] == 'F';
-            if (!isRemoval && !usable) { Label("Use Ctrl or Alt"); return; }
-            StopRecording();
-            Change(s => s.WindowsShortcuts[command.Id] = isRemoval ? "" : keys);
-            Show("shortcuts");
-        };
-        foreach (var window in App.Windows) window.Recorder = keys => _recording?.Invoke(keys);
-    }
-
-    private void Advanced()
-    {
-        Group("Pages",
-            Choice("Zoom", "For sites you haven’t zoomed yourself.", [.. Page.ZoomSteps.Where(z => z is >= 0.5 and <= 2).Select(z => ($"{z * 100:0}%", z))], Now.Advanced.DefaultZoom, (s, v) => s.Advanced.DefaultZoom = v),
-            Switch("Swipe to go back and forward", "On a touchscreen. Applies to tabs you open from now on.", Now.Advanced.SwipeNavigation, (s, on) => s.Advanced.SwipeNavigation = on),
-            Switch("Show where links go", null, Now.Advanced.LinkPreviews, (s, on) => s.Advanced.LinkPreviews = on),
-            Switch("Developer tools", null, Now.Advanced.WebInspector, (s, on) => s.Advanced.WebInspector = on),
-            Redrawing(Choice("User agent", "What Tuff tells sites it is. Applies to tabs you open from now on.", [("Tuff’s own", UserAgentMode.Safari), ("Chrome", UserAgentMode.Chrome), ("Firefox", UserAgentMode.Firefox), ("Safari on a Mac", UserAgentMode.MacSafari), ("Custom", UserAgentMode.Custom)], Now.Advanced.UserAgent, (s, v) => s.Advanced.UserAgent = v)),
-            Now.Advanced.UserAgent == UserAgentMode.Custom ? Typed("Custom user agent", null, "Mozilla/5.0 …", Now.Advanced.CustomUserAgent, (s, v) => s.Advanced.CustomUserAgent = v) : null);
-        Group("Files",
-            Row("Tuff’s data", Paths.Data, Button("Show", () => Downloads.Reveal(Path.Combine(Paths.Data, "settings.json")))),
-            Row("Log", "What went wrong lately, if anything did.", Button("Show", () => Downloads.Reveal(Paths.Log))));
-    }
-
-    private void About()
-    {
-        // The updater says how far it is while this page shows.
-        var status = Row("Software update", App.Updates.Status, Button("Check Now", App.Updates.CheckNow));
-        var words = ((StackPanel)status.Children[0]).Children.OfType<TextBlock>().Last();
-        void Say() => words.Text = App.Updates.Status;
-        status.Loaded += (_, _) => App.Updates.Changed += Say;
-        status.Unloaded += (_, _) => App.Updates.Changed -= Say;
-        Group(null, status,
-            Choice("Channel", "Nightly builds have the newest changes, and the newest bugs.", [("Stable", false), ("Nightly", true)], App.Updates.IsNightly, (_, v) => App.Updates.IsNightly = v),
-            Told("Check automatically", "Once a day.", App.Updates.IsAutomatic, on => App.Updates.IsAutomatic = on));
-        Group(null,
-            Row("Tuff for Windows", $"Version {Updates.Version}, an early build", new Border()),
-            Row("WebView2", Engine.InstalledVersion ?? "Not installed", new Border()),
-            Row("tuff-core", App.Core.IsRunning ? "Running" : "Not running. Suggestions, history, bookmarks and sync need it.", new Border()));
-    }
+    private static Grid Tiles(int columns, IEnumerable<PlainButton> tiles) => Views.Cells(columns, tiles, 4).At(8, 8, 8, 8);
 }

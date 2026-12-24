@@ -33,7 +33,10 @@ public sealed record ThemeSettings
     public double Grain { get; set; } = 0.22;
     public double CardRadius { get; set; } = 12;
     public double CardInset { get; set; } = 8;
+    /// <summary>Light or dark text on the window. `Auto` is what suits its colour.</summary>
     public AppearanceMode Appearance { get; set; } = AppearanceMode.Auto;
+    /// <summary>Windows only: what websites are told. On the Mac they follow the system.</summary>
+    public AppearanceMode PageAppearance { get; set; } = AppearanceMode.Auto;
     public bool UseSpaceColors { get; set; } = true;
     public double Sheen { get; set; } = 0.5;
     public bool IncognitoSeamless { get; set; }
@@ -42,6 +45,11 @@ public sealed record ThemeSettings
     public string LoadingColorHex { get; set; } = "#1E2124";
     /// <summary>How a page already on screen shows it's loading.</summary>
     public LoadingIndicator LoadingIndicator { get; set; } = LoadingIndicator.Bar;
+
+    public bool IsDark(Rgb tint) => Appearance switch { AppearanceMode.Light => false, AppearanceMode.Dark => true, _ => tint.IsDark };
+
+    /// <summary>As it came. What a loading page shows is kept: that's on the Animations page.</summary>
+    public ThemeSettings Fresh() => new() { LoadingBackdrop = LoadingBackdrop, LoadingColorHex = LoadingColorHex, LoadingIndicator = LoadingIndicator };
 
     /// <summary>The theme as a window of this kind shows it.</summary>
     public ThemeSettings ForWindow(bool incognito) => incognito && IncognitoSeamless ? this with { Style = BackgroundStyle.Seamless } : this;
@@ -189,6 +197,8 @@ public sealed class SettingsStore
     {
         _file = Path.Combine(folder, "settings.json");
         Current = JsonFile.Load(_file, ModelJson.Default.AppSettings) ?? new AppSettings();
+        // This was what websites are told, before it was the window's text as on the Mac.
+        if (Current.Theme.Appearance != AppearanceMode.Auto && !File.ReadAllText(_file).Contains("\"pageAppearance\"")) (Current.Theme.PageAppearance, Current.Theme.Appearance) = (Current.Theme.Appearance, AppearanceMode.Auto);
         // Before there was a choice of user agents, typing one was enough.
         if (Current.Advanced is { UserAgent: UserAgentMode.Safari, CustomUserAgent.Length: > 0 } && !File.ReadAllText(_file).Contains("\"userAgent\"")) Current.Advanced.UserAgent = UserAgentMode.Custom;
     }
@@ -206,6 +216,9 @@ public sealed class SettingsStore
         Save();
         Changed?.Invoke();
     }
+
+    /// <summary>Every setting as it came. Other groups, which only the Mac knows, stay.</summary>
+    public void Reset() => Replace(new AppSettings { Others = Current.Others });
 
     private void Save() => JsonFile.Save(_file, Current, ModelJson.Default.AppSettings);
 

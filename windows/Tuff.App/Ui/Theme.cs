@@ -15,7 +15,7 @@ public sealed class Theme
 
     public Rgb Tint { get; private set; } = Rgb.Parse("#0E1A1C");
     public bool IsDark { get; private set; } = true;
-    /// <summary>The page area is dark (Settings → Appearance), whatever the tint.</summary>
+    /// <summary>The page area is dark (Settings → Theme), whatever the tint.</summary>
     public bool PagesAreDark { get; private set; } = true;
     public event Action? Changed;
 
@@ -36,10 +36,12 @@ public sealed class Theme
     public Color InkColor => IsDark ? Colors.White : Color.FromArgb(255, 20, 20, 22);
     public Color PageColor => PagesAreDark ? Color.FromArgb(255, 24, 24, 26) : Colors.White;
 
-    public void Apply(Rgb tint, bool pagesAreDark)
+    /// <summary>`isDark` is for the user's choice of light or dark text, whatever the tint.</summary>
+    public void Apply(Rgb tint, bool pagesAreDark, bool? isDark = null)
     {
-        if (tint == Tint && pagesAreDark == PagesAreDark && _brushes.Count > 0) return;
-        (Tint, IsDark, PagesAreDark) = (tint, tint.IsDark, pagesAreDark);
+        var dark = isDark ?? tint.IsDark;
+        if (tint == Tint && dark == IsDark && pagesAreDark == PagesAreDark && _brushes.Count > 0) return;
+        (Tint, IsDark, PagesAreDark) = (tint, dark, pagesAreDark);
         foreach (var ((kind, opacity, color), brush) in _brushes) brush.Color = Paint(kind, opacity, color);
         Changed?.Invoke();
     }

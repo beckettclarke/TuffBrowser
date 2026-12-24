@@ -63,7 +63,7 @@ public static class PageDialogs
             var result = await page.Window.Prompts.Ask(new Prompt
             {
                 Symbol = symbol, SymbolColor = new(64, 143, 250), Title = $"{Addresses.DisplayHost(e.Uri)} wants to {wants}", Confirm = "Allow", Cancel = "Don’t Allow",
-                Checkbox = App.Settings.Current.Privacy.RememberMediaPermissions || key is not ("camera" or "microphone") ? "Remember for this site" : null,
+                Checkbox = "Remember for this site", IsChecked = App.Settings.Current.Privacy.RememberMediaPermissions,
             });
             e.State = result.Confirmed ? CoreWebView2PermissionState.Allow : CoreWebView2PermissionState.Deny;
             // Sites ask for notifications once and then not again, so that answer is always kept.

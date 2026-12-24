@@ -56,6 +56,61 @@ public sealed partial class PageCard : Grid
         page.View.GotFocus += (_, _) => { if (page.Window.Browser.SelectedTab != page.Tab && page.Window.Browser.VisibleTabs.Contains(page.Tab)) page.Window.Browser.Select(page.Tab); };
     }
 
+    // Loading (Settings → Animations)
+
+    private LoadingBackdropView? _backdrop;
+    private LoadingIndicatorView? _loading;
+    private double _progress;
+
+    public bool IsWaiting => _backdrop is not null;
+
+    /// <summary>Until the page draws, the card shows what the user chose to look at.</summary>
+    public void Wait()
+    {
+        var theme = App.Settings.Current.Theme;
+        if (theme.LoadingBackdrop == LoadingBackdrop.Blank) return;
+        _backdrop = new LoadingBackdropView(_theme, theme.LoadingBackdrop, theme.LoadingColorHex);
+        // Where a web view is see-through, what's behind the window shows, not what's under it in there. So this goes over it, with the
+        // window's own tint.
+        if (theme.LoadingBackdrop != LoadingBackdrop.Color) _backdrop.Children.Insert(0, new Border { Background = _page.Window.SurfaceBrush });
+        Children.Insert(Children.IndexOf(_page.View) + 1, _backdrop);
+        Background = Theme.Clear;
+        _page.View.DefaultBackgroundColor = Microsoft.UI.Colors.Transparent;
+    }
+
+    public void StopWaiting()
+    {
+        if (_backdrop is not { } backdrop) return;
+        _backdrop = null;
+        Background = _theme.Page;
+        backdrop.Leave(() => Children.Remove(backdrop));
+    }
+
+    public void Progress(double to)
+    {
+        _progress = to;
+        _backdrop?.Progress(to);
+        _loading?.Progress(to);
+    }
+
+    private void ShowLoading(bool on)
+    {
+        if (!on)
+        {
+            if (_loading is not { } done) return;
+            _loading = null;
+            done.Leave(() => Children.Remove(done));
+            return;
+        }
+        Progress(0.1);
+        // The backdrop already says it.
+        var style = App.Settings.Current.Theme.LoadingIndicator;
+        if (_loading is not null || _backdrop is not null || style == LoadingIndicator.Spinner || _page.IsInternal) return;
+        _loading = new LoadingIndicatorView(_theme, style, _radius);
+        Children.Insert(Children.IndexOf(_page.View) + 1, _loading);
+        _loading.Progress(_progress);
+    }
+
     private double _radius = 12;
     public double Radius { get => _radius; set { _radius = value; _outline.CornerRadius = new CornerRadius(value); Trim(); } }
     public bool IsOutlined { set => _outline.Visibility = value ? Visibility.Visible : Visibility.Collapsed; }
@@ -68,6 +123,7 @@ public sealed partial class PageCard : Grid
 
     private void TabChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
     {
+        if (e.PropertyName == nameof(Tab.IsLoading)) ShowLoading(_page.Tab.IsLoading);
         if (e.PropertyName != nameof(Tab.Status)) return;
         var text = _page.Tab.Status;
         _status.Visibility = string.IsNullOrEmpty(text) ? Visibility.Collapsed : Visibility.Visible;
@@ -183,7 +239,8 @@ public sealed partial class PageCard : Grid
         column.MaxWidth = 420;
         column.VerticalAlignment = VerticalAlignment.Center;
         _error = new Grid { Background = _theme.Page, Padding = new Thickness(24), Children = { column } };
-        Children.Insert(1, _error);
+        StopWaiting();
+        Children.Insert(Children.IndexOf(_page.View) + 1, _error);
     }
 
     public void HideError()

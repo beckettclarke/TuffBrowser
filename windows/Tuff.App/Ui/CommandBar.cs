@@ -244,7 +244,7 @@ public sealed partial class CommandBar : Grid
         }
         var url = item?.Url ?? await SearchFor(item?.Value ?? text);
         if (mode == BarMode.SplitTab) _window.OpenBeside(url);
-        else if (mode == BarMode.EditCurrent && tab is not null && !behind) _window.Navigate(tab, url);
+        else if ((mode == BarMode.EditCurrent && tab is not null || tab is { IsBlank: true, Page: null }) && !behind) _window.Navigate(tab, url);
         else _browser.NewTab(url, select: !behind);
     }
 

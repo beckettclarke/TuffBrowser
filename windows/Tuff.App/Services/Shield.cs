@@ -23,6 +23,7 @@ public sealed class Shield
         public required Task<bool> Opened;
         public HiddenView? View;
         public string Rules = "";
+        public double FontSize;
         public string? Front;
         public readonly Dictionary<int, TaskCompletionSource<JsonNode?>> Asked = [];
     }
@@ -187,6 +188,8 @@ public sealed class Shield
 
     private async Task SetRules(Profile profile)
     {
+        var size = App.Settings.Current.Advanced.MinimumFontSize;
+        if (profile.View is not null && profile.FontSize != size && await Ask(profile, "fonts", new() { ["size"] = size }) is not null) profile.FontSize = size;
         var rules = Rules();
         var gpc = App.Settings.Current.Privacy.GlobalPrivacyControl;
         var wanted = rules.ToJsonString();

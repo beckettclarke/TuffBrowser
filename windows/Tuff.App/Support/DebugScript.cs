@@ -99,7 +99,10 @@ public static partial class DebugScript
             case "run": window.Run(rest); break;
             case "js": Say((await (window.SelectedPage?.Run(rest) ?? Task.FromResult<System.Text.Json.Nodes.JsonNode?>(null)))?.ToJsonString() ?? "null"); break;
             case "prompt": Say(window.Prompts.Current?.Title ?? "no prompt"); window.Prompts.Resolve(rest == "yes"); break;
-            case "set": App.Settings.Import("{\"theme\":{}," + rest.TrimStart('{')); break;
+            case "set": App.Settings.Import(rest.Contains("\"theme\"") ? rest : "{\"theme\":{}," + rest.TrimStart('{')); break;
+            // site <address> <what> [choice]
+            case "site": if (rest.Split(' ') is [var address, var kindOf, .. var choice]) { App.Sites.Set(address, kindOf, choice.FirstOrDefault()); Say(App.Sites.Get(address, kindOf) ?? "none"); } break;
+            case "state": if (browser.SelectedTab is { } its) Say($"{its.DisplayTitle}: loading {its.IsLoading}, playing {its.IsPlaying}, floating {string.Join(" ", browser.AllTabs.Where(t => t.IsFloating).Select(t => t.DisplayTitle))}, header {window.SelectedPage?.HeaderColor}"); break;
             case "type": foreach (var c in rest) { Press(0, c); await Task.Delay(12); } break;
             case "key": Chord(rest); break;
             case "snap": await Snap(window, rest); break;
@@ -130,6 +133,7 @@ public static partial class DebugScript
                 static string Name(Button b) => Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(b) is { Length: > 0 } name ? name
                     : b.Content as string ?? (b.Content as Microsoft.UI.Xaml.Controls.TextBlock)?.Text ?? "";
                 var button = Buttons(SettingsWindow.Shown?.Content ?? window.Content).LastOrDefault(b => Name(b).StartsWith(rest, StringComparison.Ordinal))
+                    ?? Microsoft.UI.Xaml.Media.VisualTreeHelper.GetOpenPopupsForXamlRoot(window.Content.XamlRoot).SelectMany(p => Buttons(p.Child).Prepend(p.Child as Button)).OfType<Button>().LastOrDefault(b => Name(b).StartsWith(rest, StringComparison.Ordinal))
                     ?? Buttons(window.Content).LastOrDefault(b => Name(b).StartsWith(rest, StringComparison.Ordinal));
                 if (button is null) Say("no such button"); else ((Microsoft.UI.Xaml.Automation.Provider.IInvokeProvider)new Microsoft.UI.Xaml.Automation.Peers.ButtonAutomationPeer(button)).Invoke();
                 break;
@@ -184,6 +188,11 @@ public static partial class DebugScript
                     .Select(i => Microsoft.UI.Xaml.Media.VisualTreeHelper.GetChild(of, i))
                     .Select(child => child is Microsoft.UI.Xaml.Controls.ScrollViewer { ScrollableHeight: > 0 } scroll ? scroll : Page(child)).LastOrDefault(found => found is not null);
                 if (SettingsWindow.Shown is { } long_) { Page(long_.Content)?.ChangeView(null, double.Parse(rest), null, true); await Task.Delay(200); }
+                break;
+            case "settingscheck":
+                if (SettingsWindow.Shown is null) SettingsWindow.Open(null);
+                foreach (var gap in await SettingsWindow.Shown!.CheckIndex()) Say("no row: " + gap);
+                Say("settingscheck done");
                 break;
             case "settings": window.OpenSettings(rest); break;
             case "snapupdate": if (UpdateWindow.Shown is { } update) await Snap(update, rest); else Say("the update window isn’t open"); break;
@@ -336,7 +345,7 @@ public static partial class DebugScript
                 for (var x = Math.Max(0, x0); x < Math.Min(width, x0 + w); x++)
                 {
                     var i = (y * width + x) * 4;
-                    if (BitConverter.ToInt32(pixels, i) == behind) Array.Copy(page, ((y - y0) * w + x - x0) * 4, pixels, i, 4);
+                    if (BitConverter.ToInt32(pixels, i) == behind && page[((y - y0) * w + x - x0) * 4 + 3] > 0) Array.Copy(page, ((y - y0) * w + x - x0) * 4, pixels, i, 4);
                 }
         }
         return (pixels, width, height);
