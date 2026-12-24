@@ -169,8 +169,8 @@ public sealed partial class App : Application, IXamlMetadataProvider
             case "tabs.open": MainBrowser.NewTab(Text("url")); break;
             case "toast": window?.Toast(Text("symbol"), Text("text")); break;
             case "sync.signIn": s_session.OpenSignIn(Text("url"), Text("tab")); break;
-            case "data.damaged": window?.Toast("exclamationmark.triangle.fill", $"Part of {Text("title").ToLowerInvariant()} couldn’t be read. The old file was kept."); break;
-            case "data.saveFailed": window?.Toast("exclamationmark.triangle.fill", $"Couldn’t save {Text("title").ToLowerInvariant()}: {Text("error")}"); break;
+            case "data.damaged": window?.Toast("exclamationmark.triangle", $"Part of {Text("title").ToLowerInvariant()} couldn’t be read. The old file was kept."); break;
+            case "data.saveFailed": window?.Toast("exclamationmark.triangle", $"Couldn’t save {Text("title").ToLowerInvariant()}: {Text("error")}"); break;
         }
     }
 }

@@ -155,10 +155,10 @@ public sealed class Extensions
         catch (HttpRequestException e)
         {
             Log.Write($"Extensions: {id}: {e.Message}");
-            window.Toast("exclamationmark.triangle.fill", e.StatusCode is null ? "The store didn’t answer. Check your connection." : "The store doesn’t have this extension for Tuff");
+            window.Toast("exclamationmark.triangle", e.StatusCode is null ? "The store didn’t answer. Check your connection." : "The store doesn’t have this extension for Tuff");
         }
-        catch (TaskCanceledException) { window.Toast("exclamationmark.triangle.fill", "The store took too long to answer"); }
-        catch (Exception e) when (e is ExtensionException or IOException or UnauthorizedAccessException) { window.Toast("exclamationmark.triangle.fill", e.Message); }
+        catch (TaskCanceledException) { window.Toast("exclamationmark.triangle", "The store took too long to answer"); }
+        catch (Exception e) when (e is ExtensionException or IOException or UnauthorizedAccessException) { window.Toast("exclamationmark.triangle", e.Message); }
         finally { _busy = false; }
     }
 
@@ -184,7 +184,7 @@ public sealed class Extensions
             }
             await Add(Unpack, null, ExtensionSource.Unpacked, path, window);
         }
-        catch (Exception e) when (e is ExtensionException or IOException or UnauthorizedAccessException or FormatException) { window.Toast("exclamationmark.triangle.fill", e.Message); }
+        catch (Exception e) when (e is ExtensionException or IOException or UnauthorizedAccessException or FormatException) { window.Toast("exclamationmark.triangle", e.Message); }
     }
 
     private static void Copy(string from, string to)
@@ -209,7 +209,7 @@ public sealed class Extensions
             {
                 if (!await window.Prompts.Present(new Prompt
                 {
-                    Symbol = "puzzlepiece.extension.fill", Title = $"Add “{manifest.Name}” to Tuff?", Items = [.. permissions], Confirm = "Add Extension",
+                    Symbol = "puzzlepiece.extension", Title = $"Add “{manifest.Name}” to Tuff?", Items = [.. permissions], Confirm = "Add Extension",
                     Message = permissions.Count == 0 ? "It doesn’t ask for any special access." : "It will be able to:", Note = source == ExtensionSource.Unpacked ? "It isn’t from a store, so nobody has checked it." : null,
                 })) return;
             }
@@ -260,7 +260,7 @@ public sealed class Extensions
     /// <summary>Removes one if the user says so.</summary>
     public async Task<bool> AskToRemove(ExtensionRecord record, PromptHost prompts)
     {
-        if (!await prompts.Present(new Prompt { Symbol = "puzzlepiece.extension.fill", Title = $"Remove “{record.Name}”?", Message = "What it saved on this PC is deleted too.", Confirm = "Remove", Destructive = true })) return false;
+        if (!await prompts.Present(new Prompt { Symbol = "puzzlepiece.extension", Title = $"Remove “{record.Name}”?", Message = "What it saved on this PC is deleted too.", Confirm = "Remove", Destructive = true })) return false;
         await Remove(record);
         return true;
     }

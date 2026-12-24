@@ -54,12 +54,12 @@ public static class Commands
 
         new("back", "Back", "History", "Alt+Left", ["BrowserBack"], "chevron.left"),
         new("forward", "Forward", "History", "Alt+Right", ["BrowserForward"], "chevron.right"),
-        new("history", "Show All History", "History", "Ctrl+H", Symbol: "clock.fill"),
-        new("downloads", "Show Downloads", "History", "Ctrl+J", Symbol: "arrow.down.circle.fill"),
+        new("history", "Show All History", "History", "Ctrl+H", Symbol: "clock"),
+        new("downloads", "Show Downloads", "History", "Ctrl+J", Symbol: "arrow.down.circle"),
         new("clearHistory", "Clear History…", "History", "Ctrl+Shift+Delete", Symbol: "trash"),
 
         new("bookmark", "Bookmark This Page", "Bookmarks", "Ctrl+D", Symbol: "star"),
-        new("bookmarks", "Show All Bookmarks", "Bookmarks", "Ctrl+Shift+O", Symbol: "star.fill"),
+        new("bookmarks", "Show All Bookmarks", "Bookmarks", "Ctrl+Shift+O", Symbol: "star"),
         new("bookmarksBar", "Show Bookmarks Bar", "Bookmarks", "Ctrl+Shift+B", Symbol: "menubar.rectangle"),
 
         new("nextTab", "Next Tab", "Tabs", "Ctrl+Tab", ["Ctrl+PageDown"], "arrow.down") { IsReserved = true },
@@ -76,8 +76,8 @@ public static class Commands
         new("previousSpace", "Previous Space", "Spaces", "Alt+Shift+Left", Symbol: "chevron.left"),
         .. Enumerable.Range(1, 9).Select(n => new Command($"space{n}", $"Space {n}", "Spaces", $"Alt+{n}", Symbol: "square.stack.3d.up")),
 
-        new("settings", "Settings…", "Tuff", "Ctrl+,", Symbol: "gearshape.fill"),
-        new("extensions", "Extensions…", "Tuff", "Ctrl+Shift+E", Symbol: "puzzlepiece.extension.fill"),
+        new("settings", "Settings…", "Tuff", "Ctrl+,", Symbol: "gearshape"),
+        new("extensions", "Extensions…", "Tuff", "Ctrl+Shift+E", Symbol: "puzzlepiece.extension"),
         new("taskManager", "Task Manager", "Tuff", "Shift+Escape", Symbol: "chart.bar"),
         new("about", "About Tuff", "Tuff", "", Symbol: "info.circle"),
         new("quit", "Quit Tuff", "Tuff", "", Symbol: "power"),

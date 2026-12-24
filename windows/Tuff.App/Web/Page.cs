@@ -73,7 +73,7 @@ public sealed class Page
         {
             Log.Write($"A web view couldn’t start: {e.Message}");
             _ready.TrySetResult(null);
-            if (!_closed) Card.ShowError("exclamationmark.triangle.fill", "This page couldn’t open", Engine.InstalledVersion is null
+            if (!_closed) Card.ShowError("exclamationmark.triangle", "This page couldn’t open", Engine.InstalledVersion is null
                 ? "Tuff needs Microsoft Edge WebView2, which this PC doesn’t have. Get it from Microsoft, then reload." : e.Message, "Try Again", () => Window.Reopen(Tab));
         }
     }
@@ -388,7 +388,7 @@ public sealed class Page
                     CoreWebView2WebErrorStatus.CertificateCommonNameIsIncorrect => $"The certificate here belongs to another site, not {host}. Someone may be pretending to be it.",
                     _ => $"{host}’s certificate can’t be trusted. Someone may be trying to read what you send.",
                 }),
-            _ => ("exclamationmark.triangle.fill", "This page couldn’t load", $"Something went wrong opening {host}."),
+            _ => ("exclamationmark.triangle", "This page couldn’t load", $"Something went wrong opening {host}."),
         };
         if (symbol == "lock.open" && uri is not null)
             Card.ShowError(symbol, title, text, "Go Back", () => { if (Core?.CanGoBack == true) Back(); else Window.Browser.Close(Tab); }, "Visit Anyway", () => { App.TrustedHosts.Add(uri.Authority); Navigate(url); });
@@ -410,7 +410,7 @@ public sealed class Page
         if (e.ProcessFailedKind != CoreWebView2ProcessFailedKind.RenderProcessExited) return;
         Tab.HasCrashed = true;
         Tab.IsLoading = false;
-        Card.ShowError("exclamationmark.triangle.fill", "This page crashed", "Reload it to carry on.", "Reload", () => Window.Reopen(Tab));
+        Card.ShowError("exclamationmark.triangle", "This page crashed", "Reload it to carry on.", "Reload", () => Window.Reopen(Tab));
     }
 
     // Zoom

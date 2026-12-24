@@ -133,7 +133,7 @@ public static class Autofill
         var host = Addresses.DisplayHost(login.Origin);
         var result = await page.Window.Prompts.Ask(new Prompt
         {
-            Symbol = "key.fill", IconUrl = page.Tab.FaviconUrl, Title = isUpdate ? $"Update password for {host}?" : $"Save password for {host}?",
+            Symbol = "key", IconUrl = page.Tab.FaviconUrl, Title = isUpdate ? $"Update password for {host}?" : $"Save password for {host}?",
             Message = isUpdate ? $"Replace the password saved for {(login.Username.Length > 0 ? login.Username : "this site")} with the one you just used." : "Tuff fills it in next time you sign in.",
             Note = login.Origin.StartsWith("http://") ? "This site doesn’t use a secure connection, so the password could be seen by others on the network." : null,
             Confirm = isUpdate ? "Update" : "Save", Cancel = "Not Now",
@@ -144,7 +144,7 @@ public static class Autofill
             var (username, password) = isUpdate ? (login.Username, login.Password) : (result.Fields[0].Trim(), result.Fields[1]);
             if (password.Length == 0) return;
             if (await App.Core.Try("passwords.save", new() { ["origin"] = login.Origin, ["username"] = username, ["password"] = password }) is not null)
-                page.Window.Toast("key.fill", isUpdate ? "Password updated" : "Password saved");
+                page.Window.Toast("key", isUpdate ? "Password updated" : "Password saved");
         }
         else if (result.Checked) App.Core.Tell("passwords.never", new() { ["origin"] = login.Origin });
     }
@@ -229,11 +229,11 @@ public sealed partial class PasswordList : SuggestionList
         foreach (var login in showRelated ? exact.Concat(related) : exact)
         {
             var (name, id, host) = (Text(login, "username"), Text(login, "id"), Text(login, "host"));
-            if (isCode) Choice("number.square.fill", "One-Time Code", name.Length > 0 ? name : host, () => _ = Autofill.Fill(From, id, null, isCode: true));
-            else Choice("key.fill", name.Length > 0 ? name : "No username", Text(login, "origin") == From.Origin ? "••••••••" : host, () => _ = Autofill.Fill(From, id, null, isCode: false));
+            if (isCode) Choice("number.square", "One-Time Code", name.Length > 0 ? name : host, () => _ = Autofill.Fill(From, id, null, isCode: true));
+            else Choice("key", name.Length > 0 ? name : "No username", Text(login, "origin") == From.Origin ? "••••••••" : host, () => _ = Autofill.Fill(From, id, null, isCode: false));
         }
         if (related.Count > 0 && !showRelated) Small($"Show {related.Count} from related {(related.Count == 1 ? "site" : "sites")}…", () => Fill(field, found, showRelated: true));
-        if (found["strong"]?.GetValue<string>() is { } strong) Choice("key.fill", "Use Strong Password", strong, () => _ = Autofill.Fill(From, null, strong, isCode: false));
+        if (found["strong"]?.GetValue<string>() is { } strong) Choice("key", "Use Strong Password", strong, () => _ = Autofill.Fill(From, null, strong, isCode: false));
         Line();
         Small("Manage Passwords…", () => { From.Page.Card.CloseSuggestions(); SettingsWindow.Open("passwords"); });
     }
@@ -260,7 +260,7 @@ public sealed partial class AddressList : FormList
         foreach (var address in Each(found["addresses"]))
         {
             var id = last = Said(address, "id");
-            Choice("house.fill", Said(address, "title"), Said(address, "detail"), () => _ = Autofill.FillAddress(From, id, null));
+            Choice("house", Said(address, "title"), Said(address, "detail"), () => _ = Autofill.FillAddress(From, id, null));
         }
         if (found["only"] is JsonObject only) Choice(Said(only, "symbol"), $"Fill {Said(only, "label")} only", Said(only, "value"), () => _ = Autofill.FillAddress(From, last, field));
         Manage("Manage Addresses…");
@@ -273,14 +273,14 @@ public sealed partial class CardList : FormList
     public CardList(Shield.Message from, string pageOrigin, JsonObject found) : base(from)
     {
         var (site, page, isOther) = (Said(found, "site"), Said(found, "page"), found["isOtherSite"]!.GetValue<bool>());
-        var note = Views.Columns("16,*", new Icon(isOther ? "exclamationmark.triangle.fill" : "lock.fill", 11, isOther ? Theme.Fixed(new Rgb(0xE8, 0x8A, 0x1A)) : Theme.Ink(0.5)) { VerticalAlignment = VerticalAlignment.Top }.At(top: 2),
+        var note = Views.Columns("16,*", new Icon(isOther ? "exclamationmark.triangle" : "lock", 11, isOther ? Theme.Fixed(new Rgb(0xE8, 0x8A, 0x1A)) : Theme.Ink(0.5)) { VerticalAlignment = VerticalAlignment.Top }.At(top: 2),
             Views.Text(isOther ? $"Your card goes to {site}, the payment form on {page}." : $"Your card goes to {site}.", 11, Theme.Ink(0.65), wrap: true));
         note.Padding = new Thickness(8, 4, 8, 3);
         Rows.Children.Add(note);
         foreach (var card in Each(found["cards"]))
         {
             var (id, label, name) = (Said(card, "id"), Said(card, "label"), Said(card, "name"));
-            Choice("creditcard.fill", label, $"Expires {Said(card, "expiry")}" + (name.Length > 0 ? $" · {name}" : ""), () => _ = Autofill.FillCard(From, pageOrigin, id, label, site));
+            Choice("creditcard", label, $"Expires {Said(card, "expiry")}" + (name.Length > 0 ? $" · {name}" : ""), () => _ = Autofill.FillCard(From, pageOrigin, id, label, site));
         }
         Manage("Manage Cards…");
     }

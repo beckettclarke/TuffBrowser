@@ -68,7 +68,7 @@ public sealed partial class SettingsWindow
         try
         {
             if (record.Enabled && new ExtensionManifest(Extensions.Folder(record.Id)).OptionsPage is { } options)
-                menu.Item("Options…", "gearshape.fill", () => Front()?.Open($"chrome-extension://{record.Id}/{options.TrimStart('/')}"));
+                menu.Item("Options…", "gearshape", () => Front()?.Open($"chrome-extension://{record.Id}/{options.TrimStart('/')}"));
         }
         catch (ExtensionException) { }
         if (record.Source == ExtensionSource.Unpacked && record.Path is { } path) menu.Item("Load Again", "arrow.clockwise", async () => { if (Front() is { } front) await App.Extensions.AddLocal(path, front); Again(); });

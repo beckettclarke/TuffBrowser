@@ -152,7 +152,7 @@ public sealed partial class MainWindow
 
     public async Task<bool> ClearHistory(string profile)
     {
-        if (!await Prompts.Present(new Prompt { Symbol = "clock.fill", Title = "Clear all history?", Message = "Every page in this profile’s history is removed, along with recently closed and archived tabs. Your open tabs stay. This can’t be undone.", Confirm = "Clear History", Destructive = true })) return false;
+        if (!await Prompts.Present(new Prompt { Symbol = "clock", Title = "Clear all history?", Message = "Every page in this profile’s history is removed, along with recently closed and archived tabs. Your open tabs stay. This can’t be undone.", Confirm = "Clear History", Destructive = true })) return false;
         await App.Core.Try("history.clear", new() { ["profile"] = profile });
         Browser.ClosedTabs.RemoveAll(t => t.ProfileId?.ToString() == profile);
         Browser.ArchivedTabs.RemoveAll(t => t.ProfileId?.ToString() == profile);
@@ -166,7 +166,7 @@ public sealed partial class MainWindow
         if (SelectedPage is not { Core: not null } page) return;
         if (await page.Devtools("Page.captureScreenshot", """{"format":"png","captureBeyondViewport":true}""") is not { } answer || JsonNode.Parse(answer)?["data"]?.GetValue<string>() is not { } data)
         {
-            Toast("exclamationmark.triangle.fill", "This page can’t be captured");
+            Toast("exclamationmark.triangle", "This page can’t be captured");
             return;
         }
         var name = string.Concat($"{page.Tab.DisplayTitle} {DateTime.Now:yyyy-MM-dd HH.mm}".Split(Path.GetInvalidFileNameChars()));
@@ -266,7 +266,7 @@ public sealed partial class MainWindow
         var isAllowed = App.Settings.Current.Privacy.AllowsAds(host);
         App.Settings.Update(s => { if (isAllowed) s.Privacy.AdBlockAllowlist.RemoveAll(h => host == h || host.EndsWith("." + h)); else s.Privacy.AdBlockAllowlist.Add(site); });
         if (tab.Page is Page page) { await App.Blocker.Prepare(page); page.Reload(); }
-        Toast("hand.raised.fill", isAllowed ? $"Blocking ads on {site}" : $"Ads allowed on {site}");
+        Toast("hand.raised", isAllowed ? $"Blocking ads on {site}" : $"Ads allowed on {site}");
     }
 
     /// <summary>Everything a profile's sites left: cookies, storage, files.</summary>

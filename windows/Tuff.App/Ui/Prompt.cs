@@ -144,7 +144,7 @@ public sealed partial class PromptHost : Grid
             var yellow = new Rgb(255, 204, 0);
             column.Children.Add(new Border
             {
-                Child = Views.Columns("26,*", new Icon("exclamationmark.triangle.fill", 14, _theme.Fixed(yellow)) { HorizontalAlignment = HorizontalAlignment.Left }, Views.Text(p.Note, 12, _theme.Ink(0.85), wrap: true)),
+                Child = Views.Columns("26,*", new Icon("exclamationmark.triangle", 14, _theme.Fixed(yellow)) { HorizontalAlignment = HorizontalAlignment.Left }, Views.Text(p.Note, 12, _theme.Ink(0.85), wrap: true)),
                 Padding = new Thickness(12), CornerRadius = new CornerRadius(11), Background = _theme.Fixed(yellow, 0.12), BorderBrush = _theme.Fixed(yellow, 0.28), BorderThickness = new Thickness(1),
             });
         }

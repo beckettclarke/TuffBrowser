@@ -27,7 +27,7 @@ public sealed class ExtensionPopup
         catch (Exception e)
         {
             Log.Write($"Extensions: {record.Name}’s button: {e.Message}");
-            window.Toast("exclamationmark.triangle.fill", $"{record.Name} didn’t open");
+            window.Toast("exclamationmark.triangle", $"{record.Name} didn’t open");
         }
     }
 

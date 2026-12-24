@@ -139,7 +139,7 @@ public sealed partial class TabStrip : Grid
             if (item["separator"] is not null) { _bookmarks.Children.Add(new Border { Width = 1, Height = 16, Background = _theme.Ink(0.15), Margin = new Thickness(4, 0, 4, 0) }); continue; }
             var children = item["children"] as JsonArray;
             var url = Text("url");
-            FrameworkElement icon = new Icon("folder.fill", 14, _theme.Ink(0.6));
+            FrameworkElement icon = new Icon("folder", 14, _theme.Ink(0.6));
             if (children is null) { var site = new SiteIcon(_theme, 14); site.Show(Favicons.AddressForHost(url), url); icon = site; }
             var title = Views.Text(Text("title"), 12, _theme.Ink(0.85));
             title.MaxWidth = 150;
@@ -166,7 +166,7 @@ public sealed partial class TabStrip : Grid
         {
             string Text(string key) => item[key] is JsonValue v && v.TryGetValue<string>(out var s) ? s : "";
             if (item["separator"] is not null) menu.Line();
-            else if (item["children"] is JsonArray children) menu.Sub(Text("title"), "folder.fill", sub => Fill(sub, children));
+            else if (item["children"] is JsonArray children) menu.Sub(Text("title"), "folder", sub => Fill(sub, children));
             else menu.Item(Text("title"), "globe", () => _browser.NewTab(Text("url")));
         }
         if (menu.IsEmpty) menu.Item("Empty", null, () => { }, enabled: false);

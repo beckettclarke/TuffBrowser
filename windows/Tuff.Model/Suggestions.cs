@@ -105,7 +105,7 @@ public static class SuggestionMixer
         var symbol = kind switch
         {
             SuggestionKind.Go => "arrow.up.right", SuggestionKind.Search => "magnifyingglass", SuggestionKind.Bookmark => "star",
-            SuggestionKind.Copy => "equal.circle.fill", _ => "clock",
+            SuggestionKind.Copy => "equal.circle", _ => "clock",
         };
         return new(kind, Text(item["id"]) ?? "", Text(item["title"]) ?? "", Text(item["subtitle"]) ?? "", symbol) { Url = Text(item["url"]), Value = Text(item["value"]) };
     }

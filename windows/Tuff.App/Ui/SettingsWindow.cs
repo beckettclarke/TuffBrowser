@@ -15,9 +15,9 @@ public sealed partial class SettingsWindow : Window
     private static SettingsWindow? s_open;
     private static readonly (string Id, string Title, string Symbol)[] s_sections =
     [
-        ("general", "General", "gearshape.fill"), ("theme", "Appearance", "paintbrush.fill"), ("tabs", "Tabs", "square.on.square"), ("spaces", "Spaces & Profiles", "square.stack.3d.up"),
-        ("search", "Search", "magnifyingglass"), ("privacy", "Privacy", "hand.raised.fill"), ("passwords", "Passwords", "key.fill"), ("autofill", "Addresses & Cards", "creditcard.fill"), ("extensions", "Extensions", "puzzlepiece.extension.fill"), ("websites", "Websites", "globe"), ("downloads", "Downloads", "arrow.down.circle.fill"),
-        ("import", "Import", "square.and.arrow.down.on.square"), ("sync", "Sync", "arrow.triangle.2.circlepath"), ("shortcuts", "Shortcuts", "keyboard"), ("advanced", "Advanced", "slider.horizontal.3"), ("about", "About", "info.circle.fill"),
+        ("general", "General", "gearshape"), ("theme", "Appearance", "paintbrush"), ("tabs", "Tabs", "square.on.square"), ("spaces", "Spaces & Profiles", "square.stack.3d.up"),
+        ("search", "Search", "magnifyingglass"), ("privacy", "Privacy", "hand.raised"), ("passwords", "Passwords", "key"), ("autofill", "Addresses & Cards", "creditcard"), ("extensions", "Extensions", "puzzlepiece.extension"), ("websites", "Websites", "globe"), ("downloads", "Downloads", "arrow.down.circle"),
+        ("import", "Import", "square.and.arrow.down.on.square"), ("sync", "Sync", "arrow.triangle.2.circlepath"), ("shortcuts", "Shortcuts", "keyboard"), ("advanced", "Advanced", "slider.horizontal.3"), ("about", "About", "info.circle"),
     ];
 
     private readonly Theme _theme = new();
@@ -245,13 +245,13 @@ public sealed partial class SettingsWindow : Window
             {
                 if (window is null) return;
                 window.BringForward();
-                var result = await window.Prompts.Ask(new Prompt { Symbol = "person.fill", Title = "Rename profile", Confirm = "Rename", Fields = [new("Name", profile.Name)] });
+                var result = await window.Prompts.Ask(new Prompt { Symbol = "person", Title = "Rename profile", Confirm = "Rename", Fields = [new("Name", profile.Name)] });
                 if (result.Confirmed && result.Fields[0].Trim().Length > 0) { profile.Name = result.Fields[0].Trim(); browser.Edited(); Show("spaces"); }
             }), profile == browser.Profiles[0] ? new Border() : Button("Delete…", async () =>
             {
                 if (window is null) return;
                 window.BringForward();
-                if (!await window.Prompts.Present(new Prompt { Symbol = "person.fill", Title = $"Delete “{profile.Name}”?", Message = "Its sign-ins, history and favourites are deleted. Its spaces move to your first profile.", Confirm = "Delete", Destructive = true })) return;
+                if (!await window.Prompts.Present(new Prompt { Symbol = "person", Title = $"Delete “{profile.Name}”?", Message = "Its sign-ins, history and favourites are deleted. Its spaces move to your first profile.", Confirm = "Delete", Destructive = true })) return;
                 await App.Core.Try("history.clear", new() { ["profile"] = profile.Id.ToString() });
                 App.Core.Tell("sidebar.profileDeleted", new() { ["id"] = profile.Id.ToString() });
                 await window.DeleteProfileData(profile);
@@ -337,7 +337,7 @@ public sealed partial class SettingsWindow : Window
                     {
                         if (await Reveal(login) is not { } secret) return;
                         PageMenu.Copy(secret["password"]!.GetValue<string>(), isSecret: true);
-                        App.ActiveWindow?.Toast("key.fill", "Password copied");
+                        App.ActiveWindow?.Toast("key", "Password copied");
                     }), Button("Edit…", () => _ = EditPassword(login)))));
             }
             if (shown.Count == 0) list.Children.Add(Row(logins.Count == 0 ? "No saved passwords" : "Nothing matches", logins.Count == 0 ? "Sign in to a site and Tuff offers to save it." : null, new Border()));
@@ -356,13 +356,13 @@ public sealed partial class SettingsWindow : Window
         if (login is not null && secret is null) return;
         var result = await _prompts.Ask(new Prompt
         {
-            Symbol = "key.fill", Title = login is null ? "Add password" : Said(login, "host"), Confirm = "Save", Alternate = login is null ? null : "Delete",
+            Symbol = "key", Title = login is null ? "Add password" : Said(login, "host"), Confirm = "Save", Alternate = login is null ? null : "Delete",
             Fields = [.. login is null ? [new Prompt.Field("example.com")] : Array.Empty<Prompt.Field>(), new("Username", login is null ? "" : Said(login, "username")), new("Password", secret is null ? "" : Said(secret, "password"), Secure: true),
                 new("One-time code key (optional)", secret is null ? "" : Said(secret, "totp"))],
         });
         if (result.Alternate)
         {
-            if (await _prompts.Present(new Prompt { Symbol = "key.fill", Title = $"Delete the password for {Said(login!, "host")}?", Message = "It’s also deleted from your other devices if passwords sync.", Confirm = "Delete", Destructive = true }))
+            if (await _prompts.Present(new Prompt { Symbol = "key", Title = $"Delete the password for {Said(login!, "host")}?", Message = "It’s also deleted from your other devices if passwords sync.", Confirm = "Delete", Destructive = true }))
                 await App.Core.Try("passwords.remove", new() { ["id"] = Said(login!, "id") });
         }
         else if (result.Confirmed)
@@ -386,7 +386,7 @@ public sealed partial class SettingsWindow : Window
 
     private async Task ExportPasswords()
     {
-        if (!await _prompts.Present(new Prompt { Symbol = "key.fill", Title = "Export every password?", Message = "Anyone who opens the file can read them.", Confirm = "Export", Destructive = true })) return;
+        if (!await _prompts.Present(new Prompt { Symbol = "key", Title = "Export every password?", Message = "Anyone who opens the file can read them.", Confirm = "Export", Destructive = true })) return;
         if (!await OwnerCheck.Pass(WinRT.Interop.WindowNative.GetWindowHandle(this), "Export your passwords", always: true)) return;
         if (await Pickers.Save(this, "Passwords.csv") is not { } file || await App.Core.Try("passwords.exportCSV") is not { } text) return;
         await File.WriteAllTextAsync(file, text.GetValue<string>());

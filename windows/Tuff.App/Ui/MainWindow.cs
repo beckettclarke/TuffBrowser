@@ -482,7 +482,7 @@ public sealed partial class MainWindow : Window
         // Downloads stop with the window they were started in.
         var count = App.Downloads.Items.Count(i => i.State == DownloadState.Running && (isQuitting || i.Page?.Window == this));
         var (doing, does) = isQuitting ? ("Quit", "Quitting") : ("Close", "Closing this window");
-        if (count > 0) return new Prompt { Symbol = "arrow.down.circle.fill", Title = $"{doing} while downloading?", Message = count == 1 ? $"A download is still going. {does} stops it." : $"{count} downloads are still going. {does} stops them.", Confirm = doing, Destructive = true };
+        if (count > 0) return new Prompt { Symbol = "arrow.down.circle", Title = $"{doing} while downloading?", Message = count == 1 ? $"A download is still going. {does} stops it." : $"{count} downloads are still going. {does} stops them.", Confirm = doing, Destructive = true };
         if (!isQuitting || !App.Settings.Current.Behavior.ConfirmQuit) return null;
         return new Prompt { Symbol = "power", Title = "Quit Tuff?", Message = App.Settings.Current.General.RestoreSession ? "Your tabs come back next time." : "Your open tabs will close.", Confirm = "Quit" };
     }

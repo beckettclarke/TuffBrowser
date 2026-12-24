@@ -86,7 +86,7 @@ public sealed class Downloads
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
             e.Cancel = true;
-            page.Window.Toast("exclamationmark.triangle.fill", $"Couldn’t save the file: {error.Message}");
+            page.Window.Toast("exclamationmark.triangle", $"Couldn’t save the file: {error.Message}");
         }
         finally { deferral.Complete(); }
         // A tab opened only for this download has nothing to show.

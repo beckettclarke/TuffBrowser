@@ -36,12 +36,12 @@ public sealed partial class SettingsWindow
     {
         var result = await _prompts.Ask(new Prompt
         {
-            Symbol = "house.fill", Title = address is null ? "Add address" : Said(address, "title"), Confirm = "Save", Alternate = address is null ? null : "Delete",
+            Symbol = "house", Title = address is null ? "Add address" : Said(address, "title"), Confirm = "Save", Alternate = address is null ? null : "Delete",
             Fields = [.. s_addressFields.Select(f => new Prompt.Field(f.Label, address is null ? "" : Said(address, f.Key)))],
         });
         if (result.Alternate)
         {
-            if (await _prompts.Present(new Prompt { Symbol = "house.fill", Title = $"Delete “{Said(address!, "title")}”?", Message = "Tuff won’t offer it any more.", Confirm = "Delete", Destructive = true }))
+            if (await _prompts.Present(new Prompt { Symbol = "house", Title = $"Delete “{Said(address!, "title")}”?", Message = "Tuff won’t offer it any more.", Confirm = "Delete", Destructive = true }))
                 await App.Core.Try("contacts.remove", new() { ["id"] = Said(address!, "id") });
         }
         else if (result.Confirmed)
@@ -68,12 +68,12 @@ public sealed partial class SettingsWindow
         {
             var result = await _prompts.Ask(new Prompt
             {
-                Symbol = "creditcard.fill", Title = card is null ? "Add card" : Said(card, "label"), Message = wrong, Confirm = "Save", Alternate = card is null ? null : "Delete",
+                Symbol = "creditcard", Title = card is null ? "Add card" : Said(card, "label"), Message = wrong, Confirm = "Save", Alternate = card is null ? null : "Delete",
                 Fields = [new("Card number", now[0]), new("Expiry date (MM/YY)", now[1]), new("Name on card", now[2]), new("Nickname (optional)", now[3])],
             });
             if (result.Alternate)
             {
-                if (await _prompts.Present(new Prompt { Symbol = "creditcard.fill", Title = $"Delete {Said(card!, "label")}?", Message = "Tuff won’t offer it any more.", Confirm = "Delete", Destructive = true }))
+                if (await _prompts.Present(new Prompt { Symbol = "creditcard", Title = $"Delete {Said(card!, "label")}?", Message = "Tuff won’t offer it any more.", Confirm = "Delete", Destructive = true }))
                     await App.Core.Try("cards.remove", new() { ["id"] = Said(card!, "id") });
                 break;
             }
