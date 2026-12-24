@@ -48,7 +48,7 @@ repo's GitHub Releases once a day (Settings → About); a build that wasn't inst
 | `scripts` | `installer.ps1` packs the installer; `pages.py` and `icons.py` make files the app includes; `try.ps1` runs a Debug build with a debug script |
 
 On a Mac: `dotnet build -p:TypeCheck=true windows/Tuff.App` finds compile errors without Windows, `dotnet test windows/Tuff.Tests`
-runs the model's tests, and `cd core && swift test` the core's.
+runs the model's tests, and `cd core && TUFF_PUBLIC_SUFFIXES="$PWD/../shared/Resources/public_suffix_list.dat" swift test` the core's.
 
 ## Telling it what to do
 
