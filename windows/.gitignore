@@ -4,3 +4,4 @@ artifacts/
 .vs/
 *.user
 dist/
+Tuff.App/Pages/viewers/pdfjs/

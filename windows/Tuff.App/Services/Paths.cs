@@ -15,6 +15,8 @@ public static class Paths
     public static string Cache { get; } = Make(s_override is { } dir ? Path.Combine(dir, "Cache") : Path.Combine(Local, "Cache"));
     /// <summary>WebView2's profiles: cookies, site storage, extensions.</summary>
     public static string Browser { get; } = Path.Combine(Data, "Browser");
+    /// <summary>Copies made to open in another app. Emptied whenever Tuff starts.</summary>
+    public static string Opened { get; } = Path.Combine(Cache, "Opened");
     public static string Log { get; } = Path.Combine(Cache, "tuff.log");
     public static string Beside(string file) => Path.Combine(AppContext.BaseDirectory, file);
 

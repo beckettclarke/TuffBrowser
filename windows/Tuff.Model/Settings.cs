@@ -173,6 +173,11 @@ public sealed record ViewerSettings
 {
     public bool ImageInfo { get; set; }
     public bool TransparencyGrid { get; set; }
+    public bool PdfSidebar { get; set; }
+    /// <summary>Highlight, Underline or StrikeOut, as PDFs call them.</summary>
+    public string MarkupStyle { get; set; } = "Highlight";
+    /// <summary>yellow, green, blue, pink or purple.</summary>
+    public string MarkupColor { get; set; } = "yellow";
 }
 
 public sealed record AppSettings

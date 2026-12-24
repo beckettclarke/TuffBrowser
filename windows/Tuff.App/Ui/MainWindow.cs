@@ -105,6 +105,7 @@ public sealed partial class MainWindow : Window
         Browser.Changed += Refresh;
         Browser.SelectionChanged += Selected;
         Browser.Released += tab => Release(tab);
+        Browser.MayClose = MayClose;
         Activated += (_, e) =>
         {
             if (e.WindowActivationState == WindowActivationState.Deactivated) return;
@@ -491,7 +492,7 @@ public sealed partial class MainWindow : Window
     /// <summary>The window's own close button. `Close()` doesn't come by here, so the commands use `AskToClose`.</summary>
     private void Closing(AppWindow sender, AppWindowClosingEventArgs e)
     {
-        if (_mayClose || Question(App.Windows.Count == 1) is null) return;
+        if (_mayClose || Question(App.Windows.Count == 1) is null && !HasUnsaved(false)) return;
         e.Cancel = true;
         _ = AskToClose("its close button");
     }
@@ -499,10 +500,34 @@ public sealed partial class MainWindow : Window
     /// <summary>Closes this window, or all of them, once the user has agreed to what that stops.</summary>
     public async Task AskToClose(string why, bool quit = false)
     {
+        if (!await KeepChanges(quit)) return;
         if (Question(quit || App.Windows.Count == 1) is { } question && (Prompts.Current is not null || !await Prompts.Present(question))) return;
         if (quit) { App.CloseEverything(why); return; }
         Log.Write($"Closing a window: {why}");
         CloseNow();
+    }
+
+    /// <summary>PDFs with changes nobody saved, here or in every window.</summary>
+    private IEnumerable<Page> Unsaved(bool everywhere) => App.Windows.Where(w => everywhere || w == this).SelectMany(w => w.Browser.AllTabs.Select(t => t.Page as Page).Append(w.Peeked)).OfType<Page>().Where(p => p.Viewer.Unsaved is not null);
+    private bool HasUnsaved(bool everywhere) => Unsaved(everywhere).Any();
+
+    private async Task<bool> KeepChanges(bool isQuitting)
+    {
+        foreach (var page in Unsaved(isQuitting).ToList())
+        {
+            page.Window.Browser.Select(page.Tab);
+            if (!await page.Viewer.MayGo(isQuitting || App.Windows.Count == 1 ? "quit" : "close the window")) return false;
+        }
+        return true;
+    }
+
+    /// <summary>`Browser` asks before it closes a tab.</summary>
+    private bool MayClose(Tab tab)
+    {
+        if (tab.Page is not Page { Viewer.Unsaved: not null } page) return true;
+        _ = Ask();
+        return false;
+        async Task Ask() { if (await page.Viewer.MayGo("close the tab")) Browser.Close(tab); }
     }
 
     public void CloseNow() { _mayClose = true; Close(); }

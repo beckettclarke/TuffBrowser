@@ -31,7 +31,7 @@ function Check($what) { if ($LASTEXITCODE -ne 0) { throw "$what failed." } }
 # The core reaches the shared Swift code through links. Git writes them as small text files unless it may make links
 # (Developer Mode and core.symlinks), so those become folder junctions, which need no permission, and Git is told not to mind.
 foreach ($link in @(@("core\Sources\Tuff\Shared", "shared\TuffKit"), @("core\Sources\Tuff\TorrentEngine", "desktop\TuffBrowser\Downloads\Engine"),
-    @("core\Sources\Tuff\Import", "desktop\TuffBrowser\Import"))) {
+    @("core\Sources\Tuff\Import", "desktop\TuffBrowser\Import"), @("core\Sources\Tuff\Viewers", "desktop\TuffBrowser\Web\Viewers"))) {
     $path = Join-Path $root $link[0]
     if (Test-Path $path -PathType Leaf) {
         Remove-Item $path -Force
@@ -81,6 +81,8 @@ if (-not $NoCore -and (-not $SkipCore -or -not (Test-Path "$core\tuff-core.exe")
         if (-not (Test-Path "$core\$name") -and (Test-Path "$env:SystemRoot\System32\$name")) { Copy-Item "$env:SystemRoot\System32\$name" $core }
     }
 }
+
+& (Join-Path $windows "scripts\pdfjs.ps1")
 
 Write-Host "Building the app..."
 Get-Process Tuff, tuff-core -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$out\*" } | Stop-Process -Force

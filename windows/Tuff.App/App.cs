@@ -77,6 +77,11 @@ public sealed partial class App : Application, IXamlMetadataProvider
         // Web views fill themselves with this until a page draws, which has to let what's behind the window through (`PageCard.Wait`).
         Resources["SolidBackgroundFillColorBase"] = Microsoft.UI.Colors.Transparent;
 
+        _ = Task.Run(() =>
+        {
+            try { if (Directory.Exists(Paths.Opened)) Directory.Delete(Paths.Opened, recursive: true); }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { Log.Write($"Copies opened in other apps: {e.Message}"); }  // One is still open there.
+        });
         Core = new CoreClient(Environment.GetEnvironmentVariable("TUFF_CORE") ?? Paths.Beside(@"core\tuff-core.exe"), Paths.Data, Paths.Cache, OnUi);
         Core.Log += line => Log.Write("core: " + line);
         Core.Event += CoreSays;

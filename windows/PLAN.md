@@ -50,7 +50,7 @@ First run on a real PC (Windows 11 x64, WebView2 159) on 23 December 2026.
 | 3. Window | Cards, side by side and rounded pages draw right. Scrolling at 120 Hz, IME, drag and drop and touch are untried |
 | 4. Sites | YouTube plays. Google's sign-in page opens, but nobody has signed in. Widevine **and** PlayReady are both offered. The rest are untried |
 
-Not there yet: torrents, the PDF and image viewers, translation, speech, web apps, Peek, backup, an installer and updates.
+Not there yet: torrents, translation, speech and web apps. `MAC-DIFFERENCES.md` has the whole list.
 
 ## Phase 0: four tests before committing
 
@@ -156,8 +156,8 @@ Tuff.exe  (C#, WinUI 3)          windows, tabs, menus, settings, viewers
 | History, Bookmarks, Downloads pages | Same web code | Same |
 | Site settings, permissions, zoom, find, printing | WebView2 APIs | Rebuilt |
 | Picture in picture, media player card | Same page scripts | Same |
-| PDF viewer, markup, notes, signatures | A viewer on PDFium | Rebuilt |
-| Image viewer, image conversion, screenshots and editor | Win2D and Windows' image codecs | Rebuilt |
+| PDF viewer, markup, notes, signatures | pdf.js shows them, pdf-lib writes the changes into the file (both fetched and checked by `scripts/pdfjs.ps1`). Not PDFium: that needs its own native build and drawing code, for the same result | Rebuilt |
+| Image viewer, image conversion, screenshots and editor | Pages of the app's own (`Pages/viewers`), drawn by the browser itself; Windows' codecs for GIF and its text recognition | Rebuilt |
 | Office documents | macOS draws them with Quick Look. Windows has no equal without Office: open in the default app | Differs |
 | Translate | On device with Mozilla's Bergamot models in place of Apple's; Google's still optional | Rebuilt |
 | Speech to text | Windows speech recognition, with the same microphone order | Rebuilt |

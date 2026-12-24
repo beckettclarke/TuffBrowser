@@ -26,6 +26,7 @@ from there; nothing is installed. Its data is in `%LOCALAPPDATA%\Tuff`.
 
 - `build.ps1 -SkipCore -Run` builds only the C# part.
 - `build.ps1 -Debug -Run` makes a Debug build. It keeps its data apart, in `%LOCALAPPDATA%\Tuff (Debug)`.
+- The first build fetches pdf.js and pdf-lib for the PDF viewer (`scripts/pdfjs.ps1`), so it needs the internet.
 - `build.ps1 -Test` runs the tests.
 
 When something goes wrong, look in `%LOCALAPPDATA%\Tuff\Cache\tuff.log` (Settings → Advanced has a button for it).

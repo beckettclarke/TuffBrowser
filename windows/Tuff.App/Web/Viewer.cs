@@ -5,18 +5,17 @@ using Tuff.Model;
 
 namespace Tuff;
 
-/// <summary>Files in Tuff's own pages: Markdown, JSON and text as on the Mac (its Web/Viewers, which tuff-core runs), and pictures
-/// (`ViewerPages`). The browser opens the
-/// file as it would; once it has it all, the same address is loaded again with that page as the answer. So the address, the history
+/// <summary>Files in Tuff's own pages: Markdown, JSON and text as on the Mac (its Web/Viewers, which tuff-core runs), pictures and PDFs
+/// (`ViewerPages`). The browser opens the file as it would; once it has it all, the same address is loaded again with that page as the answer. So the address, the history
 /// and reloading are the browser's own, and a file from a site isn't asked for twice.</summary>
 public sealed class Viewer(Page page)
 {
-    private static readonly string[] s_endings = [".md", ".markdown", ".mdown", ".mkd", ".mkdn", ".mdwn", ".json", ".geojson", ".webmanifest", ".txt", ".text", ".log"];
+    private static readonly string[] s_endings = [".md", ".markdown", ".mdown", ".mkd", ".mkdn", ".mdwn", ".json", ".geojson", ".webmanifest", ".txt", ".text", ".log", ".pdf"];
     private static readonly string[] s_pictures = [".png", ".apng", ".jpg", ".jpeg", ".jpe", ".jfif", ".gif", ".webp", ".avif", ".bmp", ".ico"];
     private string? _answer, _showing;
     private bool _isListening;
 
-    /// <summary>What the page showing was made by (markdown, json, text or image), or null.</summary>
+    /// <summary>What the page showing was made by (markdown, json, text, image or pdf), or null.</summary>
     public string? Kind { get; private set; }
     /// <summary>The plain text isn't worth a look while its page is on the way.</summary>
     public bool IsHidingText { get; private set; }
@@ -36,9 +35,46 @@ public sealed class Viewer(Page page)
     public bool Starting(string url)
     {
         if (_answer is not null) return true;
-        Kind = null;
+        (Kind, Unsaved) = (null, null);
         return IsHidingText = Ending(url) is var ending && (s_endings.Contains(ending) || s_pictures.Contains(ending));
     }
+
+    /// <summary>The name of the PDF that has changes nobody saved.</summary>
+    public string? Unsaved { get; set; }
+    private string? _plain;
+    private TaskCompletionSource<bool>? _saved;
+
+    /// <summary>The user would rather have the browser's own viewer for this one.</summary>
+    public void LeaveAlone() { _plain = page.Core?.Source; Kind = null; _ = page.Devtools("Page.reload"); }
+
+    /// <summary>Before the page goes (`doing`: "close the tab"…): asks about changes not saved. True when it may go.</summary>
+    public async Task<bool> MayGo(string doing)
+    {
+        if (Unsaved is not { } name) return true;
+        if (_saved is not null || page.Window.Prompts.Current is not null) return false;
+        _saved = new();
+        try
+        {
+            var isFile = page.Core?.Source.StartsWith("file", StringComparison.Ordinal) == true;
+            var result = await page.Window.Prompts.Ask(new Prompt
+            {
+                Symbol = "highlighter", Title = $"Save the changes to “{name}”?", Confirm = isFile ? "Save" : "Save a Copy", Alternate = "Don’t Save",
+                Message = (isFile ? "They’re saved into the file." : "A copy with them is saved to your downloads folder.") + $" If you don’t save, they’re lost when you {doing}.",
+            });
+            if (!result.Confirmed && !result.Alternate) return false;
+            if (result.Confirmed && !result.Alternate)
+            {
+                _ = page.Run("window.tuffSave?.(0)");
+                if (!await _saved.Task) return false;
+            }
+            Unsaved = null;
+            await page.Run("window.tuffForget?.()");
+            return true;
+        }
+        finally { _saved = null; }
+    }
+
+    public void Saved(bool worked) => _saved?.TrySetResult(worked);
 
     public void Finished() => IsHidingText = _answer is not null;
 
@@ -49,14 +85,15 @@ public sealed class Viewer(Page page)
     /// <summary>The browser shows a file, all of it.</summary>
     public async Task Show(string type)
     {
-        if (page.Core is not { } core || core.Source is not { } url || _answer is not null || _isMaking) return;
+        if (page.Core is not { } core || core.Source is not { } url || _answer is not null || _isMaking || url == _plain) return;
         IsHidingText = _isMaking = true;
         try
         {
-            if (type.StartsWith("image/", StringComparison.Ordinal))
+            if (type.StartsWith("image/", StringComparison.Ordinal) || type == "application/pdf")
             {
-                if (await ViewerPages.Html(page, "image", url, type) is not { } picture || core.Source != url || page.Core is null) return;
-                await Serve(core, url, "image", picture);
+                var viewer = type == "application/pdf" ? "pdf" : "image";
+                if (await ViewerPages.Html(page, viewer, url, type) is not { } picture || core.Source != url || page.Core is null) return;
+                await Serve(core, url, viewer, picture);
                 return;
             }
             if (await page.Run("(document.querySelector('pre') ?? document.body)?.textContent") is not JsonValue text || core.Source != url) return;
@@ -88,14 +125,19 @@ public sealed class Viewer(Page page)
     /// <summary>Whether Ctrl+plus and the like are the viewer's own.</summary>
     public bool Zoom(int way)
     {
-        if (Kind is not "image") return false;
+        if (Kind is not ("image" or "pdf")) return false;
         _ = page.Run($"window.tuffZoom?.({way})");
         return true;
     }
 
+    /// <summary>Finding and printing, which a PDF does itself. `way`: 0 to open the bar, 1 or -1 for the next or previous.</summary>
+    public bool Find(int way) { if (Kind is not "pdf") return false; _ = page.Run($"window.tuffFind?.({way})"); page.View.Focus(Microsoft.UI.Xaml.FocusState.Programmatic); return true; }
+    public bool Print() { if (Kind is not "pdf") return false; _ = page.Run("window.tuffPrint?.(), 0"); return true; }
+    public bool Save() { if (Kind is not "pdf") return false; _ = page.Run("window.pdfTest?.download(), 0"); return true; }
+
     public async Task Hear(JsonObject message)
     {
-        if (Kind is not "image") return;
+        if (Kind is not ("image" or "pdf")) return;
         try { await ViewerPages.Answer(page, message); }
         catch (Exception e) { Log.Write($"The viewer: {e}"); page.Window.Toast("exclamationmark.triangle", "That didn’t work"); }
     }
@@ -121,7 +163,7 @@ public sealed class Viewer(Page page)
     /// <summary>Reloads a file of this PC in its page, which keeps its place. False when that isn't what's showing.</summary>
     public async Task<bool> Update()
     {
-        if (Kind is null or "image" || page.Core is not { } core || core.Source != _showing || !Uri.TryCreate(core.Source, UriKind.Absolute, out var uri) || !uri.IsFile) return false;
+        if (Kind is null or "image" or "pdf" || page.Core is not { } core || core.Source != _showing || !Uri.TryCreate(core.Source, UriKind.Absolute, out var uri) || !uri.IsFile) return false;
         try
         {
             var text = await File.ReadAllTextAsync(uri.LocalPath);

@@ -138,11 +138,14 @@ public sealed class Browser
         SelectionChanged?.Invoke(previous);
     }
 
+    /// <summary>Says whether a tab may close now. When it says no, it closes the tab itself once the user has agreed.</summary>
+    public Func<Tab, bool>? MayClose { get; set; }
+
     /// <summary>Closes a tab. A pinned tab or favourite stays, asleep, back at its home page; closing one that's already
     /// asleep does nothing.</summary>
     public void Close(Tab tab, bool record = true)
     {
-        if (SectionOf(tab) is not { } section) return;
+        if (SectionOf(tab) is not { } section || MayClose?.Invoke(tab) == false) return;
         var wasSelected = SelectedTab == tab;
         _marked.Remove(tab);
         foreach (var space in Spaces.Where(s => s.SelectedId == tab.Id))

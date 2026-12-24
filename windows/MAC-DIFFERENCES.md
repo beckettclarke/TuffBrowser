@@ -12,14 +12,14 @@ Written 24 December 2026 from reading both apps' code, and since then the runnin
 ### Pages and viewers
 
 - [x] Peek (previewing a link without opening it): Shift+click or "Open Link in Peek"
-- [ ] PDF viewer: markup, notes, signatures, forms, presentation mode
+- [x] PDF viewer: markup, notes, signatures, forms, presentation mode (on pdf.js and pdf-lib; changes are written into the PDF, protected ones stay protected)
 - [x] Image viewer, with everything the Mac's has. HEIC, TIFF and JPEG XL pictures download instead: Chromium doesn't show them.
 - [ ] Saving any page's image as WebP, PNG or JPEG from its right-click menu
 - [x] Markdown, JSON and text viewers: the Mac's own pages, also for files on websites. An Office document opens in the app Windows has for it (PLAN.md).
 - [ ] Translation inside the page or on the device. Windows only opens Google Translate in a new tab.
 - [ ] Page summary and "ask about this page". The button is there but disabled.
 - [ ] Speech to text
-- [x] Screenshot editor. Windows takes the same three kinds of screenshot, but only copies and saves them.
+- [x] Screenshot editor, also for marking up a picture from the image viewer
 
 ### Downloads
 
@@ -231,6 +231,7 @@ Changes to `shared/`, `core/` or `desktop/` that Windows can't build for the Mac
 - Dragging tabs with a real mouse, between two windows and from Explorer (the tests call the same code with made-up points); stopping the camera and microphone from the tab menu.
 - Switching spaces with two fingers on a real touchpad (tested with made-up wheel steps), and clicking the items of the taskbar’s list (the list itself was written and read back).
 - Peek: opening it with a real Shift+click on a link (the card, its keys and buttons were tried).
+- PDF viewer: marking text by dragging, drawing a signature with a pen, printing on real paper, Export Pages' save dialog, a PDF signed with a certificate.
 
 ## Needs the user
 

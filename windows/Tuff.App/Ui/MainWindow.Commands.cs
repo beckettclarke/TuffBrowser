@@ -49,6 +49,8 @@ public sealed partial class MainWindow
             case "closeWindow": await AskToClose(id); break;
             case "reopenTab": if (browser.ReopenClosedTab() is null) Toast("arrow.uturn.backward", "No closed tabs to reopen"); break;
             case "reopenWindow": if (App.ClosedWindows.FirstOrDefault() is { Open: { } reopen }) reopen(); else Toast("macwindow", "No closed windows to reopen"); break;
+            case "savePage" when page?.Viewer.Save() == true: case "print" when page?.Viewer.Print() == true: break;
+            case "find" or "findNext" or "findPrevious" when page?.Viewer.Find(id == "find" ? 0 : id == "findNext" ? 1 : -1) == true: break;
             case "savePage": if (page?.Core is { } saved) await saved.ShowSaveAsUIAsync(); break;
             case "import": OpenSettings("import"); break;
             case "print": (page?.Card.Reader?.Core ?? page?.Core)?.ShowPrintUI(Microsoft.Web.WebView2.Core.CoreWebView2PrintDialogKind.Browser); break;
