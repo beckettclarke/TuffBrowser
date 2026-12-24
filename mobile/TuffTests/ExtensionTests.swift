@@ -295,6 +295,49 @@ final class ExtensionTests: XCTestCase {
         XCTAssertEqual(answer, "page? yes")
     }
 
+    func testSidePanel() async throws {
+        let id = try await install(["manifest.json": """
+            { "manifest_version": 3, "name": "Paneled", "version": "1.0", "key": "paneled", "permissions": ["sidePanel"], "host_permissions": ["http://127.0.0.1/*"], "action": {},
+              "side_panel": { "default_path": "panel.html" }, "background": { "scripts": ["background.js"] } }
+            """, "background.js": "chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true });",
+            "panel.html": "<!doctype html><title>Panel</title><body><script src=panel.js></script>", "other.html": "<!doctype html><title>Other</title>",
+            "panel.js": """
+            (async () => {
+              const contexts = await chrome.runtime.getContexts({ contextTypes: ['SIDE_PANEL'] });
+              const [tab] = await chrome.tabs.query({ active: true });
+              const bad = await chrome.sidePanel.setOptions({ path: 'https://example.com/' }).catch(() => 'refused');
+              document.title = [contexts.length, (await chrome.sidePanel.getOptions({ tabId: tab.id })).path, bad].join(' ');
+              addEventListener('next', () => chrome.sidePanel.setOptions({ tabId: tab.id, path: 'other.html' }));
+            })().catch((error) => { document.title = String(error); });
+            """])
+        let panel = ExtensionSidePanel.shared
+        let tab = browser.newTab(url: server.url("/page")), second = browser.newTab(url: server.url("/other"))
+        show(second)
+        show(tab)
+        try await wait { self.manager.record(id)?.sidePanel?.openOnActionClick == true }
+        manager.performAction(id: id)
+        XCTAssertEqual(panel.openID, id)
+        try await wait { panel.page?.webView.title == "1 panel.html refused" }
+        // One tab's own.
+        _ = try await panel.page?.webView.evaluateJavaScript("dispatchEvent(new Event('next'))")
+        try await wait { panel.page?.webView.title == "Other" }
+        show(second)
+        try await wait { panel.page?.webView.title == "1 panel.html refused" }
+        manager.performAction(id: id)
+        XCTAssertNil(panel.openID)
+        XCTAssertNil(panel.page)
+        // Settings opens over nothing.
+        show(tab)
+        manager.performAction(id: id)
+        try await wait { panel.page != nil }
+        browser.showsSettings = true
+        XCTAssertNil(panel.page)
+        browser.showsSettings = false
+        manager.performAction(id: id)
+        manager.setEnabled(false, id: id)
+        XCTAssertNil(panel.page)
+    }
+
     /// Messages from a page the extension names in `externally_connectable`.
     func testPagesItNamesTalkToAnExtension() async throws {
         let id = try await install(["manifest.json": """

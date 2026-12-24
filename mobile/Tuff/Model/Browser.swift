@@ -65,8 +65,8 @@ final class Browser {
     var archivedTabs: [ArchivedTab] = []
     /// The tabs closed since launch, the last one last.
     private(set) var closedTabs: [ClosedTab] = []
-    var showsArchive = false
-    var showsSettings = false
+    var showsArchive = false { didSet { if showsArchive { makeRoomForSheet() } } }
+    var showsSettings = false { didSet { if showsSettings { makeRoomForSheet() } } }
     private(set) var showsWelcome = false
     /// The page of Settings that's open, when not the first.
     var settingsPath: [SettingsPage] = []
@@ -75,9 +75,9 @@ final class Browser {
     /// The search panel is to listen as it opens.
     var voiceAsked = false
     /// The tab whose site's information is open.
-    var siteInfoTab: WebTab?
+    var siteInfoTab: WebTab? { didSet { if siteInfoTab != nil { makeRoomForSheet() } } }
     /// The space the editor is open for.
-    var editedSpace: SpaceDraft?
+    var editedSpace: SpaceDraft? { didSet { if editedSpace != nil { makeRoomForSheet() } } }
     /// The showing space's tab.
     private(set) var selectedID: UUID? {
         // The page menu was for the tab that showed: gone, or another took its place (a pop-up).
@@ -1443,6 +1443,9 @@ final class Browser {
     }
 
     /// Opens a page from a list (the history, say), in a new tab, on screen whatever was.
+    /// A sheet can't open over an extension's side panel, which is one itself.
+    private func makeRoomForSheet() { ExtensionSidePanel.shared.close(animated: false) }
+
     func showPage(_ url: URL) { showPage(newTab(url: url, select: false)) }
 
     func showPage(_ tab: WebTab) {

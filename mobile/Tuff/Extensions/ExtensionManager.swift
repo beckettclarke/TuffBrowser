@@ -269,6 +269,7 @@ extension ExtensionManager {
         ExtensionWorkerRecovery.shared.extensionUnloaded(id)
         ExtensionAPIBridge.shared.extensionUnloaded(id)
         if popupExtensionID == id { closePopup() }
+        ExtensionSidePanel.shared.extensionUnloaded(id)
         // They'd go on running the old code.
         for tab in browser?.allTabs ?? [] where tab.url?.host() == id { tab.extensionStopped() }
         try? controller.unload(context)
@@ -527,7 +528,8 @@ extension ExtensionManager {
         return records.compactMap { record in
             guard record.enabled, let context = contexts[record.id], tab?.isPrivate != true || record.allowIncognito == true else { return nil }
             let manifest = context.webExtension.manifest
-            guard ["action", "browser_action", "page_action"].contains(where: { manifest[$0] != nil }) else { return nil }
+            guard ["action", "browser_action", "page_action"].contains(where: { manifest[$0] != nil })
+                    || ExtensionSidePanel.shared.hasPanel(record.id) else { return nil }
             let action = context.action(for: tab?.extensionTab), size = CGSize(width: 24, height: 24)
             let colors = ExtensionBadgeColors.shared.colors(for: record.id, tabID: tab?.id)
             let label = action?.label ?? ""
@@ -546,6 +548,7 @@ extension ExtensionManager {
         guard tab?.isPrivate != true || context.hasAccessToPrivateData else { return }
         gaveAccess(to: context, on: tab)
         trace("performAction \(id)")
+        if ExtensionSidePanel.shared.opensFromButton(id) { return ExtensionSidePanel.shared.toggle(id) }
         context.performAction(for: tab?.extensionTab)
     }
 
@@ -564,6 +567,15 @@ extension ExtensionManager {
             groups = [context.action(for: tab)?.menuItems ?? [], context.menuItems(for: tab)]
         }
         var own: [UIMenuElement] = []
+        let panel = ExtensionSidePanel.shared
+        if panel.hasPanel(id) {
+            let isOpen = panel.openID == id && panel.page != nil
+            own.append(UIAction(title: isOpen ? "Close Side Panel" : "Open Side Panel", image: UIImage(systemName: "sidebar.right")) { [weak self] _ in
+                browser.closePanel()
+                if let self, let context = self.contexts[id] { self.gaveAccess(to: context, on: browser.selectedTab) }
+                panel.toggle(id)
+            })
+        }
         if optionsPage(id: id) != nil {
             own.append(UIAction(title: "Options", image: UIImage(systemName: "slider.horizontal.3")) { [weak self] _ in self?.openOptions(id: id) })
         }
@@ -641,6 +653,7 @@ extension ExtensionManager {
         for tab in old where !newIDs.contains(ObjectIdentifier(tab)) {
             controller.didCloseTab(tab.extensionTab, windowIsClosing: false)
             ExtensionClickAccess.shared.tabClosed(tab.id)
+            ExtensionSidePanel.shared.tabClosed(tab.id)
         }
         let hasPrivate = new.contains(where: \.isPrivate)
         if hasPrivate, !privateWindowIsOpen {
@@ -665,6 +678,7 @@ extension ExtensionManager {
         guard isSeen(browser), let tab = browser.selectedTab else { return }
         controller.didActivateTab(tab.extensionTab, previousActiveTab: old?.extensionTab)
         controller.didFocusWindow(tab.isPrivate ? privateWindow : window)
+        ExtensionSidePanel.shared.selectionChanged()
         revision += 1
     }
 

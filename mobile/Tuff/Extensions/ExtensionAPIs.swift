@@ -11,8 +11,8 @@ final class ExtensionAPIBridge: ExtensionAPISupport {
     /// Answers a call, if that's what the address is. False if it's a page to open.
     @MainActor
     func answer(_ url: URL, context: WKWebExtensionContext, completion: @escaping (Error) -> Void) -> Bool {
-        if url.scheme == "tuff-sidepanel" {
-            completion(NSError(domain: "Tuff.SidePanel", code: 0, userInfo: [NSLocalizedDescriptionKey: #"__tuff_sidepanel__:{"error":"Side panels aren’t available on this device."}"#]))
+        if url.scheme == ExtensionSidePanel.scheme {
+            completion(ExtensionSidePanel.shared.answer(url, context: context))
             return true
         }
         guard url.scheme == Self.scheme else { return false }
@@ -213,6 +213,8 @@ final class ExtensionAPIBridge: ExtensionAPISupport {
         if extensions.popupExtensionID == id, extensions.popup != nil {
             list.append(item("POPUP", "\(id):popup", context.action(for: extensions.window.activeTab?.extensionTab)?.popupWebView?.url))
         }
+        let panel = ExtensionSidePanel.shared
+        if panel.openID == id, let page = panel.page { list.append(item("SIDE_PANEL", "\(id):sidepanel", page.webView.url)) }
         if let url = ExtensionOffscreen.shared.url(id: id) { list.append(item("OFFSCREEN_DOCUMENT", "\(id):offscreen", url)) }
         return list
     }
