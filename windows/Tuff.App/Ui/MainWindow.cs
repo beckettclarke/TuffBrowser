@@ -295,7 +295,9 @@ public sealed partial class MainWindow : Window
         ShowPages();
         Refresh();
         if (App.ActiveWindow == this) App.Shield.Front(this);
-        if (_bar.Visibility != Visibility.Visible) FocusPage();
+        // A page that opened by itself (a link from another program) isn't left under the bar.
+        if (_bar.Visibility == Visibility.Visible && Browser.SelectedTab is { IsBlank: false }) _bar.Close();
+        else if (_bar.Visibility != Visibility.Visible) FocusPage();
     }
 
     private void TitleChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
