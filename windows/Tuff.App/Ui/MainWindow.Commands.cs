@@ -27,8 +27,8 @@ public sealed partial class MainWindow
             case "newSpace": SpaceEditor.Show(this, browser.AddSpace()); break;
             case "newFolder": { var folder = browser.AddFolder(); App.WhenIdle(() => Rename(folder)); break; }
             case "openFile": if (await Pickers.Open(this) is { } file) browser.NewTab(new Uri(file).AbsoluteUri); break;
-            case "closeTab": if (tab is null) Close(); else browser.Close(tab); break;
-            case "closeWindow": Close(); break;
+            case "closeTab": if (tab is null) await AskToClose(); else browser.Close(tab); break;
+            case "closeWindow": await AskToClose(); break;
             case "reopenTab": if (browser.ReopenClosedTab() is null) Toast("arrow.uturn.backward", "No closed tabs to reopen"); break;
             case "savePage": if (page?.Core is { } saved) await saved.ShowSaveAsUIAsync(); break;
             case "import": OpenSettings("import"); break;
@@ -95,7 +95,7 @@ public sealed partial class MainWindow
             case "extensions": OpenSettings("extensions"); break;
             case "about": OpenSettings("about"); break;
             case "taskManager": page?.Core?.OpenTaskManagerWindow(); break;
-            case "quit": foreach (var window in App.Windows.ToList()) window.Close(); break;
+            case "quit": await AskToClose(quit: true); break;
             default: Toast("info.circle", $"{Commands.Get(id).Title.TrimEnd('…')} isn’t in Tuff for Windows yet"); break;
         }
     }

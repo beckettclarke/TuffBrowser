@@ -430,21 +430,33 @@ public sealed partial class MainWindow : Window
 
     private bool _mayClose;
 
-    private async void Closing(AppWindow sender, AppWindowClosingEventArgs e)
+    /// <summary>The window's own close button. `Close()` doesn't come by here, so the commands use `AskToClose`.</summary>
+    private void Closing(AppWindow sender, AppWindowClosingEventArgs e)
     {
-        if (_mayClose) return;
-        var isLast = App.Windows.Count == 1;
-        var downloads = isLast && App.Downloads.IsBusy;
-        if (!downloads && !(isLast && App.Settings.Current.Behavior.ConfirmQuit)) return;
+        if (_mayClose || Question(App.Windows.Count == 1) is null) return;
         e.Cancel = true;
-        if (Prompts.Current is not null) return;
-        var count = App.Downloads.Items.Count(i => i.State == DownloadState.Running);
-        var sure = await Prompts.Present(downloads
-            ? new Prompt { Symbol = "arrow.down.circle.fill", Title = "Quit while downloading?", Message = count == 1 ? "A download is still going. Quitting stops it." : $"{count} downloads are still going. Quitting stops them.", Confirm = "Quit", Destructive = true }
-            : new Prompt { Symbol = "power", Title = "Quit Tuff?", Message = App.Settings.Current.General.RestoreSession ? "Your tabs come back next time." : "Your open tabs will close.", Confirm = "Quit" });
-        if (!sure) return;
-        _mayClose = true;
-        Close();
+        _ = AskToClose();
+    }
+
+    /// <summary>Closes this window, or all of them, once the user has agreed to what that stops.</summary>
+    public async Task AskToClose(bool quit = false)
+    {
+        if (Question(quit || App.Windows.Count == 1) is { } question && (Prompts.Current is not null || !await Prompts.Present(question))) return;
+        foreach (var window in quit ? App.Windows.ToList() : [this])
+        {
+            window._mayClose = true;
+            window.Close();
+        }
+    }
+
+    private Prompt? Question(bool isQuitting)
+    {
+        // Downloads stop with the window they were started in.
+        var count = App.Downloads.Items.Count(i => i.State == DownloadState.Running && (isQuitting || i.Page?.Window == this));
+        var (doing, does) = isQuitting ? ("Quit", "Quitting") : ("Close", "Closing this window");
+        if (count > 0) return new Prompt { Symbol = "arrow.down.circle.fill", Title = $"{doing} while downloading?", Message = count == 1 ? $"A download is still going. {does} stops it." : $"{count} downloads are still going. {does} stops them.", Confirm = doing, Destructive = true };
+        if (!isQuitting || !App.Settings.Current.Behavior.ConfirmQuit) return null;
+        return new Prompt { Symbol = "power", Title = "Quit Tuff?", Message = App.Settings.Current.General.RestoreSession ? "Your tabs come back next time." : "Your open tabs will close.", Confirm = "Quit" };
     }
 
     private void WindowClosed()
@@ -454,7 +466,7 @@ public sealed partial class MainWindow : Window
         App.Downloads.Began -= DownloadBegan;
         Browser.Changed -= Refresh;
         Browser.SelectionChanged -= Selected;
-        foreach (var tab in Browser.AllTabs.ToList()) (tab.Page as Page)?.Close();
+        foreach (var tab in Browser.AllTabs.ToList()) (tab.Page as Page)?.Close(windowToo: true);
         if (App.ActiveWindow == this) App.ActiveWindow = App.Windows.FirstOrDefault();
         if (Browser.IsPrivate && !App.Windows.Any(w => w.Browser.IsPrivate)) App.Downloads.ForgetPrivate();
         if (App.Windows.Count == 0) App.Quit();
