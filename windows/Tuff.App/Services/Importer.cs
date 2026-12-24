@@ -33,7 +33,7 @@ public static class Importer
             {
                 var answer = await prompts.Ask(new Prompt
                 {
-                    Symbol = "lock.fill", Title = wrong ? $"That isn’t {source.Name}’s Primary Password" : $"{source.Name} has a Primary Password",
+                    Symbol = "lock", Title = wrong ? $"That isn’t {source.Name}’s Primary Password" : $"{source.Name} has a Primary Password",
                     Message = wrong ? "Try again, or skip passwords: everything else is imported either way." : "Enter it to import your saved passwords. Tuff uses it only to read them, and doesn’t keep it.",
                     Confirm = "Unlock", Cancel = "Skip Passwords", Fields = [new("Primary Password", Secure: true)],
                 });

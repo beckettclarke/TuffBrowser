@@ -42,9 +42,18 @@ public sealed partial class App : Application, IXamlMetadataProvider
     private static DispatcherQueue s_queue = null!;
     private static SessionKeeper s_session = null!;
 
-    public static void OnUi(Action action) => s_queue.TryEnqueue(() => action());
+    public static void OnUi(Action action) => s_queue.TryEnqueue(() => Do(action));
     /// <summary>After everything that's waiting to be drawn.</summary>
-    public static void WhenIdle(Action action) => s_queue.TryEnqueue(DispatcherQueuePriority.Low, () => action());
+    public static void WhenIdle(Action action) => s_queue.TryEnqueue(DispatcherQueuePriority.Low, () => Do(action));
+
+    private static bool s_isQuitting;
+    /// <summary>What was still waiting when Tuff quits has nothing left to work on, and a mistake then would end it as a crash.</summary>
+    private static void Do(Action action)
+    {
+        if (s_isQuitting) return;
+        try { action(); }
+        catch (Exception e) { Log.Write($"Unhandled: {e}"); }
+    }
 
     protected override void OnLaunched(Microsoft.UI.Xaml.LaunchActivatedEventArgs args)
     {
@@ -87,7 +96,10 @@ public sealed partial class App : Application, IXamlMetadataProvider
         window.OpenAll(Program.Opened);
         if (MainBrowser.AllTabs.All(t => t.IsBlank)) window.Run("newTab");
         Housekeeping.Start();
+        DefaultBrowser.Refresh();
+#if DEBUG
         DebugScript.Start(window);
+#endif
     }
 
     public static MainWindow NewWindow(bool isPrivate = false)
@@ -105,6 +117,7 @@ public sealed partial class App : Application, IXamlMetadataProvider
         }
         var window = new MainWindow(browser);
         window.Activate();
+        if (browser.AllTabs.All(t => t.IsBlank)) window.Run("newTab");
         return window;
     }
 
@@ -119,6 +132,8 @@ public sealed partial class App : Application, IXamlMetadataProvider
     /// <summary>The last window has closed.</summary>
     public static void Quit()
     {
+        Log.Write("Quitting: the last window closed");
+        s_isQuitting = true;
         s_session.Save();
         Core.Tell("host.save");
         Core.Dispose();
@@ -154,8 +169,8 @@ public sealed partial class App : Application, IXamlMetadataProvider
             case "tabs.open": MainBrowser.NewTab(Text("url")); break;
             case "toast": window?.Toast(Text("symbol"), Text("text")); break;
             case "sync.signIn": s_session.OpenSignIn(Text("url"), Text("tab")); break;
-            case "data.damaged": window?.Toast("exclamationmark.triangle.fill", $"Part of {Text("title").ToLowerInvariant()} couldn’t be read. The old file was kept."); break;
-            case "data.saveFailed": window?.Toast("exclamationmark.triangle.fill", $"Couldn’t save {Text("title").ToLowerInvariant()}: {Text("error")}"); break;
+            case "data.damaged": window?.Toast("exclamationmark.triangle", $"Part of {Text("title").ToLowerInvariant()} couldn’t be read. The old file was kept."); break;
+            case "data.saveFailed": window?.Toast("exclamationmark.triangle", $"Couldn’t save {Text("title").ToLowerInvariant()}: {Text("error")}"); break;
         }
     }
 }

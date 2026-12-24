@@ -26,8 +26,7 @@ from there; nothing is installed. Its data is in `%LOCALAPPDATA%\Tuff`.
 
 - `build.ps1 -SkipCore -Run` builds only the C# part.
 - `build.ps1 -Debug -Run` makes a Debug build. It keeps its data apart, in `%LOCALAPPDATA%\Tuff (Debug)`.
-- `build.ps1 -Test` runs the tests. The core's are links to the Mac's, so Windows needs Developer Mode on (Settings → System →
-  For developers) and Git needs `git config core.symlinks true; git checkout -- core`.
+- `build.ps1 -Test` runs the tests.
 
 When something goes wrong, look in `%LOCALAPPDATA%\Tuff\Cache\tuff.log` (Settings → Advanced has a button for it).
 

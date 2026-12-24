@@ -38,10 +38,10 @@ public static class BookmarkActions
         if (window.Browser.SelectedTab is not { } tab || !Addresses.IsWebPage(tab.Url)) return;
         var profile = ProfileId(window);
         if (await App.Core.Try("bookmarks.find", new() { ["profile"] = profile, ["url"] = tab.Url }) is JsonObject known) { await Edit(window, known); return; }
-        var result = await window.Prompts.Ask(new Prompt { Symbol = "star.fill", SymbolColor = new(242, 194, 56), IconUrl = tab.FaviconUrl, Title = "Bookmark this page", Subtitle = Addresses.DisplayHost(tab.Url!), Confirm = "Add", Fields = [new("Name", tab.DisplayTitle)] });
+        var result = await window.Prompts.Ask(new Prompt { Symbol = "star", SymbolColor = new(242, 194, 56), IconUrl = tab.FaviconUrl, Title = "Bookmark this page", Subtitle = Addresses.DisplayHost(tab.Url!), Confirm = "Add", Fields = [new("Name", tab.DisplayTitle)] });
         if (!result.Confirmed) return;
         await App.Core.Try("bookmarks.add", new() { ["profile"] = profile, ["url"] = tab.Url, ["title"] = result.Fields[0] });
-        window.Toast("star.fill", "Bookmarked");
+        window.Toast("star", "Bookmarked");
     }
 
     public static async Task Edit(MainWindow window, JsonObject item)
@@ -49,7 +49,7 @@ public static class BookmarkActions
         var (id, url, isFolder) = (Text(item["id"]), Text(item["url"]), item["children"] is JsonArray);
         var result = await window.Prompts.Ask(new Prompt
         {
-            Symbol = isFolder ? "folder.fill" : "star.fill", Title = isFolder ? "Rename folder" : "Edit bookmark", Confirm = "Save", Alternate = "Delete",
+            Symbol = isFolder ? "folder" : "star", Title = isFolder ? "Rename folder" : "Edit bookmark", Confirm = "Save", Alternate = "Delete",
             Fields = isFolder ? [new("Name", Text(item["title"]))] : [new("Name", Text(item["title"])), new("Address", url)],
         });
         if (result.Alternate) { await Delete(window, id); return; }
@@ -64,7 +64,7 @@ public static class BookmarkActions
         if (Find(await List(window), id) is not { } found) return false;
         var pages = found.Item["children"] is JsonArray ? Pages(found.Item).Count() : 0;
         if (pages > 0 && !await window.Prompts.Present(new Prompt
-            { Symbol = "folder.fill", Title = $"Delete “{Text(found.Item["title"])}”?", Message = pages == 1 ? "The bookmark in it is deleted too." : $"The {pages} bookmarks in it are deleted too.", Confirm = "Delete", Destructive = true })) return false;
+            { Symbol = "folder", Title = $"Delete “{Text(found.Item["title"])}”?", Message = pages == 1 ? "The bookmark in it is deleted too." : $"The {pages} bookmarks in it are deleted too.", Confirm = "Delete", Destructive = true })) return false;
         await App.Core.Ask("bookmarks.remove", new() { ["profile"] = ProfileId(window), ["id"] = id });
         s_deleted.Add(((JsonObject)found.Item.DeepClone(), found.Folder, found.Index, ProfileId(window)));
         if (s_deleted.Count > 20) s_deleted.RemoveAt(0);

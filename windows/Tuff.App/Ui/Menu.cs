@@ -35,7 +35,9 @@ public sealed class Menu
     public bool IsEmpty => _items.Count == 0;
     public event Action? Closed;
 
+    /// <summary>Menus are drawn in outlines, also what's filled elsewhere (a space's icon).</summary>
     private static PathIcon? Picture(string? symbol) =>
+        symbol is not null && IconData.All.TryGetValue(symbol.Replace(".fill", ""), out var outline) ? new PathIcon { Data = (Geometry)XamlBindingHelper.ConvertValue(typeof(Geometry), outline.Path) } :
         symbol is not null && IconData.All.TryGetValue(symbol, out var icon) ? new PathIcon { Data = (Geometry)XamlBindingHelper.ConvertValue(typeof(Geometry), icon.Path) } : null;
 
     public Menu Item(string title, string? symbol, Action run, string? keys = null, bool enabled = true, bool ticked = false, Rgb? color = null, ImageSource? image = null)

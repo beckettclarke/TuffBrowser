@@ -15,9 +15,9 @@ public sealed partial class SettingsWindow : Window
     private static SettingsWindow? s_open;
     private static readonly (string Id, string Title, string Symbol)[] s_sections =
     [
-        ("general", "General", "gearshape.fill"), ("theme", "Appearance", "paintbrush.fill"), ("tabs", "Tabs", "square.on.square"), ("spaces", "Spaces & Profiles", "square.stack.3d.up"),
-        ("search", "Search", "magnifyingglass"), ("privacy", "Privacy", "hand.raised.fill"), ("passwords", "Passwords", "key.fill"), ("autofill", "Addresses & Cards", "creditcard.fill"), ("extensions", "Extensions", "puzzlepiece.extension.fill"), ("websites", "Websites", "globe"), ("downloads", "Downloads", "arrow.down.circle.fill"),
-        ("import", "Import", "square.and.arrow.down.on.square"), ("sync", "Sync", "arrow.triangle.2.circlepath"), ("shortcuts", "Shortcuts", "keyboard"), ("advanced", "Advanced", "slider.horizontal.3"), ("about", "About", "info.circle.fill"),
+        ("general", "General", "gearshape"), ("theme", "Appearance", "paintbrush"), ("tabs", "Tabs", "square.on.square"), ("spaces", "Spaces & Profiles", "square.stack.3d.up"),
+        ("search", "Search", "magnifyingglass"), ("privacy", "Privacy", "hand.raised"), ("passwords", "Passwords", "key"), ("autofill", "Addresses & Cards", "creditcard"), ("extensions", "Extensions", "puzzlepiece.extension"), ("websites", "Websites", "globe"), ("downloads", "Downloads", "arrow.down.circle"),
+        ("import", "Import", "square.and.arrow.down.on.square"), ("sync", "Sync", "arrow.triangle.2.circlepath"), ("shortcuts", "Shortcuts", "keyboard"), ("advanced", "Advanced", "slider.horizontal.3"), ("about", "About", "info.circle"),
     ];
 
     private readonly Theme _theme = new();
@@ -84,6 +84,7 @@ public sealed partial class SettingsWindow : Window
     {
         StopRecording();
         _section = section;
+        var byKeyboard = _sections.Children.OfType<PlainButton>().Any(b => b.FocusState == FocusState.Keyboard);
         _sections.Children.Clear();
         foreach (var (id, title, symbol) in s_sections)
         {
@@ -93,6 +94,8 @@ public sealed partial class SettingsWindow : Window
                 Rest = id == section ? _theme.Ink(0.13) : Theme.Clear, Hover = _theme.Ink(0.08), HorizontalAlignment = HorizontalAlignment.Stretch,
             };
             button.Click += (_, _) => Show(id);
+            // The buttons are made anew each time, which would leave the keyboard on the first one.
+            if (id == section) button.Loaded += (_, _) => button.Focus(byKeyboard ? FocusState.Keyboard : FocusState.Pointer);
             _sections.Children.Add(button);
         }
         _page.Children.Clear();
@@ -196,7 +199,7 @@ public sealed partial class SettingsWindow : Window
         Group("When Tuff opens and closes",
             Switch("Reopen tabs from last time", null, Now.General.RestoreSession, (s, on) => s.General.RestoreSession = on),
             Switch("Ask before quitting", null, Now.Behavior.ConfirmQuit, (s, on) => s.Behavior.ConfirmQuit = on),
-            Row("Default browser", "Windows asks you to choose it in its own settings.", Button("Open Windows Settings", () => _ = global::Windows.System.Launcher.LaunchUriAsync(new Uri("ms-settings:defaultapps")))));
+            Row("Default browser", DefaultBrowser.IsDefault ? "Links from other apps open in Tuff." : "Links from other apps open in another browser. Windows asks you to choose in its own settings.", Button(DefaultBrowser.IsDefault ? "Open Windows Settings" : "Make Default…", () => _ = DefaultBrowser.Choose())));
         Group("Memory",
             Choice("Unload background tabs after", "An unloaded tab stays in the sidebar and loads again when you go to it.", [("5 minutes", 5), ("15 minutes", 15), ("30 minutes", 30), ("1 hour", 60), ("4 hours", 240), ("Never", 0)], Now.General.SleepAfterMinutes, (s, v) => s.General.SleepAfterMinutes = v));
         Group("Animations",
@@ -222,6 +225,7 @@ public sealed partial class SettingsWindow : Window
             Choice("Sidebar is on the", null, [("Left", SidebarSide.Left), ("Right", SidebarSide.Right)], Now.Tabs.SidebarSide, (s, v) => s.Tabs.SidebarSide = v),
             Range("Sidebar width", null, 200, 420, 4, Now.General.SidebarWidth, v => $"{v:0}", (s, v) => s.General.SidebarWidth = v),
             Switch("Show a hidden sidebar at the window’s edge", null, Now.Behavior.PeekSidebarOnEdge, (s, on) => s.Behavior.PeekSidebarOnEdge = on),
+            Switch("Hide the top bar", "It slides in, with the window’s buttons, when you move to the top of the window.", Now.Behavior.HideTopBar, (s, on) => s.Behavior.HideTopBar = on),
             Switch("Compact rows", null, Now.Tabs.CompactRows, (s, on) => s.Tabs.CompactRows = on),
             Switch("Always show close buttons", null, Now.Tabs.AlwaysShowCloseButton, (s, on) => s.Tabs.AlwaysShowCloseButton = on),
             Switch("Bookmarks bar", "Shows with tabs along the top.", Now.Tabs.ShowBookmarksBar, (s, on) => s.Tabs.ShowBookmarksBar = on));
@@ -242,13 +246,13 @@ public sealed partial class SettingsWindow : Window
             {
                 if (window is null) return;
                 window.BringForward();
-                var result = await window.Prompts.Ask(new Prompt { Symbol = "person.fill", Title = "Rename profile", Confirm = "Rename", Fields = [new("Name", profile.Name)] });
+                var result = await window.Prompts.Ask(new Prompt { Symbol = "person", Title = "Rename profile", Confirm = "Rename", Fields = [new("Name", profile.Name)] });
                 if (result.Confirmed && result.Fields[0].Trim().Length > 0) { profile.Name = result.Fields[0].Trim(); browser.Edited(); Show("spaces"); }
             }), profile == browser.Profiles[0] ? new Border() : Button("Delete…", async () =>
             {
                 if (window is null) return;
                 window.BringForward();
-                if (!await window.Prompts.Present(new Prompt { Symbol = "person.fill", Title = $"Delete “{profile.Name}”?", Message = "Its sign-ins, history and favourites are deleted. Its spaces move to your first profile.", Confirm = "Delete", Destructive = true })) return;
+                if (!await window.Prompts.Present(new Prompt { Symbol = "person", Title = $"Delete “{profile.Name}”?", Message = "Its sign-ins, history and favourites are deleted. Its spaces move to your first profile.", Confirm = "Delete", Destructive = true })) return;
                 await App.Core.Try("history.clear", new() { ["profile"] = profile.Id.ToString() });
                 App.Core.Tell("sidebar.profileDeleted", new() { ["id"] = profile.Id.ToString() });
                 await window.DeleteProfileData(profile);
@@ -334,7 +338,7 @@ public sealed partial class SettingsWindow : Window
                     {
                         if (await Reveal(login) is not { } secret) return;
                         PageMenu.Copy(secret["password"]!.GetValue<string>(), isSecret: true);
-                        App.ActiveWindow?.Toast("key.fill", "Password copied");
+                        App.ActiveWindow?.Toast("key", "Password copied");
                     }), Button("Edit…", () => _ = EditPassword(login)))));
             }
             if (shown.Count == 0) list.Children.Add(Row(logins.Count == 0 ? "No saved passwords" : "Nothing matches", logins.Count == 0 ? "Sign in to a site and Tuff offers to save it." : null, new Border()));
@@ -353,13 +357,13 @@ public sealed partial class SettingsWindow : Window
         if (login is not null && secret is null) return;
         var result = await _prompts.Ask(new Prompt
         {
-            Symbol = "key.fill", Title = login is null ? "Add password" : Said(login, "host"), Confirm = "Save", Alternate = login is null ? null : "Delete",
+            Symbol = "key", Title = login is null ? "Add password" : Said(login, "host"), Confirm = "Save", Alternate = login is null ? null : "Delete",
             Fields = [.. login is null ? [new Prompt.Field("example.com")] : Array.Empty<Prompt.Field>(), new("Username", login is null ? "" : Said(login, "username")), new("Password", secret is null ? "" : Said(secret, "password"), Secure: true),
                 new("One-time code key (optional)", secret is null ? "" : Said(secret, "totp"))],
         });
         if (result.Alternate)
         {
-            if (await _prompts.Present(new Prompt { Symbol = "key.fill", Title = $"Delete the password for {Said(login!, "host")}?", Message = "It’s also deleted from your other devices if passwords sync.", Confirm = "Delete", Destructive = true }))
+            if (await _prompts.Present(new Prompt { Symbol = "key", Title = $"Delete the password for {Said(login!, "host")}?", Message = "It’s also deleted from your other devices if passwords sync.", Confirm = "Delete", Destructive = true }))
                 await App.Core.Try("passwords.remove", new() { ["id"] = Said(login!, "id") });
         }
         else if (result.Confirmed)
@@ -383,7 +387,7 @@ public sealed partial class SettingsWindow : Window
 
     private async Task ExportPasswords()
     {
-        if (!await _prompts.Present(new Prompt { Symbol = "key.fill", Title = "Export every password?", Message = "Anyone who opens the file can read them.", Confirm = "Export", Destructive = true })) return;
+        if (!await _prompts.Present(new Prompt { Symbol = "key", Title = "Export every password?", Message = "Anyone who opens the file can read them.", Confirm = "Export", Destructive = true })) return;
         if (!await OwnerCheck.Pass(WinRT.Interop.WindowNative.GetWindowHandle(this), "Export your passwords", always: true)) return;
         if (await Pickers.Save(this, "Passwords.csv") is not { } file || await App.Core.Try("passwords.exportCSV") is not { } text) return;
         await File.WriteAllTextAsync(file, text.GetValue<string>());

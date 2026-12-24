@@ -16,12 +16,12 @@ public static class PageDialogs
             var message = e.Message.Length > 3000 ? e.Message[..3000] + "…" : e.Message;
             if (e.Kind == CoreWebView2ScriptDialogKind.Beforeunload)
             {
-                if (await window.Prompts.Present(new Prompt { Symbol = "exclamationmark.triangle.fill", Title = "Leave this page?", Message = "Changes you made may not be saved.", Confirm = "Leave", Cancel = "Stay", Destructive = true })) e.Accept();
+                if (await window.Prompts.Present(new Prompt { Symbol = "exclamationmark.triangle", Title = "Leave this page?", Message = "Changes you made may not be saved.", Confirm = "Leave", Cancel = "Stay", Destructive = true })) e.Accept();
                 return;
             }
             var result = await window.Prompts.Ask(new Prompt
             {
-                Symbol = "bubble.left.fill", IconUrl = icon, Title = $"{who} says", Message = message, Confirm = "OK",
+                Symbol = "bubble.left", IconUrl = icon, Title = $"{who} says", Message = message, Confirm = "OK",
                 Cancel = e.Kind == CoreWebView2ScriptDialogKind.Alert ? null : "Cancel",
                 Fields = e.Kind == CoreWebView2ScriptDialogKind.Prompt ? [new("", e.DefaultText)] : [],
             });
@@ -34,13 +34,13 @@ public static class PageDialogs
 
     private static (string Key, string Symbol, string Wants)? Describe(CoreWebView2PermissionKind kind) => kind switch
     {
-        CoreWebView2PermissionKind.Camera => ("camera", "video.fill", "use your camera"),
-        CoreWebView2PermissionKind.Microphone => ("microphone", "mic.fill", "use your microphone"),
-        CoreWebView2PermissionKind.Geolocation => ("geolocation", "location.fill", "know your location"),
-        CoreWebView2PermissionKind.Notifications => ("notifications", "bell.fill", "send you notifications"),
+        CoreWebView2PermissionKind.Camera => ("camera", "video", "use your camera"),
+        CoreWebView2PermissionKind.Microphone => ("microphone", "mic", "use your microphone"),
+        CoreWebView2PermissionKind.Geolocation => ("geolocation", "location", "know your location"),
+        CoreWebView2PermissionKind.Notifications => ("notifications", "bell", "send you notifications"),
         CoreWebView2PermissionKind.ClipboardRead => ("clipboard", "doc.on.clipboard", "see what you’ve copied"),
         CoreWebView2PermissionKind.MultipleAutomaticDownloads => ("downloads", "arrow.down.to.line", "download several files"),
-        CoreWebView2PermissionKind.FileReadWrite => ("files", "folder.fill", "change files you choose"),
+        CoreWebView2PermissionKind.FileReadWrite => ("files", "folder", "change files you choose"),
         CoreWebView2PermissionKind.LocalFonts => ("fonts", "textformat", "see your fonts"),
         CoreWebView2PermissionKind.MidiSystemExclusiveMessages => ("midi", "music.note", "control your MIDI devices"),
         CoreWebView2PermissionKind.WindowManagement => ("windows", "macwindow", "place windows on your screens"),
@@ -79,7 +79,7 @@ public static class PageDialogs
         {
             var result = await page.Window.Prompts.Ask(new Prompt
             {
-                Symbol = "key.fill", Title = $"Sign in to {Addresses.DisplayHost(e.Uri)}", Confirm = "Sign In", Fields = [new("User name"), new("Password", Secure: true)],
+                Symbol = "key", Title = $"Sign in to {Addresses.DisplayHost(e.Uri)}", Confirm = "Sign In", Fields = [new("User name"), new("Password", Secure: true)],
                 Note = e.Uri.StartsWith("http:", StringComparison.OrdinalIgnoreCase) ? "This connection isn’t encrypted. Others on the network could read your password." : null,
             });
             if (result.Confirmed) (e.Response.UserName, e.Response.Password) = (result.Fields[0], result.Fields[1]);

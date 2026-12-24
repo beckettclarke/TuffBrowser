@@ -496,6 +496,14 @@ enum SidebarSync {
         for (id, record) in local where !remoteChanged.contains(id) && (digest(record) != lastLocal[id] || knowsOrder(record, missingFrom: remote[id])) {
             merged[id] = record
         }
+        // The server never had a colour for a folder that has one here: a first sync, or another browser wrote the
+        // folder without it. Whatever else changed there still wins.
+        for (id, record) in local where kind(record) == "folder" {
+            guard var theirs = merged[id], var d = data(theirs), d[exactColor] == nil, let color = string(data(record)?[exactColor]) else { continue }
+            d[exactColor] = color
+            theirs["data"] = d
+            merged[id] = theirs
+        }
         // Gone here since the last sync (and not something Tuff only passes along).
         for id in lastLocal.keys where local[id] == nil && !remoteChanged.contains(id) && isManaged(remote[id], includeTabs: includeTabs) {
             merged[id] = nil

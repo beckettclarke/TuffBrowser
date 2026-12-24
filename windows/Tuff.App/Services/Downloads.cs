@@ -25,6 +25,8 @@ public sealed class DownloadItem
     public DateTimeOffset? Finished { get; set; }
 
     [JsonIgnore] public CoreWebView2DownloadOperation? Operation { get; set; }
+    /// <summary>The page it came from. The browser stops it when that web view closes.</summary>
+    [JsonIgnore] public Page? Page { get; set; }
     [JsonIgnore] public bool IsPrivate { get; set; }
     [JsonIgnore] public double Speed { get; set; }
     [JsonIgnore] internal long LastReceived { get; set; }
@@ -57,6 +59,8 @@ public sealed class Downloads
     }
 
     public IEnumerable<DownloadItem> For(bool isPrivate) => Items.Where(i => i.IsPrivate == isPrivate);
+    /// <summary>Whether a page's web view is still needed for what it's downloading.</summary>
+    public bool Needs(Page page) => Items.Any(i => i.Page == page && i.Operation is not null && i.State is DownloadState.Running or DownloadState.Paused);
     public bool IsBusy => Items.Any(i => i.State == DownloadState.Running);
 
     public static string Folder => App.Settings.Current.Downloads.FolderPath is { Length: > 0 } chosen && Directory.Exists(chosen) ? chosen
@@ -77,21 +81,22 @@ public sealed class Downloads
             }
             Directory.CreateDirectory(Path.GetDirectoryName(path)!);
             e.ResultFilePath = path;
-            Follow(e.DownloadOperation, path, page.Window);
+            Follow(e.DownloadOperation, path, page);
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
             e.Cancel = true;
-            page.Window.Toast("exclamationmark.triangle.fill", $"Couldn’t save the file: {error.Message}");
+            page.Window.Toast("exclamationmark.triangle", $"Couldn’t save the file: {error.Message}");
         }
         finally { deferral.Complete(); }
         // A tab opened only for this download has nothing to show.
-        if (page.Tab.Opener is not null && page.Tab.HomeUrl is null && page.Core?.Source is null or "" or "about:blank") page.Window.Browser.Close(page.Tab, record: false);
+        if (page.Tab.HomeUrl is null && page.Core?.Source is null or "" or "about:blank") page.Window.Browser.Close(page.Tab, record: false);
     }
 
-    private void Follow(CoreWebView2DownloadOperation operation, string path, MainWindow window)
+    private void Follow(CoreWebView2DownloadOperation operation, string path, Page page)
     {
-        var item = new DownloadItem { Url = operation.Uri, Path = path, Total = Math.Max(0, operation.TotalBytesToReceive), Operation = operation, IsPrivate = window.Browser.IsPrivate };
+        var window = page.Window;
+        var item = new DownloadItem { Page = page, Url = operation.Uri, Path = path, Total = Math.Max(0, operation.TotalBytesToReceive), Operation = operation, IsPrivate = window.Browser.IsPrivate };
         Items.Insert(0, item);
         operation.StateChanged += (_, _) => StateChanged(item);
         _clock.Start();
@@ -107,7 +112,7 @@ public sealed class Downloads
         switch (operation.State)
         {
             case CoreWebView2DownloadState.Completed:
-                (item.State, item.Finished, item.Operation, item.Speed) = (DownloadState.Finished, DateTimeOffset.UtcNow, null, 0);
+                (item.State, item.Finished, item.Operation, item.Page, item.Speed) = (DownloadState.Finished, DateTimeOffset.UtcNow, null, null, 0);
                 if (item.Total == 0) item.Total = item.Received;
                 Ended?.Invoke(item);
                 break;

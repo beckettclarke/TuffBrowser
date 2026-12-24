@@ -3,7 +3,9 @@ using System.Text.Json;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media.Imaging;
 using Tuff.Model;
+using Windows.Foundation;
 
+#if DEBUG
 namespace Tuff;
 
 /// <summary>Runs `TUFF_DEBUG_SCRIPT`: commands split by ";" or new lines, for trying a build without hands on it (the Mac's is
@@ -21,10 +23,20 @@ namespace Tuff;
 ///   prompt yes|no     answers the card on screen
 ///   set &lt;json&gt;        changes settings, as an export has them
 ///   snap &lt;file&gt;       a picture of the window as it is on the screen
+///   frames &lt;file&gt;     eight pictures as fast as they can be taken, of what's moving
+///   top [off]         the bar at the top, when it hides, and what the window is held by
+///   pointer x,y       moves the pointer there in the window, if nobody is using the PC
+///   pagemenu          the one behind the button in the address
+///   click &lt;name&gt;      a button, by its tooltip
+///   shotarea x,y,w,h  a screenshot of that part
+///   addspace          a new space, without its card
+///   folder &lt;n&gt; open|color &lt;name&gt;|icon &lt;symbol&gt;|pick  the space's folder
 ///   settings &lt;section&gt; opens it in settings; snapsettings &lt;file&gt; takes a picture of that window
 ///   menu              what Tuff's menu says
 ///   extension add|click|list &lt;id&gt;  one from the Chrome Web Store
 ///   dump              the tabs and spaces
+///   register [off]    puts Tuff in Windows' list of browsers, or takes it out
+///   gc                clears unused memory now, which brings out crashes that would come at random
 ///   quit</summary>
 public static partial class DebugScript
 {
@@ -32,11 +44,9 @@ public static partial class DebugScript
 
     public static void Start(MainWindow window)
     {
-#if DEBUG
         if (Environment.GetEnvironmentVariable("TUFF_DEBUG_SCRIPT") is not { Length: > 0 } script) return;
         if (Environment.GetEnvironmentVariable("TUFF_DEBUG_LOG") is { Length: > 0 } file) s_log = new StreamWriter(file) { AutoFlush = true };
         _ = Run(window, script);
-#endif
     }
 
     private static void Say(string text)
@@ -48,11 +58,9 @@ public static partial class DebugScript
     private static async Task Run(MainWindow first, string script)
     {
         await Task.Delay(500);
-        // Keys go to the window in front, which one started by another program isn't always.
-        Press(0x12);
-        SetForegroundWindow(first.Handle);
+        ToFront(first.Handle);
         await Task.Delay(200);
-        if (GetForegroundWindow() != first.Handle) Say("another window is in front: keys won’t reach Tuff");
+        if (!InFront()) Say("another window is in front: keys won’t be pressed");
         foreach (var line in script.Split(['\n', ';'], StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
         {
             Say("> " + line);
@@ -75,7 +83,7 @@ public static partial class DebugScript
                 for (var i = 0; i < 300; i++)
                 {
                     await Task.Delay(100);
-                    if (browser.SelectedTab is { IsLoading: false, Page: Page { Core: not null } } && i > 3) break;
+                    if (browser.SelectedTab is { IsLoading: false, Page: Page { Ready.IsCompleted: true } } && i > 3) break;
                 }
                 Say($"loaded in {clock.ElapsedMilliseconds} ms {browser.SelectedTab?.Url} “{browser.SelectedTab?.Title}”{(window.SelectedPage?.Failed is { } failed ? " FAILED " + failed : "")}");
                 break;
@@ -88,6 +96,44 @@ public static partial class DebugScript
             case "type": foreach (var c in rest) { Press(0, c); await Task.Delay(12); } break;
             case "key": Chord(rest); break;
             case "snap": await Snap(window, rest); break;
+            case "frames":
+                var (wide, tall, taken) = (window.AppWindow.Size.Width, window.AppWindow.Size.Height, new List<byte[]>());
+                for (var i = 0; i < 8; i++) { await Task.Delay(15); taken.Add(Draw(window.Handle, wide, tall)); }
+                for (var i = 0; i < 8; i++) await Save(taken[i], wide, tall, Path.ChangeExtension(rest, $".{i}.png"));
+                break;
+            case "top":
+                window.StaysOpen = true;
+                window.ShowTop(rest != "off");
+                await Task.Delay(600);
+                foreach (var kind in new[] { Microsoft.UI.Input.NonClientRegionKind.Caption, Microsoft.UI.Input.NonClientRegionKind.Passthrough })
+                    Say($"{kind}: {string.Join(" ", Microsoft.UI.Input.InputNonClientPointerSource.GetForWindowId(window.AppWindow.Id).GetRegionRects(kind).Select(r => $"{r.X},{r.Y} {r.Width}×{r.Height}"))}");
+                break;
+            case "pointer":
+                // Someone's own hand on the mouse comes first.
+                var input = new LastInput { Size = 8 };
+                if (!GetLastInputInfo(ref input) || (uint)Environment.TickCount - input.Time < 20_000 || !InFront()) { Say("someone is using the PC: the pointer wasn’t moved"); break; }
+                var to = rest.Split(',').Select(int.Parse).ToArray();
+                SetCursorPos(window.AppWindow.Position.X + to[0], window.AppWindow.Position.Y + to[1]);
+                break;
+            case "pagemenu": window.OpenPageMenu(); break;
+            case "click":
+                // The first button whose name for screen readers starts so.
+                static IEnumerable<Button> Buttons(Microsoft.UI.Xaml.DependencyObject of) => Enumerable.Range(0, Microsoft.UI.Xaml.Media.VisualTreeHelper.GetChildrenCount(of))
+                    .Select(i => Microsoft.UI.Xaml.Media.VisualTreeHelper.GetChild(of, i)).SelectMany(child => child is Button b ? Buttons(child).Prepend(b) : Buttons(child));
+                var button = Buttons(window.Content).LastOrDefault(b => Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(b).StartsWith(rest, StringComparison.Ordinal));
+                if (button is null) Say("no such button"); else ((Microsoft.UI.Xaml.Automation.Provider.IInvokeProvider)new Microsoft.UI.Xaml.Automation.Peers.ButtonAutomationPeer(button)).Invoke();
+                break;
+            case "shotarea": if (window.SelectedPage is { } shown) { var n = rest.Split(',').Select(double.Parse).ToArray(); await Screenshots.Take(shown, new Rect(n[0], n[1], n[2], n[3]), new Size(shown.Card.ActualWidth, shown.Card.ActualHeight)); } break;
+            case "addspace": browser.AddSpace(); break;
+            case "folder":
+                var words = rest.Split(' ');
+                var folder = browser.CurrentSpace.AllFolders.ElementAt(int.Parse(words[0]));
+                if (words[1] == "open") folder.IsOpen = !folder.IsOpen;
+                else if (words[1] == "color") folder.Color = words[2];
+                else if (words[1] == "icon") folder.Icon = words[2];
+                else FolderIconPicker.Show(window, folder, (Microsoft.UI.Xaml.FrameworkElement)window.Content);
+                browser.Edited();
+                break;
             case "snapsettings": if (SettingsWindow.Shown is { } settings) await Snap(settings, rest); else Say("settings aren’t open"); break;
             case "settings": window.OpenSettings(rest); break;
             case "menu": AppMenu.Show(window, (Microsoft.UI.Xaml.FrameworkElement)window.Content); await Task.Delay(300); Say(string.Join(" | ", Menu.Titles((window.OpenMenu as Microsoft.UI.Xaml.Controls.MenuFlyout)?.Items ?? []))); break;
@@ -102,6 +148,8 @@ public static partial class DebugScript
                 Say(JsonSerializer.Serialize(Session.Take(browser, true), ModelJson.Default.SessionSnapshot));
                 break;
             case "core": Say((await App.Core.Try(rest.Split(' ')[0], rest.Contains(' ') ? System.Text.Json.Nodes.JsonNode.Parse(rest[rest.IndexOf(' ')..]) as System.Text.Json.Nodes.JsonObject : null))?.ToJsonString() ?? "null"); break;
+            case "register": if (rest == "off") DefaultBrowser.Unregister(); else DefaultBrowser.Register(); Say($"default: {DefaultBrowser.IsDefault}"); break;
+            case "gc": for (var i = 0; i < 3; i++) { GC.Collect(); GC.WaitForPendingFinalizers(); await Task.Delay(100); } break;
             case "quit": foreach (var w in App.Windows.ToList()) w.Close(); break;
             default: Say("no such command"); break;
         }
@@ -109,14 +157,38 @@ public static partial class DebugScript
 
     // Keys, as the keyboard sends them
 
+    [StructLayout(LayoutKind.Sequential)] private struct LastInput { public uint Size, Time; }
+    [LibraryImport("user32.dll")] [return: MarshalAs(UnmanagedType.Bool)] private static partial bool GetLastInputInfo(ref LastInput input);
+    [LibraryImport("user32.dll")] [return: MarshalAs(UnmanagedType.Bool)] private static partial bool SetCursorPos(int x, int y);
+
     [StructLayout(LayoutKind.Sequential)] private struct KeyInput { public uint Type, Gap; public ushort Key, Scan; public uint Flags, Time; public nint Extra; public long Pad; }
     [LibraryImport("user32.dll")] private static unsafe partial uint SendInput(uint count, KeyInput* inputs, int size);
 
     [LibraryImport("user32.dll")] [return: MarshalAs(UnmanagedType.Bool)] private static partial bool SetForegroundWindow(nint window);
     [LibraryImport("user32.dll")] private static partial nint GetForegroundWindow();
+    [LibraryImport("user32.dll")] private static partial uint GetWindowThreadProcessId(nint window, out uint process);
+    [LibraryImport("user32.dll")] [return: MarshalAs(UnmanagedType.Bool)] private static partial bool AttachThreadInput(uint thread, uint to, [MarshalAs(UnmanagedType.Bool)] bool attach);
+    [LibraryImport("kernel32.dll")] private static partial uint GetCurrentThreadId();
+
+    /// <summary>Windows lets a program started by another one come to the front only as part of the window that's there.</summary>
+    private static void ToFront(nint window)
+    {
+        var (front, own) = (GetWindowThreadProcessId(GetForegroundWindow(), out _), GetCurrentThreadId());
+        var attached = front != 0 && front != own && AttachThreadInput(own, front, true);
+        SetForegroundWindow(window);
+        if (attached) AttachThreadInput(own, front, false);
+    }
+
+    /// <summary>Keys go to the window in front, which may be another program that someone is using.</summary>
+    private static bool InFront()
+    {
+        GetWindowThreadProcessId(GetForegroundWindow(), out var process);
+        return process == Environment.ProcessId;
+    }
 
     private static unsafe void Press(ushort key, char character = '\0', bool up = true, bool down = true)
     {
+        if (down && !InFront()) { Say("another window is in front: a key wasn’t pressed"); return; }
         var input = new KeyInput { Type = 1, Key = key, Scan = character, Flags = character == 0 ? 0u : 4u };
         if (down && SendInput(1, &input, 40) == 0) Say("the key couldn’t be sent");
         input.Flags |= 2;
@@ -131,6 +203,7 @@ public static partial class DebugScript
             "Ctrl" => 0x11, "Alt" => 0x12, "Shift" => 0x10, "Tab" => 0x09, "Enter" => 0x0D, "Escape" => 0x1B, "Left" => 0x25, "Up" => 0x26, "Right" => 0x27, "Down" => 0x28, "Back" => 0x08,
             { Length: > 1 } f when f[0] == 'F' => (ushort)(0x6F + int.Parse(f[1..])), _ => char.ToUpperInvariant(name[0]),
         };
+        if (!InFront()) { Say("another window is in front: the keys weren’t pressed"); return; }
         foreach (var part in parts) Press(Code(part), up: false);
         foreach (var part in parts.Reverse()) Press(Code(part), down: false);
     }
@@ -151,7 +224,11 @@ public static partial class DebugScript
     private static async Task Snap(Microsoft.UI.Xaml.Window window, string file)
     {
         var (width, height) = (window.AppWindow.Size.Width, window.AppWindow.Size.Height);
-        var pixels = Draw(WinRT.Interop.WindowNative.GetWindowHandle(window), width, height);
+        await Save(Draw(WinRT.Interop.WindowNative.GetWindowHandle(window), width, height), width, height, file);
+    }
+
+    private static async Task Save(byte[] pixels, int width, int height, string file)
+    {
         for (var i = 3; i < pixels.Length; i += 4) pixels[i] = 255;
         Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(file))!);
         using var stream = new Windows.Storage.Streams.InMemoryRandomAccessStream();
@@ -182,3 +259,4 @@ public static partial class DebugScript
         return pixels;
     }
 }
+#endif

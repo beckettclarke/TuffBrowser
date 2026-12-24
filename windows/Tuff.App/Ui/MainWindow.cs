@@ -40,7 +40,7 @@ public sealed partial class MainWindow : Window
     private readonly PlainButton _showSidebar;
     private readonly FrameworkElement _empty;
     private Page? _fullScreen;
-    private bool _peeking, _refreshing;
+    private bool _peeking, _refreshing, _isClosed;
 
     public MainWindow(Browser browser)
     {
@@ -67,15 +67,15 @@ public sealed partial class MainWindow : Window
         _strip.Children.Add(_tabs);
 
         _empty = Empty();
-        _content.RowDefinitions.Add(new RowDefinition { Height = new GridLength(StripHeight) });
+        MakeHeader();
         _content.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         _content.RowDefinitions.Add(new RowDefinition());
         var area = new Grid { Children = { _empty, _pages } };
-        Grid.SetRow(area, 2);
-        Grid.SetRow(_tabs.Toolbar, 1);
-        _content.Children.Add(_strip);
-        _content.Children.Add(_tabs.Toolbar);
+        Grid.SetRow(area, 1);
+        Grid.SetRowSpan(_topEdge, 2);
         _content.Children.Add(area);
+        _content.Children.Add(_topEdge);
+        _content.Children.Add(_header);
 
         _drag.Height = StripHeight;
         _drag.VerticalAlignment = VerticalAlignment.Top;
@@ -90,7 +90,6 @@ public sealed partial class MainWindow : Window
         _edge.Background = Theme.Clear;
         _edge.PointerEntered += (_, _) => { if (App.Settings.Current.Behavior.PeekSidebarOnEdge) Peek(true); };
 
-        _tint.Background = Theme.TintAt(0.74);
         foreach (var child in new FrameworkElement[] { Backstage, _tint, _drag, _content, _edge, _sidebar, _peekPlate, _bar, _toasts, Prompts }) _root.Children.Add(child);
         Content = _root;
         SetTitleBar(_drag);
@@ -141,7 +140,13 @@ public sealed partial class MainWindow : Window
         if (theme.Style == BackgroundStyle.Glass) { if (SystemBackdrop is not DesktopAcrylicBackdrop) SystemBackdrop = new DesktopAcrylicBackdrop(); }
         else if (theme.Style == BackgroundStyle.Vibrancy) { if (SystemBackdrop is not MicaBackdrop) SystemBackdrop = new MicaBackdrop { Kind = MicaKind.BaseAlt }; }
         else SystemBackdrop = null;
-        _tint.Background = Theme.TintAt(isClear ? theme.TintOpacity : 1);
+        // A brush of its own, not the theme's: going to another space fades its colour in.
+        var color = Theme.TintAt(isClear ? theme.TintOpacity : 1).Color;
+        if ((_tint.Background as SolidColorBrush)?.Color != color)
+        {
+            _tint.BackgroundTransition = Motion.IsReduced ? null : new BrushTransition { Duration = TimeSpan.FromSeconds(0.3 / Motion.Speed) };
+            _tint.Background = new SolidColorBrush(color);
+        }
         var bar = AppWindow.TitleBar;
         bar.ButtonBackgroundColor = bar.ButtonInactiveBackgroundColor = Colors.Transparent;
         bar.ButtonForegroundColor = Theme.InkColor;
@@ -157,16 +162,17 @@ public sealed partial class MainWindow : Window
     private static double SidebarWidth => Math.Clamp(App.Settings.Current.General.SidebarWidth, 200, 420);
 
     /// <summary>Puts the sidebar and the pages where settings, full screen and peeking say.</summary>
-    private void ArrangeChrome()
+    private void ArrangeChrome(bool animated = false)
     {
         var theme = App.Settings.Current.Theme;
         var isFull = _fullScreen is not null;
         var hasSidebar = !IsHorizontal && Browser.SidebarVisible && !isFull;
         var inset = isFull || theme.Style == BackgroundStyle.Seamless ? 0 : theme.CardInset;
         var beside = hasSidebar ? SidebarWidth : inset;
-        _content.Margin = OnRight ? new Thickness(inset, 0, beside, inset) : new Thickness(beside, 0, inset, inset);
-        _content.RowDefinitions[0].Height = new GridLength(isFull ? 0 : StripHeight);
-        _strip.Visibility = isFull ? Visibility.Collapsed : Visibility.Visible;
+        var margin = OnRight ? new Thickness(inset, 0, beside, inset) : new Thickness(beside, 0, inset, inset);
+        var moves = animated && !Motion.IsReduced && _content.Margin != margin;
+        if (!moves) { _arranging++; _content.Margin = margin; Motion.Rest(_content); Motion.Rest(_sidebar); }
+        ArrangeHeader(isFull, inset);
         _tabs.Visibility = IsHorizontal && !isFull ? Visibility.Visible : Visibility.Collapsed;
         _tabs.Toolbar.Visibility = _tabs.Visibility;
         _stripTitle.Visibility = IsHorizontal ? Visibility.Collapsed : Visibility.Visible;
@@ -175,7 +181,7 @@ public sealed partial class MainWindow : Window
         if (hasSidebar) _peeking = false;
         // The same sidebar shows in its place or, hidden, on a card over the page.
         var inRoot = _root.Children.IndexOf(_sidebar) >= 0;
-        if (inRoot && !hasSidebar) _root.Children.Remove(_sidebar);
+        if (inRoot && !hasSidebar && !moves) _root.Children.Remove(_sidebar);
         if (!_peeking) _peekPlate.Child = null;
         _sidebar.Width = SidebarWidth;
         _peekPlate.Visibility = _peeking ? Visibility.Visible : Visibility.Collapsed;
@@ -184,7 +190,26 @@ public sealed partial class MainWindow : Window
         if (_peeking) { _peekPlate.Child = _sidebar; _peekPlate.Margin = new Thickness(6); }
         else if (hasSidebar && !inRoot) _root.Children.Insert(_root.Children.IndexOf(_peekPlate), _sidebar);
         _edge.Visibility = !IsHorizontal && !hasSidebar && !isFull ? Visibility.Visible : Visibility.Collapsed;
+        if (moves) SlideSidebar(hasSidebar, margin, (float)(OnRight ? -(SidebarWidth - inset) : SidebarWidth - inset));
         PlaceDragArea();
+    }
+
+    private int _arranging;
+
+    /// <summary>The sidebar comes or goes, and pushes the pages along. A page is laid out only once for it, with the room it has
+    /// while the sidebar isn't there: at every step of the way would be far too slow.</summary>
+    private void SlideSidebar(bool isComing, Thickness margin, float by)
+    {
+        var turn = ++_arranging;
+        var away = new System.Numerics.Vector2(OnRight ? (float)SidebarWidth : -(float)SidebarWidth, 0);
+        if (!isComing) _content.Margin = margin;
+        Motion.Slide(_sidebar, isComing ? away : default, isComing ? default : away);
+        Motion.Slide(_content, new(isComing ? 0 : by, 0), new(isComing ? by : 0, 0), done: () =>
+        {
+            // Something else was arranged in the meantime.
+            if (turn != _arranging) return;
+            ArrangeChrome();
+        });
     }
 
     private void Peek(bool on)
@@ -192,13 +217,13 @@ public sealed partial class MainWindow : Window
         if (_peeking == on || on && Browser.SidebarVisible) return;
         _peeking = on;
         ArrangeChrome();
-        if (on) Views.Appear(_peekPlate, fromY: 0, fromScale: 1, milliseconds: 120);
+        if (on) Motion.Slide(_peekPlate, new(OnRight ? (float)SidebarWidth : -(float)SidebarWidth, 0), new(0));
     }
 
     /// <summary>Tells Windows which parts of the top of the window are buttons, not somewhere to drag it by.</summary>
     private void PlaceDragArea() => App.WhenIdle(() =>
     {
-        if (_root.XamlRoot is not { } root) return;
+        if (_isClosed || _root.XamlRoot is not { } root) return;
         var scale = root.RasterizationScale;
         var rects = new List<RectInt32>();
         void Add(FrameworkElement element)
@@ -214,13 +239,15 @@ public sealed partial class MainWindow : Window
         if (Prompts.Visibility == Visibility.Visible || _bar.Visibility == Visibility.Visible) Add(_root);
         else
         {
-            if (_showSidebar.Visibility == Visibility.Visible) Add(_showSidebar);
+            var hasTop = _header.Visibility == Visibility.Visible;
+            if (hasTop) { Add(_showSidebar); Add(_windowButtons); }
             if (_sidebar.XamlRoot is not null) foreach (var button in _sidebar.TopButtons) Add(button);
-            if (_tabs.Visibility == Visibility.Visible) foreach (var element in _tabs.Interactive) Add(element);
+            if (hasTop && _tabs.Visibility == Visibility.Visible) foreach (var element in _tabs.Interactive) Add(element);
         }
         InputNonClientPointerSource.GetForWindowId(AppWindow.Id).SetRegionRects(NonClientRegionKind.Passthrough, [.. rects]);
     });
 
+    public void OpenPageMenu() => _sidebar.OpenPageMenu();
     public void DragAreaChanged() => PlaceDragArea();
 
     private void Place()
@@ -275,6 +302,7 @@ public sealed partial class MainWindow : Window
         App.OnUi(() =>
         {
             _refreshing = false;
+            if (_isClosed) return;
             ApplyTheme();
             _sidebar.Refresh();
             _tabs.Refresh();
@@ -295,7 +323,9 @@ public sealed partial class MainWindow : Window
         ShowPages();
         Refresh();
         if (App.ActiveWindow == this) App.Shield.Front(this);
-        if (_bar.Visibility != Visibility.Visible) FocusPage();
+        // A page that opened by itself (a link from another program) isn't left under the bar.
+        if (_bar.Visibility == Visibility.Visible && Browser.SelectedTab is { IsBlank: false }) _bar.Close();
+        else if (_bar.Visibility != Visibility.Visible) FocusPage();
     }
 
     private void TitleChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
@@ -428,31 +458,45 @@ public sealed partial class MainWindow : Window
 
     private bool _mayClose;
 
-    private async void Closing(AppWindow sender, AppWindowClosingEventArgs e)
+    /// <summary>The window's own close button. `Close()` doesn't come by here, so the commands use `AskToClose`.</summary>
+    private void Closing(AppWindow sender, AppWindowClosingEventArgs e)
     {
-        if (_mayClose) return;
-        var isLast = App.Windows.Count == 1;
-        var downloads = isLast && App.Downloads.IsBusy;
-        if (!downloads && !(isLast && App.Settings.Current.Behavior.ConfirmQuit)) return;
+        if (_mayClose || Question(App.Windows.Count == 1) is null) return;
         e.Cancel = true;
-        if (Prompts.Current is not null) return;
-        var count = App.Downloads.Items.Count(i => i.State == DownloadState.Running);
-        var sure = await Prompts.Present(downloads
-            ? new Prompt { Symbol = "arrow.down.circle.fill", Title = "Quit while downloading?", Message = count == 1 ? "A download is still going. Quitting stops it." : $"{count} downloads are still going. Quitting stops them.", Confirm = "Quit", Destructive = true }
-            : new Prompt { Symbol = "power", Title = "Quit Tuff?", Message = App.Settings.Current.General.RestoreSession ? "Your tabs come back next time." : "Your open tabs will close.", Confirm = "Quit" });
-        if (!sure) return;
-        _mayClose = true;
-        Close();
+        _ = AskToClose("its close button");
+    }
+
+    /// <summary>Closes this window, or all of them, once the user has agreed to what that stops.</summary>
+    public async Task AskToClose(string why, bool quit = false)
+    {
+        if (Question(quit || App.Windows.Count == 1) is { } question && (Prompts.Current is not null || !await Prompts.Present(question))) return;
+        Log.Write($"Closing {(quit ? "every window" : "a window")}: {why}");
+        foreach (var window in quit ? App.Windows.ToList() : [this])
+        {
+            window._mayClose = true;
+            window.Close();
+        }
+    }
+
+    private Prompt? Question(bool isQuitting)
+    {
+        // Downloads stop with the window they were started in.
+        var count = App.Downloads.Items.Count(i => i.State == DownloadState.Running && (isQuitting || i.Page?.Window == this));
+        var (doing, does) = isQuitting ? ("Quit", "Quitting") : ("Close", "Closing this window");
+        if (count > 0) return new Prompt { Symbol = "arrow.down.circle", Title = $"{doing} while downloading?", Message = count == 1 ? $"A download is still going. {does} stops it." : $"{count} downloads are still going. {does} stops them.", Confirm = doing, Destructive = true };
+        if (!isQuitting || !App.Settings.Current.Behavior.ConfirmQuit) return null;
+        return new Prompt { Symbol = "power", Title = "Quit Tuff?", Message = App.Settings.Current.General.RestoreSession ? "Your tabs come back next time." : "Your open tabs will close.", Confirm = "Quit" };
     }
 
     private void WindowClosed()
     {
+        _isClosed = true;
         App.Windows.Remove(this);
         App.Shield.WindowClosing(this);
         App.Downloads.Began -= DownloadBegan;
         Browser.Changed -= Refresh;
         Browser.SelectionChanged -= Selected;
-        foreach (var tab in Browser.AllTabs.ToList()) (tab.Page as Page)?.Close();
+        foreach (var tab in Browser.AllTabs.ToList()) (tab.Page as Page)?.Close(windowToo: true);
         if (App.ActiveWindow == this) App.ActiveWindow = App.Windows.FirstOrDefault();
         if (Browser.IsPrivate && !App.Windows.Any(w => w.Browser.IsPrivate)) App.Downloads.ForgetPrivate();
         if (App.Windows.Count == 0) App.Quit();

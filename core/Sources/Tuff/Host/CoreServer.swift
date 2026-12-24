@@ -101,7 +101,8 @@ public enum CoreServer {
         MozillaAccount.deviceType = "desktop"
         #endif
         let output = takeOverOutput()
-        CoreEvents.write = { output.write($0) }
+        // The app may already be gone. That mustn’t stop the core here, before it has saved.
+        CoreEvents.write = { try? output.write(contentsOf: $0) }
         let reader = Thread {
             var pending = Data()
             let input = FileHandle.standardInput

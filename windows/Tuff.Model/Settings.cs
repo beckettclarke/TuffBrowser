@@ -47,6 +47,8 @@ public sealed record BehaviorSettings
 {
     public bool ConfirmQuit { get; set; }
     public bool PeekSidebarOnEdge { get; set; } = true;
+    /// <summary>Windows only: the bar at the top slides in when the pointer is there.</summary>
+    public bool HideTopBar { get; set; }
     public bool NativeContextMenu { get; set; }
 }
 

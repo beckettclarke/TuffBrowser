@@ -149,8 +149,8 @@ sun.max.fill weather_sunny f
 bolt.fill flash f
 bolt flash
 film.fill filmstrip f
-terminal.fill window_console
-airplane airplane
+terminal.fill window_console f
+airplane airplane f
 cup.and.saucer.fill drink_coffee f
 dumbbell.fill dumbbell f
 sparkles sparkle f
@@ -164,7 +164,7 @@ mappin.and.ellipse location
 envelope mail
 bubble.left.fill chat f
 newspaper.fill news f
-calendar calendar_ltr
+calendar calendar_ltr f
 creditcard.fill payment f
 creditcard payment
 map.fill map f
@@ -202,6 +202,32 @@ magnet arrow_circle_down
 network cloud_flow
 ipad tablet
 desktopcomputer desktop
+equal.circle calculator
+arrow.down.circle arrow_circle_down
+number.square number_symbol_square
+bubble.left chat
+checkmark.circle checkmark_circle
+heart heart
+flask beaker
+briefcase briefcase
+gamecontroller games
+graduationcap hat_graduation
+cart cart
+leaf leaf_one
+film filmstrip
+flame fire
+tray mail_inbox
+lightbulb lightbulb
+phone call
+building.2 building
+newspaper news
+map map
+cup.and.saucer drink_coffee
+dumbbell dumbbell
+translate translate
+text.line.2.summary text_bullet_list_square_sparkle
+dot.circle.and.pointer.arrow cursor_click
+arrow.up.and.down arrow_bidirectional_up_down
 """
 
 

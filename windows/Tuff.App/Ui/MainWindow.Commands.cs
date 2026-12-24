@@ -2,6 +2,7 @@ using System.Text.Json.Nodes;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using Tuff.Model;
 using Windows.ApplicationModel.DataTransfer;
@@ -27,8 +28,14 @@ public sealed partial class MainWindow
             case "newSpace": SpaceEditor.Show(this, browser.AddSpace()); break;
             case "newFolder": { var folder = browser.AddFolder(); App.WhenIdle(() => Rename(folder)); break; }
             case "openFile": if (await Pickers.Open(this) is { } file) browser.NewTab(new Uri(file).AbsoluteUri); break;
-            case "closeTab": if (tab is null) Close(); else browser.Close(tab); break;
-            case "closeWindow": Close(); break;
+            case "closeTab":
+                if (_bar.Visibility == Visibility.Visible) _bar.Close();
+                else if (tab is not null) browser.Close(tab);
+                // The Mac app stays open without a window. Here one press too many would quit Tuff.
+                else if (App.Windows.Count > 1) await AskToClose("closeTab with no tab");
+                else Toast("xmark", "No tab to close", "Close Window", () => Run("closeWindow"));
+                break;
+            case "closeWindow": await AskToClose(id); break;
             case "reopenTab": if (browser.ReopenClosedTab() is null) Toast("arrow.uturn.backward", "No closed tabs to reopen"); break;
             case "savePage": if (page?.Core is { } saved) await saved.ShowSaveAsUIAsync(); break;
             case "import": OpenSettings("import"); break;
@@ -45,9 +52,10 @@ public sealed partial class MainWindow
                 if (IsHorizontal) break;
                 browser.SidebarVisible = !browser.SidebarVisible;
                 _peeking = false;
-                ArrangeChrome();
+                ArrangeChrome(animated: true);
                 browser.Edited();
                 break;
+            case "toggleTopBar": App.Settings.Update(s => s.Behavior.HideTopBar = !s.Behavior.HideTopBar); break;
             case "toggleLayout": App.Settings.Update(s => { if (browser.IsPrivate) s.Tabs.IncognitoLayout = Other(s.Tabs.IncognitoLayout); else s.Tabs.Layout = Other(s.Tabs.Layout); }); break;
             case "splitFocus": browser.FocusOtherPane(); break;
             case "splitSwap": browser.SwapSplit(); break;
@@ -65,7 +73,17 @@ public sealed partial class MainWindow
                 var isFull = AppWindow.Presenter.Kind == AppWindowPresenterKind.FullScreen;
                 AppWindow.SetPresenter(isFull ? AppWindowPresenterKind.Overlapped : AppWindowPresenterKind.FullScreen);
                 break;
-            case "screenshot": await Screenshot(); break;
+            case "screenshot": case "screenshotVisible": if (page?.Core is not null) await Screenshots.Take(page, isWhole: id == "screenshot"); break;
+            case "screenshotArea": if (page?.Core is not null) Screenshots.PickArea(page); break;
+            case "translate":
+                // Google opens the page itself and shows it translated. The Mac's own way is Apple's translator.
+                if (Addresses.IsWebPage(tab?.Url)) browser.NewTab($"https://translate.google.com/translate?sl=auto&tl={System.Globalization.CultureInfo.CurrentUICulture.TwoLetterISOLanguageName}&u={Uri.EscapeDataString(tab!.Url!)}", opener: tab);
+                break;
+            case "zap": if (page is not null && Addresses.IsWebPage(tab?.Url)) await Zapper.Start(page); break;
+            case "share":
+                try { if (Addresses.IsWebPage(tab?.Url)) Sharing.Show(this, tab!); }
+                catch (Exception e) { Log.Write($"Sharing: {e}"); Toast("exclamationmark.triangle", "Windows’ share window didn’t open"); }
+                break;
             case "pictureInPicture": await Float(); break;
             case "devTools": if (App.Settings.Current.Advanced.WebInspector) page?.Core?.OpenDevToolsWindow(); break;
 
@@ -95,7 +113,7 @@ public sealed partial class MainWindow
             case "extensions": OpenSettings("extensions"); break;
             case "about": OpenSettings("about"); break;
             case "taskManager": page?.Core?.OpenTaskManagerWindow(); break;
-            case "quit": foreach (var window in App.Windows.ToList()) window.Close(); break;
+            case "quit": await AskToClose(id, quit: true); break;
             default: Toast("info.circle", $"{Commands.Get(id).Title.TrimEnd('…')} isn’t in Tuff for Windows yet"); break;
         }
     }
@@ -145,7 +163,7 @@ public sealed partial class MainWindow
 
     public async Task<bool> ClearHistory(string profile)
     {
-        if (!await Prompts.Present(new Prompt { Symbol = "clock.fill", Title = "Clear all history?", Message = "Every page in this profile’s history is removed, along with recently closed and archived tabs. Your open tabs stay. This can’t be undone.", Confirm = "Clear History", Destructive = true })) return false;
+        if (!await Prompts.Present(new Prompt { Symbol = "clock", Title = "Clear all history?", Message = "Every page in this profile’s history is removed, along with recently closed and archived tabs. Your open tabs stay. This can’t be undone.", Confirm = "Clear History", Destructive = true })) return false;
         await App.Core.Try("history.clear", new() { ["profile"] = profile });
         Browser.ClosedTabs.RemoveAll(t => t.ProfileId?.ToString() == profile);
         Browser.ArchivedTabs.RemoveAll(t => t.ProfileId?.ToString() == profile);
@@ -153,26 +171,11 @@ public sealed partial class MainWindow
         return true;
     }
 
-    /// <summary>Saves the whole page as a picture, past the edge of the window too.</summary>
-    private async Task Screenshot()
-    {
-        if (SelectedPage is not { Core: not null } page) return;
-        if (await page.Devtools("Page.captureScreenshot", """{"format":"png","captureBeyondViewport":true}""") is not { } answer || JsonNode.Parse(answer)?["data"]?.GetValue<string>() is not { } data)
-        {
-            Toast("exclamationmark.triangle.fill", "This page can’t be captured");
-            return;
-        }
-        var name = string.Concat($"{page.Tab.DisplayTitle} {DateTime.Now:yyyy-MM-dd HH.mm}".Split(Path.GetInvalidFileNameChars()));
-        var file = Downloads.Free(Path.Combine(Downloads.Folder, (name.Length > 100 ? name[..100] : name) + ".png"));
-        await File.WriteAllBytesAsync(file, Convert.FromBase64String(data));
-        Toast("camera", "Screenshot saved", "Show", () => Downloads.Reveal(file));
-    }
-
     private async Task Float()
     {
         // Playing first, then the biggest: the video someone would mean.
         if (SelectedPage?.Core is not { } core) return;
-        await core.CallDevToolsProtocolMethodAsync("Runtime.evaluate", new JsonObject
+        await Engine.Devtools(core, "Runtime.evaluate", new JsonObject
         {
             ["userGesture"] = true, ["awaitPromise"] = true,
             ["expression"] = """
@@ -240,6 +243,17 @@ public sealed partial class MainWindow
         return card;
     }
 
+    /// <summary>Something small by what was clicked, until a click elsewhere or Esc.</summary>
+    public Action ShowPopover(FrameworkElement content, FrameworkElement at, Action? closed = null)
+    {
+        var card = ShowPopup(content, at, closed ?? (() => { }), out var close);
+        (card.Opacity, card.IsHitTestVisible) = (1, true);
+        card.PreviewKeyDown += (_, e) => { if (e.Key == global::Windows.System.VirtualKey.Escape) { e.Handled = true; close(); } };
+        content.Loaded += (_, _) => (FocusManager.FindFirstFocusableElement(content) as Control)?.Focus(FocusState.Pointer);
+        Views.Appear(card, fromY: -6, fromScale: 0.97);
+        return close;
+    }
+
     /// <summary>Lets a site show its ads, or stops it again, and loads the page anew.</summary>
     public async Task ToggleBlocking(Tab tab)
     {
@@ -248,7 +262,7 @@ public sealed partial class MainWindow
         var isAllowed = App.Settings.Current.Privacy.AllowsAds(host);
         App.Settings.Update(s => { if (isAllowed) s.Privacy.AdBlockAllowlist.RemoveAll(h => host == h || host.EndsWith("." + h)); else s.Privacy.AdBlockAllowlist.Add(site); });
         if (tab.Page is Page page) { await App.Blocker.Prepare(page); page.Reload(); }
-        Toast("hand.raised.fill", isAllowed ? $"Blocking ads on {site}" : $"Ads allowed on {site}");
+        Toast("hand.raised", isAllowed ? $"Blocking ads on {site}" : $"Ads allowed on {site}");
     }
 
     /// <summary>Everything a profile's sites left: cookies, storage, files.</summary>

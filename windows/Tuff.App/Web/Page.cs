@@ -28,6 +28,7 @@ public sealed class Page
     private readonly Profile _profile;
     private readonly TaskCompletionSource<CoreWebView2?> _ready = new();
     private bool _closed;
+    private Task<StorePage>? _store;
     private string? _recorded, _zoomScript;
     private double _zoom = 1;
 
@@ -72,7 +73,7 @@ public sealed class Page
         {
             Log.Write($"A web view couldn’t start: {e.Message}");
             _ready.TrySetResult(null);
-            if (!_closed) Card.ShowError("exclamationmark.triangle.fill", "This page couldn’t open", Engine.InstalledVersion is null
+            if (!_closed) Card.ShowError("exclamationmark.triangle", "This page couldn’t open", Engine.InstalledVersion is null
                 ? "Tuff needs Microsoft Edge WebView2, which this PC doesn’t have. Get it from Microsoft, then reload." : e.Message, "Try Again", () => Window.Reopen(Tab));
         }
     }
@@ -102,7 +103,7 @@ public sealed class Page
     public async Task<string?> Devtools(string method, string parameters = "{}")
     {
         if (Core is not { } core) return null;
-        try { return await core.CallDevToolsProtocolMethodAsync(method, parameters); }
+        try { return await Engine.Devtools(core, method, parameters); }
         catch (Exception e) { Log.Write($"{method}: {e.Message}"); return null; }
     }
 
@@ -113,7 +114,8 @@ public sealed class Page
         catch (Exception e) when (e is JsonException or System.Runtime.InteropServices.COMException or InvalidOperationException) { return null; }
     }
 
-    public void Close()
+    /// <summary>`windowToo`: nothing can go on, because the window it's in is closing as well.</summary>
+    public void Close(bool windowToo = false)
     {
         if (_closed) return;
         _closed = true;
@@ -122,8 +124,34 @@ public sealed class Page
         Tab.IsAwake = Tab.IsLoading = Tab.IsPlaying = false;
         Tab.Status = null;
         Card.CloseReader();
+        if (!windowToo && App.Downloads.Needs(this)) FinishDownloads(); else End();
+    }
+
+    private void End()
+    {
         try { View.Close(); }
         catch (Exception e) { Log.Write($"Closing a web view: {e.Message}"); }
+    }
+
+    /// <summary>The browser stops a download when its web view closes, so this one stays out of sight, on an empty page, until they're done.</summary>
+    private void FinishDownloads()
+    {
+        Card.Children.Remove(View);
+        (View.Width, View.Height, View.Opacity, View.IsTabStop) = (8, 8, 0, false);
+        Window.Backstage.Children.Add(View);
+        if (Core is { } core)
+        {
+            core.IsMuted = true;
+            core.Navigate("about:blank");
+        }
+        App.Downloads.Changed += Check;
+        void Check()
+        {
+            if (App.Downloads.Needs(this)) return;
+            App.Downloads.Changed -= Check;
+            // Not from inside the download's own event.
+            App.OnUi(() => { Window.Backstage.Children.Remove(View); End(); });
+        }
     }
 
     // What the page does
@@ -134,17 +162,17 @@ public sealed class Page
         core.SourceChanged += (_, e) => SourceChanged(core, e.IsNewDocument);
         core.ContentLoading += (_, e) => { if (!e.IsErrorPage) _upgraded = null; };
         core.NavigationCompleted += (_, e) => Completed(core, e);
-        core.HistoryChanged += (_, _) => { Tab.CanGoBack = core.CanGoBack; Tab.CanGoForward = core.CanGoForward; };
+        core.HistoryChanged += (_, _) => { if (_closed) return; Tab.CanGoBack = core.CanGoBack; Tab.CanGoForward = core.CanGoForward; };
         core.DocumentTitleChanged += (_, _) =>
         {
-            if (Failed is not null) return;
+            if (_closed || Failed is not null) return;
             Tab.Title = core.DocumentTitle == core.Source ? "" : core.DocumentTitle;
             if (_recorded is { } url && !_profile.IsPrivate) App.Core.Tell("history.title", new() { ["url"] = url, ["title"] = Tab.Title, ["profile"] = _profile.Id.ToString() });
         };
         core.FaviconChanged += async (_, _) => await TakeIcon(core);
         core.StatusBarTextChanged += (_, _) => Tab.Status = App.Settings.Current.Advanced.LinkPreviews ? core.StatusBarText : null;
-        core.IsDocumentPlayingAudioChanged += (_, _) => Tab.IsPlaying = core.IsDocumentPlayingAudio;
-        core.IsMutedChanged += (_, _) => Tab.IsMuted = core.IsMuted;
+        core.IsDocumentPlayingAudioChanged += (_, _) => Tab.IsPlaying = !_closed && core.IsDocumentPlayingAudio;
+        core.IsMutedChanged += (_, _) => { if (!_closed) Tab.IsMuted = core.IsMuted; };
         core.ContainsFullScreenElementChanged += (_, _) => Window.PageFullScreen(this, core.ContainsFullScreenElement);
         core.WindowCloseRequested += (_, _) => Window.Browser.Close(Tab, record: false);
         core.ProcessFailed += (_, e) => ProcessFailed(e);
@@ -178,6 +206,7 @@ public sealed class Page
 
     private void Starting(CoreWebView2NavigationStartingEventArgs e)
     {
+        if (_closed) return;
         var isInternal = InternalPages.Name(e.Uri) is not null;
         if (isInternal != IsInternal && e.Uri != "about:blank")
         {
@@ -191,6 +220,20 @@ public sealed class Page
         {
             e.Cancel = true;
             SessionKeeper.FinishSignIn(Window.Browser, e.Uri);
+            return;
+        }
+        if (_store is null && StorePage.IsStore(e.Uri) && Core is { } core)
+        {
+            // The page looks at what browser it's in as it loads, so it waits for this.
+            e.Cancel = true;
+            var url = e.Uri;
+            async void OpenStore()
+            {
+                _store ??= StorePage.Open(this, core);
+                await Task.WhenAny(_store, Task.Delay(3000));
+                if (!_closed) Navigate(url);
+            }
+            App.OnUi(OpenStore);
             return;
         }
         if (Better(e) is { } better)
@@ -267,7 +310,7 @@ public sealed class Page
 
     private void SourceChanged(CoreWebView2 core, bool isNewDocument)
     {
-        if (Failed is not null || core.Source is "about:blank" or "") return;
+        if (_closed || Failed is not null || core.Source is "about:blank" or "") return;
         Tab.Url = core.Source;
         // Pages that change their address without loading (most web apps) are visits as well.
         if (!isNewDocument) Record(core);
@@ -276,7 +319,9 @@ public sealed class Page
 
     private void Completed(CoreWebView2 core, CoreWebView2NavigationCompletedEventArgs e)
     {
+        if (_closed) return;
         Tab.IsLoading = false;
+        if (IsInternal && !e.IsSuccess) Log.Write($"{core.Source} didn’t open: {e.WebErrorStatus} {e.HttpStatusCode}");
         if (!e.IsSuccess && e.WebErrorStatus is not (CoreWebView2WebErrorStatus.OperationCanceled or CoreWebView2WebErrorStatus.Unknown or CoreWebView2WebErrorStatus.ConnectionAborted)
             && e.HttpStatusCode == 0)
         {
@@ -300,6 +345,7 @@ public sealed class Page
 
     private async Task TakeIcon(CoreWebView2 core)
     {
+        if (_closed) return;
         var url = core.FaviconUri;
         if (string.IsNullOrEmpty(url)) { Tab.FaviconUrl = null; return; }
         try
@@ -342,7 +388,7 @@ public sealed class Page
                     CoreWebView2WebErrorStatus.CertificateCommonNameIsIncorrect => $"The certificate here belongs to another site, not {host}. Someone may be pretending to be it.",
                     _ => $"{host}’s certificate can’t be trusted. Someone may be trying to read what you send.",
                 }),
-            _ => ("exclamationmark.triangle.fill", "This page couldn’t load", $"Something went wrong opening {host}."),
+            _ => ("exclamationmark.triangle", "This page couldn’t load", $"Something went wrong opening {host}."),
         };
         if (symbol == "lock.open" && uri is not null)
             Card.ShowError(symbol, title, text, "Go Back", () => { if (Core?.CanGoBack == true) Back(); else Window.Browser.Close(Tab); }, "Visit Anyway", () => { App.TrustedHosts.Add(uri.Authority); Navigate(url); });
@@ -364,7 +410,7 @@ public sealed class Page
         if (e.ProcessFailedKind != CoreWebView2ProcessFailedKind.RenderProcessExited) return;
         Tab.HasCrashed = true;
         Tab.IsLoading = false;
-        Card.ShowError("exclamationmark.triangle.fill", "This page crashed", "Reload it to carry on.", "Reload", () => Window.Reopen(Tab));
+        Card.ShowError("exclamationmark.triangle", "This page crashed", "Reload it to carry on.", "Reload", () => Window.Reopen(Tab));
     }
 
     // Zoom

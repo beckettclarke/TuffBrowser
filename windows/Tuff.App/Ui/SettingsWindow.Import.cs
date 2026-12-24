@@ -22,7 +22,7 @@ public sealed partial class SettingsWindow
         var profiles = App.MainBrowser.Profiles;
         var into = App.MainBrowser.CurrentProfile;
         if (_imported is { } outcome)
-            Group(null, Row(outcome.Worked ? "Done" : "Nothing was imported", outcome.Text, new Icon(outcome.Worked ? "checkmark.circle.fill" : "exclamationmark.triangle.fill", 18, outcome.Worked ? _theme.Ink(0.8) : _theme.Fixed(Theme.Red))));
+            Group(null, Row(outcome.Worked ? "Done" : "Nothing was imported", outcome.Text, new Icon(outcome.Worked ? "checkmark.circle" : "exclamationmark.triangle", 18, outcome.Worked ? _theme.Ink(0.8) : _theme.Fixed(Theme.Red))));
         if (sources.Length > 0)
         {
             var source = sources[0];

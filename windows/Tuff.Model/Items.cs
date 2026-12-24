@@ -201,8 +201,8 @@ public static class InternalPages
     public const string Scheme = "tuff";
     public static readonly (string Name, string Title, string Symbol)[] All =
     [
-        ("history", "History", "clock.fill"), ("bookmarks", "Bookmarks", "star.fill"), ("downloads", "Downloads", "arrow.down.circle.fill"),
-        ("settings", "Settings", "gearshape.fill"),
+        ("history", "History", "clock"), ("bookmarks", "Bookmarks", "star"), ("downloads", "Downloads", "arrow.down.circle"),
+        ("settings", "Settings", "gearshape"),
     ];
 
     public static string Url(string name) => $"{Scheme}://{name}";

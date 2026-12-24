@@ -15,15 +15,16 @@ public sealed partial class Sidebar : Grid
     private readonly PlainButton _menu, _toggle, _back, _forward, _reload;
     private readonly UrlPill _url;
     private readonly FavoritesGrid _favorites;
-    private readonly PlainButton _spaceHeader;
-    private readonly Icon _spaceIcon;
-    private readonly TextBlock _spaceName, _profileName;
-    private readonly StackPanel _list = new() { Spacing = 2 };
-    private readonly ScrollViewer _scroll;
+    private readonly Grid _pager = new();
+    // One space's, made anew for each (`MakeSpace`).
+    private Grid _spaceView, _divider;
+    private PlainButton _spaceHeader, _newTab;
+    private Icon _spaceIcon;
+    private TextBlock _spaceName, _profileName;
+    private StackPanel _list;
+    private Canvas _leaving;
     private readonly StackPanel _spaces = new() { Orientation = Orientation.Horizontal, Spacing = 2, HorizontalAlignment = HorizontalAlignment.Center };
     private readonly PlainButton _downloads;
-    private readonly Grid _divider;
-    private readonly PlainButton _newTab, _clear;
     private readonly Border _dropLine;
     private readonly Canvas _dropLayer = new() { IsHitTestVisible = false };
     private readonly Dictionary<Guid, TabRow> _tabRows = [];
@@ -56,36 +57,18 @@ public sealed partial class Sidebar : Grid
         SetRow(_favorites, 2);
         Children.Add(_favorites.At(top: 8));
 
-        _spaceIcon = new Icon("bookmark.fill", 13, _theme.Ink(0.6));
-        _spaceName = Views.Text("", 13, _theme.Ink(0.6), bold: true);
-        _profileName = Views.Text("", 11, _theme.Ink(0.4));
-        _spaceHeader = new PlainButton { Content = Views.Columns("auto,auto,auto", _spaceIcon.At(9), _spaceName.At(9), _profileName.At(8)), Height = 32, CornerRadius = new CornerRadius(10), Hover = _theme.Ink(0.05), HorizontalAlignment = HorizontalAlignment.Stretch };
-        _spaceHeader.Click += (_, _) => Menus.Space(window, _browser.CurrentSpace).Show(_spaceHeader);
-        _spaceHeader.RightTapped += (_, e) => { Menus.Space(window, _browser.CurrentSpace).Show(_spaceHeader, e.GetPosition(_spaceHeader)); e.Handled = true; };
-        SetRow(_spaceHeader, 3);
-        Children.Add(_spaceHeader.At(top: 8));
-
-        var line = new Border { Height = 1, Background = _theme.Ink(0.1), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(8, 0, 8, 0) };
-        _clear = new PlainButton { Content = Views.Text("Clear", 11.5, _theme.Ink(0.55), bold: true).At(7, 0, 7), Height = 18, CornerRadius = new CornerRadius(6), Hover = _theme.Ink(0.1), Visibility = Visibility.Collapsed };
-        _clear.Click += (_, _) => _browser.ClearTabs(_browser.CurrentSpace);
-        Views.Help(_clear, "Close the open tabs in this space");
-        _divider = Views.Columns("*,auto", line, _clear);
-        _divider.Height = 20;
-        _divider.Background = Theme.Clear;
-        _divider.PointerEntered += (_, _) => _clear.Visibility = _browser.CurrentSpace.Tabs.Count > 1 ? Visibility.Visible : Visibility.Collapsed;
-        _divider.PointerExited += (_, _) => _clear.Visibility = Visibility.Collapsed;
-
-        _newTab = new PlainButton { Content = Views.Row(11, new Icon("plus", 15, _theme.Ink(0.6)), Views.Text("New Tab", 13.5, _theme.Ink(0.6))).At(left: 10), Height = 36, CornerRadius = new CornerRadius(10), Hover = _theme.Ink(0.07), HorizontalAlignment = HorizontalAlignment.Stretch };
-        _newTab.Click += (_, _) => window.Run("newTab");
+        // The space showing, over the sidebar's whole width, so that another can push it out to the side.
+        SetRow(_pager, 3);
+        SetRowSpan(_pager, 2);
+        Children.Add(_pager.At(-8, 8, -8, 0));
+        var visual = Microsoft.UI.Xaml.Hosting.ElementCompositionPreview.GetElementVisual(_pager);
+        visual.Clip = visual.Compositor.CreateInsetClip();
+        MakeSpace();
 
         _dropLine = new Border { Height = 2, CornerRadius = new CornerRadius(1), Background = _theme.Accent(), Visibility = Visibility.Collapsed };
         _dropLayer.Children.Add(_dropLine);
-        _scroll = new ScrollViewer { Content = _list, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollMode = ScrollMode.Disabled, Margin = new Thickness(0, 2, -8, 0), Padding = new Thickness(0, 0, 8, 0) };
-        SetRow(_scroll, 4);
-        Children.Add(_scroll);
         SetRowSpan(_dropLayer, 6);
         Children.Add(_dropLayer);
-        _scroll.RightTapped += (_, e) => { if (!e.Handled) { Menus.Empty(window).Show(_scroll, e.GetPosition(_scroll)); e.Handled = true; } };
 
         _downloads = Views.IconButton(_theme, "arrow.down.to.line", "Downloads", () => window.Run("downloads"));
         var add = Views.IconButton(_theme, "plus", "New…", () => { });
@@ -111,9 +94,97 @@ public sealed partial class Sidebar : Grid
         window.Closed += (_, _) => App.Downloads.Changed -= ShowDownloads;
     }
 
+    /// <summary>The views of one space: its name and the list of its tabs.</summary>
+    [System.Diagnostics.CodeAnalysis.MemberNotNull(nameof(_spaceView), nameof(_spaceHeader), nameof(_spaceIcon), nameof(_spaceName), nameof(_profileName), nameof(_list), nameof(_leaving), nameof(_divider), nameof(_newTab))]
+    private void MakeSpace()
+    {
+        var window = _window;
+        _spaceIcon = new Icon("bookmark.fill", 13, _theme.Ink(0.6));
+        _spaceName = Views.Text("", 13, _theme.Ink(0.6), bold: true);
+        _profileName = Views.Text("", 11, _theme.Ink(0.4));
+        _spaceHeader = new PlainButton { Content = Views.Columns("auto,auto,auto", _spaceIcon.At(9), _spaceName.At(9), _profileName.At(8)), Height = 32, CornerRadius = new CornerRadius(10), Hover = _theme.Ink(0.05), HorizontalAlignment = HorizontalAlignment.Stretch };
+        _spaceHeader.Click += (_, _) => Menus.Space(window, _browser.CurrentSpace).Show(_spaceHeader);
+        _spaceHeader.RightTapped += (_, e) => { Menus.Space(window, _browser.CurrentSpace).Show(_spaceHeader, e.GetPosition(_spaceHeader)); e.Handled = true; };
+
+        var line = new Border { Height = 1, Background = _theme.Ink(0.1), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(8, 0, 8, 0) };
+        var clear = new PlainButton { Content = Views.Text("Clear", 11.5, _theme.Ink(0.55), bold: true).At(7, 0, 7), Height = 18, CornerRadius = new CornerRadius(6), Hover = _theme.Ink(0.1), Visibility = Visibility.Collapsed };
+        clear.Click += (_, _) => _browser.ClearTabs(_browser.CurrentSpace);
+        Views.Help(clear, "Close the open tabs in this space");
+        _divider = Views.Columns("*,auto", line, clear);
+        _divider.Height = 20;
+        _divider.Background = Theme.Clear;
+        _divider.PointerEntered += (_, _) => clear.Visibility = _browser.CurrentSpace.Tabs.Count > 1 ? Visibility.Visible : Visibility.Collapsed;
+        _divider.PointerExited += (_, _) => clear.Visibility = Visibility.Collapsed;
+
+        _newTab = new PlainButton { Content = Views.Row(11, new Icon("plus", 15, _theme.Ink(0.6)), Views.Text("New Tab", 13.5, _theme.Ink(0.6))).At(left: 10), Height = 36, CornerRadius = new CornerRadius(10), Hover = _theme.Ink(0.07), HorizontalAlignment = HorizontalAlignment.Stretch };
+        _newTab.Click += (_, _) => window.Run("newTab");
+
+        _list = new StackPanel { Spacing = 2 };
+        _leaving = new Canvas { IsHitTestVisible = false };
+        var scroll = new ScrollViewer { Content = new Grid { Children = { _leaving, _list } }, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollMode = ScrollMode.Disabled, Margin = new Thickness(0, 2, 0, 0), Padding = new Thickness(8, 0, 8, 0), Background = Theme.Clear };
+        scroll.RightTapped += (_, e) => { if (!e.Handled) { Menus.Empty(window).Show(scroll, e.GetPosition(scroll)); e.Handled = true; } };
+        _spaceView = Views.Rows("auto,*", _spaceHeader.At(8, 0, 8), scroll);
+        _pager.Children.Add(_spaceView);
+    }
+
+    /// <summary>Puts a space's views in place of the last one's, which leave to the side.</summary>
+    private void TurnTo(Space space)
+    {
+        var last = _shown;
+        _shown = space;
+        if (last is null || last == space) return;
+        var (old, width) = (_spaceView, (float)_pager.ActualWidth);
+        var from = _browser.Spaces.IndexOf(last);
+        var way = from >= 0 && _browser.Spaces.IndexOf(space) < from ? -1 : 1;
+        foreach (var gone in _pager.Children.Where(c => c != old).ToList()) _pager.Children.Remove(gone);
+        // The rows go with it: a tab that's in both (moved along) gets a new one.
+        foreach (var row in _tabRows.Values) row.Forget();
+        _tabRows.Clear();
+        _folderRows.Clear();
+        MakeSpace();
+        if (width == 0 || Motion.IsReduced) { _pager.Children.Remove(old); return; }
+        old.IsHitTestVisible = false;
+        Motion.Slide(old, new(0), new(-way * width, 0), 0.42, 0.88, done: () => _pager.Children.Remove(old));
+        Motion.Slide(_spaceView, new(way * width, 0), new(0), 0.42, 0.88);
+    }
+
+    /// <summary>Puts rows in the list, and lets the ones that stay slide to their new places: a folder opens, a tab closes.</summary>
+    private void Arrange(List<UIElement> rows)
+    {
+        if (_list.Children.SequenceEqual(rows)) return;
+        var isMoving = !Motion.IsReduced && _list.Children.Count > 0 && _list.ActualHeight > 0;
+        var before = isMoving ? _list.Children.ToDictionary(row => row, row => row.ActualOffset.Y) : [];
+        for (var i = 0; i < rows.Count; i++)
+        {
+            if (i < _list.Children.Count && _list.Children[i] == rows[i]) continue;
+            _list.Children.Remove(rows[i]);
+            _list.Children.Insert(i, rows[i]);
+        }
+        while (_list.Children.Count > rows.Count) _list.Children.RemoveAt(_list.Children.Count - 1);
+        if (!isMoving) return;
+
+        foreach (var (row, y) in before)
+        {
+            if (rows.Contains(row) || row is not FrameworkElement gone) continue;
+            gone.Width = _list.ActualWidth;
+            Canvas.SetTop(gone, y);
+            _leaving.Children.Add(gone);
+            var layer = _leaving;
+            Motion.Slide(gone, new(0), new(0, -8), 0.2, 1, (1, 0), () => layer.Children.Remove(gone));
+        }
+        _list.UpdateLayout();
+        foreach (var row in rows.OfType<FrameworkElement>())
+        {
+            if (!before.TryGetValue(row, out var y)) Motion.Slide(row, new(0, -10), new(0), 0.3, 0.82, (0, 1));
+            else if (Math.Abs(y - row.ActualOffset.Y) > 0.5) Motion.Slide(row, new(0, y - row.ActualOffset.Y), new(0), 0.3, 0.82);
+        }
+    }
+
+    private Space? _shown;
     private double _swipe;
     private DateTime _swiped;
 
+    public void OpenPageMenu() => _url.OpenMenu();
     public IEnumerable<FrameworkElement> TopButtons => [_menu, _toggle, _back, _forward, _reload];
 
     private void ShowDownloads() => ((Icon)_downloads.Content).Brush = App.Downloads.IsBusy ? _theme.Accent() : _theme.Ink(0.7);
@@ -123,6 +194,7 @@ public sealed partial class Sidebar : Grid
     public void Refresh()
     {
         var space = _browser.CurrentSpace;
+        TurnTo(space);
         (_spaceIcon.Symbol, _spaceName.Text) = (_browser.IsPrivate ? "eyeglasses" : space.Icon, _browser.IsPrivate ? "Incognito" : space.Name);
         _profileName.Text = _browser.Profiles.Count > 1 ? _browser.CurrentProfile.Name : "";
         Views.Help(_toggle, App.Shortcuts.Help("toggleSidebar", _browser.SidebarVisible ? "Hide Sidebar" : "Show Sidebar"));
@@ -161,13 +233,7 @@ public sealed partial class Sidebar : Grid
         rows.Add(_newTab);
         foreach (var tab in space.Tabs) AddTab(tab, 0);
 
-        for (var i = 0; i < rows.Count; i++)
-        {
-            if (i < _list.Children.Count && _list.Children[i] == rows[i]) continue;
-            _list.Children.Remove(rows[i]);
-            _list.Children.Insert(i, rows[i]);
-        }
-        while (_list.Children.Count > rows.Count) _list.Children.RemoveAt(_list.Children.Count - 1);
+        Arrange(rows);
         foreach (var id in _tabRows.Keys.Where(id => !used.Contains(id)).ToList()) { _tabRows[id].Forget(); _tabRows.Remove(id); }
         foreach (var id in _folderRows.Keys.Where(id => !used.Contains(id)).ToList()) _folderRows.Remove(id);
 
@@ -504,7 +570,7 @@ public sealed partial class FolderRow : DragRow
     public Folder Folder { get; }
     private readonly MainWindow _window;
     private readonly Theme _theme;
-    private readonly Icon _icon, _badge;
+    private readonly FolderIcon _icon;
     private readonly TextBlock _name, _count;
     private readonly Grid _nameHolder = new();
     protected override PinnedItem Dragged => Folder;
@@ -512,18 +578,19 @@ public sealed partial class FolderRow : DragRow
     public FolderRow(MainWindow window, Sidebar sidebar, Folder folder) : base(sidebar)
     {
         (_window, _theme, Folder) = (window, window.Theme, folder);
-        _icon = new Icon("folder.fill", 17, _theme.Ink(0.7));
-        _badge = new Icon("star.fill", 7, _theme.Ink()) { HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 2, 0, 0) };
+        _icon = new FolderIcon(_theme, 16);
         _name = Views.Text("", 13.5, _theme.Ink(0.85), bold: true);
         _nameHolder.Children.Add(_name);
         _count = Views.Text("", 11, _theme.Ink(0.4), bold: true);
-        Content = Views.Columns("17,*,auto", new Grid { Children = { _icon, _badge } }, _nameHolder.At(left: 9), _count.At(right: 6));
+        Content = Views.Columns("16,*,auto", _icon, _nameHolder.At(left: 10), _count.At(right: 6));
         CornerRadius = new CornerRadius(10);
+        BorderThickness = new Thickness(1.5);
+        BorderBrush = Theme.Clear;
         Hover = _theme.Ink(0.07);
-        RightTapped += (_, e) => { Menus.Folder(window, folder).Show(this, e.GetPosition(this)); e.Handled = true; };
+        RightTapped += (_, e) => { Menus.Folder(window, folder, this).Show(this, e.GetPosition(this)); e.Handled = true; };
     }
 
-    public bool IsTarget { set => Rest = value ? _theme.Accent(0.3) : Theme.Clear; }
+    public bool IsTarget { set => (Rest, BorderBrush) = value ? (_theme.Accent(0.14), _theme.Accent(0.85)) : (Theme.Clear, Theme.Clear); }
 
     protected override void Chosen() { Folder.IsOpen = !Folder.IsOpen; _window.Browser.Edited(); }
 
@@ -538,13 +605,9 @@ public sealed partial class FolderRow : DragRow
     {
         Indent = depth * 14;
         Height = App.Settings.Current.Tabs.CompactRows ? 30 : 36;
-        Padding = new Thickness(10 + Indent, 0, 6, 0);
+        Padding = new Thickness(8.5 + Indent, 0, 4.5, 0);
         var color = Look.FolderColors.FirstOrDefault(c => c.Name == Folder.Color);
-        _icon.Symbol = Folder.IsOpen && Folder.Icon is null ? "folder.fill.open" : "folder.fill";
-        _icon.Brush = color.Name is null ? _theme.Ink(0.7) : _theme.Fixed(color.Color);
-        _badge.Visibility = Folder.Icon is null ? Visibility.Collapsed : Visibility.Visible;
-        if (Folder.Icon is { } icon) _badge.Symbol = icon;
-        _badge.Brush = _theme.Fixed(color.Name is null && _theme.IsDark ? new(30, 30, 34) : new(255, 255, 255));
+        _icon.Show(Folder.IsOpen, color.Name is null ? null : color.Color, Folder.Icon);
         _name.Text = Folder.Name;
         _count.Text = Folder.IsOpen ? "" : Folder.AllTabs.Count().ToString();
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(this, $"{Folder.Name}, folder");
@@ -657,7 +720,7 @@ public sealed partial class UrlPill : PlainButton
     private readonly PlainButton _copy;
     private readonly Icon _warning;
     private readonly StackPanel _extensions = new() { Orientation = Orientation.Horizontal };
-    private readonly PlainButton _puzzle;
+    private readonly PlainButton _page;
     private string _shownExtensions = "";
 
     public UrlPill(MainWindow window)
@@ -667,9 +730,8 @@ public sealed partial class UrlPill : PlainButton
         _text = Views.Text("", 13.5, theme.Ink());
         _warning = new Icon("lock.open", 13, theme.Fixed(new(245, 143, 56)));
         _copy = Views.IconButton(theme, "link", "Copy Link", () => window.Run("copyLink"), 26, 14);
-        _puzzle = Views.IconButton(theme, "puzzlepiece.extension", "Extensions", () => { }, 26, 14);
-        _puzzle.Click += (_, _) => AppMenu.Extensions(window, new Menu(window), _puzzle).Show(_puzzle);
-        Content = Views.Columns("auto,*,auto,auto,auto", _warning.At(right: 6), _text.At(bottom: 1), _copy, _extensions, _puzzle);
+        _page = Views.IconButton(theme, "slider.horizontal.3", "Page Menu", OpenMenu, 26, 14);
+        Content = Views.Columns("auto,*,auto,auto,auto", _warning.At(right: 6), _text.At(bottom: 1), _copy, _extensions, _page);
         App.Extensions.Changed += ShowExtensions;
         window.Closed += (_, _) => App.Extensions.Changed -= ShowExtensions;
         Height = 36;
@@ -690,15 +752,17 @@ public sealed partial class UrlPill : PlainButton
         Views.Help(this, "Address");
     }
 
-    /// <summary>The buttons of the pinned ones, then the menu of all of them. In a store, the menu's button stands out.</summary>
+    /// <summary>In the sidebar it lines up with the address, which is hardly wider.</summary>
+    public void OpenMenu() => SiteMenu.Show(_window, ActualWidth < 480 ? this : _page);
+
+    /// <summary>The buttons of the pinned ones, then the page's menu, which has the others. In a store, the menu's button stands out.</summary>
     private void ShowExtensions()
     {
         var window = _window;
         var all = App.Extensions.All.Where(r => r.Enabled && (!window.Browser.IsPrivate || r.AllowIncognito == true)).ToList();
         var isOffered = ExtensionStores.Find(window.Browser.SelectedTab?.Url) is { } offered && App.Extensions.Find(offered.Id) is null;
-        _puzzle.Visibility = all.Count > 0 || isOffered ? Visibility.Visible : Visibility.Collapsed;
-        ((Icon)_puzzle.Content).Brush = isOffered ? window.Theme.Accent() : window.Theme.Ink(0.7);
-        Views.Help(_puzzle, isOffered ? "Add This Extension to Tuff" : "Extensions");
+        ((Icon)_page.Content).Brush = isOffered ? window.Theme.Accent() : window.Theme.Ink(0.7);
+        Views.Help(_page, isOffered ? "Add This Extension to Tuff" : "Page Menu");
         var pinned = all.Where(r => r.Pinned == true).ToList();
         var shown = string.Join(" ", pinned.Select(r => r.Id + r.Version));
         if (shown == _shownExtensions) return;

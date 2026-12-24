@@ -133,6 +133,15 @@ public sealed class Extensions
 
     // Adding
 
+    /// <summary>A package. Edge's store sends its on to plain http, which .NET won't follow by itself; `ExtensionPackage.Signed` finds out
+    /// if anyone changed it on the way.</summary>
+    private async Task<byte[]> Fetch(string url)
+    {
+        using var first = await _http.GetAsync(url);
+        if ((int)first.StatusCode is < 300 or >= 400 || first.Headers.Location is not { } next) return await first.EnsureSuccessStatusCode().Content.ReadAsByteArrayAsync();
+        return await _http.GetByteArrayAsync(new Uri(new Uri(url), next));
+    }
+
     public async Task AddFromStore(ExtensionSource source, string id, MainWindow window)
     {
         if (_busy) return;
@@ -140,16 +149,16 @@ public sealed class Extensions
         try
         {
             window.Toast("arrow.down.to.line", "Getting the extension…");
-            var data = await _http.GetByteArrayAsync(ExtensionStores.Download(source, id, Chromium, IsArm));
+            var data = await Fetch(ExtensionStores.Download(source, id, Chromium, IsArm));
             await Add(folder => ExtensionPackage.Signed(data, id).Unpack(folder), id, source, null, window);
         }
         catch (HttpRequestException e)
         {
             Log.Write($"Extensions: {id}: {e.Message}");
-            window.Toast("exclamationmark.triangle.fill", e.StatusCode is null ? "The store didn’t answer. Check your connection." : "The store doesn’t have this extension for Tuff");
+            window.Toast("exclamationmark.triangle", e.StatusCode is null ? "The store didn’t answer. Check your connection." : "The store doesn’t have this extension for Tuff");
         }
-        catch (TaskCanceledException) { window.Toast("exclamationmark.triangle.fill", "The store took too long to answer"); }
-        catch (Exception e) when (e is ExtensionException or IOException or UnauthorizedAccessException) { window.Toast("exclamationmark.triangle.fill", e.Message); }
+        catch (TaskCanceledException) { window.Toast("exclamationmark.triangle", "The store took too long to answer"); }
+        catch (Exception e) when (e is ExtensionException or IOException or UnauthorizedAccessException) { window.Toast("exclamationmark.triangle", e.Message); }
         finally { _busy = false; }
     }
 
@@ -175,7 +184,7 @@ public sealed class Extensions
             }
             await Add(Unpack, null, ExtensionSource.Unpacked, path, window);
         }
-        catch (Exception e) when (e is ExtensionException or IOException or UnauthorizedAccessException or FormatException) { window.Toast("exclamationmark.triangle.fill", e.Message); }
+        catch (Exception e) when (e is ExtensionException or IOException or UnauthorizedAccessException or FormatException) { window.Toast("exclamationmark.triangle", e.Message); }
     }
 
     private static void Copy(string from, string to)
@@ -200,7 +209,7 @@ public sealed class Extensions
             {
                 if (!await window.Prompts.Present(new Prompt
                 {
-                    Symbol = "puzzlepiece.extension.fill", Title = $"Add “{manifest.Name}” to Tuff?", Items = [.. permissions], Confirm = "Add Extension",
+                    Symbol = "puzzlepiece.extension", Title = $"Add “{manifest.Name}” to Tuff?", Items = [.. permissions], Confirm = "Add Extension",
                     Message = permissions.Count == 0 ? "It doesn’t ask for any special access." : "It will be able to:", Note = source == ExtensionSource.Unpacked ? "It isn’t from a store, so nobody has checked it." : null,
                 })) return;
             }
@@ -248,6 +257,14 @@ public sealed class Extensions
         await LoadAll();
     }
 
+    /// <summary>Removes one if the user says so.</summary>
+    public async Task<bool> AskToRemove(ExtensionRecord record, PromptHost prompts)
+    {
+        if (!await prompts.Present(new Prompt { Symbol = "puzzlepiece.extension", Title = $"Remove “{record.Name}”?", Message = "What it saved on this PC is deleted too.", Confirm = "Remove", Destructive = true })) return false;
+        await Remove(record);
+        return true;
+    }
+
     public async Task Remove(ExtensionRecord record)
     {
         _records.Remove(record);
@@ -276,7 +293,7 @@ public sealed class Extensions
                 {
                     var now = HasUpdate(record) ? new ExtensionManifest(Next(record.Id)).Version : record.Version;
                     if (ExtensionStores.Newer(await _http.GetStringAsync(ExtensionStores.Check(record, Chromium, IsArm)), now) is not { } version) continue;
-                    var data = await _http.GetByteArrayAsync(ExtensionStores.Download(record.Source, record.Id, Chromium, IsArm));
+                    var data = await Fetch(ExtensionStores.Download(record.Source, record.Id, Chromium, IsArm));
                     var manifest = await Task.Run(() => ExtensionPackage.Signed(data, record.Id).Unpack(folder));
                     if (!ExtensionStores.IsNewer(manifest.Version, now)) continue;
                     if (manifest.Permissions().FirstOrDefault(p => record.Granted?.Contains(p.Text) != true).Text is { } more)

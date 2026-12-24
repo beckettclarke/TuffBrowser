@@ -20,13 +20,13 @@ public static class Menus
             .Item(section == Section.Pinned ? "Unpin" : "Pin", section == Section.Pinned ? "pin.slash" : "pin", () => browser.TogglePin(tab))
             .Item(section == Section.Favorites ? "Remove from Favourites" : "Add to Favourites", "star", () => browser.Move(tab, section == Section.Favorites ? Section.Tabs : Section.Favorites, section == Section.Favorites ? 0 : int.MaxValue));
         if (section != Section.Tabs && tab.HasLeftHome)
-            menu.Item("Back to Pinned Page", "house", () => window.Navigate(tab, tab.HomeUrl!)).Item("Pin This Page Instead", "pin.fill", () => browser.SetHome(tab));
+            menu.Item("Back to Pinned Page", "house", () => window.Navigate(tab, tab.HomeUrl!)).Item("Pin This Page Instead", "pin", () => browser.SetHome(tab));
         if (section != Section.Favorites)
         {
             var folders = browser.CurrentSpace.AllFolders.ToList();
             menu.Sub("Move to Folder", "folder", sub =>
             {
-                foreach (var folder in folders) sub.Item(folder.Name, "folder.fill", () => browser.Move(tab, Section.Pinned, folder: folder));
+                foreach (var folder in folders) sub.Item(folder.Name, "folder", () => browser.Move(tab, Section.Pinned, folder: folder));
                 sub.Line().Item("New Folder", "folder.badge.plus", () => browser.AddFolder(tabs: [tab]));
             });
         }
@@ -53,7 +53,7 @@ public static class Menus
         return menu;
     }
 
-    public static Menu Folder(MainWindow window, Folder folder)
+    public static Menu Folder(MainWindow window, Folder folder, FrameworkElement at)
     {
         var browser = window.Browser;
         return new Menu(window)
@@ -64,28 +64,17 @@ public static class Menus
             .Sub("Colour", "paintpalette", sub =>
             {
                 sub.Item("None", "circle", () => { folder.Color = null; browser.Edited(); }, ticked: folder.Color is null);
-                foreach (var (name, label, color) in Look.FolderColors) sub.Item(label, "folder.fill", () => { folder.Color = name; browser.Edited(); }, ticked: folder.Color == name, color: color);
+                foreach (var (name, label, color) in Look.FolderColors) sub.Item(label, "folder", () => { folder.Color = name; browser.Edited(); }, ticked: folder.Color == name, color: color);
             })
-            .Sub("Icon", "star", sub =>
-            {
-                sub.Item("None", "folder.fill", () => { folder.Icon = null; browser.Edited(); }, ticked: folder.Icon is null);
-                foreach (var icon in Look.FolderIcons) sub.Item(Title(icon), icon, () => { folder.Icon = icon; browser.Edited(); }, ticked: folder.Icon == icon);
-            })
+            .Item("Icon…", "star", () => FolderIconPicker.Show(window, folder, at))
             .Line()
             .Item("Ungroup", "folder", () => browser.Ungroup(folder))
             .Item("Delete Folder", "trash", async () =>
             {
                 var count = folder.AllTabs.Count();
-                if (count == 0 || await window.Prompts.Present(new Prompt { Symbol = "folder.fill", Title = $"Delete “{folder.Name}”?", Message = count == 1 ? "The tab in it is deleted too." : $"The {count} tabs in it are deleted too.", Confirm = "Delete", Destructive = true }))
+                if (count == 0 || await window.Prompts.Present(new Prompt { Symbol = "folder", Title = $"Delete “{folder.Name}”?", Message = count == 1 ? "The tab in it is deleted too." : $"The {count} tabs in it are deleted too.", Confirm = "Delete", Destructive = true }))
                     browser.Delete(folder);
             }, color: Theme.Red);
-    }
-
-    /// <summary>"cup.and.saucer.fill" → "Cup and saucer".</summary>
-    private static string Title(string symbol)
-    {
-        var words = symbol.Replace(".fill", "").Replace('.', ' ');
-        return char.ToUpperInvariant(words[0]) + words[1..];
     }
 
     public static Menu Space(MainWindow window, Space space)
@@ -100,7 +89,7 @@ public static class Menus
                 foreach (var profile in browser.Profiles) sub.Item(profile.Name, profile.Icon, () => browser.SetProfile(space, profile), ticked: space.ProfileId == profile.Id);
                 sub.Line().Item("New Profile…", "person.badge.plus", async () =>
                 {
-                    var result = await window.Prompts.Ask(new Prompt { Symbol = "person.fill", Title = "New profile", Message = "A profile has its own sign-ins, history and favourites. This space will use it.", Confirm = "Create", Fields = [new("Name", "Work")] });
+                    var result = await window.Prompts.Ask(new Prompt { Symbol = "person", Title = "New profile", Message = "A profile has its own sign-ins, history and favourites. This space will use it.", Confirm = "Create", Fields = [new("Name", "Work")] });
                     if (result.Confirmed) browser.SetProfile(space, browser.AddProfile(result.Fields[0].Trim() is { Length: > 0 } name ? name : "New Profile"));
                 });
             })
@@ -136,21 +125,6 @@ public static class SpaceEditor
 
         TextBlock Heading(string text) => Views.Text(text, 11, theme.Ink(0.55), bold: true);
 
-        Grid Cells(int columns, IEnumerable<FrameworkElement> cells)
-        {
-            var grid = new Grid { ColumnSpacing = 6, RowSpacing = 6 };
-            for (var i = 0; i < columns; i++) grid.ColumnDefinitions.Add(new ColumnDefinition());
-            var n = 0;
-            foreach (var cell in cells)
-            {
-                if (n % columns == 0) grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-                Grid.SetRow(cell, n / columns);
-                Grid.SetColumn(cell, n++ % columns);
-                grid.Children.Add(cell);
-            }
-            return grid;
-        }
-
         Grid Swatches()
         {
             List<PlainButton> all = [];
@@ -164,7 +138,7 @@ public static class SpaceEditor
                 all.Add(button);
             }
             Mark();
-            return Cells(6, all);
+            return Views.Cells(6, all);
         }
 
         Grid Icons()
@@ -178,7 +152,7 @@ public static class SpaceEditor
                 all.Add(button);
             }
             Mark();
-            return Cells(8, all);
+            return Views.Cells(8, all);
         }
     }
 }
@@ -211,10 +185,10 @@ public static class AppMenu
             .Sub("Extensions", "puzzlepiece.extension", sub => Extensions(window, sub, at)).Line()
             .Sub("Page", "doc", sub => sub.Command("reader", enabled: Addresses.IsWebPage(tab?.Url), ticked: (tab?.Page as Page)?.Card.Reader is not null).Line().Command("find", enabled: isPage).Command("print", enabled: isPage).Command("savePage", enabled: isPage).Command("screenshot", enabled: isPage).Command("viewSource", enabled: isPage).Line()
                 .Command("zoomIn", enabled: isPage).Command("zoomOut", enabled: isPage).Command("zoomReset", tab is null ? null : $"Actual Size (now {Math.Round(tab.Zoom * 100)}%)", enabled: isPage).Line()
-                .Item("Block Ads on This Site", "hand.raised.fill", () => _ = window.ToggleBlocking(tab!), enabled: App.Settings.Current.Privacy.BlockAds && Addresses.IsWebPage(tab?.Url),
+                .Item("Block Ads on This Site", "hand.raised", () => _ = window.ToggleBlocking(tab!), enabled: App.Settings.Current.Privacy.BlockAds && Addresses.IsWebPage(tab?.Url),
                     ticked: App.Settings.Current.Privacy.BlockAds && !App.Settings.Current.Privacy.AllowsAds(Addresses.Host(tab?.Url)))
                 .Command("devTools", enabled: isPage))
-            .Sub("View", "macwindow", sub => sub.Command("toggleSidebar").Command("toggleLayout", ticked: App.Settings.Current.Tabs.Layout == TabLayout.Horizontal).Command("split", enabled: isPage)
+            .Sub("View", "macwindow", sub => sub.Command("toggleSidebar").Command("toggleTopBar", ticked: App.Settings.Current.Behavior.HideTopBar).Command("toggleLayout", ticked: App.Settings.Current.Tabs.Layout == TabLayout.Horizontal).Command("split", enabled: isPage)
                 .Command("splitClose", enabled: window.Browser.CurrentSpace.Split is not null).Line().Command("fullScreen"))
             .Line().Command("settings").Command("about").Line().Command("quit")
             .Show(at);
