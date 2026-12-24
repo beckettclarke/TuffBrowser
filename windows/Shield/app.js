@@ -25,7 +25,18 @@ chrome.runtime.onMessage.addListener((message, sender) => {
   }));
 });
 
+// Extensions ask which tab the user is on, through what Tuff adds to them (`ExtensionLayer`). Only other extensions can: no site can
+// send this page anything.
+let current;
+chrome.runtime.onMessageExternal.addListener((message, sender, reply) => {
+  if (message !== 'current tab' || current === undefined) return;
+  if (current === null) { reply(-1); return; }
+  tabOf(current).then(reply, () => reply(-1));
+  return true;
+});
+
 const calls = {
+  async current({ target }) { current = target ?? null; return true; },
   // Something in a page's scripts: `document` is the one that asked, so a page that has moved on gets nothing.
   async page({ target, document, origin, on, call, arguments: list }) {
     const tab = await tabOf(target);

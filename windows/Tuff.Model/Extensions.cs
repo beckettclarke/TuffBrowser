@@ -252,13 +252,27 @@ public static class ExtensionLayer
     private const string Script = "tuff-layer.js", Worker = "tuff-worker.js";
 
     private const string LayerJs = """
-        // Added by Tuff: clicks on the extension's button, which come from Tuff's page in this extension.
+        // Added by Tuff. To the browser each page is alone in a window and always in front, so what the extension asks about the tab in
+        // front is answered with the one the user is on (Tuff Shield knows it). Clicks on the extension's button come from Tuff's page in it.
         (() => {
+          const put = (on, name, value) => { try { Object.defineProperty(on, name, { value, configurable: true, writable: true }); } catch {} };
+          const tabs = globalThis.chrome?.tabs;
+          if (tabs?.query) {
+            const query = tabs.query.bind(tabs), get = tabs.get.bind(tabs), here = chrome.windows?.WINDOW_ID_CURRENT ?? -2;
+            const isCurrent = q => q?.active === true && Object.keys(q).every(key => key === 'active' || (key === 'currentWindow' || key === 'lastFocusedWindow') && q[key] || key === 'windowId' && q[key] === here || key === 'windowType' && q[key] === 'normal');
+            const find = async q => {
+              if (!isCurrent(q)) return await query(q);
+              const id = await chrome.runtime.sendMessage('klionaaimldpejdpfcfjpnpgaphhllom', 'current tab').catch(() => undefined);
+              if (typeof id !== 'number') return await query(q);
+              return id < 0 ? [] : [{ ...await get(id), active: true, highlighted: true }];
+            };
+            put(tabs, 'query', (q, back) => { const found = find(q); if (typeof back !== 'function') return found; found.then(back, () => back([])); });
+          }
           const event = globalThis.chrome?.action?.onClicked;
           if (!event) return;
           const listeners = new Set();
           const own = { addListener: f => { listeners.add(f); }, removeListener: f => { listeners.delete(f); }, hasListener: f => listeners.has(f), hasListeners: () => listeners.size > 0 };
-          for (const name in own) try { Object.defineProperty(event, name, { value: own[name], configurable: true }); } catch {}
+          for (const name in own) put(event, name, own[name]);
           addEventListener('message', e => {
             if (e.data?.tuff !== 'click' || !e.source?.url?.startsWith(location.origin + '/tuff.html')) return;
             for (const f of [...listeners]) try { f(e.data.tab); } catch (error) { console.error(error); }
@@ -268,6 +282,16 @@ public static class ExtensionLayer
         """;
 
     private static readonly JsonSerializerOptions s_write = new() { WriteIndented = true, Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping, TypeInfoResolver = ModelJson.Default };
+
+    /// <summary>Puts this Tuff's layer in place of an older one's. True if that changed anything.</summary>
+    public static bool Renew(string folder)
+    {
+        if (new ExtensionManifest(folder).Json["background"]?["service_worker"]?.ToString() is not { } worker || !worker.EndsWith(Worker, StringComparison.Ordinal)) return false;
+        var file = System.IO.Path.Combine(folder, worker[..^Worker.Length] + Script);
+        if (File.Exists(file) && File.ReadAllText(file) == LayerJs) return false;
+        File.WriteAllText(file, LayerJs);
+        return true;
+    }
 
     public static void Add(string folder, byte[]? key)
     {
