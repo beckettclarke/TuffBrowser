@@ -84,6 +84,7 @@ public sealed partial class SettingsWindow : Window
     {
         StopRecording();
         _section = section;
+        var byKeyboard = _sections.Children.OfType<PlainButton>().Any(b => b.FocusState == FocusState.Keyboard);
         _sections.Children.Clear();
         foreach (var (id, title, symbol) in s_sections)
         {
@@ -93,6 +94,8 @@ public sealed partial class SettingsWindow : Window
                 Rest = id == section ? _theme.Ink(0.13) : Theme.Clear, Hover = _theme.Ink(0.08), HorizontalAlignment = HorizontalAlignment.Stretch,
             };
             button.Click += (_, _) => Show(id);
+            // The buttons are made anew each time, which would leave the keyboard on the first one.
+            if (id == section) button.Loaded += (_, _) => button.Focus(byKeyboard ? FocusState.Keyboard : FocusState.Pointer);
             _sections.Children.Add(button);
         }
         _page.Children.Clear();
