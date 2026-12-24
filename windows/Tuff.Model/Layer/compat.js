@@ -92,6 +92,28 @@
     setTitle: both(() => {}), getTitle: both(() => runtime.getManifest().name), setIcon: both(() => {}), isOpen: both(() => false),
   });
 
+  // What only Firefox has, and Tuff has nothing for: there, but with nothing in it, so an extension that only looks doesn't stop.
+  const never = () => ({ addListener() {}, removeListener() {}, hasListener: () => false });
+  const empty = (name, functions, events) => {
+    if (chrome[name]) return;
+    const it = {};
+    for (const f in functions) it[f] = both(functions[f]);
+    for (const e of events) it[e] = never();
+    put(chrome, name, it);
+  };
+  empty('contextualIdentities', { query: () => [], get: () => { throw new Error('There are no containers.'); }, create: () => { throw new Error('There are no containers.'); } }, ['onCreated', 'onRemoved', 'onUpdated']);
+  empty('theme', { getCurrent: () => ({ colors: null, images: null, properties: null }), update: () => {}, reset: () => {} }, ['onUpdated']);
+  if (tabs) { put(tabs, 'hide', both(() => [])); put(tabs, 'show', both(() => {})); put(tabs, 'warmup', both(() => {})); }
+  if (chrome.sessions && !chrome.sessions.setTabValue && chrome.storage?.session) {
+    const store = chrome.storage.session;
+    for (const [what, area] of [['Tab', 'tab'], ['Window', 'window']]) {
+      const name = (id, key) => 'tuff.' + area + '.' + id + '.' + key;
+      put(chrome.sessions, 'set' + what + 'Value', both((id, key, value) => store.set({ [name(id, key)]: value })));
+      put(chrome.sessions, 'get' + what + 'Value', both(async (id, key) => (await store.get(name(id, key)))[name(id, key)]));
+      put(chrome.sessions, 'remove' + what + 'Value', both((id, key) => store.remove(name(id, key))));
+    }
+  }
+
   // Requests can be watched, not held up: the browser takes rules for that now.
   for (const name in chrome.webRequest ?? {}) {
     const it = chrome.webRequest[name];

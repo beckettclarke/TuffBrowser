@@ -68,7 +68,7 @@ Written 24 December 2026 from reading both apps' code, and since then the runnin
 ### Command bar
 
 - [x] Can't find Settings pages or individual settings ("settings: passwords").
-- [ ] No extension keywords.
+- [x] No extension keywords.
 
 ### Bookmarks and history
 
@@ -98,13 +98,13 @@ Written 24 December 2026 from reading both apps' code, and since then the runnin
 
 ### Extensions
 
-- [ ] No Firefox add-ons and no older Manifest V2 extensions.
-- [ ] No side panels, toolbar badges, extension right-click items or extension shortcuts.
-- [ ] No "Use In" limits by space or profile, and no site access choices such as "When You Click It".
-- [ ] No extension details page.
-- [ ] Extensions can't reach Tuff's own bookmarks, history, downloads or tab groups.
-- [ ] Updates apply only at the next launch.
-- [ ] According to PLAN.md, only Dark Reader has been tested.
+- [x] No Firefox add-ons and no older Manifest V2 extensions. (Converted when added. Left out: blocking web requests, `userScripts`, and Firefox-only tab tools, so tab managers such as Sidebery show an empty panel.)
+- [x] No side panels, toolbar badges, extension right-click items or extension shortcuts.
+- [x] No "Use In" limits by space or profile, and no site access choices such as "When You Click It". (Changing an extension's access restarts it.)
+- [x] No extension details page.
+- [x] Extensions can't reach Tuff's own bookmarks, history, downloads or tab groups.
+- [x] Updates apply only at the next launch.
+- [x] According to PLAN.md, only Dark Reader has been tested. (Now also Vimium, Bitwarden's popup and Tab Session Manager, plus test extensions of my own.)
 
 ## 3. Settings missing on Windows
 
@@ -225,6 +225,7 @@ Changes to `shared/`, `core/` or `desktop/` that Windows can't build for the Mac
 - `core/Sources/Tuff/Host/FilterHandlers.swift` (new `filters.problems`) and `SearchHandlers.swift` (new `bangs.find`, `suggests` with each engine): Windows only, `swift build` in `core/` is enough.
 - `core/Sources/Tuff/Host/DataHandlers.swift`: new `bookmarks.export`, and `passwords.health` says more. Windows only
 - `MarkdownRenderer`, `JSONRenderer` and `TextRenderer` moved to `desktop/TuffBrowser/Web/Viewers` (a folder tuff-core links to), with their Apple-only parts (icons, content types, CFString encodings) in `#if canImport(AppKit)` and `import Security` added. Run `make` once so the project picks up the folder.
+- `core/Package.swift` and `ExtensionHandlers.swift` now build the Mac's extension converter files for Windows. The Mac app itself doesn't use either, but its extension files are shared, so add one Chrome and one Firefox extension.
 
 ## Couldn't be tested here
 
@@ -232,6 +233,7 @@ Changes to `shared/`, `core/` or `desktop/` that Windows can't build for the Mac
 - Switching spaces with two fingers on a real touchpad (tested with made-up wheel steps), and clicking the items of the taskbar’s list (the list itself was written and read back).
 - Peek: opening it with a real Shift+click on a link (the card, its keys and buttons were tried).
 - PDF viewer: marking text by dragging, drawing a signature with a pen, printing on real paper, Export Pages' save dialog, a PDF signed with a certificate.
+- Extensions: signing in through an extension (`launchWebAuthFlow`), private windows, updates from the stores, and 1Password's popup.
 
 ## Needs the user
 

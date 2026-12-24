@@ -6,13 +6,13 @@ using Tuff.Model;
 
 namespace Tuff;
 
-/// <summary>The extension stores' own buttons, which install into Chrome or Edge and fail here, add to Tuff instead. The scripts are the
+/// <summary>The extension stores' own buttons, which install into Chrome, Edge or Firefox and fail here, add to Tuff instead. The scripts are the
 /// Mac's (windows/scripts/shield.py copies them). Chromium keeps extensions out of its store, Tuff Shield as well, so DevTools puts them
 /// in, in a world of their own that the page can't reach.</summary>
 public sealed class StorePage
 {
     private const string World = "TuffStore", Binding = "tuffStoreSays";
-    private const string ChromeHost = "chromewebstore.google.com", EdgeHost = "microsoftedge.microsoft.com";
+    private const string ChromeHost = "chromewebstore.google.com", EdgeHost = "microsoftedge.microsoft.com", FirefoxHost = "addons.mozilla.org";
 
     /// <summary>The message handler the scripts have on the Mac, which answers with a promise. The stores change pages without loading.</summary>
     private const string Bridge = """
@@ -29,7 +29,7 @@ public sealed class StorePage
     private readonly Page _page;
     private readonly CoreWebView2 _core;
 
-    public static bool IsStore(string? url) => Host(url) is ChromeHost or EdgeHost;
+    public static bool IsStore(string? url) => Host(url) is ChromeHost or EdgeHost or FirefoxHost;
     private static string? Host(string? url) => Uri.TryCreate(url, UriKind.Absolute, out var uri) && uri.Scheme == "https" ? uri.Host : null;
 
     /// <summary>Keeps what the page asks Edge's store script before the relay is there for it.</summary>
@@ -63,7 +63,7 @@ public sealed class StorePage
 
     private async void Loaded()
     {
-        if (Host(_core.Source) is not (ChromeHost or EdgeHost) || _page.Target is not { } frame) return;
+        if (Host(_core.Source) is not (ChromeHost or EdgeHost or FirefoxHost) || _page.Target is not { } frame) return;
         try
         {
             // A page's main frame goes by the same name as the page.
@@ -72,7 +72,7 @@ public sealed class StorePage
             await _page.Devtools("Runtime.addBinding", new JsonObject { ["name"] = Binding, ["executionContextName"] = World }.ToJsonString());
             // It may have gone on to another site since, where these have no business.
             var script = $$"""
-                if (location.origin === 'https://{{ChromeHost}}') { {{Bridge}}
+                if (['https://{{ChromeHost}}', 'https://{{FirefoxHost}}'].includes(location.origin)) { {{Bridge}}
                 {{Script("chrome")}} }
                 else if (location.origin === 'https://{{EdgeHost}}') { {{Bridge}}
                 {{Script("edge-relay")}} document.dispatchEvent(new CustomEvent('tuff-edge-ready')); }
@@ -99,17 +99,17 @@ public sealed class StorePage
     private async Task<JsonNode?> Answer(JsonObject message)
     {
         // Which store it is comes from the browser. On Edge's, the page itself can ask, so nothing is added or removed without the user.
-        ExtensionSource? store = Host(_core.Source) switch { ChromeHost => ExtensionSource.Chrome, EdgeHost => ExtensionSource.Edge, _ => null };
+        ExtensionSource? store = Host(_core.Source) switch { ChromeHost => ExtensionSource.Chrome, EdgeHost => ExtensionSource.Edge, FirefoxHost => ExtensionSource.Firefox, _ => null };
         if (store is not { } source) return null;
         var extensions = App.Extensions;
         var action = message["action"]?.GetValue<string>();
         if (action == "list")
             return new JsonArray([.. extensions.All.Where(r => r.Source != ExtensionSource.Unpacked).Select(r => new JsonObject { ["id"] = r.Id, ["enabled"] = r.Enabled })]);
-        if (message["id"]?.GetValue<string>() is not { Length: 32 } id || !id.All(c => c is >= 'a' and <= 'p')) return null;
-        var record = extensions.Find(id);
+        if (message["id"]?.GetValue<string>() is not { } id || (source == ExtensionSource.Firefox ? id.Length is 0 or > 200 : id.Length != 32 || !id.All(c => c is >= 'a' and <= 'p'))) return null;
+        var record = extensions.FromStore(source, id);
         if (action == "install" && record is null) await extensions.AddFromStore(source, id, _page.Window);
         else if (action == "remove" && record is not null) await extensions.AskToRemove(record, _page.Window.Prompts);
         else if (action == "enable" && record is not null && message["enabled"]?.GetValue<bool>() is { } on) await extensions.SetEnabled(record, on);
-        return extensions.Find(id) is null ? "absent" : "installed";
+        return extensions.FromStore(source, id) is null ? "absent" : "installed";
     }
 }

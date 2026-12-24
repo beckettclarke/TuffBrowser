@@ -32,7 +32,7 @@ public sealed class SidePanel
     }
 
     public ExtensionRecord? Record { get; private set; }
-    public bool IsShown => _view is not null && Card.Visibility == Visibility.Visible;
+    public bool IsShown => Card.Visibility == Visibility.Visible;
     public Grid Card { get; }
     /// <summary>It came, went or has another width.</summary>
     public event Action? Changed;
