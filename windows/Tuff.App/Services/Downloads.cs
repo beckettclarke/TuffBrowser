@@ -344,6 +344,18 @@ public sealed class Downloads
 
     /// <summary>The list is kept only while history is. The files stay.</summary>
     private static bool KeepsList => App.Settings.Current.Privacy is { SaveHistory: true, ClearHistoryOnQuit: false };
+
+    /// <summary>A file Tuff made itself, already in its place.</summary>
+    public void AddFinished(string path, string from, MainWindow window, Profile profile)
+    {
+        var size = new FileInfo(path).Length;
+        var item = new DownloadItem { Url = from, Path = path, State = DownloadState.Finished, Received = size, Total = size, Finished = DateTimeOffset.UtcNow, Profile = profile.Id, IsPrivate = profile.IsPrivate };
+        Items.Insert(0, item);
+        Save();
+        Changed?.Invoke();
+        Began?.Invoke(item, window);
+    }
+
     public void Forget() { try { File.Delete(_file); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { Log.Write($"Downloads: {e.Message}"); } }
 
     private void Save()

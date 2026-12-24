@@ -79,6 +79,7 @@ public sealed partial class MainWindow
             case "viewSource": if (Addresses.IsWebPage(tab?.Url)) browser.NewTab("view-source:" + tab!.Url, opener: tab); break;
             case "reader": if (page?.Card.Reader is not null) page.Card.CloseReader(); else if (page is not null) await Reader.Open(page); break;
             case "zoomReset" or "zoomIn" or "zoomOut" when page?.Card.Reader is not null: Reader.Resize(id == "zoomIn" ? 1 : id == "zoomOut" ? -1 : 0); break;
+            case "zoomReset" or "zoomIn" or "zoomOut" when page?.Viewer.Zoom(id == "zoomIn" ? 1 : id == "zoomOut" ? -1 : 0) == true: break;
             case "zoomReset": page?.ChooseZoom(App.Settings.Current.Advanced.DefaultZoom); break;
             case "zoomIn": page?.ZoomBy(1); break;
             case "zoomOut": page?.ZoomBy(-1); break;

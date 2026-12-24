@@ -1,0 +1,435 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src blob: data: 'self'; style-src 'unsafe-inline'; script-src 'nonce-{{nonce}}'; connect-src 'self'">
+<title>{{title}}</title>
+<style>{{css}}
+#back { position: fixed; inset: -60px; background-size: cover; background-position: center; filter: blur(44px) saturate(1.25); opacity: 0; transition: opacity .35s; }
+#back::after { content: ""; position: absolute; inset: 0; background: var(--tone, transparent); }
+#main { position: fixed; inset: 0; display: flex; }
+#stage { flex: 1; min-width: 0; position: relative; overflow: hidden; touch-action: none; outline: none; }
+#stage.pan { cursor: grab; } #stage.pan.held { cursor: grabbing; } #stage.pick { cursor: crosshair; }
+#pic { position: absolute; left: 0; top: 0; transform-origin: center; will-change: transform; }
+#pic > * { display: block; width: 100%; height: 100%; }
+#pic.grid { background: repeating-conic-gradient(light-dark(#ccc, #3a3a3a) 0 25%, light-dark(#fff, #222) 0 50%) 0 0 / 16px 16px; }
+#words { position: absolute; inset: 0; pointer-events: none; }
+#words span { position: absolute; color: transparent; white-space: pre; transform-origin: 0 0; -webkit-user-select: text; user-select: text; pointer-events: auto; cursor: text; border-radius: 2px; background: rgb(80 150 255 / .16); }
+#words span::selection { background: rgb(60 130 255 / .55); color: transparent; }
+.fade { transition: opacity .3s, transform .3s; } .quiet .fade { opacity: 0; pointer-events: none; } .quiet #bar { transform: translate(-50%, -10px); }
+#bar { position: absolute; top: 10px; left: 50%; transform: translateX(-50%); height: 42px; padding: 0 6px; gap: 2px; max-width: calc(100% - 20px); }
+#who { display: flex; gap: 8px; align-items: center; padding: 0 4px 0 8px; min-width: 0; } #who div { max-width: 200px; } #who b { display: block; font-size: 12px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } #who small { display: block; font-size: 10.5px; white-space: nowrap; }
+#zoom { width: 64px; height: 26px; border-radius: 13px; font-size: 12px; font-weight: 600; display: flex; align-items: center; justify-content: center; gap: 4px; font-variant-numeric: tabular-nums; }
+.low { position: absolute; bottom: 12px; left: 12px; height: 36px; padding: 0 12px; gap: 9px; border-radius: 18px; font-size: 12px; font-weight: 500; white-space: nowrap; }
+.low code { font: 600 12.5px var(--mono); } .swatch { width: 20px; height: 20px; border-radius: 5px; border: 1px solid color-mix(in srgb, var(--ink) 25%, transparent); }
+#map { position: absolute; right: 12px; bottom: 12px; padding: 5px; border-radius: 10px; } #map canvas { display: block; border-radius: 6px; } #map div { position: absolute; border: 1.5px solid #fff; background: rgb(255 255 255 / .12); box-shadow: 0 0 2px rgb(0 0 0 / .6); pointer-events: none; }
+#play { left: 50%; transform: translateX(-50%); gap: 6px; } #play input { width: 180px; } #speed { width: 38px; height: 22px; border-radius: 11px; font-size: 11.5px; font-weight: 600; } #frame { min-width: 58px; text-align: center; font-variant-numeric: tabular-nums; }
+#info { width: 280px; flex: none; margin: 10px 10px 10px 0; border-radius: 14px; display: flex; flex-direction: column; overflow: hidden; }
+#info header { height: 40px; display: flex; align-items: center; justify-content: space-between; padding: 0 8px 0 14px; font-weight: 600; border-bottom: 1px solid color-mix(in srgb, var(--ink) 10%, transparent); }
+#facts { padding: 14px; flex: 1; font-size: 11.5px; } #facts h3 { margin: 0 0 6px; font-size: 10.5px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; } #facts section { margin-bottom: 16px; }
+.fact { display: flex; gap: 8px; margin-bottom: 6px; } .fact span { width: 84px; flex: none; } .fact b { font-weight: 500; flex: 1; min-width: 0; overflow-wrap: anywhere; -webkit-user-select: text; user-select: text; }
+.shares { display: flex; gap: 1px; height: 14px; border-radius: 4px; overflow: hidden; margin-bottom: 8px; } .colour { font: 500 11.5px var(--mono); }
+[hidden] { display: none !important; }
+@media print { #back, #bar, #info, .low, #map { display: none !important; } html, body, #main { position: static; background: none; overflow: visible; } #pic { position: static !important; transform: var(--turn) !important; width: 100% !important; height: auto !important; } }
+@media (max-width: 640px) { #who, #who + .sep { display: none; } }
+</style>
+</head>
+<body>
+<div id="back"></div>
+<div id="main">
+  <div id="stage" tabindex="0">
+    <div id="pic"><div id="words"></div></div>
+    <div id="bar" class="pill fade">
+      <div id="who"><i class="dim" data-i="photo"></i><div><b id="name"></b><small id="line" class="dim"></small></div></div><div class="sep"></div>
+      <button class="ib" data-i="minus.magnifyingglass" title="Zoom Out (−)" id="out"></button>
+      <button id="zoom" class="ink1" title="Zoom"><span></span></button>
+      <button class="ib" data-i="plus.magnifyingglass" title="Zoom In (+)" id="in"></button><div class="sep"></div>
+      <button class="ib" data-i="rotate.left" title="Rotate Left (Shift+R)" id="left"></button>
+      <button class="ib" data-i="rotate.right" title="Rotate Right (R)" id="right"></button><div class="sep"></div>
+      <button class="ib" data-i="text.viewfinder" title="Select text in the picture (T)" id="text"></button>
+      <button class="ib" data-i="eyedropper" title="Pick a Colour (C)" id="pick"></button>
+      <button class="ib" data-i="pencil.tip.crop.circle" title="Markup and Crop (M)" id="markup"></button>
+      <button class="ib" data-i="info.circle" title="Info (I)" id="about"></button><div class="sep"></div>
+      <button class="ib" data-i="square.and.arrow.down" title="Download" id="save"></button>
+      <button class="ib thin" data-i="chevron.down" data-s="10" title="Download as…" id="saveAs"></button>
+      <button class="ib" data-i="ellipsis.circle" title="More" id="more"></button>
+    </div>
+    <div id="picked" class="pill low" hidden></div>
+    <div id="reading" class="pill low" hidden></div>
+    <div id="map" class="card fade" hidden title="Drag to move around the picture"><canvas></canvas><div></div></div>
+    <div id="play" class="pill low fade" hidden>
+      <button class="ib" data-i="chevron.left" data-s="14" title="Previous Frame (,)" id="before"></button>
+      <button class="ib" data-i="pause" title="Pause (Space)" id="toggle"></button>
+      <button class="ib" data-i="chevron.right" data-s="14" title="Next Frame (.)" id="after"></button>
+      <input type="range" min="0" value="0" aria-label="Frame"><span id="frame" class="dim"></span><button id="speed" class="ink1" title="Playback Speed">1×</button>
+    </div>
+  </div>
+  <aside id="info" class="card" hidden><header>Info<button class="ib" data-i="xmark" data-s="12" title="Hide Info (I)" id="noInfo"></button></header><div id="facts" class="scroll"></div></aside>
+</div>
+<script nonce="{{nonce}}">{{data}}
+{{js}}
+const stage = $('#stage'), pic = $('#pic'), words = $('#words');
+const STEPS = [.02, .05, .1, .25, .33, .5, .67, .75, 1, 1.25, 1.5, 2, 3, 4, 6, 8, 12, 16, 24, 32], SPEEDS = [.5, 1, 1.5, 2];
+const FORMATS = { jpeg: ['JPEG', 'jpg'], png: ['PNG', 'png'], webp: ['WEBP', 'webp'], gif: ['GIF', 'gif'] };
+let bytes, blob, still, W = 0, H = 0, exif = {}, look = null, alpha = false;
+let mode = 'fit', scale = 1, cx = 0, cy = 0, turns = 0, fh = 1, fv = 1, tool = null, sample = null;
+let decoder = null, frames = 0, frameAt = 0, playing = false, speed = 1, drawn = null, length = 0;
+const kind = () => (blob?.type || FILE.type || '').replace(/^image\/(x-|vnd\.microsoft\.)?/, '').replace('pjpeg', 'jpeg').replace('jpg', 'jpeg').replace('svg+xml', 'svg');
+const formatName = () => FORMATS[kind()]?.[0] ?? (kind().toUpperCase() || 'Image');
+const turned = () => turns % 2 === 1, across = () => turned() ? H : W, down = () => turned() ? W : H;
+
+// Where it is
+
+const fitScale = () => Math.min(1, (stage.clientWidth - 40) / across(), (stage.clientHeight - 40) / down());
+const fillScale = () => Math.max(stage.clientWidth / across(), stage.clientHeight / down());
+function place() {
+  const vw = stage.clientWidth, vh = stage.clientHeight, w = across() * scale, h = down() * scale;
+  cx = w <= vw ? vw / 2 : Math.min(w / 2, Math.max(vw - w / 2, cx));
+  cy = h <= vh ? vh / 2 : Math.min(h / 2, Math.max(vh - h / 2, cy));
+  pic.style.transform = `translate(${cx - W / 2}px, ${cy - H / 2}px) scale(${fh * scale}, ${fv * scale}) rotate(${turns * 90}deg)`;
+  pic.style.setProperty('--turn', `scale(${fh}, ${fv}) rotate(${turns * 90}deg)`);
+  $('#zoom span').textContent = Math.round(scale * 100) + '%';
+  const over = w > vw + 1 || h > vh + 1;
+  stage.classList.toggle('pan', over && !tool);
+  $('#map').hidden = !over;
+  if (over) {
+    const view = $('#map div'), m = $('#map canvas'), mw = m.clientWidth, mh = m.clientHeight;
+    const x = Math.max(0, (w / 2 - cx) / w), y = Math.max(0, (h / 2 - cy) / h);
+    view.style.left = 5 + x * mw + 'px'; view.style.top = 5 + y * mh + 'px';
+    view.style.width = Math.max(6, Math.min(1, vw / w) * mw) + 'px'; view.style.height = Math.max(6, Math.min(1, vh / h) * mh) + 'px';
+  }
+}
+function zoomTo(to, x = stage.clientWidth / 2, y = stage.clientHeight / 2) {
+  to = Math.max(.02, Math.min(32, to));
+  cx = x + (cx - x) * to / scale; cy = y + (cy - y) * to / scale;
+  scale = to; place(); wake();
+}
+function setMode(to) { mode = to; scale = to === 'fill' ? fillScale() : fitScale(); cx = stage.clientWidth / 2; cy = stage.clientHeight / 2; place(); wake(); }
+function custom(to, x, y) { mode = 'custom'; zoomTo(to, x, y); }
+const zoomIn = () => custom(STEPS.find(s => s > scale * 1.01) ?? 32), zoomOut = () => custom(STEPS.findLast(s => s < scale * .99) ?? .02);
+window.tuffZoom = way => way > 0 ? zoomIn() : way < 0 ? zoomOut() : setMode('fit');
+new ResizeObserver(() => { if (!W) return; if (mode === 'custom') place(); else setMode(mode); }).observe(stage);
+
+stage.addEventListener('wheel', e => {
+  if (!W) return;
+  e.preventDefault();
+  if (e.ctrlKey) { const r = stage.getBoundingClientRect(); custom(scale * Math.exp(-e.deltaY / (Math.abs(e.deltaY) < 50 ? 100 : 400)), e.clientX - r.left, e.clientY - r.top); return; }
+  const by = e.shiftKey && !e.deltaX ? [e.deltaY, 0] : [e.deltaX, e.deltaY];
+  cx -= by[0]; cy -= by[1]; place();
+}, { passive: false });
+let held = null;
+stage.addEventListener('pointerdown', e => {
+  if (e.button || !pic.contains(e.target) && e.target !== stage || words.contains(e.target) && e.target !== words) return;
+  if (tool === 'pick') { if (sample) { tell('copyText', { text: sample.hex }); toast('eyedropper', 'Copied ' + sample.hex); } return; }
+  held = { x: e.clientX, y: e.clientY, cx, cy }; stage.setPointerCapture(e.pointerId); stage.classList.add('held');
+});
+stage.addEventListener('pointermove', e => {
+  wake();
+  if (held) { cx = held.cx + e.clientX - held.x; cy = held.cy + e.clientY - held.y; place(); }
+  if (tool === 'pick') pickAt(e);
+});
+stage.addEventListener('pointerup', () => { held = null; stage.classList.remove('held'); });
+stage.addEventListener('dblclick', e => {
+  if (tool || !pic.contains(e.target) && e.target !== stage) return;
+  const r = stage.getBoundingClientRect(), fit = fitScale();
+  if (Math.abs(scale - fit) < .01 || mode === 'fit') custom(fit >= .99 ? Math.min(32, Math.max(2, fit * 2)) : 1, e.clientX - r.left, e.clientY - r.top); else setMode('fit');
+});
+const map = e => { const r = $('#map canvas').getBoundingClientRect(), x = (e.clientX - r.left) / r.width, y = (e.clientY - r.top) / r.height; mode = 'custom'; cx = stage.clientWidth / 2 + (.5 - x) * across() * scale; cy = stage.clientHeight / 2 + (.5 - y) * down() * scale; place(); };
+$('#map').addEventListener('pointerdown', e => { e.stopPropagation(); $('#map').setPointerCapture(e.pointerId); map(e); });
+$('#map').addEventListener('pointermove', e => { if (e.buttons) map(e); });
+
+// The floating controls fade while the pointer rests.
+
+let quiet;
+function wake() {
+  stage.classList.remove('quiet');
+  clearTimeout(quiet);
+  quiet = setTimeout(() => { if (menuOf || $('#bar:hover, #play:hover')) wake(); else stage.classList.add('quiet'); }, 2000);
+}
+stage.addEventListener('focusin', wake);
+
+// Turning
+
+function drawMap() {
+  const m = $('#map canvas'), k = 132 / Math.max(across(), down()), w = Math.max(24, across() * k), h = Math.max(24, down() * k);
+  m.width = w * 2; m.height = h * 2; m.style.width = w + 'px'; m.style.height = h + 'px';
+  paint(m.getContext('2d'), m.width, m.height);
+}
+/** The picture as it's shown: this frame, turned and flipped. */
+function paint(to, w, h) {
+  to.save(); to.imageSmoothingQuality = 'high';
+  to.translate(w / 2, h / 2); to.scale(fh, fv); to.rotate(turns * Math.PI / 2);
+  const [a, b] = turned() ? [h, w] : [w, h];
+  to.drawImage(drawn ?? still, -a / 2, -b / 2, a, b); to.restore();
+}
+function shown(most = Infinity) {
+  const k = Math.min(1, Math.sqrt(most / (W * H)), 16384 / Math.max(W, H)), c = document.createElement('canvas');
+  c.width = Math.max(1, Math.round(across() * k)); c.height = Math.max(1, Math.round(down() * k));
+  paint(c.getContext('2d'), c.width, c.height);
+  return c;
+}
+const plain = () => turns === 0 && fh === 1 && fv === 1;
+function turnedNow() { pixels = null; drawMap(); if (tool === 'text') read(); setMode(mode === 'fill' ? 'fill' : 'fit'); }
+function rotate(clockwise) { turns = (turns + (clockwise !== (fh !== fv) ? 1 : 3)) % 4; turnedNow(); }
+function flip(horizontal) { if (horizontal) fh = -fh; else fv = -fv; turnedNow(); }
+
+// Tools
+
+function use(what) {
+  tool = tool === what ? null : what;
+  $('#pick').classList.toggle('on', tool === 'pick'); $('#text').classList.toggle('on', tool === 'text');
+  stage.classList.toggle('pick', tool === 'pick');
+  $('#picked').hidden = tool !== 'pick'; $('#reading').hidden = tool !== 'text';
+  words.replaceChildren(); sample = null;
+  if (tool === 'pick') sampled();
+  if (tool === 'text') { if (playing) pause(); read(); }
+  place(); wake();
+}
+let pixels = null;
+function pickAt(e) {
+  const r = stage.getBoundingClientRect(), x = Math.floor((e.clientX - r.left - cx) / scale + across() / 2), y = Math.floor((e.clientY - r.top - cy) / scale + down() / 2);
+  if (x < 0 || y < 0 || x >= across() || y >= down()) { sample = null; sampled(); return; }
+  pixels ??= shown(48e6).getContext('2d', { willReadFrequently: true });
+  const k = pixels.canvas.width / across(), [red, green, blue, a] = pixels.getImageData(Math.min(pixels.canvas.width - 1, x * k), Math.min(pixels.canvas.height - 1, y * k), 1, 1).data;
+  sample = { x, y, hex: hex(red, green, blue), rgb: `rgb(${red}, ${green}, ${blue})`, a };
+  sampled();
+}
+const hex = (...c) => '#' + c.map(v => Math.round(v).toString(16).padStart(2, '0')).join('').toUpperCase();
+const node = (tag, text, name = '') => { const n = document.createElement(tag); n.textContent = text; n.className = name; return n; };
+function sampled() {
+  const to = $('#picked');
+  if (!sample) { to.replaceChildren(icon('eyedropper', 14), node('span', 'Point at the picture to read a colour; click to copy it', 'dim')); return; }
+  const s = node('div', '', 'swatch'); s.style.background = sample.hex;
+  to.replaceChildren(s, node('code', sample.hex), node('span', sample.rgb, 'dim'), ...(sample.a < 254 ? [node('span', Math.round(sample.a / 2.55) + '% opaque', 'dim')] : []), node('span', `x ${sample.x}  y ${sample.y}`, 'dim'), node('span', 'Click to copy', 'dim'));
+}
+const says = text => $('#reading').replaceChildren(icon('text.viewfinder', 15), node('span', text, 'dim'));
+let asked = 0;
+async function read() {
+  words.replaceChildren(); says('Looking for text…');
+  const c = shown(24e6), ask = ++asked;
+  tell('text', { ask, png: await toBase64(await new Promise(done => c.toBlob(done))), across: c.width });
+}
+heard.text = ({ ask, lines, failed }) => {
+  if (ask !== asked || tool !== 'text') return;
+  if (failed) { says(failed); return; }
+  says(lines.length ? 'Select text' : 'No text found in this picture');
+  // Laid over the picture as it's turned, so undo the turn of the box they're in.
+  const box = node('div', ''), k = across();
+  box.style.cssText = `position:absolute;left:${(W - across()) / 2}px;top:${(H - down()) / 2}px;width:${across()}px;height:${down()}px;transform:rotate(${-turns * 90}deg) scale(${fh}, ${fv})`;
+  for (const line of lines) {
+    for (const [text, x, y, w, h] of line) {
+      const s = node('span', text + ' ');
+      s.style.cssText = `left:${x * k}px;top:${y * k}px;font:${h * k}px/1 sans-serif;height:${h * k}px`;
+      box.append(s); s.dataset.w = w * k;
+    }
+    box.append(document.createElement('br'));
+  }
+  words.replaceChildren(box);
+  for (const s of box.children) if (s.dataset.w) s.style.transform = `scaleX(${s.dataset.w / Math.max(1, s.offsetWidth)})`;
+};
+
+// Animation
+
+async function openFrames() {
+  if (!window.ImageDecoder || !/gif|webp|png|avif/.test(blob.type)) return;
+  const d = new ImageDecoder({ data: bytes, type: blob.type });
+  await d.tracks.ready;
+  await d.completed;
+  if (!d.tracks.selectedTrack?.animated || d.tracks.selectedTrack.frameCount < 2) { d.close(); return; }
+  decoder = d; frames = d.tracks.selectedTrack.frameCount;
+  const c = document.createElement('canvas'); c.width = W; c.height = H;
+  drawn = c; pic.prepend(c); still.remove();
+  $('#play').hidden = false; $('#play input').max = frames - 1;
+  $('#who i').replaceWith(icon('photo.stack'));
+  play();
+}
+let wanted = 0;
+async function showFrame(n) {
+  const mine = ++wanted, { image } = await decoder.decode({ frameIndex: n });
+  if (mine !== wanted) { image.close(); return 0; }
+  const to = drawn.getContext('2d'); to.clearRect(0, 0, W, H); to.drawImage(image, 0, 0, W, H);
+  frameAt = n; pixels = null;
+  $('#play input').value = n; $('#frame').textContent = `${n + 1} / ${frames}`;
+  // Browsers show frames timed under 20 ms at 100 ms: old GIFs count on it.
+  const wait = (image.duration ?? 0) / 1000; image.close();
+  return wait >= 20 ? wait : 100;
+}
+let turn = 0;
+async function play() {
+  if (tool === 'text') use('text');
+  playing = true; button(); const mine = ++turn;
+  while (playing && mine === turn) {
+    const start = performance.now(), wait = await showFrame((frameAt + 1) % frames);
+    await new Promise(done => setTimeout(done, Math.max(0, wait / speed - (performance.now() - start))));
+    if (document.hidden) await new Promise(done => document.addEventListener('visibilitychange', done, { once: true }));
+  }
+}
+function pause() { playing = false; turn++; button(); }
+function button() { const b = $('#toggle'); b.dataset.i = playing ? 'pause' : 'play'; b.title = playing ? 'Pause (Space)' : 'Play (Space)'; dress(); }
+const step = by => { pause(); showFrame((frameAt + by + frames) % frames); };
+
+// Taking it elsewhere
+
+async function saveAs(format) {
+  const [, ext] = FORMATS[format], name = baseName(FILE.name) + '.' + ext, c = shown();
+  if (format === 'gif') { tell('gif', { name, png: await toBase64(await new Promise(done => c.toBlob(done))) }); return; }
+  if (format === 'jpeg') { const flat = document.createElement('canvas'); flat.width = c.width; flat.height = c.height; const t = flat.getContext('2d'); t.fillStyle = '#fff'; t.fillRect(0, 0, c.width, c.height); t.drawImage(c, 0, 0); flat.toBlob(b => saved(b, name), 'image/jpeg', .92); return; }
+  c.toBlob(b => saved(b, name), 'image/' + format, .92);
+}
+const saved = (b, name) => b ? save(b, name) : toast('exclamationmark.triangle', 'Couldn’t convert the image');
+const saveFrame = () => shown().toBlob(b => saved(b, frames ? `${baseName(FILE.name)} – frame ${frameAt + 1}.png` : baseName(FILE.name) + '.png'));
+const send = async does => tell(does, { name: FILE.name, png: await toBase64(await new Promise(done => shown().toBlob(done))) });
+const copy = () => { const text = getSelection().toString(); if (text) tell('copyText', { text }); else { send('copy'); } };
+const isWeb = location.protocol.startsWith('http');
+
+$('#in').onclick = zoomIn; $('#out').onclick = zoomOut; $('#left').onclick = () => rotate(false); $('#right').onclick = () => rotate(true);
+$('#pick').onclick = () => use('pick'); $('#text').onclick = () => use('text'); $('#markup').onclick = markup; $('#save').onclick = () => save(blob, FILE.name);
+$('#about').onclick = $('#noInfo').onclick = () => inspect($('#info').hidden);
+$('#before').onclick = () => step(-1); $('#after').onclick = () => step(1); $('#toggle').onclick = () => playing ? pause() : play();
+$('#play input').oninput = e => { pause(); showFrame(+e.target.value); };
+$('#speed').onclick = e => { speed = SPEEDS[(SPEEDS.indexOf(speed) + 1) % SPEEDS.length]; e.target.textContent = speed + '×'; };
+function markup() { if (playing) pause(); send('markup'); }
+$('#zoom').onclick = e => openMenu(e.currentTarget, [
+  { title: 'Fit', symbol: 'arrow.up.left.and.arrow.down.right', keys: '0', on: mode === 'fit', run: () => setMode('fit') },
+  { title: 'Fill', symbol: 'rectangle.expand.vertical', on: mode === 'fill', run: () => setMode('fill') },
+  { title: 'Actual Size', symbol: '1.magnifyingglass', keys: '1', on: mode === 'custom' && Math.abs(scale - 1) < .005, run: () => custom(1) }, null,
+  ...[.25, .5, 2, 4, 8].map(k => ({ title: k * 100 + '%', on: mode === 'custom' && Math.abs(scale - k) < .005, run: () => custom(k) }))], 196);
+$('#saveAs').onclick = e => openMenu(e.currentTarget, [
+  { title: 'Download ' + formatName(), symbol: 'square.and.arrow.down', run: () => save(blob, FILE.name) }, null,
+  ...Object.keys(FORMATS).filter(f => f !== kind()).map(f => ({ title: 'Download as ' + FORMATS[f][0], run: () => saveAs(f) })),
+  ...(frames ? [null, { title: `Download Frame ${frameAt + 1} as PNG`, symbol: 'photo', run: saveFrame }] : plain() ? [] : [null, { title: 'Download as Shown (PNG)', symbol: 'rotate.right', run: saveFrame }])], 260);
+$('#more').onclick = e => openMenu(e.currentTarget, [
+  { title: 'Copy Image', symbol: 'doc.on.doc', keys: 'Ctrl+C', run: () => send('copy') },
+  { title: 'Copy Image Address', symbol: 'link', run: () => { tell('copyText', { text: isWeb ? location.href : FILE.path }); toast('link', 'Copied image address'); } },
+  { title: 'Search with Google Lens', symbol: 'magnifyingglass', off: !isWeb, run: () => tell('lens') }, null,
+  ...(isWeb ? [] : [{ title: 'Open in Another App', symbol: 'arrow.up.forward.app', run: () => tell('openApp') }, { title: 'Show in Folder', symbol: 'folder', run: () => tell('reveal') }]), null,
+  { title: 'Flip Horizontally', symbol: 'arrow.left.and.right.righttriangle.left.righttriangle.right', keys: 'F', run: () => flip(true) },
+  { title: 'Flip Vertically', symbol: 'arrow.up.and.down.righttriangle.up.righttriangle.down', keys: 'Shift+F', run: () => flip(false) },
+  ...(plain() ? [] : [{ title: 'Reset Rotation', symbol: 'arrow.uturn.backward', run: () => { turns = 0; fh = fv = 1; turnedNow(); } }]),
+  ...(alpha ? [{ title: 'Transparency Grid', symbol: 'checkerboard.rectangle', keys: 'G', on: pic.classList.contains('grid'), run: grid }] : [])], 260);
+function grid() { tell('keep', { grid: pic.classList.toggle('grid') }); }
+
+addEventListener('keydown', e => {
+  if (e.target.matches('input') && e.key.startsWith('Arrow')) return;
+  if (e.ctrlKey && e.key === 'c') { copy(); e.preventDefault(); return; }
+  if (e.ctrlKey || e.altKey || e.metaKey || !W) return;
+  const k = e.key, pan = { ArrowLeft: [60, 0], ArrowRight: [-60, 0], ArrowUp: [0, 60], ArrowDown: [0, -60], PageDown: [0, -stage.clientHeight * .9], PageUp: [0, stage.clientHeight * .9] }[k];
+  if (pan) { cx += pan[0]; cy += pan[1]; place(); }
+  else if (k === 'Escape') { if (!closeMenu() && tool) use(tool); }
+  else if (k === ' ' && frames) playing ? pause() : play();
+  else if (k === '0') setMode('fit'); else if (k === '1') custom(1); else if (k === '2') custom(2);
+  else if (k === '+' || k === '=') zoomIn(); else if (k === '-' || k === '_') zoomOut();
+  else if (k === 'r' || k === 'R') rotate(!e.shiftKey); else if (k === 'f' || k === 'F') flip(!e.shiftKey);
+  else if (k === 'i' || k === 'I') inspect($('#info').hidden); else if (k === 'c' || k === 'C') use('pick'); else if (k === 't' || k === 'T') use('text');
+  else if (k === 'm' || k === 'M') markup(); else if ((k === 'g' || k === 'G') && alpha) grid();
+  else if ((k === ',' || k === '<') && frames) step(-1); else if ((k === '.' || k === '>') && frames) step(1);
+  else return;
+  e.preventDefault();
+});
+
+// What it says about itself
+
+/** The camera's notes: the TIFF tags in a JPEG, PNG or WebP. */
+function readExif(b) {
+  const v = new DataView(b.buffer, b.byteOffset, b.byteLength), text = (at, n) => String.fromCharCode(...b.subarray(at, at + n));
+  let at = -1, dpi = null;
+  if (v.getUint16(0) === 0xFFD8) for (let p = 2; p + 4 < b.length && b[p] === 0xFF && b[p + 1] !== 0xDA;) {
+    if (b[p + 1] === 0xE0 && text(p + 4, 4) === 'JFIF' && b[p + 11]) dpi = v.getUint16(p + 12) * (b[p + 11] === 2 ? 2.54 : 1);
+    if (b[p + 1] === 0xE1 && text(p + 4, 4) === 'Exif') { at = p + 10; break; }
+    p += 2 + v.getUint16(p + 2);
+  } else if (text(1, 3) === 'PNG') for (let p = 8; p + 8 < b.length;) {
+    const n = v.getUint32(p), t = text(p + 4, 4);
+    if (t === 'pHYs' && b[p + 16] === 1) dpi = v.getUint32(p + 8) * .0254;
+    if (t === 'IHDR') exif.depth = b[p + 16];
+    if (t === 'eXIf') at = p + 8;
+    if (t === 'IDAT') { p += 12 + n; if (at >= 0) break; continue; }
+    p += 12 + n;
+  } else if (text(8, 4) === 'WEBP') for (let p = 12; p + 8 < b.length;) { const n = v.getUint32(p + 4, true); if (text(p, 4) === 'EXIF') { at = p + 8 + (text(p + 8, 4) === 'Exif' ? 6 : 0); break; } p += 8 + n + n % 2; }
+  if (dpi) exif.dpi = dpi;
+  if (at < 0) return;
+  const little = text(at, 2) === 'II', u16 = p => v.getUint16(p, little), u32 = p => v.getUint32(p, little);
+  const table = p => { const out = {}; for (let i = 0, n = u16(p); i < n; i++) {
+    const e = p + 2 + i * 12, type = u16(e + 2), count = u32(e + 4), size = [0, 1, 1, 2, 4, 8, 1, 1, 2, 4, 8][type] ?? 1, from = size * count > 4 ? at + u32(e + 8) : e + 8;
+    if (from + size * count > b.length || count > 4096) continue;
+    const one = q => type === 3 ? u16(q) : type === 4 ? u32(q) : type === 9 ? v.getInt32(q, little) : type === 5 ? u32(q) / u32(q + 4) : type === 10 ? v.getInt32(q, little) / v.getInt32(q + 4, little) : b[q];
+    out[u16(e)] = type === 2 ? text(from, count).replace(/\0.*$/s, '').trim() : count === 1 ? one(from) : Array.from({ length: count }, (_, j) => one(from + j * size)); } return out; };
+  const t = table(at + u32(at + 4)), x = t[0x8769] ? table(at + t[0x8769]) : {}, g = t[0x8825] ? table(at + t[0x8825]) : {};
+  const make = t[0x10F], model = t[0x110];
+  Object.assign(exif, { camera: model ? make && !model.toLowerCase().startsWith(make.toLowerCase().split(' ')[0]) ? `${make} ${model}` : model : make, software: t[0x131], lens: x[0xA434], dpi: t[0x11A] ?? exif.dpi,
+    taken: x[0x9003] ?? t[0x132], focal: x[0x920A] ? `${+x[0x920A].toFixed(1)} mm${x[0xA405] ? ` (${x[0xA405]} mm equivalent)` : ''}` : null });
+  const s = x[0x829A], iso = [x[0x8827]].flat()[0];
+  exif.exposure = [s >= 1 ? +s.toFixed(1) + ' s' : s > 0 ? `1/${Math.round(1 / s)} s` : null, x[0x829D] > 0 ? 'ƒ/' + +x[0x829D].toFixed(1) : null, iso > 0 ? 'ISO ' + iso : null].filter(Boolean).join(' · ');
+  if (Array.isArray(g[2]) && Array.isArray(g[4])) { const d = ([a, b, c]) => a + b / 60 + c / 3600; exif.lat = d(g[2]) * (g[1] === 'S' ? -1 : 1); exif.lon = d(g[4]) * (g[3] === 'W' ? -1 : 1); if (g[6] !== undefined) exif.high = g[6] * (g[5] === 1 ? -1 : 1); }
+}
+
+/** Its main colours (k-means from colours far apart), and how light it and its edge are: the Mac's ImageAnalysisMath. */
+function study() {
+  const k = Math.min(1, 64 / Math.max(W, H)), w = Math.max(1, Math.round(W * k)), h = Math.max(1, Math.round(H * k)), c = document.createElement('canvas');
+  c.width = w; c.height = h; const t = c.getContext('2d', { willReadFrequently: true }); t.imageSmoothingQuality = 'high'; t.drawImage(still, 0, 0, w, h);
+  const d = t.getImageData(0, 0, w, h).data, light = p => .2126 * p[0] + .7152 * p[1] + .0722 * p[2], far = (a, b) => (a[0] - b[0]) ** 2 * .3 + (a[1] - b[1]) ** 2 * .59 + (a[2] - b[2]) ** 2 * .11;
+  const points = []; let all = 0, weight = 0, edge = 0, edgeWeight = 0, edges = 0;
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const i = (y * w + x) * 4, a = d[i + 3] / 255, p = [d[i] / 255, d[i + 1] / 255, d[i + 2] / 255], l = light(p);
+    if (a < .99) alpha = true; if (a > .05) points.push(p);
+    all += l * a; weight += a; if (!x || !y || x === w - 1 || y === h - 1) { edge += l * a; edgeWeight += a; edges++; }
+  }
+  const average = weight ? all / weight : .5, colours = [];
+  if (points.length) {
+    let centers = [points.reduce((s, p) => [s[0] + p[0], s[1] + p[1], s[2] + p[2]], [0, 0, 0]).map(v => v / points.length)], counts;
+    while (centers.length < 5) { let best = -1, pick; for (const p of points) { const f = Math.min(...centers.map(c => far(p, c))); if (f > best) { best = f; pick = p; } } if (best < .0005) break; centers.push(pick); }
+    for (let n = 0; n < 10; n++) {
+      const sums = centers.map(() => [0, 0, 0, 0]);
+      for (const p of points) { let near = 0, least = Infinity; centers.forEach((c, i) => { const f = far(p, c); if (f < least) { least = f; near = i; } }); const s = sums[near]; s[0] += p[0]; s[1] += p[1]; s[2] += p[2]; s[3]++; }
+      centers = centers.map((c, i) => sums[i][3] ? sums[i].slice(0, 3).map(v => v / sums[i][3]) : c); counts = sums.map(s => s[3]);
+    }
+    for (const [c, n] of centers.map((c, i) => [c, counts[i] / points.length]).filter(x => x[1]).sort((a, b) => b[1] - a[1])) { const same = colours.find(o => far(o.c, c) < .004); if (same) same.share += n; else colours.push({ c, share: n }); }
+  }
+  look = { average, edge: edges && edgeWeight / edges > .5 ? edge / edgeWeight : average, colours: colours.filter(c => c.share >= .01) };
+  // The backdrop: the picture out of recognition, at a lightness that sets the picture's edge apart (BackdropTone).
+  const flat = document.createElement('canvas'); flat.width = w; flat.height = h; const f = flat.getContext('2d'); f.fillStyle = '#808080'; f.fillRect(0, 0, w, h); f.drawImage(c, 0, 0);
+  $('#back').style.backgroundImage = `url(${flat.toDataURL()})`; $('#back').style.opacity = 1;
+  const mix = average * weight / (w * h) + .5 * (1 - weight / (w * h)), tone = () => {
+    const dark = matchMedia('(prefers-color-scheme: dark)').matches, e = look.edge;
+    const to = dark ? e < .24 ? Math.max(.3, e + .18) : Math.min(.14, Math.max(.06, e - .18)) : e > .74 ? Math.min(.66, e - .18) : Math.max(.86, Math.min(.94, e + .18)), base = Math.min(.999, Math.max(.001, mix));
+    $('#back').style.setProperty('--tone', to < base ? `rgb(0 0 0 / ${Math.min(.96, 1 - to / base)})` : `rgb(255 255 255 / ${Math.min(.96, (to - base) / (1 - base))})`);
+  };
+  tone(); matchMedia('(prefers-color-scheme: dark)').onchange = tone;
+}
+
+function ratio() { const g = (a, b) => b ? g(b, a % b) : a, d = g(W, H), w = W / d, h = H / d; if (w <= 32 && h <= 32) return `${w}:${h}`; const r = (Math.max(W, H) / Math.min(W, H)).toFixed(2); return W >= H ? r + ':1' : '1:' + r; }
+function inspect(on) {
+  $('#info').hidden = !on; $('#about').classList.toggle('on', on); tell('keep', { info: on });
+  if (!on) return;
+  const facts = $('#facts'); facts.replaceChildren();
+  const part = (title, rows) => { rows = rows.filter(r => r instanceof Element || r[1]); if (!rows.length) return; const s = document.createElement('section'); s.append(node('h3', title, 'dim')); for (const r of rows) { if (r instanceof Element) { s.append(r); continue; } const f = node('div', '', 'fact'); f.append(node('span', r[0], 'dim'), node('b', r[1])); s.append(f); } facts.append(s); };
+  const mp = W * H / 1e6, when = exif.taken?.replace(/^(\d+):(\d+):(\d+)/, '$1-$2-$3').replace(' ', 'T'), date = when && !isNaN(new Date(when)) ? new Date(when).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) : null;
+  part('File', [['Name', FILE.name], [isWeb ? 'Address' : 'Where', isWeb ? location.href : FILE.path], ['Size', blob && sizeText(blob.size)], ['Format', formatName()]]);
+  part('Picture', [['Dimensions', `${W} × ${H} px`], ['Megapixels', (mp >= 10 ? mp.toFixed(0) : mp.toFixed(1)) + ' MP'], ['Aspect ratio', ratio()], ['Depth', exif.depth && exif.depth + '-bit'], ['Transparency', alpha ? 'Yes' : 'No'], ['Resolution', exif.dpi > 0 && Math.round(exif.dpi) + ' dpi'], ['Frames', frames && String(frames)]]);
+  if (exif.camera || exif.lens || exif.exposure || exif.software) part('Camera', [['Camera', exif.camera], ['Lens', exif.lens], ['Exposure', exif.exposure], ['Focal length', exif.focal], ['Taken', date], ['Software', exif.software]]);
+  if (exif.lat || exif.lon) { const b = node('button', 'Open in Maps', 'row ink1'); b.title = 'Opens a map of this spot in a new tab. Nothing is sent until you click.'; b.onclick = () => tell('map', { lat: exif.lat, lon: exif.lon }); part('Location', [['Coordinates', `${exif.lat.toFixed(5)}, ${exif.lon.toFixed(5)}`], ['Altitude', exif.high !== undefined && Math.round(exif.high) + ' m'], b]); }
+  if (look?.colours.length) {
+    const bar = node('div', '', 'shares');
+    const rows = look.colours.map(({ c, share }) => { const h = hex(...c.map(v => v * 255)), s = document.createElement('div'), b = node('button', '', 'row colour'), sw = node('div', '', 'swatch'), n = node('span', h); s.style.cssText = `background:${h};flex:${share}`; bar.append(s); sw.style.cssText = `background:${h};width:16px;height:16px;border-radius:4px`; b.title = 'Copy ' + h; b.append(sw, n, node('kbd', Math.round(share * 100) + '%')); b.onclick = () => { tell('copyText', { text: h }); toast('paintpalette', 'Copied ' + h); }; return b; });
+    part('Colours', [bar, ...rows]);
+  }
+}
+
+(async () => {
+  dress(); $('#name').textContent = FILE.name; $('#name').title = FILE.name;
+  try { bytes = await fileBytes(); blob = new Blob([bytes], { type: FILE.type }); } catch { bytes = null; }
+  still = new Image(); still.draggable = false; still.src = bytes ? URL.createObjectURL(blob) : location.href;
+  try { await still.decode(); } catch { toast('exclamationmark.triangle', 'This picture can’t be shown'); return; }
+  [W, H] = [still.naturalWidth || 512, still.naturalHeight || 512];
+  pic.style.width = W + 'px'; pic.style.height = H + 'px'; pic.prepend(still);
+  document.title = `${FILE.name} (${W}×${H})`;
+  $('#line').textContent = [`${W} × ${H}`, formatName(), blob && sizeText(blob.size)].filter(Boolean).join(' · ');
+  setMode('fit'); stage.focus();
+  study(); drawMap(); if (KEPT.grid && alpha) pic.classList.add('grid');
+  const small = document.createElement('canvas'), s = small.getContext('2d'), z = 32 / Math.max(W, H); small.width = small.height = 32; s.imageSmoothingQuality = 'high'; s.drawImage(still, 16 - W * z / 2, 16 - H * z / 2, W * z, H * z);
+  const l = document.createElement('link'); l.rel = 'icon'; l.href = small.toDataURL(); document.head.append(l);
+  if (bytes) { try { readExif(bytes); } catch { } try { await openFrames(); } catch { } }
+  if (KEPT.info) inspect(true);
+})();
+</script>
+</body>
+</html>

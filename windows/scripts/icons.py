@@ -51,7 +51,7 @@ eyeglasses eye_off
 eye eye
 eye.slash eye_off
 square.stack.3d.up layer
-square.and.arrow.down save
+square.and.arrow.down arrow_download
 square.and.arrow.down.on.square arrow_import
 square.and.arrow.up share
 printer print

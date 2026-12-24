@@ -89,13 +89,13 @@ public sealed class Page
         catch (ArgumentException) { ShowFailure(url, CoreWebView2WebErrorStatus.Unknown); }
     }
 
-    /// <summary>Markdown, JSON and text files.</summary>
-    public TextViewer Texts => field ??= new(this);
+    /// <summary>Tuff's own pages for files: Markdown, JSON, text and pictures.</summary>
+    public Viewer Viewer => field ??= new(this);
 
     public async void Reload(bool fromOrigin = false)
     {
         if (Failed is { } failed) { Navigate(failed); return; }
-        if (Core is not { } core || !fromOrigin && await Texts.Update() || _closed) return;
+        if (Core is not { } core || !fromOrigin && await Viewer.Update() || _closed) return;
         if (fromOrigin) _ = Devtools("Page.reload", "{\"ignoreCache\":true}");
         else core.Reload();
     }
@@ -171,7 +171,7 @@ public sealed class Page
             Card.Progress(0.8);
             if (!Card.IsWaiting) Painted();
             // Some sites' files may not run scripts, not even Tuff's own.
-            if (!IsInternal && Texts.IsHidingText) _ = Texts.Look();
+            if (!IsInternal && Viewer.IsHidingText) _ = Viewer.Look();
             ReadHeader();
         };
         core.NavigationCompleted += (_, e) => Completed(core, e);
@@ -228,7 +228,8 @@ public sealed class Page
                 if (!Tab.IsFloating) { if (FloatedItself || !Window.Browser.VisibleTabs.Contains(Tab)) Unfloated(Is("playing")); FloatedItself = false; }
                 break;
             case "paint": if (frame is null) Painted(); break;
-            case "text": if (frame is null && !IsInternal && message["type"] is JsonValue type && type.TryGetValue<string>(out var mime)) _ = Texts.Show(mime); break;
+            case "viewer": if (frame is null && Viewer.Kind is not null) _ = Viewer.Hear(message); break;
+            case "file": if (frame is null && !IsInternal && message["type"] is JsonValue type && type.TryGetValue<string>(out var mime)) _ = Viewer.Show(mime); break;
             case "capture":
                 (Tab.UsesCamera, Tab.UsesMicrophone) = (Is("camera"), Is("microphone"));
                 if (frame is null) break;
@@ -303,7 +304,7 @@ public sealed class Page
         }
         Failed = null;
         FollowSite(e.Uri);
-        if (!IsInternal && Texts.Starting(e.Uri) && !Card.IsWaiting) Card.Wait();
+        if (!IsInternal && Viewer.Starting(e.Uri) && !Card.IsWaiting) Card.Wait();
         Card.HideError();
         Card.CloseReader();
         Card.CloseSuggestions();
@@ -379,7 +380,7 @@ public sealed class Page
     {
         if (_closed) return;
         Tab.IsLoading = false;
-        if (!IsInternal) Texts.Finished();
+        if (!IsInternal) Viewer.Finished();
         Painted();
         ReadHeaderLater();
         if (IsInternal && !e.IsSuccess) Log.Write($"{core.Source} didn’t open: {e.WebErrorStatus} {e.HttpStatusCode}");
@@ -480,7 +481,7 @@ public sealed class Page
     /// say they're dark still are.</summary>
     public void Painted()
     {
-        if (_closed || IsInternal || Texts.IsHidingText) return;
+        if (_closed || IsInternal || Viewer.IsHidingText) return;
         View.DefaultBackgroundColor = Microsoft.UI.Colors.White;
         Card.StopWaiting();
     }

@@ -168,6 +168,13 @@ public sealed record AdvancedSettings
     public bool WebInspector { get; set; } = true;
 }
 
+/// <summary>How the viewers for pictures and PDFs were left.</summary>
+public sealed record ViewerSettings
+{
+    public bool ImageInfo { get; set; }
+    public bool TransparencyGrid { get; set; }
+}
+
 public sealed record AppSettings
 {
     public ThemeSettings Theme { get; set; } = new();
@@ -179,6 +186,7 @@ public sealed record AppSettings
     public DownloadSettings Downloads { get; set; } = new();
     public AdvancedSettings Advanced { get; set; } = new();
     public ModSettings Mods { get; set; } = new();
+    public ViewerSettings Viewers { get; set; } = new();
     /// <summary>The user's keyboard shortcuts on Windows: command ID → keys ("Ctrl+Shift+K"), or "" for none. Not the Mac's
     /// "shortcuts", which name other keys and commands.</summary>
     public Dictionary<string, string> WindowsShortcuts { get; set; } = [];

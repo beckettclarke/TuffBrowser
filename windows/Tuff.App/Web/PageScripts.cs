@@ -64,8 +64,8 @@ public static class PageScripts
           if (window !== top || !view?.postMessage) return;
           const post = view.postMessage.bind(view);
           try { new PerformanceObserver((_, o) => { o.disconnect(); post({ tuff: 'paint' }); }).observe({ type: 'paint', buffered: true }); } catch {}
-          // A text file: Tuff has pages for those (`TextViewer`).
-          if (/^text\/(?!html|xml|css|javascript)|json|markdown/.test(document.contentType)) addEventListener('DOMContentLoaded', () => post({ tuff: 'text', type: document.contentType }));
+          // A file the browser shows by itself: Tuff has pages for those (`Viewer`).
+          if (/^text\/(?!html|xml|css|javascript)|^image\/(?!svg)|json|markdown/.test(document.contentType)) addEventListener('DOMContentLoaded', () => post({ tuff: 'file', type: document.contentType }));
         })();
         """;
 
