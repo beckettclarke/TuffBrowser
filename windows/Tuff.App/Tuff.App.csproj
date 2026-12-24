@@ -13,6 +13,8 @@
     <!-- All of the interface is C#, with no XAML files, so the project type-checks on a Mac too. -->
     <UseWinUI>true</UseWinUI>
     <WindowsPackageType>None</WindowsPackageType>
+    <!-- Without it, publishing leaves out the file WinUI finds its controls' looks through. -->
+    <EnableMsixTooling>true</EnableMsixTooling>
     <WindowsAppSDKSelfContained>true</WindowsAppSDKSelfContained>
     <DisableXamlGeneratedMain>true</DisableXamlGeneratedMain>
     <EnableWindowsTargeting>true</EnableWindowsTargeting>

@@ -6,10 +6,11 @@ windows\README.md says what it needs installed.
   .\windows\build.ps1 -Run         and start it
   .\windows\build.ps1 -Debug       a Debug build, which keeps its own data and takes TUFF_DEBUG_SCRIPT
   .\windows\build.ps1 -SkipCore    only the app, with the core built last time
+  .\windows\build.ps1 -NoCore      only the app, which then has no history, bookmarks, passwords or sync
   .\windows\build.ps1 -Test        run the tests instead
   .\windows\build.ps1 -Zip         also make dist\Tuff-<arch>.zip
 #>
-param([switch]$Run, [switch]$Debug, [switch]$SkipCore, [switch]$Test, [switch]$Zip, [string]$Arch)
+param([switch]$Run, [switch]$Debug, [switch]$SkipCore, [switch]$NoCore, [switch]$Test, [switch]$Zip, [string]$Arch)
 $ErrorActionPreference = "Stop"
 $root = Split-Path $PSScriptRoot
 if (-not $Arch) { $Arch = if ([System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture -eq "Arm64") { "arm64" } else { "x64" } }
@@ -49,7 +50,7 @@ if ($Test) {
 
 Need dotnet "The .NET SDK"
 $core = Join-Path $PSScriptRoot "dist\core-$config-$Arch"
-if (-not $SkipCore -or -not (Test-Path "$core\tuff-core.exe")) {
+if (-not $NoCore -and (-not $SkipCore -or -not (Test-Path "$core\tuff-core.exe"))) {
     Need swift "Swift"
     Write-Host "Building tuff-core..."
     $kind = $config.ToLower()
@@ -70,8 +71,11 @@ if (-not $SkipCore -or -not (Test-Path "$core\tuff-core.exe")) {
 Write-Host "Building the app..."
 Get-Process Tuff, tuff-core -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$out\*" } | Stop-Process -Force
 dotnet publish (Join-Path $PSScriptRoot "Tuff.App") -c $config -p:Platform=$($Arch -replace "arm64", "ARM64") -o $out -v minimal; Check "Building the app"
-New-Item -ItemType Directory -Force "$out\core" | Out-Null
-Copy-Item "$core\*" "$out\core" -Force
+if (-not $NoCore) {
+    New-Item -ItemType Directory -Force "$out\core" | Out-Null
+    Copy-Item "$core\*" "$out\core" -Force
+}
+if (-not (Get-ChildItem $out -Filter *.pri)) { throw "The app was built without WinUI's resources, so it wouldn't start." }
 if ($Zip) { Compress-Archive "$out\*" (Join-Path $PSScriptRoot "dist\Tuff-$Arch.zip") -Force }
 Write-Host "Built $out\Tuff.exe"
 if ($Run) { Start-Process "$out\Tuff.exe" }

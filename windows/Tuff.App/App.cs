@@ -12,7 +12,9 @@ namespace Tuff;
 /// app stands in for the type information XAML files would have made.</summary>
 public sealed partial class App : Application, IXamlMetadataProvider
 {
-    private readonly XamlControlsXamlMetaDataProvider _types = new();
+    // Not before it's asked for: WinUI isn't running yet when the app object is made.
+    private XamlControlsXamlMetaDataProvider? _controls;
+    private XamlControlsXamlMetaDataProvider _types => _controls ??= new();
     public IXamlType GetXamlType(Type type) => _types.GetXamlType(type);
     public IXamlType GetXamlType(string fullName) => _types.GetXamlType(fullName);
     public XmlnsDefinition[] GetXmlnsDefinitions() => _types.GetXmlnsDefinitions();
@@ -45,10 +47,21 @@ public sealed partial class App : Application, IXamlMetadataProvider
 
     protected override void OnLaunched(Microsoft.UI.Xaml.LaunchActivatedEventArgs args)
     {
+        // A mistake somewhere shouldn't take the user's tabs with it, but one while starting leaves nothing to go on with.
+        UnhandledException += (_, e) => { Log.Write($"Unhandled: {e.Exception}"); e.Handled = true; };
+        try { Launch(); }
+        catch (Exception e)
+        {
+            Log.Write($"Tuff couldn’t start: {e}");
+            Environment.Exit(1);
+        }
+    }
+
+    private void Launch()
+    {
+        Log.Write($"Tuff {typeof(App).Assembly.GetName().Version?.ToString(3)} on Windows {Environment.OSVersion.Version}");
         s_queue = DispatcherQueue.GetForCurrentThread();
         Resources.MergedDictionaries.Add(new XamlControlsResources());
-        // A mistake somewhere shouldn't take the user's tabs with it.
-        UnhandledException += (_, e) => { Log.Write($"Unhandled: {e.Exception}"); e.Handled = true; };
 
         Core = new CoreClient(Environment.GetEnvironmentVariable("TUFF_CORE") ?? Paths.Beside(@"core\tuff-core.exe"), Paths.Data, Paths.Cache, OnUi);
         Core.Log += line => Log.Write("core: " + line);
