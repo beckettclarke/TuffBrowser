@@ -695,7 +695,34 @@ extension ExtensionManager {
             presenter.present(controller, animated: true) { match(action.popupWebView) }
             match(action.popupWebView)
         }
+        fitPopup(action.popupWebView, tries: [0.05, 0.3, 0.6, 1.2, 2.5])
         return true
+    }
+
+    /// Popups are made for a window as wide as they like (300 points, say), and a phone's sheet is as wide as the
+    /// screen: a narrower one is drawn larger, up to a point, and a wider one smaller. A few looks, since most put
+    /// themselves together as they load. A popover takes the page's own size.
+    private func fitPopup(_ view: WKWebView?, tries: [Double]) {
+        guard let wait = tries.first else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + wait) { [weak self, weak view] in
+            guard let self, let view, let popup, view.isDescendant(of: popup.view) else { return }
+            defer { fitPopup(view, tries: Array(tries.dropFirst())) }
+            guard popup.navigationController != nil || popup.view.window?.traitCollection.horizontalSizeClass == .compact else { return }
+            let measure = """
+            (() => {
+              const body = document.body;
+              if (!body || !body.childElementCount || document.readyState === 'loading') return null;
+              const page = document.scrollingElement || document.documentElement;
+              const margins = getComputedStyle(body), own = body.getBoundingClientRect().width;
+              const width = page.scrollWidth > innerWidth + 4 ? page.scrollWidth : own + parseFloat(margins.marginLeft) * 2;
+              return width > 80 ? width / innerWidth : null;
+            })()
+            """
+            view.evaluateJavaScript(measure, in: nil, in: WebEngine.scriptWorld) { [weak view] result in
+                guard let view, case .success(let value) = result, let share = value as? Double, share < 0.96 || share > 1.02 else { return }
+                view.pageZoom = min(max(view.pageZoom / share, 0.55), 1.65)
+            }
+        }
     }
 }
 
