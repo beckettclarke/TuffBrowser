@@ -113,4 +113,5 @@ once Xcode is signed in to the Apple account and the app exists in App Store Con
 11. TestFlight (needs a paid Apple Developer membership; external betas are reviewed).
 12. Chrome, Edge and Firefox extensions, on WebKit's public API with the desktop's shim. Tried with Tampermonkey, Violentmonkey, Bitwarden, Dark
     Reader (both stores'), Stylus, uBlock Origin and Lite, SponsorBlock, Return YouTube Dislike, LanguageTool, Grammarly, Immersive Translate,
-    Google Translate and Sider. Not possible: blocking requests from an extension's own code (uBlock Origin's way), and talking to other apps.
+    Google Translate and Sider. Extensions that browse for you
+    (`chrome.debugger`) work while Tuff is open: checked with Puppeteer, and Claude's opens. Not possible: blocking requests from an extension's own code (uBlock Origin's way), and talking to other apps.

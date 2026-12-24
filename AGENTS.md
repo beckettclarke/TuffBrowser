@@ -84,6 +84,12 @@
   - Settings extensions may change, and their proxy, are in `Extensions/ExtensionSettings.swift` (`extension-settings.json`). Proxy scripts and Firefox's
     `proxy.onRequest` go through a relay on 127.0.0.1 (`ExtensionProxyRelay`, shared), whose port iOS takes away in the background (`checkListening`).
     Only web pages use the proxy: Tuff's own requests (icons, resumed downloads) don't.
+  - `chrome.debugger` (extensions that use the browser for you: Claude, Nanobrowser, anything on Puppeteer) is Tuff's own, unlike desktop's, which uses
+    private WebKit: `ExtensionDebugger` answers the DevTools commands, mostly through a script it puts in the page (`DebuggerPage`, `window.__tuffCDP`).
+    Clicks and keys are made-up events (`isTrusted` is false) whose default actions the script does; `Network` / `Fetch` see only the page's own `fetch` / XHR and
+    documents; "isolated worlds" are the page's. No choosing files, other device sizes or extra headers. A debugged tab off screen stays in the window behind
+    everything (`stayInWindow`), or WebKit pauses it; it all stops when Tuff is left. `DebuggerBar` says who is using the page, with Stop.
+  - `webNavigation`'s events for pages changing their own address, and for tabs pages open, are worked out by `ExtensionNavigation`.
   - In Swift regexes over extensions' code use `.wordBoundaryKind(.simple)`: by default `\b` finds no boundary in `self.onfetch`.
   - A test that awaits a call which never answers hangs `make mobile-test`; so does evaluating JavaScript in an extension's page that spins.
 - Settings' pages are `SettingsPage` values; `Browser.openSettings(to:)` opens one from anywhere.
