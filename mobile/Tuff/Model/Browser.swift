@@ -37,7 +37,9 @@ final class Browser {
     /// The one on screen.
     private(set) static weak var main: Browser?
     /// Every space's tabs.
-    private(set) var allTabs: [WebTab] = []
+    private(set) var allTabs: [WebTab] = [] {
+        didSet { ExtensionManager.shared.tabsChanged(in: self, from: oldValue, to: allTabs) }
+    }
     private(set) var profiles: [Profile]
     private(set) var spaces: [Space]
     /// A phone's own pinned tabs, apart from the spaces'. They don't sync.
@@ -83,8 +85,10 @@ final class Browser {
             guard selectedID != oldValue else { return }
             if showsPageMenu { closePanel() }
             // Not in split view, where the page may still be showing.
-            if let left = allTabs.first(where: { $0.id == oldValue }), shownSplit?.split.contains(left.id) != true { left.leftScreen() }
+            let left = allTabs.first { $0.id == oldValue }
+            if let left, shownSplit?.split.contains(left.id) != true { left.leftScreen() }
             selectedTab?.cameOnScreen()
+            ExtensionManager.shared.selectionChanged(in: self, from: left)
         }
     }
     /// What the bar has risen to show, or is on its way to; nil when it's down, or on its way there.
@@ -225,6 +229,7 @@ final class Browser {
         let movedOut = hasOwnTabs && session != nil && session?.hasOwnTabs != true
         if movedOut { sessionFile.save() }
         archiveIdleTabs()
+        ExtensionManager.shared.start(self)
         Sync.start()
         // Only now can the spaces show the other devices' tabs without mixing in this one's.
         if movedOut { Sync.setIncludesOpenTabs(true) }
@@ -405,6 +410,17 @@ final class Browser {
         return tab
     }
 
+    enum ExtensionPlace { case ordinary, incognito }
+
+    /// A tab for an extension, which says itself whether it's to show. `index` counts the ordinary tabs, or the private ones.
+    func open(_ url: URL?, forExtensionIn place: ExtensionPlace, after opener: WebTab? = nil, at index: Int? = nil) -> WebTab {
+        let tab = WebTab(url: url ?? URL(string: "about:blank"))
+        insert(tab, after: opener, in: place == .incognito ? Self.incognitoID : homeID, select: false)
+        let others = allTabs.filter { $0.isPrivate == tab.isPrivate && $0 !== tab }
+        if let index, others.indices.contains(index) { moveTab(tab.id, before: others[index].id) }
+        return tab
+    }
+
     /// Takes in a tab, in the showing space, without going to it.
     func adopt(_ tab: WebTab) { insert(tab, select: false) }
 
@@ -466,11 +482,13 @@ final class Browser {
     }
 
     /// Opens the same page in another tab, back / forward list and all.
-    func duplicate(_ tab: WebTab) {
+    @discardableResult
+    func duplicate(_ tab: WebTab, showing: Bool = true) -> WebTab {
         let copy = WebTab(url: tab.url, title: tab.title, restoring: tab.interactionState)
         copy.topColor = tab.topColor
         insert(copy, after: tab, select: false)
-        showPage(copy)
+        if showing { showPage(copy) }
+        return copy
     }
 
     func close(_ tab: WebTab) {

@@ -53,7 +53,11 @@ public sealed class Extensions
         foreach (var record in _records)
             try
             {
-                if (!HasUpdate(record)) continue;
+                if (!HasUpdate(record))
+                {
+                    if (Directory.Exists(Folder(record.Id))) ExtensionLayer.Renew(Folder(record.Id));
+                    continue;
+                }
                 if (Directory.Exists(Folder(record.Id))) Directory.Delete(Folder(record.Id), true);
                 Directory.Move(Next(record.Id), Folder(record.Id));
                 Describe(record, new ExtensionManifest(Folder(record.Id)));

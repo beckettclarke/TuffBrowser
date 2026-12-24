@@ -26,6 +26,7 @@ enum WebEngine {
         configuration.mediaTypesRequiringUserActionForPlayback = .audio
         configuration.preferences.isElementFullscreenEnabled = true
         configuration.allowsPictureInPictureMediaPlayback = true
+        configuration.webExtensionController = ExtensionManager.shared.controller
         PictureInPicture.install(into: configuration.userContentController)
         PagePasswords.install(into: configuration.userContentController)
         PageForms.install(into: configuration.userContentController)

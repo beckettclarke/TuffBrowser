@@ -12,6 +12,12 @@ struct Prompt: Identifiable {
         var secure = false
     }
 
+    /// A line of a list on the card (what an extension may do).
+    struct Item: Hashable {
+        var symbol: String
+        var text: String
+    }
+
     let id = UUID()
     var icon: UIImage?
     /// SF Symbol drawn in a tile when there is no `icon`.
@@ -20,6 +26,8 @@ struct Prompt: Identifiable {
     var symbolColor: Color?
     var title: String
     var message: String?
+    /// Listed under the message.
+    var items: [Item] = []
     /// A caveat shown in a highlighted box.
     var note: String?
     var confirmTitle: String
@@ -68,7 +76,7 @@ enum PromptPresenter {
     private static func showNext() {
         guard !showing, !queue.isEmpty else { return }
         let (prompt, continuation) = queue.removeFirst()
-        guard let presenter = topController else {
+        guard let presenter = UIApplication.shared.topController else {
             // Nowhere to ask: the safe answer.
             continuation.resume(returning: PromptResult(confirmed: false, fields: prompt.fields.map(\.text), checked: prompt.checked))
             showNext()
@@ -82,14 +90,6 @@ enum PromptPresenter {
         }
         current = controller
         presenter.present(controller, animated: false)
-    }
-
-    /// Whatever covers the app right now (a sheet, say), so the card covers that.
-    private static var topController: UIViewController? {
-        let windows = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.flatMap(\.windows)
-        var top = (windows.first(where: \.isKeyWindow) ?? windows.first { !$0.isHidden })?.rootViewController
-        while let next = top?.presentedViewController, !next.isBeingDismissed { top = next }
-        return top
     }
 }
 
@@ -204,6 +204,16 @@ private struct PromptCard: View {
                     .font(.system(size: 15))
                     .foregroundStyle(.primary.opacity(0.75))
                     .fixedSize(horizontal: false, vertical: true)
+            }
+            ForEach(prompt.items, id: \.self) { item in
+                HStack(alignment: .firstTextBaseline, spacing: 11) {
+                    Image(systemName: item.symbol)
+                        .font(.system(size: 14, weight: .medium))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 22)
+                    Text(item.text).font(.system(size: 15)).fixedSize(horizontal: false, vertical: true)
+                }
+                .accessibilityElement(children: .combine)
             }
             if let note = prompt.note {
                 Label(note, systemImage: "exclamationmark.triangle.fill")

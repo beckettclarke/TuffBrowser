@@ -109,7 +109,7 @@ public static partial class DebugScript
 
     // Keys, as the keyboard sends them
 
-    [StructLayout(LayoutKind.Sequential)] private struct KeyInput { public uint Type; public ushort Key, Scan; public uint Flags, Time; public nint Extra; public long Pad; }
+    [StructLayout(LayoutKind.Sequential)] private struct KeyInput { public uint Type, Gap; public ushort Key, Scan; public uint Flags, Time; public nint Extra; public long Pad; }
     [LibraryImport("user32.dll")] private static unsafe partial uint SendInput(uint count, KeyInput* inputs, int size);
 
     [LibraryImport("user32.dll")] [return: MarshalAs(UnmanagedType.Bool)] private static partial bool SetForegroundWindow(nint window);

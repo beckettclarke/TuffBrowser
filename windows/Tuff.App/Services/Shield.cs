@@ -23,6 +23,7 @@ public sealed class Shield
         public required Task<bool> Opened;
         public HiddenView? View;
         public string Rules = "";
+        public string? Front;
         public readonly Dictionary<int, TaskCompletionSource<JsonNode?>> Asked = [];
     }
 
@@ -48,6 +49,25 @@ public sealed class Shield
         }
         catch (JsonException) { }
         await Task.WhenAny(Open(core, page.Window), Task.Delay(3000));
+        if (_front is { } front && front.SelectedPage == page) Front(front);
+    }
+
+    private MainWindow? _front;
+
+    /// <summary>The page the user is on, which other extensions ask for.</summary>
+    public void Front(MainWindow window)
+    {
+        _front = window;
+        foreach (var profile in _profiles.Values) _ = SetFront(profile);
+    }
+
+    private async Task SetFront(Profile profile)
+    {
+        if (_front is not { } window || profile.View is not { } view) return;
+        var target = window.SelectedPage is { IsInternal: false, Core: { } core } page && Name(core) == Name(view.Core) ? page.Target : null;
+        if (profile.Front == (target ?? "")) return;
+        profile.Front = target ?? "";
+        await Ask(profile, "current", new() { ["target"] = target });
     }
 
     private Task<bool> Open(CoreWebView2 core, MainWindow window)
@@ -80,6 +100,7 @@ public sealed class Shield
             view.Core.ProcessFailed += (_, _) => App.OnUi(() => Lost(name));
             if (!await view.Go($"chrome-extension://{Id}/app.html")) { Log.Write($"Shield: its page didn’t open in {name}"); return false; }
             await SetRules(profile);
+            await SetFront(profile);
             Log.Write($"Shield: on in {name}");
             return true;
         }
@@ -96,6 +117,7 @@ public sealed class Shield
     /// <summary>Its page lived in this window: another window of the same profile takes it over.</summary>
     public void WindowClosing(MainWindow window)
     {
+        if (_front == window) _front = null;
         foreach (var name in _profiles.Where(p => p.Value.Window == window).Select(p => p.Key).ToList())
         {
             Lost(name);

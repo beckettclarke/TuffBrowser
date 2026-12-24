@@ -55,6 +55,12 @@ final class WebTab: Identifiable {
     @ObservationIgnored private(set) var loadedWebView: WKWebView?
     /// Counts how often the web view was let go of, so that whatever shows it gets the new one.
     private var unloads = 0
+    /// What extensions know it as.
+    @ObservationIgnored private(set) lazy var extensionTab = ExtensionTab(self)
+    /// The extension whose pages the web view is for: they open only in one made the extension's way, and nothing else opens in that.
+    @ObservationIgnored private(set) weak var hostExtension: WKWebExtensionContext?
+    /// It's on an extension's page, and that extension isn't running (yet).
+    @ObservationIgnored private var awaitsExtension = false
     @ObservationIgnored private var observations: [NSKeyValueObservation] = []
     @ObservationIgnored private var handler: WebTabHandler?
     @ObservationIgnored private var pictureSaved = false
@@ -106,9 +112,19 @@ final class WebTab: Identifiable {
     var webView: WKWebView {
         _ = unloads
         if let loadedWebView { return loadedWebView }
-        let view = makeWebView(configuration: WebEngine.makeConfiguration(store: browser?.dataStore(for: self) ?? .default()))
+        let page = pendingURL ?? url, host = ExtensionManager.shared.context(forPage: page)
+        hostExtension = host
+        let own = host?.webViewConfiguration.map { ExtensionManager.extensionPageConfiguration($0) }
+        let view = makeWebView(configuration: own ?? WebEngine.makeConfiguration(store: browser?.dataStore(for: self) ?? .default()))
+        if host == nil, let page, ExtensionManager.isExtensionPage(page) {
+            awaitsExtension = true
+            if ExtensionManager.shared.record(page.host())?.enabled != true {
+                failure = LoadProblem(message: "This page belongs to an extension that’s turned off or was removed.", url: page)
+            }
+            return view
+        }
         awaitingFirstPaint = pendingState != nil || pendingURL != nil
-        if let pendingState {
+        if let pendingState, host == nil {
             view.interactionState = pendingState
         } else if let pendingURL {
             view.load(URLRequest(url: pendingURL))
@@ -155,8 +171,10 @@ final class WebTab: Identifiable {
         stopStayingBehind(view)
         video = TabVideo()
         closeReader()
-        pendingState = view.interactionState as? Data
+        pendingState = awaitsExtension || hostExtension != nil ? nil : view.interactionState as? Data
         pendingURL = url
+        awaitsExtension = false
+        hostExtension = nil
         observations = []
         view.stopLoading()
         loadedWebView = nil
@@ -183,13 +201,46 @@ final class WebTab: Identifiable {
     func load(_ url: URL) {
         failure = nil
         openingSaved = browser?.site(of: self)?.url.isSamePage(as: url) == true
-        if let loadedWebView {
+        if needsOtherWebView(for: url) {
+            changeWebView(toLoad: url)
+        } else if let loadedWebView {
             loadedWebView.load(URLRequest(url: url))
         } else {
             pendingState = nil
             pendingURL = url
             self.url = url
         }
+    }
+
+    /// Whether the page can't open in the web view there is: an extension's page needs its extension's, and a website can't be in that.
+    func needsOtherWebView(for url: URL) -> Bool {
+        guard loadedWebView != nil else { return false }
+        if ExtensionManager.isExtensionPage(url) {
+            guard let owner = ExtensionManager.shared.context(forPage: url) else { return true }
+            return owner !== hostExtension
+        }
+        return (hostExtension != nil || awaitsExtension) && ["http", "https"].contains(url.scheme?.lowercased() ?? "")
+    }
+
+    /// Starts over in another web view. The back / forward list goes with the old one.
+    private func changeWebView(toLoad url: URL) {
+        unload()
+        failure = nil
+        pendingState = nil
+        pendingURL = url
+        self.url = url
+        // On screen, whatever shows it takes the new one. In the background nothing would.
+        if browser?.isShowing(self) != true { _ = webView }
+    }
+
+    /// The extension whose page this is runs now, or again: the page is loaded anew.
+    func extensionStarted() {
+        if loadedWebView != nil, let url { changeWebView(toLoad: url) }
+    }
+
+    func extensionStopped() {
+        guard loadedWebView != nil else { return }
+        unload()
     }
 
     /// Another device took it to `url` while its page wasn't loaded here.
@@ -331,6 +382,7 @@ final class WebTab: Identifiable {
                 MainActor.assumeIsolated {
                     guard let self, let url = view.url else { return }
                     self.url = url
+                    ExtensionManager.shared.changed(.URL, of: self)
                     // A page that moves on by itself, without loading another.
                     if let reader = self.reader, !url.isSamePage(as: reader.url) { self.closeReader() }
                     self.browser?.sessionChanged()
@@ -340,7 +392,11 @@ final class WebTab: Identifiable {
                 MainActor.assumeIsolated { self?.progress = view.estimatedProgress }
             },
             view.observe(\.isLoading) { [weak self] view, _ in
-                MainActor.assumeIsolated { self?.isLoading = view.isLoading }
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    self.isLoading = view.isLoading
+                    ExtensionManager.shared.changed(.loading, of: self)
+                }
             },
             view.observe(\.canGoBack) { [weak self] view, _ in
                 MainActor.assumeIsolated { self?.canGoBack = view.canGoBack }
@@ -363,6 +419,7 @@ final class WebTab: Identifiable {
     private func titleChanged(_ newTitle: String) {
         guard newTitle != title else { return }
         title = newTitle
+        ExtensionManager.shared.changed(.title, of: self)
         if let url, !newTitle.isEmpty, browser?.recordsHistory(of: self) == true {
             HistoryStore.shared.updateTitle(url: url, title: newTitle, profileID: browser?.profileID(of: self))
         }
@@ -436,7 +493,7 @@ final class WebTab: Identifiable {
         closeReader()
         applyZoom()
         view.scrollView.refreshControl?.endRefreshing()
-        if let url = view.url, browser?.recordsHistory(of: self) == true {
+        if let url = view.url, hostExtension == nil, browser?.recordsHistory(of: self) == true {
             HistoryStore.shared.record(url: url, title: view.title ?? "", profileID: browser?.profileID(of: self))
         }
         browser?.sessionChanged()
@@ -460,6 +517,7 @@ final class WebTab: Identifiable {
         offerPendingLogin()
         translationPageDidFinish()
         browser?.historyChanged()
+        ExtensionManager.shared.firstPageDidFinish()
         // A fresh picture for the tabs button and the tab view, if the page is on screen.
         takeSnapshot()
     }
@@ -524,7 +582,8 @@ private final class WebTabHandler: NSObject, WKNavigationDelegate, WKUIDelegate 
     }
 
     /// Schemes the web view opens itself; anything else (tel:, mailto:, maps:, other apps) is for iOS.
-    private static let webSchemes: Set<String> = ["http", "https", "about", "data", "blob", "file", "javascript"]
+    private static let webSchemes: Set<String> = ["http", "https", "about", "data", "blob", "file", "javascript",
+                                                  "chrome-extension", "webkit-extension"]
 
     /// The address its tracking parameters have just been taken off.
     private var lastCleaned: URL?
@@ -542,6 +601,16 @@ private final class WebTabHandler: NSObject, WKNavigationDelegate, WKUIDelegate 
             }
             return (.cancel, preferences)
         }
+        if let tab, action.targetFrame?.isMainFrame == true, tab.needsOtherWebView(for: url) {
+            // A website can only open the pages an extension has for websites.
+            let site = action.sourceFrame.request.url
+            let allowed = !ExtensionManager.isExtensionPage(url) || tab.hostExtension != nil || ExtensionManager.shared.isWebAccessible(url, from: site)
+            // Not from in here, where WebKit is still busy with the web view this lets go of.
+            if allowed { Task { tab.load(url) } }
+            return (.cancel, preferences)
+        }
+        // Tuff leaves extensions' own pages as they are.
+        if tab?.hostExtension != nil { return (.allow, preferences) }
         let blocker = ContentBlocker.shared, controller = webView.configuration.userContentController
         guard action.targetFrame?.isMainFrame ?? true else {
             // Not while the tab is on its way elsewhere: the page being left would hand its frames' scripts on.
@@ -632,6 +701,11 @@ private final class WebTabHandler: NSObject, WKNavigationDelegate, WKUIDelegate 
     func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
                  for action: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
         guard let tab, !tab.isPreview, let browser = tab.browser else { return nil }
+        // A website doesn't open in a web view made like this one.
+        if tab.hostExtension != nil {
+            if let url = action.request.url, !url.absoluteString.isEmpty { browser.showPage(browser.openLink(url, from: tab)) }
+            return nil
+        }
         return browser.openPopup(configuration: configuration, from: tab).loadedWebView
     }
 

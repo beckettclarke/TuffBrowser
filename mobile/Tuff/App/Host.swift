@@ -98,12 +98,18 @@ private enum DataNotices {
     }
 }
 
-/// What happens around `HistoryStore`: whether visits are kept (Settings). Nothing else listens yet.
+/// What happens around `HistoryStore`: whether visits are kept (Settings), and extensions that listen to them.
 enum HistoryHost {
     static var isRecording: Bool { AppSettings.shared.saveHistory }
-    static func visited(_ entry: HistoryEntry) {}
-    static func removed(_ urls: [String]) {}
-    static func removedAll() {}
+    static func visited(_ entry: HistoryEntry) {
+        let url = entry.url.absoluteString
+        ExtensionEventPush.shared.emit("history.onVisited", args: [[
+            "id": url, "url": url, "title": entry.title, "lastVisitTime": entry.lastVisit.timeIntervalSince1970 * 1000,
+            "visitCount": entry.visits, "typedCount": 0,
+        ]])
+    }
+    static func removed(_ urls: [String]) { ExtensionEventPush.shared.emit("history.onVisitRemoved", args: [["allHistory": false, "urls": urls]]) }
+    static func removedAll() { ExtensionEventPush.shared.emit("history.onVisitRemoved", args: [["allHistory": true, "urls": [String]()]]) }
 }
 
 /// The content blocker's settings, and how its page scripts are made. Ads and trackers have a switch each here;

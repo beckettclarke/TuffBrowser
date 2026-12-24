@@ -107,6 +107,7 @@ public sealed partial class MainWindow : Window
         {
             if (e.WindowActivationState == WindowActivationState.Deactivated) return;
             App.ActiveWindow = this;
+            App.Shield.Front(this);
             App.Core.Tell("app.active", new() { ["on"] = true });
         };
         Closed += (_, _) => WindowClosed();
@@ -293,6 +294,7 @@ public sealed partial class MainWindow : Window
         ShowTitle();
         ShowPages();
         Refresh();
+        if (App.ActiveWindow == this) App.Shield.Front(this);
         if (_bar.Visibility != Visibility.Visible) FocusPage();
     }
 
