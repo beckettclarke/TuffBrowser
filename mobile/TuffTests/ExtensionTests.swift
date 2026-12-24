@@ -380,7 +380,10 @@ final class ExtensionTests: XCTestCase {
         let id = try await install(["manifest.json": """
             { "manifest_version": 3, "name": "Paneled", "version": "1.0", "key": "paneled", "permissions": ["sidePanel"], "host_permissions": ["http://127.0.0.1/*"], "action": {},
               "side_panel": { "default_path": "panel.html" }, "background": { "scripts": ["background.js"] } }
-            """, "background.js": "chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true });",
+            """, "background.js": """
+            // Both kinds of icon at once: WebKit refuses, Chrome doesn't.
+            chrome.action.setIcon({ path: 'icon.png', imageData: new ImageData(16, 16) }).then(() => chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true }));
+            """,
             "panel.html": "<!doctype html><title>Panel</title><body><script src=panel.js></script>", "other.html": "<!doctype html><title>Other</title>",
             "panel.js": """
             (async () => {

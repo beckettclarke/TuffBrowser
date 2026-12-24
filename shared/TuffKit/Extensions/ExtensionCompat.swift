@@ -3469,6 +3469,16 @@ enum ExtensionCompat {
             let action;
             try { action = root[name]; } catch (e) { continue; }
             if (!action || typeof action !== 'object') continue;
+            // Chrome and Firefox take the pictures when they're given files as well (Violentmonkey); WebKit refuses.
+            const setIcon = action.setIcon;
+            if (typeof setIcon === 'function' && !setIcon.__tuffEither) {
+              const either = (details, ...rest) => {
+                if (details && details.imageData && 'path' in details) { details = { ...details }; delete details.path; }
+                return setIcon.call(action, details, ...rest);
+              };
+              either.__tuffEither = true;
+              add(action, 'setIcon', either);
+            }
             const setBackground = action.setBadgeBackgroundColor;
             if (typeof setBackground === 'function' && !setBackground.__tuff) {
               const wrapped = api(async (details) => {
