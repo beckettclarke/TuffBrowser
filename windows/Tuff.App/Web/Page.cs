@@ -99,6 +99,9 @@ public sealed class Page
     public async void Reload(bool fromOrigin = false)
     {
         if (Failed is { } failed) { Navigate(failed); return; }
+        // Before its first page is there, reloading would load the empty one, and leave that behind it for Back.
+        if (!_ready.Task.IsCompleted) return;
+        if (Core is { Source: "about:blank" } && Tab is { IsBlank: false, Url: { } first }) { Navigate(first); return; }
         if (Core is not { } core || !fromOrigin && await Viewer.Update() || _closed) return;
         if (fromOrigin) _ = Devtools("Page.reload", "{\"ignoreCache\":true}");
         else core.Reload();
