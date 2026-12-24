@@ -56,13 +56,14 @@ struct AppearanceSettings: View {
                             PictureChoice(title: layout.title, selected: settings.tabLayout == layout, radius: 13) {
                                 settings.tabLayout = layout
                             } picture: {
-                                MiniWindow(space: browser.space, tint: settings.tintStrength, layout: layout, bookmarks: settings.showsBookmarksBar).frame(height: 116)
+                                MiniWindow(space: browser.space, tint: settings.tintStrength, onRight: settings.sidebarOnRight, layout: layout, bookmarks: settings.showsBookmarksBar).frame(height: 116)
                             }
                             .frame(maxWidth: 168)
                         }
                     }
                     .choiceRow()
                     if settings.tabLayout == .horizontal { Toggle("Bookmarks Bar", isOn: $settings.showsBookmarksBar) }
+                    if settings.tabLayout == .sidebar { Toggle("Sidebar on the Right", isOn: $settings.sidebarOnRight) }
                 }
             }
             Section {
@@ -363,6 +364,7 @@ private struct MiniPhone: View {
 private struct MiniWindow: View {
     let space: Space
     var tint = 1.0
+    var onRight = false
     let layout: TabLayout
     let bookmarks: Bool
 
@@ -379,6 +381,7 @@ private struct MiniWindow: View {
                     .frame(width: 48)
                     page.padding([.top, .bottom, .trailing], 5)
                 }
+                .environment(\.layoutDirection, onRight ? .rightToLeft : .leftToRight)
             } else {
                 VStack(spacing: 4) {
                     HStack(spacing: 4) {
@@ -398,6 +401,7 @@ private struct MiniWindow: View {
             }
         }
         .animation(.snappy(duration: 0.24), value: bookmarks)
+        .animation(.snappy(duration: 0.24), value: onRight)
     }
 
     private func tab(index: Int) -> some View {

@@ -25,14 +25,9 @@ struct WideRoot: View {
     var body: some View {
         let settings = browser.settings, look = browser.barLook
         let hasSidebar = settings.tabLayout == .sidebar, showsSidebar = hasSidebar && settings.showsSidebar
-        let fills = browser.pageFillsWindow
+        let fills = browser.pageFillsWindow, onRight = settings.sidebarOnRight
         HStack(spacing: 0) {
-            if showsSidebar {
-                WideSidebar()
-                    .frame(width: Self.sidebarWidth)
-                    .chromeStyle(look)
-                    .transition(.move(edge: .leading).combined(with: .opacity))
-            }
+            if showsSidebar, !onRight { sidebar(look, edge: .leading) }
             VStack(spacing: 0) {
                 if !hasSidebar {
                     VStack(spacing: 0) {
@@ -43,28 +38,36 @@ struct WideRoot: View {
                     .chromeStyle(look)
                 }
                 PagePanes()
-                    .padding(.leading, showsSidebar || fills ? 0 : Self.margin)
-                    .padding(.trailing, fills ? 0 : Self.margin)
+                    .padding(.leading, (showsSidebar && !onRight) || fills ? 0 : Self.margin)
+                    .padding(.trailing, (showsSidebar && onRight) || fills ? 0 : Self.margin)
                     .padding(.top, fills ? 0 : hasSidebar ? Self.margin : 2)
                     .padding(.bottom, fills ? 0 : Self.margin)
                     .ignoresSafeArea(edges: .bottom)
             }
+            if showsSidebar, onRight { sidebar(look, edge: .trailing) }
         }
         // Behind the status bar, the page's own colour once there's nothing of Tuff's beside it.
         .background { (fills ? AnyView(stripColour) : AnyView(ChromeBackground(look: look))).ignoresSafeArea() }
-        .overlay(alignment: .topLeading) {
+        .overlay(alignment: onRight ? .topTrailing : .topLeading) {
             if hasSidebar, !showsSidebar {
                 ShowSidebarButton()
-                    .padding(.leading, 12)
+                    .padding(.horizontal, 12)
                     .padding(.top, 8)
                     .modifier(BesideWindowControls())
-                    .transition(.scale(scale: 0.6, anchor: .topLeading).combined(with: .opacity))
+                    .transition(.scale(scale: 0.6, anchor: onRight ? .topTrailing : .topLeading).combined(with: .opacity))
             }
         }
         .animation(.snappy(duration: 0.28), value: showsSidebar)
         // The page makes room for the keyboard itself.
         .ignoresSafeArea(.keyboard)
         .overlay { CommandBar() }
+    }
+
+    private func sidebar(_ look: BarLook, edge: Edge) -> some View {
+        WideSidebar()
+            .frame(width: Self.sidebarWidth)
+            .chromeStyle(look)
+            .transition(.move(edge: edge).combined(with: .opacity))
     }
 }
 
@@ -77,7 +80,7 @@ private struct ShowSidebarButton: View {
             Haptics.tap()
             browser.settings.showsSidebar = true
         } label: {
-            Image(systemName: "sidebar.leading")
+            Image(systemName: browser.settings.sidebarOnRight ? "sidebar.trailing" : "sidebar.leading")
                 .font(.system(size: 16, weight: .medium))
                 .frame(width: 42, height: 42)
                 .contentShape(Circle())
@@ -312,7 +315,7 @@ struct SidebarButton: View {
     @Environment(Browser.self) private var browser
 
     var body: some View {
-        ChromeButton(symbol: "sidebar.leading", label: "Hide Sidebar") { browser.settings.showsSidebar = false }
+        ChromeButton(symbol: browser.settings.sidebarOnRight ? "sidebar.trailing" : "sidebar.leading", label: "Hide Sidebar") { browser.settings.showsSidebar = false }
     }
 }
 
