@@ -1854,6 +1854,29 @@ enum ExtensionCompat {
         }
       }
 
+      // WebKit doesn't say how a page was gone to. Extensions look through `transitionQualifiers`
+      // without asking whether it's there, and stop at the error.
+      for (const { root } of roots) {
+        let event;
+        try { event = root.webNavigation.onCommitted; } catch (e) { continue; }
+        if (!event || typeof event.addListener !== 'function' || event.addListener.__tuff) continue;
+        const { addListener, removeListener, hasListener } = event, wrappers = new Map();
+        const told = (listener, ...rest) => {
+          if (typeof listener !== 'function') return addListener.call(event, listener, ...rest);
+          const wrapper = wrappers.get(listener) || ((details, ...more) => listener(details && typeof details === 'object' && !details.transitionQualifiers
+            ? Object.assign({}, details, { transitionType: details.transitionType || (details.frameId ? 'auto_subframe' : 'link'), transitionQualifiers: [] }) : details, ...more));
+          wrappers.set(listener, wrapper);
+          return addListener.call(event, wrapper, ...rest);
+        };
+        told.__tuff = true;
+        add(event, 'addListener', told);
+        if (typeof removeListener === 'function') {
+          add(event, 'removeListener', (listener) => { const wrapper = wrappers.get(listener); wrappers.delete(listener); return removeListener.call(event, wrapper || listener); });
+        }
+        if (typeof hasListener === 'function') add(event, 'hasListener', (listener) => hasListener.call(event, wrappers.get(listener) || listener));
+        pins.push(event, root.webNavigation);
+      }
+
       // WebKit throws, synchronously, when permissions.contains / request / remove names a
       // permission it does not know (clipboardRead, say); Chrome and Firefox answer. Thrown at
       // the top of a module, that stops the whole page. A permission neither WebKit nor Tuff
