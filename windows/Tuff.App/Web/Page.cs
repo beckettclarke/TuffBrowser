@@ -28,6 +28,7 @@ public sealed class Page
     private readonly Profile _profile;
     private readonly TaskCompletionSource<CoreWebView2?> _ready = new();
     private bool _closed;
+    private Task<StorePage>? _store;
     private string? _recorded, _zoomScript;
     private double _zoom = 1;
 
@@ -219,6 +220,20 @@ public sealed class Page
         {
             e.Cancel = true;
             SessionKeeper.FinishSignIn(Window.Browser, e.Uri);
+            return;
+        }
+        if (_store is null && StorePage.IsStore(e.Uri) && Core is { } core)
+        {
+            // The page looks at what browser it's in as it loads, so it waits for this.
+            e.Cancel = true;
+            var url = e.Uri;
+            async void OpenStore()
+            {
+                _store ??= StorePage.Open(this, core);
+                await Task.WhenAny(_store, Task.Delay(3000));
+                if (!_closed) Navigate(url);
+            }
+            App.OnUi(OpenStore);
             return;
         }
         if (Better(e) is { } better)

@@ -133,6 +133,15 @@ public sealed class Extensions
 
     // Adding
 
+    /// <summary>A package. Edge's store sends its on to plain http, which .NET won't follow by itself; `ExtensionPackage.Signed` finds out
+    /// if anyone changed it on the way.</summary>
+    private async Task<byte[]> Fetch(string url)
+    {
+        using var first = await _http.GetAsync(url);
+        if ((int)first.StatusCode is < 300 or >= 400 || first.Headers.Location is not { } next) return await first.EnsureSuccessStatusCode().Content.ReadAsByteArrayAsync();
+        return await _http.GetByteArrayAsync(new Uri(new Uri(url), next));
+    }
+
     public async Task AddFromStore(ExtensionSource source, string id, MainWindow window)
     {
         if (_busy) return;
@@ -140,7 +149,7 @@ public sealed class Extensions
         try
         {
             window.Toast("arrow.down.to.line", "Getting the extension…");
-            var data = await _http.GetByteArrayAsync(ExtensionStores.Download(source, id, Chromium, IsArm));
+            var data = await Fetch(ExtensionStores.Download(source, id, Chromium, IsArm));
             await Add(folder => ExtensionPackage.Signed(data, id).Unpack(folder), id, source, null, window);
         }
         catch (HttpRequestException e)
@@ -248,6 +257,14 @@ public sealed class Extensions
         await LoadAll();
     }
 
+    /// <summary>Removes one if the user says so.</summary>
+    public async Task<bool> AskToRemove(ExtensionRecord record, PromptHost prompts)
+    {
+        if (!await prompts.Present(new Prompt { Symbol = "puzzlepiece.extension.fill", Title = $"Remove “{record.Name}”?", Message = "What it saved on this PC is deleted too.", Confirm = "Remove", Destructive = true })) return false;
+        await Remove(record);
+        return true;
+    }
+
     public async Task Remove(ExtensionRecord record)
     {
         _records.Remove(record);
@@ -276,7 +293,7 @@ public sealed class Extensions
                 {
                     var now = HasUpdate(record) ? new ExtensionManifest(Next(record.Id)).Version : record.Version;
                     if (ExtensionStores.Newer(await _http.GetStringAsync(ExtensionStores.Check(record, Chromium, IsArm)), now) is not { } version) continue;
-                    var data = await _http.GetByteArrayAsync(ExtensionStores.Download(record.Source, record.Id, Chromium, IsArm));
+                    var data = await Fetch(ExtensionStores.Download(record.Source, record.Id, Chromium, IsArm));
                     var manifest = await Task.Run(() => ExtensionPackage.Signed(data, record.Id).Unpack(folder));
                     if (!ExtensionStores.IsNewer(manifest.Version, now)) continue;
                     if (manifest.Permissions().FirstOrDefault(p => record.Granted?.Contains(p.Text) != true).Text is { } more)

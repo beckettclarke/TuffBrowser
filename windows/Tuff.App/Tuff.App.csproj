@@ -49,6 +49,7 @@
     <Reference Include="$(NuGetPackageRoot)/microsoft.web.webview2/1.0.4402.50/lib_manual/net8.0-windows10.0.17763.0/Microsoft.Web.WebView2.Core.Projection.dll" Condition="'$(TypeCheck)' == 'true'" />
     <Content Include="Pages\*.html" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="..\Shield\**" LinkBase="Shield" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="..\Stores\**" LinkBase="Stores" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="Tuff.ico" CopyToOutputDirectory="PreserveNewest" />
     <ProjectReference Include="..\Tuff.Model\Tuff.Model.csproj" />
   </ItemGroup>

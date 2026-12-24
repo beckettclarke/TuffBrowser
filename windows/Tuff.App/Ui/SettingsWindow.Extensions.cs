@@ -30,7 +30,7 @@ public sealed partial class SettingsWindow
             if (await pick(this) is { } path && Front() is { } window) await App.Extensions.AddLocal(path, window);
         }
         Group(null,
-            Row("Get extensions", "Open one’s page in a store, then use the puzzle piece beside the address.", Views.Row(6, Button("Chrome Web Store", () => Visit("https://chromewebstore.google.com/category/extensions")), Button("Edge Add-ons", () => Visit("https://microsoftedge.microsoft.com/addons")))),
+            Row("Get extensions", "Open one’s page in a store and add it with the button there.", Views.Row(6, Button("Chrome Web Store", () => Visit("https://chromewebstore.google.com/category/extensions")), Button("Edge Add-ons", () => Visit("https://microsoftedge.microsoft.com/addons")))),
             Row("Add by address", null, Views.Row(6, frame, Button("Add", Add))),
             Row("Add your own", "A folder with an extension you’re making, or a CRX or ZIP file.", Views.Row(6, Button("Folder…", () => Load(Pickers.Folder)), Button("File…", () => Load(w => Pickers.Open(w, ".crx", ".zip"))))));
 
@@ -74,9 +74,7 @@ public sealed partial class SettingsWindow
         if (record.Source == ExtensionSource.Unpacked && record.Path is { } path) menu.Item("Load Again", "arrow.clockwise", async () => { if (Front() is { } front) await App.Extensions.AddLocal(path, front); Again(); });
         menu.Line().Item("Remove…", "trash", async () =>
         {
-            if (!await _prompts.Present(new Prompt { Symbol = "puzzlepiece.extension.fill", Title = $"Remove “{record.Name}”?", Message = "What it saved on this PC is deleted too.", Confirm = "Remove", Destructive = true })) return;
-            await App.Extensions.Remove(record);
-            Again();
+            if (await App.Extensions.AskToRemove(record, _prompts)) Again();
         }, color: Theme.Red);
         menu.Show(at);
     }
