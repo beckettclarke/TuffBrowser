@@ -188,7 +188,7 @@ public static class AppMenu
                 .Item("Block Ads on This Site", "hand.raised", () => _ = window.ToggleBlocking(tab!), enabled: App.Settings.Current.Privacy.BlockAds && Addresses.IsWebPage(tab?.Url),
                     ticked: App.Settings.Current.Privacy.BlockAds && !App.Settings.Current.Privacy.AllowsAds(Addresses.Host(tab?.Url)))
                 .Command("devTools", enabled: isPage))
-            .Sub("View", "macwindow", sub => sub.Command("toggleSidebar").Command("toggleLayout", ticked: App.Settings.Current.Tabs.Layout == TabLayout.Horizontal).Command("split", enabled: isPage)
+            .Sub("View", "macwindow", sub => sub.Command("toggleSidebar").Command("toggleTopBar", ticked: App.Settings.Current.Behavior.HideTopBar).Command("toggleLayout", ticked: App.Settings.Current.Tabs.Layout == TabLayout.Horizontal).Command("split", enabled: isPage)
                 .Command("splitClose", enabled: window.Browser.CurrentSpace.Split is not null).Line().Command("fullScreen"))
             .Line().Command("settings").Command("about").Line().Command("quit")
             .Show(at);

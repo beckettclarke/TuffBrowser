@@ -241,7 +241,7 @@ public static class Motion
         var compositor = visual.Compositor;
         if (IsReduced)
         {
-            visual.Properties.InsertVector3("Translation", new(to, 0));
+            Put(element, to);
             done?.Invoke();
             return;
         }
@@ -263,12 +263,18 @@ public static class Motion
     }
 
     /// <summary>Puts a view that slid back in its own place.</summary>
-    public static void Rest(FrameworkElement element)
+    public static void Rest(FrameworkElement element) => Put(element, default);
+
+    /// <summary>By an animation as well, only a very short one: setting the place itself doesn't always win from one that was running.</summary>
+    private static void Put(FrameworkElement element, Vector2 at)
     {
         ElementCompositionPreview.SetIsTranslationEnabled(element, true);
         var visual = ElementCompositionPreview.GetElementVisual(element);
-        visual.StopAnimation("Translation");
-        visual.Properties.InsertVector3("Translation", default);
+        var move = visual.Compositor.CreateVector3KeyFrameAnimation();
+        move.InsertKeyFrame(0, new(at, 0));
+        move.InsertKeyFrame(1, new(at, 0));
+        move.Duration = TimeSpan.FromMilliseconds(1);
+        visual.StartAnimation("Translation", move);
     }
 
     private static readonly Windows.UI.ViewManagement.UISettings s_system = new();

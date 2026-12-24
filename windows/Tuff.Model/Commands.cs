@@ -35,6 +35,7 @@ public static class Commands
         new("pasteAndGo", "Paste and Go", "Edit", "", Symbol: "doc.on.clipboard"),
 
         new("toggleSidebar", "Toggle Sidebar", "View", "Ctrl+B", Symbol: "sidebar.left"),
+        new("toggleTopBar", "Hide the Top Bar", "View", "", Symbol: "menubar.rectangle"),
         new("toggleLayout", "Horizontal Tabs", "View", "", Symbol: "rectangle.topthird.inset.filled"),
         new("split", "New Split View…", "View", "Ctrl+\\", Symbol: "rectangle.split.2x1"),
         new("splitFocus", "Switch Split Side", "View", "Alt+\\", Symbol: "arrow.left.arrow.right"),

@@ -55,6 +55,7 @@ public sealed partial class MainWindow
                 ArrangeChrome(animated: true);
                 browser.Edited();
                 break;
+            case "toggleTopBar": App.Settings.Update(s => s.Behavior.HideTopBar = !s.Behavior.HideTopBar); break;
             case "toggleLayout": App.Settings.Update(s => { if (browser.IsPrivate) s.Tabs.IncognitoLayout = Other(s.Tabs.IncognitoLayout); else s.Tabs.Layout = Other(s.Tabs.Layout); }); break;
             case "splitFocus": browser.FocusOtherPane(); break;
             case "splitSwap": browser.SwapSplit(); break;

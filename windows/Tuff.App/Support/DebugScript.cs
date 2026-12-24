@@ -24,6 +24,8 @@ namespace Tuff;
 ///   set &lt;json&gt;        changes settings, as an export has them
 ///   snap &lt;file&gt;       a picture of the window as it is on the screen
 ///   frames &lt;file&gt;     eight pictures as fast as they can be taken, of what's moving
+///   top [off]         the bar at the top, when it hides, and what the window is held by
+///   pointer x,y       moves the pointer there in the window, if nobody is using the PC
 ///   pagemenu          the one behind the button in the address
 ///   click &lt;name&gt;      a button, by its tooltip
 ///   shotarea x,y,w,h  a screenshot of that part
@@ -99,6 +101,20 @@ public static partial class DebugScript
                 for (var i = 0; i < 8; i++) { await Task.Delay(15); taken.Add(Draw(window.Handle, wide, tall)); }
                 for (var i = 0; i < 8; i++) await Save(taken[i], wide, tall, Path.ChangeExtension(rest, $".{i}.png"));
                 break;
+            case "top":
+                window.StaysOpen = true;
+                window.ShowTop(rest != "off");
+                await Task.Delay(600);
+                foreach (var kind in new[] { Microsoft.UI.Input.NonClientRegionKind.Caption, Microsoft.UI.Input.NonClientRegionKind.Passthrough })
+                    Say($"{kind}: {string.Join(" ", Microsoft.UI.Input.InputNonClientPointerSource.GetForWindowId(window.AppWindow.Id).GetRegionRects(kind).Select(r => $"{r.X},{r.Y} {r.Width}×{r.Height}"))}");
+                break;
+            case "pointer":
+                // Someone's own hand on the mouse comes first.
+                var input = new LastInput { Size = 8 };
+                if (!GetLastInputInfo(ref input) || (uint)Environment.TickCount - input.Time < 20_000 || !InFront()) { Say("someone is using the PC: the pointer wasn’t moved"); break; }
+                var to = rest.Split(',').Select(int.Parse).ToArray();
+                SetCursorPos(window.AppWindow.Position.X + to[0], window.AppWindow.Position.Y + to[1]);
+                break;
             case "pagemenu": window.OpenPageMenu(); break;
             case "click":
                 // The first button whose name for screen readers starts so.
@@ -140,6 +156,10 @@ public static partial class DebugScript
     }
 
     // Keys, as the keyboard sends them
+
+    [StructLayout(LayoutKind.Sequential)] private struct LastInput { public uint Size, Time; }
+    [LibraryImport("user32.dll")] [return: MarshalAs(UnmanagedType.Bool)] private static partial bool GetLastInputInfo(ref LastInput input);
+    [LibraryImport("user32.dll")] [return: MarshalAs(UnmanagedType.Bool)] private static partial bool SetCursorPos(int x, int y);
 
     [StructLayout(LayoutKind.Sequential)] private struct KeyInput { public uint Type, Gap; public ushort Key, Scan; public uint Flags, Time; public nint Extra; public long Pad; }
     [LibraryImport("user32.dll")] private static unsafe partial uint SendInput(uint count, KeyInput* inputs, int size);

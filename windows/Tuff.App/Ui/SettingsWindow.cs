@@ -225,6 +225,7 @@ public sealed partial class SettingsWindow : Window
             Choice("Sidebar is on the", null, [("Left", SidebarSide.Left), ("Right", SidebarSide.Right)], Now.Tabs.SidebarSide, (s, v) => s.Tabs.SidebarSide = v),
             Range("Sidebar width", null, 200, 420, 4, Now.General.SidebarWidth, v => $"{v:0}", (s, v) => s.General.SidebarWidth = v),
             Switch("Show a hidden sidebar at the window’s edge", null, Now.Behavior.PeekSidebarOnEdge, (s, on) => s.Behavior.PeekSidebarOnEdge = on),
+            Switch("Hide the top bar", "It slides in, with the window’s buttons, when you move to the top of the window.", Now.Behavior.HideTopBar, (s, on) => s.Behavior.HideTopBar = on),
             Switch("Compact rows", null, Now.Tabs.CompactRows, (s, on) => s.Tabs.CompactRows = on),
             Switch("Always show close buttons", null, Now.Tabs.AlwaysShowCloseButton, (s, on) => s.Tabs.AlwaysShowCloseButton = on),
             Switch("Bookmarks bar", "Shows with tabs along the top.", Now.Tabs.ShowBookmarksBar, (s, on) => s.Tabs.ShowBookmarksBar = on));

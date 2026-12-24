@@ -67,15 +67,15 @@ public sealed partial class MainWindow : Window
         _strip.Children.Add(_tabs);
 
         _empty = Empty();
-        _content.RowDefinitions.Add(new RowDefinition { Height = new GridLength(StripHeight) });
+        MakeHeader();
         _content.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         _content.RowDefinitions.Add(new RowDefinition());
         var area = new Grid { Children = { _empty, _pages } };
-        Grid.SetRow(area, 2);
-        Grid.SetRow(_tabs.Toolbar, 1);
-        _content.Children.Add(_strip);
-        _content.Children.Add(_tabs.Toolbar);
+        Grid.SetRow(area, 1);
+        Grid.SetRowSpan(_topEdge, 2);
         _content.Children.Add(area);
+        _content.Children.Add(_topEdge);
+        _content.Children.Add(_header);
 
         _drag.Height = StripHeight;
         _drag.VerticalAlignment = VerticalAlignment.Top;
@@ -172,8 +172,7 @@ public sealed partial class MainWindow : Window
         var margin = OnRight ? new Thickness(inset, 0, beside, inset) : new Thickness(beside, 0, inset, inset);
         var moves = animated && !Motion.IsReduced && _content.Margin != margin;
         if (!moves) { _arranging++; _content.Margin = margin; Motion.Rest(_content); Motion.Rest(_sidebar); }
-        _content.RowDefinitions[0].Height = new GridLength(isFull ? 0 : StripHeight);
-        _strip.Visibility = isFull ? Visibility.Collapsed : Visibility.Visible;
+        ArrangeHeader(isFull, inset);
         _tabs.Visibility = IsHorizontal && !isFull ? Visibility.Visible : Visibility.Collapsed;
         _tabs.Toolbar.Visibility = _tabs.Visibility;
         _stripTitle.Visibility = IsHorizontal ? Visibility.Collapsed : Visibility.Visible;
@@ -240,9 +239,10 @@ public sealed partial class MainWindow : Window
         if (Prompts.Visibility == Visibility.Visible || _bar.Visibility == Visibility.Visible) Add(_root);
         else
         {
-            if (_showSidebar.Visibility == Visibility.Visible) Add(_showSidebar);
+            var hasTop = _header.Visibility == Visibility.Visible;
+            if (hasTop) { Add(_showSidebar); Add(_windowButtons); }
             if (_sidebar.XamlRoot is not null) foreach (var button in _sidebar.TopButtons) Add(button);
-            if (_tabs.Visibility == Visibility.Visible) foreach (var element in _tabs.Interactive) Add(element);
+            if (hasTop && _tabs.Visibility == Visibility.Visible) foreach (var element in _tabs.Interactive) Add(element);
         }
         InputNonClientPointerSource.GetForWindowId(AppWindow.Id).SetRegionRects(NonClientRegionKind.Passthrough, [.. rects]);
     });
