@@ -58,6 +58,10 @@ final class AppSettings {
         /// What a page shows before it has drawn anything, and the colour for `LoadingBackdrop.color`.
         var loadingBackdrop = LoadingBackdrop.clear
         var loadingColor = "#1E2124"
+        /// The page menu's.
+        var menuTiles = PageAction.standardTiles
+        var menuShowsSiteOptions = true
+        var menuShowsShortcuts = true
         var haptics = HapticLevel.all
 
         /// Offer saved passwords in pages, and to save new ones.

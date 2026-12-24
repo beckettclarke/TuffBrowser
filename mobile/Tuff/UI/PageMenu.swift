@@ -13,8 +13,8 @@ struct PageMenuBody: View {
             // On its side a phone is only just tall enough.
             let short = verticalSizeClass == .compact
             VStack(spacing: short ? 10 : 16) {
-                tiles(tab)
-                options(tab)
+                if !browser.settings.menuTiles.isEmpty { tiles(tab) }
+                if browser.settings.menuShowsSiteOptions { options(tab) }
                 ExtensionRow(tab: tab)
                 let last = short ? AnyLayout(HStackLayout(spacing: 10)) : AnyLayout(VStackLayout(spacing: 16))
                 last {
@@ -25,7 +25,7 @@ struct PageMenuBody: View {
                         }
                     }
                     // Wide windows have these in the menu beside this one.
-                    if browser.isWide { splitButtons } else { shortcuts }
+                    if browser.isWide { splitButtons } else if browser.settings.menuShowsShortcuts { shortcuts }
                 }
             }
         }
@@ -90,23 +90,28 @@ struct PageMenuBody: View {
 
     private func tiles(_ tab: WebTab) -> some View {
         HStack(alignment: .top, spacing: 10) {
-            ActionTile(title: "Find", symbol: "doc.text.magnifyingglass") {
-                browser.closePanel()
-                tab.shownWebView?.findInteraction?.presentFindNavigator(showingReplace: false)
-            }
-            ActionTile(title: "Reader", symbol: "doc.plaintext", on: tab.reader != nil) {
-                browser.closePanel()
-                tab.toggleReader()
-            }
-            ActionTile(title: tab.translation == nil ? "Translate" : "Original", symbol: "translate", on: tab.translation != nil) {
-                browser.closePanel()
-                tab.toggleTranslation()
-            }
-            PinTile(tab: tab)
+            ForEach(browser.settings.menuTiles) { tile($0, tab) }
+        }
+    }
+
+    @ViewBuilder
+    private func tile(_ action: PageAction, _ tab: WebTab) -> some View {
+        switch action {
+        case .pin: PinTile(tab: tab)
+        case .share:
             if let url = tab.url {
                 share(url, title: tab.displayTitle)
                     .buttonStyle(PressScale())
             }
+        default:
+            let enabled = action.isEnabled(in: browser)
+            ActionTile(title: action == .translate && tab.translation != nil ? "Original" : action.title, symbol: action.symbol(in: browser),
+                       on: action.isOn(in: browser)) {
+                browser.closePanel()
+                action.run(in: browser)
+            }
+            .disabled(!enabled)
+            .opacity(enabled ? 1 : 0.35)
         }
     }
 
