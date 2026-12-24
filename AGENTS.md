@@ -89,6 +89,7 @@
     Clicks and keys are made-up events (`isTrusted` is false) whose default actions the script does; `Network` / `Fetch` see only the page's own `fetch` / XHR and
     documents; "isolated worlds" are the page's. No choosing files, other device sizes or extra headers. A debugged tab off screen stays in the window behind
     everything (`stayInWindow`), or WebKit pauses it; it all stops when Tuff is left. `DebuggerBar` says who is using the page, with Stop.
+  - Tab groups (`ExtensionTabGroups`) are extensions' own and last until Tuff quits: the user has no groups of open tabs here to match them to.
   - `webNavigation`'s events for pages changing their own address, and for tabs pages open, are worked out by `ExtensionNavigation`.
   - In Swift regexes over extensions' code use `.wordBoundaryKind(.simple)`: by default `\b` finds no boundary in `self.onfetch`.
   - A test that awaits a call which never answers hangs `make mobile-test`; so does evaluating JavaScript in an extension's page that spins.
