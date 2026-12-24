@@ -55,6 +55,7 @@ final class ExtensionNavigation {
     }
 
     static func opened(_ tab: WebTab, by opener: WebTab, for action: WKNavigationAction) {
+        ExtensionTabGroups.shared.opened(tab, by: opener)
         guard let url = action.request.url else { return }
         ExtensionEventPush.shared.emit("webNavigation.onCreatedNavigationTarget", details: [
             "url": url.absoluteString, "sourceFrameId": action.sourceFrame.isMainFrame ? 0 : -1, "sourceProcessId": -1, "timeStamp": Date().timeIntervalSince1970 * 1000,

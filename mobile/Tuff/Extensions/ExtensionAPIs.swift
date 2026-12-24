@@ -90,11 +90,19 @@ final class ExtensionAPIBridge: ExtensionAPISupport {
         case ("tabs", "extras"):
             var reply: [String: Any] = [:]
             let tabs = extensions.window.tabs
-            if args["groups"] as? Bool ?? true { reply["groupIds"] = tabs.map { _ in -1 } }
+            if args["groups"] as? Bool ?? true { reply["groupIds"] = ExtensionTabGroups.shared.ids(of: tabs) }
             if args["containers"] as? Bool ?? true { reply["cookieStoreIds"] = tabs.map { _ in "firefox-default" } }
             if args["hidden"] as? Bool ?? true { reply["hidden"] = tabs.map { _ in false } }
             if args["favIcons"] as? Bool == true { reply["favIconUrls"] = tabs.map { iconAddress(of: $0, for: context) ?? NSNull() as Any } }
             finish(reply)
+        case ("tabs", "group"): finish(try ExtensionTabGroups.shared.group(args))
+        case ("tabs", "ungroup"):
+            try ExtensionTabGroups.shared.ungroup(args)
+            finish(nil)
+        case ("tabGroups", "get"): finish(try ExtensionTabGroups.shared.get(args))
+        case ("tabGroups", "query"): finish(ExtensionTabGroups.shared.query(args))
+        case ("tabGroups", "update"): finish(try ExtensionTabGroups.shared.update(args))
+        case ("tabGroups", "move"): finish(try ExtensionTabGroups.shared.move(args))
         case ("tabs", "highlight"):
             let first = (args["tabs"] as? [Int])?.first ?? args["tabs"] as? Int
             guard let first else { throw APIError("No highlighted tab.") }

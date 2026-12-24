@@ -751,6 +751,7 @@ extension ExtensionManager {
             ExtensionClickAccess.shared.tabClosed(tab.id)
             ExtensionSidePanel.shared.tabClosed(tab.id)
             ExtensionDebugger.shared.tabClosed(tab)
+            ExtensionTabGroups.shared.tabClosed(tab)
         }
         let hasPrivate = new.contains(where: \.isPrivate)
         if hasPrivate, !privateWindowIsOpen {

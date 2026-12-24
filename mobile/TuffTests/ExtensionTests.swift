@@ -495,6 +495,33 @@ final class ExtensionTests: XCTestCase {
         XCTAssertNil(tab.webView.window)
     }
 
+    func testGroupsTabs() async throws {
+        let one = browser.newTab(url: server.url("/one")), two = browser.newTab(url: server.url("/two"))
+        show(one)
+        try await wait { one.title == "Page" }
+        let agent = try await page(permissions: ["tabGroups", "tabs"], hosts: ["<all_urls>"])
+        let answer = try await agent.webView.callAsyncJavaScript("""
+            window.seen = [];
+            for (const name of ['onCreated', 'onUpdated', 'onRemoved']) chrome.tabGroups[name].addListener((g) => seen.push(name + ' ' + g.title));
+            const tabs = await chrome.tabs.query({}), id = (path) => tabs.find((t) => t.url.endsWith(path)).id;
+            window.group = await chrome.tabs.group({ tabIds: id('/one') });
+            const { title, color, windowId } = await chrome.tabGroups.update(group, { title: 'Work', color: 'cyan' });
+            const bad = await chrome.tabGroups.update(group, { color: 'beige' }).catch((e) => 'refused');
+            await chrome.tabs.group({ groupId: group, tabIds: [id('/two')] });
+            const inside = (await chrome.tabs.query({ groupId: group })).length;
+            await chrome.tabs.ungroup(id('/two'));
+            return [title, color, windowId === tabs[0].windowId, bad, inside, (await chrome.tabs.get(id('/two'))).groupId, (await chrome.tabs.get(id('/one'))).groupId === group, (await chrome.tabGroups.query({ title: 'Wo*' })).length].join();
+            """, contentWorld: .page) as? String
+        XCTAssertEqual(answer, "Work,cyan,true,refused,2,-1,true,1")
+        // What its page opens joins it; it goes with its last tab.
+        _ = try await one.webView.evaluateJavaScript("window.open('/three'); 1")
+        try await wait { (try? await agent.webView.callAsyncJavaScript("return (await chrome.tabs.query({ groupId: group })).length", contentWorld: .page) as? Int) == 2 }
+        try await wait { self.browser.tabs.contains { $0.url?.path() == "/three" } }
+        browser.tabs.filter { $0 === one || $0.url?.path() == "/three" }.forEach { browser.close($0) }
+        try await wait { (try? await agent.webView.evaluateJavaScript("seen.join()") as? String) == "onCreated ,onUpdated Work,onRemoved Work" }
+        _ = two
+    }
+
     /// What WebKit's own `webNavigation` leaves out.
     func testTellsOfNavigation() async throws {
         defer { TestServer.pages = [:] }
