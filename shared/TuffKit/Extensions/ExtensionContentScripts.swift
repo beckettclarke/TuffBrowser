@@ -498,6 +498,8 @@ final class ExtensionContentScripts {
 
     private static func messagingBootstrap(extensionID: String) -> String {
         let idJSON = (try? JSONSerialization.data(withJSONObject: [extensionID])).flatMap { String(data: $0, encoding: .utf8) } ?? "[\"\"]"
+        let base = ExtensionManager.shared.contexts[extensionID]?.baseURL.absoluteString ?? "chrome-extension://\(extensionID)/"
+        let baseJSON = (try? JSONSerialization.data(withJSONObject: [base.hasSuffix("/") ? base : base + "/"])).map { String(decoding: $0, as: UTF8.self) } ?? "[\"\"]"
         return """
         (() => {
           if (window.__tuffUserScriptMessaging) return;
@@ -568,7 +570,11 @@ final class ExtensionContentScripts {
             if (h) h.postMessage({ op: 'connect', portId, name: port.name }).catch(() => {});
             return port;
           };
-          const runtime = { id: extId, sendMessage, connect };
+          // Nothing is sent to them yet, but Chrome has them here, and Tampermonkey's script stopped at a missing `onMessage`.
+          const runtime = {
+            id: extId, sendMessage, connect, onMessage: makeEvent(), onConnect: makeEvent(),
+            getURL: (path) => (\(baseJSON))[0] + String(path === undefined ? '' : path).replace(/^\\//, ''),
+          };
           for (const rootName of ['chrome', 'browser']) {
             if (!window[rootName]) window[rootName] = {};
             if (!window[rootName].runtime) window[rootName].runtime = runtime;
