@@ -1,0 +1,237 @@
+# What Tuff for Windows lacks, or does differently, compared with the Mac app
+
+Written 24 December 2026 from reading both apps' code, and since then the running checklist for closing the gaps. Items marked † were absences inferred from finding no code for them.
+[PLAN.md](PLAN.md) has the goal: full parity, and why some things differ on purpose.
+
+- `[ ]` still missing
+- `[x]` done
+- `[~]` different on purpose or not possible, with the reason
+
+## 1. Missing entirely on Windows
+
+### Pages and viewers
+
+- [ ] Peek (previewing a link without opening it)
+- [ ] PDF viewer: markup, notes, signatures, forms, presentation mode
+- [ ] Image viewer, and saving images as WebP, PNG or JPEG
+- [ ] Markdown, JSON, text and Office document viewers †
+- [ ] Translation inside the page or on the device. Windows only opens Google Translate in a new tab.
+- [ ] Page summary and "ask about this page". The button is there but disabled.
+- [ ] Speech to text
+- [ ] Screenshot editor. Windows takes the same three kinds of screenshot, but only copies and saves them.
+
+### Downloads
+
+- [ ] Torrents
+- [ ] Multi-connection ("turbo") downloads
+- [ ] Resuming downloads after Tuff closes. They're marked as failed, and can only be retried.
+- [ ] "Open safe files after downloading" and "Clear Finished" in Settings
+
+### App and system
+
+- [ ] Installer, updates, and the stable and nightly channels
+- [ ] Backup & Restore, including automatic backups
+- [ ] Installing sites as web apps
+- [ ] Welcome screens and What's New
+- [~] iCloud sync: not possible, Apple gives Windows no way to read the encrypted records or the key (PLAN.md). Windows syncs through a Mozilla account, which a Mac with iCloud on passes along.
+- [ ] Settings → Sync says so
+- [ ] Crash reports and anonymous usage statistics
+- [ ] AppleScript, or any Windows equivalent
+- [ ] Taskbar jump list, the equivalent of the Mac's Dock menu
+- [~] A menu bar: PLAN.md chose one menu button, which Alt opens.
+- [ ] The Window and Help menus' commands in that menu
+
+### Mods
+
+- [ ] Link routing (sending certain links to a chosen space)
+- [ ] Custom CSS or JavaScript per site. Windows only has the element zapper.
+- [ ] Media player card in the sidebar
+- [ ] Custom bangs, bang lookup and the bang list setting. Basic bangs do work.
+
+## 2. Partly there
+
+### Tabs and sidebar
+
+- [ ] **Selecting several tabs:** no multi-select or bulk actions.
+- [ ] **Tab menu:** lacks Close Tabs Below, Use Page Title, Picture in Picture, and Stop Camera and Microphone. Close Duplicate Tabs is available elsewhere.
+- [ ] **Mute:** appears in the tab menu only while a tab is playing or already muted.
+- [ ] **Folder menu:** lacks Move Up/Down, Move to Folder, Move to Space, and Close Tabs in Folder.
+- [ ] **Unified tab area** (one list for all tabs): missing.
+- [ ] **Horizontal tabs:** folders are flattened, tabs can't be dragged to reorder, and there's no scrolling when the bar fills up.
+- [ ] **Split view:** up to four panes on both, but dragging a tab in is less precise.
+- [ ] **Back and Forward:** no history list when the button is held. †
+- [ ] **Dragging tabs between windows:** missing. †
+- [ ] **Switching spaces by swipe:** moves in steps instead of following the fingers.
+- [ ] **Extra windows:** aren't restored on relaunch; only the main window is. Reopen Closed Window is also missing.
+
+### Command bar
+
+- [ ] Can't find Settings pages or individual settings ("settings: passwords").
+- [ ] No extension keywords.
+
+### Bookmarks and history
+
+- [ ] No HTML bookmark export.
+- [ ] No Bookmarks menu listing the bookmarks.
+- [ ] The History menu lacks recently visited pages.
+- [ ] Bookmarklets don't run.
+
+### Page menu and site settings
+
+- [ ] No count of blocked requests.
+- [ ] The site panel covers only camera, microphone, location, notifications and pop-ups. The Mac also has JavaScript, autoplay, user agent, "never unload" and Clear Website Data.
+- [ ] Settings → Websites can only reset a site, not edit each permission.
+
+### Right-click menu on pages
+
+- [ ] No Peek, image conversion, spelling, substitutions, speech or Services.
+
+### Passwords
+
+- [ ] No warnings about weak or reused passwords.
+
+### Import
+
+- [ ] No direct Safari import; it needs Safari's exported ZIP.
+- [ ] Cookies and passwords from newer Chrome and Edge versions are locked, so passwords need a CSV file.
+
+### Extensions
+
+- [ ] No Firefox add-ons and no older Manifest V2 extensions.
+- [ ] No side panels, toolbar badges, extension right-click items or extension shortcuts.
+- [ ] No "Use In" limits by space or profile, and no site access choices such as "When You Click It".
+- [ ] No extension details page.
+- [ ] Extensions can't reach Tuff's own bookmarks, history, downloads or tab groups.
+- [ ] Updates apply only at the next launch.
+- [ ] According to PLAN.md, only Dark Reader has been tested.
+
+## 3. Settings missing on Windows
+
+### Settings window
+
+- [ ] Search
+- [ ] The Sync page has fewer options
+- [ ] Backup, Mods, Layout and Animations have no pages of their own
+
+### Theme
+
+- [ ] Tint picker
+- [ ] Blur
+- [ ] Grain
+- [ ] Sheen
+- [ ] Sidebar text colour
+- [ ] Seamless in Incognito
+- [ ] Reset Theme
+
+### Space colours
+
+- [ ] Custom colour picker (Windows has 24 fixed swatches)
+
+### Animations
+
+- [ ] Bounce
+- [ ] Loading colour
+- [ ] Loading indicator style
+
+### Tabs
+
+- [ ] Separate Incognito layout
+- [ ] New Tab page
+- [ ] Automatic Picture in Picture
+- [ ] Sites never unloaded
+- [ ] Folder style
+- [ ] Tab overflow
+
+### Profiles
+
+- [ ] Same bookmarks in every profile
+
+### Privacy
+
+- [ ] Clear history on quit
+- [ ] Cookie and site data manager
+- [ ] Remove recent data
+- [ ] Empty cache
+
+### Websites
+
+- [ ] Autoplay
+- [ ] Remember permissions by default
+- [ ] Minimum font size
+- [ ] Zoom text only
+
+### Filter rules
+
+- [ ] List of rules that couldn't be used, with reasons
+
+### Advanced
+
+- [ ] Safari/Chrome/Firefox user agent presets
+- [ ] Settings import and export
+- [ ] Reset All Settings
+
+### General
+
+- [ ] Native right-click menu
+
+Several of these already exist in the Windows settings file but do nothing: grain, sheen, Seamless in Incognito, automatic Picture in Picture, New Tab page, clear history on quit, minimum font size and usage statistics.
+
+## 4. Works differently
+
+On purpose, settled in PLAN.md:
+
+- [~] **Engine:** Chromium (WebView2) instead of WebKit.
+- [~] **Ad blocking:** uBlock Origin Lite instead of Tuff's own blocker, which makes WebKit rule lists.
+- [~] **Dangerous-site warnings:** Microsoft SmartScreen instead of WebKit's.
+- [~] **Tracking cookies:** WebView2 can block known trackers, not all cross-site cookies.
+- [~] **Password protection:** Windows encryption and Windows Hello instead of the Keychain and Touch ID.
+- [~] **Developer tools:** Edge DevTools instead of Web Inspector.
+- [~] **Window effects:** Acrylic and Mica instead of macOS blur.
+- [~] **Closing the last window** quits, as Windows apps do.
+
+To close:
+
+- [ ] **Task Manager:** Tuff's own instead of Edge's
+- [ ] **Seamless background** takes the page header's colour; Windows only removes the border and rounded corners †
+- [ ] **Download started** opens the downloads list; Windows shows a small message
+- [ ] **Page right-click menu:** a card with icon rows; Windows has a plain list
+- [ ] **Bug:** animation speeds have different names on each platform (`relaxed`/`normal`/`snappy` on the Mac, `slow`/`normal`/`fast` on Windows). A Mac settings file set to `snappy` would load as **Slow** on Windows. It can't happen in normal use yet, because Windows has no settings import.
+
+## 5. Shortcuts that differ
+
+Most shortcuts simply swap ⌘ for Ctrl. These don't, on purpose: Windows' own habits win, and Ctrl+Alt is AltGr, which types characters.
+
+| Action | Mac | Windows |
+|---|---|---|
+| Bookmark page | ⇧⌘D | Ctrl+D |
+| Pin tab | ⌘D | Alt+P |
+| Toggle sidebar | ⌘S | Ctrl+B |
+| Save page | ⇧⌘S | Ctrl+S |
+| Mute tab | ⇧⌘M | Ctrl+M |
+| Screenshot | ⇧⌘2 | Ctrl+Shift+S |
+| Reader mode | ⌥⌘R | Alt+Shift+R |
+| Downloads | ⌥⌘L | Ctrl+J |
+| View source | ⌥⌘U | Ctrl+U |
+
+- [ ] New space (⌃⌘N) and New folder (⌥⌘N) have none on Windows
+
+## Check on the Mac
+
+Changes to `shared/`, `core/` or `desktop/` that Windows can't build for the Mac and iPhone. Build and test these there.
+
+- None yet
+
+## Couldn't be tested here
+
+- Nothing yet
+
+## Needs the user
+
+- Nothing yet
+
+## Suggested order
+
+1. **Installer and updates**, because nobody can easily get or keep the app without them.
+2. **Clear history on quit and the cookie and cache controls**, which are basic privacy features.
+3. **Download resume and backup**, which protect people's data.
+4. **Multi-select, horizontal tab reordering and folders**, which are the most visible everyday gaps.
