@@ -20,6 +20,19 @@ struct ToolbarSettings: View {
                 ActionPicker(title: "Right of +", selection: $settings.barRight)
                 Toggle("Tabs on the Right", isOn: $settings.barSwapped)
             }
+            Section("Touch and Hold") {
+                ActionPicker(title: "Tabs", selection: $settings.holdTabs)
+                ActionPicker(title: "+", selection: $settings.holdPlus)
+                ActionPicker(title: "Page Menu", selection: $settings.holdMenu)
+            }
+            Section("Swipes") {
+                Picker("Along the Toolbar", selection: $settings.swipeAcross) {
+                    ForEach(SwipeAcross.allCases) { Text($0.title).tag($0) }
+                }
+                Picker("Up from the Toolbar", selection: $settings.swipeUp) {
+                    ForEach(SwipeUp.allCases) { Text($0.title).tag($0) }
+                }
+            }
             Section {
                 Picker("When You Scroll", selection: $settings.barScrolling) {
                     ForEach(BarScrolling.allCases) { Text($0.title).tag($0) }

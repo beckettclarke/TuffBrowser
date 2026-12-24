@@ -45,6 +45,35 @@ enum BarScrolling: String, Codable, CaseIterable, Identifiable {
     }
 }
 
+/// What swiping along the bar does (Settings).
+enum SwipeAcross: String, Codable, CaseIterable, Identifiable {
+    case tabs, history, nothing
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .tabs: "Switch Tabs"
+        case .history: "Go Back or Forward"
+        case .nothing: "Nothing"
+        }
+    }
+}
+
+/// And swiping up from it.
+enum SwipeUp: String, Codable, CaseIterable, Identifiable {
+    case tabs, search, menu, nothing
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .tabs: "Show Tabs"
+        case .search: "New Search"
+        case .menu: "Page Menu"
+        case .nothing: "Nothing"
+        }
+    }
+}
+
 enum Appearance: String, Codable, CaseIterable, Identifiable {
     case system, light, dark, matchSpace
     var id: String { rawValue }

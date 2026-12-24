@@ -40,6 +40,12 @@ final class AppSettings {
         /// The user's own buttons, on either side of the bar's +.
         var barLeft: PageAction?
         var barRight: PageAction?
+        var swipeAcross = SwipeAcross.tabs
+        var swipeUp = SwipeUp.tabs
+        /// What holding the bar's own buttons does besides what tapping them does.
+        var holdTabs: PageAction?
+        var holdPlus: PageAction?
+        var holdMenu: PageAction?
         /// Pure black in place of Tuff's near-blacks.
         var trueBlack = false
         /// How much of the space's colour the bars have, of what Tuff gives them itself.

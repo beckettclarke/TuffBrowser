@@ -203,6 +203,15 @@ private struct BarSwipes: ViewModifier {
             .onEnded { value in
                 let dx = value.translation.width, dy = value.translation.height
                 if abs(dx) > abs(dy), abs(dx) > 60 {
+                    switch browser.settings.swipeAcross {
+                    case .tabs: break
+                    case .history:
+                        let step = dx > 0 ? PageAction.back : .forward
+                        guard step.isEnabled(in: browser) else { return }
+                        Haptics.select()
+                        return step.run(in: browser)
+                    case .nothing: return
+                    }
                     if dx < 0 {
                         // Past the last tab: a new one, as in Safari.
                         if browser.isOnLastTab {
@@ -215,7 +224,17 @@ private struct BarSwipes: ViewModifier {
                         switchTab(-1)
                     }
                 } else if dy < -50, abs(dy) > abs(dx) {
-                    browser.showTabs()
+                    switch browser.settings.swipeUp {
+                    case .tabs: browser.showTabs()
+                    case .search:
+                        Haptics.tap()
+                        browser.openSearchFromBar()
+                    case .menu:
+                        guard browser.selectedTab?.url != nil else { return }
+                        Haptics.tap()
+                        browser.openPageMenu()
+                    case .nothing: break
+                    }
                 }
             }
     }
@@ -376,7 +395,7 @@ struct TabsButton: View {
     @Environment(Browser.self) private var browser
 
     var body: some View {
-        Button {
+        HoldButton(hold: browser.settings.holdTabs) {
             browser.showTabs()
         } label: {
             ZStack {
@@ -398,7 +417,6 @@ struct TabsButton: View {
             }
             .contentShape(Rectangle())
         }
-        .buttonStyle(PressScale())
         .accessibilityLabel("Tabs")
         .accessibilityValue("\(browser.openTabs.count) open")
     }
@@ -457,7 +475,7 @@ struct NewSearchButton: View {
     @Environment(Browser.self) private var browser
 
     var body: some View {
-        Button {
+        HoldButton(hold: browser.settings.holdPlus) {
             Haptics.tap()
             browser.openSearchFromBar()
         } label: {
@@ -466,7 +484,6 @@ struct NewSearchButton: View {
                 .frame(width: NewSearchButton.size.width, height: NewSearchButton.size.height)
                 .barControl(in: Capsule())
         }
-        .buttonStyle(PressScale())
         .accessibilityLabel("New Search")
     }
 
@@ -479,7 +496,7 @@ private struct MenuButton: View {
 
     var body: some View {
         let enabled = browser.selectedTab?.url != nil
-        Button {
+        HoldButton(hold: browser.settings.holdMenu) {
             Haptics.tap()
             browser.openPageMenu()
         } label: {
@@ -488,11 +505,42 @@ private struct MenuButton: View {
                 .frame(width: 40, height: 40)
                 .barControl(in: Circle())
         }
-        .buttonStyle(PressScale())
         .disabled(!enabled)
         .opacity(enabled ? 1 : 0.4)
         .frame(width: BarRow.outerWidth, alignment: browser.settings.barSwapped ? .leading : .trailing)
         .accessibilityLabel("Page Menu")
+    }
+}
+
+/// A button that does something else when it's held, if the user has chosen what (Settings).
+private struct HoldButton<Label: View>: View {
+    @Environment(Browser.self) private var browser
+    let hold: PageAction?
+    let action: () -> Void
+    @ViewBuilder let label: Label
+    @State private var pressed = false
+
+    var body: some View {
+        if let hold {
+            // Not a button: that would also take the tap when a hold ends.
+            label
+                .scaleEffect(pressed ? 0.9 : 1)
+                .animation(.snappy(duration: 0.18), value: pressed)
+                .onTapGesture(perform: action)
+                .onLongPressGesture(minimumDuration: 0.4) { run(hold) } onPressingChanged: { pressed = $0 }
+                .accessibilityElement(children: .ignore)
+                .accessibilityAddTraits(.isButton)
+                .accessibilityAction { action() }
+                .accessibilityAction(named: Text(hold.title)) { run(hold) }
+        } else {
+            Button(action: action) { label }.buttonStyle(PressScale())
+        }
+    }
+
+    private func run(_ hold: PageAction) {
+        guard hold.isEnabled(in: browser) else { return Haptics.refuse() }
+        Haptics.thud()
+        hold.run(in: browser)
     }
 }
 
