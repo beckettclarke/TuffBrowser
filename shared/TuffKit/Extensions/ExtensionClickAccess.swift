@@ -7,7 +7,7 @@ import WebKit
 ///
 /// The grant is a match pattern for the site (`scheme://host/*`) rather than WebKit's per-tab
 /// `activeTab` grant: a pattern is what WebKit's own content scripts and every host check in
-/// Tuff (`ExtensionContentScripts`, the webRequest emulation, `hasAccess(to:in:)`) already go
+/// Tuff (`hasAccess(to:in:)`, the Mac's `ExtensionContentScripts` and webRequest emulation) already go
 /// by. While it lasts, other tabs on the same site can be reached too.
 final class ExtensionClickAccess {
     static let shared = ExtensionClickAccess()
@@ -39,16 +39,15 @@ final class ExtensionClickAccess {
 
     static func grantsOnClick(_ access: SiteAccess) -> Bool { access == .onClick || access == .specific }
 
-    /// The user clicked the extension's button or pressed its shortcut on `tab`.
-    func invoked(_ context: WKWebExtensionContext, record: ExtensionRecord, in tab: Tab?) {
-        guard Self.grantsOnClick(record.access), let tab, tab.browser?.isPrivate != true || record.allowIncognito == true else { return }
-        let url = tab.webView?.url ?? tab.url
+    /// The user clicked the extension's button or pressed its shortcut on a tab showing `url`.
+    func invoked(_ context: WKWebExtensionContext, record: ExtensionRecord, tabID: UUID, url: URL?, isPrivate: Bool) {
+        guard Self.grantsOnClick(record.access), !isPrivate || record.allowIncognito == true else { return }
         guard let url, let text = Self.sitePattern(for: url), Self.asksFor(url, in: context.webExtension),
               let pattern = try? WKWebExtension.MatchPattern(string: text) else { return }
         let id = context.uniqueIdentifier
-        if !grants.contains(where: { $0.extensionID == id && $0.tabID == tab.id && $0.pattern == text }) {
+        if !grants.contains(where: { $0.extensionID == id && $0.tabID == tabID && $0.pattern == text }) {
             let chosen = record.access == .specific ? record.allowedSites ?? [] : []
-            grants.append(Grant(extensionID: id, tabID: tab.id, pattern: text, context: context, chosenSites: chosen))
+            grants.append(Grant(extensionID: id, tabID: tabID, pattern: text, context: context, chosenSites: chosen))
         }
         if !context.hasAccess(to: url) {
             ExtensionManager.shared.trace("click access \(id) gets \(text)")
@@ -62,14 +61,14 @@ final class ExtensionClickAccess {
     }
 
     /// A tab's address changed: grants it held for another site end.
-    func tabNavigated(_ tab: Tab) {
-        guard grants.contains(where: { $0.tabID == tab.id }) else { return }
-        let current = Self.sitePattern(for: tab.webView?.url ?? tab.url)
-        end { $0.tabID == tab.id && $0.pattern != current }
+    func tabNavigated(_ tabID: UUID, to url: URL?) {
+        guard grants.contains(where: { $0.tabID == tabID }) else { return }
+        let current = Self.sitePattern(for: url)
+        end { $0.tabID == tabID && $0.pattern != current }
     }
 
-    func tabClosed(_ tab: Tab) {
-        end { $0.tabID == tab.id }
+    func tabClosed(_ tabID: UUID) {
+        end { $0.tabID == tabID }
     }
 
     /// The extension's context is gone (turned off, reloaded, its access changed): so are its grants.

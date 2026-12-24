@@ -2,70 +2,31 @@ import AppKit
 import NaturalLanguage
 import WebKit
 
-/// Native implementations of WebExtension APIs that WebKit does not provide, exposed to the
-/// compatibility shim through the same private-URL bridge the side panel uses: the shim calls
-/// `tabs.create({url: 'tuff-api://<namespace>/<method>/?d=<json>'})`, Tuff intercepts it before a
-/// tab is made, and the answer travels back as JSON carried in the call's error (see
-/// `ExtensionCompat`). `tabs.create` is the one browser call every extension context can make
-/// without a permission, service workers included.
-///
-/// Unlike the side-panel bridge this one is asynchronous: a handler may take time (clearing website
-/// data, say) and calls `completion` when it has an answer; the shim's `tabs.create` promise settles
-/// then. Methods that WebKit itself implements are never routed here — the shim only supplies the
-/// namespaces the engine lacks.
-final class ExtensionAPIBridge {
+/// Tuff's answers to the API calls the shim passes on (`ExtensionAPISupport`), those that lean on the Mac app.
+final class ExtensionAPIBridge: ExtensionAPISupport {
     static let shared = ExtensionAPIBridge()
 
-    static let scheme = "tuff-api"
-    /// Prefix of the error message that carries a reply back to the shim.
-    static let replyMarker = "__tuff_api__:"
-
     private var browser: BrowserState { .shared }
-    private var extensions: ExtensionManager { .shared }
-
-    private struct APIError: LocalizedError {
-        let errorDescription: String?
-        init(_ message: String) { errorDescription = message }
-    }
+    override var profileID: UUID { browser.currentProfile.id }
 
     /// Answers one shim call. Always completes with an error whose message carries `{value}` or
     /// `{error}` as JSON after `replyMarker`; the shim unpacks it.
     func handle(_ url: URL, context: WKWebExtensionContext, sessionWindow: BrowserState? = nil, completion: @escaping (Error) -> Void) {
-        let namespace = url.host ?? ""
-        let method = url.pathComponents.dropFirst().first ?? ""
-        var args: [String: Any] = [:]
-        if let text = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "d" })?.value,
-           let object = try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any] {
-            args = object
-        }
+        let (namespace, method, args) = Self.parse(url)
         extensions.trace("api \(namespace).\(method)")
 
         let finish: (Any?) -> Void = { value in completion(Self.reply(["value": value ?? NSNull()])) }
         let fail: (Error) -> Void = { error in completion(Self.reply(["error": error.localizedDescription])) }
         do {
-            if let permission = ExtensionAPIPermissions.required(namespace: namespace, method: method, args: args),
-               !ExtensionAPIPermissions.granted(permission, in: context.currentPermissions) {
-                // Firefox MV2 `browser.contentScripts` has no named permission; it is gated by
-                // host permissions (checked and intersected in `ExtensionContentScripts`).
-                let mv2ContentScripts = namespace == "contentScripts"
-                    && context.webExtension.manifestVersion < 3
-                    && !context.currentPermissionMatchPatterns.isEmpty
-                if !mv2ContentScripts {
-                    throw APIError("This extension does not have the \(permission) permission.")
-                }
-            }
+            try checkPermission(namespace: namespace, method: method, args: args, context: context)
             if namespace == "sessions", method != "getDevices", sessionWindow?.isPrivate != false {
                 throw APIError("No normal browser window for this session.")
             }
+            if try performShared(namespace: namespace, method: method, args: args, context: context, finish: finish, fail: fail) { return }
             try perform(namespace: namespace, method: method, args: args, context: context, sessionWindow: sessionWindow ?? browser, finish: finish, fail: fail)
         } catch {
             fail(error)
         }
-    }
-
-    private static func reply(_ object: [String: Any]) -> Error {
-        let json = (try? JSONSerialization.data(withJSONObject: object)).flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
-        return NSError(domain: "Tuff.API", code: 0, userInfo: [NSLocalizedDescriptionKey: replyMarker + json])
     }
 
     // MARK: Routing
@@ -75,37 +36,6 @@ final class ExtensionAPIBridge {
         finish: @escaping (Any?) -> Void, fail: @escaping (Error) -> Void
     ) throws {
         switch (namespace, method) {
-        // chrome.topSites
-        case ("topSites", "get"):
-            finish(HistoryStore.shared.topSites(profileID: browser.currentProfile.id))
-
-        // chrome.history
-        case ("history", "search"):
-            finish(HistoryStore.shared.chromeSearch(
-                text: args["text"] as? String ?? "",
-                startTime: args["startTime"] as? Double,
-                endTime: args["endTime"] as? Double,
-                maxResults: args["maxResults"] as? Int ?? 100,
-                profileID: browser.currentProfile.id
-            ))
-        case ("history", "getVisits"):
-            finish(HistoryStore.shared.chromeVisits(for: try Self.url(args["url"]), profileID: browser.currentProfile.id))
-        case ("history", "addUrl"):
-            HistoryStore.shared.record(url: try Self.url(args["url"]), title: "", profileID: browser.currentProfile.id)
-            finish(nil)
-        case ("history", "deleteUrl"):
-            HistoryStore.shared.deleteUrl(try Self.url(args["url"]), profileID: browser.currentProfile.id)
-            finish(nil)
-        case ("history", "deleteRange"):
-            guard let start = args["startTime"] as? Double, let end = args["endTime"] as? Double else {
-                throw APIError("startTime and endTime are required.")
-            }
-            HistoryStore.shared.deleteRange(startTime: start, endTime: end, profileID: browser.currentProfile.id)
-            finish(nil)
-        case ("history", "deleteAll"):
-            HistoryStore.shared.clear(profileID: browser.currentProfile.id)
-            finish(nil)
-
         // chrome.browsingData
         case ("browsingData", "remove"):
             removeBrowsingData(
@@ -137,56 +67,6 @@ final class ExtensionAPIBridge {
             ])
 
         // chrome.management
-        case ("management", "getAll"):
-            finish(extensions.records.map(managementInfo))
-        case ("management", "get"):
-            guard let id = args["id"] as? String, let record = extensions.records.first(where: { $0.id == id }) else {
-                throw APIError("No extension with id: \(args["id"] ?? "?").")
-            }
-            finish(managementInfo(record))
-        case ("management", "getSelf"):
-            guard let record = extensions.records.first(where: { $0.id == context.uniqueIdentifier }) else {
-                throw APIError("Unknown extension.")
-            }
-            finish(managementInfo(record))
-        case ("management", "getPermissionWarningsById"):
-            guard let id = args["id"] as? String, let other = extensions.contexts[id] else {
-                throw APIError("No extension with id: \(args["id"] ?? "?").")
-            }
-            finish(ExtensionManager.permissionSummary(other.webExtension.manifest).map(\.text))
-        case ("management", "getPermissionWarningsByManifest"):
-            guard let text = args["manifest"] as? String,
-                  let manifest = (try? JSONSerialization.jsonObject(with: Data(text.utf8), options: [.json5Allowed])) as? [String: Any] else {
-                throw APIError("Manifest is not valid JSON.")
-            }
-            finish(ExtensionManager.permissionSummary(manifest).map(\.text))
-        case ("management", "uninstall"):
-            guard let id = args["id"] as? String, extensions.records.contains(where: { $0.id == id }) else {
-                throw APIError("No extension with id: \(args["id"] ?? "?").")
-            }
-            // Removing another extension always asks, whatever the caller passes.
-            Task { @MainActor in
-                if await self.extensions.confirmUninstall(id: id) {
-                    finish(nil)
-                } else {
-                    fail(APIError("User cancelled uninstall request."))
-                }
-            }
-        case ("management", "setEnabled"):
-            guard let id = args["id"] as? String, let enabled = args["enabled"] as? Bool else {
-                throw APIError("id and enabled are required.")
-            }
-            extensions.setEnabled(enabled, id: id)
-            finish(nil)
-        case ("management", "uninstallSelf"):
-            let id = context.uniqueIdentifier
-            Task { @MainActor in
-                if await self.extensions.confirmUninstall(id: id) {
-                    finish(nil)
-                } else {
-                    fail(APIError("The extension wasn’t removed."))
-                }
-            }
         case ("management", "install"):
             let themeURL = try Self.url(args["url"])
             let hash = args["hash"] as? String
@@ -264,18 +144,6 @@ final class ExtensionAPIBridge {
             ExtensionNotifications.shared.getAll(extensionID: context.uniqueIdentifier, finish: finish)
         case ("notifications", "getPermissionLevel"):
             ExtensionNotifications.shared.getPermissionLevel(finish: finish)
-
-        // chrome.offscreen (MV3)
-        case ("offscreen", "createDocument"):
-            guard let path = args["url"] as? String,
-                  let url = URL(string: path, relativeTo: context.baseURL)?.absoluteURL else {
-                throw APIError("url is required.")
-            }
-            ExtensionOffscreen.shared.create(url: url, context: context, finish: finish, fail: fail)
-        case ("offscreen", "closeDocument"):
-            ExtensionOffscreen.shared.close(id: context.uniqueIdentifier, finish: finish, fail: fail)
-        case ("offscreen", "hasDocument"):
-            ExtensionOffscreen.shared.has(id: context.uniqueIdentifier, finish: finish)
 
         // chrome.identity (OAuth & Google account token cache)
         case ("identity", "launchWebAuthFlow"):
@@ -1065,58 +933,6 @@ final class ExtensionAPIBridge {
                 manifest: context.webExtension.manifest
             ))
 
-        // chrome.storage.sync / browser.storage.sync (ExtensionSyncStorage + Firefox Sync)
-        case ("storage.sync", "isMigrated"):
-            finish(ExtensionSyncStorage.shared.isMigrated(extensionID: context.uniqueIdentifier))
-        case ("storage.sync", "seedIfNeeded"):
-            ExtensionSyncStorage.shared.seedFromLocalIfNeeded(
-                args["items"] as? [String: Any] ?? [:],
-                extensionID: context.uniqueIdentifier,
-                manifest: context.webExtension.manifest
-            )
-            finish(nil)
-        case ("storage.sync", "get"):
-            finish(ExtensionSyncStorage.shared.get(
-                keys: args["keys"],
-                extensionID: context.uniqueIdentifier,
-                manifest: context.webExtension.manifest
-            ))
-        case ("storage.sync", "set"):
-            _ = try ExtensionSyncStorage.shared.set(
-                items: args["items"] as? [String: Any] ?? [:],
-                extensionID: context.uniqueIdentifier,
-                manifest: context.webExtension.manifest
-            )
-            finish(nil)
-        case ("storage.sync", "remove"):
-            let keys: [String]
-            if let single = args["keys"] as? String { keys = [single] }
-            else if let list = args["keys"] as? [String] { keys = list }
-            else { keys = [] }
-            _ = ExtensionSyncStorage.shared.remove(
-                keys: keys,
-                extensionID: context.uniqueIdentifier,
-                manifest: context.webExtension.manifest
-            )
-            finish(nil)
-        case ("storage.sync", "clear"):
-            _ = ExtensionSyncStorage.shared.clear(
-                extensionID: context.uniqueIdentifier,
-                manifest: context.webExtension.manifest
-            )
-            finish(nil)
-        case ("storage.sync", "getKeys"):
-            finish(ExtensionSyncStorage.shared.getKeys(
-                extensionID: context.uniqueIdentifier,
-                manifest: context.webExtension.manifest
-            ))
-        case ("storage.sync", "getBytesInUse"):
-            finish(ExtensionSyncStorage.shared.getBytesInUse(
-                keys: args["keys"],
-                extensionID: context.uniqueIdentifier,
-                manifest: context.webExtension.manifest
-            ))
-
         // chrome.gcm & chrome.instanceID (ExtensionGCM)
         case ("gcm", "register"):
             let senders = args["senderIds"] as? [String] ?? []
@@ -1261,8 +1077,6 @@ final class ExtensionAPIBridge {
             finish(nil)
 
         // Gaps in namespaces WebKit has.
-        case ("i18n", "detectLanguage"):
-            finish(Self.detectLanguage(args["text"] as? String ?? ""))
         case ("system.display", "getInfo"):
             finish(ExtensionSystem.shared.displayInfo())
         case ("system.display", "getDisplayLayout"):
@@ -1296,13 +1110,6 @@ final class ExtensionAPIBridge {
             ExtensionPageCapture.saveAsMHTML(args, context: context, finish: finish, fail: fail)
         case ("runtime", "getContexts"):
             finish(extensionContexts(context))
-        case ("runtime", "getBrowserInfo"):
-            let info = Bundle.main.infoDictionary ?? [:]
-            finish([
-                "name": "Tuff", "vendor": "Tuff",
-                "version": info["CFBundleShortVersionString"] as? String ?? "",
-                "buildID": info["CFBundleVersion"] as? String ?? "",
-            ])
         case ("runtime", "requestUpdateCheck"):
             // With automatic updates off, an extension can't update itself either.
             guard AppSettings.shared.general.autoUpdateExtensions,
@@ -1324,10 +1131,6 @@ final class ExtensionAPIBridge {
             finish(extensions.installReasons[context.uniqueIdentifier])
         case ("runtime", "installWaitingUpdate"):
             finish(extensions.installWaitingUpdate(id: context.uniqueIdentifier))
-        case ("runtime", "packageStat"):
-            finish(try Self.packageStat(path: args["path"] as? String ?? "/", in: extensions.resourcesDirectory(forID: context.uniqueIdentifier)))
-        case ("runtime", "packageList"):
-            finish(try Self.packageList(path: args["path"] as? String ?? "/", in: extensions.resourcesDirectory(forID: context.uniqueIdentifier)))
         // chrome.debugger (ExtensionDebugger)
         case ("debugger", "attach"):
             try ExtensionDebugger.shared.attach(args, context: context)
@@ -1352,21 +1155,6 @@ final class ExtensionAPIBridge {
             AppDelegate.shared?.showSettings(tab: .extensions)
             finish(nil)
 
-        // Internal permission calls for native-only names WebKit rejects in permissions.*.
-        case ("__permissions", "contains"):
-            let names = args["permissions"] as? [String] ?? []
-            finish(names.allSatisfy { context.currentPermissions.contains(WKWebExtension.Permission(rawValue: $0)) })
-        case ("__permissions", "request"):
-            extensions.requestNativePermissions(args["permissions"] as? [String] ?? [], context: context, completion: finish)
-        case ("__permissions", "remove"):
-            let names = args["permissions"] as? [String] ?? []
-            let optional = Set(context.webExtension.manifest["optional_permissions"] as? [String] ?? [])
-            guard !names.isEmpty, Set(names).isSubset(of: optional) else { finish(false); break }
-            for name in names {
-                context.setPermissionStatus(.unknown, for: WKWebExtension.Permission(rawValue: name))
-            }
-            finish(true)
-
         // Event subscriptions from the shim (see ExtensionEventPush).
         case ("__events", "subscribe"):
             if let event = args["event"] as? String {
@@ -1376,30 +1164,9 @@ final class ExtensionAPIBridge {
                 ExtensionEventPush.shared.subscribe(extensionID: context.uniqueIdentifier, event: event, context: context)
             }
             finish(nil)
-        case ("__events", "unsubscribe"):
-            if let event = args["event"] as? String {
-                ExtensionEventPush.shared.unsubscribe(extensionID: context.uniqueIdentifier, event: event)
-            }
-            finish(nil)
-
         default:
             throw APIError("Unsupported API call: \(namespace).\(method)")
         }
-    }
-
-    private static func url(_ value: Any?) throws -> URL {
-        guard let string = value as? String, let url = URL(string: string) else { throw APIError("Invalid url.") }
-        return url
-    }
-
-    private static func string(_ value: Any?) throws -> String {
-        guard let string = value as? String else { throw APIError("A string argument is missing.") }
-        return string
-    }
-
-    private static func int(_ value: Any?) throws -> Int {
-        guard let id = value as? Int else { throw APIError("id is required.") }
-        return id
     }
 
     // MARK: sessions on other devices
@@ -1440,44 +1207,7 @@ final class ExtensionAPIBridge {
         return device.tabs[index]
     }
 
-    // MARK: i18n.detectLanguage
-
-    /// Chrome's answer shape: up to three languages with a percentage each.
-    private static func detectLanguage(_ text: String) -> [String: Any] {
-        let recognizer = NLLanguageRecognizer()
-        recognizer.processString(text)
-        let hypotheses = recognizer.languageHypotheses(withMaximum: 3).sorted { $0.value > $1.value }
-        let languages = hypotheses.map { ["language": $0.key.rawValue, "percentage": Int(($0.value * 100).rounded())] }
-        return ["isReliable": (hypotheses.first?.value ?? 0) >= 0.8, "languages": languages.isEmpty ? [["language": "und", "percentage": 100]] : languages]
-    }
-
     // MARK: browsingData
-
-    /// The data types Tuff can actually remove, for `browsingData.settings`.
-    private static let removableDataTypes: [String: Bool] = [
-        "cache": true, "cookies": true, "localStorage": true, "sessionStorage": true,
-        "indexedDB": true, "webSQL": true, "serviceWorkers": true, "fileSystems": true, "history": true,
-        "cacheStorage": true, "appcache": true,
-        "downloads": true, "formData": true, "passwords": true,
-    ]
-
-    static func websiteDataTypes(for types: [String: Any]) -> Set<String> {
-        var dataTypes = Set<String>()
-        if types["cache"] as? Bool == true {
-            dataTypes.formUnion([WKWebsiteDataTypeDiskCache, WKWebsiteDataTypeMemoryCache, WKWebsiteDataTypeFetchCache])
-        }
-        if types["cookies"] as? Bool == true { dataTypes.insert(WKWebsiteDataTypeCookies) }
-        if types["localStorage"] as? Bool == true { dataTypes.insert(WKWebsiteDataTypeLocalStorage) }
-        if types["sessionStorage"] as? Bool == true { dataTypes.insert(WKWebsiteDataTypeSessionStorage) }
-        if types["indexedDB"] as? Bool == true { dataTypes.insert(WKWebsiteDataTypeIndexedDBDatabases) }
-        if types["webSQL"] as? Bool == true { dataTypes.insert(WKWebsiteDataTypeWebSQLDatabases) }
-        if types["serviceWorkers"] as? Bool == true { dataTypes.insert(WKWebsiteDataTypeServiceWorkerRegistrations) }
-        if types["fileSystems"] as? Bool == true { dataTypes.insert(WKWebsiteDataTypeFileSystem) }
-        if types["cacheStorage"] as? Bool == true { dataTypes.insert(WKWebsiteDataTypeFetchCache) }
-        if types["appcache"] as? Bool == true { dataTypes.insert(WKWebsiteDataTypeOfflineWebApplicationCache) }
-        if types["formData"] as? Bool == true { dataTypes.insert(WKWebsiteDataTypeSearchFieldRecentSearches) }
-        return dataTypes
-    }
 
     private func removeBrowsingData(
         types: [String: Any], since: Double, origins: [String]? = nil, excludeOrigins: [String]? = nil,
@@ -1501,132 +1231,8 @@ final class ExtensionAPIBridge {
             )
         }
 
-        let stores = DataStores.all
-        guard !dataTypes.isEmpty else { finish(nil); return }
-        // Exclude installed extensions' own origins so removing Fetch caches / service workers
-        // never terminates the calling extension's own service worker.
-        let protectedHosts = Set(extensions.records.map { $0.id.lowercased() })
-        let originHosts = origins.map { Set($0.compactMap { URL(string: $0)?.host?.lowercased() }) }
-        let excludedHosts = excludeOrigins.map { Set($0.compactMap { URL(string: $0)?.host?.lowercased() }) }
-        let group = DispatchGroup()
-        if since > 0 {
-            removeBrowsingData(
-                types: dataTypes, since: Date(timeIntervalSince1970: since / 1000), stores: stores,
-                protectedHosts: protectedHosts, originHosts: originHosts, excludedHosts: excludedHosts, group: group
-            )
-            group.notify(queue: .main) { finish(nil) }
-            return
-        }
-        for store in stores {
-            group.enter()
-            store.fetchDataRecords(ofTypes: dataTypes) { records in
-                let targets = records.filter {
-                    Self.browsingDataHostMatches(
-                        $0.displayName, protected: protectedHosts, origins: originHosts, excluded: excludedHosts
-                    )
-                }
-                if targets.isEmpty {
-                    group.leave()
-                } else {
-                    store.removeData(ofTypes: dataTypes, for: targets) { group.leave() }
-                }
-            }
-        }
-        group.notify(queue: .main) { finish(nil) }
-    }
-
-    /// Whether `browsingData` may remove a host's data: never an installed extension's own, and
-    /// only the hosts `origins` names (or those `excludeOrigins` doesn't), subdomains included.
-    static func browsingDataHostMatches(
-        _ host: String, protected: Set<String>, origins: Set<String>?, excluded: Set<String>?
-    ) -> Bool {
-        var name = host.lowercased()
-        if name.hasPrefix(".") { name.removeFirst() }
-        if protected.contains(name) || name.hasSuffix("-extension") { return false }
-        func covers(_ hosts: Set<String>) -> Bool {
-            hosts.contains { $0 == name || $0.hasSuffix("." + name) || name.hasSuffix("." + $0) }
-        }
-        if let origins, !covers(origins) { return false }
-        if let excluded, covers(excluded) { return false }
-        return true
-    }
-
-    /// Website data types WebKit limits by date (`removeData(ofTypes:modifiedSince:)`): an origin's
-    /// storage of that type goes if any of it changed since then. Checked on a persistent store:
-    /// local storage, IndexedDB and Cache Storage written before the date stay. Service worker
-    /// registrations don't: WebKit removes every one whatever the date, so a dated call leaves them.
-    static let datedStorageTypes: Set<String> = [
-        WKWebsiteDataTypeLocalStorage, WKWebsiteDataTypeSessionStorage, WKWebsiteDataTypeIndexedDBDatabases,
-        WKWebsiteDataTypeWebSQLDatabases, WKWebsiteDataTypeFileSystem, WKWebsiteDataTypeFetchCache,
-    ]
-    /// The HTTP caches. A dated removal can't hurt an extension, so it needs no host check.
-    static let datedCacheTypes: Set<String> = [WKWebsiteDataTypeDiskCache, WKWebsiteDataTypeMemoryCache]
-
-    /// The cookies a dated removal takes: those created at or after `since` (WebKit keeps the
-    /// creation time in the cookie's `Created` property), on the hosts that match. A cookie with no
-    /// creation time is kept.
-    static func cookiesToRemove(
-        _ cookies: [HTTPCookie], since: Date, protected: Set<String>, origins: Set<String>?, excluded: Set<String>?
-    ) -> [HTTPCookie] {
-        let created = HTTPCookiePropertyKey("Created")
-        return cookies.filter { cookie in
-            guard let value = cookie.properties?[created] as? NSNumber,
-                  value.doubleValue >= since.timeIntervalSinceReferenceDate
-            else { return false }
-            return browsingDataHostMatches(cookie.domain, protected: protected, origins: origins, excluded: excluded)
-        }
-    }
-
-    /// `browsingData` with `since`. WebKit's one dated call can't be told which sites to leave, and
-    /// a sweeping removal signs the user out everywhere, so each kind takes what can be limited to
-    /// the time asked for and nothing more:
-    /// - cookies: only those created since then, read one by one (origins honoured);
-    /// - HTTP cache: the dated call;
-    /// - site storage: the dated call, on a store where no extension holds that kind of data (the
-    ///   extensions' own pages share the main store); where one does, or with `origins` /
-    ///   `excludeOrigins`, it's left alone;
-    /// - service workers: left alone (WebKit can't remove them by date).
-    private func removeBrowsingData(
-        types dataTypes: Set<String>, since date: Date, stores: [WKWebsiteDataStore], protectedHosts: Set<String>,
-        originHosts: Set<String>?, excludedHosts: Set<String>?, group: DispatchGroup
-    ) {
-        let filtered = originHosts != nil || excludedHosts != nil
-        for store in stores {
-            if dataTypes.contains(WKWebsiteDataTypeCookies) {
-                group.enter()
-                let cookieStore = store.httpCookieStore
-                cookieStore.getAllCookies { cookies in
-                    let doomed = Self.cookiesToRemove(
-                        cookies, since: date, protected: protectedHosts, origins: originHosts, excluded: excludedHosts
-                    )
-                    for cookie in doomed {
-                        group.enter()
-                        cookieStore.delete(cookie) { group.leave() }
-                    }
-                    group.leave()
-                }
-            }
-            guard !filtered else { continue }
-            let cache = dataTypes.intersection(Self.datedCacheTypes)
-            if !cache.isEmpty {
-                group.enter()
-                store.removeData(ofTypes: cache, modifiedSince: date) { group.leave() }
-            }
-            let storage = dataTypes.intersection(Self.datedStorageTypes)
-            guard !storage.isEmpty else { continue }
-            group.enter()
-            store.fetchDataRecords(ofTypes: storage) { records in
-                let held = records.filter {
-                    !Self.browsingDataHostMatches($0.displayName, protected: protectedHosts, origins: nil, excluded: nil)
-                }.reduce(into: Set<String>()) { $0.formUnion($1.dataTypes) }
-                let safe = storage.subtracting(held)
-                if safe.isEmpty {
-                    group.leave()
-                } else {
-                    store.removeData(ofTypes: safe, modifiedSince: date) { group.leave() }
-                }
-            }
-        }
+        removeWebsiteData(
+            dataTypes, since: since, origins: origins, excludeOrigins: excludeOrigins, stores: DataStores.all, finish: finish)
     }
 
     // MARK: runtime.getContexts
@@ -1671,76 +1277,6 @@ final class ExtensionAPIBridge {
             list.append(item("OFFSCREEN_DOCUMENT", key: "\(id):offscreen", url: url))
         }
         return list
-    }
-
-    // MARK: runtime.getPackageDirectoryEntry
-
-    static func resolvePackageURL(_ rawPath: String, in root: URL?) throws -> (url: URL, fullPath: String) {
-        guard let root else { throw APIError("Extension package directory is unavailable.") }
-        let base = root.standardizedFileURL
-        let trimmed = rawPath.trimmingCharacters(in: .whitespaces)
-        let components = trimmed.split(separator: "/").map(String.init)
-        var resolved: [String] = []
-        for part in components {
-            if part.isEmpty || part == "." { continue }
-            if part == ".." {
-                if !resolved.isEmpty { resolved.removeLast() }
-                continue
-            }
-            resolved.append(part)
-        }
-        let target = resolved.reduce(base) { $0.appendingPathComponent($1) }.standardizedFileURL
-        guard target.path == base.path || target.path.hasPrefix(base.path + "/") else {
-            throw APIError("Path is outside the extension package.")
-        }
-        let fullPath = resolved.isEmpty ? "/" : "/" + resolved.joined(separator: "/")
-        return (target, fullPath)
-    }
-
-    static func packageStat(path: String, in root: URL?) throws -> [String: Any] {
-        let (target, fullPath) = try resolvePackageURL(path, in: root)
-        var isDir: ObjCBool = false
-        guard FileManager.default.fileExists(atPath: target.path, isDirectory: &isDir) else {
-            throw APIError("NotFoundError: Entry not found.")
-        }
-        if target.lastPathComponent.hasPrefix("__tuff_") {
-            throw APIError("NotFoundError: Entry not found.")
-        }
-        let attrs = (try? FileManager.default.attributesOfItem(atPath: target.path)) ?? [:]
-        let size = (attrs[.size] as? NSNumber)?.int64Value ?? 0
-        let mtime = ((attrs[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0) * 1000
-        return [
-            "name": fullPath == "/" ? "" : target.lastPathComponent,
-            "fullPath": fullPath,
-            "isDirectory": isDir.boolValue,
-            "isFile": !isDir.boolValue,
-            "size": size,
-            "modificationTime": mtime,
-        ]
-    }
-
-    static func packageList(path: String, in root: URL?) throws -> [[String: Any]] {
-        let (target, fullPath) = try resolvePackageURL(path, in: root)
-        var isDir: ObjCBool = false
-        guard FileManager.default.fileExists(atPath: target.path, isDirectory: &isDir), isDir.boolValue else {
-            throw APIError("NotFoundError: Directory not found.")
-        }
-        let items = (try? FileManager.default.contentsOfDirectory(at: target, includingPropertiesForKeys: [.isDirectoryKey, .fileSizeKey, .contentModificationDateKey], options: [.skipsHiddenFiles])) ?? []
-        return items.compactMap { item -> [String: Any]? in
-            let name = item.lastPathComponent
-            if name.hasPrefix("__tuff_") { return nil }
-            let values = try? item.resourceValues(forKeys: [.isDirectoryKey, .fileSizeKey, .contentModificationDateKey])
-            let dir = values?.isDirectory ?? false
-            let entryPath = fullPath == "/" ? "/\(name)" : "\(fullPath)/\(name)"
-            return [
-                "name": name,
-                "fullPath": entryPath,
-                "isDirectory": dir,
-                "isFile": !dir,
-                "size": values?.fileSize ?? 0,
-                "modificationTime": (values?.contentModificationDate?.timeIntervalSince1970 ?? 0) * 1000,
-            ]
-        }.sorted { ($0["name"] as? String ?? "") < ($1["name"] as? String ?? "") }
     }
 
     // MARK: tabs.favIconUrl
@@ -1823,26 +1359,5 @@ final class ExtensionAPIBridge {
             }
             completion(result)
         }
-    }
-
-    // MARK: management
-
-    func managementInfo(_ record: ExtensionRecord) -> [String: Any] {
-        let context = extensions.contexts[record.id]
-        var info: [String: Any] = [
-            "id": record.id,
-            "name": record.name,
-            "version": record.version,
-            "enabled": record.enabled,
-            "type": record.isStaticTheme ? "theme" : "extension",
-            "installType": record.source == .unpacked ? "development" : "normal",
-            "mayDisable": true,
-            "isApp": false,
-            "disabledReason": record.enabled ? "unknown" : "user",
-        ]
-        if let name = record.versionName { info["versionName"] = name }
-        if let optionsURL = context?.optionsPageURL { info["optionsUrl"] = optionsURL.absoluteString }
-        if let homepage = context?.webExtension.manifest["homepage_url"] as? String { info["homepageUrl"] = homepage }
-        return info
     }
 }

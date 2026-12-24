@@ -134,6 +134,10 @@ final class ExtensionManager: ExtensionPackages {
     /// Asks, then removes. Whether it was removed.
     @MainActor func confirmUninstall(id: String) async -> Bool { false }
     func setEnabled(_ enabled: Bool, id: String) {}
+    /// The folder an extension is loaded from.
+    func resourcesDirectory(forID id: String) -> URL? { nil }
+    /// Asks the user for permissions of the extension's own optional ones.
+    func requestNativePermissions(_ names: [String], context: WKWebExtensionContext, completion: @escaping (Bool) -> Void) {}
 }
 
 /// What the app does as extensions listen to events Tuff sends them (each app's Extensions/ExtensionEventHost.swift).
