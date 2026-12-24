@@ -12,10 +12,18 @@ windows\README.md says what it needs installed.
 #>
 param([switch]$Run, [switch]$Debug, [switch]$SkipCore, [switch]$NoCore, [switch]$Test, [switch]$Zip, [string]$Arch)
 $ErrorActionPreference = "Stop"
-$root = Split-Path $PSScriptRoot
+
+# The folder as it's spelled on disk. Windows doesn't mind "tuffbrowser", but Swift takes it for another folder and fails.
+function OnDisk($path) {
+    $folder = [IO.DirectoryInfo]$path
+    if (-not $folder.Parent) { return $folder.FullName.ToUpper() }
+    Join-Path (OnDisk $folder.Parent.FullName) $folder.Parent.GetFileSystemInfos($folder.Name)[0].Name
+}
+$windows = OnDisk $PSScriptRoot
+$root = Split-Path $windows
 if (-not $Arch) { $Arch = if ([System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture -eq "Arm64") { "arm64" } else { "x64" } }
 $config = if ($Debug) { "Debug" } else { "Release" }
-$out = Join-Path $PSScriptRoot "dist\$config-$Arch"
+$out = Join-Path $windows "dist\$config-$Arch"
 
 function Need($command, $what) { if (-not (Get-Command $command -ErrorAction SilentlyContinue)) { throw "$what isn't installed (or this window was open before it was). See windows\README.md." } }
 function Check($what) { if ($LASTEXITCODE -ne 0) { throw "$what failed." } }
@@ -50,12 +58,12 @@ if ($Test) {
         git -C $root update-index --skip-worktree $name
     }
     swift test @swift; Check "The core's tests"
-    dotnet test (Join-Path $PSScriptRoot "Tuff.Tests"); Check "The app's tests"
+    dotnet test (Join-Path $windows "Tuff.Tests"); Check "The app's tests"
     return
 }
 
 Need dotnet "The .NET SDK"
-$core = Join-Path $PSScriptRoot "dist\core-$config-$Arch"
+$core = Join-Path $windows "dist\core-$config-$Arch"
 if (-not $NoCore -and (-not $SkipCore -or -not (Test-Path "$core\tuff-core.exe"))) {
     Need swift "Swift"
     Write-Host "Building tuff-core..."
@@ -76,12 +84,12 @@ if (-not $NoCore -and (-not $SkipCore -or -not (Test-Path "$core\tuff-core.exe")
 
 Write-Host "Building the app..."
 Get-Process Tuff, tuff-core -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$out\*" } | Stop-Process -Force
-dotnet publish (Join-Path $PSScriptRoot "Tuff.App") -c $config -p:Platform=$($Arch -replace "arm64", "ARM64") -o $out -v minimal; Check "Building the app"
+dotnet publish (Join-Path $windows "Tuff.App") -c $config -p:Platform=$($Arch -replace "arm64", "ARM64") -o $out -v minimal; Check "Building the app"
 if (-not $NoCore) {
     New-Item -ItemType Directory -Force "$out\core" | Out-Null
     Copy-Item "$core\*" "$out\core" -Force
 }
 if (-not (Get-ChildItem $out -Filter *.pri)) { throw "The app was built without WinUI's resources, so it wouldn't start." }
-if ($Zip) { Compress-Archive "$out\*" (Join-Path $PSScriptRoot "dist\Tuff-$Arch.zip") -Force }
+if ($Zip) { Compress-Archive "$out\*" (Join-Path $windows "dist\Tuff-$Arch.zip") -Force }
 Write-Host "Built $out\Tuff.exe"
 if ($Run) { Start-Process "$out\Tuff.exe" }
