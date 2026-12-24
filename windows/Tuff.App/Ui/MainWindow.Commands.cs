@@ -125,6 +125,8 @@ public sealed partial class MainWindow
             case "maximize": if (AppWindow.Presenter is OverlappedPresenter frame) { if (frame.State == OverlappedPresenterState.Maximized) frame.Restore(); else frame.Maximize(); } break;
             case "allToFront": foreach (var other in App.Windows.Where(w => w != this).Append(this).ToList()) other.BringForward(); break;
             case "shortcuts": OpenSettings("shortcuts"); break;
+            case "whatsNew": new WhatsNew(this).Show(); break;
+            case "welcome": new Onboarding(this).Show(); break;
 
             case "nextTab": browser.SelectAdjacent(1); break;
             case "previousTab": browser.SelectAdjacent(-1); break;
@@ -240,6 +242,26 @@ public sealed partial class MainWindow
     }
 
     // Cards over the window
+
+    public Overlay? Overlay { get; private set; }
+
+    /// <summary>Under the prompts it may ask with.</summary>
+    public void ShowOverlay(Overlay overlay)
+    {
+        if (Overlay is not null) _root.Children.Remove(Overlay);
+        Overlay = overlay;
+        _root.Children.Insert(_root.Children.IndexOf(_toasts), overlay);
+        overlay.Loaded += (_, _) => DragAreaChanged();
+        overlay.Card.SizeChanged += (_, _) => DragAreaChanged();
+    }
+
+    public void CloseOverlay(Overlay overlay)
+    {
+        _root.Children.Remove(overlay);
+        if (Overlay == overlay) Overlay = null;
+        DragAreaChanged();
+        FocusPage();
+    }
 
     /// <summary>Shows something on a card until a click outside it or Esc.</summary>
     public void ShowCard(FrameworkElement content)

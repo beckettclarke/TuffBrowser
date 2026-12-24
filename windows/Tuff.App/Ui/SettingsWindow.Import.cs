@@ -79,13 +79,5 @@ public sealed partial class SettingsWindow
         if (s_open == this && _section == "import") Show("import");
     }
 
-    private Grid Pick(string title, string[] options, int now, Action<int> chosen, string? help = null, string? symbol = null)
-    {
-        var box = new ComboBox { MinWidth = 150, FontSize = 13, CornerRadius = new CornerRadius(8) };
-        foreach (var option in options) box.Items.Add(option);
-        box.SelectedIndex = now;
-        box.SelectionChanged += (_, _) => { if (box.SelectedIndex >= 0 && box.SelectedIndex != now) { now = box.SelectedIndex; chosen(now); } };
-        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(box, title);
-        return Row(title, help, box, symbol);
-    }
+    private Grid Pick(string title, string[] options, int now, Action<int> chosen, string? help = null, string? symbol = null) => Pieces.Pick(_theme, title, options, now, chosen, help, symbol);
 }

@@ -33,7 +33,7 @@ Written 24 December 2026 from reading both apps' code, and since then the runnin
 - [x] Installer, updates, and the stable and nightly channels (Velopack; tried installing, updating by a small delta, restarting and uninstalling from a local folder)
 - [x] Backup & Restore, including automatic backups (files open on both; Windows' extensions and downloads list only on Windows)
 - [x] Installing sites as web apps (Start menu shortcut and taskbar button of its own, in Tuff's process. A site's notifications come under Tuff's name, and Tuff goes on running while an app is open.)
-- [ ] Welcome screens and What's New
+- [x] Welcome screens and What's New. Help › Set Up Tuff… and What’s New in Tuff bring them back. The search engines have a letter where the Mac shows a logo.
 - [~] iCloud sync: not possible, Apple gives Windows no way to read the encrypted records or the key (PLAN.md). Windows syncs through a Mozilla account, which a Mac with iCloud on passes along.
 - [x] Settings → Sync says so
 - [ ] Crash reports and anonymous usage statistics
@@ -235,6 +235,7 @@ Changes to `shared/`, `core/` or `desktop/` that Windows can't build for the Mac
 - PDF viewer: marking text by dragging, drawing a signature with a pen, printing on real paper, Export Pages' save dialog, a PDF signed with a certificate.
 - Extensions: signing in through an extension (`launchWebAuthFlow`), private windows, updates from the stores, and 1Password's popup.
 - Web apps: how the taskbar button, its badge and pinning look on the real taskbar. Only the window, install, links and uninstall were tried.
+- The welcome card on a really new profile (test folders never show it by themselves), and its animations
 
 ## Needs the user
 

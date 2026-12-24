@@ -243,6 +243,8 @@ public static partial class DebugScript
                 Say("settingscheck done");
                 break;
             case "settings": window.OpenSettings(rest); break;
+            // welcome <step>  of the welcome card, which `run welcome` opens.
+            case "welcome": (window.Overlay as Onboarding)?.Try(rest); break;
             case "snapupdate": if (UpdateWindow.Shown is { } update) await Snap(update, rest); else Say("the update window isn’t open"); break;
             case "update":
                 if (rest == "download") App.Updates.Download(); else if (rest == "restart") App.Updates.RestartNow(); else if (rest == "later") App.Updates.InstallLater();

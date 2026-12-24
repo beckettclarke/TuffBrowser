@@ -95,6 +95,8 @@ public static class Commands
         new("allToFront", "Bring All to Front", "Window", "", Symbol: "macwindow.on.rectangle"),
         new("taskManager", "Task Manager", "Window", "Shift+Escape", Symbol: "chart.bar"),
 
+        new("whatsNew", "What’s New in Tuff", "Help", "", Symbol: "sparkles"),
+        new("welcome", "Set Up Tuff…", "Help", "", Symbol: "hand.wave"),
         new("shortcuts", "Keyboard Shortcuts", "Help", "Ctrl+Shift+/", Symbol: "keyboard"),
 
         new("settings", "Settings…", "Tuff", "Ctrl+,", Symbol: "gearshape"),

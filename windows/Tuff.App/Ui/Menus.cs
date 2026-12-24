@@ -277,7 +277,7 @@ public static class AppMenu
                 sub.Command("minimize").Command("maximize").Line().Command("reopenWindow", enabled: !window.Browser.IsPrivate && App.ClosedWindows.Any()).Command("taskManager").Line().Command("allToFront", enabled: App.Windows.Count > 1).Line();
                 foreach (var other in App.Windows.ToList()) sub.Item(Menu.Short(other.Title), other.Browser.IsPrivate ? "eyeglasses" : "macwindow", other.BringForward, ticked: other == window);
             })
-            .Sub("Help", "questionmark.circle", sub => sub.Command("shortcuts"))
+            .Sub("Help", "questionmark.circle", sub => sub.Command("whatsNew").Command("welcome").Line().Command("shortcuts"))
             .Line().Command("settings").Command("checkUpdates").Command("about").Line().Command("quit")
             .Show(at);
     }

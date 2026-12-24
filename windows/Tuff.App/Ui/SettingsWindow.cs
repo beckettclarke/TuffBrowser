@@ -253,13 +253,7 @@ public sealed partial class SettingsWindow : Window
 
     private void Group(string? title, params FrameworkElement?[] rows)
     {
-        var stack = new StackPanel();
-        foreach (var row in rows.OfType<FrameworkElement>())
-        {
-            if (stack.Children.Count > 0) stack.Children.Add(new Border { Height = 1, Background = _theme.Ink(0.07), Margin = new Thickness(14, 0, 14, 0) });
-            stack.Children.Add(row);
-        }
-        var plate = new Border { Child = stack, Background = _theme.Ink(0.05), BorderBrush = _theme.Ink(0.07), BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(12) };
+        var plate = Pieces.Plate(_theme, rows);
         _footed = Views.Column(7, plate);
         if (title is not null) { _footed.Children.Insert(0, Views.Text(title, 12.5, _theme.Ink(0.6), bold: true).At(left: 4)); _footed.Tag = "group:" + title; }
         _page.Children.Add(_footed);
@@ -283,29 +277,11 @@ public sealed partial class SettingsWindow : Window
         _page.Children.Add(new Grid { Children = { button }, Tag = anchor, CornerRadius = new CornerRadius(10) });
     }
 
-    private Grid Row(string title, string? help, FrameworkElement control, string? symbol = null)
-    {
-        var words = Views.Column(2, Views.Text(title, 13.5, _theme.Ink(), wrap: true));
-        if (help is not null) words.Children.Add(Views.Text(help, 12, _theme.Ink(0.55), wrap: true));
-        words.VerticalAlignment = VerticalAlignment.Center;
-        control.VerticalAlignment = VerticalAlignment.Center;
-        var row = Views.Columns("*,auto", symbol is null ? words : words.At(left: 26), control.At(left: 16));
-        if (symbol is not null) row.Children.Add(new Icon(symbol, 15, _theme.Ink(0.6)) { HorizontalAlignment = HorizontalAlignment.Left });
-        row.Padding = new Thickness(14, 10, 14, 10);
-        row.MinHeight = 46;
-        row.Tag = title;
-        return row;
-    }
+    private Grid Row(string title, string? help, FrameworkElement control, string? symbol = null) => Pieces.Row(_theme, title, help, control, symbol);
 
     private Grid Switch(string title, string? help, bool on, Action<AppSettings, bool> set) => Told(title, help, on, value => Change(s => set(s, value)));
 
-    private Grid Told(string title, string? help, bool on, Action<bool> tell)
-    {
-        var toggle = new ToggleSwitch { IsOn = on, OnContent = null, OffContent = null, MinWidth = 0 };
-        toggle.Toggled += (_, _) => tell(toggle.IsOn);
-        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(toggle, title);
-        return Row(title, help, toggle);
-    }
+    private Grid Told(string title, string? help, bool on, Action<bool> tell) => Pieces.Switch(_theme, title, help, on, tell);
 
     private Grid Choice<T>(string title, string? help, (string Label, T Value)[] options, T now, Action<AppSettings, T> set)
     {
@@ -319,31 +295,7 @@ public sealed partial class SettingsWindow : Window
         return Row(title, help, box);
     }
 
-    private Border Segments<T>(string title, (string Label, T Value)[] options, T now, Action<T> pick)
-    {
-        var row = Views.Row(2);
-        void Fill()
-        {
-            row.Children.Clear();
-            foreach (var (label, value) in options)
-            {
-                var isOn = EqualityComparer<T>.Default.Equals(value, now);
-                var button = new PlainButton { Content = Views.Text(label, 12.5, _theme.Ink(isOn ? 1 : 0.7), bold: isOn).At(11, 0, 11, 1), Height = 24, CornerRadius = new CornerRadius(7), Rest = isOn ? _theme.Ink(0.17) : Theme.Clear, Hover = _theme.Ink(isOn ? 0.17 : 0.07) };
-                Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(button, $"{title}: {label}{(isOn ? ", chosen" : "")}");
-                button.Click += (_, _) =>
-                {
-                    if (EqualityComparer<T>.Default.Equals(value, now)) return;
-                    now = value;
-                    Fill();
-                    (row.Children[Array.FindIndex(options, o => EqualityComparer<T>.Default.Equals(o.Value, value))] as Control)?.Focus(FocusState.Pointer);
-                    pick(value);
-                };
-                row.Children.Add(button);
-            }
-        }
-        Fill();
-        return new Border { Child = row, Background = _theme.Ink(0.07), CornerRadius = new CornerRadius(9), Padding = new Thickness(2) };
-    }
+    private Border Segments<T>(string title, (string Label, T Value)[] options, T now, Action<T> pick) => Pieces.Segments(_theme, title, options, now, pick);
 
     private bool _again;
     /// <summary>Draws the page again where it was, when what's on it depends on what was just changed.</summary>
@@ -376,12 +328,7 @@ public sealed partial class SettingsWindow : Window
         return Row(title, help, frame);
     }
 
-    private PlainButton Button(string title, Action run, bool danger = false)
-    {
-        var button = new PlainButton { Content = Views.Text(title, 12.5, danger ? _theme.Fixed(Theme.Red) : _theme.Ink(), bold: true).At(14, 0, 14, 1), Height = 28, CornerRadius = new CornerRadius(14), Rest = _theme.Ink(0.1), Hover = _theme.Ink(0.17) };
-        button.Click += (_, _) => run();
-        return button;
-    }
+    private PlainButton Button(string title, Action run, bool danger = false) => Pieces.Button(_theme, title, run, danger);
 
     /// <summary>To another page, and a row on it.</summary>
     private PlainButton Link(string title, string page, string? anchor = null)
@@ -391,17 +338,7 @@ public sealed partial class SettingsWindow : Window
         return button;
     }
 
-    /// <summary>A choice drawn as a picture with its name under it, ringed when it's the one.</summary>
-    private PlainButton Tile(FrameworkElement picture, string title, bool isOn, double height, Action pick)
-    {
-        var frame = new Border { Child = picture, Height = height, CornerRadius = new CornerRadius(9), BorderBrush = _theme.Ink(isOn ? 0.85 : 0.12), BorderThickness = new Thickness(isOn ? 2 : 1) };
-        var name = Views.Text(title, 12, _theme.Ink(isOn ? 0.95 : 0.7), bold: isOn);
-        name.HorizontalAlignment = HorizontalAlignment.Center;
-        var button = new PlainButton { Content = Views.Column(7, frame, name).At(5, 5, 5, 6), CornerRadius = new CornerRadius(12), Hover = _theme.Ink(0.07), HorizontalAlignment = HorizontalAlignment.Stretch };
-        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(button, title + (isOn ? ", chosen" : ""));
-        button.Click += (_, _) => pick();
-        return button;
-    }
+    private PlainButton Tile(FrameworkElement picture, string title, bool isOn, double height, Action pick) => Pieces.Tile(_theme, picture, title, isOn, height, pick);
 
     private static Grid Tiles(int columns, IEnumerable<PlainButton> tiles) => Views.Cells(columns, tiles, 4).At(8, 8, 8, 8);
 }

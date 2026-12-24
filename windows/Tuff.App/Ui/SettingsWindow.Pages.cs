@@ -62,21 +62,7 @@ public sealed partial class SettingsWindow
         Below(Button("Reset Theme", () => { Change(s => s.Theme = s.Theme.Fresh()); Again(); }), "Reset Theme");
     }
 
-    /// <summary>A little window in one of the background styles.</summary>
-    private Grid WindowSketch(BackgroundStyle style, Rgb tint)
-    {
-        var isPlain = style == BackgroundStyle.Seamless;
-        var page = new Rgb(246, 246, 248);
-        var behind = new LinearGradientBrush { StartPoint = new(0, 0), EndPoint = new(1, 1) };
-        foreach (var (at, color) in new[] { (0.0, new Rgb(92, 134, 214)), (0.5, new Rgb(196, 118, 170)), (1.0, new Rgb(240, 170, 104)) }) behind.GradientStops.Add(new GradientStop { Offset = at, Color = Theme.Of(color) });
-        var ink = (isPlain ? page : tint).IsDark ? new Rgb(255, 255, 255) : new Rgb(20, 20, 22);
-        var tabs = Views.Column(5);
-        for (var i = 0; i < 3; i++) tabs.Children.Add(new Border { Height = 5, CornerRadius = new CornerRadius(2.5), Background = _theme.Fixed(ink, i == 0 ? 0.55 : 0.25) });
-        var layers = new Grid { Background = behind };
-        layers.Children.Add(new Border { Background = _theme.Fixed(isPlain ? page : tint, style switch { BackgroundStyle.Glass => 0.6, BackgroundStyle.Vibrancy => 0.82, _ => 1 }) });
-        layers.Children.Add(Views.Columns("30*,70*", tabs.At(9, 12, 7), new Border { Background = _theme.Fixed(page), CornerRadius = new CornerRadius(isPlain ? 0 : 5), Margin = isPlain ? default : new Thickness(0, 6, 6, 6) }));
-        return layers;
-    }
+    private Grid WindowSketch(BackgroundStyle style, Rgb tint) => Pieces.WindowSketch(_theme, style, tint);
 
     private void Layout()
     {

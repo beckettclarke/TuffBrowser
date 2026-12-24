@@ -116,7 +116,8 @@ public sealed partial class App : Application, IXamlMetadataProvider
             window.Activate();
             if (s_session.Others.Count > 0) OpenOthers(window);
         }
-        if (app is null && !CommandLine.Run(window, Program.Opened, LinkRoutes.Sender()) && MainBrowser.AllTabs.All(t => t.IsBlank)) window.Run("newTab");
+        var isGreeting = app is null && Setup.Greet(window, s_session.IsFresh);
+        if (app is null && !CommandLine.Run(window, Program.Opened, LinkRoutes.Sender()) && !isGreeting && MainBrowser.AllTabs.All(t => t.IsBlank)) window.Run("newTab");
         Housekeeping.Start();
         DefaultBrowser.Refresh();
         Updates.Start();

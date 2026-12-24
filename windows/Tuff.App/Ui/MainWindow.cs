@@ -251,6 +251,8 @@ public sealed partial class MainWindow : Window
             catch (ArgumentException) { }  // Not in the window at the moment.
         }
         if (Prompts.Visibility == Visibility.Visible || _bar.Visibility == Visibility.Visible || Editor is not null) Add(_root);
+        // The window can still be moved by what the card leaves of its top.
+        else if (Overlay is not null) { Add(Overlay.Card); Add(_windowButtons); }
         else
         {
             var hasTop = _header.Visibility == Visibility.Visible;

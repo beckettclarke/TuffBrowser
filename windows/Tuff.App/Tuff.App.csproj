@@ -51,6 +51,7 @@
     <Content Include="Pages\**\*.*" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="..\Shield\**" LinkBase="Shield" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="..\Stores\**" LinkBase="Stores" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="..\..\desktop\TuffBrowser\Resources\Assets.xcassets\Browser-*.imageset\*.png;..\..\desktop\TuffBrowser\Resources\Assets.xcassets\Extension-*.imageset\*.png" Link="Logos\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="Tuff.ico" CopyToOutputDirectory="PreserveNewest" />
     <ProjectReference Include="..\Tuff.Model\Tuff.Model.csproj" />
   </ItemGroup>
