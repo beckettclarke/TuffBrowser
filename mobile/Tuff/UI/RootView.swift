@@ -190,6 +190,7 @@ struct PageArea: View {
                     .animation(.spring(duration: 0.3), value: tab.reader == nil)
                     .animation(.spring(duration: 0.3), value: obscuredBottom)
                 }
+                .overlay(alignment: .bottom) { StoreBar(tab: tab).padding(.bottom, obscuredBottom + 12) }
                 .overlay {
                     if let failure = tab.failure {
                         LoadFailure(problem: failure, tab: tab)

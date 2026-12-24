@@ -292,6 +292,7 @@ private struct WideToolbar: View {
                 .frame(maxWidth: 680)
                 .layoutPriority(1)
             Spacer(minLength: 0)
+            ExtensionStrip()
             BookmarkStar()
             ChromeButton(symbol: "plus", label: "New Tab") { browser.openSearch() }
             MoreButton()

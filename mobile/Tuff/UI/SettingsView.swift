@@ -13,6 +13,9 @@ enum SettingsPage: Hashable {
     case forms
     /// One to change, or nil for a new one.
     case address(UUID?), card(UUID?)
+    case extensions
+    /// An extension, by its ID.
+    case extensionDetail(String)
     /// The open tabs of another device.
     case device(String)
 }
@@ -40,6 +43,7 @@ struct SettingsView: View {
                     link(.appearance, "Appearance", "paintbrush.fill", .pink)
                     link(.search, "Search", "magnifyingglass", .gray, value: settings.searchEngine == .custom ? "Custom" : settings.searchEngine.label)
                     link(.tabs, "Tabs and Pages", "square.on.square", .teal)
+                    link(.extensions, "Extensions", "puzzlepiece.extension.fill", .purple)
                 }
                 Section {
                     link(.blocking, "Ads and Trackers", "shield.lefthalf.filled", .red,
@@ -96,6 +100,8 @@ struct SettingsView: View {
         case .forms: FormSettings(settings: settings)
         case .address(let id): AddressEditor(id: id).id(id)
         case .card(let id): CardEditor(id: id).id(id)
+        case .extensions: ExtensionsView(done: { dismiss() })
+        case .extensionDetail(let id): ExtensionDetail(id: id, done: { dismiss() })
         case .device(let id): DeviceTabs(id: id, done: { dismiss() })
         }
     }

@@ -30,6 +30,7 @@ final class ExtensionManager: ExtensionPackages {
     /// The popup on screen.
     @ObservationIgnored weak var popup: UIViewController?
     @ObservationIgnored private(set) var popupExtensionID: String?
+    @ObservationIgnored fileprivate var popupColor: NSKeyValueObservation?
 
     /// The browser extensions see. Nil until they're started.
     @ObservationIgnored weak var browser: Browser?
@@ -45,6 +46,11 @@ final class ExtensionManager: ExtensionPackages {
         let testing = NSClassFromString("XCTestCase") != nil
         let configuration = testing ? WKWebExtensionController.Configuration.nonPersistent() : .default()
         configuration.defaultWebsiteDataStore = testing ? .nonPersistent() : .default()
+        // Extensions' own pages say what browser they're in, as pages do: some (Bitwarden) don't start without knowing.
+        let pages = WKWebViewConfiguration()
+        pages.applicationNameForUserAgent = WebEngine.applicationName
+        pages.allowsInlineMediaPlayback = true
+        configuration.webViewConfiguration = pages
         controller = WKWebExtensionController(configuration: configuration)
         super.init()
         controller.delegate = self
@@ -539,29 +545,40 @@ extension ExtensionManager {
         context.userGesturePerformed(in: tab.extensionTab)
     }
 
-    /// What the extension adds to the menu of its own button.
-    func menuItems(id: String) -> [UIMenuElement] {
-        contexts[id]?.action(for: browser?.selectedTab?.extensionTab)?.menuItems ?? []
-    }
-
-    /// What extensions add to a page's menu.
-    func pageMenuItems(for tab: WebTab) -> [UIMenuElement] {
-        records.flatMap { record -> [UIMenuElement] in
-            guard let context = contexts[record.id], !tab.isPrivate || context.hasAccessToPrivateData else { return [] }
-            return context.menuItems(for: tab.extensionTab)
+    /// The menu of an extension's button: what the extension puts in it, then Tuff's own.
+    func menu(id: String) -> [UIMenuElement] {
+        guard let context = contexts[id], let record = record(id), let browser else { return [] }
+        var groups: [[UIMenuElement]] = []
+        if let tab = browser.selectedTab?.extensionTab {
+            groups = [context.action(for: tab)?.menuItems ?? [], context.menuItems(for: tab)]
         }
+        var own: [UIMenuElement] = []
+        if optionsPage(id: id) != nil {
+            own.append(UIAction(title: "Options", image: UIImage(systemName: "slider.horizontal.3")) { [weak self] _ in self?.openOptions(id: id) })
+        }
+        own.append(UIAction(title: "Manage “\(record.name)”", image: UIImage(systemName: "puzzlepiece.extension")) { _ in
+            browser.closePanel()
+            browser.openSettings(to: .extensions, .extensionDetail(id))
+        })
+        own.append(UIAction(title: "Remove…", image: UIImage(systemName: "trash"), attributes: .destructive) { [weak self] _ in
+            browser.closePanel()
+            Task { await self?.confirmUninstall(id: id) }
+        })
+        return (groups + [own]).filter { !$0.isEmpty }.map { UIMenu(options: .displayInline, children: $0) }
     }
 
     func optionsPage(id: String) -> URL? { contexts[id]?.optionsPageURL }
 
     func openOptions(id: String) {
         guard let url = optionsPage(id: id), let browser else { return }
+        browser.closePanel()
         browser.showsSettings = false
         browser.showPage(url)
     }
 
     func closePopup() {
         popupExtensionID = nil
+        popupColor = nil
         guard let popup else { return }
         self.popup = nil
         popup.presentingViewController?.dismiss(animated: true)
@@ -572,6 +589,14 @@ extension ExtensionManager {
         browser?.closePanel()
         popup = controller
         popupExtensionID = id
+        // The sheet is of the popup's colour, and its title goes by the app's: black on black over a dark one.
+        func match(_ view: WKWebView?) {
+            guard let view, let color = view.underPageBackgroundColor else { return }
+            let style: UIUserInterfaceStyle = PageColor.brightness(color.resolvedColor(with: view.traitCollection)) < 0.5 ? .dark : .light
+            // As a sheet it's in a navigation controller, whose the title is.
+            controller.navigationController?.overrideUserInterfaceStyle = style
+        }
+        popupColor = action.popupWebView?.observe(\.underPageBackgroundColor) { view, _ in MainActor.assumeIsolated { match(view) } }
         // A sheet on a phone; in a wide window, a popover from the button.
         controller.modalPresentationStyle = .popover
         if let popover = controller.popoverPresentationController {
@@ -580,7 +605,13 @@ extension ExtensionManager {
             popover.sourceRect = CGRect(x: bounds.maxX - 60, y: presenter.view.safeAreaInsets.top + 44, width: 1, height: 1)
             popover.permittedArrowDirections = .up
         }
-        presenter.present(controller, animated: true)
+        // The page menu, say, may still be on its way out.
+        if let leaving = presenter.presentedViewController, let coordinator = leaving.transitionCoordinator {
+            coordinator.animate(alongsideTransition: nil) { _ in presenter.present(controller, animated: true) { match(action.popupWebView) } }
+        } else {
+            presenter.present(controller, animated: true) { match(action.popupWebView) }
+            match(action.popupWebView)
+        }
         return true
     }
 }
@@ -816,19 +847,27 @@ extension ExtensionManager {
         }
     }
 
-    /// Installs a newer version if the store has one. Nil if the store couldn't say.
+    enum UpdateResult {
+        case current, updated
+        /// The store had a newer one, which wasn't installed. The user knows why.
+        case failed
+        /// The store couldn't say.
+        case unknown
+    }
+
+    /// Installs a newer version if the store has one.
     @discardableResult
-    func updateIfNewer(_ record: ExtensionRecord) async -> Bool? {
-        guard let storeID = record.storeID, let latest = await Self.latestVersion(of: record) else { return nil }
-        guard Self.isVersion(latest, newerThan: record.version) else { return false }
+    func updateIfNewer(_ record: ExtensionRecord) async -> UpdateResult {
+        guard let storeID = record.storeID, let latest = await Self.latestVersion(of: record) else { return .unknown }
+        guard Self.isVersion(latest, newerThan: record.version) else { return .current }
         let source: InstallSource? = switch record.source {
         case .chrome: .chrome(id: storeID)
         case .edge: .edge(id: storeID)
         case .firefox: .firefox(slug: storeID)
         case .unpacked: nil
         }
-        guard let source else { return false }
-        return await installNow(source, confirm: false)
+        guard let source else { return .current }
+        return await installNow(source, confirm: false) ? .updated : .failed
     }
 }
 

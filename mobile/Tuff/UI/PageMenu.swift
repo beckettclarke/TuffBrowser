@@ -15,6 +15,7 @@ struct PageMenuBody: View {
             VStack(spacing: short ? 10 : 16) {
                 tiles(tab)
                 options(tab)
+                ExtensionRow(tab: tab)
                 let last = short ? AnyLayout(HStackLayout(spacing: 10)) : AnyLayout(VStackLayout(spacing: 16))
                 last {
                     if tab.video.hasPlayed, tab.reader == nil {
@@ -159,14 +160,14 @@ struct PageMenuBody: View {
     }
 }
 
-private extension View {
+extension View {
     /// The menu's buttons: a faint fill, no edge.
     func menuControl(in shape: some Shape) -> some View {
         background(Color.primary.opacity(0.1), in: shape).contentShape(shape)
     }
 }
 
-private let controlShape = RoundedRectangle(cornerRadius: 18, style: .continuous)
+let controlShape = RoundedRectangle(cornerRadius: 18, style: .continuous)
 
 /// Back, forward, the page, copy its link, reload. Tapping the page's address turns the menu into the
 /// search panel, with the address in it to edit or replace.
