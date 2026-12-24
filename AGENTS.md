@@ -71,6 +71,18 @@
   takes the page for hidden and pauses it. A tab whose video floats isn't archived.
   WebKit won't float a video in a page as the app is left, and iOS cancels one asked for less than ~0.1 s before the app stops being active (measured on an
   iPhone 17 Pro), so `TuffApplication` (`App/Application.swift`) asks as a finger starts up from the bottom edge; `sceneWillResignActive` is too late.
+- **Browser extensions** (`Tuff/Extensions`, `ExtensionManager`; from the Chrome Web Store, Firefox Add-ons, Edge Add-ons or a file): public
+  `WKWebExtension*` API only. The shim (`ExtensionCompat`), packages, permission texts and most of Tuff's own answers are shared with the desktop
+  (`shared/TuffKit/Extensions`): `ExtensionAPISupport.performShared` first, then each app's `ExtensionAPIBridge.perform`.
+  - iOS runs service workers only for apps with the default-browser entitlement, so a worker runs as a background page
+    (`ExtensionCompat.runWorkerInPage`; `workerPageScript` has what a worker finds in its scope and a page doesn't). It can't answer its pages' requests.
+  - Extensions' pages say they're in Chrome, a Firefox add-on's in Firefox (`firefoxPageScript`). As Safari, Bitwarden waits on a Mac app in an endless loop.
+  - The `ExtensionManager` window is the only one: `windows.create` opens tabs (the shim). A popup is a sheet, zoomed to its width (`fitPopup`); side panels are
+    `ExtensionSidePanel`; menu items are kept by Tuff (`ExtensionMenus`, `extension-menus.json`), as iOS leaves them out of pages' menus; commands are in `App/Commands.swift`.
+  - Requests can't be blocked or changed by an extension's code (`webRequestBlocking`), only by `declarativeNetRequest`; the install card says so.
+    Rules that send a page elsewhere by an expression WebKit refuses are Tuff's (`ExtensionPageRedirects`, `extension-redirects.json`; desktop too).
+  - In Swift regexes over extensions' code use `.wordBoundaryKind(.simple)`: by default `\b` finds no boundary in `self.onfetch`.
+  - A test that awaits a call which never answers hangs `make mobile-test`; so does evaluating JavaScript in an extension's page that spins.
 - Settings' pages are `SettingsPage` values; `Browser.openSettings(to:)` opens one from anywhere.
 - Downloads: `Tuff/Downloads`. `BackgroundDownloads` hands what `HTTPTransfer` hasn't fetched to a background `URLSession` when Tuff is left.
 - Dialogs: `Prompt` / `PromptPresenter` like desktop's (`UI/Prompt.swift`), never `.alert`.

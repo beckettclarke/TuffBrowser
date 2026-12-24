@@ -95,7 +95,7 @@ desktop app. Until then the Agent find chip says *Coming soon*.
 
 ## Build order
 
-Done so far: 1–10, but for the right-click card: WebKit has no public way to put another menu in place of its own, so
+Done so far: 1–10 and 12, but for the right-click card: WebKit has no public way to put another menu in place of its own, so
 the iPad shows WebKit's with Tuff's items added. Left: the default-browser entitlement (requested from
 Apple with its form; then add it to `project.yml`, and the offer to the welcome screens) and 11 (`make mobile-testflight`,
 once Xcode is signed in to the Apple account and the app exists in App Store Connect).
@@ -111,3 +111,6 @@ once Xcode is signed in to the Apple account and the app exists in App Store Con
 9. Downloads and bookmarks pages.
 10. Reader, Translate, share action, widgets, Shortcuts, Control Center control.
 11. TestFlight (needs a paid Apple Developer membership; external betas are reviewed).
+12. Chrome, Edge and Firefox extensions, on WebKit's public API with the desktop's shim. Tried with Tampermonkey, Violentmonkey, Bitwarden, Dark
+    Reader (both stores'), Stylus, uBlock Origin and Lite, SponsorBlock, Return YouTube Dislike, LanguageTool, Grammarly, Immersive Translate,
+    Google Translate and Sider. Not possible: blocking requests from an extension's own code (uBlock Origin's way), and talking to other apps.
