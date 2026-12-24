@@ -9,9 +9,9 @@ struct ExtensionsView: View {
     @State private var picksFile = false
     @State private var checking = false
 
-    private static let stores = [("Chrome Web Store", "https://chromewebstore.google.com/category/extensions"),
-                                 ("Firefox Add-ons", "https://addons.mozilla.org/firefox/extensions/"),
-                                 ("Edge Add-ons", "https://microsoftedge.microsoft.com/addons/Microsoft-Edge-Extensions-Home")]
+    private static let stores = [("Chrome Web Store", "Store-chrome", "https://chromewebstore.google.com/category/extensions"),
+                                 ("Firefox Add-ons", "Store-firefox", "https://addons.mozilla.org/firefox/extensions/"),
+                                 ("Edge Add-ons", "Store-edge", "https://microsoftedge.microsoft.com/addons/Microsoft-Edge-Extensions-Home")]
 
     var body: some View {
         let extensions = ExtensionManager.shared, _ = extensions.revision
@@ -39,12 +39,14 @@ struct ExtensionsView: View {
                 }
             }
             Section {
-                ForEach(Self.stores, id: \.0) { name, address in
+                ForEach(Self.stores, id: \.0) { name, icon, address in
                     Button {
                         Haptics.tap()
                         done()
                         if let url = URL(string: address) { browser.showPage(url) }
-                    } label: { Label(name, systemImage: "bag") }
+                    } label: {
+                        Label { Text(name) } icon: { Image(icon).resizable().scaledToFit().frame(width: 22, height: 22) }
+                    }
                 }
             } header: { Text("Get Extensions") } footer: {
                 Text("Open an extension’s page in one of these and tap Add to Tuff. Most work here; some rely on things only a computer has.")
