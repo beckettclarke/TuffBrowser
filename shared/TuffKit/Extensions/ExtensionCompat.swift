@@ -1187,6 +1187,20 @@ enum ExtensionCompat {
     private static let ownMenus = "false"
     #endif
 
+    /// Extensions' pages say they're in Chrome on iOS (its `ExtensionManager`), but Firefox's add-ons are made for
+    /// Firefox: uBlock Origin restarts itself on its first run in Chrome, before it has noted that it ran. Theirs are
+    /// the pages at `webkit-extension:` (`ExtensionPackages`).
+    #if os(iOS)
+    private static let firefoxPageScript = """
+      if (privileged && scope.location.protocol === 'webkit-extension:') {
+        try { Object.defineProperty(scope.navigator, 'userAgent', { value: '\(BrowserVersions.firefoxUserAgent)', configurable: true }); } catch (e) {}
+      }
+
+    """
+    #else
+    private static let firefoxPageScript = ""
+    #endif
+
     /// Note for editors: module workers find their copy of the shim by `moduleStart` /
     /// `moduleEnd`. (Workers patched by older builds are found by the first 40 bytes and the
     /// first line reading exactly `})();`, so keep the opening line and that rule as they are.)
@@ -1213,7 +1227,7 @@ enum ExtensionCompat {
       }
 
     \(workerClientScript)
-
+    \(firefoxPageScript)
       // Chrome-only namespaces. Each is added only if WebKit has nothing under that name.
       const missing = [
         'tabGroups', 'privacy',
