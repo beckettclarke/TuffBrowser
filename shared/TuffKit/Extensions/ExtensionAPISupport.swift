@@ -440,11 +440,12 @@ class ExtensionAPISupport {
             guard context.currentPermissions.contains(.declarativeNetRequest) || context.currentPermissions.contains(.declarativeNetRequestWithHostAccess) else {
                 throw APIError("This extension does not have the declarativeNetRequest permission.")
             }
-            try ExtensionPageRedirects.shared.update(extensionID: context.uniqueIdentifier, remove: args["remove"] as? [Int] ?? [],
+            try ExtensionPageRedirects.shared.update(extensionID: context.uniqueIdentifier, dynamic: args["dynamic"] as? Bool ?? false,
+                                                     remove: args["remove"] as? [Int] ?? [],
                                                      add: args["add"] as? [[String: Any]] ?? [])
             finish(nil)
         case ("declarativeNetRequest", "pageRedirects"):
-            finish(ExtensionPageRedirects.shared.list(extensionID: context.uniqueIdentifier))
+            finish(ExtensionPageRedirects.shared.list(extensionID: context.uniqueIdentifier, dynamic: args["dynamic"] as? Bool ?? false))
 
         // Messages between extensions, and from pages an extension names
         case ("__external", "reply"):

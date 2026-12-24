@@ -659,6 +659,10 @@ private final class WebTabHandler: NSObject, WKNavigationDelegate, WKUIDelegate 
     }
 
     func webView(_ webView: WKWebView, decidePolicyFor response: WKNavigationResponse) async -> WKNavigationResponsePolicy {
+        if response.isForMainFrame, let tab, !tab.isPrivate, let goal = ExtensionPageRedirects.shared.destination(for: response.response, in: tab.extensionTab) {
+            Task { tab.load(goal) }
+            return .cancel
+        }
         let disposition = (response.response as? HTTPURLResponse)?.value(forHTTPHeaderField: "Content-Disposition")?.lowercased() ?? ""
         return !response.canShowMIMEType || disposition.hasPrefix("attachment") ? .download : .allow
     }

@@ -519,6 +519,7 @@ final class ExtensionManager: ExtensionPackages {
         ExtensionCommands.shared.extensionUninstalled(id)
         ExtensionSessionValues.shared.extensionUninstalled(id)
         ExtensionDNR.shared.extensionUninstalled(id)
+        ExtensionPageRedirects.shared.extensionUninstalled(id)
         ExtensionEventPush.shared.forgetSavedSubscriptions(id)
         ExtensionSyncStorage.shared.extensionUninstalled(id, keepingSyncedData: MainActor.assumeIsolated { Sync.isSignedIn })
         ExtensionGCM.shared.extensionUninstalled(id)

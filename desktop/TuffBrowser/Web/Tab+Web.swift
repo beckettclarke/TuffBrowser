@@ -236,6 +236,12 @@ extension Tab: WKNavigationDelegate {
         #if DEBUG
         LaunchClock.mark("policyResponse")
         #endif
+        if navigationResponse.isForMainFrame, browser === BrowserState.shared, hostExtension == nil,
+           let goal = ExtensionPageRedirects.shared.destination(for: navigationResponse.response, in: self) {
+            decisionHandler(.cancel)
+            DispatchQueue.main.async { [weak self] in self?.load(goal) }
+            return
+        }
         let defaultPolicy: () -> WKNavigationResponsePolicy = {
             if let http = navigationResponse.response as? HTTPURLResponse,
                let disposition = http.value(forHTTPHeaderField: "Content-Disposition"),

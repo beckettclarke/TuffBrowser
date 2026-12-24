@@ -37,7 +37,7 @@ extension BackupItem {
         case .extensions: [
             "extensions.json", "Extensions", "Unpacked", "extension-settings.json", "extension-commands.json",
             "extension-content-settings.json", "extension-declarative-content.json",
-            "extension-dnr-disabled.json", "extension-sync-storage.json", "extension-gcm.json",
+            "extension-dnr-disabled.json", "extension-redirects.json", "extension-sync-storage.json", "extension-gcm.json",
             "extension-session-values.json", "extension-event-subscriptions.json", ExtensionCookieAccess.fileName,
             "pkcs11-modules.json", "ManagedStorage", "PKCS11Modules",
         ]

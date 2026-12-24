@@ -4567,11 +4567,13 @@ enum ExtensionCompat {
           let dnr;
           try { dnr = root.declarativeNetRequest; } catch (e) {}
           if (dnr && typeof dnr === 'object') {
-            // Session rules that send a page elsewhere by a regular expression, most of which WebKit refuses:
+            // Rules that send a page elsewhere by a regular expression, most of which WebKit refuses:
             // Tuff applies them itself (ExtensionPageRedirects).
-            const updateSession = dnr.updateSessionRules, getSession = dnr.getSessionRules;
-            if (typeof updateSession === 'function' && typeof getSession === 'function' && !updateSession.__tuffRedirects) {
-              const known = ['regexFilter', 'isUrlFilterCaseSensitive', 'requestDomains', 'excludedRequestDomains', 'requestMethods', 'resourceTypes', 'tabIds', 'excludedTabIds'];
+            for (const kind of ['Session', 'Dynamic']) {
+              const updateRules = dnr['update' + kind + 'Rules'], getRules = dnr['get' + kind + 'Rules'], dynamic = kind === 'Dynamic';
+              if (typeof updateRules !== 'function' || typeof getRules !== 'function' || updateRules.__tuffRedirects) continue;
+              const known = ['regexFilter', 'isUrlFilterCaseSensitive', 'requestDomains', 'excludedRequestDomains', 'requestMethods', 'resourceTypes', 'tabIds', 'excludedTabIds',
+                'responseHeaders', 'excludedResponseHeaders'];
               const isOurs = (rule) => {
                 const c = rule && rule.condition, a = rule && rule.action;
                 return !!c && !!a && a.type === 'redirect' && !!a.redirect && !a.redirect.transform && typeof c.regexFilter === 'string'
@@ -4583,22 +4585,23 @@ enum ExtensionCompat {
                 const found = await Promise.all(ids.map((id) => indexOf(id).catch(() => undefined)));
                 return found.filter((index) => typeof index === 'number');
               };
-              let given = false;
+              // Dynamic ones may be there from before.
+              let given = dynamic;
               const wrappedUpdate = api(async (options) => {
                 const o = options || {}, rules = Array.isArray(o.addRules) ? o.addRules : [], remove = o.removeRuleIds || [];
                 const ours = rules.filter(isOurs), others = rules.filter((rule) => !isOurs(rule));
                 if (ours.length || (given && remove.length)) {
                   given = true;
-                  await call('declarativeNetRequest', 'updatePageRedirects', { remove, add: await Promise.all(ours.map(async (rule) =>
+                  await call('declarativeNetRequest', 'updatePageRedirects', { dynamic, remove, add: await Promise.all(ours.map(async (rule) =>
                     ({ rule, tabs: await places(rule.condition.tabIds), excludedTabs: await places(rule.condition.excludedTabIds) }))) });
                 }
-                if (others.length || remove.length || !ours.length) await updateSession.call(dnr, { ...o, addRules: others });
+                if (others.length || remove.length || !ours.length) await updateRules.call(dnr, { ...o, addRules: others });
               });
               wrappedUpdate.__tuffRedirects = true;
-              add(dnr, 'updateSessionRules', wrappedUpdate);
-              add(dnr, 'getSessionRules', api(async (filter) => {
-                const list = (await (filter ? getSession.call(dnr, filter) : getSession.call(dnr))) || [];
-                const ours = (await call('declarativeNetRequest', 'pageRedirects', {})) || [];
+              add(dnr, 'update' + kind + 'Rules', wrappedUpdate);
+              add(dnr, 'get' + kind + 'Rules', api(async (filter) => {
+                const list = (await (filter ? getRules.call(dnr, filter) : getRules.call(dnr))) || [];
+                const ours = (await call('declarativeNetRequest', 'pageRedirects', { dynamic })) || [];
                 if (ours.length) given = true;
                 const ids = filter && filter.ruleIds;
                 return list.concat(Array.isArray(ids) ? ours.filter((rule) => ids.includes(rule.id)) : ours);

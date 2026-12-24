@@ -76,6 +76,7 @@ enum BackupValidation {
         case "extension-dnr-disabled.json": try check([String: [String: [Int]]].self)
         case "extension-sync-storage.json": try check(ExtensionSyncStorage.Persisted.self)
         case "extension-gcm.json": try check(ExtensionGCM.PersistedState.self)
+        case "extension-redirects.json": try check([String: [String]].self)
         case "extension-event-subscriptions.json": try check([String: [String]].self)
         case ExtensionCookieAccess.fileName: try check([ExtensionCookieAccess.Relaxed].self)
         case "pkcs11-modules.json": try check([String: ExtensionPKCS11.InstalledRecord].self)

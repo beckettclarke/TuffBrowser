@@ -446,6 +446,22 @@ final class ExtensionTests: XCTestCase {
         show(other)
         try await wait { !other.webView.isLoading && other.webView.title == "Page" }
         XCTAssertEqual(other.url?.path(), "/some.user.js")
+
+        // By what the page turns out to be, and for good.
+        _ = try await page.webView.callAsyncJavaScript(#"""
+            const condition = (values) => ({ regexFilter: '^.*\\.user\\.(?:css|less)$', resourceTypes: ['main_frame'], responseHeaders: [{ header: 'content-type', ...values }] });
+            const action = { type: 'redirect', redirect: { regexSubstitution: chrome.runtime.getURL('page.html') + '#css=\\0' } };
+            await chrome.declarativeNetRequest.updateDynamicRules({ addRules: [
+                { id: 1, priority: 2, condition: condition({ values: ['text/*'], excludedValues: ['text/html*'] }), action: { type: 'redirect', redirect: { url: 'http://127.0.0.1/wrong' } } }] });
+            await chrome.declarativeNetRequest.updateDynamicRules({ addRules: [{ id: 2, condition: condition({ values: ['text/*'] }), action }] });
+            """#, contentWorld: .page)
+        let style = browser.newTab(url: server.url("/some.user.css"))
+        show(style)
+        try await wait { style.url?.fragment() == "css=" + self.server.url("/some.user.css").absoluteString }
+        let id = try XCTUnwrap(manager.records.last?.id)
+        XCTAssertEqual(ExtensionPageRedirects().list(extensionID: id, dynamic: true).compactMap { $0["id"] as? Int }, [1, 2])
+        manager.uninstall(id: id)
+        XCTAssertTrue(ExtensionPageRedirects().list(extensionID: id, dynamic: true).isEmpty)
     }
 
     func testDownloads() async throws {

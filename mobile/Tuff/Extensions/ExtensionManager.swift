@@ -313,6 +313,7 @@ extension ExtensionManager {
         unload(id)
         ExtensionEventPush.shared.forgetSavedSubscriptions(id)
         ExtensionMenus.shared.set([], for: id)
+        ExtensionPageRedirects.shared.extensionUninstalled(id)
         ExtensionSyncStorage.shared.extensionUninstalled(id, keepingSyncedData: Sync.isSignedIn)
         try? FileManager.default.removeItem(at: directory(for: record))
         icons[id] = nil
