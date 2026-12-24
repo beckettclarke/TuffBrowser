@@ -278,8 +278,15 @@ final class WebTab: Identifiable {
         loadedWebView?.reloadFromOrigin()
     }
 
-    func applyZoom() {
-        loadedWebView?.pageZoom = siteOptions.zoom(for: url)
+    func applyZoom() { setZoom(siteOptions.zoom(for: url)) }
+
+    /// The page's zoom as it is now: the site's, or what an extension set until the next page.
+    private(set) var zoom = 1.0
+
+    func setZoom(_ value: Double) {
+        guard let loadedWebView else { return }
+        zoom = value
+        PageZoom.apply(value, to: loadedWebView, desktop: siteOptions.wantsDesktop(url))
     }
 
     /// Takes a new picture of the page and saves it. `leaving`: the page is about to go off screen, so it's

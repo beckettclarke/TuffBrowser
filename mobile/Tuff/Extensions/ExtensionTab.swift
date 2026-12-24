@@ -47,10 +47,10 @@ final class ExtensionTab: NSObject, WKWebExtensionTab {
         completionHandler(nil)
     }
 
-    func zoomFactor(for context: WKWebExtensionContext) -> Double { Double(tab?.loadedWebView?.pageZoom ?? 1) }
+    func zoomFactor(for context: WKWebExtensionContext) -> Double { tab?.zoom ?? 1 }
 
     func setZoomFactor(_ zoomFactor: Double, for context: WKWebExtensionContext, completionHandler: @escaping ((any Error)?) -> Void) {
-        tab?.loadedWebView?.pageZoom = zoomFactor
+        tab?.setZoom(zoomFactor)
         completionHandler(nil)
     }
 
