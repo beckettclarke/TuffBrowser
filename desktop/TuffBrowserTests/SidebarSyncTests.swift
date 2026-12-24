@@ -319,6 +319,31 @@ final class SidebarSyncTests: XCTestCase {
         XCTAssertNil(folder(other)?.color)
     }
 
+    /// Signing in with colours already chosen sends them, though everything on the server counts as new then.
+    func testFirstSyncSendsFolderColours() throws {
+        func color(_ records: [String: Record]) -> String? { (records["f1"]?["data"] as? [String: Any])?[SidebarSync.exactColor] as? String }
+        var server = zenServer(), memory = SidebarSync.Memory()
+        var sidebar = try XCTUnwrap(SidebarSync.plan(server, current: tuffSidebar(), memory: &memory, changed: Set(server.keys), options: options))
+        for (index, space) in sidebar.spaces.enumerated() {
+            sidebar.spaces[index].pinned = space.pinned.map { item in
+                guard case .folder(var folder) = item else { return item }
+                folder.color = "green"
+                return .folder(folder)
+            }
+        }
+        let first = sync(&sidebar, server: &server, memory: &memory, last: nil)
+        XCTAssertTrue(first.uploads.keys.contains("f1"))
+        XCTAssertEqual(color(server), "green")
+        XCTAssertTrue(sync(&sidebar, server: &server, memory: &memory, last: server).uploads.isEmpty, "it settles")
+
+        // One the server has is left as it is.
+        var data = try XCTUnwrap(server["f1"]?["data"] as? [String: Any])
+        data[SidebarSync.exactColor] = "red"
+        server["f1"]?["data"] = data
+        XCTAssertFalse(sync(&sidebar, server: &server, memory: &memory, last: nil).uploads.keys.contains("f1"))
+        XCTAssertEqual(color(server), "red")
+    }
+
     func testIconsAndThemesTranslate() {
         XCTAssertEqual(ZenIcons.symbol(forZen: "chrome://browser/skin/zen-icons/selectable/flask.svg"), "flask.fill")
         XCTAssertEqual(ZenIcons.zen(forSymbol: "graduationcap.fill"), "chrome://browser/skin/zen-icons/selectable/school.svg")
