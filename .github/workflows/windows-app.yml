@@ -1,0 +1,58 @@
+name: Windows app
+
+# Whether the app builds and starts, without the core, in a few minutes. windows.yml does the rest. Publishes nothing.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "windows/**"
+      - "!windows/*.md"
+      - ".github/workflows/windows-app.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-app-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  app:
+    name: App alone
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      - name: Build
+        shell: pwsh
+        run: |
+          ./windows/build.ps1 -Debug -NoCore
+          Get-ChildItem windows/dist/Debug-x64 -Filter *.pri | Format-Table Name, Length
+      - name: Try it
+        shell: pwsh
+        run: ./windows/scripts/try.ps1 windows/scripts/tour.txt
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: pictures-app
+          path: out
+
+  model:
+    name: Model
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      - name: Test
+        run: dotnet test windows/Tuff.Tests
+      # The pages and page scripts are the Mac's, taken out of its Swift files.
+      - name: Pages and scripts are up to date
+        run: python windows/scripts/pages.py --check && python windows/scripts/shield.py --check
