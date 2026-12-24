@@ -39,9 +39,22 @@ public static class Program
         Backups.ApplyPending();
         Application.Start(start =>
         {
-            SynchronizationContext.SetSynchronizationContext(new DispatcherQueueSynchronizationContext(DispatcherQueue.GetForCurrentThread()));
+            SynchronizationContext.SetSynchronizationContext(new UiContext(DispatcherQueue.GetForCurrentThread()));
             new App();
         });
+    }
+
+    /// <summary>Carries on what was waiting on the UI thread. WinUI's own ends Tuff when an `async void` method throws, with every tab; this notes it instead.</summary>
+    private sealed class UiContext(DispatcherQueue queue) : SynchronizationContext
+    {
+        public override void Post(SendOrPostCallback call, object? state) => queue.TryEnqueue(() =>
+        {
+            SetSynchronizationContext(this);
+            try { call(state); }
+            catch (Exception e) { Log.Write($"Unhandled: {e}"); }
+        });
+        public override void Send(SendOrPostCallback call, object? state) => throw new NotSupportedException();
+        public override SynchronizationContext CreateCopy() => this;
     }
 
     private static string[] Arguments(AppActivationArguments e) => e.Data switch
