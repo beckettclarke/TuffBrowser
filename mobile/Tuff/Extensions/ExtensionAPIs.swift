@@ -160,6 +160,15 @@ final class ExtensionAPIBridge: ExtensionAPISupport {
             finish(nil)
         case ("fontSettings", "getFontList"): finish(ExtensionSettings.fontList())
 
+        case ("debugger", "attach"):
+            try ExtensionDebugger.shared.attach(args, context: context)
+            finish(nil)
+        case ("debugger", "detach"):
+            try ExtensionDebugger.shared.detach(args, context: context)
+            finish(nil)
+        case ("debugger", "sendCommand"): try ExtensionDebugger.shared.sendCommand(args, context: context, finish: finish, fail: fail)
+        case ("debugger", "getTargets"): finish(ExtensionDebugger.shared.targets())
+
         case ("idle", "queryState"): finish(ExtensionPresence.shared.queryState())
         case ("idle", "setDetectionInterval"): finish(nil)
         case ("power", "requestKeepAwake"), ("power", "releaseKeepAwake"):

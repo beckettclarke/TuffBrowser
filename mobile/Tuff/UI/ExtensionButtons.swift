@@ -132,6 +132,40 @@ struct StoreBar: View {
     }
 }
 
+/// Says that an extension has hold of the page, for as long as it does, with a way to stop it.
+struct DebuggerBar: View {
+    let tab: WebTab
+
+    var body: some View {
+        ZStack {
+            if let name = tab.debugger {
+                HStack(spacing: 8) {
+                    Image(systemName: "cursorarrow.rays").foregroundStyle(.tint)
+                    Text("\(name) is using this page").lineLimit(1)
+                    Button("Stop") {
+                        Haptics.tap()
+                        ExtensionDebugger.shared.cancel(tab)
+                    }
+                    .buttonStyle(.plain)
+                    .fontWeight(.semibold)
+                    .foregroundStyle(.tint)
+                    .frame(minWidth: 44, minHeight: 40)
+                    .contentShape(.rect)
+                    .accessibilityHint("The extension can no longer see or control the page")
+                }
+                .font(.system(size: 14, weight: .medium))
+                .padding(.leading, 14)
+                .padding(.trailing, 6)
+                .frame(height: 40)
+                .glassEffect(.regular, in: .capsule)
+                .padding(.horizontal, 24)
+                .transition(.opacity.combined(with: .move(edge: .top)))
+            }
+        }
+        .animation(.spring(duration: 0.3), value: tab.debugger)
+    }
+}
+
 /// The extension a store's page is about.
 struct StoreListing: Equatable {
     let store: String

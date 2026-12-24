@@ -377,6 +377,124 @@ final class ExtensionTests: XCTestCase {
         XCTAssertEqual(name, "mine")
     }
 
+    /// What an agent does to a page, through the DevTools protocol: looks at it, clicks, types, and goes on to others.
+    func testDebugsPages() async throws {
+        let port = try XCTUnwrap(server.url("/").port)
+        defer { TestServer.pages = [:] }
+        TestServer.pages["/form"] = """
+            <!doctype html><title>Form</title><meta name=viewport content='width=device-width'><style>body { margin: 0 } div, input, button, select, iframe { position: absolute; border: 0; padding: 0 }</style>
+            <meta http-equiv=Content-Security-Policy content="script-src 'unsafe-inline'">
+            <div id=mark style='position: fixed; left: 10px; top: 20px; width: 40px; height: 40px; background: #f00'></div>
+            <form action=/sent onsubmit='log.push("submit " + who.value); event.preventDefault()'>
+            <input id=who aria-label=Name style='left: 100px; top: 100px; width: 200px; height: 30px' onfocus='log.push("focus")' oninput='log.push("input")' onchange='log.push("change")'>
+            <button id=go style='left: 100px; top: 150px; width: 100px; height: 30px'>Send</button></form>
+            <input id=range type=range min=0 max=100 value=0 style='left: 100px; top: 200px; width: 200px; height: 20px'>
+            <iframe src='http://localhost:\(port)/frame' style='left: 20px; top: 300px; width: 300px; height: 100px'></iframe>
+            <a id=next href=/next style='position: absolute; left: 100px; top: 420px'>Next page</a>
+            <p style='position: absolute; top: 2000px'>End</p>
+            <script>var log = []; const kept = { deep: [1, 2, { three: 3 }] }; go.addEventListener('click', (e) => log.push('click ' + e.detail)); addEventListener('mousemove', () => { window.moved = true })</script>
+            """
+        TestServer.pages["/frame"] = "<!doctype html><title>Frame</title><body style='margin: 0'><input id=inner style='position: absolute; left: 0; top: 0; width: 200px; height: 40px'>"
+        let agent = try await page(permissions: ["debugger", "tabs"], hosts: ["<all_urls>"])
+        let tab = browser.newTab(url: server.url("/form"))
+        show(tab)
+        try await wait { !tab.isLoading && tab.title == "Form" }
+        // Another is in front: the page works on where it is.
+        show(agent)
+        func run(_ script: String, line: UInt = #line) async throws -> Any? {
+            let answer = try await agent.webView.callAsyncJavaScript("""
+                window.target ||= { tabId: (await chrome.tabs.query({})).find((tab) => tab.url.endsWith('/form')).id };
+                window.send ||= (method, params) => chrome.debugger.sendCommand(target, method, params);
+                window.value ||= async (expression, more) => (await send('Runtime.evaluate', { expression, returnByValue: true, ...more })).result.value;
+                window.click ||= async (x, y, clickCount = 1) => { for (const type of ['mousePressed', 'mouseReleased']) await send('Input.dispatchMouseEvent', { type, x, y, button: 'left', clickCount }); };
+                window.type ||= async (text) => { for (const key of text) for (const type of ['keyDown', 'keyUp']) await send('Input.dispatchKeyEvent', { type, key, text: type === 'keyDown' ? key : undefined }); };
+                window.press ||= async (key, modifiers = 0) => { for (const type of ['rawKeyDown', 'keyUp']) await send('Input.dispatchKeyEvent', { type, key, modifiers }); };
+                try { \(script) } catch (e) { return 'failed: ' + e.message }
+                """, contentWorld: .page)
+            if let text = answer as? String, text.hasPrefix("failed") { print("debugger:", line, text) }
+            return answer
+        }
+        func text(_ script: String, line: UInt = #line) async throws -> String { try await run(script, line: line).map { "\($0)" } ?? "" }
+        func check(_ script: String, _ expected: String, line: UInt = #line) async throws {
+            let found = try await text(script, line: line)
+            XCTAssertEqual(found, expected, line: line)
+        }
+
+        try await check("await send('Page.enable')", "failed: Debugger is not attached to the tab with id: \(try await text("return target.tabId")).")
+        try await check("window.events = []; chrome.debugger.onEvent.addListener((source, method, params) => events.push([method, params])); chrome.debugger.onDetach.addListener((source, reason) => { window.detached = reason }); await chrome.debugger.attach(target, '1.3'); return (await chrome.debugger.getTargets()).filter((t) => t.attached && t.tabId === target.tabId).length", "1")
+        XCTAssertEqual(tab.debugger, "Caller")
+        XCTAssertNotNil(tab.webView.window)
+        try await check("await chrome.debugger.attach(target, '1.3')", "failed: Another debugger is already attached to the tab with id: \(try await text("return target.tabId")).")
+
+        // Values: by value, by handle, promises, statements, and what goes wrong.
+        try await check("return await value('1 + 1')", "2")
+        try await check("return JSON.stringify(await value('kept.deep'))", "[1,2,{\"three\":3}]")
+        try await check("return await value('Promise.resolve(5)', { awaitPromise: true })", "5")
+        try await check("return (await send('Runtime.evaluate', { expression: 'Promise.resolve(5)' })).result.subtype", "promise")
+        try await check("return await value('var total = 0; for (const n of [1, 2]) total += n; total')", "3")
+        try await check("return (await send('Runtime.evaluate', { expression: 'missing.thing' })).exceptionDetails.exception.className", "ReferenceError")
+        try await check("const { result } = await send('Runtime.evaluate', { expression: 'document.querySelector(\"#who\")' }); return [result.subtype, result.description, (await send('Runtime.callFunctionOn', { objectId: result.objectId, functionDeclaration: 'function (word) { return this.id + word }', arguments: [{ value: '!' }], returnByValue: true })).result.value].join()", "node,input#who,who!")
+        try await check("const { root } = await send('DOM.getDocument', {}); const { nodeId } = await send('DOM.querySelector', { nodeId: root.nodeId, selector: '#go' }); return JSON.stringify((await send('DOM.getBoxModel', { nodeId })).model.border)", "[100,150,200,150,200,180,100,180]")
+        try await check("const { nodes } = await send('Accessibility.getFullAXTree', {}); return nodes.filter((n) => ['textbox', 'button', 'link', 'slider'].includes(n.role.value)).map((n) => n.role.value + ' ' + n.name.value).join()", "textbox Name,button Send,slider ,link Next page")
+
+        // A picture as large as the page's pixels, with things where the page has them.
+        let shot = try await run("""
+            const { data } = await send('Page.captureScreenshot', { format: 'png' }), image = await createImageBitmap(await (await fetch('data:image/png;base64,' + data)).blob());
+            const size = await value('[innerWidth, innerHeight, devicePixelRatio]'), canvas = new OffscreenCanvas(image.width, image.height), context = canvas.getContext('2d');
+            context.drawImage(image, 0, 0);
+            const at = (x, y) => context.getImageData(x * size[2], y * size[2], 1, 1).data[1] < 60;
+            return [Math.abs(image.width - size[0] * size[2]) <= 1, Math.abs(image.height - size[1] * size[2]) <= 1, at(12, 22), at(48, 58), at(8, 18), at(52, 62)].join()
+            """) as? String
+        XCTAssertEqual(shot, "true,true,true,true,false,false")
+        try await check("const { data } = await send('Page.captureScreenshot', { format: 'jpeg', captureBeyondViewport: true, clip: { x: 0, y: 0, width: 200, height: 2020, scale: 1 } }); const image = await createImageBitmap(await (await fetch('data:image/jpeg;base64,' + data)).blob()); return Math.round(image.height / image.width * 10)", "101")
+
+        // Clicking, typing, and the keys that do things.
+        try await check("await click(150, 115); await type('Hi yu'); await press('ArrowLeft'); await type('o'); return await value('who.value')", "Hi you")
+        try await check("await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 150, y: 116 }); await press('a', 2); await press('Backspace'); await send('Input.insertText', { text: 'Ada' }); return await value('who.value + \" \" + document.activeElement.id + \" \" + (log[0] === \"focus\") + moved')", "Ada who truetrue")
+        try await check("await click(150, 115, 3); await type('Bo'); await value('log.length = 0'); await send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Enter', text: '\\r' }); return await value('log.join()')", "change,click 0,submit Bo")
+        try await check("await value('log.length = 0'); await click(150, 165); return await value('log.join()')", "click 1,submit Bo")
+        try await check("await click(200, 210); return Math.abs(await value('Number(range.value)') - 50) < 4", "1")
+        try await check("await send('Input.dispatchMouseEvent', { type: 'mouseWheel', x: 200, y: 500, deltaX: 0, deltaY: 300 }); const y = await value('scrollY'); await value('scrollTo(0, 0)'); return y", "300")
+        try await check("await click(150, 115); await click(5, 250); return await value('document.activeElement.localName')", "body")
+        try await check("const { stream } = await send('Page.printToPDF', { transferMode: 'ReturnAsStream' }); return atob((await send('IO.read', { handle: stream, size: 4 })).data)", "%PDF")
+        // In a frame of another site.
+        try await check("await click(50, 320); await type('in'); const tree = (await send('Page.getFrameTree')).frameTree, frame = tree.childFrames[0].frame; const { executionContextId } = await send('Page.createIsolatedWorld', { frameId: frame.id, worldName: 'mine' }); return [await value('inner.value', { contextId: executionContextId }), frame.parentId === tree.frame.id].join()", "in,true")
+
+        // Going on: events on the way, scripts ahead of the page's own, requests and the console.
+        TestServer.pages["/next"] = "<!doctype html><title>Next</title><script>console.log('early', window.ahead, { a: 1 }); fetch('/data').then((r) => r.text()).then((t) => { document.title = t; setTimeout(() => { document.body.dataset.said = String(confirm('Sure?')); }, 50); })</script><body>"
+        TestServer.pages["/data"] = "Fetched"
+        try await check("await send('Page.enable'); await send('Page.setLifecycleEventsEnabled', { enabled: true }); await send('Runtime.enable'); await send('Network.enable'); await send('Page.addScriptToEvaluateOnNewDocument', { source: 'window.ahead = 7' }); await new Promise((r) => setTimeout(r, 400)); events.length = 0; await click(110, 428); return 'clicked'", "clicked")
+        try await wait { try await text("return events.some((e) => e[0] === 'Page.javascriptDialogOpening') ? 'yes' : ''") == "yes" }
+        try await check("await send('Page.handleJavaScriptDialog', { accept: true }); return await value('document.body.dataset.said')", "true")
+        try await wait { try await text("return events.some((e) => e[0] === 'Page.loadEventFired') ? 'yes' : ''") == "yes" }
+        let heard = try await text("""
+            const find = (name, test = () => true) => (events.find((e) => e[0] === name && test(e[1])) || [])[1];
+            const answer = find('Network.responseReceived', (p) => p.response.url.endsWith('/data')), said = find('Runtime.consoleAPICalled'), context = find('Runtime.executionContextCreated').context;
+            const order = ['Runtime.executionContextsCleared', 'Page.frameNavigated', 'Runtime.executionContextCreated', 'Page.domContentEventFired', 'Page.loadEventFired'].map((name) => events.findIndex((e) => e[0] === name));
+            return [order.every((at, i) => at >= 0 && (!i || at > order[i - 1])), said.args.map((a) => a.value ?? a.className).join('/'), said.executionContextId === context.id, answer.response.status,
+              (await send('Network.getResponseBody', { requestId: answer.requestId })).body].join()
+            """)
+        XCTAssertEqual(heard, "true,early/7/Object,true,200,Fetched")
+
+        // Its own requests can be answered for it.
+        try await check("""
+            await send('Fetch.enable', { patterns: [{ urlPattern: '*/data*' }] }); events.length = 0;
+            const asked = value("fetch('/data?2').then((r) => r.text())", { awaitPromise: true });
+            while (!events.some((e) => e[0] === 'Fetch.requestPaused')) await new Promise((r) => setTimeout(r, 20));
+            await send('Fetch.fulfillRequest', { requestId: events.find((e) => e[0] === 'Fetch.requestPaused')[1].requestId, responseCode: 200, body: btoa('Made up') });
+            return await asked
+            """, "Made up")
+        try await check("const { loaderId, errorText } = await send('Page.navigate', { url: '\(server.url("/form"))' }); return [!!loaderId, errorText, await value('document.title')].join()", "true,,Form")
+        try await check("await send('Page.navigate', { url: 'file:///etc/passwd' })", #"failed: {"code":-32000,"message":"Cannot navigate to a file:// URL."}"#)
+        try await check("await send('No.such')", #"failed: {"code":-32601,"message":"'No.such' wasn't found"}"#)
+
+        // The user has the last word.
+        ExtensionDebugger.shared.cancel(tab)
+        XCTAssertNil(tab.debugger)
+        try await wait { try await text("return window.detached ?? ''") == "canceled_by_user" }
+        XCTAssertNil(tab.webView.window)
+    }
+
     /// A field with small text isn't zoomed to as the keyboard comes up.
     func testPagesDontZoom() async throws {
         for meta in ["", "<meta name=viewport content='width=device-width, initial-scale=1, maximum-scale=5'>"] {
@@ -711,6 +829,8 @@ final class ExtensionTests: XCTestCase {
 /// Answers every address on 127.0.0.1 with a small page.
 final class TestServer {
     private let listener: NWListener
+    /// Pages of a test's own, by path.
+    nonisolated(unsafe) static var pages: [String: String] = [:]
 
     static func start() async throws -> TestServer {
         let server = try TestServer()
@@ -741,7 +861,8 @@ final class TestServer {
                     }
                     return
                 }
-                let page = "<!doctype html><title>Page</title><meta name=viewport content='width=device-width'><p>Hello</p>"
+                let path = request.split(separator: " ").dropFirst().first.map(String.init) ?? "/"
+                let page = pages[path] ?? "<!doctype html><title>Page</title><meta name=viewport content='width=device-width'><p>Hello</p>"
                 let answer = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: \(page.utf8.count)\r\nConnection: close\r\n\r\n\(page)"
                 connection.send(content: Data(answer.utf8), completion: .contentProcessed { _ in connection.cancel() })
             }

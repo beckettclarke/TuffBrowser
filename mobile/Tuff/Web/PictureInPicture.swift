@@ -62,6 +62,8 @@ extension WebTab {
 
     /// Another tab is about to show in its place.
     func leftScreen() {
+        // An extension at work in it goes on.
+        ExtensionDebugger.shared.stayInWindow(self)
         guard video.hasPlayed, let view = loadedWebView else { return }
         if video.isFloating { return stayBehind() }
         guard browser?.settings.autoPictureInPicture == true else { return }

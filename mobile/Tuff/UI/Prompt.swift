@@ -73,6 +73,16 @@ enum PromptPresenter {
         }
     }
 
+    /// Takes a card back that something else has answered.
+    static func withdraw(_ id: UUID) {
+        if let index = queue.firstIndex(where: { $0.prompt.id == id }) {
+            let (prompt, continuation) = queue.remove(at: index)
+            continuation.resume(returning: PromptResult(confirmed: false, fields: prompt.fields.map(\.text), checked: false))
+        } else if let current, current.promptID == id {
+            current.answer(false)
+        }
+    }
+
     private static func showNext() {
         guard !showing, !queue.isEmpty else { return }
         let (prompt, continuation) = queue.removeFirst()
@@ -110,6 +120,7 @@ final class PromptController: UIHostingController<PromptOverlay> {
 
     @MainActor required dynamic init?(coder: NSCoder) { fatalError("not used") }
 
+    var promptID: UUID { model.prompt.id }
     func answer(_ confirmed: Bool) { model.answer(confirmed) }
 
     override func accessibilityPerformEscape() -> Bool {

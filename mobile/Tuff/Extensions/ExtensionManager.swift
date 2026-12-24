@@ -281,6 +281,7 @@ extension ExtensionManager {
         ExtensionPageRedirects.shared.extensionUnloaded(id)
         ExtensionProxyRelay.shared.extensionUnloaded(id)
         ExtensionPasswordRequests.shared.extensionUnloaded(id)
+        ExtensionDebugger.shared.extensionUnloaded(id)
         ExtensionOffscreen.shared.extensionUnloaded(id)
         ExtensionEventPush.shared.extensionUnloaded(id)
         ExtensionWorkerRecovery.shared.extensionUnloaded(id)
@@ -749,6 +750,7 @@ extension ExtensionManager {
             controller.didCloseTab(tab.extensionTab, windowIsClosing: false)
             ExtensionClickAccess.shared.tabClosed(tab.id)
             ExtensionSidePanel.shared.tabClosed(tab.id)
+            ExtensionDebugger.shared.tabClosed(tab)
         }
         let hasPrivate = new.contains(where: \.isPrivate)
         if hasPrivate, !privateWindowIsOpen {

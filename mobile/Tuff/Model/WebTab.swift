@@ -77,6 +77,8 @@ final class WebTab: Identifiable {
     /// A sign-in the page sent, to be offered for saving (`PagePasswords`).
     @ObservationIgnored var pendingLogin: CapturedLogin?
     var video = TabVideo()
+    /// The extension that has hold of the page, by name (`ExtensionDebugger`).
+    var debugger: String?
     /// The page's article, shown in its place (`openReader`).
     private(set) var reader: Reader?
     /// Its page is being translated, or has been (`TranslatableTab`).
@@ -177,6 +179,7 @@ final class WebTab: Identifiable {
         hostExtension = nil
         observations = []
         view.stopLoading()
+        ExtensionDebugger.shared.webViewGone(self)
         ExtensionContentScripts.shared.pageGone(view)
         ExtensionExternalMessaging.shared.pageGone(view)
         loadedWebView = nil
@@ -372,6 +375,7 @@ final class WebTab: Identifiable {
         view.scrollView.panGestureRecognizer.addTarget(self, action: #selector(scrollPanned))
         loadedWebView = view
         observe(view)
+        if debugger != nil { ExtensionDebugger.shared.webViewMade(view, for: self) }
         return view
     }
 
@@ -385,6 +389,7 @@ final class WebTab: Identifiable {
                     guard let self, let url = view.url else { return }
                     self.url = url
                     ExtensionManager.shared.changed(.URL, of: self)
+                    if self.debugger != nil { ExtensionDebugger.shared.addressChanged(self, to: url) }
                     // A page that moves on by itself, without loading another.
                     if let reader = self.reader, !url.isSamePage(as: reader.url) { self.closeReader() }
                     self.browser?.sessionChanged()
@@ -459,6 +464,7 @@ final class WebTab: Identifiable {
 
     fileprivate func started() {
         failure = nil
+        if debugger != nil { ExtensionDebugger.shared.started(self) }
     }
 
     /// Asks the page, once, to say when it has drawn. (WebKit's own way of telling is private.)
@@ -494,6 +500,7 @@ final class WebTab: Identifiable {
         translationPageDidCommit()
         closeReader()
         applyZoom()
+        if debugger != nil { ExtensionDebugger.shared.committed(self) }
         view.scrollView.refreshControl?.endRefreshing()
         if let url = view.url, hostExtension == nil, browser?.recordsHistory(of: self) == true {
             HistoryStore.shared.record(url: url, title: view.title ?? "", profileID: browser?.profileID(of: self))
@@ -509,6 +516,7 @@ final class WebTab: Identifiable {
 
     fileprivate func finished(_ view: WKWebView) {
         awaitingFirstPaint = false
+        if debugger != nil { ExtensionDebugger.shared.finished(self) }
         if openingSaved {
             openingSaved = false
             if let url = view.url, let site = browser?.site(of: self), !url.isSamePage(as: site.url) { savedLanding = url }
@@ -527,6 +535,7 @@ final class WebTab: Identifiable {
     fileprivate func failed(_ error: Error, _ view: WKWebView) {
         view.scrollView.refreshControl?.endRefreshing()
         awaitingFirstPaint = false
+        if debugger != nil { ExtensionDebugger.shared.failed(self, error) }
         let error = error as NSError
         // Stopped, or replaced by another load: nothing went wrong.
         if error.domain == NSURLErrorDomain && error.code == NSURLErrorCancelled { return }
@@ -618,7 +627,10 @@ private final class WebTabHandler: NSObject, WKNavigationDelegate, WKUIDelegate 
             // Not while the tab is on its way elsewhere: the page being left would hand its frames' scripts on.
             if !goingElsewhere {
                 blocker.prepareFrame(controller, for: url, in: webView.url)
-                if let tab, let frame = action.targetFrame, tab.frames.count < 60 { tab.frames.append(frame) }
+                if let tab, let frame = action.targetFrame, tab.frames.count < 60 {
+                    tab.frames.append(frame)
+                    if tab.debugger != nil { ExtensionDebugger.shared.framesChanged(tab) }
+                }
             }
             return (.allow, preferences)
         }
@@ -663,6 +675,7 @@ private final class WebTabHandler: NSObject, WKNavigationDelegate, WKUIDelegate 
             Task { tab.load(goal) }
             return .cancel
         }
+        if response.isForMainFrame, let tab, tab.debugger != nil { ExtensionDebugger.shared.received(response.response, for: tab) }
         let disposition = (response.response as? HTTPURLResponse)?.value(forHTTPHeaderField: "Content-Disposition")?.lowercased() ?? ""
         return !response.canShowMIMEType || disposition.hasPrefix("attachment") ? .download : .allow
     }
@@ -718,6 +731,7 @@ private final class WebTabHandler: NSObject, WKNavigationDelegate, WKUIDelegate 
             if let url = action.request.url, !url.absoluteString.isEmpty { browser.showPage(browser.openLink(url, from: tab)) }
             return nil
         }
+        if tab.debugger != nil { ExtensionDebugger.shared.openedWindow(action.request.url, from: tab) }
         return browser.openPopup(configuration: configuration, from: tab).loadedWebView
     }
 
@@ -787,32 +801,36 @@ private final class WebTabHandler: NSObject, WKNavigationDelegate, WKUIDelegate 
 
     func webView(_ webView: WKWebView, runJavaScriptAlertPanelWithMessage message: String,
                  initiatedByFrame frame: WKFrameInfo) async {
-        _ = await ask(message, from: frame, cancel: nil)
+        _ = await ask(message, as: "alert", from: frame, cancel: nil)
     }
 
     func webView(_ webView: WKWebView, runJavaScriptConfirmPanelWithMessage message: String,
                  initiatedByFrame frame: WKFrameInfo) async -> Bool {
-        await ask(message, from: frame)?.confirmed ?? false
+        await ask(message, as: "confirm", from: frame)?.confirmed ?? false
     }
 
     func webView(_ webView: WKWebView, runJavaScriptTextInputPanelWithPrompt prompt: String, defaultText: String?,
                  initiatedByFrame frame: WKFrameInfo) async -> String? {
-        let result = await ask(prompt, from: frame, fields: [Prompt.Field(placeholder: "", text: defaultText ?? "")])
+        let result = await ask(prompt, as: "prompt", from: frame, fields: [Prompt.Field(placeholder: "", text: defaultText ?? "")])
         return result?.confirmed == true ? result?.fields.first ?? "" : nil
     }
 
     /// A page's question, on Tuff's card. One in the background can't ask (nil, as if cancelled): it would
-    /// look like the showing page's.
-    private func ask(_ message: String, from frame: WKFrameInfo, cancel: String? = "Cancel",
+    /// look like the showing page's. Unless an extension has hold of the page, which may answer.
+    private func ask(_ message: String, as type: String, from frame: WKFrameInfo, cancel: String? = "Cancel",
                      fields: [Prompt.Field] = []) async -> PromptResult? {
-        guard let tab, let browser = tab.browser, browser.isShowing(tab), !pageDialogsBlocked else { return nil }
+        guard let tab, let browser = tab.browser else { return nil }
+        let debugged = ExtensionDebugger.shared.hearsDialogs(tab), shows = browser.isShowing(tab)
+        guard shows || debugged, !pageDialogsBlocked else { return nil }
         pageDialogs += 1
         // Who's asking comes from WebKit, never from the page.
         let host = frame.securityOrigin.host
-        let result = await PromptPresenter.ask(Prompt(
+        let prompt = Prompt(
             icon: tab.favicons.icon(for: tab.url), symbol: "globe",
             title: host.isEmpty ? "This page says" : "\(host) says", message: message, confirmTitle: "OK", cancelTitle: cancel,
-            fields: fields, checkbox: pageDialogs > 1 ? "Don’t let this page ask again" : nil))
+            fields: fields, checkbox: pageDialogs > 1 ? "Don’t let this page ask again" : nil)
+        if debugged { return await ExtensionDebugger.shared.dialog(type, message: message, text: fields.first?.text ?? "", in: tab, prompt: prompt, shows: shows) }
+        let result = await PromptPresenter.ask(prompt)
         if result.checked { pageDialogsBlocked = true }
         return result
     }
