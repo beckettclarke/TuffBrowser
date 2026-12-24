@@ -11,7 +11,7 @@ namespace Tuff;
 /// anything the user can.
 ///
 ///   wait 2            seconds
-///   load              until the page showing has loaded (10 s at most)
+///   load              until the page showing has loaded (30 s at most)
 ///   open &lt;url&gt;        a new tab
 ///   go &lt;url&gt;          in this tab
 ///   run &lt;command&gt;     one of `Commands.All`, by ID
@@ -21,6 +21,9 @@ namespace Tuff;
 ///   prompt yes|no     answers the card on screen
 ///   set &lt;json&gt;        changes settings, as an export has them
 ///   snap &lt;file&gt;       a picture of the window as it is on the screen
+///   settings &lt;section&gt; opens it in settings; snapsettings &lt;file&gt; takes a picture of that window
+///   menu              what Tuff's menu says
+///   extension add|click|list &lt;id&gt;  one from the Chrome Web Store
 ///   dump              the tabs and spaces
 ///   quit</summary>
 public static partial class DebugScript
@@ -45,6 +48,11 @@ public static partial class DebugScript
     private static async Task Run(MainWindow first, string script)
     {
         await Task.Delay(500);
+        // Keys go to the window in front, which one started by another program isn't always.
+        Press(0x12);
+        SetForegroundWindow(first.Handle);
+        await Task.Delay(200);
+        if (GetForegroundWindow() != first.Handle) Say("another window is in front: keys won’t reach Tuff");
         foreach (var line in script.Split(['\n', ';'], StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
         {
             Say("> " + line);
@@ -63,12 +71,13 @@ public static partial class DebugScript
         {
             case "wait": await Task.Delay((int)(double.Parse(rest, System.Globalization.CultureInfo.InvariantCulture) * 1000)); break;
             case "load":
-                for (var i = 0; i < 100; i++)
+                var clock = System.Diagnostics.Stopwatch.StartNew();
+                for (var i = 0; i < 300; i++)
                 {
                     await Task.Delay(100);
                     if (browser.SelectedTab is { IsLoading: false, Page: Page { Core: not null } } && i > 3) break;
                 }
-                Say($"loaded {browser.SelectedTab?.Url} “{browser.SelectedTab?.Title}”{(window.SelectedPage?.Failed is { } failed ? " FAILED " + failed : "")}");
+                Say($"loaded in {clock.ElapsedMilliseconds} ms {browser.SelectedTab?.Url} “{browser.SelectedTab?.Title}”{(window.SelectedPage?.Failed is { } failed ? " FAILED " + failed : "")}");
                 break;
             case "open": window.Open(rest); break;
             case "go": if (browser.SelectedTab is { } tab) window.Navigate(tab, rest); break;
@@ -79,6 +88,15 @@ public static partial class DebugScript
             case "type": foreach (var c in rest) { Press(0, c); await Task.Delay(12); } break;
             case "key": Chord(rest); break;
             case "snap": await Snap(window, rest); break;
+            case "snapsettings": if (SettingsWindow.Shown is { } settings) await Snap(settings, rest); else Say("settings aren’t open"); break;
+            case "settings": window.OpenSettings(rest); break;
+            case "menu": AppMenu.Show(window, (Microsoft.UI.Xaml.FrameworkElement)window.Content); await Task.Delay(300); Say(string.Join(" | ", Menu.Titles((window.OpenMenu as Microsoft.UI.Xaml.Controls.MenuFlyout)?.Items ?? []))); break;
+            case "extension":
+                var (what, id) = (rest.Split(' ')[0], rest.Split(' ')[^1]);
+                if (what == "add") _ = App.Extensions.AddFromStore(ExtensionSource.Chrome, id, window);
+                else if (what == "click" && App.Extensions.Find(id) is { } record) ExtensionPopup.Click(window, record, (Microsoft.UI.Xaml.FrameworkElement)window.Content);
+                else foreach (var one in App.Extensions.All) Say($"{one.Id} {one.Name} {one.Version}{(one.Enabled ? "" : " off")}");
+                break;
             case "focus": Say(window.FocusedPage is null ? "not in a page" : "in the page"); break;
             case "dump":
                 Say(JsonSerializer.Serialize(Session.Take(browser, true), ModelJson.Default.SessionSnapshot));
@@ -93,6 +111,9 @@ public static partial class DebugScript
 
     [StructLayout(LayoutKind.Sequential)] private struct KeyInput { public uint Type; public ushort Key, Scan; public uint Flags, Time; public nint Extra; public long Pad; }
     [LibraryImport("user32.dll")] private static unsafe partial uint SendInput(uint count, KeyInput* inputs, int size);
+
+    [LibraryImport("user32.dll")] [return: MarshalAs(UnmanagedType.Bool)] private static partial bool SetForegroundWindow(nint window);
+    [LibraryImport("user32.dll")] private static partial nint GetForegroundWindow();
 
     private static unsafe void Press(ushort key, char character = '\0', bool up = true, bool down = true)
     {
@@ -127,10 +148,10 @@ public static partial class DebugScript
     [LibraryImport("gdi32.dll")] private static unsafe partial int GetDIBits(nint context, nint bitmap, uint start, uint lines, byte* bits, BitmapInfo* info, uint usage);
     [StructLayout(LayoutKind.Sequential)] private struct BitmapInfo { public uint Size; public int Width, Height; public ushort Planes, Bits; public uint Compression, ImageSize; public int X, Y; public uint Used, Important, Color; }
 
-    private static async Task Snap(MainWindow window, string file)
+    private static async Task Snap(Microsoft.UI.Xaml.Window window, string file)
     {
         var (width, height) = (window.AppWindow.Size.Width, window.AppWindow.Size.Height);
-        var pixels = Draw(window.Handle, width, height);
+        var pixels = Draw(WinRT.Interop.WindowNative.GetWindowHandle(window), width, height);
         for (var i = 3; i < pixels.Length; i += 4) pixels[i] = 255;
         Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(file))!);
         using var stream = new Windows.Storage.Streams.InMemoryRandomAccessStream();

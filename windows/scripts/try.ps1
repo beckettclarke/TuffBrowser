@@ -3,7 +3,7 @@ Runs a Debug build with a debug script (Support/DebugScript.cs) on data of its o
   .\windows\scripts\try.ps1 "open https://example.com; load; snap out\page.png"  (or a file of commands)
 Prints the script's log, then the app's.
 #>
-param([Parameter(Mandatory)][string]$Script, [int]$Seconds = 120, [string]$Data = (Join-Path $env:TEMP "tuff-try"), [switch]$Keep)
+param([Parameter(Mandatory)][string]$Script, [int]$Seconds = 240, [string]$Data = (Join-Path $env:TEMP "tuff-try"), [switch]$Keep)
 if (Test-Path $Script) { $Script = Get-Content $Script -Raw }
 $arch = if ([System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture -eq "Arm64") { "arm64" } else { "x64" }
 if (-not $Keep) { Remove-Item $Data -Recurse -Force -ErrorAction SilentlyContinue }

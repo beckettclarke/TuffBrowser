@@ -28,6 +28,9 @@ public sealed partial class SettingsWindow : Window
     private Action<string>? _recording;
     private readonly PromptHost _prompts;
 
+    /// <summary>For debug scripts.</summary>
+    public static SettingsWindow? Shown => s_open;
+
     public static void Open(string? section)
     {
         if (s_open is null) { s_open = new SettingsWindow(); s_open.Closed += (_, _) => s_open = null; }
@@ -394,10 +397,10 @@ public sealed partial class SettingsWindow : Window
         _syncShown = "";
         var place = Views.Column(18);
         _page.Children.Add(place);
-        while (place.Parent is not null && s_open == this)
+        while (_page.Children.Contains(place) && s_open == this)
         {
             var status = await App.Core.Try("sync.status") as JsonObject;
-            if (place.Parent is null) return;
+            if (!_page.Children.Contains(place)) return;
             var text = status?.ToJsonString() ?? "none";
             if (text != _syncShown)
             {

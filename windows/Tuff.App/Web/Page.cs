@@ -48,6 +48,7 @@ public sealed class Page
     /// <summary>Makes the web view, and opens `url` in it unless something else will (a page's `window.open`).</summary>
     public async Task Start(string? url)
     {
+        var clock = System.Diagnostics.Stopwatch.StartNew();
         try
         {
             var environment = await App.Engine.Environment;
@@ -57,11 +58,13 @@ public sealed class Page
             Core = core;
             Engine.Configure(core, IsInternal);
             Listen(core);
+            var made = clock.ElapsedMilliseconds;
             if (IsInternal) InternalView.Attach(this, core);
             else await core.AddScriptToExecuteOnDocumentCreatedAsync(PageScripts.Keys);
             if (!IsInternal) await Task.WhenAll(App.Blocker.Prepare(this), App.Shield.Prepare(this), App.Extensions.Prepare(this));
             if (_closed) return;
             core.IsMuted = Tab.IsMuted;
+            Log.Write($"A web view took {made} ms, and what goes in it {clock.ElapsedMilliseconds - made} ms");
             _ready.TrySetResult(core);
             if (url is not null) Navigate(url);
         }

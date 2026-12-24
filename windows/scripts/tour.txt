@@ -1,24 +1,65 @@
 wait 2
-snap out\1-start.png
+snap out\01-start.png
 key Escape
+wait 1
 open https://example.com
 load
 wait 1
-snap out\2-page.png
+snap out\02-page.png
+js document.title + ' ' + innerWidth + '×' + innerHeight
 open https://en.wikipedia.org/wiki/Toronto
 load
 wait 2
-snap out\3-sidebar.png
+snap out\03-sidebar.png
 key Ctrl+T
 wait 1
 type exam
 wait 1
-snap out\4-bar.png
+snap out\04-bar.png
+key Escape
+wait 1
+key Ctrl+F
+wait 1
+type Ontario
+wait 1
+snap out\05-find.png
+key Escape
+key Ctrl+D
+wait 1
+snap out\06-card.png
+key Escape
+prompt no
+menu
 key Escape
 open tuff://history
 load
 wait 1
-snap out\5-history.png
-run settings
+snap out\07-history.png
+run toggleLayout
 wait 1
+snap out\08-horizontal.png
+run toggleLayout
+extension add eimadpbcbfnmbkopoojfekhnkhdbieeh
+wait 6
+snap out\09-extension.png
+prompt yes
+wait 6
+extension list
+open https://example.com
+load
+extension click eimadpbcbfnmbkopoojfekhnkhdbieeh
+wait 5
+snap out\10-popup.png
+settings theme
+wait 2
+snapsettings out\11-settings.png
+settings extensions
+wait 1
+snapsettings out\12-settings.png
+settings privacy
+wait 1
+snapsettings out\13-settings.png
+settings sync
+wait 2
+snapsettings out\14-settings.png
 dump
