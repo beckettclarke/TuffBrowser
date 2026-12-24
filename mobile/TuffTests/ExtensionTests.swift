@@ -192,12 +192,93 @@ final class ExtensionTests: XCTestCase {
         XCTAssertNil(hex("nonsense"))
     }
 
+    // MARK: What Tuff answers itself
+
+    /// The calls WebKit has nothing for, from a page of an extension's.
+    func testAnswersWhatWebKitDoesNot() async throws {
+        let page = try await page(permissions: ["storage", "bookmarks", "readingList", "tts", "fontSettings", "privacy", "idle", "search", "dns", "system.cpu",
+                                                "system.memory", "power", "identity", "tabs", "contextMenus"])
+        func check(_ script: String, _ expected: String, line: UInt = #line) async throws {
+            let answer = try await page.webView.callAsyncJavaScript("try { return JSON.stringify(await (async () => { \(script) })()) } catch (e) { return 'failed: ' + e.message }",
+                                                                    contentWorld: .page) as? String
+            XCTAssertEqual(answer, expected, line: line)
+        }
+        try await check("return (await chrome.fontSettings.getFontList()).some(f => f.fontId === 'Helvetica')", "true")
+        try await check("return (await chrome.fontSettings.getDefaultFontSize()).pixelSize", "16")
+        try await check("return (await chrome.privacy.websites.referrersEnabled.get({})).value", "true")
+        try await check("return await chrome.storage.managed.get('policy')", "{}")
+        try await check("return await chrome.idle.queryState(60)", #""active""#)
+        try await check("return (await browser.search.get())[0].searchUrl.includes('{searchTerms}')", "true")
+        try await check("return (await browser.dns.resolve('localhost')).addresses.length > 0", "true")
+        try await check("return (await chrome.system.cpu.getInfo()).numOfProcessors > 0", "true")
+        try await check("return (await chrome.tts.getVoices()).length > 0", "true")
+        try await check("await chrome.power.requestKeepAwake('display'); await chrome.power.releaseKeepAwake(); return 1", "1")
+        try await check("return (await chrome.identity.getProfileUserInfo()).email", #""""#)
+        try await check("""
+            const made = await chrome.bookmarks.create({ title: 'Here', url: 'https://example.com/' });
+            const found = await chrome.bookmarks.search('Here');
+            await chrome.bookmarks.remove(made.id);
+            return [found.length, (await chrome.bookmarks.search('Here')).length]
+            """, "[1,0]")
+        try await check("""
+            await chrome.readingList.addEntry({ title: 'Later', url: 'https://example.com/later', hasBeenRead: false });
+            const found = await chrome.readingList.query({ url: 'https://example.com/later' });
+            await chrome.readingList.removeEntry({ url: 'https://example.com/later' });
+            return found.map(entry => entry.title)
+            """, #"["Later"]"#)
+        try await check("chrome.contextMenus.create({ id: 'a', title: 'A', contexts: ['page', 'tab'] }); return 1", "1")
+        // Not without its permission.
+        try await check("return await chrome.downloads.search({})", "failed: This extension does not have the downloads permission.")
+    }
+
+    func testDownloads() async throws {
+        let page = try await page(permissions: ["downloads"])
+        let address = server.url("/file").absoluteString
+        let answer = try await page.webView.callAsyncJavaScript("""
+            const ends = new Promise(done => chrome.downloads.onChanged.addListener(change => { if (change.state?.current === 'complete') done(change.id) }));
+            await new Promise(done => setTimeout(done, 500));
+            const id = await chrome.downloads.download({ url: address, filename: 'folder/Notes.html' });
+            const ended = await Promise.race([ends, new Promise(done => setTimeout(done, 10000))]);
+            const [item] = await chrome.downloads.search({ id });
+            await chrome.downloads.removeFile(id);
+            await chrome.downloads.erase({ id });
+            return [ended === id, item.state, item.filename.split('/').pop(), item.bytesReceived > 0, (await chrome.downloads.search({ query: ['Notes'] })).length].join(' ')
+            """, arguments: ["address": address], contentWorld: .page) as? String
+        XCTAssertEqual(answer, "true complete Notes.html true 0")
+        // What the extension made itself.
+        let blob = try await page.webView.callAsyncJavaScript("""
+            const id = await chrome.downloads.download({ url: URL.createObjectURL(new Blob(['made here'])), filename: 'Made.txt' });
+            for (let i = 0; i < 50; i++) {
+                const [item] = await chrome.downloads.search({ id });
+                if (item.state !== 'in_progress') { const text = item.state + ' ' + item.bytesReceived; await chrome.downloads.removeFile(id); return text; }
+                await new Promise(done => setTimeout(done, 100));
+            }
+            return 'never'
+            """, contentWorld: .page) as? String
+        XCTAssertEqual(blob, "complete 9")
+    }
+
     // MARK: Helpers
 
+    /// A page of a new extension with these permissions.
+    private func page(permissions: [String]) async throws -> WebTab {
+        let list = permissions.map { "\"\($0)\"" }.joined(separator: ", ")
+        let id = try await install(["manifest.json": """
+            { "manifest_version": 3, "name": "Caller", "version": "1.0", "key": "caller", "permissions": [\(list)], "options_ui": { "page": "page.html" },
+              "background": { "scripts": ["background.js"] } }
+            """, "background.js": "", "page.html": "<!doctype html><title>Caller</title><body data-ready=yes>"])
+        let tab = browser.newTab(url: try XCTUnwrap(manager.optionsPage(id: id)))
+        show(tab)
+        _ = try await text("document.body.dataset.ready", in: tab)
+        return tab
+    }
+
     @discardableResult
-    private func install(version: String = "1.0") async throws -> String {
+    private func install(version: String = "1.0") async throws -> String { try await install(Self.files(version: version)) }
+
+    private func install(_ files: [String: String]) async throws -> String {
         let file = try emptyFolder().appendingPathComponent("test.zip")
-        try zip(Self.files(version: version)).write(to: file)
+        try zip(files).write(to: file)
         try await manager.performInstall(.archive(file), confirm: false)
         return try XCTUnwrap(manager.records.first?.id)
     }

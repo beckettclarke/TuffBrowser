@@ -7,7 +7,7 @@ enum SyncHost {
     nonisolated static let kinds: [SyncKind] = [.bookmarks, .history, .passwords, .tabs, .spaces]
     /// An iPhone's own tabs aren't in the spaces, so nothing of it is mixed in with the other devices'.
     static var includesOpenTabs: Bool { browser?.hasOwnTabs == true }
-    static let didBecomeActive = UIApplication.didBecomeActiveNotification
+    nonisolated static let didBecomeActive = UIApplication.didBecomeActiveNotification
     static let didResignActive = UIApplication.willResignActiveNotification
     static var isActive: Bool { UIApplication.shared.applicationState == .active }
     static func registerForPushes() { UIApplication.shared.registerForRemoteNotifications() }

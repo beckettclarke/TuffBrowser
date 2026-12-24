@@ -1,4 +1,5 @@
 import Foundation
+import UserNotifications
 import WebKit
 
 // What shared/TuffKit expects each app to provide. `make shared-check` type-checks the shared code
@@ -67,7 +68,7 @@ enum SyncHost {
     nonisolated static let kinds = SyncKind.allCases
     /// Whether open tabs sync with the spaces until the user says.
     static var includesOpenTabs: Bool { false }
-    static let didBecomeActive = Notification.Name("")
+    nonisolated static let didBecomeActive = Notification.Name("")
     static let didResignActive = Notification.Name("")
     static var isActive: Bool { true }
     static func registerForPushes() {}
@@ -147,4 +148,18 @@ enum ExtensionEventHost {
     static func unsubscribed(from event: String) {}
     /// The tab's place in the main window; nil for one extensions aren't told of.
     static func index(of tab: any WKWebExtensionTab) -> Int? { nil }
+    /// Whose bookmarks and reading list extensions see.
+    static var bookmarksProfileID: UUID? { nil }
+    static let notificationSettingsName = "Settings"
+    /// The user answered a notification that's the app's own, not an extension's.
+    static func answered(_ response: UNNotificationResponse) -> Bool { false }
+}
+
+/// The page an extension signs in on (each app's Extensions/ExtensionSignIn.swift).
+final class ExtensionSignIn: NSObject {
+    let webView = WKWebView()
+    /// The user closed it.
+    var closed: (() -> Void)?
+    func show() {}
+    func close() {}
 }

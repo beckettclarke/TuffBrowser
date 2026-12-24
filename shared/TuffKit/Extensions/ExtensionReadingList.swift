@@ -37,7 +37,7 @@ final class ExtensionReadingList {
 
     init(
         file: URL = Paths.appSupport.appendingPathComponent("reading-list.json"),
-        profileProvider: @escaping () -> String = { BrowserState.shared.bookmarksProfileID?.uuidString ?? "default" },
+        profileProvider: @escaping () -> String = { ExtensionEventHost.bookmarksProfileID?.uuidString ?? "default" },
         emitEvents: Bool = true
     ) {
         self.file = file

@@ -5,7 +5,7 @@ import AppKit
 enum SyncHost {
     nonisolated static let kinds = SyncKind.allCases
     static let includesOpenTabs = false
-    static let didBecomeActive = NSApplication.didBecomeActiveNotification
+    nonisolated static let didBecomeActive = NSApplication.didBecomeActiveNotification
     static let didResignActive = NSApplication.didResignActiveNotification
     static var isActive: Bool { NSApp.isActive }
     static func registerForPushes() { NSApp.registerForRemoteNotifications() }

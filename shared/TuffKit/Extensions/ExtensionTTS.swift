@@ -1,5 +1,4 @@
 import AVFoundation
-import AppKit
 import WebKit
 
 /// Native `chrome.tts` and `chrome.ttsEngine` for extensions, combining `AVSpeechSynthesizer`

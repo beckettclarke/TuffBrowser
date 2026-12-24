@@ -1,4 +1,4 @@
-import AppKit
+import Foundation
 import UserNotifications
 
 /// Native `chrome.notifications` for extensions, on top of `UNUserNotificationCenter`.
@@ -50,12 +50,12 @@ final class ExtensionNotifications: NSObject {
         }
     }
 
-    /// Starts watching for changes to macOS's notification authorization (e.g. toggled in System Settings).
+    /// Starts watching for changes to the system's say in it (the user may switch notifications off for Tuff).
     func startPermissionMonitoring() {
         guard !monitoringPermission else { return }
         monitoringPermission = true
         checkPermissionLevel()
-        NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+        NotificationCenter.default.addObserver(forName: SyncHost.didBecomeActive, object: nil, queue: .main) { [weak self] _ in
             self?.checkPermissionLevel()
         }
     }
@@ -173,7 +173,7 @@ final class ExtensionNotifications: NSObject {
     ) {
         Task { @MainActor in
             guard await self.ensureAuthorized() else {
-                fail(self.error("Notifications aren’t allowed for Tuff. Enable them in System Settings › Notifications."))
+                fail(self.error("Notifications aren’t allowed for Tuff. Turn them on in \(ExtensionEventHost.notificationSettingsName)."))
                 return
             }
             let notificationID = id?.isEmpty == false ? id! : UUID().uuidString
@@ -259,8 +259,7 @@ extension ExtensionNotifications: UNUserNotificationCenterDelegate {
         withCompletionHandler completionHandler: @escaping () -> Void
     ) {
         let storageID = response.notification.request.identifier
-        if WebNotifications.isWebNotification(storageID) {
-            MainActor.assumeIsolated { WebNotifications.shared.handle(response) }
+        if ExtensionEventHost.answered(response) {
             completionHandler()
             return
         }

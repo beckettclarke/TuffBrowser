@@ -221,6 +221,9 @@ extension ExtensionManager {
             ExtensionSyncStorage.shared.extensionLoaded(record.id, manifest: webExtension.manifest)
             ExtensionEventPush.shared.extensionLoaded(record.id, context: context)
             ExtensionWorkerRecovery.shared.extensionLoaded(record.id, context: context)
+            ExtensionTTS.shared.extensionLoaded(record.id, manifest: webExtension.manifest)
+            // It's what hears of a notification the user taps.
+            if context.currentPermissions.contains(.init(rawValue: "notifications")) { _ = ExtensionNotifications.shared }
             update(record.id) {
                 $0.name = webExtension.displayName ?? $0.name
                 $0.version = webExtension.version ?? $0.version

@@ -38,7 +38,7 @@ final class ExtensionBookmarks {
     }
 
     private func profile() throws -> UUID {
-        guard let id = BrowserState.shared.bookmarksProfileID else { throw Failure("Bookmarks aren’t available yet.") }
+        guard let id = ExtensionEventHost.bookmarksProfileID else { throw Failure("Bookmarks aren’t available yet.") }
         return id
     }
 
@@ -281,7 +281,7 @@ final class ExtensionBookmarks {
     private func storeChanged(bulk: Bool) {
         let lists = store.lists
         defer { snapshots = lists }
-        guard let profile = BrowserState.shared.bookmarksProfileID, ExtensionEventPush.shared.isListening(to: Self.events) else { return }
+        guard let profile = ExtensionEventHost.bookmarksProfileID, ExtensionEventPush.shared.isListening(to: Self.events) else { return }
         let old = Self.flatten(BookmarkStore.list(in: snapshots, for: profile))
         let new = Self.flatten(BookmarkStore.list(in: lists, for: profile))
         let push = ExtensionEventPush.shared

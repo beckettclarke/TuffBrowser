@@ -1,4 +1,4 @@
-import AppKit
+import Security
 import WebKit
 
 /// Native `chrome.identity` for extensions:
@@ -40,7 +40,7 @@ final class ExtensionIdentity {
 
     /// Chrome's `launchWebAuthFlow`. Non-interactive flows load in a hidden web view and succeed only if the
     /// page redirects to the extension's `chromiumapp.org` address on its own (a silent re-auth with
-    /// `prompt=none`); interactive ones show a window once the page turns out to need the user.
+    /// `prompt=none`); interactive ones are shown once the page turns out to need the user.
     func launchWebAuthFlow(
         details: [String: Any], extensionID: String,
         finish: @escaping (Any?) -> Void, fail: @escaping (Error) -> Void
@@ -55,8 +55,7 @@ final class ExtensionIdentity {
             timeout: (details["timeoutMsForNonInteractive"] as? Double).map { max(0, $0) / 1000 } ?? 60)
         var key: ObjectIdentifier?
         let flow = AuthFlow(
-            url: url, redirectHost: "\(extensionID).chromiumapp.org", redirectPath: nil, mode: mode,
-            dataStore: BrowserState.shared.currentProfile.dataStore
+            url: url, redirectHost: "\(extensionID).chromiumapp.org", redirectPath: nil, mode: mode
         ) { [weak self] responseURL, message in
             if let key { self?.flows[key] = nil }
             if let responseURL {
@@ -110,8 +109,7 @@ final class ExtensionIdentity {
         var key: ObjectIdentifier?
         let flow = AuthFlow(
             url: authURL,
-            redirectHost: "\(extensionID).chromiumapp.org", redirectPath: "/", mode: .interactive,
-            dataStore: BrowserState.shared.currentProfile.dataStore
+            redirectHost: "\(extensionID).chromiumapp.org", redirectPath: "/", mode: .interactive
         ) { [weak self] responseURL, message in
             guard let self else { return }
             if let key { self.flows[key] = nil }
@@ -301,17 +299,17 @@ final class ExtensionIdentity {
 
 /// A web view for one OAuth flow. Completes when the page heads for the extension's `chromiumapp.org`
 /// address (the response URL). A silent flow never shows anything and fails like Chrome's: on load, or at
-/// its timeout when told to wait for script redirects. An interactive one shows its window only if the page
+/// its timeout when told to wait for script redirects. An interactive one is shown only if the page
 /// is still there shortly after loading, and fails when the user closes it.
-private final class AuthFlow: NSObject, WKNavigationDelegate, NSWindowDelegate {
+private final class AuthFlow: NSObject, WKNavigationDelegate {
     enum Mode {
         case interactive
         case silent(abortOnLoad: Bool, timeout: TimeInterval)
     }
 
     private let mode: Mode
-    private let webView: WKWebView
-    private var window: NSWindow?
+    private let page = ExtensionSignIn()
+    private var webView: WKWebView { page.webView }
     private let redirectHost: String
     private let redirectPath: String?
     private let url: URL
@@ -320,21 +318,15 @@ private final class AuthFlow: NSObject, WKNavigationDelegate, NSWindowDelegate {
     static let interactionRequired = "User interaction required."
     static let loadFailed = "Authorization page could not be loaded."
 
-    init(url: URL, redirectHost: String, redirectPath: String?, mode: Mode, dataStore: WKWebsiteDataStore, onComplete: @escaping (URL?, String?) -> Void) {
+    init(url: URL, redirectHost: String, redirectPath: String?, mode: Mode, onComplete: @escaping (URL?, String?) -> Void) {
         self.url = url
         self.redirectHost = redirectHost
         self.redirectPath = redirectPath
         self.mode = mode
         self.onComplete = onComplete
-        let configuration = WKWebViewConfiguration()
-        configuration.websiteDataStore = dataStore
-        configuration.applicationNameForUserAgent = WebEngine.userAgentApplicationName
-        // A silent flow's page is never in a window: keep its timers and script redirects running.
-        configuration.preferences.inactiveSchedulingPolicy = .none
-        webView = WKWebView(frame: NSRect(x: 0, y: 0, width: 600, height: 720), configuration: configuration)
-        webView.customUserAgent = AppSettings.shared.advanced.resolvedUserAgent
         super.init()
         webView.navigationDelegate = self
+        page.closed = { [weak self] in self?.complete(nil, "The user did not approve access.") }
     }
 
     func start() {
@@ -349,30 +341,13 @@ private final class AuthFlow: NSObject, WKNavigationDelegate, NSWindowDelegate {
         }
     }
 
-    private func showWindow() {
-        guard window == nil, onComplete != nil else { return }
-        let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 600, height: 720),
-            styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false
-        )
-        window.title = "Sign in"
-        window.contentView = webView
-        window.delegate = self
-        window.isReleasedWhenClosed = false
-        window.center()
-        window.makeKeyAndOrderFront(nil)
-        NSApp.activate(ignoringOtherApps: true)
-        self.window = window
-    }
-
     private func complete(_ url: URL?, _ message: String?) {
         guard let callback = onComplete else { return }
         onComplete = nil
         ExtensionManager.shared.trace("identity flow \(url == nil ? "failed: \(message ?? "-")" : "redirected") at \(webView.url?.host ?? "-")\(webView.url?.path ?? "")")
         webView.stopLoading()
         webView.navigationDelegate = nil
-        window?.delegate = nil   // so closing here doesn't re-enter via windowWillClose
-        window?.close()
+        page.close()
         callback(url, message)
     }
 
@@ -396,8 +371,11 @@ private final class AuthFlow: NSObject, WKNavigationDelegate, NSWindowDelegate {
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         switch mode {
         case .interactive:
-            // A page that redirects by script right after loading never needs the window.
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in self?.showWindow() }
+            // A page that redirects by script right after loading never needs showing.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+                guard let self, self.onComplete != nil else { return }
+                self.page.show()
+            }
         case .silent(let abortOnLoad, _):
             if abortOnLoad { complete(nil, Self.interactionRequired) }
         }
@@ -417,9 +395,5 @@ private final class AuthFlow: NSObject, WKNavigationDelegate, NSWindowDelegate {
         if nsError.domain == NSURLErrorDomain, nsError.code == NSURLErrorCancelled { return }
         if nsError.domain == "WebKitErrorDomain", nsError.code == 102 { return } // frame load interrupted
         complete(nil, Self.loadFailed)
-    }
-
-    func windowWillClose(_ notification: Notification) {
-        complete(nil, "The user did not approve access.")
     }
 }

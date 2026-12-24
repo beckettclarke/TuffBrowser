@@ -482,10 +482,10 @@ final class ExtensionResourceTests: XCTestCase {
     }
 
     func testExtensionDownloadFilenameAndConflictAction() throws {
-        XCTAssertTrue(ExtensionDownloads.isValidFilename("folder/report.txt"))
-        XCTAssertFalse(ExtensionDownloads.isValidFilename("../report.txt"))
-        XCTAssertFalse(ExtensionDownloads.isValidFilename("/tmp/report.txt"))
-        XCTAssertFalse(ExtensionDownloads.isValidFilename("folder//report.txt"))
+        XCTAssertTrue(ExtensionDownloadRequest.isValidFilename("folder/report.txt"))
+        XCTAssertFalse(ExtensionDownloadRequest.isValidFilename("../report.txt"))
+        XCTAssertFalse(ExtensionDownloadRequest.isValidFilename("/tmp/report.txt"))
+        XCTAssertFalse(ExtensionDownloadRequest.isValidFilename("folder//report.txt"))
 
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("tuff-downloads-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -588,19 +588,19 @@ final class ExtensionAPITests: XCTestCase {
 
     func testExtensionDownloadRequestOptions() throws {
         let url = URL(string: "https://example.com/report")!
-        let post = try ExtensionDownloads.request(url: url, options: [
+        let post = try ExtensionDownloadRequest.request(url: url, options: [
             "method": "post", "body": "a=1", "headers": [["name": "X-Token", "value": "abc"]],
         ])
         XCTAssertEqual(post.httpMethod, "POST")
         XCTAssertEqual(post.httpBody, Data("a=1".utf8))
         XCTAssertEqual(post.value(forHTTPHeaderField: "X-Token"), "abc")
-        XCTAssertEqual(try ExtensionDownloads.request(url: url, options: [:]).httpMethod, "GET")
-        XCTAssertThrowsError(try ExtensionDownloads.request(url: url, options: ["method": "PUT"]))
-        XCTAssertThrowsError(try ExtensionDownloads.request(url: url, options: ["body": "x"]))
-        XCTAssertThrowsError(try ExtensionDownloads.request(url: url, options: ["headers": [["name": "Cookie", "value": "a=b"]]]))
-        XCTAssertThrowsError(try ExtensionDownloads.request(url: url, options: ["headers": [["name": "Sec-Fetch-Mode", "value": "x"]]]))
-        XCTAssertThrowsError(try ExtensionDownloads.request(url: url, options: ["headers": [["name": "X-A", "value": "a\r\nB: c"]]]))
-        XCTAssertThrowsError(try ExtensionDownloads.request(url: URL(string: "file:///etc/passwd")!, options: [:]))
+        XCTAssertEqual(try ExtensionDownloadRequest.request(url: url, options: [:]).httpMethod, "GET")
+        XCTAssertThrowsError(try ExtensionDownloadRequest.request(url: url, options: ["method": "PUT"]))
+        XCTAssertThrowsError(try ExtensionDownloadRequest.request(url: url, options: ["body": "x"]))
+        XCTAssertThrowsError(try ExtensionDownloadRequest.request(url: url, options: ["headers": [["name": "Cookie", "value": "a=b"]]]))
+        XCTAssertThrowsError(try ExtensionDownloadRequest.request(url: url, options: ["headers": [["name": "Sec-Fetch-Mode", "value": "x"]]]))
+        XCTAssertThrowsError(try ExtensionDownloadRequest.request(url: url, options: ["headers": [["name": "X-A", "value": "a\r\nB: c"]]]))
+        XCTAssertThrowsError(try ExtensionDownloadRequest.request(url: URL(string: "file:///etc/passwd")!, options: [:]))
     }
 
     func testIncognitoSiteOverridesKeepFollowingNormalSettings() {

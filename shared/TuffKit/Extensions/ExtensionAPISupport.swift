@@ -248,6 +248,128 @@ class ExtensionAPISupport {
             }
             finish(nil)
 
+        // chrome.notifications
+        case ("notifications", "create"):
+            ExtensionNotifications.shared.create(
+                id: args["notificationId"] as? String,
+                options: args["options"] as? [String: Any] ?? [:],
+                extensionID: context.uniqueIdentifier,
+                finish: finish, fail: fail
+            )
+        case ("notifications", "clear"):
+            guard let id = args["notificationId"] as? String else { throw APIError("notificationId is required.") }
+            ExtensionNotifications.shared.clear(id: id, extensionID: context.uniqueIdentifier, finish: finish)
+        case ("notifications", "update"):
+            guard let id = args["notificationId"] as? String else { throw APIError("notificationId is required.") }
+            ExtensionNotifications.shared.update(
+                id: id, options: args["options"] as? [String: Any] ?? [:], extensionID: context.uniqueIdentifier,
+                finish: finish, fail: fail
+            )
+        case ("notifications", "getAll"):
+            ExtensionNotifications.shared.getAll(extensionID: context.uniqueIdentifier, finish: finish)
+        case ("notifications", "getPermissionLevel"):
+            ExtensionNotifications.shared.getPermissionLevel(finish: finish)
+
+        // chrome.identity (OAuth & Google account token cache)
+        case ("identity", "launchWebAuthFlow"):
+            guard args["url"] is String else { throw APIError("url is required.") }
+            ExtensionIdentity.shared.launchWebAuthFlow(
+                details: args, extensionID: context.uniqueIdentifier, finish: finish, fail: fail)
+        case ("identity", "getAuthToken"):
+            ExtensionIdentity.shared.getAuthToken(
+                details: args["details"] as? [String: Any] ?? args,
+                manifest: context.webExtension.manifest,
+                extensionID: context.uniqueIdentifier,
+                finish: finish, fail: fail
+            )
+        case ("identity", "removeCachedAuthToken"):
+            ExtensionIdentity.shared.removeCachedAuthToken(
+                token: try Self.string(args["token"]),
+                extensionID: context.uniqueIdentifier
+            )
+            finish(nil)
+        case ("identity", "clearAllCachedAuthTokens"):
+            ExtensionIdentity.shared.clearAllCachedAuthTokens(extensionID: context.uniqueIdentifier)
+            finish(nil)
+        case ("identity", "getProfileUserInfo"):
+            let permissions = (context.webExtension.manifest["permissions"] as? [Any] ?? []).compactMap { $0 as? String }
+            finish(ExtensionIdentity.shared.getProfileUserInfo(
+                extensionID: context.uniqueIdentifier, canSeeEmail: permissions.contains("identity.email"),
+                accountStatus: args["accountStatus"] as? String))
+        case ("identity", "getAccounts"):
+            finish(ExtensionIdentity.shared.getAccounts(extensionID: context.uniqueIdentifier))
+
+        // chrome.tts / chrome.ttsEngine
+        case ("tts", "speak"):
+            ExtensionTTS.shared.speak(options: args, extensionID: context.uniqueIdentifier, finish: finish, fail: fail)
+        case ("tts", "stop"):
+            ExtensionTTS.shared.stop(finish: finish)
+        case ("tts", "pause"):
+            ExtensionTTS.shared.pause(finish: finish)
+        case ("tts", "resume"):
+            ExtensionTTS.shared.resume(finish: finish)
+        case ("tts", "isSpeaking"):
+            ExtensionTTS.shared.isSpeaking(finish: finish)
+        case ("tts", "getVoices"):
+            ExtensionTTS.shared.getVoices(finish: finish)
+        case ("ttsEngine", "updateVoices"):
+            ExtensionTTS.shared.updateVoices(args["voices"] as? [[String: Any]] ?? [], extensionID: context.uniqueIdentifier)
+            finish(nil)
+        case ("ttsEngine", "sendTtsEvent"):
+            try ExtensionTTS.shared.sendTtsEvent(
+                requestID: try Self.int(args["requestId"]),
+                event: args["event"] as? [String: Any] ?? [:],
+                from: context.uniqueIdentifier
+            )
+            finish(nil)
+
+        // chrome.bookmarks (ExtensionBookmarks)
+        case ("bookmarks", "get"):
+            let ids = (args["ids"] as? [Any] ?? []).map { "\($0)" }
+            finish(try ExtensionBookmarks.shared.get(ids))
+        case ("bookmarks", "getChildren"):
+            finish(try ExtensionBookmarks.shared.getChildren(try Self.string(args["id"])))
+        case ("bookmarks", "getRecent"):
+            finish(try ExtensionBookmarks.shared.getRecent(args["numberOfItems"] as? Int ?? 0))
+        case ("bookmarks", "getTree"):
+            finish(try ExtensionBookmarks.shared.getTree())
+        case ("bookmarks", "getSubTree"):
+            finish(try ExtensionBookmarks.shared.getSubTree(try Self.string(args["id"])))
+        case ("bookmarks", "search"):
+            finish(try ExtensionBookmarks.shared.search(args["query"]))
+        case ("bookmarks", "create"):
+            finish(try ExtensionBookmarks.shared.create(args["bookmark"] as? [String: Any] ?? [:]))
+        case ("bookmarks", "update"):
+            finish(try ExtensionBookmarks.shared.update(try Self.string(args["id"]), changes: args["changes"] as? [String: Any] ?? [:]))
+        case ("bookmarks", "move"):
+            finish(try ExtensionBookmarks.shared.move(try Self.string(args["id"]), destination: args["destination"] as? [String: Any] ?? [:]))
+        case ("bookmarks", "remove"), ("bookmarks", "removeTree"):
+            try ExtensionBookmarks.shared.remove(try Self.string(args["id"]), recursive: method == "removeTree")
+            finish(nil)
+
+        // chrome.readingList (ExtensionReadingList)
+        case ("readingList", "addEntry"):
+            try ExtensionReadingList.shared.addEntry(args)
+            finish(nil)
+        case ("readingList", "removeEntry"):
+            try ExtensionReadingList.shared.removeEntry(args)
+            finish(nil)
+        case ("readingList", "updateEntry"):
+            try ExtensionReadingList.shared.updateEntry(args)
+            finish(nil)
+        case ("readingList", "query"):
+            finish(try ExtensionReadingList.shared.query(args))
+
+        // The device (ExtensionDevice)
+        case ("system.cpu", "getInfo"):
+            finish(ExtensionDevice.cpuInfo())
+        case ("system.memory", "getInfo"):
+            finish(ExtensionDevice.memoryInfo())
+        case ("dns", "resolve"):
+            let hostname = try Self.string(args["hostname"])
+            guard !hostname.isEmpty else { throw APIError("A hostname is required.") }
+            ExtensionDevice.resolve(hostname, flags: args["flags"] as? [String] ?? [], finish: finish, fail: fail)
+
         default:
             return false
         }

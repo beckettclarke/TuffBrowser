@@ -40,9 +40,29 @@ final class Downloads: NSObject {
         items = (DataFile.loadList(Download.Record.self, from: Self.listFile).value ?? []).map { record in
             Download(record: record, store: Browser.main?.dataStore(profile: record.profileID))
         }
+        for item in items.reversed() where item.number == nil { item.number = nextNumber }
     }
 
     var running: [Download] { items.filter { $0.state == .running } }
+
+    private var nextNumber: Int { (items.compactMap(\.number).max() ?? 0) + 1 }
+
+    /// Puts one on the list, and returns the number extensions know it by.
+    @discardableResult
+    func add(_ item: Download) -> Int {
+        let number = nextNumber
+        if !item.isPrivate { item.number = number }
+        items.insert(item, at: 0)
+        changed()
+        return number
+    }
+
+    /// WebKit has begun what an extension asked for.
+    func begin(_ download: WKDownload, for item: Download) {
+        guard item.state == .running else { return download.cancel { _ in } }
+        attach(download, to: item)
+        sample()
+    }
 
     // MARK: From a page
 
@@ -52,7 +72,7 @@ final class Downloads: NSObject {
         let url = download.originalRequest?.url
         let item = Download(name: url?.lastPathComponent ?? "", url: url, isPrivate: tab.isPrivate,
                             profileID: tab.isPrivate ? nil : browser.profileID(of: tab), store: browser.dataStore(for: tab))
-        items.insert(item, at: 0)
+        add(item)
         attach(download, to: item)
         sample()
     }
@@ -313,6 +333,16 @@ final class Downloads: NSObject {
         changed()
     }
 
+    /// An extension called it off: it stays on the list, as one that didn't arrive.
+    func cancel(_ item: Download) {
+        pause(item)
+        try? FileManager.default.removeItem(at: item.partFile)
+        item.transferState = nil
+        item.resumeData = nil
+        item.state = .failed("Cancelled")
+        changed()
+    }
+
     func clearFinished() {
         items.removeAll { $0.state == .finished }
         changed()
@@ -394,6 +424,7 @@ final class Downloads: NSObject {
     }
 
     func changed() {
+        ExtensionDownloads.shared.listChanged()
         saver.schedule { [weak self] in MainActor.assumeIsolated { self?.saveNow() } }
     }
 
@@ -413,9 +444,15 @@ extension Downloads: WKDownloadDelegate {
             return failed(item, TransferError(errorDescription: code == 404 ? "The file isn’t there" : "The site refused (\(code))"))
         }
         // Tried again, it keeps its name.
-        if item.total < 0 || item.name.isEmpty { item.name = freeName(suggestedFilename, for: item) }
+        if item.total < 0 || item.name.isEmpty {
+            if item.replacesFile, let name = item.askedName {
+                try? FileManager.default.removeItem(at: Self.folder.appendingPathComponent(name))
+            }
+            item.name = freeName(item.askedName ?? suggestedFilename, for: item)
+        }
         item.url = response.url ?? item.url
         item.total = response.expectedContentLength
+        changed()
         Browser.main?.tell("arrow.down.circle", "Downloading \(item.name)") { Browser.main?.openSettings(to: .downloads) }
         guard var state = engineState(download, response, item) else { return completionHandler(item.partFile) }
         // WebKit's waits until the engine has shown it gets the same file: a link may work only once, or need a

@@ -1,3 +1,4 @@
+import UserNotifications
 import WebKit
 
 /// What the app does around `ExtensionEventPush`: it starts watching for what an extension begins to listen to.
@@ -35,5 +36,15 @@ enum ExtensionEventHost {
     static func index(of tab: any WKWebExtensionTab) -> Int? {
         guard let tab = tab as? Tab, tab.browser === BrowserState.shared, !(tab.browser?.isPrivate ?? true) else { return nil }
         return BrowserState.shared.allTabs.firstIndex { $0 === tab }
+    }
+
+    static var bookmarksProfileID: UUID? { BrowserState.shared.bookmarksProfileID }
+    static let notificationSettingsName = "System Settings › Notifications"
+
+    /// A website's notification, which shares the one delegate the system allows.
+    static func answered(_ response: UNNotificationResponse) -> Bool {
+        guard WebNotifications.isWebNotification(response.notification.request.identifier) else { return false }
+        MainActor.assumeIsolated { WebNotifications.shared.handle(response) }
+        return true
     }
 }

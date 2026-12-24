@@ -41,6 +41,11 @@ final class Download: Identifiable {
     @ObservationIgnored var lastReceived: Int64 = 0
     /// Counts the starts, so one that was called off while waiting for its cookies is dropped.
     @ObservationIgnored var starts = 0
+    /// What extensions know it by (`ExtensionDownloads`). An Incognito one has none.
+    @ObservationIgnored var number: Int?
+    /// The name an extension asked for, and whether a file that has it goes.
+    @ObservationIgnored var askedName: String?
+    @ObservationIgnored var replacesFile = false
 
     init(name: String, url: URL?, isPrivate: Bool, profileID: UUID?, store: WKWebsiteDataStore?) {
         id = UUID()
@@ -73,6 +78,7 @@ final class Download: Identifiable {
         var resumeData: Data?
         var handedOver: Bool?
         var interrupted: Bool?
+        var number: Int?
     }
 
     var record: Record {
@@ -80,7 +86,7 @@ final class Download: Identifiable {
         // Cookies are read afresh when it goes on.
         transfer?.headers["Cookie"] = nil
         return Record(id: id, name: name, url: url, started: started, state: state, total: total, received: received, profileID: profileID,
-                      transfer: transfer, resumeData: resumeData, handedOver: handedOver, interrupted: interrupted)
+                      transfer: transfer, resumeData: resumeData, handedOver: handedOver, interrupted: interrupted, number: number)
     }
 
     init(record: Record, store: WKWebsiteDataStore?) {
@@ -96,6 +102,7 @@ final class Download: Identifiable {
         resumeData = record.resumeData
         handedOver = record.handedOver ?? false
         interrupted = record.interrupted ?? false
+        number = record.number
         self.store = store
         transferState = record.transfer
         // The app's folders move when it's updated.

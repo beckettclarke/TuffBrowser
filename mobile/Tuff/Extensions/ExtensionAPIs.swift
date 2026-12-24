@@ -33,6 +33,10 @@ final class ExtensionAPIBridge: ExtensionAPISupport {
     @MainActor
     func extensionUnloaded(_ id: String) {
         ExtensionBadgeColors.shared.extensionUnloaded(id)
+        ExtensionNotifications.shared.extensionUnloaded(id)
+        ExtensionIdentity.shared.extensionUnloaded(id)
+        ExtensionTTS.shared.extensionUnloaded(id)
+        ExtensionPresence.shared.keepAwake(false, extensionID: id)
     }
 
     /// The tab at an index the shim gave (see `ExtensionEventHost.index`), or the showing one.
@@ -77,13 +81,19 @@ final class ExtensionAPIBridge: ExtensionAPISupport {
             if args["disposition"] as? String ?? "CURRENT_TAB" == "CURRENT_TAB", let tab = try? tab(args["tabIndex"]) { tab.load(url) } else { browser.showPage(url) }
             finish(nil)
 
+        case ("search", "get"):
+            let engine = browser.settings.searchEngine, marker = "TUFF_SEARCH_TERMS"
+            func template(_ url: URL?) -> Any { url?.absoluteString.replacingOccurrences(of: marker, with: "{searchTerms}") ?? NSNull() }
+            finish([["name": engine == .custom ? "Custom" : engine.label, "isDefault": true,
+                     "searchUrl": template(browser.settings.searchURL(for: marker)), "suggestUrl": template(engine.suggestURL(for: marker))]])
+
         case ("tabs", "extras"):
             var reply: [String: Any] = [:]
             let tabs = extensions.window.tabs
             if args["groups"] as? Bool ?? true { reply["groupIds"] = tabs.map { _ in -1 } }
             if args["containers"] as? Bool ?? true { reply["cookieStoreIds"] = tabs.map { _ in "firefox-default" } }
             if args["hidden"] as? Bool ?? true { reply["hidden"] = tabs.map { _ in false } }
-            if args["favIcons"] as? Bool == true { reply["favIconUrls"] = tabs.map { _ in NSNull() } }
+            if args["favIcons"] as? Bool == true { reply["favIconUrls"] = tabs.map { iconAddress(of: $0, for: context) ?? NSNull() as Any } }
             finish(reply)
         case ("tabs", "highlight"):
             let first = (args["tabs"] as? [Int])?.first ?? args["tabs"] as? Int
@@ -115,9 +125,49 @@ final class ExtensionAPIBridge: ExtensionAPISupport {
             let commands = context.webExtension.manifest["commands"] as? [String: [String: Any]] ?? [:]
             finish(commands.compactMapValues { $0["description"] as? String })
 
+        case ("downloads", _):
+            guard try ExtensionDownloads.shared.perform(method, args, context: context, finish: finish) else { throw APIError("Unsupported API call: downloads.\(method)") }
+
+        // Nothing manages an iPhone's extensions, so every policy is empty.
+        case ("storage.managed", "get"): finish(args["keys"] as? [String: Any] ?? [String: Any]())
+        case ("storage.managed", "getKeys"): finish([String]())
+        case ("storage.managed", "getBytesInUse"): finish(0)
+
+        case ("settings", "get"): finish(try ExtensionSettings.get(try Self.string(args["path"])))
+        case ("settings", "set"): try ExtensionSettings.change(try Self.string(args["path"]))
+        case ("settings", "clear"): finish(nil)
+        case ("fontSettings", "getFontList"): finish(ExtensionSettings.fontList())
+
+        case ("idle", "queryState"): finish(ExtensionPresence.shared.queryState())
+        case ("idle", "setDetectionInterval"): finish(nil)
+        case ("power", "requestKeepAwake"), ("power", "releaseKeepAwake"):
+            ExtensionPresence.shared.keepAwake(method == "requestKeepAwake", extensionID: id)
+            finish(nil)
+
+        case ("clipboard", "setImageData"):
+            guard let data = Data(base64Encoded: try Self.string(args["data"])), let image = UIImage(data: data) else { throw APIError("Tuff can’t read the image.") }
+            UIPasteboard.general.image = image
+            finish(nil)
+
+        // Items for tabs' and bookmarks' menus, which Tuff keeps count of on the Mac to show them there.
+        case ("menus", "registerItem"), ("menus", "noteTitle"), ("menus", "removeItem"), ("menus", "overrideContext"): finish(nil)
+
         default: throw APIError("Unsupported API call: \(namespace).\(method)")
         }
     }
+
+    /// A tab's icon as a `data:` address, for an extension that may know what the tab shows.
+    @MainActor
+    private func iconAddress(of tab: WebTab, for context: WKWebExtensionContext) -> String? {
+        guard let url = tab.url, context.currentPermissions.contains(.tabs) || context.hasAccess(to: url),
+              let icon = tab.favicons.icon(for: url) else { return nil }
+        if let known = iconAddresses.object(forKey: icon) { return known as String }
+        guard let data = icon.pngData() else { return nil }
+        let address = "data:image/png;base64," + data.base64EncodedString()
+        iconAddresses.setObject(address as NSString, forKey: icon)
+        return address
+    }
+    private let iconAddresses = NSCache<UIImage, NSString>()
 
     @MainActor
     private func removeData(_ types: [String: Any], _ args: [String: Any], _ finish: @escaping (Any?) -> Void) {
