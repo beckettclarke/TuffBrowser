@@ -2061,7 +2061,9 @@ enum ExtensionCompat {
                 const requested = details && Array.isArray(details.permissions) ? details.permissions : [];
                 const native = requested.filter((p) => nativePermissionNames.has(p));
                 const standard = requested.filter((p) => !nativePermissionNames.has(p));
-                const origins = details && Array.isArray(details.origins) ? details.origins : [];
+                // Chrome takes a port in these; WebKit's patterns have none, and cover every port (1Password asks for the page's own).
+                const origins = (details && Array.isArray(details.origins) ? details.origins : [])
+                  .map((origin) => typeof origin === 'string' ? origin.replace(/^([\\w*-]+:\\/\\/[^\\/:\\[]+):(?:\\d+|\\*)(?=\\/)/, '$1') : origin);
                 let answer = true;
                 if (standard.length || origins.length || !native.length) {
                   answer = !!(await original(Object.assign({}, details, { permissions: standard, origins })));

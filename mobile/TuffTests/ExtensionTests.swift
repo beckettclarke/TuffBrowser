@@ -240,6 +240,7 @@ final class ExtensionTests: XCTestCase {
             await chrome.windows.remove(made.id);
             return [made.tabs.length, made.type, after - before, focused.id === made.id, await gone === made.id, (await chrome.tabs.query({})).length - before]
             """, #"[1,"popup",1,true,true,0]"#)
+        try await check("return await chrome.permissions.contains({ origins: ['http://127.0.0.1:8080/*'] })", "false")
         // Not without its permission.
         try await check("return await chrome.downloads.search({})", "failed: This extension does not have the downloads permission.")
     }
