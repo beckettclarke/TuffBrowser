@@ -3,11 +3,15 @@ using Xunit;
 
 namespace Tuff.Tests;
 
-public class SettingsTests
+public sealed class SettingsTests : IDisposable
 {
-    private static string Folder(string? settings = null)
+    private readonly List<string> _folders = [];
+    public void Dispose() { foreach (var folder in _folders) Directory.Delete(folder, recursive: true); }
+
+    private string Folder(string? settings = null)
     {
         var folder = Directory.CreateTempSubdirectory("tuff-settings").FullName;
+        _folders.Add(folder);
         if (settings is not null) File.WriteAllText(Path.Combine(folder, "settings.json"), settings);
         return folder;
     }

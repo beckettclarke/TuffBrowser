@@ -46,11 +46,18 @@ First run on a real PC (Windows 11 x64, WebView2 159) on 23 December 2026.
 | Phase 0 test | So far |
 | --- | --- |
 | 1. Extensions | Dark Reader installs, and its popup acts on the page behind it. The others are untried |
-| 2. Swift core | **Passed** on x64: all 116 tests, and it builds. No fake Firefox account has synced on Windows |
+| 2. Swift core | **Passed** on x64: all 140 tests, the torrent engine's among them. No fake Firefox account has synced on Windows |
 | 3. Window | Cards, side by side and rounded pages draw right. Scrolling at 120 Hz, IME, drag and drop and touch are untried |
 | 4. Sites | YouTube plays. Google's sign-in page opens, but nobody has signed in. Widevine **and** PlayReady are both offered. The rest are untried |
 
-`MAC-DIFFERENCES.md` has the whole list of what differs from the Mac, and why.
+Phases 1 to 8 are built, without the phase 0 checks still open above. `MAC-DIFFERENCES.md` has the whole list of what differs from the
+Mac and why, what only a person can try, and what to check on the Mac. Before a public beta:
+
+- signing and the first release (both need the user);
+- those checks by hand, above all signing in to Google, a film on Netflix, and the 20 most used extensions;
+- phase 9: accessibility, touch, high contrast and several monitors haven't been gone through;
+- **the installer's size:** 119 MB, twice the target. Most of it is .NET, the Windows App SDK and Swift's Foundation (38 MB of ICU data
+  unpacked), all shipped with the app. Trimming .NET is the first thing to try. Speed and memory haven't been measured against Edge.
 
 ## Phase 0: four tests before committing
 

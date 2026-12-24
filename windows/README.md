@@ -26,7 +26,7 @@ from there; nothing is installed. Its data is in `%LOCALAPPDATA%\Tuff`.
 
 - `build.ps1 -SkipCore -Run` builds only the C# part.
 - `build.ps1 -Debug -Run` makes a Debug build. It keeps its data apart, in `%LOCALAPPDATA%\Tuff (Debug)`.
-- The first build fetches pdf.js and pdf-lib for the PDF viewer (`scripts/pdfjs.ps1`), so it needs the internet.
+- The first build fetches pdf.js and pdf-lib for the PDF viewer (`scripts/pdfjs.ps1`) and Mozilla's translator (`scripts/bergamot.ps1`), so it needs the internet.
 - `build.ps1 -Test` runs the tests.
 
 When something goes wrong, look in `%LOCALAPPDATA%\Tuff\Cache\tuff.log` (Settings → Advanced has a button for it).
@@ -44,7 +44,7 @@ repo's GitHub Releases once a day (Settings → About); a build that wasn't inst
 | --- | --- |
 | `Tuff.App` | The app: WinUI 3 and WebView2, all in C# with no XAML files, so it type-checks on a Mac too |
 | `Tuff.Model` | Tabs, spaces, session, settings, shortcuts. No Windows in it; `Tuff.Tests` runs anywhere |
-| `../core` | `tuff-core.exe`: the Mac app's Swift code for history, bookmarks, passwords, search and sync. The app starts it and talks JSON over its pipes |
+| `../core` | `tuff-core.exe`: the Mac app's Swift code for history, bookmarks, passwords, search, sync and torrents. The app starts it and talks JSON over its pipes |
 | `scripts` | `installer.ps1` packs the installer; `pages.py` and `icons.py` make files the app includes; `try.ps1` runs a Debug build with a debug script |
 
 On a Mac: `dotnet build -p:TypeCheck=true windows/Tuff.App` finds compile errors without Windows, `dotnet test windows/Tuff.Tests`
