@@ -437,23 +437,7 @@ final class ExtensionManager: ExtensionPackages {
     }
 
     /// What the manifest asks for, for the details page.
-    struct DeclaredAccess {
-        var permissions: [String] = []
-        var optionalPermissions: [String] = []
-        var hosts: [String] = []
-    }
-
-    func declaredAccess(for record: ExtensionRecord) -> DeclaredAccess {
-        guard let manifest = try? Self.readManifest(in: directory(for: record)) else { return DeclaredAccess() }
-        func strings(_ key: String) -> [String] { manifest[key] as? [String] ?? [] }
-        func isHost(_ text: String) -> Bool { text == "<all_urls>" || text.contains("://") }
-        var access = DeclaredAccess()
-        access.permissions = strings("permissions").filter { !isHost($0) }
-        access.optionalPermissions = strings("optional_permissions").filter { !isHost($0) }
-        var seen = Set<String>()
-        access.hosts = (strings("permissions").filter(isHost) + strings("host_permissions")).filter { seen.insert($0).inserted }
-        return access
-    }
+    func declaredAccess(for record: ExtensionRecord) -> DeclaredAccess { Self.declaredAccess(in: directory(for: record)) }
 
     /// Saves a choice from the details page and starts the extension over so it applies.
     func changeAccess(id: String, _ change: (inout ExtensionRecord) -> Void) {

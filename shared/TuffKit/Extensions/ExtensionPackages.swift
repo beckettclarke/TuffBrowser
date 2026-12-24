@@ -155,6 +155,32 @@ class ExtensionPackages: NSObject {
         context.hasAccessToPrivateData = record.allowIncognito == true
     }
 
+    /// What an extension's manifest asks for, in its own order.
+    struct DeclaredAccess {
+        var permissions: [String] = []
+        var optionalPermissions: [String] = []
+        var hosts: [String] = []
+    }
+
+    static func declaredAccess(in folder: URL) -> DeclaredAccess {
+        guard let manifest = try? readManifest(in: folder) else { return DeclaredAccess() }
+        func strings(_ key: String) -> [String] { (manifest[key] as? [Any] ?? []).compactMap { $0 as? String } }
+        func isHost(_ text: String) -> Bool { text == "<all_urls>" || text.contains("://") }
+        var access = DeclaredAccess(), seen = Set<String>()
+        access.permissions = strings("permissions").filter { !isHost($0) }
+        access.optionalPermissions = strings("optional_permissions").filter { !isHost($0) }
+        access.hosts = (strings("permissions").filter(isHost) + strings("host_permissions")).filter { seen.insert($0).inserted }
+        return access
+    }
+
+    /// What the user typed as a site to let an extension on, as a pattern. A bare host becomes "any page on it".
+    static func sitePattern(from text: String) -> String? {
+        let text = text.trimmed
+        guard !text.isEmpty else { return nil }
+        let full = text.contains("://") || text == "<all_urls>" ? text : "*://\(text)/*"
+        return (try? WKWebExtension.MatchPattern(string: full)) == nil ? nil : full
+    }
+
     /// Extracts the sorted named permissions and host patterns a manifest requests.
     static func manifestGrants(from manifest: [String: Any]) -> (permissions: [String], hosts: [String]) {
         func isHost(_ text: String) -> Bool { text == "<all_urls>" || text.contains("://") }
@@ -264,6 +290,10 @@ class ExtensionPackages: NSObject {
         for key in ["permissions", "host_permissions"] {
             wanted += (manifest[key] as? [Any] ?? []).compactMap { $0 as? String }
         }
+        #if os(iOS)
+        // There are no apps there for it to talk to.
+        wanted.removeAll { $0 == "nativeMessaging" }
+        #endif
         let scripts = (manifest["content_scripts"] as? [[String: Any]] ?? []).flatMap { $0["matches"] as? [String] ?? [] }
         let patterns = (wanted + scripts).filter { $0 == "<all_urls>" || $0.contains("://") }
 

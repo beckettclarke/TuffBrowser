@@ -161,13 +161,7 @@ struct ExtensionDetailPage: View {
         return text.trimmingCharacters(in: .whitespaces)
     }
 
-    private func pattern(_ text: String) -> String? {
-        let trimmed = text.trimmingCharacters(in: .whitespaces)
-        guard !trimmed.isEmpty else { return nil }
-        // A bare host or address becomes "any page on it".
-        let full = trimmed.contains("://") || trimmed == "<all_urls>" ? trimmed : "*://\(trimmed)/*"
-        return (try? WKWebExtension.MatchPattern(string: full)) == nil ? nil : full
-    }
+    private func pattern(_ text: String) -> String? { ExtensionManager.sitePattern(from: text) }
 
     private func addSite() {
         guard let site = pattern(newSite) else { return }
@@ -176,49 +170,6 @@ struct ExtensionDetailPage: View {
             var sites = $0.allowedSites ?? []
             if !sites.contains(site) { sites.append(site) }
             $0.allowedSites = sites
-        }
-    }
-}
-
-/// Plain-language names for manifest permissions (as chrome://extensions words them).
-enum ExtensionPermissionText {
-    static func info(_ name: String) -> (title: String, detail: String?, symbol: String?) {
-        switch name {
-        case "activeTab": ("Active tab", "Work on the page you click it on.", "rectangle.dashed")
-        case "tabs": ("Tabs", "See the addresses and titles of your open tabs.", "square.on.square")
-        case "history": ("History", "Read and change your browsing history.", "clock")
-        case "bookmarks": ("Bookmarks", "Read and change your bookmarks.", "star")
-        case "cookies": ("Cookies", "Read and change cookies.", "circle.hexagongrid")
-        case "storage", "unlimitedStorage": ("Storage", "Keep its own data.", "externaldrive")
-        case "downloads": ("Downloads", "Start, see and manage downloads.", "arrow.down.circle")
-        case "notifications": ("Notifications", "Show notifications.", "bell")
-        case "clipboardRead": ("Read the clipboard", nil, "doc.on.clipboard")
-        case "clipboardWrite": ("Write to the clipboard", nil, "doc.on.clipboard")
-        case "contextMenus", "menus": ("Context menus", "Add items to the right-click menu.", "contextualmenu.and.cursorarrow")
-        case "webRequest", "webRequestBlocking": ("Network requests", "See, and block or change, requests pages make.", "network")
-        case "declarativeNetRequest", "declarativeNetRequestWithHostAccess", "declarativeNetRequestFeedback":
-            ("Block content", "Block or change requests pages make.", "hand.raised")
-        case "webNavigation": ("Page navigation", "See pages as they load.", "arrow.triangle.turn.up.right.diamond")
-        case "scripting", "userScripts": ("Run scripts", "Add scripts to the pages it can access.", "curlybraces")
-        case "alarms": ("Alarms", "Wake itself up on a schedule.", "alarm")
-        case "idle": ("Idle state", "See when you are away.", "moon")
-        case "management": ("Manage extensions", "See and change other extensions.", "puzzlepiece.extension")
-        case "identity": ("Sign-in", "Sign you in to accounts.", "person.crop.circle")
-        case "nativeMessaging": ("Native apps", "Talk to apps on your Mac.", "app.connected.to.app.below.fill")
-        case "proxy": ("Proxy", "Change how Tuff connects.", "network.badge.shield.half.filled")
-        case "privacy": ("Privacy settings", "Change Tuff’s privacy settings.", "lock.shield")
-        case "contentSettings": ("Site settings", "Change per-site settings.", "gearshape")
-        case "sidePanel": ("Side panel", "Show a panel beside pages.", "sidebar.right")
-        case "offscreen": ("Background pages", "Run hidden pages.", "rectangle.dashed")
-        case "tts", "ttsEngine": ("Speech", "Read text aloud.", "speaker.wave.2")
-        case "topSites": ("Top sites", "See your most visited sites.", "chart.bar")
-        case "sessions": ("Recently closed", "See recently closed tabs.", "arrow.uturn.backward")
-        case "search": ("Search", "Search using your search engines.", "magnifyingglass")
-        case "tabGroups": ("Tab groups", "See and change tab groups.", "square.stack")
-        case "webAuthenticationProxy": ("Passkeys", "Handle passkey requests.", "key")
-        case "debugger": ("Debugger", "Inspect and control pages.", "ladybug")
-        case "geolocation": ("Location", "Know where you are.", "location")
-        default: (name, nil, "checkmark.shield")
         }
     }
 }
