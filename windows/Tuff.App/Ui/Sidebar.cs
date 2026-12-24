@@ -184,6 +184,7 @@ public sealed partial class Sidebar : Grid
     private double _swipe;
     private DateTime _swiped;
 
+    public void OpenPageMenu() => _url.OpenMenu();
     public IEnumerable<FrameworkElement> TopButtons => [_menu, _toggle, _back, _forward, _reload];
 
     private void ShowDownloads() => ((Icon)_downloads.Content).Brush = App.Downloads.IsBusy ? _theme.Accent() : _theme.Ink(0.7);
@@ -719,7 +720,7 @@ public sealed partial class UrlPill : PlainButton
     private readonly PlainButton _copy;
     private readonly Icon _warning;
     private readonly StackPanel _extensions = new() { Orientation = Orientation.Horizontal };
-    private readonly PlainButton _puzzle;
+    private readonly PlainButton _page;
     private string _shownExtensions = "";
 
     public UrlPill(MainWindow window)
@@ -729,9 +730,8 @@ public sealed partial class UrlPill : PlainButton
         _text = Views.Text("", 13.5, theme.Ink());
         _warning = new Icon("lock.open", 13, theme.Fixed(new(245, 143, 56)));
         _copy = Views.IconButton(theme, "link", "Copy Link", () => window.Run("copyLink"), 26, 14);
-        _puzzle = Views.IconButton(theme, "puzzlepiece.extension", "Extensions", () => { }, 26, 14);
-        _puzzle.Click += (_, _) => AppMenu.Extensions(window, new Menu(window), _puzzle).Show(_puzzle);
-        Content = Views.Columns("auto,*,auto,auto,auto", _warning.At(right: 6), _text.At(bottom: 1), _copy, _extensions, _puzzle);
+        _page = Views.IconButton(theme, "slider.horizontal.3", "Page Menu", OpenMenu, 26, 14);
+        Content = Views.Columns("auto,*,auto,auto,auto", _warning.At(right: 6), _text.At(bottom: 1), _copy, _extensions, _page);
         App.Extensions.Changed += ShowExtensions;
         window.Closed += (_, _) => App.Extensions.Changed -= ShowExtensions;
         Height = 36;
@@ -752,15 +752,17 @@ public sealed partial class UrlPill : PlainButton
         Views.Help(this, "Address");
     }
 
-    /// <summary>The buttons of the pinned ones, then the menu of all of them. In a store, the menu's button stands out.</summary>
+    /// <summary>In the sidebar it lines up with the address, which is hardly wider.</summary>
+    public void OpenMenu() => SiteMenu.Show(_window, ActualWidth < 480 ? this : _page);
+
+    /// <summary>The buttons of the pinned ones, then the page's menu, which has the others. In a store, the menu's button stands out.</summary>
     private void ShowExtensions()
     {
         var window = _window;
         var all = App.Extensions.All.Where(r => r.Enabled && (!window.Browser.IsPrivate || r.AllowIncognito == true)).ToList();
         var isOffered = ExtensionStores.Find(window.Browser.SelectedTab?.Url) is { } offered && App.Extensions.Find(offered.Id) is null;
-        _puzzle.Visibility = all.Count > 0 || isOffered ? Visibility.Visible : Visibility.Collapsed;
-        ((Icon)_puzzle.Content).Brush = isOffered ? window.Theme.Accent() : window.Theme.Ink(0.7);
-        Views.Help(_puzzle, isOffered ? "Add This Extension to Tuff" : "Extensions");
+        ((Icon)_page.Content).Brush = isOffered ? window.Theme.Accent() : window.Theme.Ink(0.7);
+        Views.Help(_page, isOffered ? "Add This Extension to Tuff" : "Page Menu");
         var pinned = all.Where(r => r.Pinned == true).ToList();
         var shown = string.Join(" ", pinned.Select(r => r.Id + r.Version));
         if (shown == _shownExtensions) return;

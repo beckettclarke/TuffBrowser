@@ -24,6 +24,7 @@ public static class Commands
         new("reopenTab", "Reopen Closed Tab", "File", "Ctrl+Shift+T", Symbol: "arrow.uturn.backward") { IsReserved = true },
         new("savePage", "Save Page As…", "File", "Ctrl+S", Symbol: "square.and.arrow.down"),
         new("import", "Import from Another Browser…", "File", "", Symbol: "square.and.arrow.down.on.square"),
+        new("share", "Share Page…", "File", "", Symbol: "square.and.arrow.up"),
         new("print", "Print…", "File", "Ctrl+P", Symbol: "printer"),
 
         new("find", "Find…", "Edit", "Ctrl+F", Symbol: "magnifyingglass"),
@@ -48,6 +49,10 @@ public static class Commands
         new("zoomOut", "Zoom Out", "View", "Ctrl+-", ["Ctrl+Subtract"], "minus.magnifyingglass"),
         new("fullScreen", "Full Screen", "View", "F11", Symbol: "arrow.up.left.and.arrow.down.right"),
         new("screenshot", "Take Screenshot…", "View", "Ctrl+Shift+S", Symbol: "camera"),
+        new("screenshotArea", "Screenshot of an Area…", "View", "", Symbol: "crop"),
+        new("screenshotVisible", "Screenshot of the Visible Page", "View", "", Symbol: "camera"),
+        new("translate", "Translate with Google", "View", "", Symbol: "translate"),
+        new("zap", "Hide an Element on This Site…", "View", "", Symbol: "dot.circle.and.pointer.arrow"),
         new("pictureInPicture", "Picture in Picture", "View", "", Symbol: "pip"),
         new("reader", "Reader Mode", "View", "Alt+Shift+R", Symbol: "doc.plaintext"),
         new("devTools", "Developer Tools", "View", "Ctrl+Shift+I", ["F12"], "hammer"),

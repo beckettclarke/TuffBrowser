@@ -11,7 +11,7 @@ namespace Tuff;
 /// <summary>Ad and tracker blocking: uBlock Origin Lite, whose scriptlets and hiding rules the Mac app uses too. It's fetched from
 /// its own releases as it is, added to every profile, and told what Tuff's settings say through a page of its own.
 /// Chromium blocks the requests itself, so nothing here runs for each one.</summary>
-public sealed class Blocker
+public sealed partial class Blocker
 {
     private const string Latest = "https://api.github.com/repos/uBlockOrigin/uBOL-home/releases/latest";
     private static readonly TimeSpan s_refresh = TimeSpan.FromHours(12);
@@ -173,8 +173,16 @@ public sealed class Blocker
             ["allowed"] = new JsonArray([.. privacy.AdBlockAllowlist.Order().Select(h => (JsonNode)h)]),
             ["lists"] = new JsonArray([.. Regions.Where(r => privacy.RegionalFilterLists.Contains(r.Id)).Select(r => (JsonNode)r.List), .. App.Settings.Current.Mods.HideCookieBanners ? [(JsonNode)"annoyances-cookies"] : Array.Empty<JsonNode>()]),
             ["mine"] = MyRules,
+            // Rules that hide an element are told apart too: from the text, the blocker only takes them where extensions may run
+            // scripts of the user's, which WebView2 has no switch for.
+            ["hidden"] = new JsonArray([.. MyRules.Split('\n').Select(line => HidingRule().Match(line.Trim())).Where(m => m.Success).DistinctBy(m => m.Value)
+                .GroupBy(m => m.Groups[1].Value).Select(site => (JsonNode)new JsonArray(site.Key, new JsonArray([.. site.Select(m => (JsonNode)m.Groups[2].Value)])))]),
         }.ToJsonString();
     }
+
+    /// <summary>site##selector, with a selector of CSS's own.</summary>
+    [System.Text.RegularExpressions.GeneratedRegex(@"^([a-z0-9-]+(?:\.[a-z0-9-]+)+)##(?![+^])((?!.*:(?:has-text|upward|xpath|style|remove|matches-|min-text|others|watch-attr)).+)$")]
+    private static partial System.Text.RegularExpressions.Regex HidingRule();
 
     private static string RulesFile => Path.Combine(Paths.Data, "my-filters.txt");
     /// <summary>The user's own rules (Settings → Privacy).</summary>
@@ -208,6 +216,12 @@ public sealed class Blocker
                 if (lists.length !== now.length || lists.some(id => !now.includes(id))) await say({ what: 'applyRulesets', enabledRulesets: lists });
                 const mine = await say({ what: 'getSandboxFilters' }) ?? '';
                 if (mine !== want.mine) await say({ what: 'setSandboxFilters', text: want.mine });
+                const before = new Map(await say({ what: 'getAllCustomFilters' }) ?? []), hidden = new Map(want.hidden);
+                for (const [hostname, selectors] of before) {
+                    const gone = selectors.filter(s => !hidden.get(hostname)?.includes(s));
+                    if (gone.length) await say({ what: 'removeCustomFilters', hostname, selectors: gone });
+                }
+                if (hidden.size) await say({ what: 'addManyCustomFilters', entries: want.hidden });
                 const modes = await say({ what: 'getFilteringModeDetails' });
                 return { lists: await say({ what: 'getEnabledRulesets' }), broad: await say({ what: 'hasBroadHostPermissions' }), modes };
             })({{Wanted()}})

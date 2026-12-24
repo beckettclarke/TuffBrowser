@@ -3,6 +3,7 @@ using System.Text.Json;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media.Imaging;
 using Tuff.Model;
+using Windows.Foundation;
 
 #if DEBUG
 namespace Tuff;
@@ -23,6 +24,9 @@ namespace Tuff;
 ///   set &lt;json&gt;        changes settings, as an export has them
 ///   snap &lt;file&gt;       a picture of the window as it is on the screen
 ///   frames &lt;file&gt;     eight pictures as fast as they can be taken, of what's moving
+///   pagemenu          the one behind the button in the address
+///   click &lt;name&gt;      a button, by its tooltip
+///   shotarea x,y,w,h  a screenshot of that part
 ///   addspace          a new space, without its card
 ///   folder &lt;n&gt; open|color &lt;name&gt;|icon &lt;symbol&gt;|pick  the space's folder
 ///   settings &lt;section&gt; opens it in settings; snapsettings &lt;file&gt; takes a picture of that window
@@ -95,6 +99,15 @@ public static partial class DebugScript
                 for (var i = 0; i < 8; i++) { await Task.Delay(15); taken.Add(Draw(window.Handle, wide, tall)); }
                 for (var i = 0; i < 8; i++) await Save(taken[i], wide, tall, Path.ChangeExtension(rest, $".{i}.png"));
                 break;
+            case "pagemenu": window.OpenPageMenu(); break;
+            case "click":
+                // The first button whose name for screen readers starts so.
+                static IEnumerable<Button> Buttons(Microsoft.UI.Xaml.DependencyObject of) => Enumerable.Range(0, Microsoft.UI.Xaml.Media.VisualTreeHelper.GetChildrenCount(of))
+                    .Select(i => Microsoft.UI.Xaml.Media.VisualTreeHelper.GetChild(of, i)).SelectMany(child => child is Button b ? Buttons(child).Prepend(b) : Buttons(child));
+                var button = Buttons(window.Content).LastOrDefault(b => Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(b).StartsWith(rest, StringComparison.Ordinal));
+                if (button is null) Say("no such button"); else ((Microsoft.UI.Xaml.Automation.Provider.IInvokeProvider)new Microsoft.UI.Xaml.Automation.Peers.ButtonAutomationPeer(button)).Invoke();
+                break;
+            case "shotarea": if (window.SelectedPage is { } shown) { var n = rest.Split(',').Select(double.Parse).ToArray(); await Screenshots.Take(shown, new Rect(n[0], n[1], n[2], n[3]), new Size(shown.Card.ActualWidth, shown.Card.ActualHeight)); } break;
             case "addspace": browser.AddSpace(); break;
             case "folder":
                 var words = rest.Split(' ');

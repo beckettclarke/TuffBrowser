@@ -9,6 +9,7 @@ $arch = if ([System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture 
 if (-not $Keep) { Remove-Item $Data -Recurse -Force -ErrorAction SilentlyContinue }
 New-Item -ItemType Directory -Force $Data | Out-Null
 $log = Join-Path $Data "script.log"
+Set-Content $log ""  # The last run's says it's done.
 $env:TUFF_DATA_DIR = $Data; $env:TUFF_DEBUG_SCRIPT = $Script; $env:TUFF_DEBUG_LOG = $log
 $dist = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot "..\dist\Debug-$arch"))
 $app = Start-Process "$dist\Tuff.exe" -PassThru

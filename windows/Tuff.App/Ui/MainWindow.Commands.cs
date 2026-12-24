@@ -72,7 +72,17 @@ public sealed partial class MainWindow
                 var isFull = AppWindow.Presenter.Kind == AppWindowPresenterKind.FullScreen;
                 AppWindow.SetPresenter(isFull ? AppWindowPresenterKind.Overlapped : AppWindowPresenterKind.FullScreen);
                 break;
-            case "screenshot": await Screenshot(); break;
+            case "screenshot": case "screenshotVisible": if (page?.Core is not null) await Screenshots.Take(page, isWhole: id == "screenshot"); break;
+            case "screenshotArea": if (page?.Core is not null) Screenshots.PickArea(page); break;
+            case "translate":
+                // Google opens the page itself and shows it translated. The Mac's own way is Apple's translator.
+                if (Addresses.IsWebPage(tab?.Url)) browser.NewTab($"https://translate.google.com/translate?sl=auto&tl={System.Globalization.CultureInfo.CurrentUICulture.TwoLetterISOLanguageName}&u={Uri.EscapeDataString(tab!.Url!)}", opener: tab);
+                break;
+            case "zap": if (page is not null && Addresses.IsWebPage(tab?.Url)) await Zapper.Start(page); break;
+            case "share":
+                try { if (Addresses.IsWebPage(tab?.Url)) Sharing.Show(this, tab!); }
+                catch (Exception e) { Log.Write($"Sharing: {e}"); Toast("exclamationmark.triangle", "Windows’ share window didn’t open"); }
+                break;
             case "pictureInPicture": await Float(); break;
             case "devTools": if (App.Settings.Current.Advanced.WebInspector) page?.Core?.OpenDevToolsWindow(); break;
 
@@ -158,21 +168,6 @@ public sealed partial class MainWindow
         Browser.ArchivedTabs.RemoveAll(t => t.ProfileId?.ToString() == profile);
         Browser.Edited();
         return true;
-    }
-
-    /// <summary>Saves the whole page as a picture, past the edge of the window too.</summary>
-    private async Task Screenshot()
-    {
-        if (SelectedPage is not { Core: not null } page) return;
-        if (await page.Devtools("Page.captureScreenshot", """{"format":"png","captureBeyondViewport":true}""") is not { } answer || JsonNode.Parse(answer)?["data"]?.GetValue<string>() is not { } data)
-        {
-            Toast("exclamationmark.triangle", "This page can’t be captured");
-            return;
-        }
-        var name = string.Concat($"{page.Tab.DisplayTitle} {DateTime.Now:yyyy-MM-dd HH.mm}".Split(Path.GetInvalidFileNameChars()));
-        var file = Downloads.Free(Path.Combine(Downloads.Folder, (name.Length > 100 ? name[..100] : name) + ".png"));
-        await File.WriteAllBytesAsync(file, Convert.FromBase64String(data));
-        Toast("camera", "Screenshot saved", "Show", () => Downloads.Reveal(file));
     }
 
     private async Task Float()

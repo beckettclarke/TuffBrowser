@@ -247,6 +247,7 @@ public sealed partial class MainWindow : Window
         InputNonClientPointerSource.GetForWindowId(AppWindow.Id).SetRegionRects(NonClientRegionKind.Passthrough, [.. rects]);
     });
 
+    public void OpenPageMenu() => _sidebar.OpenPageMenu();
     public void DragAreaChanged() => PlaceDragArea();
 
     private void Place()
