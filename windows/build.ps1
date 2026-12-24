@@ -38,10 +38,16 @@ $env:TUFF_PUBLIC_SUFFIXES = Join-Path $root "shared\Resources\public_suffix_list
 
 if ($Test) {
     Need swift "Swift"; Need dotnet "The .NET SDK"
-    if (Test-Path (Join-Path $root "core\Tests\CoreTests\SyncTests.swift") -PathType Leaf) {
-        if ((Get-Item (Join-Path $root "core\Tests\CoreTests\SyncTests.swift")).Length -lt 200 -and -not (Get-Item (Join-Path $root "core\Tests\CoreTests\SyncTests.swift")).LinkType) {
-            throw "The core's tests are links to the Mac's. Turn on Developer Mode, then: git config core.symlinks true; git checkout -- core/Tests"
-        }
+    # The core's tests are links to the Mac's, and get the same treatment as the folders above. Made anew each time: Git puts
+    # a new file in place of one it updates, which would leave a hard link on the old one.
+    foreach ($entry in git -C $root ls-files -s core/Tests | Where-Object { $_ -match "^120000" }) {
+        $name = ($entry -split "`t")[1]
+        $path = Join-Path $root $name
+        if ((Test-Path $path) -and (Get-Item $path).LinkType -eq "SymbolicLink") { continue }
+        $target = Join-Path (Split-Path $path) (git -C $root cat-file blob ($entry -split " ")[1])
+        Remove-Item $path -Force -ErrorAction SilentlyContinue
+        New-Item -ItemType HardLink -Path $path -Target ([IO.Path]::GetFullPath($target)) | Out-Null
+        git -C $root update-index --skip-worktree $name
     }
     swift test @swift; Check "The core's tests"
     dotnet test (Join-Path $PSScriptRoot "Tuff.Tests"); Check "The app's tests"
