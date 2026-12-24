@@ -74,7 +74,7 @@ public static partial class DebugScript
                 for (var i = 0; i < 300; i++)
                 {
                     await Task.Delay(100);
-                    if (browser.SelectedTab is { IsLoading: false, Page: Page { Core: not null } } && i > 3) break;
+                    if (browser.SelectedTab is { IsLoading: false, Page: Page { Ready.IsCompleted: true } } && i > 3) break;
                 }
                 Say($"loaded in {clock.ElapsedMilliseconds} ms {browser.SelectedTab?.Url} “{browser.SelectedTab?.Title}”{(window.SelectedPage?.Failed is { } failed ? " FAILED " + failed : "")}");
                 break;
