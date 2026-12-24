@@ -105,6 +105,7 @@ public sealed partial class App : Application, IXamlMetadataProvider
         }
         var window = new MainWindow(browser);
         window.Activate();
+        if (browser.AllTabs.All(t => t.IsBlank)) window.Run("newTab");
         return window;
     }
 
