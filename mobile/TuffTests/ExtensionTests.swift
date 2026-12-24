@@ -74,6 +74,14 @@ final class ExtensionTests: XCTestCase {
         XCTAssertEqual(background["scripts"] as? [String], ["lib/b.js"])
     }
 
+    func testWorkersWaitForTheirChunks() {
+        XCTAssertEqual(ExtensionCompat.waitingForChunks("i.f.i=(t,r)=>{e[t]||importScripts(i.p+i.u(t))};var t=1"),
+                       "i.f.i=(t,r)=>{e[t]||r.push(importScripts(i.p+i.u(t)))};var t=1")
+        XCTAssertEqual(ExtensionCompat.waitingForChunks("i.f.i=(t)=>{e[t]||importScripts(i.p+i.u(t))};"),
+                       "i.f.i=(t, __tuffPromises)=>{e[t]||__tuffPromises.push(importScripts(i.p+i.u(t)))};")
+        XCTAssertNil(ExtensionCompat.waitingForChunks("importScripts('a.js'); function f(a) { importScripts(a) }"))
+    }
+
     // MARK: Running
 
     func testRunsAnExtension() async throws {

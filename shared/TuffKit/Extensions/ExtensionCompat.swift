@@ -378,6 +378,9 @@ enum ExtensionCompat {
         let source = workerPageScript.replacingOccurrences(of: "__LOADED__", with: loaded ?? "[]")
             .replacingOccurrences(of: "__FOLDER__", with: folder.isEmpty ? "/" : "/\(folder.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? "")/")
         guard (try? source.write(to: root.appendingPathComponent(workerPageName), atomically: true, encoding: .utf8)) != nil else { return false }
+        if background["type"] as? String != "module", let text = try? String(contentsOf: file, encoding: .utf8), let changed = Self.waitingForChunks(text) {
+            guard (try? changed.write(to: file, atomically: true, encoding: .utf8)) != nil else { return false }
+        }
         background["service_worker"] = nil
         background["preferred_environment"] = nil
         background["scripts"] = [workerPageName] + imports + [path]
@@ -406,6 +409,35 @@ enum ExtensionCompat {
         return found
     }
 
+    /// webpack splits big workers up, and has them load the rest with `importScripts`, under names it puts together as it
+    /// runs: `f.i = (id, promises) => { loaded[id] || importScripts(p + u(id)) }`. It waits for `promises`, which is how the
+    /// same code loads chunks in a page, and what `importScripts` in `workerPageScript` returns is one. Nil if it does no such thing.
+    static func waitingForChunks(_ source: String) -> String? {
+        let handler = #/\.f\.\w+\s*=\s*(?:function\s*)?\(\s*(\w+)\s*(?:,\s*(\w+)\s*)?\)\s*(?:=>\s*)?\{[^{}]{0,200}(?:\{[^{}]{0,200}){0,2}$/#
+        var edits: [(at: String.Index, text: String)] = [], from = source.startIndex
+        while let call = source.range(of: "importScripts(", range: from..<source.endIndex) {
+            from = call.upperBound
+            let start = source.index(call.lowerBound, offsetBy: -600, limitedBy: source.startIndex) ?? source.startIndex
+            guard let match = source[start..<call.lowerBound].firstMatch(of: handler) else { continue }
+            var depth = 1, end = call.upperBound
+            while end < source.endIndex, depth > 0 {
+                if source[end] == "(" { depth += 1 } else if source[end] == ")" { depth -= 1 }
+                end = source.index(after: end)
+            }
+            guard depth == 0 else { continue }
+            let promises = match.2.map(String.init) ?? "__tuffPromises"
+            if match.2 == nil { edits.append((match.1.endIndex, ", " + promises)) }
+            edits += [(call.lowerBound, "\(promises).push("), (end, ")")]
+        }
+        guard !edits.isEmpty else { return nil }
+        var changed = "", done = source.startIndex
+        for edit in edits {
+            changed += source[done..<edit.at] + edit.text
+            done = edit.at
+        }
+        return changed + source[done...]
+    }
+
     private static let workerPageName = "__tuff_worker_page.js"
     private static let workerPageScript = """
     // Added by Tuff: what a service worker has and a background page doesn't.
@@ -413,18 +445,26 @@ enum ExtensionCompat {
       const folder = new URL('__FOLDER__', location.origin === 'null' ? location.href : location.origin);
       const loaded = new Set(__LOADED__.map((path) => new URL('/' + path, folder).href));
       const add = (name, value) => { if (!(name in self)) Object.defineProperty(self, name, { value, configurable: true, writable: true }); };
-      add('importScripts', (...files) => {
-        for (const file of files) {
-          const url = new URL(file, folder).href;
-          if (loaded.has(url)) continue;
-          loaded.add(url);
-          // Late, but better than never: only names put together as it runs come here.
-          const script = document.createElement('script');
-          script.src = url;
-          script.async = false;
-          document.head.append(script);
-        }
+      const insert = (url) => new Promise((resolve, reject) => {
+        const script = document.createElement('script');
+        script.src = url;
+        script.async = false;
+        script.onload = () => resolve();
+        script.onerror = () => reject(new Error('Failed to load ' + url));
+        (document.head || document.documentElement).append(script);
       });
+      const loading = new Map();
+      // Late, but better than never: only names put together as the worker runs come here. webpack waits for the promise.
+      add('importScripts', (...files) => Promise.all(files.map((file) => {
+        const url = new URL(file, folder).href;
+        if (loaded.has(url)) return undefined;
+        if (!loading.has(url)) {
+          // webpack goes by the address of the worker, which is now the page's.
+          const beside = new URL(url.slice(location.origin.length + 1), folder).href;
+          loading.set(url, insert(url).catch((error) => beside !== url ? insert(beside) : Promise.reject(error)));
+        }
+        return loading.get(url);
+      })));
       add('skipWaiting', () => Promise.resolve());
       add('clients', {
         claim: () => Promise.resolve(),
@@ -1146,6 +1186,10 @@ enum ExtensionCompat {
             OPENBSD: 'openbsd', FUCHSIA: 'fuchsia' }),
           PlatformArch: enumOf({ ARM: 'arm', ARM64: 'arm64', X86_32: 'x86-32', X86_64: 'x86-64',
             MIPS: 'mips', MIPS64: 'mips64' }),
+        },
+        scripting: {
+          ExecutionWorld: enumOf({ ISOLATED: 'ISOLATED', MAIN: 'MAIN' }),
+          StyleOrigin: enumOf({ AUTHOR: 'AUTHOR', USER: 'USER' }),
         },
         tabs: {
           TabStatus: enumOf({ UNLOADED: 'unloaded', LOADING: 'loading', COMPLETE: 'complete' }),
