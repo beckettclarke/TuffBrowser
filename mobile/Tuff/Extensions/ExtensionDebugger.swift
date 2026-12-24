@@ -1110,9 +1110,9 @@ final class ExtensionDebugger {
         let size = CGSize(width: (area.width * scale).rounded(), height: (area.height * scale).rounded())
         let image: UIImage
         if shown.insetBy(dx: -2, dy: -2).contains(area) || params["captureBeyondViewport"] as? Bool != true && area.intersects(shown) {
-            let configuration = WKSnapshotConfiguration(), insets = view.scrollView.adjustedContentInset
+            let configuration = WKSnapshotConfiguration(), page = await ExtensionTab.pageArea(of: view).area, origin = page.isNull ? .zero : page.origin
             let points = view.scrollView.zoomScale * view.pageZoom
-            configuration.rect = CGRect(x: insets.left + (area.minX - shown.minX) * points, y: insets.top + (area.minY - shown.minY) * points, width: area.width * points, height: area.height * points)
+            configuration.rect = CGRect(x: origin.x + (area.minX - shown.minX) * points, y: origin.y + (area.minY - shown.minY) * points, width: area.width * points, height: area.height * points)
             let taken = try await view.takeSnapshot(configuration: configuration)
             image = UIGraphicsImageRenderer(size: size, format: format).image { context in
                 UIColor.white.setFill()

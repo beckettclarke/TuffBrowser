@@ -521,6 +521,22 @@ final class ExtensionTests: XCTestCase {
         try await wait { self.browser.selectedTab?.loadedWebView.map { !$0.isLoading && $0.title == "Page" } == true }
         let shot = try await run("const tab = (await chrome.tabs.query({})).find((t) => t.url.endsWith('/one')); return (await chrome.tabs.captureTab(tab.id, { format: 'jpeg' })).slice(0, 22)")
         XCTAssertEqual(shot, "data:image/jpeg;base64")
+        // Under Tuff's bars or not, a picture is of the page as it measures itself: where something is in one, it is in the page.
+        let view = try XCTUnwrap(browser.selectedTab?.loadedWebView)
+        view.obscuredContentInsets = UIEdgeInsets(top: 0, left: 0, bottom: 90, right: 0)
+        try await wait { (try await view.evaluateJavaScript("innerHeight") as? Int ?? 0) <= Int(view.bounds.height) - 90 }
+        _ = try await view.evaluateJavaScript("document.body.insertAdjacentHTML('beforeend', '<div style=\"position: absolute; left: 50px; top: 500px; width: 40px; height: 40px; background: #f00\"></div><p style=\"position: absolute; top: 3000px\">End</p>'); scrollTo(0, 200)")
+        try await Task.sleep(for: .milliseconds(500))
+        let width = try await view.evaluateJavaScript("innerWidth") as? Double ?? 0, height = try await view.evaluateJavaScript("innerHeight") as? Double ?? 0
+        for call in ["captureVisibleTab({ format: 'png' })", "captureTab((await chrome.tabs.query({ active: true }))[0].id)"] {
+            let seen = try await run("""
+                const image = await createImageBitmap(await (await fetch(await chrome.tabs.\(call))).blob()), canvas = new OffscreenCanvas(image.width, image.height), context = canvas.getContext('2d');
+                context.drawImage(image, 0, 0);
+                const at = (x, y) => { const [r, g] = context.getImageData(x * image.width / \(width), y * image.height / \(height), 1, 1).data; return r > 200 && g < 80; };
+                return [at(52, 302), at(88, 338), at(52, 296), at(52, 344)].join();
+                """)
+            XCTAssertEqual(seen, "true,true,false,false", call)
+        }
     }
 
     func testGroupsTabs() async throws {

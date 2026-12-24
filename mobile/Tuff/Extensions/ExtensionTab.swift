@@ -118,9 +118,38 @@ final class ExtensionTab: NSObject, WKWebExtensionTab {
     func takeSnapshot(using configuration: WKSnapshotConfiguration, for context: WKWebExtensionContext,
                       completionHandler: @escaping (UIImage?, (any Error)?) -> Void) {
         guard let view = tab?.loadedWebView else { return completionHandler(nil, nil) }
-        // WebKit asks for an empty rectangle and means all of the page, which is a null one.
-        if configuration.rect == .zero { configuration.rect = .null }
-        view.takeSnapshot(with: configuration) { completionHandler($0, $1) }
+        Task {
+            // WebKit asks for an empty rectangle and means all of the page.
+            if configuration.rect.isEmpty { configuration.rect = await Self.pageArea(of: view).area }
+            view.takeSnapshot(with: configuration) { completionHandler($0, $1) }
+        }
+    }
+
+    /// Where in its view the page is as it knows itself (`innerWidth` × `innerHeight`), and how far down it is. The view goes on
+    /// under Tuff's bars: a picture of all of it is taller than the page says, and extensions that work out where to click from
+    /// one would click elsewhere.
+    static func pageArea(of view: WKWebView) async -> (area: CGRect, scroll: CGPoint) {
+        let covered = view.obscuredContentInsets, safe = view.scrollView.adjustedContentInset, whole = view.bounds
+        let insets = UIEdgeInsets(top: max(safe.top, covered.top), left: max(safe.left, covered.left), bottom: max(safe.bottom, covered.bottom), right: max(safe.right, covered.right))
+        let found: [NSNumber]? = await withCheckedContinuation { continuation in
+            var waiting: CheckedContinuation<[NSNumber]?, Never>? = continuation
+            func answer(_ value: [NSNumber]?) { waiting?.resume(returning: value); waiting = nil }
+            view.evaluateJavaScript("[innerWidth, innerHeight, scrollX, scrollY]", in: nil, in: WebEngine.scriptWorld) { answer(try? $0.get() as? [NSNumber]) }
+            // A page with a dialog open says nothing.
+            Task {
+                try? await Task.sleep(for: .seconds(1))
+                answer(nil)
+            }
+        }
+        guard let page = found?.map({ CGFloat($0.doubleValue) }), page.count == 4, page[0] > 0, page[1] > 0 else {
+            return (whole.inset(by: insets), .zero)
+        }
+        // The insets WebKit goes by aren't always the scroll view's: how far each says it's scrolled tells.
+        let zoom = view.pageZoom * view.scrollView.zoomScale, offset = view.scrollView.contentOffset
+        let scroll = CGPoint(x: page[2] * zoom, y: page[3] * zoom)
+        let origin = CGPoint(x: min(max(scroll.x - offset.x, 0), insets.left), y: min(max(scroll.y - offset.y, 0), insets.top))
+        let area = CGRect(origin: origin, size: CGSize(width: page[0] * zoom, height: page[1] * zoom)).intersection(whole)
+        return (area.isEmpty ? .null : area, scroll)
     }
 
     func isReaderModeActive(for context: WKWebExtensionContext) -> Bool { tab?.reader != nil }
