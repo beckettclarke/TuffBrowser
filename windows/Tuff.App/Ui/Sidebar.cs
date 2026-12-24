@@ -35,7 +35,7 @@ public sealed partial class Sidebar : Grid
         (_window, _browser, _theme) = (window, window.Browser, window.Theme);
         Padding = new Thickness(8, 0, 8, 6);
         Background = Theme.Clear;
-        foreach (var height in new[] { "40", "auto", "auto", "auto", "*", "36" })
+        foreach (var height in new[] { "40", "auto", "auto", "auto", "*", "auto", "36" })
             RowDefinitions.Add(new RowDefinition { Height = height switch { "auto" => GridLength.Auto, "*" => new GridLength(1, GridUnitType.Star), _ => new GridLength(double.Parse(height)) } });
 
         _menu = Views.IconButton(_theme, "line.3.horizontal", "Menu", () => { });
@@ -71,8 +71,11 @@ public sealed partial class Sidebar : Grid
         add.Click += (_, _) => new Menu(window).Command("newTab").Command("newFolder").Command("newSpace").Line().Command("newWindow").Command("newIncognito").Show(add);
         var bottom = Views.Columns("auto,*,auto", _downloads, _spaces, add);
         bottom.VerticalAlignment = VerticalAlignment.Bottom;
-        SetRow(bottom, 5);
+        SetRow(bottom, 6);
         Children.Add(bottom);
+        Media = new MediaCard(window);
+        Media.Resized += PlaceMedia;
+        Children.Add(Media);
 
         PointerWheelChanged += (_, e) =>
         {
@@ -276,6 +279,7 @@ public sealed partial class Sidebar : Grid
 
     private Space? _shown;
 
+    public MediaCard Media { get; }
     public void OpenPageMenu() => _url.OpenMenu();
     public IEnumerable<FrameworkElement> TopButtons => [_menu, _toggle, _back, _forward, _reload];
 
@@ -284,8 +288,19 @@ public sealed partial class Sidebar : Grid
 
     // Drawing
 
+    /// <summary>The media card is under the list, or as glass over the end of it, which then scrolls past it.</summary>
+    private void PlaceMedia()
+    {
+        var isGlass = App.Settings.Current.Mods.MediaPlayerGlass;
+        SetRow(Media, isGlass ? 4 : 5);
+        var room = isGlass && Media.Visibility == Visibility.Visible ? Media.ActualHeight + 8 : 0;
+        if (_list.Margin.Bottom != room) _list.Margin = new Thickness(0, 0, 0, room);
+    }
+
     public void Refresh()
     {
+        Media.Refresh();
+        PlaceMedia();
         var space = _browser.CurrentSpace;
         TurnTo(space);
         (_spaceIcon.Symbol, _spaceName.Text) = (_browser.IsPrivate ? "eyeglasses" : space.Icon, _browser.IsPrivate ? "Incognito" : space.Name);

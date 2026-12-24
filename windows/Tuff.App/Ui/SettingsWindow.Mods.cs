@@ -17,6 +17,7 @@ public sealed partial class SettingsWindow
         new("cookies", "Hide Cookie Banners", "hand.raised", "Hide cookie-consent pop-ups using uBO’s cookie notices filter list.", s => s.Mods.HideCookieBanners, (s, on) => s.Mods.HideCookieBanners = on),
         new("sites", "Per-Site Mods", "paintbrush", "Inject custom CSS or JavaScript on specific sites, or zap page elements."),
         new("links", "Link Routing", "arrow.triangle.branch", "Route links from other apps or matching hosts into a specific space."),
+        new("media", "Media Player", "music.note", "A card in the sidebar with the song, the artist and the cover.", s => s.Mods.MediaPlayer, (s, on) => s.Mods.MediaPlayer = on),
     ];
 
     private void Mods()
@@ -66,6 +67,16 @@ public sealed partial class SettingsWindow
                 Group(null, Enabled(redraws: true));
                 Footer("Bangs go straight to the site, without a stop at DuckDuckGo. Tuff downloads DuckDuckGo’s list of bangs once a week. Press Backspace at the start of the bar to take a bang back out.");
                 if (Now.Mods.Bangs) BangRows();
+                break;
+            case "media":
+                Group(null, Enabled());
+                Footer("Shows what’s playing in another tab at the bottom of the sidebar. Hover it for play / pause, previous / next and mute; click it to go to the tab.");
+                Group("Options",
+                    Told("Show music on its own tab", "Keep the card while you’re on Spotify or another music site. Never for a video you’re watching.", Now.Mods.MediaPlayerOnItsTab, on => Change(s => s.Mods.MediaPlayerOnItsTab = on)),
+                    Told("Album colours", "Colour the card with a soft blend of the cover’s main colours.", Now.Mods.MediaPlayerTint, on => Change(s => s.Mods.MediaPlayerTint = on)),
+                    Told("Glass", "Float the card over your tabs as frosted glass, so they show through it as you scroll.", Now.Mods.MediaPlayerGlass, on => Change(s => s.Mods.MediaPlayerGlass = on)),
+                    Told("Visualizer", "Three bars that bounce while it plays.", Now.Mods.MediaPlayerVisualizer, on => Change(s => s.Mods.MediaPlayerVisualizer = on)),
+                    Told("Progress line", "How far through the song it is, along the bottom.", Now.Mods.MediaPlayerProgress, on => Change(s => s.Mods.MediaPlayerProgress = on)));
                 break;
             case "tracking":
                 Group(null, Enabled());

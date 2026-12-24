@@ -63,7 +63,8 @@ public sealed class Page
             Listen(core);
             var made = clock.ElapsedMilliseconds;
             if (IsInternal) InternalView.Attach(this, core);
-            else await Task.WhenAll(core.AddScriptToExecuteOnDocumentCreatedAsync(PageScripts.Keys).AsTask(), core.AddScriptToExecuteOnDocumentCreatedAsync(PageScripts.Capture).AsTask(), core.AddScriptToExecuteOnDocumentCreatedAsync(PageScripts.Paint).AsTask(), SetAutoplay());
+            else await Task.WhenAll(core.AddScriptToExecuteOnDocumentCreatedAsync(PageScripts.Keys).AsTask(), core.AddScriptToExecuteOnDocumentCreatedAsync(PageScripts.Capture).AsTask(), core.AddScriptToExecuteOnDocumentCreatedAsync(PageScripts.Paint).AsTask(),
+                App.Settings.Current.Mods.MediaPlayer ? core.AddScriptToExecuteOnDocumentCreatedAsync(NowPlaying.Hook).AsTask() : Task.CompletedTask, SetAutoplay());
             if (!IsInternal) await Task.WhenAll(App.Blocker.Prepare(this), App.Shield.Prepare(this), App.Extensions.Prepare(this));
             if (_closed) return;
             core.IsMuted = Tab.IsMuted;
@@ -186,7 +187,7 @@ public sealed class Page
         };
         core.FaviconChanged += async (_, _) => await TakeIcon(core);
         core.StatusBarTextChanged += (_, _) => Tab.Status = App.Settings.Current.Advanced.LinkPreviews ? core.StatusBarText : null;
-        core.IsDocumentPlayingAudioChanged += (_, _) => Tab.IsPlaying = !_closed && core.IsDocumentPlayingAudio;
+        core.IsDocumentPlayingAudioChanged += (_, _) => { Tab.IsPlaying = !_closed && core.IsDocumentPlayingAudio; Window.PlaybackChanged(Tab); };
         core.IsMutedChanged += (_, _) => { if (!_closed) Tab.IsMuted = core.IsMuted; };
         core.ContainsFullScreenElementChanged += (_, _) => Window.PageFullScreen(this, core.ContainsFullScreenElement);
         core.WindowCloseRequested += (_, _) => Window.Close(this, record: false);
@@ -212,8 +213,13 @@ public sealed class Page
 
     private readonly List<CoreWebView2Frame> _capturing = [];
 
+    /// <summary>The frames in it, at any depth.</summary>
+    public List<CoreWebView2Frame> Frames { get; } = [];
+
     private void Listen(CoreWebView2Frame frame)
     {
+        Frames.Add(frame);
+        frame.Destroyed += (_, _) => Frames.Remove(frame);
         frame.WebMessageReceived += (_, e) => Message(e, frame);
         frame.FrameCreated += (_, e) => Listen(e.Frame);
         string? url = null;

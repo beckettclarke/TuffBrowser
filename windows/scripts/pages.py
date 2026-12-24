@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Copies Tuff's own pages (history, bookmarks, downloads) out of the Mac app's Swift files into Tuff.App/Pages, where the
+"""Copies Tuff's own pages (history, bookmarks, downloads) and the script behind the media card out of the Mac app's Swift files into Tuff.App/Pages, where the
 Windows app loads them. Run it after changing one; `--check` only says whether the copies are current, which CI does."""
 import pathlib, sys
 
@@ -13,10 +13,13 @@ PAGES = {
 }
 
 
-def page(file, opening):
+SCRIPTS = {"media": (root / "shared/TuffKit/Web/MediaSessionHook.swift", 'private static let script = """\n')}
+
+
+def page(file, opening, closing='"""#'):
     text = file.read_text(encoding="utf-8")
     body = text.split(opening, 1)[1]
-    body, _ = body.split('"""#', 1)
+    body, _ = body.split(closing, 1)
     # Swift takes the closing quotes' indentation off every line.
     indent = body[body.rfind("\n") + 1:]
     lines = [l[len(indent):] if l.startswith(indent) else l for l in body.split("\n")[:-1]]
@@ -24,9 +27,10 @@ def page(file, opening):
 
 
 stale = []
-for name, (file, opening) in PAGES.items():
-    target = out / f"{name}.html"
-    html = page(file, opening)
+made = [(name, out / f"{name}.html", page(*source)) for name, source in PAGES.items()]
+# In these, Swift puts in the property's name itself.
+made += [(name, out / f"{name}.js", page(*source, '"""').replace("\\(key)", "{{key}}")) for name, source in SCRIPTS.items()]
+for name, target, html in made:
     if target.exists() and target.read_text(encoding="utf-8") == html:
         continue
     stale.append(name)

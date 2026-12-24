@@ -193,6 +193,9 @@ public static partial class DebugScript
                 held.Discard();
                 Backups.Relaunch("a debug script restores a backup");
                 break;
+            case "media":  // over, out, play, next, previous, dismiss or open: the card in the sidebar.
+                window.TryMedia(rest);
+                break;
             case "hover" or "drop":
                 // hover <title> x,y [window], then drop.
                 if (command == "drop") { TabDrag.End(drops: true); break; }

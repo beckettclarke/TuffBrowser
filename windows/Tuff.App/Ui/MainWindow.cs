@@ -254,6 +254,8 @@ public sealed partial class MainWindow : Window
         InputNonClientPointerSource.GetForWindowId(AppWindow.Id).SetRegionRects(NonClientRegionKind.Passthrough, [.. rects]);
     });
 
+    public void PlaybackChanged(Tab tab) => _sidebar.Media.PlaybackChanged(tab);
+    public void TryMedia(string what) => _sidebar.Media.Try(what);
     public void OpenPageMenu() => _sidebar.OpenPageMenu();
     public void Swipe(double delta) => _sidebar.Swipe(delta);
     public string BarSays => _bar.Says;

@@ -46,7 +46,7 @@ Written 24 December 2026 from reading both apps' code, and since then the runnin
 
 - [x] Link routing (the sending app is the one that started Tuff with the link; Windows can't always say)
 - [x] Custom CSS or JavaScript per site. Hidden elements are kept there too now, in the Mac's file
-- [ ] Media player card in the sidebar
+- [x] Media player card in the sidebar
 - [x] Custom bangs, bang lookup and the bang list setting. Basic bangs do work.
 
 ## 2. Partly there

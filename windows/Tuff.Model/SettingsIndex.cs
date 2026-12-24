@@ -146,6 +146,7 @@ public static class SettingsIndex
         Row("Bang list", "mods/bangs", "DuckDuckGo Bangs", "bangs download", "Update bang list"),
         Row("Your bangs", "mods/bangs", "DuckDuckGo Bangs", "custom bangs add keyword"),
         Row("Strip Tracking Parameters", "mods", null, "utm fbclid gclid clean link tracking"),
+        Row("Media Player", "mods", null, "now playing music song artist album cover sidebar card spotify youtube visualizer glass"),
         Row("Hide Cookie Banners", "mods", null, "cookies consent annoyances ubo hide banners"),
         Row("Per-Site Mods", "mods", null, "custom css javascript js zap element userstyle userscript"),
         Row("Site mods", "mods/sites", "Per-Site Mods", "custom css javascript zapped hidden elements"),
