@@ -9,7 +9,7 @@ using Tuff.Model;
 
 namespace Tuff;
 
-public enum DownloadState { Running, Paused, Finished, Failed }
+public enum DownloadState { Running, Paused, Finished, Failed, Queued }
 
 public sealed class DownloadItem
 {
@@ -24,6 +24,16 @@ public sealed class DownloadItem
     public DateTimeOffset Started { get; set; } = DateTimeOffset.UtcNow;
     public DateTimeOffset? Finished { get; set; }
 
+    /// <summary>The profile whose cookies it's fetched with.</summary>
+    public Guid? Profile { get; set; }
+    /// <summary>Tuff's own engine's ranges, when it's the one fetching, to carry on from later.</summary>
+    public TransferState? Transfer { get; set; }
+
+    /// <summary>Who's fetching it: Tuff's engine, or the browser.</summary>
+    [JsonIgnore] public HttpTransfer? Engine { get; set; }
+    [JsonIgnore] public int Connections { get; set; }
+    /// <summary>The browser waits for this while the engine shows it can do it. True ends the browser's.</summary>
+    [JsonIgnore] internal TaskCompletionSource<bool>? Handoff { get; set; }
     [JsonIgnore] public CoreWebView2DownloadOperation? Operation { get; set; }
     /// <summary>The page it came from. The browser stops it when that web view closes.</summary>
     [JsonIgnore] public Page? Page { get; set; }
@@ -36,13 +46,19 @@ public sealed class DownloadItem
 }
 
 [JsonSerializable(typeof(List<DownloadItem>))]
+[JsonSerializable(typeof(HttpDownloadSettings))]
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase, UseStringEnumConverter = true)]
 internal sealed partial class DownloadsJson : JsonSerializerContext;
 
-/// <summary>Files coming down, and those that have. The browser fetches them; Tuff names them, keeps the list and shows it.</summary>
+/// <summary>Files coming down, and those that have. The browser starts them. Tuff's own engine takes over the big ones whose server allows it:
+/// it's faster, and can carry on after Tuff has closed. The browser fetches the rest.</summary>
 public sealed class Downloads
 {
     private readonly string _file = Path.Combine(Paths.Data, "downloads.json");
+    private readonly string _settingsFile = Path.Combine(Paths.Data, "http-downloads.json");
+    private readonly SharedLimiter _limiter = new();
+    private int _ticks;
+    public HttpDownloadSettings Http { get; }
     private readonly DispatcherTimer _clock = new() { Interval = TimeSpan.FromSeconds(1) };
     public List<DownloadItem> Items { get; }
     /// <summary>One started, moved on or ended. At most a few times a second.</summary>
@@ -53,8 +69,11 @@ public sealed class Downloads
     public Downloads()
     {
         Items = JsonFile.Load(_file, DownloadsJson.Default.ListDownloadItem) ?? [];
-        // What was still coming when Tuff was last closed can't go on without its page's request.
-        foreach (var item in Items.Where(i => i.State is DownloadState.Running or DownloadState.Paused)) (item.State, item.Reason) = (DownloadState.Failed, "Tuff was closed");
+        Http = JsonFile.Load(_settingsFile, DownloadsJson.Default.HttpDownloadSettings) ?? new();
+        _limiter.Limit = Http.SpeedLimit;
+        // What was still coming when Tuff was last closed: the browser's can't go on without its page's request.
+        foreach (var item in Items.Where(i => i.State is DownloadState.Running or DownloadState.Paused or DownloadState.Queued))
+            (item.State, item.Reason) = item.Transfer is null ? (DownloadState.Failed, "Tuff was closed") : (DownloadState.Paused, "Paused when Tuff quit");
         _clock.Tick += (_, _) => Tick();
     }
 
@@ -63,8 +82,26 @@ public sealed class Downloads
     public bool Needs(Page page) => Items.Any(i => i.Page == page && i.Operation is not null && i.State is DownloadState.Running or DownloadState.Paused);
     public bool IsBusy => Items.Any(i => i.State == DownloadState.Running);
 
-    public static string Folder => App.Settings.Current.Downloads.FolderPath is { Length: > 0 } chosen && Directory.Exists(chosen) ? chosen
+    public static string Folder => App.Settings.Current.Downloads.FolderPath is { Length: > 0 } chosen && Directory.Exists(chosen) ? Path.GetFullPath(chosen)
         : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads");
+
+    public void SetHttp(string key, JsonNode? value)
+    {
+        bool On() => value is JsonValue v && v.TryGetValue<bool>(out var on) && on;
+        int Number(int least, int most) => value is JsonValue v && v.TryGetValue<double>(out var n) ? (int)Math.Clamp(n, least, most) : least;
+        switch (key)
+        {
+            case "turbo": Http.Turbo = On(); break;
+            case "connections": Http.Connections = Number(1, 32); break;
+            case "maxActive": Http.MaxActive = Number(1, 50); break;
+            case "speedLimit": Http.SpeedLimit = _limiter.Limit = Number(0, int.MaxValue); break;
+            case "openTorrents": Http.OpenTorrents = On(); break;
+            case "advanced": Http.Advanced = On(); break;
+            default: return;
+        }
+        JsonFile.Save(_settingsFile, Http, DownloadsJson.Default.HttpDownloadSettings);
+        RunQueue();
+    }
 
     public async void Take(Page page, CoreWebView2DownloadStartingEventArgs e)
     {
@@ -81,7 +118,7 @@ public sealed class Downloads
             }
             Directory.CreateDirectory(Path.GetDirectoryName(path)!);
             e.ResultFilePath = path;
-            Follow(e.DownloadOperation, path, page);
+            if (await Follow(e.DownloadOperation, path, page)) e.Cancel = true;
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
@@ -93,17 +130,165 @@ public sealed class Downloads
         if (page.Tab.HomeUrl is null && page.Core?.Source is null or "" or "about:blank") page.Window.Browser.Close(page.Tab, record: false);
     }
 
-    private void Follow(CoreWebView2DownloadOperation operation, string path, Page page)
+    /// <summary>Whether Tuff's engine has taken it, so the browser's own has to stop.</summary>
+    private async Task<bool> Follow(CoreWebView2DownloadOperation operation, string path, Page page)
     {
         var window = page.Window;
-        var item = new DownloadItem { Page = page, Url = operation.Uri, Path = path, Total = Math.Max(0, operation.TotalBytesToReceive), Operation = operation, IsPrivate = window.Browser.IsPrivate };
+        var isPrivate = window.Browser.IsPrivate;
+        var total = Math.Max(0, operation.TotalBytesToReceive);
+        var item = new DownloadItem { Url = operation.Uri, Path = path, Total = total, IsPrivate = isPrivate, Profile = isPrivate ? null : page.Profile.Id };
         Items.Insert(0, item);
+        Began?.Invoke(item, window);
+        if (total >= 2 << 20 && IsWeb(item.Url) && Active < Http.MaxActive)
+        {
+            item.Handoff = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            var state = new TransferState { Url = item.Url, Total = total, Destination = path, PartPath = HttpTransfer.PartFor(path) };
+            state.Headers["User-Agent"] = page.Core!.Settings.UserAgent;
+            if (HttpTransfer.Referrer(page.Core.Source, item.Url) is { } from) state.Headers["Referer"] = from;
+            Start(item, state);
+            // The browser holds its own back meanwhile. A server that won't give ranges, or gives something else the second time, leaves it with that.
+            if (await Task.WhenAny(item.Handoff.Task, Task.Delay(20_000)) == item.Handoff.Task && await item.Handoff.Task) { item.Handoff = null; return true; }
+            item.Engine?.Cancel();
+            (item.Handoff, item.Engine, item.Transfer, item.Connections, item.Received) = (null, null, null, 0, 0);
+        }
+        (item.Operation, item.Page) = (operation, page);
         operation.StateChanged += (_, _) => StateChanged(item);
         _clock.Start();
-        Began?.Invoke(item, window);
         Save();
         StateChanged(item);
+        return false;
     }
+
+    // Tuff's engine
+
+    private static bool IsWeb(string url) => Uri.TryCreate(url, UriKind.Absolute, out var uri) && uri.Scheme is "http" or "https";
+    private int Active => Items.Count(i => i.Engine is not null && i.State == DownloadState.Running);
+
+    /// <summary>Downloads an address with a window's cookies.</summary>
+    public void Add(string url, MainWindow window, string? referrer = null)
+    {
+        var browser = window.Browser;
+        var state = new TransferState { Url = url };
+        if (App.Pages.FirstOrDefault(p => p.Core is not null)?.Core is { } core) state.Headers["User-Agent"] = core.Settings.UserAgent;
+        if (HttpTransfer.Referrer(referrer, url) is { } from) state.Headers["Referer"] = from;
+        var name = HttpTransfer.CleanName(Uri.UnescapeDataString(new Uri(url).Segments[^1].Trim('/')) is { Length: > 0 } last ? last : new Uri(url).Host);
+        var item = new DownloadItem { Url = url, Path = Path.Combine(Folder, name), IsPrivate = browser.IsPrivate, Profile = browser.IsPrivate ? null : browser.CurrentProfile.Id };
+        Items.Insert(0, item);
+        Began?.Invoke(item, window);
+        Start(item, state);
+    }
+
+    private void Start(DownloadItem item, TransferState state)
+    {
+        (item.Transfer, item.Reason, item.Speed) = (state, null, 0);
+        if (Active >= Http.MaxActive) { item.State = DownloadState.Queued; Save(); Changed?.Invoke(); return; }
+        HttpTransfer engine = null!;
+        engine = new HttpTransfer(state, Http.Turbo ? Http.Connections : 1, _limiter)
+        {
+            Cookies = address => Cookies(item, address), Decide = (name, type) => Decide(item, name, type), MustConfirm = item.Handoff is not null, Confirmed = () => item.Handoff?.TrySetResult(true),
+            Finished = why => { if (item.Engine == engine) EngineEnded(item, why); },
+        };
+        (item.Engine, item.State, item.LastReceived) = (engine, DownloadState.Running, state.Received);
+        engine.Start();
+        _clock.Start();
+        Save();
+        Changed?.Invoke();
+    }
+
+    private async Task<string?> Decide(DownloadItem item, string name, string? type)
+    {
+        // "download.php" that brings a PDF, or no ending at all: Windows goes by the ending, so it gets the usual one.
+        if (Path.GetExtension(name).ToLowerInvariant() is "" or ".php" or ".aspx" or ".ashx" or ".cgi" && Ending(type) is { } ending) name = Path.GetFileNameWithoutExtension(name) + ending;
+        var path = Free(Path.Combine(Folder, name), item);
+        if (App.Settings.Current.Downloads.AskWhereToSave && (App.ActiveWindow ?? App.Windows.FirstOrDefault()) is { } window)
+        {
+            if (await Pickers.Save(window, name) is not { } chosen) return null;
+            path = chosen;
+        }
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        item.Path = path;
+        return path;
+    }
+
+    private static string? Ending(string? type) => type is null or "application/octet-stream" ? null
+        : Microsoft.Win32.Registry.GetValue($@"HKEY_CLASSES_ROOT\MIME\Database\Content Type\{type}", "Extension", null) as string;
+
+    private void EngineEnded(DownloadItem item, string? why)
+    {
+        if (item.Handoff is { Task.IsCompleted: false } handoff) { handoff.TrySetResult(false); return; }
+        var engine = item.Engine!;
+        (item.Received, _, _) = engine.Progress;
+        (item.Transfer, item.Engine, item.Connections, item.Speed) = (engine.Snapshot(), null, 0, 0);
+        if (why is null)
+        {
+            Mark(item);
+            (item.State, item.Finished, item.Transfer) = (DownloadState.Finished, DateTimeOffset.UtcNow, null);
+            try { item.Received = item.Total = new FileInfo(item.Path).Length; } catch (IOException) { }
+            Done(item);
+        }
+        else
+        {
+            (item.State, item.Reason) = (DownloadState.Failed, why);
+            if (why == "Stopped") Discard(item);
+        }
+        Save();
+        Changed?.Invoke();
+        RunQueue();
+    }
+
+    /// <summary>Windows' own note that a file came from the internet, so it's checked before it first opens. Not where from, in Incognito.</summary>
+    private static void Mark(DownloadItem item)
+    {
+        try { File.WriteAllText(item.Path + ":Zone.Identifier", $"[ZoneTransfer]\r\nZoneId=3\r\nHostUrl={(item.IsPrivate ? "about:internet" : item.Url)}\r\n"); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or NotSupportedException) { Log.Write($"Downloads: couldn’t mark a file as downloaded: {e.Message}"); }
+    }
+
+    private static readonly HashSet<string> s_safe = [".pdf", ".png", ".jpg", ".jpeg", ".gif", ".heic", ".webp", ".tiff", ".txt", ".rtf", ".csv", ".md", ".mp3", ".m4a", ".wav", ".aac", ".mp4", ".mov", ".m4v"];
+
+    /// <summary>The end of every finished download, whoever fetched it.</summary>
+    private void Done(DownloadItem item)
+    {
+        Ended?.Invoke(item);
+        if (App.Settings.Current.Downloads.OpenSafeFiles && s_safe.Contains(Path.GetExtension(item.Path).ToLowerInvariant())) Open(item);
+    }
+
+    /// <summary>Lets those that were waiting start, as others finish or pause.</summary>
+    private void RunQueue()
+    {
+        foreach (var item in Items.Where(i => i.State == DownloadState.Queued).Reverse().ToList())
+            if (Active < Http.MaxActive && item.Transfer is { } state) Start(item, state);
+    }
+
+    private static void Discard(DownloadItem item)
+    {
+        if (item.Transfer?.PartPath is { } part) try { File.Delete(part); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+        item.Transfer = null;
+    }
+
+    /// <summary>The cookies an address would get from the item's own profile, never another's. An Incognito one whose window has closed gets none.</summary>
+    private static Task<string?> Cookies(DownloadItem item, string url)
+    {
+        var done = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        App.OnUi(async () =>
+        {
+            try
+            {
+                static async Task<string> Ask(CoreWebView2 core, string url) => string.Join("; ", (await core.CookieManager.GetCookiesAsync(url)).Select(c => $"{c.Name}={c.Value}"));
+                if (App.Pages.FirstOrDefault(p => p.Core is not null && (item.IsPrivate ? p.Profile.IsPrivate : p.Profile.Id == item.Profile)) is { Core: { } core }) done.TrySetResult(await Ask(core, url));
+                else if (!item.IsPrivate && App.Windows.FirstOrDefault() is { } window && App.MainBrowser.Profiles.FirstOrDefault(p => p.Id == item.Profile) is { } profile)
+                {
+                    var environment = await App.Engine.Environment;
+                    await using var view = await HiddenView.Open(window, environment, Engine.Options(environment, profile));
+                    done.TrySetResult(await Ask(view.Core, url));
+                }
+            }
+            catch (Exception e) { Log.Write($"Downloads: cookies: {e.Message}"); }
+            done.TrySetResult(null);
+        });
+        return done.Task;
+    }
+
+    // The browser's
 
     private void StateChanged(DownloadItem item)
     {
@@ -114,7 +299,7 @@ public sealed class Downloads
             case CoreWebView2DownloadState.Completed:
                 (item.State, item.Finished, item.Operation, item.Page, item.Speed) = (DownloadState.Finished, DateTimeOffset.UtcNow, null, null, 0);
                 if (item.Total == 0) item.Total = item.Received;
-                Ended?.Invoke(item);
+                Done(item);
                 break;
             case CoreWebView2DownloadState.Interrupted:
                 item.Speed = 0;
@@ -145,12 +330,15 @@ public sealed class Downloads
         var running = Items.Where(i => i.State == DownloadState.Running).ToList();
         foreach (var item in running)
         {
-            if (item.Operation is { } operation) (item.Received, item.Total) = (operation.BytesReceived, Math.Max(item.Total, operation.TotalBytesToReceive));
+            if (item.Engine is { } engine) { var (received, total, connections) = engine.Progress; (item.Received, item.Total, item.Connections) = (received, Math.Max(0, total), connections); }
+            else if (item.Operation is { } operation) (item.Received, item.Total) = (operation.BytesReceived, Math.Max(item.Total, operation.TotalBytesToReceive));
             var speed = Math.Max(0, item.Received - item.LastReceived);
             item.Speed = item.Speed == 0 ? speed : item.Speed * 0.6 + speed * 0.4;
             item.LastReceived = item.Received;
         }
         if (running.Count == 0) _clock.Stop();
+        // Its ranges are worth keeping at any time: they can be carried on from after a crash.
+        else if (++_ticks % 5 == 0 && running.Any(i => i is { Engine: not null, IsPrivate: false })) Save();
         Changed?.Invoke();
     }
 
@@ -158,14 +346,45 @@ public sealed class Downloads
     private static bool KeepsList => App.Settings.Current.Privacy is { SaveHistory: true, ClearHistoryOnQuit: false };
     public void Forget() { try { File.Delete(_file); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { Log.Write($"Downloads: {e.Message}"); } }
 
-    private void Save() => JsonFile.Save(_file, Items.Where(i => !i.IsPrivate && KeepsList).Take(500).ToList(), DownloadsJson.Default.ListDownloadItem);
+    private void Save()
+    {
+        foreach (var item in Items) if (item.Engine is { } engine) item.Transfer = engine.Snapshot();
+        JsonFile.Save(_file, Items.Where(i => !i.IsPrivate && KeepsList).Take(500).ToList(), DownloadsJson.Default.ListDownloadItem);
+    }
+
+    /// <summary>Tuff is quitting: the engine's stop where they are, to be resumed next time if the list is kept.</summary>
+    public void Quitting()
+    {
+        foreach (var item in Items.Where(i => i.Engine is not null).ToList())
+        {
+            if (item.IsPrivate || !KeepsList) { item.Engine!.Cancel(); item.Engine = null; continue; }
+            (item.Transfer, item.Engine, item.State, item.Reason) = (item.Engine!.Pause(), null, DownloadState.Paused, "Paused when Tuff quit");
+        }
+        Save();
+    }
 
     // What the user does with them
 
-    public void Pause(DownloadItem item) { if (item.State == DownloadState.Running) item.Operation?.Pause(); }
+    public void Pause(DownloadItem item)
+    {
+        if (item.State == DownloadState.Queued) (item.State, item.Reason) = (DownloadState.Paused, null);
+        else if (item.State != DownloadState.Running) return;
+        else if (item.Engine is { } engine)
+        {
+            // The browser would otherwise begin again by itself.
+            item.Handoff?.TrySetResult(true);
+            (item.Transfer, item.Engine, item.State, item.Speed, item.Connections) = (engine.Pause(), null, DownloadState.Paused, 0, 0);
+            RunQueue();
+        }
+        else { item.Operation?.Pause(); return; }
+        Save();
+        Changed?.Invoke();
+    }
 
     public void Resume(DownloadItem item, MainWindow window)
     {
+        if (item.State is DownloadState.Running or DownloadState.Finished or DownloadState.Queued) return;
+        if (item.Transfer is { } state) { Start(item, state); return; }
         if (item.Operation is { CanResume: true } operation) { operation.Resume(); return; }
         if (item.State != DownloadState.Failed) return;
         Items.Remove(item);
@@ -173,25 +392,37 @@ public sealed class Downloads
         Changed?.Invoke();
     }
 
+    /// <summary>Whoever's fetching it stops, and what there was of it goes.</summary>
+    private void End(DownloadItem item)
+    {
+        item.Handoff?.TrySetResult(true);
+        if (item.Engine is { } engine) { engine.Cancel(); (item.Engine, item.Transfer) = (null, null); }
+        if (item.State is DownloadState.Running or DownloadState.Paused) item.Operation?.Cancel();
+        if (item.State != DownloadState.Finished) Discard(item);
+        (item.Operation, item.Speed, item.Connections) = (null, 0, 0);
+    }
+
     public void Stop(DownloadItem item)
     {
-        item.Operation?.Cancel();
-        (item.State, item.Reason, item.Operation, item.Speed) = (DownloadState.Failed, "Stopped", null, 0);
+        End(item);
+        (item.State, item.Reason) = (DownloadState.Failed, "Stopped");
         Save();
         Changed?.Invoke();
+        RunQueue();
     }
 
     public void Remove(DownloadItem item)
     {
-        if (item.State is DownloadState.Running or DownloadState.Paused) item.Operation?.Cancel();
+        End(item);
         Items.Remove(item);
         Save();
         Changed?.Invoke();
+        RunQueue();
     }
 
     public void ClearFinished(bool isPrivate)
     {
-        Items.RemoveAll(i => i.IsPrivate == isPrivate && i.State is DownloadState.Finished or DownloadState.Failed && i.IsPrivate == isPrivate);
+        foreach (var item in For(isPrivate).Where(i => i.State is DownloadState.Finished or DownloadState.Failed).ToList()) { End(item); Items.Remove(item); }
         Save();
         Changed?.Invoke();
     }
@@ -199,7 +430,7 @@ public sealed class Downloads
     /// <summary>Incognito's list goes with its window; the files stay.</summary>
     public void ForgetPrivate()
     {
-        foreach (var item in Items.Where(i => i.IsPrivate).ToList()) { if (item.State == DownloadState.Running) item.Operation?.Cancel(); Items.Remove(item); }
+        foreach (var item in Items.Where(i => i.IsPrivate).ToList()) { End(item); Items.Remove(item); }
         Changed?.Invoke();
     }
 
@@ -223,12 +454,14 @@ public sealed class Downloads
     }
 
     /// <summary>"photo.jpg", or "photo (1).jpg" when there's one.</summary>
-    public static string Free(string path)
+    public static string Free(string path, DownloadItem? but = null)
     {
-        if (!File.Exists(path)) return path;
+        // Those on their way hold their names too.
+        bool Taken(string name) => File.Exists(name) || App.Downloads.Items.Any(i => i != but && i.State != DownloadState.Finished && i.Transfer is not null && name.Equals(i.Path, StringComparison.OrdinalIgnoreCase));
+        if (!Taken(path)) return path;
         var (folder, name, type) = (Path.GetDirectoryName(path)!, Path.GetFileNameWithoutExtension(path), Path.GetExtension(path));
         for (var n = 1; ; n++)
-            if (Path.Combine(folder, $"{name} ({n}){type}") is var next && !File.Exists(next)) return next;
+            if (Path.Combine(folder, $"{name} ({n}){type}") is var next && !Taken(next)) return next;
     }
 
     public static string Size(double bytes)
@@ -258,12 +491,21 @@ public static class DownloadsPage
                 var state = new JsonObject
                 {
                     ["http"] = new JsonArray([.. list.Select(i => (JsonNode)Describe(i))]), ["torrents"] = new JsonArray(), ["global"] = new JsonObject(), ["events"] = new JsonArray(),
-                    ["httpSpeed"] = list.Sum(i => i.State == DownloadState.Running ? i.Speed : 0), ["pending"] = new JsonArray(), ["private"] = isPrivate, ["torrentsEnabled"] = false, ["advanced"] = false,
+                    ["httpSpeed"] = list.Sum(i => i.State == DownloadState.Running ? i.Speed : 0), ["pending"] = new JsonArray(), ["private"] = isPrivate, ["torrentsEnabled"] = false, ["advanced"] = downloads.Http.Advanced,
                 };
                 if (Guid.TryParse(Text("detail"), out var shown) && list.FirstOrDefault(i => i.Id == shown) is { } detail)
                 {
                     var d = Describe(detail);
-                    (d["url"], d["segments"], d["engine"]) = (detail.Url, new JsonArray(), "WebView2");
+                    var transfer = detail.Engine?.Snapshot() ?? detail.Transfer;
+                    d["url"] = detail.Url;
+                    d["engine"] = transfer is null ? "WebView2" : "Multi-connection";
+                    d["segments"] = new JsonArray([.. (transfer?.Segments ?? []).Select(s => (JsonNode)new JsonArray(s.Start, s.Pos, s.End == long.MaxValue ? -1 : s.End))]);
+                    if (transfer is not null)
+                    {
+                        d["ranges"] = transfer.AcceptsRanges;
+                        if (transfer.ETag is { } tag) d["etag"] = tag;
+                        if (transfer.LastModified is { } modified) d["modified"] = modified;
+                    }
                     if (detail.State == DownloadState.Finished && File.Exists(detail.Path)) (d["exists"], d["fileSize"]) = (true, new FileInfo(detail.Path).Length);
                     state["detail"] = d;
                 }
@@ -298,8 +540,9 @@ public static class DownloadsPage
                 return added > 0 ? added : throw new CoreException("That isn’t a web address");
             }
             case "dl.chooseFolder": return await Pickers.Folder(window);
-            case "dl.settings": return new JsonObject { ["http"] = new JsonObject(), ["torrent"] = new JsonObject(), ["folder"] = Downloads.Folder };
+            case "dl.settings": return new JsonObject { ["http"] = JsonSerializer.SerializeToNode(downloads.Http, DownloadsJson.Default.HttpDownloadSettings), ["torrent"] = new JsonObject(), ["folder"] = Downloads.Folder };
             case "dl.setting":
+                if (Text("scope") == "http") { downloads.SetHttp(Text("key"), body["value"]); return true; }
                 if (Text("key") != "folder" || !Directory.Exists(Text("value"))) return false;
                 App.Settings.Update(s => s.Downloads.FolderPath = Text("value"));
                 return true;
@@ -316,8 +559,8 @@ public static class DownloadsPage
         var d = new JsonObject
         {
             ["id"] = i.Id.ToString(), ["kind"] = "http", ["name"] = i.Name, ["state"] = i.State.ToString().ToLowerInvariant(), ["progress"] = i.Progress, ["done"] = i.Received, ["size"] = i.Total,
-            ["speed"] = i.State == DownloadState.Running ? i.Speed : 0, ["connections"] = 1, ["url"] = i.Url.StartsWith("http", StringComparison.Ordinal) ? i.Url : "", ["path"] = i.Path,
-            ["added"] = i.Started.ToUnixTimeMilliseconds(), ["category"] = Category(i.Name), ["resumable"] = i.Operation?.CanResume ?? i.State == DownloadState.Failed, ["turbo"] = false,
+            ["speed"] = i.State == DownloadState.Running ? i.Speed : 0, ["connections"] = i.Engine is null && i.State == DownloadState.Running ? 1 : i.Connections, ["url"] = i.Url.StartsWith("http", StringComparison.Ordinal) ? i.Url : "", ["path"] = i.Path,
+            ["added"] = i.Started.ToUnixTimeMilliseconds(), ["category"] = Category(i.Name), ["resumable"] = i.Transfer is not null || (i.Operation?.CanResume ?? i.State == DownloadState.Failed), ["turbo"] = i.Transfer is not null,
         };
         if (i.Reason is not null) d["reason"] = i.Reason;
         if (i.Finished is { } at) d["completed"] = at.ToUnixTimeMilliseconds();

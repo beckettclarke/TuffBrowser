@@ -23,9 +23,9 @@ Written 24 December 2026 from reading both apps' code, and since then the runnin
 ### Downloads
 
 - [ ] Torrents
-- [ ] Multi-connection ("turbo") downloads
-- [ ] Resuming downloads after Tuff closes. They're marked as failed, and can only be retried.
-- [ ] "Open safe files after downloading" and "Clear Finished" in Settings
+- [x] Multi-connection ("turbo") downloads. Tuff takes over from the browser for files of 2 MB and up whose server allows ranges, like the Mac.
+- [x] Resuming downloads after Tuff closes, for those same files. The browser itself can't resume the others, so they start over.
+- [x] "Open safe files after downloading" and "Clear Finished" in Settings
 
 ### App and system
 
@@ -193,7 +193,7 @@ To close:
 
 - [ ] **Task Manager:** Tuff's own instead of Edge's
 - [ ] **Seamless background** takes the page header's colour; Windows only removes the border and rounded corners †
-- [ ] **Download started** opens the downloads list; Windows shows a small message
+- [x] **Download started** opens the downloads list; Windows shows a small message
 - [ ] **Page right-click menu:** a card with icon rows; Windows has a plain list
 - [ ] **Bug:** animation speeds have different names on each platform (`relaxed`/`normal`/`snappy` on the Mac, `slow`/`normal`/`fast` on Windows). A Mac settings file set to `snappy` would load as **Slow** on Windows. It can't happen in normal use yet, because Windows has no settings import.
 

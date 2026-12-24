@@ -70,7 +70,7 @@ public sealed partial class Sidebar : Grid
         SetRowSpan(_dropLayer, 6);
         Children.Add(_dropLayer);
 
-        _downloads = Views.IconButton(_theme, "arrow.down.to.line", "Downloads", () => window.Run("downloads"));
+        _downloads = Views.IconButton(_theme, "arrow.down.to.line", "Downloads", () => DownloadsPopover.Show(window, DownloadsButton));
         var add = Views.IconButton(_theme, "plus", "New…", () => { });
         add.Click += (_, _) => new Menu(window).Command("newTab").Command("newFolder").Command("newSpace").Line().Command("newWindow").Command("newIncognito").Show(add);
         var bottom = Views.Columns("auto,*,auto", _downloads, _spaces, add);
@@ -187,6 +187,7 @@ public sealed partial class Sidebar : Grid
     public void OpenPageMenu() => _url.OpenMenu();
     public IEnumerable<FrameworkElement> TopButtons => [_menu, _toggle, _back, _forward, _reload];
 
+    public FrameworkElement DownloadsButton => _downloads;
     private void ShowDownloads() => ((Icon)_downloads.Content).Brush = App.Downloads.IsBusy ? _theme.Accent() : _theme.Ink(0.7);
 
     // Drawing
@@ -201,7 +202,7 @@ public sealed partial class Sidebar : Grid
         Views.Help(_back, App.Shortcuts.Help("back"));
         Views.Help(_forward, App.Shortcuts.Help("forward"));
         Views.Help(_newTab, App.Shortcuts.Help("newTab"));
-        Views.Help(_downloads, App.Shortcuts.Help("downloads", "Downloads"));
+        Views.Help(_downloads, "Downloads");
 
         Follow(_browser.SelectedTab);
         _url.Refresh();

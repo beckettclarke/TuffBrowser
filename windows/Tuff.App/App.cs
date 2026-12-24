@@ -146,6 +146,7 @@ public sealed partial class App : Application, IXamlMetadataProvider
         Log.Write("Quitting: the last window closed");
         s_isQuitting = true;
         s_session.Save();
+        Downloads.Quitting();
         if (Settings.Current.Privacy.ClearHistoryOnQuit) { Core.Tell("history.clear", new() { ["now"] = true }); Downloads.Forget(); }
         Core.Tell("host.save");
         Core.Dispose();

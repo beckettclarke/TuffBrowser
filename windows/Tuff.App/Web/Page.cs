@@ -26,6 +26,7 @@ public sealed class Page
     public string? Failed { get; private set; }
 
     private readonly Profile _profile;
+    public Profile Profile => _profile;
     private readonly TaskCompletionSource<CoreWebView2?> _ready = new();
     private bool _closed;
     private Task<StorePage>? _store;

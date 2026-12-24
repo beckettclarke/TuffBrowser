@@ -503,10 +503,20 @@ public sealed partial class SettingsWindow : Window
 
     private void DownloadsPage()
     {
-        Group(null,
-            Row("Save files in", Downloads.Folder, Button("Choose…", async () => { if (App.ActiveWindow is { } window && await Pickers.Folder(window) is { } folder) { Change(s => s.Downloads.FolderPath = folder); Show("downloads"); } })),
+        Group("Location",
+            Row("Save files to", Downloads.Folder, Button("Change…", async () => { if (App.ActiveWindow is { } window && await Pickers.Folder(window) is { } folder) { Change(s => s.Downloads.FolderPath = folder); Show("downloads"); } })),
             Switch("Ask where to save each file", null, Now.Downloads.AskWhereToSave, (s, on) => s.Downloads.AskWhereToSave = on),
-            Switch("Say when a download starts", null, Now.Downloads.ShowPanelOnStart, (s, on) => s.Downloads.ShowPanelOnStart = on));
+            null);
+        Group("During and after",
+            Switch("Show the downloads list when a download starts", null, Now.Downloads.ShowPanelOnStart, (s, on) => s.Downloads.ShowPanelOnStart = on),
+            Switch("Open safe files after downloading", "PDFs, pictures, audio, video and text files.", Now.Downloads.OpenSafeFiles, (s, on) => s.Downloads.OpenSafeFiles = on));
+        // Settings belong to the normal windows: Incognito downloads aren't counted here.
+        var list = App.Downloads.For(false).ToList();
+        var going = list.Count(i => i.State == DownloadState.Running);
+        var ended = list.Count(i => i.State is DownloadState.Finished or DownloadState.Failed);
+        var clear = Button("Clear Finished", () => { App.Downloads.ClearFinished(false); Show("downloads"); });
+        clear.IsEnabled = ended > 0;
+        Group("This session", Row("Downloads list", list.Count == 0 ? "Nothing downloaded yet." : $"{going} in progress, {ended} finished", clear));
     }
 
     private void Shortcuts()

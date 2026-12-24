@@ -21,6 +21,7 @@ public sealed partial class TabStrip : Grid
     private readonly Border _bookmarksBar;
     private readonly Dictionary<Guid, StripTab> _items = [];
     private Tab? _followed;
+    public FrameworkElement DownloadsButton => _downloads;
     public StackPanel Toolbar { get; }
 
     public TabStrip(MainWindow window)
@@ -50,7 +51,7 @@ public sealed partial class TabStrip : Grid
         _forward = Views.IconButton(_theme, "arrow.right", "Forward", () => window.Run("forward"));
         _reload = Views.IconButton(_theme, "arrow.clockwise", "Reload", () => window.Run(_browser.SelectedTab?.IsLoading == true ? "stop" : "reload"));
         _star = Views.IconButton(_theme, "star", "Bookmark", () => window.Run("bookmark"));
-        _downloads = Views.IconButton(_theme, "arrow.down.to.line", "Downloads", () => window.Run("downloads"));
+        _downloads = Views.IconButton(_theme, "arrow.down.to.line", "Downloads", () => DownloadsPopover.Show(window, DownloadsButton));
         _url = new UrlPill(window) { Height = 32 };
         var tools = Views.Columns("auto,auto,auto,*,auto,auto,auto", _back, _forward, _reload, _url.At(6, 0, 6), _star, _downloads, _menu);
         _bookmarksBar = new Border { Child = _bookmarks, Height = 30, Visibility = Visibility.Collapsed };

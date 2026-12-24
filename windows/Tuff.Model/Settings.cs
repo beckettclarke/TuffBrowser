@@ -115,6 +115,7 @@ public sealed record DownloadSettings
     public string FolderPath { get; set; } = "";
     public bool AskWhereToSave { get; set; }
     public bool ShowPanelOnStart { get; set; } = true;
+    public bool OpenSafeFiles { get; set; }
 }
 
 public sealed record AdvancedSettings

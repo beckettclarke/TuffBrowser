@@ -37,6 +37,7 @@ namespace Tuff;
 ///   extension add|click|list &lt;id&gt;  one from the Chrome Web Store
 ///   dump              the tabs and spaces
 ///   register [off]    puts Tuff in Windows' list of browsers, or takes it out
+///   downloads [add &lt;url&gt;|pause|resume|wait]  the downloads list, after doing that
 ///   data [remove &lt;site&gt;|all]  which sites keep data
 ///   gc                clears unused memory now, which brings out crashes that would come at random
 ///   quit</summary>
@@ -165,6 +166,13 @@ public static partial class DebugScript
                 break;
             case "core": Say((await App.Core.Try(rest.Split(' ')[0], rest.Contains(' ') ? System.Text.Json.Nodes.JsonNode.Parse(rest[rest.IndexOf(' ')..]) as System.Text.Json.Nodes.JsonObject : null))?.ToJsonString() ?? "null"); break;
             case "register": if (rest == "off") DefaultBrowser.Unregister(); else DefaultBrowser.Register(); Say($"default: {DefaultBrowser.IsDefault}"); break;
+            case "downloads":
+                if (rest.StartsWith("add ")) window.Download(rest[4..]);
+                else if (rest == "pause") foreach (var one in App.Downloads.Items.ToList()) App.Downloads.Pause(one);
+                else if (rest == "resume") foreach (var one in App.Downloads.Items.ToList()) App.Downloads.Resume(one, window);
+                else if (rest == "wait") for (var i = 0; i < 600 && App.Downloads.IsBusy; i++) await Task.Delay(100);
+                foreach (var one in App.Downloads.Items) Say($"{one.Name} {one.State} {one.Received}/{one.Total} {(one.Engine is not null || one.Transfer is not null ? $"Tuff's, {one.Connections} connections" : "the browser's")} {one.Reason}");
+                break;
             case "data":
                 if (rest.StartsWith("remove ")) await WebsiteData.Remove(rest[7..]); else if (rest == "all") await WebsiteData.RemoveAll();
                 Say(string.Join(" | ", (await WebsiteData.Sites()).Select(s => $"{s.Name}: {string.Join(", ", s.Kinds)}")));

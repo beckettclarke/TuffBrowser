@@ -419,7 +419,10 @@ public sealed partial class MainWindow : Window
     }
 
     /// <summary>Fetches an address as a file. A tab that turns out to be a download closes itself (`Downloads.Take`).</summary>
-    public void Download(string url) => Wake(Browser.NewTab(url, select: false));
+    public void Download(string url)
+    {
+        if (Addresses.Origin(url) is not null) App.Downloads.Add(url, this); else Wake(Browser.NewTab(url, select: false));
+    }
 
     public Page? SelectedPage => Browser.SelectedTab?.Page as Page;
 
@@ -479,10 +482,11 @@ public sealed partial class MainWindow : Window
 
     private Prompt? Question(bool isQuitting)
     {
-        // Downloads stop with the window they were started in.
+        // The browser's stop with the window they were started in. Tuff's own go on till it quits.
+        string Stops(string does, string what) => isQuitting ? $"Quitting stops {what}. Next time, Resume in the downloads list carries on from there, if the site allows it." : $"{does} stops {what}.";
         var count = App.Downloads.Items.Count(i => i.State == DownloadState.Running && (isQuitting || i.Page?.Window == this));
         var (doing, does) = isQuitting ? ("Quit", "Quitting") : ("Close", "Closing this window");
-        if (count > 0) return new Prompt { Symbol = "arrow.down.circle", Title = $"{doing} while downloading?", Message = count == 1 ? $"A download is still going. {does} stops it." : $"{count} downloads are still going. {does} stops them.", Confirm = doing, Destructive = true };
+        if (count > 0) return new Prompt { Symbol = "arrow.down.circle", Title = $"{doing} while downloading?", Message = count == 1 ? $"A download is still going. {Stops(does, "it")}" : $"{count} downloads are still going. {Stops(does, "them")}", Confirm = doing, Destructive = true };
         if (!isQuitting || !App.Settings.Current.Behavior.ConfirmQuit) return null;
         return new Prompt { Symbol = "power", Title = "Quit Tuff?", Message = App.Settings.Current.General.RestoreSession ? "Your tabs come back next time." : "Your open tabs will close.", Confirm = "Quit" };
     }
@@ -503,8 +507,14 @@ public sealed partial class MainWindow : Window
 
     private void DownloadBegan(DownloadItem item, MainWindow window)
     {
-        if (window == this && App.Settings.Current.Downloads.ShowPanelOnStart) Toast("arrow.down.to.line", $"Downloading {item.Name}", "Show", () => Run("downloads"));
+        if (window != this || !App.Settings.Current.Downloads.ShowPanelOnStart || InternalPages.Name(Browser.SelectedTab?.Url) == "downloads") return;
+        // The list, when its button is there to show it by.
+        if (DownloadsButton is { ActualWidth: > 0 } button && Prompts.Current is null) DownloadsPopover.Show(this, button);
+        else Toast("arrow.down.to.line", $"Downloading {item.Name}", "Show", () => Run("downloads"));
     }
+
+    public bool HasDownloadsOpen { get; set; }
+    private FrameworkElement? DownloadsButton => IsHorizontal ? _tabs.DownloadsButton : Browser.SidebarVisible ? _sidebar.DownloadsButton : null;
 
     public void Toast(string symbol, string text, string? action = null, Action? run = null) => _toasts.Show(symbol, text, action, run);
 }
