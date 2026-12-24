@@ -15,6 +15,8 @@ public sealed partial class SettingsWindow
         new("bangs", "DuckDuckGo Bangs", "!", "Type !yt, !w, !gh… before or after a search to search that site directly.", s => s.Mods.Bangs, (s, on) => s.Mods.Bangs = on),
         new("tracking", "Strip Tracking Parameters", "sparkles", "Clean tracking query parameters from links as you open or copy them.", s => s.Mods.StripTrackingParams, (s, on) => s.Mods.StripTrackingParams = on),
         new("cookies", "Hide Cookie Banners", "hand.raised", "Hide cookie-consent pop-ups using uBO’s cookie notices filter list.", s => s.Mods.HideCookieBanners, (s, on) => s.Mods.HideCookieBanners = on),
+        new("sites", "Per-Site Mods", "paintbrush", "Inject custom CSS or JavaScript on specific sites, or zap page elements."),
+        new("links", "Link Routing", "arrow.triangle.branch", "Route links from other apps or matching hosts into a specific space."),
     ];
 
     private void Mods()
@@ -58,6 +60,8 @@ public sealed partial class SettingsWindow
         Grid Enabled(bool redraws = false) => Told("Enabled", null, mod.IsOn!(Now), on => { Change(s => mod.Set!(s, on)); if (redraws) Again(); });
         switch (id)
         {
+            case "sites": SiteModRows(); break;
+            case "links": LinkRouteRows(); break;
             case "bangs":
                 Group(null, Enabled(redraws: true));
                 Footer("Bangs go straight to the site, without a stop at DuckDuckGo. Tuff downloads DuckDuckGo’s list of bangs once a week. Press Backspace at the start of the bar to take a bang back out.");

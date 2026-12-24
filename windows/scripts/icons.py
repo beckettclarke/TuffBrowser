@@ -274,6 +274,7 @@ filemenu.and.selection apps_list
 trash.slash delete_off
 arrow.turn.up.right arrow_forward
 app.badge apps
+app.dashed app_generic
 checkmark.shield shield_checkmark
 exclamationmark.shield shield_error
 bubble.left.and.text.bubble.right chat_multiple

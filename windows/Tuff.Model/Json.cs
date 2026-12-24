@@ -53,6 +53,8 @@ public sealed class AnimationSpeedConverter : JsonConverter<AnimationSpeed>
 [JsonSerializable(typeof(Dictionary<string, string>))]
 [JsonSerializable(typeof(List<ExtensionRecord>))]
 [JsonSerializable(typeof(ReaderLook))]
+[JsonSerializable(typeof(List<SiteMod>))]
+[JsonSerializable(typeof(List<LinkRoute>))]
 [JsonSerializable(typeof(Dictionary<string, SiteOptions>))]
 public sealed partial class ModelJson : JsonSerializerContext;
 

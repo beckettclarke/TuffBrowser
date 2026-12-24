@@ -147,6 +147,10 @@ public static class SettingsIndex
         Row("Your bangs", "mods/bangs", "DuckDuckGo Bangs", "custom bangs add keyword"),
         Row("Strip Tracking Parameters", "mods", null, "utm fbclid gclid clean link tracking"),
         Row("Hide Cookie Banners", "mods", null, "cookies consent annoyances ubo hide banners"),
+        Row("Per-Site Mods", "mods", null, "custom css javascript js zap element userstyle userscript"),
+        Row("Site mods", "mods/sites", "Per-Site Mods", "custom css javascript zapped hidden elements"),
+        Row("Link Routing", "mods", null, "links apps space air traffic control rules"),
+        Row("From app", "mods/links", "Link Routing", "route rule slack mail"),
 
         new("shortcuts", "Keyboard shortcuts", null, null, "keys hotkeys keyboard change customize remap record restore defaults key bindings menu commands"),
         Row("Swipe between pages", "shortcuts", "Gestures", "back forward touchscreen touchpad two finger swipe navigation"),

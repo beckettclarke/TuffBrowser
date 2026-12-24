@@ -11,7 +11,7 @@ namespace Tuff;
 /// keys: Ctrl+Enter for what can't be undone, Enter otherwise.</summary>
 public sealed record Prompt
 {
-    public sealed record Field(string Placeholder, string Text = "", bool Secure = false);
+    public sealed record Field(string Placeholder, string Text = "", bool Secure = false, int Lines = 0);
 
     public string Symbol { get; init; } = "info.circle";
     public Rgb? SymbolColor { get; init; }
@@ -96,7 +96,7 @@ public sealed partial class PromptHost : Grid
     public void Resolve(bool confirmed, bool alternate = false)
     {
         if (_current is not { } current) return;
-        var typed = _fields.Select(f => f is PasswordBox secret ? secret.Password : ((TextBox)f).Text).ToArray();
+        var typed = _fields.Select(f => f is PasswordBox secret ? secret.Password : ((TextBox)f).Text.Replace("\r\n", "\n").Replace('\r', '\n')).ToArray();
         var wasChecked = _checked;
         Next();
         current.Answer.TrySetResult(new(confirmed, alternate, typed, wasChecked));
@@ -107,6 +107,8 @@ public sealed partial class PromptHost : Grid
         if (_current is not { } current) return;
         if (e.Key == VirtualKey.Escape) { Resolve(false); e.Handled = true; }
         if (e.Key != VirtualKey.Enter) return;
+        // A line break in a field of several lines.
+        if (!Views.IsCtrlDown && FocusManager.GetFocusedElement(XamlRoot) is TextBox { AcceptsReturn: true }) return;
         // A stray Enter mustn't confirm something that can't be undone.
         e.Handled = true;
         if (!current.Prompt.Destructive || Views.IsCtrlDown) Resolve(true);
@@ -139,7 +141,12 @@ public sealed partial class PromptHost : Grid
         {
             FrameworkElement box = field.Secure ? Fields.Secret(_theme, field.Placeholder, 13, field.Text) : Fields.Box(_theme, field.Placeholder, 13, field.Text);
             _fields.Add(box);
-            column.Children.Add(Fields.Framed(_theme, box));
+            if (field.Lines > 0 && box is TextBox several)
+            {
+                (several.AcceptsReturn, several.FontFamily, several.FontSize, several.VerticalAlignment, several.Padding) = (true, Views.Mono, 12, VerticalAlignment.Stretch, new Thickness(0, 6, 0, 6));
+                ScrollViewer.SetVerticalScrollBarVisibility(several, ScrollBarVisibility.Auto);
+            }
+            column.Children.Add(Fields.Framed(_theme, box, field.Lines > 0 ? field.Lines * 17 + 14 : 32));
         }
         if (p.Note is not null)
         {
@@ -158,13 +165,13 @@ public sealed partial class PromptHost : Grid
         if (p.Cancel is not null) buttons.Children.Add(Button(p.Cancel, "Esc", _theme.Ink(0.1), _theme.Ink(0.16), _theme.Ink(), () => Resolve(false)));
         var fill = p.Destructive ? Theme.Red : _theme.Tint.Accent();
         var white = _theme.Fixed(new(255, 255, 255));
-        var confirm = Button(p.Confirm, p.Destructive ? "Ctrl+Enter" : "Enter", _theme.Fixed(fill), _theme.Fixed(fill.Mix(new(255, 255, 255), 0.12)), white, () => Resolve(true));
+        var confirm = Button(p.Confirm, p.Destructive || p.Fields.Any(f => f.Lines > 0) ? "Ctrl+Enter" : "Enter", _theme.Fixed(fill), _theme.Fixed(fill.Mix(new(255, 255, 255), 0.12)), white, () => Resolve(true));
         buttons.Children.Add(confirm);
         column.Children.Add(buttons.At(top: 2));
 
         return new Border
         {
-            Child = column, Width = 400, Padding = new Thickness(20), CornerRadius = new CornerRadius(18), Background = _theme.Panel(), Tag = confirm,
+            Child = column, Width = p.Fields.Any(f => f.Lines > 0) ? 560 : 400, Padding = new Thickness(20), CornerRadius = new CornerRadius(18), Background = _theme.Panel(), Tag = confirm,
             BorderBrush = _theme.Ink(0.14), BorderThickness = new Thickness(1), HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center,
         };
     }

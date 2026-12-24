@@ -8,10 +8,11 @@ namespace Tuff;
 public static class CommandLine
 {
     /// <summary>Does what the words say. Whether any of them opened or chose something.</summary>
-    public static bool Run(MainWindow window, IReadOnlyList<string> words)
+    /// <param name="sender">The program that did (`LinkRoutes`).</param>
+    public static bool Run(MainWindow window, IReadOnlyList<string> words, string? sender = null)
     {
         // What Windows starts Tuff with for a link or a file. Nothing in one can be taken for a command.
-        if (words.Count > 0 && words[0] == "--open") return Links(window, [.. words.Skip(1)]);
+        if (words.Count > 0 && words[0] == "--open") return Links(window, [.. words.Skip(1)], sender);
         var did = false;
         for (var i = 0; i < words.Count; i++)
         {
@@ -50,13 +51,13 @@ public static class CommandLine
                 case "--forward": PageOf(Next())?.Forward(); break;
                 case "--command": if (Next() is { } id && Commands.Exists(id)) window.Run(id); break;
                 case "--tabs": if (Next() is { } file) Write(file); break;
-                default: did |= Links(window, [word]); break;
+                default: did |= Links(window, [word], sender); break;
             }
         }
         return did;
     }
 
-    private static bool Links(MainWindow window, IReadOnlyList<string> words)
+    private static bool Links(MainWindow window, IReadOnlyList<string> words, string? sender)
     {
         var did = false;
         foreach (var word in words)
@@ -64,7 +65,12 @@ public static class CommandLine
             if (word.StartsWith('-')) continue;
             // Never one of Tuff's own pages: any app or website can start Tuff with a link.
             if (File.Exists(word)) window.Browser.NewTab(new Uri(Path.GetFullPath(word)).AbsoluteUri);
-            else if (Uri.TryCreate(word, UriKind.Absolute, out var uri) && uri.Scheme is "http" or "https") window.Browser.NewTab(uri.AbsoluteUri);
+            else if (Uri.TryCreate(word, UriKind.Absolute, out var uri) && uri.Scheme is "http" or "https")
+            {
+                var (to, space) = App.LinkRoutes.Destination(uri.AbsoluteUri, sender, window);
+                to.Browser.NewTab(uri.AbsoluteUri, space: space);
+                if (to != window) to.BringForward();
+            }
             else continue;
             did = true;
         }

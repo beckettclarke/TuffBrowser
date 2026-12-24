@@ -4,8 +4,7 @@ using Tuff.Model;
 
 namespace Tuff;
 
-/// <summary>Hides an element the user points at, for good: it becomes one of their own filter rules (Settings → Privacy). The picking is
-/// the Mac's (Web/SiteMods.swift).</summary>
+/// <summary>Hides an element the user points at, for good: it goes in the site's mod (`SiteMods`). The picking is the Mac's (Web/SiteMods.swift).</summary>
 public static class Zapper
 {
     public static async Task Start(Page page)
@@ -17,17 +16,11 @@ public static class Zapper
         // The page went away in the meantime.
         catch (Exception e) { Log.Write($"Zapper: {e.Message}"); return; }
         var selector = JsonNode.Parse(answer)?["result"]?["value"] is JsonValue value && value.GetValueKind() == JsonValueKind.String ? value.GetValue<string>().Trim() : "";
-        // It comes from the page, and must stay the one plain rule it's meant to be.
-        if (selector.Length is 0 or > 500 || selector.Any(char.IsControl) || selector.Contains("##") || selector.Contains(":has-text") || selector.Contains("+js")) return;
+        // It comes from the page, and must stay the one selector it's meant to be.
+        if (selector.Length is 0 or > 500 || selector.Any(c => char.IsControl(c) || c is '{' or '}' or '@') || selector.Contains("/*")) return;
         var site = host.StartsWith("www.") ? host[4..] : host;
-        var rule = $"{site}##{selector}";
-        var before = Blocker.MyRules;
-        if (!before.Split('\n').Contains(rule)) App.Blocker.SetMyRules((before.Length == 0 || before.EndsWith('\n') ? before : before + "\n") + rule + "\n");
-        page.Window.Toast("dot.circle.and.pointer.arrow", App.Settings.Current.Privacy.BlockAds ? $"Hidden on {site}" : "Hidden for now. It stays hidden while Tuff blocks ads.", "Undo", () =>
-        {
-            App.Blocker.SetMyRules(string.Join('\n', Blocker.MyRules.Split('\n').Where(line => line != rule)));
-            page.Reload();
-        });
+        App.SiteMods.Hide(site, selector);
+        page.Window.Toast("dot.circle.and.pointer.arrow", $"Element hidden on {site}", "Undo", () => { App.SiteMods.Unhide(site, selector); page.Reload(); });
     }
 
     private const string Script = """

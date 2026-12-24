@@ -30,6 +30,7 @@ public static class Program
         var instance = AppInstance.FindOrRegisterForKey("tuff:" + Paths.Data.ToLowerInvariant().Replace('\\', '/'));
         if (!instance.IsCurrent)
         {
+            LinkRoutes.TellSender();
             var data = AppInstance.GetCurrent().GetActivatedEventArgs();
             Task.Run(() => instance.RedirectActivationToAsync(data).AsTask()).Wait();
             return;

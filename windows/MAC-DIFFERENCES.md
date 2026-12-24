@@ -44,8 +44,8 @@ Written 24 December 2026 from reading both apps' code, and since then the runnin
 
 ### Mods
 
-- [ ] Link routing (sending certain links to a chosen space)
-- [ ] Custom CSS or JavaScript per site. Windows only has the element zapper.
+- [x] Link routing (the sending app is the one that started Tuff with the link; Windows can't always say)
+- [x] Custom CSS or JavaScript per site. Hidden elements are kept there too now, in the Mac's file
 - [ ] Media player card in the sidebar
 - [x] Custom bangs, bang lookup and the bang list setting. Basic bangs do work.
 

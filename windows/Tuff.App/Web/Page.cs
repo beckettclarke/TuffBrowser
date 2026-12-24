@@ -165,10 +165,11 @@ public sealed class Page
     {
         core.NavigationStarting += (_, e) => Starting(e);
         core.SourceChanged += (_, e) => SourceChanged(core, e.IsNewDocument);
-        core.ContentLoading += (_, e) => { if (!e.IsErrorPage) _upgraded = null; Card.Progress(0.45); };
+        core.ContentLoading += (_, e) => { Mod(isStart: true); if (!e.IsErrorPage) _upgraded = null; Card.Progress(0.45); };
         core.DOMContentLoaded += (_, _) =>
         {
             Card.Progress(0.8);
+            Mod(isStart: false);
             if (!Card.IsWaiting) Painted();
             // Some sites' files may not run scripts, not even Tuff's own.
             if (!IsInternal && Viewer.IsHidingText) _ = Viewer.Look();
@@ -205,12 +206,19 @@ public sealed class Page
         core.FrameCreated += (_, e) => Listen(e.Frame);
     }
 
+    private async void Mod(bool isStart) => await App.SiteMods.Apply(this, isStart);
+    /// <summary>It has the user's own CSS or JavaScript in it (`SiteMods`).</summary>
+    public bool IsModded { get; set; }
+
     private readonly List<CoreWebView2Frame> _capturing = [];
 
     private void Listen(CoreWebView2Frame frame)
     {
         frame.WebMessageReceived += (_, e) => Message(e, frame);
         frame.FrameCreated += (_, e) => Listen(e.Frame);
+        string? url = null;
+        frame.NavigationStarting += (_, e) => url = e.Uri;
+        frame.DOMContentLoaded += async (_, _) => await App.SiteMods.Apply(frame, url);
         frame.Destroyed += (_, _) => { if (_capturing.Remove(frame) && _capturing.Count == 0) (Tab.UsesCamera, Tab.UsesMicrophone) = (false, false); };
     }
 

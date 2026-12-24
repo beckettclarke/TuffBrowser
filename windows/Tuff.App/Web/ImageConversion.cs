@@ -98,14 +98,7 @@ public static class ImageConversion
         return made is null ? null : System.Convert.FromBase64String(made);
     }
 
-    /// <summary>Runs code in a world of the app's own, which the page can't see or change. It answers with text.</summary>
-    private static async Task<string?> Run(CoreWebView2 core, string code)
-    {
-        var frame = JsonNode.Parse(await Engine.Devtools(core, "Page.getFrameTree"))!["frameTree"]!["frame"]!["id"]!.GetValue<string>();
-        var world = JsonNode.Parse(await Engine.Devtools(core, "Page.createIsolatedWorld", new JsonObject { ["frameId"] = frame, ["worldName"] = "tuff-pictures" }.ToJsonString()))!["executionContextId"]!.GetValue<int>();
-        var whole = $$"""(async () => { const to = b => new Promise((done, no) => { const r = new FileReader(); r.onload = () => done(r.result.slice(r.result.indexOf(',') + 1)); r.onerror = no; r.readAsDataURL(b); }); {{code}} })()""";
-        var answer = JsonNode.Parse(await Engine.Devtools(core, "Runtime.evaluate", new JsonObject { ["expression"] = whole, ["contextId"] = world, ["awaitPromise"] = true, ["returnByValue"] = true }.ToJsonString()));
-        if (answer?["exceptionDetails"] is { } wrong) throw new IOException(wrong["exception"]?["description"]?.GetValue<string>() ?? wrong["text"]?.GetValue<string>() ?? "It failed.");
-        return answer?["result"]?["value"]?.GetValue<string>();
-    }
+    /// <summary>Runs code where the page can't see it, with `to` to turn a blob into text.</summary>
+    private static Task<string?> Run(CoreWebView2 core, string code) => Engine.Run(core, "tuff-pictures",
+        "const to = b => new Promise((done, no) => { const r = new FileReader(); r.onload = () => done(r.result.slice(r.result.indexOf(',') + 1)); r.onerror = no; r.readAsDataURL(b); });\n" + code);
 }

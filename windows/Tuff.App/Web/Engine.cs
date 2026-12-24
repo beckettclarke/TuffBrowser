@@ -1,3 +1,4 @@
+using System.Text.Json.Nodes;
 using Microsoft.Web.WebView2.Core;
 using Tuff.Model;
 
@@ -47,6 +48,16 @@ public sealed class Engine
     {
         try { return await core.CallDevToolsProtocolMethodAsync(method, parameters); }
         finally { await Task.Yield(); }
+    }
+
+    /// <summary>Runs the body of an async function in a world of the app's own, which the page can't see or change. It answers with text.</summary>
+    public static async Task<string?> Run(CoreWebView2 core, string world, string code)
+    {
+        var frame = JsonNode.Parse(await Devtools(core, "Page.getFrameTree"))!["frameTree"]!["frame"]!["id"]!.GetValue<string>();
+        var id = JsonNode.Parse(await Devtools(core, "Page.createIsolatedWorld", new JsonObject { ["frameId"] = frame, ["worldName"] = world }.ToJsonString()))!["executionContextId"]!.GetValue<int>();
+        var answer = JsonNode.Parse(await Devtools(core, "Runtime.evaluate", new JsonObject { ["expression"] = $"(async () => {{ {code}\n }})()", ["contextId"] = id, ["awaitPromise"] = true, ["returnByValue"] = true }.ToJsonString()));
+        if (answer?["exceptionDetails"] is { } wrong) throw new IOException(wrong["exception"]?["description"]?.GetValue<string>() ?? wrong["text"]?.GetValue<string>() ?? "It failed.");
+        return answer?["result"]?["value"] is JsonValue value && value.TryGetValue<string>(out var said) ? said : null;
     }
 
     /// <summary>`ProfileName` is the profile's ID, so renaming one keeps its cookies.</summary>

@@ -26,6 +26,8 @@ public sealed partial class App : Application, IXamlMetadataProvider
     public static Shield Shield { get; } = new();
     public static Extensions Extensions { get; } = new();
     public static Sites Sites { get; } = new();
+    public static SiteMods SiteMods { get; } = new();
+    public static LinkRoutes LinkRoutes { get; } = new();
     public static Downloads Downloads { get; private set; } = null!;
     public static Updates Updates { get; } = new();
     public static AutomaticBackups AutomaticBackups { get; } = new();
@@ -104,7 +106,7 @@ public sealed partial class App : Application, IXamlMetadataProvider
         var window = new MainWindow(MainBrowser);
         window.Activate();
         if (s_session.Others.Count > 0) OpenOthers(window);
-        if (!CommandLine.Run(window, Program.Opened) && MainBrowser.AllTabs.All(t => t.IsBlank)) window.Run("newTab");
+        if (!CommandLine.Run(window, Program.Opened, LinkRoutes.Sender()) && MainBrowser.AllTabs.All(t => t.IsBlank)) window.Run("newTab");
         Housekeeping.Start();
         DefaultBrowser.Refresh();
         Updates.Start();
@@ -176,7 +178,7 @@ public sealed partial class App : Application, IXamlMetadataProvider
     {
         var window = Windows.FirstOrDefault(w => w == ActiveWindow && !w.Browser.IsPrivate) ?? Windows.FirstOrDefault(w => !w.Browser.IsPrivate) ?? NewWindow();
         if (!opened.Any(o => o is "--tabs" or "--new-window" or "--incognito" or "--reload" or "--close" or "--back" or "--forward")) window.BringForward();
-        CommandLine.Run(window, opened);
+        CommandLine.Run(window, opened, LinkRoutes.TakeSender());
     }
 
     /// <summary>Closes every window without asking, which quits.</summary>
