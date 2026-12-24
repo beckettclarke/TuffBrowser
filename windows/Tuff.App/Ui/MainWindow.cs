@@ -472,11 +472,10 @@ public sealed partial class MainWindow : Window
         if (Question(quit || App.Windows.Count == 1) is { } question && (Prompts.Current is not null || !await Prompts.Present(question))) return;
         Log.Write($"Closing {(quit ? "every window" : "a window")}: {why}");
         foreach (var window in quit ? App.Windows.ToList() : [this])
-        {
-            window._mayClose = true;
-            window.Close();
-        }
+            window.CloseNow();
     }
+
+    public void CloseNow() { _mayClose = true; Close(); }
 
     private Prompt? Question(bool isQuitting)
     {

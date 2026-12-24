@@ -72,6 +72,17 @@ public static partial class DefaultBrowser
         Tell();
     }
 
+    /// <summary>This copy is being uninstalled. Another copy's registration stays.</summary>
+    public static void Forget()
+    {
+        try
+        {
+            using var command = Registry.CurrentUser.OpenSubKey(Class + @"\shell\open\command");
+            if (command?.GetValue(null) as string == Command) Unregister();
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.Security.SecurityException) { }
+    }
+
     public static void Unregister()
     {
         using (var list = Registry.CurrentUser.OpenSubKey(List, writable: true)) list?.DeleteValue(Name, throwOnMissingValue: false);

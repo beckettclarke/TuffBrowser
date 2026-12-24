@@ -29,7 +29,7 @@ Written 24 December 2026 from reading both apps' code, and since then the runnin
 
 ### App and system
 
-- [ ] Installer, updates, and the stable and nightly channels
+- [x] Installer, updates, and the stable and nightly channels (Velopack; tried installing, updating by a small delta, restarting and uninstalling from a local folder)
 - [ ] Backup & Restore, including automatic backups
 - [ ] Installing sites as web apps
 - [ ] Welcome screens and What's New
@@ -227,7 +227,8 @@ Changes to `shared/`, `core/` or `desktop/` that Windows can't build for the Mac
 
 ## Needs the user
 
-- Nothing yet
+- **The first Windows release.** `windows\scripts\installer.ps1 -Version <v> -Notes <file>` makes the files; they go on the GitHub release beside the Mac's. Until one is there, the updater finds nothing. Which version number Windows starts with is also yours to choose (it's 0.1.0).
+- **Code signing** (Azure Artifact Signing, about US$10 a month): `installer.ps1 -AzureSign metadata.json`. Without it Windows warns people who open the installer.
 
 ## Suggested order
 

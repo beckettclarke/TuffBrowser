@@ -32,6 +32,7 @@ namespace Tuff;
 ///   addspace          a new space, without its card
 ///   folder &lt;n&gt; open|color &lt;name&gt;|icon &lt;symbol&gt;|pick  the space's folder
 ///   settings &lt;section&gt; opens it in settings; snapsettings &lt;file&gt; takes a picture of that window
+///   update [download|restart|later]  what the updater is doing; snapupdate &lt;file&gt; takes a picture of its window
 ///   menu              what Tuff's menu says
 ///   extension add|click|list &lt;id&gt;  one from the Chrome Web Store
 ///   dump              the tabs and spaces
@@ -136,6 +137,11 @@ public static partial class DebugScript
                 break;
             case "snapsettings": if (SettingsWindow.Shown is { } settings) await Snap(settings, rest); else Say("settings aren’t open"); break;
             case "settings": window.OpenSettings(rest); break;
+            case "snapupdate": if (UpdateWindow.Shown is { } update) await Snap(update, rest); else Say("the update window isn’t open"); break;
+            case "update":
+                if (rest == "download") App.Updates.Download(); else if (rest == "restart") App.Updates.RestartNow(); else if (rest == "later") App.Updates.InstallLater();
+                Say($"{App.Updates.Phase}: {App.Updates.Status}");
+                break;
             case "menu": AppMenu.Show(window, (Microsoft.UI.Xaml.FrameworkElement)window.Content); await Task.Delay(300); Say(string.Join(" | ", Menu.Titles((window.OpenMenu as Microsoft.UI.Xaml.Controls.MenuFlyout)?.Items ?? []))); break;
             case "extension":
                 var (what, id) = (rest.Split(' ')[0], rest.Split(' ')[^1]);
@@ -224,7 +230,56 @@ public static partial class DebugScript
     private static async Task Snap(Microsoft.UI.Xaml.Window window, string file)
     {
         var (width, height) = (window.AppWindow.Size.Width, window.AppWindow.Size.Height);
-        await Save(Draw(WinRT.Interop.WindowNative.GetWindowHandle(window), width, height), width, height, file);
+        var pixels = Draw(WinRT.Interop.WindowNative.GetWindowHandle(window), width, height);
+        // Windows draws no windows while the screen is off, or gives old pictures of them (TUFF_SNAP=drawn when that shows). What Tuff
+        // itself drew can still be put together then.
+        if (IsBlack(pixels) || Environment.GetEnvironmentVariable("TUFF_SNAP") == "drawn") (pixels, width, height) = await Compose(window);
+        await Save(pixels, width, height, file);
+    }
+
+    private static bool IsBlack(byte[] pixels)
+    {
+        for (var i = pixels.Length / 4; i < pixels.Length; i += 4) if (pixels[i] + pixels[i + 1] + pixels[i + 2] > 0) return false;
+        return true;
+    }
+
+    /// <summary>The interface as XAML draws it, with each page's own picture where nothing is over it.</summary>
+    private static async Task<(byte[], int, int)> Compose(Microsoft.UI.Xaml.Window window)
+    {
+        var root = (Microsoft.UI.Xaml.FrameworkElement)window.Content;
+        var picture = new RenderTargetBitmap();
+        await picture.RenderAsync(root);
+        var (width, height) = (picture.PixelWidth, picture.PixelHeight);
+        var pixels = System.Runtime.InteropServices.WindowsRuntime.WindowsRuntimeBufferExtensions.ToArray(await picture.GetPixelsAsync());
+        if (width * height * 4 > pixels.Length) { Say("nothing was drawn"); return (new byte[width * height * 4], width, height); }
+        var scale = width / root.ActualWidth;
+        static IEnumerable<WebView2> Views(Microsoft.UI.Xaml.DependencyObject of) => Enumerable.Range(0, Microsoft.UI.Xaml.Media.VisualTreeHelper.GetChildrenCount(of))
+            .Select(i => Microsoft.UI.Xaml.Media.VisualTreeHelper.GetChild(of, i)).SelectMany(child => child is Microsoft.UI.Xaml.UIElement { Visibility: Microsoft.UI.Xaml.Visibility.Collapsed } ? [] : child is WebView2 view ? [view] : Views(child));
+        foreach (var view in Views(root))
+        {
+            if (view.ActualWidth < 20 || view.CoreWebView2 is not { } core) continue;
+            using var stream = new Windows.Storage.Streams.InMemoryRandomAccessStream();
+            var taken = core.CapturePreviewAsync(Microsoft.Web.WebView2.Core.CoreWebView2CapturePreviewImageFormat.Png, stream).AsTask();
+            if (await Task.WhenAny(taken, Task.Delay(4000)) != taken) { Say("a page gave no picture"); continue; }
+            var at = view.TransformToVisual(root).TransformPoint(default);
+            var (x0, y0, w, h) = ((int)(at.X * scale), (int)(at.Y * scale), (int)(view.ActualWidth * scale), (int)(view.ActualHeight * scale));
+            var decoder = await Windows.Graphics.Imaging.BitmapDecoder.CreateAsync(stream);
+            var page = (await decoder.GetPixelDataAsync(Windows.Graphics.Imaging.BitmapPixelFormat.Bgra8, Windows.Graphics.Imaging.BitmapAlphaMode.Ignore, new Windows.Graphics.Imaging.BitmapTransform { ScaledWidth = (uint)w, ScaledHeight = (uint)h },
+                Windows.Graphics.Imaging.ExifOrientationMode.IgnoreExifOrientation, Windows.Graphics.Imaging.ColorManagementMode.DoNotColorManage)).DetachPixelData();
+            // What's behind the page in its middle is what shows wherever nothing covers it.
+            var counts = new Dictionary<int, int>();
+            for (var y = Math.Max(0, y0); y < Math.Min(height, y0 + h); y += 7)
+                for (var x = Math.Max(0, x0); x < Math.Min(width, x0 + w); x += 7) { var c = BitConverter.ToInt32(pixels, (y * width + x) * 4); counts[c] = counts.GetValueOrDefault(c) + 1; }
+            if (counts.Count == 0) continue;
+            var behind = counts.MaxBy(c => c.Value).Key;
+            for (var y = Math.Max(0, y0); y < Math.Min(height, y0 + h); y++)
+                for (var x = Math.Max(0, x0); x < Math.Min(width, x0 + w); x++)
+                {
+                    var i = (y * width + x) * 4;
+                    if (BitConverter.ToInt32(pixels, i) == behind) Array.Copy(page, ((y - y0) * w + x - x0) * 4, pixels, i, 4);
+                }
+        }
+        return (pixels, width, height);
     }
 
     private static async Task Save(byte[] pixels, int width, int height, string file)

@@ -129,6 +129,19 @@ public static class Views
         return button;
     }
 
+    /// <summary>Tuff's icon, from the biggest picture in the .ico: XAML would take the smallest.</summary>
+    public static Image AppIcon(double size)
+    {
+        var image = new Image { Width = size, Height = size };
+        var file = File.ReadAllBytes(Paths.Beside("Tuff.ico"));
+        var last = 6 + 16 * (BitConverter.ToUInt16(file, 4) - 1);
+        var picture = new MemoryStream(file, BitConverter.ToInt32(file, last + 12), BitConverter.ToInt32(file, last + 8));
+        var source = new BitmapImage { DecodePixelWidth = (int)(size * 2) };
+        image.Source = source;
+        _ = source.SetSourceAsync(picture.AsRandomAccessStream());
+        return image;
+    }
+
     public static void Help(FrameworkElement element, string help)
     {
         ToolTipService.SetToolTip(element, help);

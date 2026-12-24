@@ -468,7 +468,7 @@ public sealed partial class SettingsWindow : Window
         return Row(title, help, toggle);
     }
 
-    private static string Ago(DateTimeOffset when) => (DateTimeOffset.UtcNow - when) switch
+    public static string Ago(DateTimeOffset when) => (DateTimeOffset.UtcNow - when) switch
     {
         { TotalMinutes: < 1 } => "just now", { TotalMinutes: < 2 } => "a minute ago", { TotalHours: < 1 } ago => $"{ago.TotalMinutes:0} minutes ago",
         { TotalHours: < 2 } => "an hour ago", { TotalDays: < 1 } ago => $"{ago.TotalHours:0} hours ago", var ago => $"{Math.Max(1, ago.TotalDays):0} days ago",
@@ -559,9 +559,17 @@ public sealed partial class SettingsWindow : Window
 
     private void About()
     {
-        var version = typeof(App).Assembly.GetName().Version;
+        // The updater says how far it is while this page shows.
+        var status = Row("Software update", App.Updates.Status, Button("Check Now", App.Updates.CheckNow));
+        var words = ((StackPanel)status.Children[0]).Children.OfType<TextBlock>().Last();
+        void Say() => words.Text = App.Updates.Status;
+        status.Loaded += (_, _) => App.Updates.Changed += Say;
+        status.Unloaded += (_, _) => App.Updates.Changed -= Say;
+        Group(null, status,
+            Choice("Channel", "Nightly builds have the newest changes, and the newest bugs.", [("Stable", false), ("Nightly", true)], App.Updates.IsNightly, (_, v) => App.Updates.IsNightly = v),
+            Told("Check automatically", "Once a day.", App.Updates.IsAutomatic, on => App.Updates.IsAutomatic = on));
         Group(null,
-            Row("Tuff for Windows", $"Version {version?.ToString(3)}, an early build", new Border()),
+            Row("Tuff for Windows", $"Version {Updates.Version}, an early build", new Border()),
             Row("WebView2", Engine.InstalledVersion ?? "Not installed", new Border()),
             Row("tuff-core", App.Core.IsRunning ? "Running" : "Not running. Suggestions, history, bookmarks and sync need it.", new Border()));
     }

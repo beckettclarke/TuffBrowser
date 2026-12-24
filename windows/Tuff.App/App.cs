@@ -27,6 +27,7 @@ public sealed partial class App : Application, IXamlMetadataProvider
     public static Extensions Extensions { get; } = new();
     public static Sites Sites { get; } = new();
     public static Downloads Downloads { get; private set; } = null!;
+    public static Updates Updates { get; } = new();
     public static Shortcuts Shortcuts { get; private set; } = new(Settings.Current.WindowsShortcuts);
     public static LinkCleaner Cleaner { get; } = new();
     public static SecureLinks SecureLinks { get; } = new();
@@ -97,6 +98,7 @@ public sealed partial class App : Application, IXamlMetadataProvider
         if (MainBrowser.AllTabs.All(t => t.IsBlank)) window.Run("newTab");
         Housekeeping.Start();
         DefaultBrowser.Refresh();
+        Updates.Start();
 #if DEBUG
         DebugScript.Start(window);
 #endif
@@ -129,6 +131,15 @@ public sealed partial class App : Application, IXamlMetadataProvider
         window.OpenAll(opened);
     }
 
+    /// <summary>Closes every window without asking, which quits.</summary>
+    public static void CloseEverything(string why)
+    {
+        Log.Write($"Closing every window: {why}");
+        SettingsWindow.Shown?.Close();
+        UpdateWindow.Close();
+        foreach (var window in Windows.ToList()) window.CloseNow();
+    }
+
     /// <summary>The last window has closed.</summary>
     public static void Quit()
     {
@@ -137,6 +148,7 @@ public sealed partial class App : Application, IXamlMetadataProvider
         s_session.Save();
         Core.Tell("host.save");
         Core.Dispose();
+        Updates.Quitting();
         Current.Exit();
     }
 

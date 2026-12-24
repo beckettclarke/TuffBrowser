@@ -1,6 +1,7 @@
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
 using Microsoft.Windows.AppLifecycle;
+using Velopack;
 using Windows.ApplicationModel.Activation;
 
 namespace Tuff;
@@ -13,6 +14,8 @@ public static class Program
     [STAThread]
     public static void Main(string[] args)
     {
+        // First of all: the installer runs Tuff to tell it what it did, and those runs end here.
+        VelopackApp.Build().SetAutoApplyOnStartup(false).OnBeforeUninstallFastCallback(_ => DefaultBrowser.Forget()).Run();
         Opened = args;
         AppDomain.CurrentDomain.UnhandledException += (_, e) => Log.Write($"Unhandled: {e.ExceptionObject}");
         WinRT.ComWrappersSupport.InitializeComWrappers();

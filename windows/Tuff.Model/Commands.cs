@@ -86,6 +86,7 @@ public static class Commands
         new("extensions", "Extensions…", "Tuff", "Ctrl+Shift+E", Symbol: "puzzlepiece.extension"),
         new("taskManager", "Task Manager", "Tuff", "Shift+Escape", Symbol: "chart.bar"),
         new("about", "About Tuff", "Tuff", "", Symbol: "info.circle"),
+        new("checkUpdates", "Check for Updates…", "Tuff", "", Symbol: "arrow.down.circle"),
         new("quit", "Quit Tuff", "Tuff", "", Symbol: "power"),
     ];
 

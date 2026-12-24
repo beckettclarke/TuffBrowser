@@ -30,6 +30,13 @@ from there; nothing is installed. Its data is in `%LOCALAPPDATA%\Tuff`.
 
 When something goes wrong, look in `%LOCALAPPDATA%\Tuff\Cache\tuff.log` (Settings → Advanced has a button for it).
 
+## The installer and updates
+
+`windows\scripts\installer.ps1` packs a Release build with [Velopack](https://velopack.io) into `windows\dist\installer-x64`: a setup program, and the
+files the updater reads. It publishes nothing; what a release needs is in the script's header. Tuff installs into `%LOCALAPPDATA%\TuffBrowser`, for one user,
+without asking for an administrator. The user's data stays apart in `%LOCALAPPDATA%\Tuff`, also after uninstalling. Tuff looks for updates in this
+repo's GitHub Releases once a day (Settings → About); a build that wasn't installed doesn't.
+
 ## How it's laid out
 
 | | |
@@ -37,7 +44,7 @@ When something goes wrong, look in `%LOCALAPPDATA%\Tuff\Cache\tuff.log` (Setting
 | `Tuff.App` | The app: WinUI 3 and WebView2, all in C# with no XAML files, so it type-checks on a Mac too |
 | `Tuff.Model` | Tabs, spaces, session, settings, shortcuts. No Windows in it; `Tuff.Tests` runs anywhere |
 | `../core` | `tuff-core.exe`: the Mac app's Swift code for history, bookmarks, passwords, search and sync. The app starts it and talks JSON over its pipes |
-| `scripts` | `pages.py` and `icons.py` make files the app includes; `try.ps1` runs a Debug build with a debug script |
+| `scripts` | `installer.ps1` packs the installer; `pages.py` and `icons.py` make files the app includes; `try.ps1` runs a Debug build with a debug script |
 
 On a Mac: `dotnet build -p:TypeCheck=true windows/Tuff.App` finds compile errors without Windows, `dotnet test windows/Tuff.Tests`
 runs the model's tests, and `cd core && swift test` the core's.

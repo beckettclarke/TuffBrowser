@@ -190,7 +190,7 @@ public static class AppMenu
                 .Command("devTools", enabled: isPage))
             .Sub("View", "macwindow", sub => sub.Command("toggleSidebar").Command("toggleTopBar", ticked: App.Settings.Current.Behavior.HideTopBar).Command("toggleLayout", ticked: App.Settings.Current.Tabs.Layout == TabLayout.Horizontal).Command("split", enabled: isPage)
                 .Command("splitClose", enabled: window.Browser.CurrentSpace.Split is not null).Line().Command("fullScreen"))
-            .Line().Command("settings").Command("about").Line().Command("quit")
+            .Line().Command("settings").Command("checkUpdates").Command("about").Line().Command("quit")
             .Show(at);
     }
 
