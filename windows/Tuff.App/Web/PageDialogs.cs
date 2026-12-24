@@ -6,21 +6,22 @@ namespace Tuff;
 /// <summary>What pages ask the user: `alert` and its kind, sign-ins, permissions, opening other apps. All on Tuff's card.</summary>
 public static class PageDialogs
 {
-    public static async Task Script(Page page, CoreWebView2ScriptDialogOpeningEventArgs e)
+    public static Task Script(Page page, CoreWebView2ScriptDialogOpeningEventArgs e) => Script(page.Window, Addresses.DisplayHost(e.Uri), page.Tab.FaviconUrl, e);
+
+    public static async Task Script(MainWindow window, string who, string? icon, CoreWebView2ScriptDialogOpeningEventArgs e)
     {
         var deferral = e.GetDeferral();
         try
         {
-            var host = Addresses.DisplayHost(e.Uri);
             var message = e.Message.Length > 3000 ? e.Message[..3000] + "…" : e.Message;
             if (e.Kind == CoreWebView2ScriptDialogKind.Beforeunload)
             {
-                if (await page.Window.Prompts.Present(new Prompt { Symbol = "exclamationmark.triangle.fill", Title = "Leave this page?", Message = "Changes you made may not be saved.", Confirm = "Leave", Cancel = "Stay", Destructive = true })) e.Accept();
+                if (await window.Prompts.Present(new Prompt { Symbol = "exclamationmark.triangle.fill", Title = "Leave this page?", Message = "Changes you made may not be saved.", Confirm = "Leave", Cancel = "Stay", Destructive = true })) e.Accept();
                 return;
             }
-            var result = await page.Window.Prompts.Ask(new Prompt
+            var result = await window.Prompts.Ask(new Prompt
             {
-                Symbol = "bubble.left.fill", IconUrl = page.Tab.FaviconUrl, Title = $"{host} says", Message = message, Confirm = "OK",
+                Symbol = "bubble.left.fill", IconUrl = icon, Title = $"{who} says", Message = message, Confirm = "OK",
                 Cancel = e.Kind == CoreWebView2ScriptDialogKind.Alert ? null : "Cancel",
                 Fields = e.Kind == CoreWebView2ScriptDialogKind.Prompt ? [new("", e.DefaultText)] : [],
             });

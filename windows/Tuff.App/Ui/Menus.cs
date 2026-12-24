@@ -199,7 +199,8 @@ public static class AppMenu
                 sub.Line().Command("clearHistory");
             })
             .Sub("Bookmarks", "star", sub => sub.Command("bookmark", enabled: isPage).Command("bookmarks").Command("bookmarksBar", ticked: App.Settings.Current.Tabs.ShowBookmarksBar))
-            .Command("downloads", "Downloads").Line()
+            .Command("downloads", "Downloads")
+            .Sub("Extensions", "puzzlepiece.extension", sub => Extensions(window, sub, at)).Line()
             .Sub("Page", "doc", sub => sub.Command("find", enabled: isPage).Command("print", enabled: isPage).Command("savePage", enabled: isPage).Command("screenshot", enabled: isPage).Command("viewSource", enabled: isPage).Line()
                 .Command("zoomIn", enabled: isPage).Command("zoomOut", enabled: isPage).Command("zoomReset", tab is null ? null : $"Actual Size (now {Math.Round(tab.Zoom * 100)}%)", enabled: isPage).Line()
                 .Item("Block Ads on This Site", "hand.raised.fill", () => _ = window.ToggleBlocking(tab!), enabled: App.Settings.Current.Privacy.BlockAds && Addresses.IsWebPage(tab?.Url),
@@ -209,6 +210,16 @@ public static class AppMenu
                 .Command("splitClose", enabled: window.Browser.CurrentSpace.Split is not null).Line().Command("fullScreen"))
             .Line().Command("settings").Command("about").Line().Command("quit")
             .Show(at);
+    }
+
+    /// <summary>Clicking one is clicking its button.</summary>
+    public static Menu Extensions(MainWindow window, Menu menu, FrameworkElement at)
+    {
+        if (ExtensionStores.Find(window.Browser.SelectedTab?.Url) is { } offered && App.Extensions.Find(offered.Id) is null)
+            menu.Item("Add This Extension to Tuff…", "plus", () => _ = App.Extensions.AddFromStore(offered.Source, offered.Id, window)).Line();
+        foreach (var record in App.Extensions.All.Where(r => r.Enabled && (!window.Browser.IsPrivate || r.AllowIncognito == true)))
+            menu.Item(Short(record.Name), "puzzlepiece.extension", () => ExtensionPopup.Click(window, record, at), image: App.Extensions.Icon(record));
+        return menu.Line().Command("extensions", "Manage Extensions…");
     }
 
     private static string Short(string text) => text.Length > 48 ? text[..47].TrimEnd() + "…" : text;

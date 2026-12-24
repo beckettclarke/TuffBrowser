@@ -36,6 +36,8 @@ const calls = {
     const frames = await chrome.webNavigation.getAllFrames({ tabId: await tabOf(target) }) ?? [];
     return frames.map(frame => ({ frame: frame.frameId, document: frame.documentId, url: frame.url }));
   },
+  // The tab as extensions know it, for a click on another extension's button.
+  async tab({ target }) { return await chrome.tabs.get(await tabOf(target)); },
   async zoom({ target, factor }) {
     const tab = await tabOf(target);
     // Chromium keeps it for the site, in every tab of the profile, and has it before the next page draws.

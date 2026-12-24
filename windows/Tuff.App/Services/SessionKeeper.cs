@@ -104,6 +104,7 @@ public static class Housekeeping
     public static void Tick(DateTimeOffset now)
     {
         App.MainBrowser.ArchiveIdleTabs(now);
+        _ = App.Extensions.Refresh();
         var minutes = App.Settings.Current.General.SleepAfterMinutes;
         if (minutes <= 0) return;
         foreach (var window in App.Windows)

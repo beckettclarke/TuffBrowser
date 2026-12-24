@@ -38,11 +38,11 @@ public sealed class Menu
     private static PathIcon? Picture(string? symbol) =>
         symbol is not null && IconData.All.TryGetValue(symbol, out var icon) ? new PathIcon { Data = (Geometry)XamlBindingHelper.ConvertValue(typeof(Geometry), icon.Path) } : null;
 
-    public Menu Item(string title, string? symbol, Action run, string? keys = null, bool enabled = true, bool ticked = false, Rgb? color = null)
+    public Menu Item(string title, string? symbol, Action run, string? keys = null, bool enabled = true, bool ticked = false, Rgb? color = null, ImageSource? image = null)
     {
         MenuFlyoutItem item = ticked ? new ToggleMenuFlyoutItem { IsChecked = true } : new MenuFlyoutItem();
         (item.Text, item.IsEnabled, item.FontFamily) = (title, enabled, Views.Font);
-        item.Icon = Picture(symbol);
+        item.Icon = image is null ? Picture(symbol) : new ImageIcon { Source = image };
         if (keys is not null) item.KeyboardAcceleratorTextOverride = keys;
         if (color is { } c && item.Icon is { } icon) icon.Foreground = _window.Theme.Fixed(c);
         item.Click += (_, _) => run();

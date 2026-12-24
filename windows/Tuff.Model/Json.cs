@@ -38,10 +38,11 @@ public sealed class LenientEnumConverter<T> : JsonConverter<T> where T : struct,
     Converters = [typeof(AppleDateConverter), typeof(UpperGuidConverter),
         typeof(LenientEnumConverter<BackgroundStyle>), typeof(LenientEnumConverter<TabLayout>), typeof(LenientEnumConverter<SidebarSide>),
         typeof(LenientEnumConverter<AppearanceMode>), typeof(LenientEnumConverter<NewTabPosition>), typeof(LenientEnumConverter<AfterClose>),
-        typeof(LenientEnumConverter<AutoplayPolicy>), typeof(LenientEnumConverter<AnimationSpeed>)])]
+        typeof(LenientEnumConverter<AutoplayPolicy>), typeof(LenientEnumConverter<AnimationSpeed>), typeof(LenientEnumConverter<ExtensionSource>)])]
 [JsonSerializable(typeof(AppSettings))]
 [JsonSerializable(typeof(SessionSnapshot))]
 [JsonSerializable(typeof(Dictionary<string, string>))]
+[JsonSerializable(typeof(List<ExtensionRecord>))]
 [JsonSerializable(typeof(Dictionary<string, SiteOptions>))]
 public sealed partial class ModelJson : JsonSerializerContext;
 

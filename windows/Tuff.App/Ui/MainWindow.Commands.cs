@@ -90,6 +90,7 @@ public sealed partial class MainWindow
             case "previousSpace": browser.SwitchSpaceBy(-1); break;
 
             case "settings": OpenSettings(null); break;
+            case "extensions": OpenSettings("extensions"); break;
             case "about": OpenSettings("about"); break;
             case "taskManager": page?.Core?.OpenTaskManagerWindow(); break;
             case "quit": foreach (var window in App.Windows.ToList()) window.Close(); break;
@@ -201,6 +202,40 @@ public sealed partial class MainWindow
         _root.Children.Insert(_root.Children.IndexOf(_toasts), scrim);
         Views.Appear(card, fromY: 6, fromScale: 0.96);
         if (content is Panel panel) content.Loaded += (_, _) => panel.Children.OfType<Control>().FirstOrDefault()?.Focus(FocusState.Programmatic);
+    }
+
+    /// <summary>A card under (or over) what was clicked, for a web view that says itself when it's ready to be seen.</summary>
+    public Border ShowPopup(FrameworkElement content, FrameworkElement at, Action closed, out Action close)
+    {
+        var card = new Border
+        {
+            Child = content, Background = Theme.Panel(), BorderBrush = Theme.Ink(0.14), BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(12), Opacity = 0, IsHitTestVisible = false,
+            HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top,
+        };
+        var frame = at.TransformToVisual(_root).TransformBounds(new(0, 0, at.ActualWidth, at.ActualHeight));
+        card.PointerPressed += (_, e) => e.Handled = true;
+        var scrim = new Grid { Background = Theme.Clear, Children = { card } };
+        void Place()
+        {
+            var (width, height) = (card.ActualWidth, card.ActualHeight);
+            var top = frame.Bottom + 6 + height > _root.ActualHeight - 8 && frame.Top - 6 - height > 8 ? frame.Top - 6 - height : Math.Min(frame.Bottom + 6, _root.ActualHeight - 8 - height);
+            card.Margin = new Thickness(Math.Clamp(frame.Left, 8, Math.Max(8, _root.ActualWidth - 8 - width)), Math.Max(8, top), 0, 0);
+        }
+        card.SizeChanged += (_, _) => Place();
+        scrim.SizeChanged += (_, _) => Place();
+        var isOpen = true;
+        void End()
+        {
+            if (!isOpen) return;
+            isOpen = false;
+            _root.Children.Remove(scrim);
+            closed();
+            FocusPage();
+        }
+        scrim.PointerPressed += (_, e) => { e.Handled = true; End(); };
+        _root.Children.Insert(_root.Children.IndexOf(_toasts), scrim);
+        close = End;
+        return card;
     }
 
     /// <summary>Lets a site show its ads, or stops it again, and loads the page anew.</summary>
