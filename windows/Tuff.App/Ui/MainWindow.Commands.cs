@@ -2,6 +2,7 @@ using System.Text.Json.Nodes;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using Tuff.Model;
 using Windows.ApplicationModel.DataTransfer;
@@ -51,7 +52,7 @@ public sealed partial class MainWindow
                 if (IsHorizontal) break;
                 browser.SidebarVisible = !browser.SidebarVisible;
                 _peeking = false;
-                ArrangeChrome();
+                ArrangeChrome(animated: true);
                 browser.Edited();
                 break;
             case "toggleLayout": App.Settings.Update(s => { if (browser.IsPrivate) s.Tabs.IncognitoLayout = Other(s.Tabs.IncognitoLayout); else s.Tabs.Layout = Other(s.Tabs.Layout); }); break;
@@ -244,6 +245,17 @@ public sealed partial class MainWindow
         _root.Children.Insert(_root.Children.IndexOf(_toasts), scrim);
         close = End;
         return card;
+    }
+
+    /// <summary>Something small by what was clicked, until a click elsewhere or Esc.</summary>
+    public Action ShowPopover(FrameworkElement content, FrameworkElement at, Action? closed = null)
+    {
+        var card = ShowPopup(content, at, closed ?? (() => { }), out var close);
+        (card.Opacity, card.IsHitTestVisible) = (1, true);
+        card.PreviewKeyDown += (_, e) => { if (e.Key == global::Windows.System.VirtualKey.Escape) { e.Handled = true; close(); } };
+        content.Loaded += (_, _) => (FocusManager.FindFirstFocusableElement(content) as Control)?.Focus(FocusState.Pointer);
+        Views.Appear(card, fromY: -6, fromScale: 0.97);
+        return close;
     }
 
     /// <summary>Lets a site show its ads, or stops it again, and loads the page anew.</summary>

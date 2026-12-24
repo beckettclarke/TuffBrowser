@@ -90,7 +90,6 @@ public sealed partial class MainWindow : Window
         _edge.Background = Theme.Clear;
         _edge.PointerEntered += (_, _) => { if (App.Settings.Current.Behavior.PeekSidebarOnEdge) Peek(true); };
 
-        _tint.Background = Theme.TintAt(0.74);
         foreach (var child in new FrameworkElement[] { Backstage, _tint, _drag, _content, _edge, _sidebar, _peekPlate, _bar, _toasts, Prompts }) _root.Children.Add(child);
         Content = _root;
         SetTitleBar(_drag);
@@ -141,7 +140,13 @@ public sealed partial class MainWindow : Window
         if (theme.Style == BackgroundStyle.Glass) { if (SystemBackdrop is not DesktopAcrylicBackdrop) SystemBackdrop = new DesktopAcrylicBackdrop(); }
         else if (theme.Style == BackgroundStyle.Vibrancy) { if (SystemBackdrop is not MicaBackdrop) SystemBackdrop = new MicaBackdrop { Kind = MicaKind.BaseAlt }; }
         else SystemBackdrop = null;
-        _tint.Background = Theme.TintAt(isClear ? theme.TintOpacity : 1);
+        // A brush of its own, not the theme's: going to another space fades its colour in.
+        var color = Theme.TintAt(isClear ? theme.TintOpacity : 1).Color;
+        if ((_tint.Background as SolidColorBrush)?.Color != color)
+        {
+            _tint.BackgroundTransition = Motion.IsReduced ? null : new BrushTransition { Duration = TimeSpan.FromSeconds(0.3 / Motion.Speed) };
+            _tint.Background = new SolidColorBrush(color);
+        }
         var bar = AppWindow.TitleBar;
         bar.ButtonBackgroundColor = bar.ButtonInactiveBackgroundColor = Colors.Transparent;
         bar.ButtonForegroundColor = Theme.InkColor;
@@ -157,14 +162,16 @@ public sealed partial class MainWindow : Window
     private static double SidebarWidth => Math.Clamp(App.Settings.Current.General.SidebarWidth, 200, 420);
 
     /// <summary>Puts the sidebar and the pages where settings, full screen and peeking say.</summary>
-    private void ArrangeChrome()
+    private void ArrangeChrome(bool animated = false)
     {
         var theme = App.Settings.Current.Theme;
         var isFull = _fullScreen is not null;
         var hasSidebar = !IsHorizontal && Browser.SidebarVisible && !isFull;
         var inset = isFull || theme.Style == BackgroundStyle.Seamless ? 0 : theme.CardInset;
         var beside = hasSidebar ? SidebarWidth : inset;
-        _content.Margin = OnRight ? new Thickness(inset, 0, beside, inset) : new Thickness(beside, 0, inset, inset);
+        var margin = OnRight ? new Thickness(inset, 0, beside, inset) : new Thickness(beside, 0, inset, inset);
+        var moves = animated && !Motion.IsReduced && _content.Margin != margin;
+        if (!moves) { _arranging++; _content.Margin = margin; Motion.Rest(_content); Motion.Rest(_sidebar); }
         _content.RowDefinitions[0].Height = new GridLength(isFull ? 0 : StripHeight);
         _strip.Visibility = isFull ? Visibility.Collapsed : Visibility.Visible;
         _tabs.Visibility = IsHorizontal && !isFull ? Visibility.Visible : Visibility.Collapsed;
@@ -175,7 +182,7 @@ public sealed partial class MainWindow : Window
         if (hasSidebar) _peeking = false;
         // The same sidebar shows in its place or, hidden, on a card over the page.
         var inRoot = _root.Children.IndexOf(_sidebar) >= 0;
-        if (inRoot && !hasSidebar) _root.Children.Remove(_sidebar);
+        if (inRoot && !hasSidebar && !moves) _root.Children.Remove(_sidebar);
         if (!_peeking) _peekPlate.Child = null;
         _sidebar.Width = SidebarWidth;
         _peekPlate.Visibility = _peeking ? Visibility.Visible : Visibility.Collapsed;
@@ -184,7 +191,26 @@ public sealed partial class MainWindow : Window
         if (_peeking) { _peekPlate.Child = _sidebar; _peekPlate.Margin = new Thickness(6); }
         else if (hasSidebar && !inRoot) _root.Children.Insert(_root.Children.IndexOf(_peekPlate), _sidebar);
         _edge.Visibility = !IsHorizontal && !hasSidebar && !isFull ? Visibility.Visible : Visibility.Collapsed;
+        if (moves) SlideSidebar(hasSidebar, margin, (float)(OnRight ? -(SidebarWidth - inset) : SidebarWidth - inset));
         PlaceDragArea();
+    }
+
+    private int _arranging;
+
+    /// <summary>The sidebar comes or goes, and pushes the pages along. A page is laid out only once for it, with the room it has
+    /// while the sidebar isn't there: at every step of the way would be far too slow.</summary>
+    private void SlideSidebar(bool isComing, Thickness margin, float by)
+    {
+        var turn = ++_arranging;
+        var away = new System.Numerics.Vector2(OnRight ? (float)SidebarWidth : -(float)SidebarWidth, 0);
+        if (!isComing) _content.Margin = margin;
+        Motion.Slide(_sidebar, isComing ? away : default, isComing ? default : away);
+        Motion.Slide(_content, new(isComing ? 0 : by, 0), new(isComing ? by : 0, 0), done: () =>
+        {
+            // Something else was arranged in the meantime.
+            if (turn != _arranging) return;
+            ArrangeChrome();
+        });
     }
 
     private void Peek(bool on)
@@ -192,7 +218,7 @@ public sealed partial class MainWindow : Window
         if (_peeking == on || on && Browser.SidebarVisible) return;
         _peeking = on;
         ArrangeChrome();
-        if (on) Views.Appear(_peekPlate, fromY: 0, fromScale: 1, milliseconds: 120);
+        if (on) Motion.Slide(_peekPlate, new(OnRight ? (float)SidebarWidth : -(float)SidebarWidth, 0), new(0));
     }
 
     /// <summary>Tells Windows which parts of the top of the window are buttons, not somewhere to drag it by.</summary>

@@ -1,3 +1,5 @@
+using System.Numerics;
+using Microsoft.UI.Composition;
 using Microsoft.UI.Input;
 using Microsoft.UI.Text;
 using Microsoft.UI.Xaml;
@@ -166,6 +168,22 @@ public static class Views
         return grid;
     }
 
+    /// <summary>Cells of one size, so many to a row.</summary>
+    public static Grid Cells(int columns, IEnumerable<FrameworkElement> cells, double spacing = 6)
+    {
+        var grid = new Grid { ColumnSpacing = spacing, RowSpacing = spacing };
+        for (var i = 0; i < columns; i++) grid.ColumnDefinitions.Add(new ColumnDefinition());
+        var n = 0;
+        foreach (var cell in cells)
+        {
+            if (n % columns == 0) grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            Grid.SetRow(cell, n / columns);
+            Grid.SetColumn(cell, n++ % columns);
+            grid.Children.Add(cell);
+        }
+        return grid;
+    }
+
     private static GridLength Length(string text) => text.Trim() switch
     {
         "auto" => GridLength.Auto,
@@ -214,9 +232,95 @@ public static class Views
 /// <summary>Whether and how fast things move (Settings → Animations, and Windows' own setting).</summary>
 public static class Motion
 {
+    /// <summary>Slides a view from one place beside its own to another, as the Mac's springs do (`response` in seconds), fading if asked.
+    /// `done` runs when it's there, or at once without animations.</summary>
+    public static void Slide(FrameworkElement element, Vector2 from, Vector2 to, double response = 0.27, double damping = 0.86, (float From, float To)? fade = null, Action? done = null)
+    {
+        ElementCompositionPreview.SetIsTranslationEnabled(element, true);
+        var visual = ElementCompositionPreview.GetElementVisual(element);
+        var compositor = visual.Compositor;
+        if (IsReduced)
+        {
+            visual.Properties.InsertVector3("Translation", new(to, 0));
+            done?.Invoke();
+            return;
+        }
+        var batch = compositor.CreateScopedBatch(CompositionBatchTypes.Animation);
+        var move = compositor.CreateSpringVector3Animation();
+        // A spring's period here isn't a whole swing, as `response` is, but a radian of one.
+        (move.InitialValue, move.FinalValue, move.DampingRatio, move.Period) = (new(from, 0), new(to, 0), (float)damping, TimeSpan.FromSeconds(response / (2 * Math.PI) / Speed));
+        visual.StartAnimation("Translation", move);
+        if (fade is { } f)
+        {
+            var dim = compositor.CreateScalarKeyFrameAnimation();
+            dim.InsertKeyFrame(0, f.From);
+            dim.InsertKeyFrame(1, f.To);
+            dim.Duration = TimeSpan.FromSeconds(response * 0.8 / Speed);
+            visual.StartAnimation("Opacity", dim);
+        }
+        batch.Completed += (_, _) => done?.Invoke();
+        batch.End();
+    }
+
+    /// <summary>Puts a view that slid back in its own place.</summary>
+    public static void Rest(FrameworkElement element)
+    {
+        ElementCompositionPreview.SetIsTranslationEnabled(element, true);
+        var visual = ElementCompositionPreview.GetElementVisual(element);
+        visual.StopAnimation("Translation");
+        visual.Properties.InsertVector3("Translation", default);
+    }
+
     private static readonly Windows.UI.ViewManagement.UISettings s_system = new();
     public static bool IsReduced => App.Settings.Current.General.ReduceMotion || !s_system.AnimationsEnabled;
     public static double Speed => App.Settings.Current.General.AnimationSpeed switch { AnimationSpeed.Slow => 0.6, AnimationSpeed.Fast => 1.6, _ => 1 };
+}
+
+/// <summary>A number that moves to where it's sent like the Mac's springs, for what's drawn again at each step.</summary>
+public sealed class Spring(double response, double damping, Action<double> changed)
+{
+    private double _target, _speed;
+    private long _last;
+    private bool _isMoving;
+    public double Value { get; private set; }
+
+    public void Jump(double to)
+    {
+        Stop();
+        (Value, _target, _speed) = (to, to, 0);
+    }
+
+    public void Go(double to)
+    {
+        if (_target == to) return;
+        if (Motion.IsReduced) { Jump(to); changed(to); return; }
+        _target = to;
+        if (_isMoving) return;
+        _isMoving = true;
+        _last = System.Diagnostics.Stopwatch.GetTimestamp();
+        CompositionTarget.Rendering += Step;
+    }
+
+    private void Stop()
+    {
+        if (_isMoving) CompositionTarget.Rendering -= Step;
+        _isMoving = false;
+    }
+
+    private void Step(object? sender, object e)
+    {
+        var now = System.Diagnostics.Stopwatch.GetTimestamp();
+        var time = Math.Min(0.05, System.Diagnostics.Stopwatch.GetElapsedTime(_last, now).TotalSeconds) * Motion.Speed;
+        _last = now;
+        var pull = 2 * Math.PI / response;
+        for (; time > 0; time -= 0.001)
+        {
+            _speed += (pull * pull * (_target - Value) - 2 * damping * pull * _speed) * Math.Min(time, 0.001);
+            Value += _speed * Math.Min(time, 0.001);
+        }
+        if (Math.Abs(_target - Value) < 0.002 && Math.Abs(_speed) < 0.02) { Stop(); (Value, _speed) = (_target, 0); }
+        changed(Value);
+    }
 }
 
 /// <summary>A site's icon, or a symbol while there's none.</summary>

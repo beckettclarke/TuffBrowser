@@ -53,7 +53,7 @@ public static class Menus
         return menu;
     }
 
-    public static Menu Folder(MainWindow window, Folder folder)
+    public static Menu Folder(MainWindow window, Folder folder, FrameworkElement at)
     {
         var browser = window.Browser;
         return new Menu(window)
@@ -66,11 +66,7 @@ public static class Menus
                 sub.Item("None", "circle", () => { folder.Color = null; browser.Edited(); }, ticked: folder.Color is null);
                 foreach (var (name, label, color) in Look.FolderColors) sub.Item(label, "folder.fill", () => { folder.Color = name; browser.Edited(); }, ticked: folder.Color == name, color: color);
             })
-            .Sub("Icon", "star", sub =>
-            {
-                sub.Item("None", "folder.fill", () => { folder.Icon = null; browser.Edited(); }, ticked: folder.Icon is null);
-                foreach (var icon in Look.FolderIcons) sub.Item(Title(icon), icon, () => { folder.Icon = icon; browser.Edited(); }, ticked: folder.Icon == icon);
-            })
+            .Item("Icon…", "star", () => FolderIconPicker.Show(window, folder, at))
             .Line()
             .Item("Ungroup", "folder", () => browser.Ungroup(folder))
             .Item("Delete Folder", "trash", async () =>
@@ -79,13 +75,6 @@ public static class Menus
                 if (count == 0 || await window.Prompts.Present(new Prompt { Symbol = "folder.fill", Title = $"Delete “{folder.Name}”?", Message = count == 1 ? "The tab in it is deleted too." : $"The {count} tabs in it are deleted too.", Confirm = "Delete", Destructive = true }))
                     browser.Delete(folder);
             }, color: Theme.Red);
-    }
-
-    /// <summary>"cup.and.saucer.fill" → "Cup and saucer".</summary>
-    private static string Title(string symbol)
-    {
-        var words = symbol.Replace(".fill", "").Replace('.', ' ');
-        return char.ToUpperInvariant(words[0]) + words[1..];
     }
 
     public static Menu Space(MainWindow window, Space space)
@@ -136,21 +125,6 @@ public static class SpaceEditor
 
         TextBlock Heading(string text) => Views.Text(text, 11, theme.Ink(0.55), bold: true);
 
-        Grid Cells(int columns, IEnumerable<FrameworkElement> cells)
-        {
-            var grid = new Grid { ColumnSpacing = 6, RowSpacing = 6 };
-            for (var i = 0; i < columns; i++) grid.ColumnDefinitions.Add(new ColumnDefinition());
-            var n = 0;
-            foreach (var cell in cells)
-            {
-                if (n % columns == 0) grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-                Grid.SetRow(cell, n / columns);
-                Grid.SetColumn(cell, n++ % columns);
-                grid.Children.Add(cell);
-            }
-            return grid;
-        }
-
         Grid Swatches()
         {
             List<PlainButton> all = [];
@@ -164,7 +138,7 @@ public static class SpaceEditor
                 all.Add(button);
             }
             Mark();
-            return Cells(6, all);
+            return Views.Cells(6, all);
         }
 
         Grid Icons()
@@ -178,7 +152,7 @@ public static class SpaceEditor
                 all.Add(button);
             }
             Mark();
-            return Cells(8, all);
+            return Views.Cells(8, all);
         }
     }
 }

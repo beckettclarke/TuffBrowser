@@ -149,8 +149,8 @@ sun.max.fill weather_sunny f
 bolt.fill flash f
 bolt flash
 film.fill filmstrip f
-terminal.fill window_console
-airplane airplane
+terminal.fill window_console f
+airplane airplane f
 cup.and.saucer.fill drink_coffee f
 dumbbell.fill dumbbell f
 sparkles sparkle f
@@ -164,7 +164,7 @@ mappin.and.ellipse location
 envelope mail
 bubble.left.fill chat f
 newspaper.fill news f
-calendar calendar_ltr
+calendar calendar_ltr f
 creditcard.fill payment f
 creditcard payment
 map.fill map f

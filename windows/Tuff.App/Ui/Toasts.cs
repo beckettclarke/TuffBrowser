@@ -23,7 +23,7 @@ public sealed partial class Toasts : StackPanel
         ((TextBlock)row.Children[1]).MaxWidth = 460;
         var toast = new Border
         {
-            Child = row, Background = _theme.Panel(), BorderBrush = _theme.Ink(0.14), BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(18),
+            Tag = text, Child = row, Background = _theme.Panel(), BorderBrush = _theme.Ink(0.14), BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(18),
             Padding = new Thickness(14, 0, action is null ? 16 : 5, 0), Height = 36, HorizontalAlignment = HorizontalAlignment.Center,
         };
         if (action is not null)
@@ -32,6 +32,8 @@ public sealed partial class Toasts : StackPanel
             button.Click += (_, _) => { Children.Remove(toast); run?.Invoke(); };
             row.Children.Add(button.At(left: 4));
         }
+        // Said again, it takes the old one's place.
+        if (Children.OfType<Border>().FirstOrDefault(t => (string)t.Tag == text) is { } same) Children.Remove(same);
         while (Children.Count >= 3) Children.RemoveAt(0);
         Children.Add(toast);
         Views.Appear(toast, fromY: 10);

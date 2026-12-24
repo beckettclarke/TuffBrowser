@@ -22,6 +22,9 @@ namespace Tuff;
 ///   prompt yes|no     answers the card on screen
 ///   set &lt;json&gt;        changes settings, as an export has them
 ///   snap &lt;file&gt;       a picture of the window as it is on the screen
+///   frames &lt;file&gt;     eight pictures as fast as they can be taken, of what's moving
+///   addspace          a new space, without its card
+///   folder &lt;n&gt; open|color &lt;name&gt;|icon &lt;symbol&gt;|pick  the space's folder
 ///   settings &lt;section&gt; opens it in settings; snapsettings &lt;file&gt; takes a picture of that window
 ///   menu              what Tuff's menu says
 ///   extension add|click|list &lt;id&gt;  one from the Chrome Web Store
@@ -87,6 +90,21 @@ public static partial class DebugScript
             case "type": foreach (var c in rest) { Press(0, c); await Task.Delay(12); } break;
             case "key": Chord(rest); break;
             case "snap": await Snap(window, rest); break;
+            case "frames":
+                var (wide, tall, taken) = (window.AppWindow.Size.Width, window.AppWindow.Size.Height, new List<byte[]>());
+                for (var i = 0; i < 8; i++) { await Task.Delay(15); taken.Add(Draw(window.Handle, wide, tall)); }
+                for (var i = 0; i < 8; i++) await Save(taken[i], wide, tall, Path.ChangeExtension(rest, $".{i}.png"));
+                break;
+            case "addspace": browser.AddSpace(); break;
+            case "folder":
+                var words = rest.Split(' ');
+                var folder = browser.CurrentSpace.AllFolders.ElementAt(int.Parse(words[0]));
+                if (words[1] == "open") folder.IsOpen = !folder.IsOpen;
+                else if (words[1] == "color") folder.Color = words[2];
+                else if (words[1] == "icon") folder.Icon = words[2];
+                else FolderIconPicker.Show(window, folder, (Microsoft.UI.Xaml.FrameworkElement)window.Content);
+                browser.Edited();
+                break;
             case "snapsettings": if (SettingsWindow.Shown is { } settings) await Snap(settings, rest); else Say("settings aren’t open"); break;
             case "settings": window.OpenSettings(rest); break;
             case "menu": AppMenu.Show(window, (Microsoft.UI.Xaml.FrameworkElement)window.Content); await Task.Delay(300); Say(string.Join(" | ", Menu.Titles((window.OpenMenu as Microsoft.UI.Xaml.Controls.MenuFlyout)?.Items ?? []))); break;
@@ -173,7 +191,11 @@ public static partial class DebugScript
     private static async Task Snap(Microsoft.UI.Xaml.Window window, string file)
     {
         var (width, height) = (window.AppWindow.Size.Width, window.AppWindow.Size.Height);
-        var pixels = Draw(WinRT.Interop.WindowNative.GetWindowHandle(window), width, height);
+        await Save(Draw(WinRT.Interop.WindowNative.GetWindowHandle(window), width, height), width, height, file);
+    }
+
+    private static async Task Save(byte[] pixels, int width, int height, string file)
+    {
         for (var i = 3; i < pixels.Length; i += 4) pixels[i] = 255;
         Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(file))!);
         using var stream = new Windows.Storage.Streams.InMemoryRandomAccessStream();
