@@ -220,6 +220,7 @@ enum ExtensionCompat {
             // Manifest V2 / Firefox event pages: the shim simply goes first in the script list.
             // (A background *page* is an HTML file and is handled with the other pages below.)
             if var scripts = background["scripts"] as? [String], !scripts.contains(shimName) {
+                for script in scripts { markAsUTF8(packagePath(script), in: root) }
                 scripts.insert(shimName, at: 0)
                 background["scripts"] = scripts
                 changed = true
@@ -355,6 +356,15 @@ enum ExtensionCompat {
                   (try? output.write(to: manifestURL, options: .atomic)) != nil else { return }
         }
         try? level.write(to: root.appendingPathComponent(markerName), atomically: true, encoding: .utf8)
+    }
+
+    /// The page WebKit makes for background scripts says nothing of their encoding, so “ came out as â€œ. A script that
+    /// starts with a byte order mark is read as UTF-8 whatever its page is.
+    private static func markAsUTF8(_ path: String, in root: URL) {
+        let mark = Data([0xEF, 0xBB, 0xBF])
+        guard let file = confinedPackageFile(path, in: root), let data = try? Data(contentsOf: file),
+              !data.starts(with: mark), data.contains(where: { $0 > 0x7F }), String(data: data, encoding: .utf8) != nil else { return }
+        try? (mark + data).write(to: file, options: .atomic)
     }
 
     /// Has an extension's service worker run as a background page. iOS starts service workers only for apps Apple has
@@ -503,6 +513,7 @@ enum ExtensionCompat {
         const script = document.createElement('script');
         script.src = url;
         script.async = false;
+        script.charset = 'utf-8';
         script.onload = () => resolve();
         script.onerror = () => reject(new Error('Failed to load ' + url));
         (document.head || document.documentElement).append(script);
