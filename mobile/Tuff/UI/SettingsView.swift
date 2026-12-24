@@ -200,6 +200,11 @@ private struct TabSettings: View {
                 }
             }
             Section {
+                Picker("Page Zoom", selection: $settings.pageZoom) {
+                    ForEach(SiteOptions.zoomSteps, id: \.self) { Text($0, format: .percent.precision(.fractionLength(0))).tag($0) }
+                }
+            } header: { Text("Pages") } footer: { Text("For every site you haven’t set a zoom for in its page menu.") }
+            Section {
                 Toggle("Picture in Picture", isOn: $settings.autoPictureInPicture)
             } header: { Text("Video") } footer: {
                 Text("A video playing with sound keeps playing in a floating window when you go to another tab or the Home Screen, and goes back when you return.")

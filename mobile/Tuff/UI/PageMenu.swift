@@ -439,7 +439,7 @@ private struct ComingSoon: ViewModifier {
     }
 }
 
-/// This site's zoom, a step at a time (remembered per site). Tapping the percentage asks for one, holding it goes back to 100%.
+/// This site's zoom, a step at a time (remembered per site). Tapping the percentage asks for one, holding it goes back to what sites start at.
 private struct ZoomControl: View {
     @Environment(Browser.self) private var browser
     let tab: WebTab

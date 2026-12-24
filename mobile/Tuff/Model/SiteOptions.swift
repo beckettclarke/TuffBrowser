@@ -46,8 +46,11 @@ final class SiteOptions {
     }
 
     func zoom(for url: URL?) -> Double {
-        Self.key(for: url).flatMap { entries[$0]?.zoom } ?? 1
+        Self.key(for: url).flatMap { entries[$0]?.zoom } ?? standardZoom
     }
+
+    /// Of sites without a zoom of their own (Settings).
+    var standardZoom: Double { AppSettings.shared.pageZoom }
 
     func wantsDesktop(_ url: URL?) -> Bool {
         Self.key(for: url).flatMap { entries[$0]?.desktop } ?? Self.desktopByDefault
@@ -63,7 +66,7 @@ final class SiteOptions {
     }
 
     func setZoom(_ value: Double, for url: URL?) {
-        update(url) { $0.zoom = abs(value - 1) < 0.001 ? nil : value }
+        update(url) { $0.zoom = abs(value - standardZoom) < 0.001 ? nil : value }
     }
 
     /// The zoom typed as a percentage, "130" or "130%", kept within what the steps reach; nil if it isn't one.

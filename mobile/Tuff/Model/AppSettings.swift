@@ -67,6 +67,8 @@ final class AppSettings {
         var menuTiles = PageAction.standardTiles
         var menuShowsSiteOptions = true
         var menuShowsShortcuts = true
+        /// Of sites without one of their own.
+        var pageZoom = 1.0
         var haptics = HapticLevel.all
 
         /// Offer saved passwords in pages, and to save new ones.
@@ -148,6 +150,7 @@ final class AppSettings {
             || old.hideCookieBanners != new.hideCookieBanners || old.regionalLists != new.regionalLists {
             DispatchQueue.main.async { ContentBlocker.shared.settingsChanged() }
         }
+        if old.pageZoom != new.pageZoom { DispatchQueue.main.async { Browser.main?.allTabs.forEach { $0.applyZoom() } } }
         if old.panelsKeepWorking != new.panelsKeepWorking { DispatchQueue.main.async { ExtensionSidePanel.shared.settingChanged() } }
     }
 
