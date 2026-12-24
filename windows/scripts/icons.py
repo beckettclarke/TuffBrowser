@@ -200,6 +200,15 @@ moon.zzz sleep
 list.bullet list
 magnet arrow_circle_down
 network cloud_flow
+ipad tablet
+desktopcomputer desktop
+book book_open
+pause.fill pause f
+play.fill play f
+forward.fill next f
+backward.fill previous f
+character.bubble translate
+archivebox archive
 """
 
 

@@ -36,6 +36,7 @@ public static class Menus
         else if (tab != browser.SelectedTab && !tab.IsBlank && browser.SelectedTab is not null) menu.Item("Open in Split View", "rectangle.split.2x1", () => browser.SplitWith(tab));
         menu.Line()
             .Item("Rename…", "pencil", () => window.Rename(tab));
+        if (isWeb && !browser.IsPrivate) menu.Sub("Send to Device", "paperplane", sub => { foreach (var device in Devices.Targets) sub.Item(device.Name, device.Symbol, () => Devices.Send(tab, device)); });
         if (tab.IsPlaying || tab.IsMuted) menu.Item(tab.IsMuted ? "Unmute" : "Mute", tab.IsMuted ? "speaker.wave.2" : "speaker.slash", () => (tab.Page as Page)?.SetMuted(!tab.IsMuted));
         if (tab.IsAwake && tab != browser.SelectedTab) menu.Item("Unload", "moon.zzz", () => window.Sleep(tab));
         menu.Line();
@@ -187,6 +188,7 @@ public static class AppMenu
 {
     public static void Show(MainWindow window, FrameworkElement at)
     {
+        _ = Devices.Refresh();
         var tab = window.Browser.SelectedTab;
         var isPage = tab is { IsBlank: false };
         new Menu(window)
@@ -196,6 +198,12 @@ public static class AppMenu
                 sub.Command("history").Command("reopenTab", enabled: window.Browser.ClosedTabs.Count > 0).Line();
                 foreach (var closed in window.Browser.ClosedTabs.AsEnumerable().Reverse().Take(10))
                     sub.Item(Short(closed.CustomTitle ?? (closed.Title.Length > 0 ? closed.Title : closed.Url ?? "")), "globe", () => window.Browser.ReopenClosedTab(closed));
+                if (Devices.Others.Any(d => d.Tabs.Count > 0))
+                    sub.Line().Sub("Tabs from Other Devices", "desktopcomputer", devices =>
+                    {
+                        foreach (var device in Devices.Others.Where(d => d.Tabs.Count > 0))
+                            devices.Sub(device.Name, device.Symbol, tabs => { foreach (var open in device.Tabs.Take(30)) tabs.Item(Short(open.Title.Length > 0 ? open.Title : open.Url), "globe", () => window.Browser.NewTab(open.Url)); });
+                    });
                 sub.Line().Command("clearHistory");
             })
             .Sub("Bookmarks", "star", sub => sub.Command("bookmark", enabled: isPage).Command("bookmarks").Command("bookmarksBar", ticked: App.Settings.Current.Tabs.ShowBookmarksBar))

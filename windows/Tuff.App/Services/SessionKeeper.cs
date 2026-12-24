@@ -99,12 +99,14 @@ public static class Housekeeping
     {
         s_clock.Tick += (_, _) => Tick(DateTimeOffset.UtcNow);
         s_clock.Start();
+        _ = Devices.Refresh();
     }
 
     public static void Tick(DateTimeOffset now)
     {
         App.MainBrowser.ArchiveIdleTabs(now);
         _ = App.Extensions.Refresh();
+        _ = Devices.Refresh();
         var minutes = App.Settings.Current.General.SleepAfterMinutes;
         if (minutes <= 0) return;
         foreach (var window in App.Windows)
