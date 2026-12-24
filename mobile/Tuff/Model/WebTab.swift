@@ -61,6 +61,7 @@ final class WebTab: Identifiable {
     @ObservationIgnored private(set) weak var hostExtension: WKWebExtensionContext?
     /// It's on an extension's page, and that extension isn't running (yet).
     @ObservationIgnored private var awaitsExtension = false
+    @ObservationIgnored private let navigation = ExtensionNavigation()
     @ObservationIgnored private var observations: [NSKeyValueObservation] = []
     @ObservationIgnored private var handler: WebTabHandler?
     @ObservationIgnored private var pictureSaved = false
@@ -380,6 +381,7 @@ final class WebTab: Identifiable {
     }
 
     private func observe(_ view: WKWebView) {
+        navigation.tab = self
         observations = [
             view.observe(\.title) { [weak self] view, _ in
                 MainActor.assumeIsolated { self?.titleChanged(view.title ?? "") }
@@ -389,6 +391,7 @@ final class WebTab: Identifiable {
                     guard let self, let url = view.url else { return }
                     self.url = url
                     ExtensionManager.shared.changed(.URL, of: self)
+                    self.navigation.changed(view)
                     if self.debugger != nil { ExtensionDebugger.shared.addressChanged(self, to: url) }
                     // A page that moves on by itself, without loading another.
                     if let reader = self.reader, !url.isSamePage(as: reader.url) { self.closeReader() }
@@ -403,6 +406,7 @@ final class WebTab: Identifiable {
                     guard let self else { return }
                     self.isLoading = view.isLoading
                     ExtensionManager.shared.changed(.loading, of: self)
+                    if !view.isLoading { self.navigation.changed(view) }
                 }
             },
             view.observe(\.canGoBack) { [weak self] view, _ in
@@ -464,6 +468,7 @@ final class WebTab: Identifiable {
 
     fileprivate func started() {
         failure = nil
+        navigation.started()
         if debugger != nil { ExtensionDebugger.shared.started(self) }
     }
 
@@ -492,6 +497,7 @@ final class WebTab: Identifiable {
     fileprivate func committed(_ view: WKWebView) {
         watchFirstPaint(view)
         url = view.url
+        navigation.committed(view)
         frames = []
         video = TabVideo()
         passwordSuggestions = nil
@@ -535,6 +541,7 @@ final class WebTab: Identifiable {
     fileprivate func failed(_ error: Error, _ view: WKWebView) {
         view.scrollView.refreshControl?.endRefreshing()
         awaitingFirstPaint = false
+        navigation.failed()
         if debugger != nil { ExtensionDebugger.shared.failed(self, error) }
         let error = error as NSError
         // Stopped, or replaced by another load: nothing went wrong.
@@ -732,7 +739,9 @@ private final class WebTabHandler: NSObject, WKNavigationDelegate, WKUIDelegate 
             return nil
         }
         if tab.debugger != nil { ExtensionDebugger.shared.openedWindow(action.request.url, from: tab) }
-        return browser.openPopup(configuration: configuration, from: tab).loadedWebView
+        let opened = browser.openPopup(configuration: configuration, from: tab)
+        ExtensionNavigation.opened(opened, by: tab, for: action)
+        return opened.loadedWebView
     }
 
     func webViewDidClose(_ webView: WKWebView) {

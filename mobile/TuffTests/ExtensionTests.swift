@@ -495,6 +495,48 @@ final class ExtensionTests: XCTestCase {
         XCTAssertNil(tab.webView.window)
     }
 
+    /// What WebKit's own `webNavigation` leaves out.
+    func testTellsOfNavigation() async throws {
+        defer { TestServer.pages = [:] }
+        TestServer.pages["/app"] = "<!doctype html><title>App</title><script>history.replaceState(null, '', '/app?at=start')</script>"
+        let listener = try await page(permissions: ["webNavigation", "tabs"], hosts: ["<all_urls>"])
+        _ = try await listener.webView.callAsyncJavaScript("""
+            window.seen = [];
+            for (const name of ['onCommitted', 'onHistoryStateUpdated', 'onReferenceFragmentUpdated'])
+              chrome.webNavigation[name].addListener((d) => { if (d.frameId === 0) seen.push([name.slice(2, 5), d.url.replace(/^.*?:\\d+/, ''), d.transitionType, d.transitionQualifiers.join(), d.tabId > 0].join(' ')); });
+            chrome.webNavigation.onCreatedNavigationTarget.addListener((d) => seen.push(['Cre', d.url.replace(/^.*?:\\d+/, ''), d.tabId !== d.sourceTabId].join(' ')));
+            """, contentWorld: .page)
+        let tab = browser.newTab(url: server.url("/app"))
+        show(tab)
+        func expect(_ events: [String], line: UInt = #line) async throws {
+            var found: [String] = []
+            for _ in 0..<60 {
+                found = try await listener.webView.evaluateJavaScript("seen") as? [String] ?? []
+                if found.count >= events.count { break }
+                try await Task.sleep(for: .milliseconds(50))
+            }
+            try await Task.sleep(for: .milliseconds(400))
+            found = try await listener.webView.evaluateJavaScript("seen.splice(0)") as? [String] ?? []
+            XCTAssertEqual(found.sorted(), events.sorted(), line: line)
+        }
+        func run(_ script: String) async throws { _ = try await tab.webView.evaluateJavaScript(script + "; 1") }
+        try await wait { tab.title == "App" && !tab.isLoading }
+        try await expect(["Com /app link  true", "His /app?at=start link  true"])
+        try await run("history.pushState(null, '', '/app/two')")
+        try await expect(["His /app/two link  true"])
+        try await run("location.hash = 'part'")
+        try await expect(["Ref /app/two#part link  true"])
+        tab.webView.goBack()
+        try await expect(["Ref /app/two link forward_back true"])
+        tab.webView.goBack()
+        try await expect(["His /app?at=start link forward_back true"])
+        tab.load(server.url("/other"))
+        try await wait { tab.title == "Page" && !tab.isLoading }
+        try await expect(["Com /other link  true"])
+        try await run("window.open('/opened')")
+        try await expect(["Cre /opened true", "Com /opened link  true"])
+    }
+
     /// A field with small text isn't zoomed to as the keyboard comes up.
     func testPagesDontZoom() async throws {
         for meta in ["", "<meta name=viewport content='width=device-width, initial-scale=1, maximum-scale=5'>"] {
