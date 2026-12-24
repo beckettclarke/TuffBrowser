@@ -172,7 +172,7 @@ public sealed partial class MainWindow
     {
         // Playing first, then the biggest: the video someone would mean.
         if (SelectedPage?.Core is not { } core) return;
-        await core.CallDevToolsProtocolMethodAsync("Runtime.evaluate", new JsonObject
+        await Engine.Devtools(core, "Runtime.evaluate", new JsonObject
         {
             ["userGesture"] = true, ["awaitPromise"] = true,
             ["expression"] = """

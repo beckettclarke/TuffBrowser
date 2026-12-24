@@ -127,7 +127,7 @@ public sealed class ExtensionPopup
 
     private static async Task<bool> Go(CoreWebView2 core, string url)
     {
-        var done = new TaskCompletionSource<bool>();
+        var done = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         void Completed(CoreWebView2 sender, CoreWebView2NavigationCompletedEventArgs e) => done.TrySetResult(e.IsSuccess);
         core.NavigationCompleted += Completed;
         core.Navigate(url);
@@ -138,7 +138,7 @@ public sealed class ExtensionPopup
 
     private static async Task<JsonNode?> Ask(CoreWebView2 core, string script)
     {
-        var answer = core.CallDevToolsProtocolMethodAsync("Runtime.evaluate", new JsonObject { ["expression"] = script, ["awaitPromise"] = true, ["returnByValue"] = true, ["userGesture"] = true }.ToJsonString()).AsTask();
+        var answer = Engine.Devtools(core, "Runtime.evaluate", new JsonObject { ["expression"] = script, ["awaitPromise"] = true, ["returnByValue"] = true, ["userGesture"] = true }.ToJsonString());
         if (await Task.WhenAny(answer, Task.Delay(8000)) != answer) return null;
         var result = JsonNode.Parse(await answer);
         if (result?["exceptionDetails"] is { } error) Log.Write($"Extensions: {error.ToJsonString()}");

@@ -102,7 +102,7 @@ public sealed class Page
     public async Task<string?> Devtools(string method, string parameters = "{}")
     {
         if (Core is not { } core) return null;
-        try { return await core.CallDevToolsProtocolMethodAsync(method, parameters); }
+        try { return await Engine.Devtools(core, method, parameters); }
         catch (Exception e) { Log.Write($"{method}: {e.Message}"); return null; }
     }
 

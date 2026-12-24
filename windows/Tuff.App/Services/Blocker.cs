@@ -236,7 +236,8 @@ public sealed class HiddenView : IAsyncDisposable
 
     public async Task<bool> Go(string url)
     {
-        var done = new TaskCompletionSource<bool>();
+        // Asynchronously, or what comes next would run inside the event, and may close the view.
+        var done = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         void Completed(CoreWebView2 core, CoreWebView2NavigationCompletedEventArgs e) => done.TrySetResult(e.IsSuccess);
         Core.NavigationCompleted += Completed;
         Core.Navigate(url);
@@ -248,7 +249,7 @@ public sealed class HiddenView : IAsyncDisposable
     /// <summary>What a script's promise comes to.</summary>
     public async Task<JsonNode?> Ask(string script)
     {
-        var answer = Core.CallDevToolsProtocolMethodAsync("Runtime.evaluate", new JsonObject { ["expression"] = script, ["awaitPromise"] = true, ["returnByValue"] = true }.ToJsonString()).AsTask();
+        var answer = Engine.Devtools(Core, "Runtime.evaluate", new JsonObject { ["expression"] = script, ["awaitPromise"] = true, ["returnByValue"] = true }.ToJsonString());
         if (await Task.WhenAny(answer, Task.Delay(30_000)) != answer) return null;
         var result = JsonNode.Parse(await answer);
         if (result?["exceptionDetails"] is { } error) { Log.Write($"Hidden page: {error.ToJsonString()}"); return null; }

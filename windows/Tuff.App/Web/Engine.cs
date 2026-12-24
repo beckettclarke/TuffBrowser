@@ -41,6 +41,14 @@ public sealed class Engine
         return environment;
     }
 
+    /// <summary>Calls DevTools. What waits for this goes on only after WebView2 is done with the answer: it hands answers out from the
+    /// middle of its list of calls, and crashes if the view is closed there, which .NET would otherwise do on the spot.</summary>
+    public static async Task<string> Devtools(CoreWebView2 core, string method, string parameters = "{}")
+    {
+        try { return await core.CallDevToolsProtocolMethodAsync(method, parameters); }
+        finally { await Task.Yield(); }
+    }
+
     /// <summary>`ProfileName` is the profile's ID, so renaming one keeps its cookies.</summary>
     public static CoreWebView2ControllerOptions Options(CoreWebView2Environment environment, Profile profile)
     {
