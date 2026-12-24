@@ -81,6 +81,9 @@
     `ExtensionSidePanel`; menu items are kept by Tuff (`ExtensionMenus`, `extension-menus.json`), as iOS leaves them out of pages' menus; commands are in `App/Commands.swift`.
   - Requests can't be blocked or changed by an extension's code (`webRequestBlocking`), only by `declarativeNetRequest`; the install card says so.
     Rules that send a page elsewhere by an expression WebKit refuses are Tuff's (`ExtensionPageRedirects`, `extension-redirects.json`; desktop too).
+  - Settings extensions may change, and their proxy, are in `Extensions/ExtensionSettings.swift` (`extension-settings.json`). Proxy scripts and Firefox's
+    `proxy.onRequest` go through a relay on 127.0.0.1 (`ExtensionProxyRelay`, shared), whose port iOS takes away in the background (`checkListening`).
+    Only web pages use the proxy: Tuff's own requests (icons, resumed downloads) don't.
   - In Swift regexes over extensions' code use `.wordBoundaryKind(.simple)`: by default `\b` finds no boundary in `self.onfetch`.
   - A test that awaits a call which never answers hangs `make mobile-test`; so does evaluating JavaScript in an extension's page that spins.
 - Settings' pages are `SettingsPage` values; `Browser.openSettings(to:)` opens one from anywhere.
