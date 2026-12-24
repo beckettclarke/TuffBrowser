@@ -1,7 +1,7 @@
 # Tuff for Windows: plan
 
 Windows 11, x64 and ARM64. The goal is every feature of the Mac app, with the same look and the same data
-formats. Written December 2026 against Tuff 1.2.0. Nothing is built yet.
+formats. Written December 2026 against Tuff 1.2.0. What works so far is under [Where it is](#where-it-is).
 
 ## The approach
 
@@ -38,6 +38,19 @@ Four things could sink this, so phase 0 tests them before anything else is built
 - The core is a process, not a DLL. Swift's main actor needs a main thread of its own, a crash in it can't
   take the windows down, and it can run and be tested on a Mac. It talks JSON over inherited pipes, which no other program can open.
 - If the core fails its phase 0 test, the same logic is ported to C# against the existing unit tests.
+
+## Where it is
+
+First run on a real PC (Windows 11 x64, WebView2 159) on 23 December 2026.
+
+| Phase 0 test | So far |
+| --- | --- |
+| 1. Extensions | Dark Reader installs, and its popup acts on the page behind it. The others are untried |
+| 2. Swift core | **Passed** on x64: all 116 tests, and it builds. No fake Firefox account has synced on Windows |
+| 3. Window | Cards, side by side and rounded pages draw right. Scrolling at 120 Hz, IME, drag and drop and touch are untried |
+| 4. Sites | YouTube plays. Google's sign-in page opens, but nobody has signed in. Widevine **and** PlayReady are both offered. The rest are untried |
+
+Not there yet: torrents, the PDF and image viewers, translation, speech, web apps, Peek, backup, an installer and updates.
 
 ## Phase 0: four tests before committing
 
