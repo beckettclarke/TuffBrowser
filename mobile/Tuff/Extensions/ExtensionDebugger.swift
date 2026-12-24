@@ -832,7 +832,9 @@ final class ExtensionDebugger {
         case "synthesizeScrollGesture":
             guard let x = number("x"), let y = number("y") else { throw Failure.invalid("x, y: double value expected") }
             try await send("mouse", ["type": "mouseWheel", "x": x, "y": y, "deltaX": -(number("xDistance") ?? 0), "deltaY": -(number("yDistance") ?? 0)], session, view)
-        case "setIgnoreInputEvents", "setInterceptDrags", "dispatchDragEvent", "cancelDragging": break
+        // What's dragged is dropped by the mouse's own events; nothing is ever handed over to be dropped with these.
+        case "dispatchDragEvent": throw Failure.server("Tuff can't drop files on a page")
+        case "setIgnoreInputEvents", "setInterceptDrags", "cancelDragging": break
         default: throw Failure.notFound("Input." + method)
         }
         return [:]
