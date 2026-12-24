@@ -25,7 +25,7 @@ enum ExtensionEventHost {
     }
 
     static func isSidePanel(_ webView: WKWebView, of extensionID: String) -> Bool {
-        MainActor.assumeIsolated { ExtensionSidePanel.shared.openID == extensionID && ExtensionSidePanel.shared.page?.webView === webView }
+        MainActor.assumeIsolated { ExtensionSidePanel.shared.pages(of: extensionID).contains { $0.webView === webView } }
     }
 
     static func page(at index: Any?) throws -> ExtensionTargetPage {

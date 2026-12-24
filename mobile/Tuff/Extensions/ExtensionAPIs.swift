@@ -303,8 +303,9 @@ final class ExtensionAPIBridge: ExtensionAPISupport {
         if extensions.popupExtensionID == id, extensions.popup != nil {
             list.append(item("POPUP", "\(id):popup", context.action(for: extensions.window.activeTab?.extensionTab)?.popupWebView?.url))
         }
-        let panel = ExtensionSidePanel.shared
-        if panel.openID == id, let page = panel.page { list.append(item("SIDE_PANEL", "\(id):sidepanel", page.webView.url)) }
+        for page in ExtensionSidePanel.shared.pages(of: id) {
+            list.append(item("SIDE_PANEL", "\(id):sidepanel" + (page.tabID.map { ":\($0)" } ?? ""), page.webView.url))
+        }
         if let url = ExtensionOffscreen.shared.url(id: id) { list.append(item("OFFSCREEN_DOCUMENT", "\(id):offscreen", url)) }
         return list
     }

@@ -25,6 +25,8 @@ final class AppSettings {
         var archiveAfterHours = 24
         /// A video playing with sound goes into picture in picture when its tab is left for another.
         var autoPictureInPicture = true
+        /// Extensions' side panels go on working once closed (`ExtensionSidePanel`).
+        var panelsKeepWorking = true
         /// The first profile, whose cookies and sign-ins are the app's own (`Browser.dataStore`).
         var profileID = UUID()
 
@@ -118,6 +120,7 @@ final class AppSettings {
             || old.hideCookieBanners != new.hideCookieBanners || old.regionalLists != new.regionalLists {
             DispatchQueue.main.async { ContentBlocker.shared.settingsChanged() }
         }
+        if old.panelsKeepWorking != new.panelsKeepWorking { DispatchQueue.main.async { ExtensionSidePanel.shared.settingChanged() } }
     }
 
     func searchURL(for query: String) -> URL {

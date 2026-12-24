@@ -132,26 +132,43 @@ struct StoreBar: View {
     }
 }
 
-/// Says that an extension has hold of the page, for as long as it does, with a way to stop it.
+/// Says that an extension has hold of the page, for as long as it does, with a way to stop it. Tapping the rest opens the
+/// extension's side panel. While it's at work in another tab, it says so and leads there.
 struct DebuggerBar: View {
+    @Environment(Browser.self) private var browser
     let tab: WebTab
+
+    /// The tab an extension is at work in: this one before any other.
+    private var used: WebTab? { tab.debugger != nil ? tab : tab.isPrivate ? nil : browser.allTabs.first { $0.debugger != nil } }
 
     var body: some View {
         ZStack {
-            if let name = tab.debugger {
+            if let used, let name = used.debugger {
+                let isHere = used === tab
                 HStack(spacing: 8) {
-                    Image(systemName: "cursorarrow.rays").foregroundStyle(.tint)
-                    Text("\(name) is using this page").lineLimit(1)
-                    Button("Stop") {
+                    Button {
                         Haptics.tap()
-                        ExtensionDebugger.shared.cancel(tab)
+                        if isHere { ExtensionDebugger.shared.openPanel(for: used) } else { browser.showPage(used) }
+                    } label: {
+                        HStack(spacing: 8) {
+                            Image(systemName: "cursorarrow.rays").foregroundStyle(.tint)
+                            Text(isHere ? "\(name) is using this page" : "\(name) is using another tab").lineLimit(1)
+                        }
+                        .frame(minHeight: 40)
+                        .contentShape(.rect)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityHint(isHere ? "Opens the extension’s side panel" : "Shows that tab")
+                    Button(isHere ? "Stop" : "Show") {
+                        Haptics.tap()
+                        if isHere { ExtensionDebugger.shared.cancel(used) } else { browser.showPage(used) }
                     }
                     .buttonStyle(.plain)
                     .fontWeight(.semibold)
                     .foregroundStyle(.tint)
                     .frame(minWidth: 44, minHeight: 40)
                     .contentShape(.rect)
-                    .accessibilityHint("The extension can no longer see or control the page")
+                    .accessibilityHint(isHere ? "The extension can no longer see or control the page" : "")
                 }
                 .font(.system(size: 14, weight: .medium))
                 .padding(.leading, 14)
@@ -162,7 +179,7 @@ struct DebuggerBar: View {
                 .transition(.opacity.combined(with: .move(edge: .top)))
             }
         }
-        .animation(.spring(duration: 0.3), value: tab.debugger)
+        .animation(.spring(duration: 0.3), value: used?.id)
     }
 }
 

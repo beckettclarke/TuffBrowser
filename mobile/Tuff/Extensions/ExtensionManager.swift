@@ -644,6 +644,10 @@ extension ExtensionManager {
                 if let self, let context = self.contexts[id] { self.gaveAccess(to: context, on: browser.selectedTab) }
                 panel.toggle(id)
             })
+            // Closed, it goes on.
+            if AppSettings.shared.panelsKeepWorking, !panel.pages(of: id).isEmpty {
+                own.append(UIAction(title: "Quit Side Panel", image: UIImage(systemName: "stop.circle")) { _ in panel.quit(id) })
+            }
         }
         if optionsPage(id: id) != nil {
             own.append(UIAction(title: "Options", image: UIImage(systemName: "slider.horizontal.3")) { [weak self] _ in self?.openOptions(id: id) })

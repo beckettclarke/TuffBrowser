@@ -105,6 +105,9 @@ final class ExtensionDebugger {
 
     func session(of tab: WebTab) -> Session? { sessions.first { $0.tab === tab } }
 
+    /// Whether an extension has hold of any page.
+    func isWorking(_ id: String) -> Bool { sessions.contains { $0.extensionID == id } }
+
     // MARK: Attaching
 
     /// Whether an extension may debug a page: a website it has access to, or a page of its own.
@@ -177,6 +180,9 @@ final class ExtensionDebugger {
         }
         if let reason { ExtensionEventPush.shared.emit("debugger.onDetach", args: [["tabId": session.tabID], reason], to: session.extensionID) }
     }
+
+    /// Brings up the side panel of the extension that has hold of a page, if it has one.
+    func openPanel(for tab: WebTab) { if let session = session(of: tab) { ExtensionSidePanel.shared.open(session.extensionID) } }
 
     /// The user wants an extension to leave a page alone.
     func cancel(_ tab: WebTab) { if let session = session(of: tab) { end(session, reason: "canceled_by_user") } }

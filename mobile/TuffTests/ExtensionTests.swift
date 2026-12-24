@@ -656,6 +656,54 @@ final class ExtensionTests: XCTestCase {
         XCTAssertNil(panel.page)
     }
 
+    /// A closed panel goes on as it was, and comes back so; with the setting off it ends.
+    func testPanelsGoOnWhenClosed() async throws {
+        defer { AppSettings.shared.panelsKeepWorking = true }
+        let id = try await install(["manifest.json": """
+            { "manifest_version": 3, "name": "Agent", "version": "1.0", "key": "agent", "permissions": ["sidePanel"], "action": {}, "side_panel": { "default_path": "panel.html" } }
+            """, "panel.html": "<!doctype html><title>Panel</title><body><script src=panel.js></script>", "own.html": "<!doctype html><title>Own</title><body>",
+            "panel.js": "window.count = 0; setInterval(() => { count += 1 }, 50); window.own = async () => { const [tab] = await chrome.tabs.query({ active: true }); await chrome.sidePanel.setOptions({ tabId: tab.id, path: 'own.html' }) }"])
+        let panel = ExtensionSidePanel.shared
+        let tab = browser.newTab(url: server.url("/page")), second = browser.newTab(url: server.url("/other"))
+        show(tab)
+        func count(_ page: SidePanelPage) async throws -> Int { try await page.webView.evaluateJavaScript("window.count ?? -1") as? Int ?? -1 }
+        XCTAssertTrue(panel.open(id))
+        let page = try XCTUnwrap(panel.page)
+        try await wait { try await count(page) > 2 }
+        panel.close()
+        XCTAssertNil(panel.page)
+        XCTAssertEqual(panel.pages(of: id).count, 1)
+        try await wait { page.webView.superview === self.window.rootViewController?.view }
+        let before = try await count(page)
+        try await Task.sleep(for: .seconds(2))
+        let after = try await count(page)
+        XCTAssertGreaterThan(after, before + 25)
+        let state = try await page.webView.evaluateJavaScript("document.visibilityState") as? String
+        XCTAssertEqual(state, "visible")
+        // The same page again.
+        panel.open(id)
+        XCTAssertTrue(panel.page === page)
+        XCTAssertTrue(page.webView.superview === page.view)
+        let back = try await count(page)
+        XCTAssertGreaterThanOrEqual(back, after)
+        // One tab's own is another, and ends with the tab.
+        _ = try await page.webView.callAsyncJavaScript("await own()", contentWorld: .page)
+        try await wait { panel.page?.webView.title == "Own" }
+        XCTAssertEqual(panel.pages(of: id).count, 2)
+        show(second)
+        XCTAssertTrue(panel.page === page)
+        browser.close(tab)
+        XCTAssertEqual(panel.pages(of: id).count, 1)
+        panel.quit(id)
+        XCTAssertTrue(panel.pages(of: id).isEmpty)
+        // Turned off, a closed one ends.
+        panel.open(id)
+        AppSettings.shared.panelsKeepWorking = false
+        panel.close()
+        XCTAssertTrue(panel.pages(of: id).isEmpty)
+        manager.uninstall(id: id)
+    }
+
     /// Messages from a page the extension names in `externally_connectable`.
     func testPagesItNamesTalkToAnExtension() async throws {
         let id = try await install(["manifest.json": """

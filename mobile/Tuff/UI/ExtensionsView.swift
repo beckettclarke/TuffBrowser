@@ -15,6 +15,7 @@ struct ExtensionsView: View {
 
     var body: some View {
         let extensions = ExtensionManager.shared, _ = extensions.revision
+        @Bindable var settings = AppSettings.shared
         List {
             if !extensions.records.isEmpty {
                 Section {
@@ -28,6 +29,13 @@ struct ExtensionsView: View {
                     }
                 } footer: {
                     Text("Their buttons are in the page menu, in this order.")
+                }
+            }
+            if !extensions.records.isEmpty {
+                Section {
+                    Toggle("Keep Working When Closed", isOn: $settings.panelsKeepWorking)
+                } footer: {
+                    Text("An extension’s side panel carries on after you close it, so one that browses for you can finish while you watch. Its button brings the panel back.")
                 }
             }
             Section {

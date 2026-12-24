@@ -6,7 +6,9 @@ import WebKit
 /// above it on a phone, and in a popover beside it in a wide window. The calls come from `ExtensionCompat`, by the
 /// same way as the others (`ExtensionAPIBridge.answer`).
 ///
-/// One panel shows at a time, and what it shows can differ by tab, so it follows the selected one.
+/// One panel shows at a time, and what it shows can differ by tab, so it follows the selected one. One that's closed, or
+/// not for this tab, goes on working behind everything in the window (`kept`) unless the user turned that off: extensions
+/// that browse for you often run in their panel. What ends it is the extension, its tab closing, "Quit Side Panel" or little memory.
 @MainActor
 final class ExtensionSidePanel: NSObject {
     static let shared = ExtensionSidePanel()
@@ -17,6 +19,16 @@ final class ExtensionSidePanel: NSObject {
     /// The extension whose panel is open. It may not be showing, on a tab the extension turned it off for.
     private(set) var openID: String?
     private(set) var page: SidePanelPage?
+    /// Pages that go on without showing.
+    private var kept: [SidePanelPage] = []
+    private var keepsWorking: Bool { AppSettings.shared.panelsKeepWorking }
+
+    override init() {
+        super.init()
+        NotificationCenter.default.addObserver(forName: UIApplication.didReceiveMemoryWarningNotification, object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated { ExtensionSidePanel.shared.endKept { !ExtensionDebugger.shared.isWorking($0.extensionID) } }
+        }
+    }
 
     /// What an extension set as it ran. Chrome keeps the ones for every tab across launches (`SidePanelPrefs`).
     private struct Options {
@@ -98,21 +110,63 @@ final class ExtensionSidePanel: NSObject {
     }
 
     /// `animated` is false when something else is about to take its place on screen: a sheet can't open over it.
-    func close(_ id: String? = nil, animated: Bool = true) {
+    /// `ending`: it isn't to go on out of sight.
+    func close(_ id: String? = nil, animated: Bool = true, ending: Bool = false) {
         guard openID != nil, id == nil || id == openID else { return }
         openID = nil
-        takeDown(animated: animated)
+        takeDown(animated: animated, ending: ending)
     }
+
+    /// The pages there are of an extension's panel, showing or not.
+    func pages(of id: String) -> [SidePanelPage] { ([page].compactMap { $0 } + kept).filter { $0.extensionID == id } }
+
+    /// Closes it and ends whatever it was doing.
+    func quit(_ id: String) {
+        close(id, ending: true)
+        endKept { $0.extensionID == id }
+    }
+
+    /// The page closed itself.
+    fileprivate func closed(_ closing: SidePanelPage) {
+        if closing === page { close(ending: true) } else { endKept { $0 === closing } }
+    }
+
+    /// The user wants panels to stop when closed from now on.
+    func settingChanged() { if !keepsWorking { endKept { _ in true } } }
+
+    private func endKept(where matches: (SidePanelPage) -> Bool) {
+        let ending = kept.filter(matches)
+        kept.removeAll { page in ending.contains { $0 === page } }
+        ending.forEach { $0.end() }
+    }
+
+    /// Off screen now: it goes on out of sight, or ends. Nothing seen in Incognito stays.
+    private func setAside(_ page: SidePanelPage, ending: Bool = false) -> Bool {
+        let tabIsThere = page.tabID.map { id in extensions.browser?.allTabs.contains { $0.id == id } == true } ?? true
+        guard !ending, keepsWorking, tabIsThere, !page.sawIncognito, extensions.contexts[page.extensionID] != nil else {
+            page.end()
+            return false
+        }
+        kept.append(page)
+        return true
+    }
+
+    /// Puts it behind everything in the window, if it's still to be there once the sheet it was in has gone.
+    private func hide(_ page: SidePanelPage) { if kept.contains(where: { $0 === page }) { page.goBehind() } }
 
     func toggle(_ id: String) {
         if openID == id, page != nil { close(id) } else { open(id) }
     }
 
-    private func takeDown(animated: Bool) {
+    private func takeDown(animated: Bool, ending: Bool = false) {
         guard let page else { return }
         self.page = nil
-        page.end()
-        page.navigationController?.presentingViewController?.dismiss(animated: animated)
+        let goesOn = setAside(page, ending: ending)
+        guard let presenter = page.navigationController?.presentingViewController else {
+            if goesOn { hide(page) }
+            return
+        }
+        presenter.dismiss(animated: animated) { [weak self] in if goesOn { self?.hide(page) } }
     }
 
     /// Shows, changes or hides the panel, as the selected tab has it.
@@ -121,16 +175,37 @@ final class ExtensionSidePanel: NSObject {
         guard let url = url(id, for: selectedTab), let base = extensions.contexts[id]?.webViewConfiguration else { return takeDown(animated: true) }
         // As the profile of the page beside it is signed in: Claude's panel, say, is claude.ai in a frame.
         let store = browser.dataStore(profile: browser.shownProfileID)
-        if let page, page.extensionID == id, page.webView.configuration.websiteDataStore === store {
+        // A panel of one tab's own is another page than the one the other tabs share, as in Chrome.
+        let tabID = selectedTab.flatMap { tabOptions[id]?[$0.id]?.path == nil ? nil : $0.id }
+        func fits(_ page: SidePanelPage) -> Bool {
+            page.extensionID == id && page.webView.configuration.websiteDataStore === store && (page.tabID == tabID || !keepsWorking)
+        }
+        func ready(_ page: SidePanelPage) {
+            page.tabID = tabID
+            if selectedTab?.isPrivate == true { page.sawIncognito = true }
             page.navigationItem.title = title(id)
             if page.address != url { page.load(url) }
+        }
+        if let page, fits(page) { return ready(page) }
+        let old = page
+        if old?.extensionID != id || old?.navigationController == nil { takeDown(animated: false) }
+        guard let presenter = UIApplication.shared.topController else { return }
+        let page: SidePanelPage
+        if let index = kept.firstIndex(where: fits) {
+            page = kept.remove(at: index)
+            page.comeBack()
+        } else {
+            page = SidePanelPage(extensionID: id, address: url, configuration: ExtensionManager.extensionPageConfiguration(base, store: store))
+        }
+        ready(page)
+        if let old = self.page, let controller = old.navigationController {
+            // In the same sheet.
+            self.page = page
+            controller.setViewControllers([page], animated: false)
+            if setAside(old) { hide(old) }
             return
         }
-        takeDown(animated: false)
-        guard let presenter = UIApplication.shared.topController else { return }
         browser.closePanel()
-        let page = SidePanelPage(extensionID: id, address: url, configuration: ExtensionManager.extensionPageConfiguration(base, store: store))
-        page.navigationItem.title = title(id)
         self.page = page
         let controller = UINavigationController(rootViewController: page)
         controller.modalPresentationStyle = .popover
@@ -156,10 +231,13 @@ final class ExtensionSidePanel: NSObject {
 
     func selectionChanged() { if openID != nil { refresh() } }
 
-    func tabClosed(_ id: UUID) { for key in tabOptions.keys { tabOptions[key]?[id] = nil } }
+    func tabClosed(_ id: UUID) {
+        for key in tabOptions.keys { tabOptions[key]?[id] = nil }
+        endKept { $0.tabID == id }
+    }
 
     func extensionUnloaded(_ id: String) {
-        close(id)
+        quit(id)
         options[id] = nil
         tabOptions[id] = nil
     }
@@ -205,7 +283,7 @@ final class ExtensionSidePanel: NSObject {
                 extensions.browser?.showPage(tab)
             }
             guard open(id) else { throw CallError("No active side panel for this extension.") }
-        case "close": close(id)
+        case "close": close(id, ending: true)
         case "toggle": toggle(id)
         case "isOpen": return openID == id && page != nil
 
@@ -224,7 +302,10 @@ final class ExtensionSidePanel: NSObject {
                 if let path { $0.path = path }
                 if let enabled { $0.enabled = enabled }
             }
-            if tab == nil, !isEnabled(id, for: selectedTab) { close(id) }
+            if tab == nil, enabled == false {
+                if !isEnabled(id, for: selectedTab) { close(id, ending: true) }
+                endKept { $0.extensionID == id && $0.tabID == nil }
+            }
         case "getOptions":
             var answer: [String: Any] = ["enabled": isEnabled(id, for: tab)]
             answer["path"] = path(id, for: tab)
@@ -264,7 +345,7 @@ extension ExtensionSidePanel: UIPopoverPresentationControllerDelegate {
             guard let page, page.navigationController === presentationController.presentedViewController else { return }
             self.page = nil
             openID = nil
-            page.end()
+            if setAside(page) { hide(page) }
         }
     }
 }
@@ -276,6 +357,11 @@ final class SidePanelPage: UIViewController {
     let webView: WKWebView
     /// The page asked for last. It may have gone on to another by itself.
     private(set) var address: URL
+    /// The tab it's for, when it isn't for all.
+    var tabID: UUID?
+    var sawIncognito = false
+    /// How far down it was, until it's back on screen.
+    private var scrolled: CGFloat?
     /// What the user said to it about the camera and the microphone, while it's open.
     private var captureAnswers: [WKMediaCaptureType: Bool] = [:]
 
@@ -295,10 +381,10 @@ final class SidePanelPage: UIViewController {
 
     required init?(coder: NSCoder) { nil }
 
-    override func loadView() { view = webView }
-
     override func viewDidLoad() {
         super.viewDidLoad()
+        setContentScrollView(webView.scrollView)
+        comeBack()
         navigationItem.rightBarButtonItem = UIBarButtonItem(systemItem: .close, primaryAction: UIAction { _ in ExtensionSidePanel.shared.close() })
     }
 
@@ -307,8 +393,51 @@ final class SidePanelPage: UIViewController {
         webView.load(URLRequest(url: url))
     }
 
-    /// Nothing of it goes on once it's closed.
+    /// Goes on out of sight, in the window behind everything: off it, WebKit takes the page for hidden and slows it down.
+    func goBehind() {
+        guard let root = (webView.window ?? UIApplication.shared.mainWindow)?.rootViewController?.view else { return }
+        webView.endEditing(true)
+        webView.isUserInteractionEnabled = false
+        webView.accessibilityElementsHidden = true
+        // Nobody would know it's still listening.
+        webView.setMicrophoneCaptureState(.none)
+        webView.setCameraCaptureState(.none)
+        let size = webView.bounds.size
+        webView.autoresizingMask = []
+        root.insertSubview(webView, at: 0)
+        webView.frame = CGRect(origin: CGPoint(x: 0, y: root.safeAreaInsets.top), size: size.width > 0 ? size : CGSize(width: root.bounds.width, height: root.bounds.height / 2))
+    }
+
+    /// Back in its own view, scrolled to where it was: the bar over it takes room it didn't out of sight.
+    func comeBack() {
+        let scroller = webView.scrollView
+        scrolled = webView.superview == nil ? nil : scroller.contentOffset.y + scroller.adjustedContentInset.top
+        webView.isUserInteractionEnabled = true
+        webView.accessibilityElementsHidden = false
+        webView.frame = view.bounds
+        webView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        view.addSubview(webView)
+    }
+
+    private func keepPlace() {
+        guard let scrolled else { return }
+        webView.scrollView.contentOffset.y = scrolled - webView.scrollView.adjustedContentInset.top
+    }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        keepPlace()
+    }
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        keepPlace()
+        scrolled = nil
+    }
+
+    /// Nothing of it goes on.
     func end() {
+        if webView.superview !== viewIfLoaded { webView.removeFromSuperview() }
         ExtensionExternalMessaging.shared.pageGone(webView)
         webView.navigationDelegate = nil
         webView.stopLoading()
@@ -351,7 +480,7 @@ extension SidePanelPage: WKNavigationDelegate, WKUIDelegate {
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { load(address) }
 
-    func webViewDidClose(_ webView: WKWebView) { ExtensionSidePanel.shared.close(extensionID) }
+    func webViewDidClose(_ webView: WKWebView) { ExtensionSidePanel.shared.closed(self) }
 
     private func ask(_ message: String, cancel: String? = "Cancel", fields: [Prompt.Field] = []) async -> PromptResult? {
         guard isOnScreen else { return nil }
