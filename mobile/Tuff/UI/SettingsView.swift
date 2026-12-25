@@ -33,7 +33,7 @@ struct SettingsView: View {
                 Section {
                     link(.sync, "Sync", "arrow.triangle.2.circlepath", .blue, value: Sync.isSignedIn ? "On" : "Off")
                 }
-                Section("Saved in Tuff") { saved }
+                saved
                 Section("Browsing") {
                     link(.appearance, "Appearance", "paintbrush.fill", .pink)
                     link(.search, "Search", "magnifyingglass", .gray, value: settings.searchEngine == .custom ? "Custom" : settings.searchEngine.label)
@@ -67,28 +67,41 @@ struct SettingsView: View {
     @ViewBuilder
     private var saved: some View {
         if typeSize.isAccessibilitySize {
-            link(.bookmarks(nil), "Bookmarks", "bookmark.fill", .orange)
-            link(.history, "History", "clock.fill", .indigo)
-            link(.downloads, "Downloads", "arrow.down", .blue)
-            link(.passwords, "Passwords", "key.fill", .gray)
-            link(.forms, "Addresses and Cards", "creditcard.fill", .green)
-        } else {
-            HStack(spacing: 8) {
-                tile(.bookmarks(nil), "Bookmarks", "bookmark.fill", .orange, detail: bookmarkCount)
-                VStack(spacing: 8) {
-                    tile(.history, "History", "clock.fill", .indigo)
-                    tile(.passwords, "Passwords", "key.fill", .gray)
-                }
-                VStack(spacing: 8) {
-                    tile(.downloads, "Downloads", "arrow.down", .blue)
-                    tile(.forms, "Autofill", "creditcard.fill", .green, spoken: "Addresses and Cards")
-                }
+            Section("Saved in Tuff") {
+                link(.bookmarks(nil), "Bookmarks", "bookmark.fill", .orange)
+                link(.history, "History", "clock.fill", .indigo)
+                link(.downloads, "Downloads", "arrow.down", .blue)
+                link(.passwords, "Passwords", "key.fill", .gray)
+                link(.forms, "Addresses and Cards", "creditcard.fill", .green)
             }
-            // The small tiles say how tall it is; the big one fills that.
-            .fixedSize(horizontal: false, vertical: true)
-            .listRowInsets(EdgeInsets())
-            .listRowBackground(Color.clear)
+        } else {
+            // In the header: the list cuts the corners of a row as round as a whole card's, too round for tiles this size.
+            Section {} header: {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("Saved in Tuff").padding(.leading, 20).accessibilityAddTraits(.isHeader)
+                    tiles
+                }
+                // Insets take away the room the list leaves over a title.
+                .padding(.top, 10)
+                .listRowInsets(EdgeInsets())
+            }
         }
+    }
+
+    private var tiles: some View {
+        HStack(spacing: 8) {
+            tile(.bookmarks(nil), "Bookmarks", "bookmark.fill", .orange, detail: bookmarkCount)
+            VStack(spacing: 8) {
+                tile(.history, "History", "clock.fill", .indigo)
+                tile(.passwords, "Passwords", "key.fill", .gray)
+            }
+            VStack(spacing: 8) {
+                tile(.downloads, "Downloads", "arrow.down", .blue)
+                tile(.forms, "Autofill", "creditcard.fill", .green, spoken: "Addresses and Cards")
+            }
+        }
+        // The small tiles say how tall it is; the big one fills that.
+        .fixedSize(horizontal: false, vertical: true)
     }
 
     private var bookmarkCount: String {
@@ -106,16 +119,15 @@ struct SettingsView: View {
                 SettingsIcon(symbol: symbol, color: color, scale: detail == nil ? 1 : 1.5)
                 Spacer(minLength: 10)
                 Text(title)
-                    .font(detail == nil ? .subheadline.weight(.medium) : .body.weight(.semibold))
-                    .foregroundStyle(.primary)
-                if let detail { Text(detail).font(.footnote).foregroundStyle(.secondary) }
+                    .font((detail == nil ? Font.subheadline : .body).weight(.medium))
+                    .foregroundStyle(Color.primary)
+                if let detail { Text(detail).font(.footnote).foregroundStyle(Color.secondary) }
             }
             .lineLimit(1)
             .minimumScaleFactor(0.7)
-            .padding(14)
+            .padding(12)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
-            // As round as the list cuts the row's corners, so all the tiles match.
-            .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 26, style: .continuous))
+            .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
         }
         .buttonStyle(PressScale(scale: 0.96))
         .accessibilityLabel(spoken ?? title)
