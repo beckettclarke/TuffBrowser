@@ -535,6 +535,45 @@ final class PictureInPicturePanel {
         }
     }
 
+    func finishTwoFingerFling(currentFrame: CGRect, velocity: CGPoint, freePlace: Bool) {
+        guard let panel else { return }
+        let screen = Self.screenContaining(frame: currentFrame) ?? panel.screen ?? NSScreen.main
+        guard let visible = screen?.visibleFrame else { return }
+
+        if freePlace {
+            finishDrag(currentFrame: currentFrame, freePlace: true)
+            return
+        }
+
+        let result = Self.flungFrame(
+            from: currentFrame,
+            velocity: velocity,
+            in: visible,
+            margin: Self.screenMargin,
+            snapThreshold: Self.snapThreshold
+        )
+        if let edge = result.tucked {
+            untuckedFrame = Self.clampedFrame(currentFrame, in: visible, margin: Self.screenMargin)
+            model.tuckedEdge = edge
+            model.isHovering = false
+        } else {
+            model.tuckedEdge = nil
+            untuckedFrame = nil
+            saveFrame(result.frame)
+        }
+
+        let dx = result.frame.origin.x - currentFrame.origin.x
+        let dy = result.frame.origin.y - currentFrame.origin.y
+        let distance = hypot(dx, dy)
+        let baseDuration = min(0.36, max(0.22, Double(distance) / 2800.0 + 0.16))
+
+        NSAnimationContext.runAnimationGroup { ctx in
+            ctx.duration = Motion.duration(baseDuration)
+            ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.16, 1, 0.3, 1)
+            panel.animator().setFrame(result.frame, display: true)
+        }
+    }
+
     func performCornerResize(startFrame: CGRect, corner: ResizeCorner, delta: CGSize) {
         guard let panel else { return }
         let visible = (panel.screen ?? NSScreen.main)?.visibleFrame ?? CGRect(x: 0, y: 0, width: 1440, height: 900)
@@ -696,6 +735,79 @@ final class PictureInPicturePanel {
             out.origin.y = visibleFrame.maxY - out.height - margin
         }
         return (out, nil)
+    }
+
+    /// Computes the destination frame for a two-finger trackpad drag / fling.
+    ///
+    /// A gentle drag delegates to `snappedFrame`; a brisk flick (`speed >= 420 pt/s`) throws the
+    /// PiP window smoothly to the screen corner in the flick direction, or tucks it off-screen when
+    /// flicked hard into the left or right edge.
+    static func flungFrame(
+        from frame: CGRect,
+        velocity: CGPoint,
+        in visibleFrame: CGRect,
+        margin: CGFloat = screenMargin,
+        snapThreshold: CGFloat = snapThreshold
+    ) -> (frame: CGRect, tucked: TuckEdge?) {
+        let speed = hypot(velocity.x, velocity.y)
+        guard speed >= 420 else {
+            return snappedFrame(for: frame, in: visibleFrame, margin: margin, snapThreshold: snapThreshold)
+        }
+
+        let clampedY = min(
+            max(visibleFrame.minY + margin, frame.origin.y),
+            max(visibleFrame.minY + margin, visibleFrame.maxY - frame.height - margin)
+        )
+        let projectedX = frame.origin.x + velocity.x * 0.28
+
+        let nearLeft = frame.minX <= visibleFrame.minX + margin + 40
+        let flickedHardLeft = velocity.x < -700 && abs(velocity.x) > abs(velocity.y) * 1.4
+        if (nearLeft && flickedHardLeft) || projectedX < visibleFrame.minX - frame.width * 0.45 {
+            let tucked = CGRect(
+                x: visibleFrame.minX - frame.width + tuckPeekWidth,
+                y: clampedY,
+                width: frame.width,
+                height: frame.height
+            )
+            return (tucked, .left)
+        }
+
+        let nearRight = frame.maxX >= visibleFrame.maxX - margin - 40
+        let flickedHardRight = velocity.x > 700 && abs(velocity.x) > abs(velocity.y) * 1.4
+        if (nearRight && flickedHardRight) || (projectedX + frame.width) > visibleFrame.maxX + frame.width * 0.45 {
+            let tucked = CGRect(
+                x: visibleFrame.maxX - tuckPeekWidth,
+                y: clampedY,
+                width: frame.width,
+                height: frame.height
+            )
+            return (tucked, .right)
+        }
+
+        let axisThreshold: CGFloat = 260
+        let targetX: CGFloat
+        if velocity.x < -axisThreshold {
+            targetX = visibleFrame.minX + margin
+        } else if velocity.x > axisThreshold {
+            targetX = visibleFrame.maxX - frame.width - margin
+        } else {
+            targetX = frame.midX < visibleFrame.midX
+                ? visibleFrame.minX + margin
+                : visibleFrame.maxX - frame.width - margin
+        }
+
+        let targetY: CGFloat
+        if velocity.y < -axisThreshold {
+            targetY = visibleFrame.minY + margin
+        } else if velocity.y > axisThreshold {
+            targetY = visibleFrame.maxY - frame.height - margin
+        } else {
+            targetY = frame.midY < visibleFrame.midY
+                ? visibleFrame.minY + margin
+                : visibleFrame.maxY - frame.height - margin
+        }
+
+        return (CGRect(x: targetX, y: targetY, width: frame.width, height: frame.height), nil)
     }
 
     static func aspectLockedFrame(
@@ -928,6 +1040,12 @@ private final class PiPContainerView: NSView {
     private var resizeStartFrame: CGRect = .zero
     private var resizeStartMouse: CGPoint = .zero
 
+    // Two-finger trackpad drag & fling state.
+    private var isTwoFingerDragging = false
+    private var twoFingerVelocity: CGPoint = .zero
+    private var lastScrollTimestamp: TimeInterval = 0
+    private var twoFingerFinishWork: DispatchWorkItem?
+
     private let cornerHitSize: CGFloat = 8
 
     init(panel: FloatingPiPPanel, controller: PictureInPicturePanel) {
@@ -1039,6 +1157,9 @@ private final class PiPContainerView: NSView {
     }
 
     override func mouseExited(with event: NSEvent) {
+        if isTwoFingerDragging {
+            commitTwoFingerFling(freePlace: NSEvent.modifierFlags.contains(.command))
+        }
         idleHideWork?.cancel()
         idleHideWork = nil
         NSCursor.arrow.set()
@@ -1049,11 +1170,85 @@ private final class PiPContainerView: NSView {
     }
 
     override func scrollWheel(with event: NSEvent) {
+        // Trackpad two-finger drag & fling (plain two-finger gesture moves and flings the PiP
+        // window directly; Option + scroll or a notched mouse wheel adjusts volume instead).
+        if event.hasPreciseScrollingDeltas, !event.modifierFlags.contains(.option) {
+            handleTwoFingerScroll(event)
+            return
+        }
+
         guard controller?.model.tuckedEdge == nil else { return }
         let dy = event.scrollingDeltaY
         guard abs(dy) > 0.1 else { return }
         let step = event.hasPreciseScrollingDeltas ? Double(dy) * 0.004 : Double(dy) * 0.05
         controller?.adjustVolume(by: step)
+    }
+
+    private func handleTwoFingerScroll(_ event: NSEvent) {
+        guard let panel, let controller else { return }
+
+        // Ignore post-release macOS momentum ticks so they never fight our own fling animation.
+        if !event.momentumPhase.isEmpty { return }
+
+        if event.phase == .began || (!isTwoFingerDragging && event.phase == .changed) {
+            isTwoFingerDragging = true
+            twoFingerVelocity = .zero
+            lastScrollTimestamp = event.timestamp
+            twoFingerFinishWork?.cancel()
+            idleHideWork?.cancel()
+            if controller.model.tuckedEdge != nil {
+                controller.model.tuckedEdge = nil
+            }
+        }
+
+        if isTwoFingerDragging && (event.phase == .began || event.phase == .changed) {
+            // Keep physical 1:1 finger tracking regardless of Natural Scrolling preference.
+            let sign: CGFloat = event.isDirectionInvertedFromDevice ? 1 : -1
+            let dx = event.scrollingDeltaX * sign
+            let dy = -event.scrollingDeltaY * sign
+
+            if abs(dx) > 0.01 || abs(dy) > 0.01 {
+                var origin = panel.frame.origin
+                origin.x += dx
+                origin.y += dy
+                panel.setFrameOrigin(origin)
+
+                let dt = event.timestamp - lastScrollTimestamp
+                if dt > 0.001 && dt < 0.25 {
+                    let instX = dx / CGFloat(dt)
+                    let instY = dy / CGFloat(dt)
+                    twoFingerVelocity = CGPoint(
+                        x: twoFingerVelocity.x * 0.45 + instX * 0.55,
+                        y: twoFingerVelocity.y * 0.45 + instY * 0.55
+                    )
+                }
+                lastScrollTimestamp = event.timestamp
+            }
+
+            // Safety net if the window slides out from under the stationary cursor before `.ended`.
+            twoFingerFinishWork?.cancel()
+            let freePlace = event.modifierFlags.contains(.command)
+            let work = DispatchWorkItem { [weak self] in
+                self?.commitTwoFingerFling(freePlace: freePlace)
+            }
+            twoFingerFinishWork = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.14, execute: work)
+        }
+
+        if isTwoFingerDragging && (event.phase == .ended || event.phase == .cancelled) {
+            commitTwoFingerFling(freePlace: event.modifierFlags.contains(.command))
+        }
+    }
+
+    private func commitTwoFingerFling(freePlace: Bool) {
+        guard isTwoFingerDragging, let panel, let controller else { return }
+        isTwoFingerDragging = false
+        twoFingerFinishWork?.cancel()
+        twoFingerFinishWork = nil
+        let velocity = twoFingerVelocity
+        twoFingerVelocity = .zero
+        controller.finishTwoFingerFling(currentFrame: panel.frame, velocity: velocity, freePlace: freePlace)
+        scheduleIdleHide()
     }
 
     override func hitTest(_ point: NSPoint) -> NSView? {

@@ -104,6 +104,37 @@ final class PictureInPicturePanelTests: XCTestCase {
         XCTAssertEqual(tuckRight.frame.minX, visible.maxX - PictureInPicturePanel.tuckPeekWidth)
     }
 
+    func testTwoFingerFlingThrowsToCornerOrTucks() {
+        let visible = CGRect(x: 0, y: 0, width: 1440, height: 900)
+        let br = CGRect(x: 1440 - 400 - 16, y: 16, width: 400, height: 225)
+
+        // Flick left from bottom-right throws to bottom-left.
+        let left = PictureInPicturePanel.flungFrame(from: br, velocity: CGPoint(x: -1100, y: 40), in: visible)
+        XCTAssertNil(left.tucked)
+        XCTAssertEqual(left.frame.origin, CGPoint(x: 16, y: 16))
+
+        // Flick up from bottom-right throws to top-right.
+        let up = PictureInPicturePanel.flungFrame(from: br, velocity: CGPoint(x: 20, y: 1100), in: visible)
+        XCTAssertNil(up.tucked)
+        XCTAssertEqual(up.frame.origin, CGPoint(x: 1440 - 400 - 16, y: 900 - 225 - 16))
+
+        // Diagonal flick up-left from bottom-right throws to top-left.
+        let diag = PictureInPicturePanel.flungFrame(from: br, velocity: CGPoint(x: -900, y: 900), in: visible)
+        XCTAssertNil(diag.tucked)
+        XCTAssertEqual(diag.frame.origin, CGPoint(x: 16, y: 900 - 225 - 16))
+
+        // Hard flick right when already at right edge tucks off the right edge.
+        let tuck = PictureInPicturePanel.flungFrame(from: br, velocity: CGPoint(x: 1100, y: 20), in: visible)
+        XCTAssertEqual(tuck.tucked, .right)
+        XCTAssertEqual(tuck.frame.minX, visible.maxX - PictureInPicturePanel.tuckPeekWidth)
+
+        // Slow two-finger drag falls back to normal snap behavior (stays where dropped in center).
+        let mid = CGRect(x: 520, y: 310, width: 400, height: 225)
+        let gentle = PictureInPicturePanel.flungFrame(from: mid, velocity: CGPoint(x: 120, y: -80), in: visible)
+        XCTAssertNil(gentle.tucked)
+        XCTAssertEqual(gentle.frame, mid)
+    }
+
     func testAspectLockedResizePreservesRatioAndAnchor() {
         let visible = CGRect(x: 0, y: 0, width: 1440, height: 900)
         let start = CGRect(x: 800, y: 100, width: 320, height: 180)
