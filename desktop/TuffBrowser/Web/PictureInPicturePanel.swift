@@ -39,6 +39,7 @@ final class PictureInPicturePanel {
 
     private var panel: FloatingPiPPanel?
     private var containerView: PiPContainerView?
+    private var overlaySpace = SkyLightOverlaySpace()
     private var activePIPController: AnyObject?
     private var presentedViewController: NSViewController?
     private weak var attachedTab: Tab?
@@ -51,6 +52,7 @@ final class PictureInPicturePanel {
     private var aspectRatio: CGFloat = 16.0 / 9.0
 
     var isShowing: Bool { activePIPController != nil && panel?.isVisible == true }
+    var isPinnedToOverlaySpace: Bool { overlaySpace.isActive }
 
     /// Installs the `PIPViewController` interceptor once. Returns `true` when active.
     @discardableResult
@@ -172,6 +174,7 @@ final class PictureInPicturePanel {
         panel.alphaValue = 0
         panel.setFrame(startFrame, display: true)
         panel.orderFrontRegardless()
+        overlaySpace.attach(panel)
 
         NSAnimationContext.runAnimationGroup({ ctx in
             ctx.duration = Motion.duration(0.24)
@@ -409,6 +412,7 @@ final class PictureInPicturePanel {
 
         presentedViewController?.view.removeFromSuperview()
         containerView?.clearVideoView()
+        overlaySpace.detach()
         panel?.orderOut(nil)
         panel?.alphaValue = 1
 
@@ -811,14 +815,103 @@ private final class FloatingPiPPanel: NSPanel {
         isReleasedWhenClosed = false
         acceptsMouseMovedEvents = true
         becomesKeyOnlyIfNeeded = true
-        // `.statusBar` + `.stationary` keeps the PiP pinned in screen coordinates during Space
-        // swipes and Mission Control (just like the Dock/system PiP) while staying below menus.
-        level = .statusBar
-        collectionBehavior = [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary, .ignoresCycle]
+        // When pinned into a dedicated SkyLight overlay Space, omit `.canJoinAllSpaces` so
+        // WindowServer doesn't attach the panel to user Spaces (which would make it slide during
+        // trackpad Space swipes). Fall back to `.canJoinAllSpaces` if SkyLight isn't available.
+        level = .floating
+        if SkyLightOverlaySpace.isAvailable {
+            collectionBehavior = [.stationary, .fullScreenAuxiliary, .ignoresCycle]
+        } else {
+            collectionBehavior = [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary, .ignoresCycle]
+        }
     }
 
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
+}
+
+/// Hosts the PiP panel in a dedicated SkyLight overlay Space (above desktop & full-screen Spaces,
+/// below Security Agent / Lock Screen). Because the window is removed from all user desktop Spaces,
+/// macOS Space-swipe animations slide underneath it while the PiP stays completely stationary —
+/// matching Apple's native `PIPAgent`.
+private final class SkyLightOverlaySpace {
+    private typealias MainCIDFn = @convention(c) () -> Int32
+    private typealias SpaceCreateFn = @convention(c) (Int32, Int32, Int32) -> UInt64
+    private typealias SpaceDestroyFn = @convention(c) (Int32, UInt64) -> Int32
+    private typealias SetLevelFn = @convention(c) (Int32, UInt64, Int32) -> Int32
+    private typealias ShowSpacesFn = @convention(c) (Int32, CFArray) -> Void
+    private typealias HideSpacesFn = @convention(c) (Int32, CFArray) -> Void
+    private typealias AddWindowsFn = @convention(c) (Int32, UInt64, CFArray, Int32) -> Void
+
+    private struct API {
+        let mainCID: MainCIDFn
+        let createSpace: SpaceCreateFn
+        let destroySpace: SpaceDestroyFn
+        let setAbsoluteLevel: SetLevelFn
+        let showSpaces: ShowSpacesFn
+        let hideSpaces: HideSpacesFn
+        let addWindowsAndRemove: AddWindowsFn
+    }
+
+    private static let api: API? = {
+        guard let handle = dlopen("/System/Library/PrivateFrameworks/SkyLight.framework/Versions/A/SkyLight", RTLD_LAZY),
+              let sMain = dlsym(handle, "SLSMainConnectionID"),
+              let sCreate = dlsym(handle, "SLSSpaceCreate"),
+              let sDestroy = dlsym(handle, "SLSSpaceDestroy"),
+              let sLevel = dlsym(handle, "SLSSpaceSetAbsoluteLevel"),
+              let sShow = dlsym(handle, "SLSShowSpaces"),
+              let sHide = dlsym(handle, "SLSHideSpaces"),
+              let sAdd = dlsym(handle, "SLSSpaceAddWindowsAndRemoveFromSpaces") else {
+            return nil
+        }
+        return API(
+            mainCID: unsafeBitCast(sMain, to: MainCIDFn.self),
+            createSpace: unsafeBitCast(sCreate, to: SpaceCreateFn.self),
+            destroySpace: unsafeBitCast(sDestroy, to: SpaceDestroyFn.self),
+            setAbsoluteLevel: unsafeBitCast(sLevel, to: SetLevelFn.self),
+            showSpaces: unsafeBitCast(sShow, to: ShowSpacesFn.self),
+            hideSpaces: unsafeBitCast(sHide, to: HideSpacesFn.self),
+            addWindowsAndRemove: unsafeBitCast(sAdd, to: AddWindowsFn.self)
+        )
+    }()
+
+    static var isAvailable: Bool { api != nil }
+
+    private var spaceID: UInt64?
+    var isActive: Bool { spaceID != nil }
+
+    deinit { detach() }
+
+    func attach(_ window: NSWindow) {
+        guard let api = Self.api else { return }
+        let wid = window.windowNumber
+        guard wid > 0 else { return }
+        let cid = api.mainCID()
+        let sid: UInt64
+        if let existing = spaceID {
+            sid = existing
+        } else {
+            let created = api.createSpace(cid, 1, 0)
+            guard created != 0 else { return }
+            // Level 10 sits above user desktop & full-screen Spaces (0) and well below
+            // Setup Assistant (100), Security Agent (200), and Lock Screen (300).
+            _ = api.setAbsoluteLevel(cid, created, 10)
+            api.showSpaces(cid, [NSNumber(value: created)] as CFArray)
+            spaceID = created
+            sid = created
+        }
+        // Mask 0x7 removes the window from all user/other/system desktop Spaces so it lives
+        // exclusively in our stationary overlay Space.
+        api.addWindowsAndRemove(cid, sid, [NSNumber(value: wid)] as CFArray, 0x7)
+    }
+
+    func detach() {
+        guard let api = Self.api, let sid = spaceID else { return }
+        spaceID = nil
+        let cid = api.mainCID()
+        api.hideSpaces(cid, [NSNumber(value: sid)] as CFArray)
+        _ = api.destroySpace(cid, sid)
+    }
 }
 
 // MARK: - Container view (video host + SwiftUI overlay + hover/drag/resize/scroll)
