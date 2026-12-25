@@ -410,6 +410,7 @@ extension Tab: WKNavigationDelegate {
         closeReader()
         if isInPictureInPicture {
             isInPictureInPicture = false
+            PictureInPicturePanel.shared.detachTab(self)
             enteredPictureInPictureAutomatically = false
             pictureInPictureFrame = nil
         }

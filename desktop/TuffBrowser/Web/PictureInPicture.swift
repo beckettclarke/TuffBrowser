@@ -24,6 +24,7 @@ enum PictureInPicture {
     static func enable(_ preferences: WKPreferences) {
         guard preferences.responds(to: NSSelectorFromString("_setAllowsPictureInPictureMediaPlayback:")) else { return }
         preferences.setValue(true, forKey: "allowsPictureInPictureMediaPlayback")
+        PictureInPicturePanel.install()
     }
 
     static func install(into controller: WKUserContentController) {
@@ -42,6 +43,30 @@ enum PictureInPicture {
             case .failure(let error):
                 ExtensionManager.shared.trace("pip \(mode.rawValue) script failed: \(error.localizedDescription)")
                 completion(.none)
+            }
+        }
+    }
+
+    /// Runs a playback control or state query against the active PiP video in one frame.
+    static func control(
+        _ action: PictureInPictureScript.ControlAction,
+        value: Any? = nil,
+        in webView: WKWebView,
+        frame: WKFrameInfo?,
+        completion: @escaping (PictureInPictureScript.PlaybackSnapshot?) -> Void
+    ) {
+        var args: [String: Any] = ["action": action.rawValue]
+        if let value { args["value"] = value }
+        webView.callAsyncJavaScript(
+            "return window.__tuffPiPControl ? window.__tuffPiPControl(action, typeof value === 'undefined' ? null : value) : null",
+            arguments: args, in: frame, in: world
+        ) { result in
+            switch result {
+            case .success(let raw):
+                let snapshot = (raw as? [String: Any]).flatMap(PictureInPictureScript.PlaybackSnapshot.init)
+                completion(snapshot)
+            case .failure:
+                completion(nil)
             }
         }
     }
@@ -126,10 +151,14 @@ extension Tab {
     }
 
     func pictureInPictureDidChange(active: Bool, playing: Bool, frame: WKFrameInfo) {
-        if active { pictureInPictureFrame = frame }
+        if active {
+            pictureInPictureFrame = frame
+            PictureInPicturePanel.shared.attachTab(self, frame: frame)
+        }
         guard active != isInPictureInPicture else { return }
         isInPictureInPicture = active
         guard !active else { return }
+        PictureInPicturePanel.shared.detachTab(self)
         pictureInPictureFrame = nil
         enteredPictureInPictureAutomatically = false
         // The PiP window's close button pauses the video; its "back to the page" button leaves it

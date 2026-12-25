@@ -21,6 +21,62 @@ enum PictureInPictureScript {
         case resume
     }
 
+    /// Actions the macOS custom Picture in Picture panel can ask the active PiP video to perform.
+    enum ControlAction: String {
+        case state
+        case seek
+        case skip
+        case mute
+        case volume
+        case rate
+        case play
+        case pause
+        case toggle
+    }
+
+    /// Snapshot of the PiP video's playback state, parsed from `__tuffPiPControl`.
+    struct PlaybackSnapshot: Equatable {
+        var currentTime: Double
+        var duration: Double
+        var paused: Bool
+        var muted: Bool
+        var volume: Double
+        var playbackRate: Double
+        var isLive: Bool
+
+        init(
+            currentTime: Double = 0,
+            duration: Double = 0,
+            paused: Bool = false,
+            muted: Bool = false,
+            volume: Double = 1,
+            playbackRate: Double = 1,
+            isLive: Bool = false
+        ) {
+            self.currentTime = currentTime
+            self.duration = duration
+            self.paused = paused
+            self.muted = muted
+            self.volume = volume
+            self.playbackRate = playbackRate
+            self.isLive = isLive
+        }
+
+        init?(dictionary: [String: Any]) {
+            guard let currentTime = dictionary["currentTime"] as? Double,
+                  let duration = dictionary["duration"] as? Double else { return nil }
+            self.currentTime = max(0, currentTime.isFinite ? currentTime : 0)
+            self.duration = max(0, duration.isFinite ? duration : 0)
+            self.paused = (dictionary["paused"] as? Bool) ?? false
+            self.muted = (dictionary["muted"] as? Bool) ?? false
+            let vol = (dictionary["volume"] as? Double) ?? 1
+            self.volume = min(1, max(0, vol.isFinite ? vol : 1))
+            let rate = (dictionary["playbackRate"] as? Double) ?? 1
+            self.playbackRate = min(4, max(0.25, rate.isFinite ? rate : 1))
+            self.isLive = (dictionary["live"] as? Bool) ?? false
+        }
+    }
+
     static let source = #"""
     (function () {
       if (window.__tuffPiP) return;
@@ -122,6 +178,58 @@ enum PictureInPictureScript {
         } catch (e) {
           return 'failed';
         }
+      };
+
+      function snapshot(v) {
+        var dur = v.duration;
+        var live = !isFinite(dur) || dur <= 0;
+        return {
+          currentTime: isFinite(v.currentTime) ? v.currentTime : 0,
+          duration: live ? 0 : dur,
+          paused: !!v.paused,
+          muted: !!v.muted || v.volume === 0,
+          volume: isFinite(v.volume) ? v.volume : 1,
+          playbackRate: isFinite(v.playbackRate) ? v.playbackRate : 1,
+          live: live
+        };
+      }
+
+      window.__tuffPiPControl = function (action, value) {
+        var v = pipVideo();
+        if (!v) return null;
+        try {
+          if (action === 'seek' && typeof value === 'number' && isFinite(value)) {
+            var maxT = isFinite(v.duration) && v.duration > 0 ? v.duration : value;
+            v.currentTime = Math.max(0, Math.min(maxT, value));
+          } else if (action === 'skip' && typeof value === 'number' && isFinite(value)) {
+            var base = isFinite(v.currentTime) ? v.currentTime : 0;
+            var cap = isFinite(v.duration) && v.duration > 0 ? v.duration : 1e9;
+            v.currentTime = Math.max(0, Math.min(cap, base + value));
+          } else if (action === 'mute') {
+            if (typeof value === 'boolean') v.muted = value;
+            else v.muted = !v.muted;
+            if (!v.muted && v.volume === 0) v.volume = 0.5;
+          } else if (action === 'volume' && typeof value === 'number' && isFinite(value)) {
+            var clamped = Math.max(0, Math.min(1, value));
+            v.volume = clamped;
+            v.muted = clamped === 0;
+          } else if (action === 'rate' && typeof value === 'number' && isFinite(value)) {
+            v.playbackRate = Math.max(0.25, Math.min(4, value));
+          } else if (action === 'play') {
+            var p = v.play();
+            if (p && p.catch) p.catch(function () {});
+          } else if (action === 'pause') {
+            v.pause();
+          } else if (action === 'toggle') {
+            if (v.paused) {
+              var p2 = v.play();
+              if (p2 && p2.catch) p2.catch(function () {});
+            } else {
+              v.pause();
+            }
+          }
+        } catch (e) {}
+        return snapshot(v);
       };
 
       ['enterpictureinpicture', 'leavepictureinpicture', 'webkitpresentationmodechanged'].forEach(function (type) {

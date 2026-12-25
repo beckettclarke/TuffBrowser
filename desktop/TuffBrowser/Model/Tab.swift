@@ -874,6 +874,7 @@ final class Tab: NSObject, Identifiable {
         isLoading = false
         isPlayingAudio = false
         isInPictureInPicture = false
+        PictureInPicturePanel.shared.detachTab(self)
         hasOnlySecureContent = true
         enteredPictureInPictureAutomatically = false
         pictureInPictureFrame = nil

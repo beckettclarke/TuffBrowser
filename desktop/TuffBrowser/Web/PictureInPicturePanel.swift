@@ -1,0 +1,1649 @@
+import AppKit
+import ObjectiveC
+import SwiftUI
+import WebKit
+
+/// Custom Theater Scrim Picture in Picture window for macOS.
+///
+/// WebKit hands page video PiP to Apple's private `PIP.framework` (`PIPViewController`), which
+/// delegates window chrome to the out-of-process `PIPAgent` daemon. `PictureInPictureInterceptor`
+/// intercepts `PIPViewController`'s presentation and hosts WebKit's own `WebVideoViewContainer`
+/// (hardware-decoded video + DRM + captions) inside Tuff's floating `NSPanel`, keeping the video
+/// always on top across macOS Spaces and full-screen apps while rendering Tuff's Theater Scrim
+/// hover controls, scrubber, timestamps, mute/volume, and playback speed.
+///
+/// If a future macOS changes `PIPViewController`'s methods, installation is skipped cleanly and
+/// WebKit falls back to Apple's default PiP window.
+final class PictureInPicturePanel {
+    static let shared = PictureInPicturePanel()
+
+    enum TuckEdge: Equatable {
+        case left
+        case right
+    }
+
+    enum ResizeCorner: Equatable {
+        case topLeft, topRight, bottomLeft, bottomRight
+    }
+
+    static let defaultWidth: CGFloat = 420
+    static let minWidth: CGFloat = 220
+    static let screenMargin: CGFloat = 16
+    static let snapThreshold: CGFloat = 52
+    static let tuckPeekWidth: CGFloat = 28
+    static let playbackRates: [Double] = [1, 1.25, 1.5, 2]
+
+    private static let savedFrameKey = "TuffPiPPanelFrame"
+
+    let model = PictureInPictureModel()
+
+    private var panel: FloatingPiPPanel?
+    private var containerView: PiPContainerView?
+    private var activePIPController: AnyObject?
+    private var presentedViewController: NSViewController?
+    private weak var attachedTab: Tab?
+    private var attachedFrame: WKFrameInfo?
+    private var pollTimer: Timer?
+    private var returnFallbackWork: DispatchWorkItem?
+    private var isClosing = false
+    /// Frame before tucking off the screen edge, so clicking the peek handle restores it cleanly.
+    private var untuckedFrame: CGRect?
+    private var aspectRatio: CGFloat = 16.0 / 9.0
+
+    var isShowing: Bool { activePIPController != nil && panel?.isVisible == true }
+
+    /// Installs the `PIPViewController` interceptor once. Returns `true` when active.
+    @discardableResult
+    static func install() -> Bool {
+        PictureInPictureInterceptor.install()
+    }
+
+    static var isInterceptorInstalled: Bool {
+        PictureInPictureInterceptor.isInstalled
+    }
+
+    func isHandling(_ pipController: AnyObject) -> Bool {
+        guard let active = activePIPController else { return false }
+        return active === pipController
+    }
+
+    // MARK: - Tab attachment
+
+    /// Connects the active PiP tab so the panel can display its title/favicon and run JS playback controls.
+    func attachTab(_ tab: Tab, frame: WKFrameInfo) {
+        attachedTab = tab
+        attachedFrame = frame
+        syncTabMetadata()
+        pollPlaybackState(force: true)
+    }
+
+    /// Clears tab state if the tab owning PiP left PiP or closed.
+    func detachTab(_ tab: Tab) {
+        guard attachedTab === tab else { return }
+        attachedTab = nil
+        attachedFrame = nil
+    }
+
+    private func findFallbackTab(replacementWindow: NSWindow?) -> Tab? {
+        guard let states = AppDelegate.shared?.allBrowserStates else { return nil }
+        for state in states {
+            if let tab = state.allTabs.first(where: \.isInPictureInPicture) {
+                return tab
+            }
+        }
+        if let replacementWindow,
+           let state = states.first(where: { $0.window === replacementWindow }),
+           let tab = state.selectedTab {
+            return tab
+        }
+        return nil
+    }
+
+    private func syncTabMetadata() {
+        guard let tab = attachedTab else { return }
+        let title = tab.displayTitle
+        model.title = title.isEmpty ? (tab.url?.displayHost ?? "Picture in Picture") : title
+        model.favicon = tab.favicon
+    }
+
+    // MARK: - Presentation & dismissal (called from PIPViewController hook)
+
+    func present(
+        pipController: AnyObject,
+        contentViewController: NSViewController,
+        completion: (() -> Void)?
+    ) {
+        assert(Thread.isMainThread)
+        // If another PiP is already open, close it cleanly first.
+        if let previous = activePIPController, previous !== pipController {
+            teardownSession(notifyDelegateDidClose: true)
+        }
+
+        returnFallbackWork?.cancel()
+        returnFallbackWork = nil
+        isClosing = false
+        activePIPController = pipController
+        presentedViewController = contentViewController
+
+        let ratio = Self.validAspectRatio(from: PIPRuntime.aspectRatio(of: pipController))
+        aspectRatio = ratio
+
+        let replacementWindow = PIPRuntime.replacementWindow(of: pipController)
+        let replacementRect = PIPRuntime.replacementRect(of: pipController)
+
+        if attachedTab == nil {
+            attachedTab = findFallbackTab(replacementWindow: replacementWindow)
+            attachedFrame = attachedTab?.pictureInPictureFrame
+        }
+        syncTabMetadata()
+
+        model.resetForSession(
+            isPlaying: PIPRuntime.isPlaying(pipController),
+            isMuted: PIPRuntime.isMuted(pipController)
+        )
+
+        let panel = ensurePanel()
+        guard let containerView else {
+            completion?()
+            return
+        }
+
+        let videoView = contentViewController.view
+        videoView.removeFromSuperview()
+        containerView.setVideoView(videoView)
+
+        let screen = replacementWindow?.screen ?? NSScreen.main ?? NSScreen.screens.first
+        let targetFrame = initialFrame(aspectRatio: ratio, on: screen)
+        model.panelWidth = targetFrame.width
+        untuckedFrame = nil
+
+        // Animate smoothly from the inline video rect when available, otherwise pop gently in place.
+        let startFrame: CGRect
+        if let replacementWindow,
+           replacementWindow.isVisible,
+           !replacementRect.isEmpty,
+           replacementRect.width >= 40,
+           replacementRect.height >= 40 {
+            startFrame = replacementWindow.convertToScreen(replacementRect)
+        } else {
+            startFrame = targetFrame.insetBy(dx: targetFrame.width * 0.04, dy: targetFrame.height * 0.04)
+        }
+
+        panel.alphaValue = 0
+        panel.setFrame(startFrame, display: true)
+        panel.orderFrontRegardless()
+
+        NSAnimationContext.runAnimationGroup({ ctx in
+            ctx.duration = Motion.duration(0.24)
+            ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1, 0.36, 1)
+            panel.animator().setFrame(targetFrame, display: true)
+            panel.animator().alphaValue = 1
+        }, completionHandler: { [weak self] in
+            completion?()
+            self?.startPolling()
+            self?.pollPlaybackState(force: true)
+        })
+    }
+
+    func dismissFromWebKit(
+        pipController: AnyObject,
+        restoreRect: CGRect?,
+        restoreWindow: NSWindow?,
+        completion: (() -> Void)?
+    ) {
+        assert(Thread.isMainThread)
+        guard isHandling(pipController) else {
+            completion?()
+            return
+        }
+        animateDismissAndFinish(
+            restoreRect: restoreRect ?? PIPRuntime.replacementRect(of: pipController),
+            restoreWindow: restoreWindow ?? PIPRuntime.replacementWindow(of: pipController),
+            completion: completion
+        )
+    }
+
+    func updateAspectRatio(_ size: CGSize, for pipController: AnyObject) {
+        guard isHandling(pipController), let panel else { return }
+        let ratio = Self.validAspectRatio(from: size)
+        guard abs(ratio - aspectRatio) > 0.01 else { return }
+        aspectRatio = ratio
+        guard model.tuckedEdge == nil else { return }
+        var frame = panel.frame
+        let newHeight = max(120, round(frame.width / ratio))
+        let deltaH = newHeight - frame.height
+        frame.size.height = newHeight
+        frame.origin.y -= deltaH / 2
+        if let visible = (panel.screen ?? NSScreen.main)?.visibleFrame {
+            let clamped = Self.clampedFrame(frame, in: visible, margin: Self.screenMargin)
+            panel.setFrame(clamped, display: true, animate: true)
+        } else {
+            panel.setFrame(frame, display: true, animate: true)
+        }
+    }
+
+    func updatePlaying(_ playing: Bool, for pipController: AnyObject) {
+        guard isHandling(pipController) else { return }
+        model.isPlaying = playing
+    }
+
+    func updateMuted(_ muted: Bool, for pipController: AnyObject) {
+        guard isHandling(pipController) else { return }
+        model.isMuted = muted
+    }
+
+    // MARK: - User actions from Theater Scrim UI
+
+    func togglePlayPause() {
+        let nextPlaying = !model.isPlaying
+        model.isPlaying = nextPlaying
+        model.showHUD(nextPlaying ? "Playing" : "Paused")
+        if let pip = activePIPController, let delegate = PIPRuntime.delegate(of: pip) {
+            if nextPlaying {
+                PIPRuntime.callDelegateVoid(delegate, selector: "pipActionPlay:", pipController: pip)
+            } else {
+                PIPRuntime.callDelegateVoid(delegate, selector: "pipActionPause:", pipController: pip)
+            }
+        } else {
+            runControl(.toggle)
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { [weak self] in
+            self?.pollPlaybackState()
+        }
+    }
+
+    func skip(by seconds: Double) {
+        let label = seconds < 0 ? "\(Int(seconds))s" : "+\(Int(seconds))s"
+        model.showHUD(label)
+        if !model.isLive && model.duration > 0 {
+            model.currentTime = max(0, min(model.duration, model.currentTime + seconds))
+        }
+        runControl(.skip, value: seconds)
+    }
+
+    func seek(to seconds: Double) {
+        let clamped = model.duration > 0 ? max(0, min(model.duration, seconds)) : max(0, seconds)
+        model.currentTime = clamped
+        runControl(.seek, value: clamped)
+    }
+
+    func toggleMute() {
+        let nextMuted = !model.isMuted
+        model.isMuted = nextMuted
+        model.showHUD(nextMuted ? "Muted" : "Sound On")
+        runControl(.mute, value: nextMuted)
+    }
+
+    func adjustVolume(by delta: Double) {
+        let base = model.isMuted ? 0 : model.volume
+        let next = min(1, max(0, base + delta))
+        model.volume = next
+        model.isMuted = next <= 0.001
+        let pct = Int(round(next * 100))
+        model.showHUD(pct == 0 ? "Muted" : "Volume \(pct)%")
+        runControl(.volume, value: next)
+    }
+
+    func cyclePlaybackRate() {
+        let next = Self.nextPlaybackRate(after: model.playbackRate)
+        model.playbackRate = next
+        model.showHUD("\(Self.formatRate(next)) speed")
+        runControl(.rate, value: next)
+    }
+
+    /// Close button (`×`): pauses playback and dismisses PiP without pulling the tab to front.
+    func closePictureInPicture() {
+        guard let pip = activePIPController, !isClosing else { return }
+        isClosing = true
+        if let delegate = PIPRuntime.delegate(of: pip) {
+            PIPRuntime.callDelegateVoid(delegate, selector: "pipActionStop:", pipController: pip)
+        } else {
+            runControl(.pause)
+        }
+        animateDismissAndFinish(restoreRect: nil, restoreWindow: nil, completion: nil)
+    }
+
+    /// Back to Tab button (`↗`): asks WebKit to return inline (which brings the tab and window up)
+    /// and animates back to the video's inline rect.
+    func returnToTab() {
+        guard let pip = activePIPController, !isClosing else { return }
+        if let delegate = PIPRuntime.delegate(of: pip) {
+            let shouldCloseNow = PIPRuntime.callDelegateShouldClose(delegate, pipController: pip)
+            if shouldCloseNow {
+                animateDismissAndFinish(
+                    restoreRect: PIPRuntime.replacementRect(of: pip),
+                    restoreWindow: PIPRuntime.replacementWindow(of: pip),
+                    completion: nil
+                )
+            } else {
+                // WebKit is preparing the inline return synchronously/asynchronously and will call
+                // dismissViewController: shortly. Keep a safety net in case it never calls back.
+                returnFallbackWork?.cancel()
+                let work = DispatchWorkItem { [weak self, weak pip] in
+                    guard let self, let pip, self.isHandling(pip), !self.isClosing else { return }
+                    self.animateDismissAndFinish(
+                        restoreRect: PIPRuntime.replacementRect(of: pip),
+                        restoreWindow: PIPRuntime.replacementWindow(of: pip),
+                        completion: nil
+                    )
+                }
+                returnFallbackWork = work
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.45, execute: work)
+            }
+        } else {
+            animateDismissAndFinish(restoreRect: nil, restoreWindow: nil, completion: nil)
+        }
+    }
+
+    func untuck() {
+        guard model.tuckedEdge != nil, let panel else { return }
+        let target: CGRect
+        if let saved = untuckedFrame {
+            target = saved
+        } else {
+            let visible = (panel.screen ?? NSScreen.main)?.visibleFrame ?? CGRect(x: 0, y: 0, width: 1440, height: 900)
+            target = Self.clampedFrame(panel.frame, in: visible, margin: Self.screenMargin)
+        }
+        model.tuckedEdge = nil
+        untuckedFrame = nil
+        saveFrame(target)
+        NSAnimationContext.runAnimationGroup { ctx in
+            ctx.duration = Motion.duration(0.24)
+            ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1, 0.36, 1)
+            panel.animator().setFrame(target, display: true)
+        }
+    }
+
+    // MARK: - Dismissal internals
+
+    private func animateDismissAndFinish(
+        restoreRect: CGRect?,
+        restoreWindow: NSWindow?,
+        completion: (() -> Void)?
+    ) {
+        returnFallbackWork?.cancel()
+        returnFallbackWork = nil
+        isClosing = true
+        stopPolling()
+
+        guard let panel, panel.isVisible else {
+            teardownSession(notifyDelegateDidClose: true)
+            completion?()
+            return
+        }
+
+        if model.tuckedEdge == nil {
+            saveFrame(panel.frame)
+        }
+
+        let targetFrame: CGRect
+        if let restoreWindow,
+           restoreWindow.isVisible,
+           let restoreRect,
+           !restoreRect.isEmpty,
+           restoreRect.width >= 40,
+           restoreRect.height >= 40 {
+            targetFrame = restoreWindow.convertToScreen(restoreRect)
+        } else {
+            targetFrame = panel.frame.insetBy(dx: panel.frame.width * 0.04, dy: panel.frame.height * 0.04)
+        }
+
+        NSAnimationContext.runAnimationGroup({ ctx in
+            ctx.duration = Motion.duration(0.18)
+            ctx.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            panel.animator().setFrame(targetFrame, display: true)
+            panel.animator().alphaValue = 0
+        }, completionHandler: { [weak self] in
+            self?.teardownSession(notifyDelegateDidClose: true)
+            completion?()
+        })
+    }
+
+    private func teardownSession(notifyDelegateDidClose: Bool) {
+        stopPolling()
+        returnFallbackWork?.cancel()
+        returnFallbackWork = nil
+
+        let pip = activePIPController
+        let delegate = pip.flatMap(PIPRuntime.delegate(of:))
+
+        presentedViewController?.view.removeFromSuperview()
+        containerView?.clearVideoView()
+        panel?.orderOut(nil)
+        panel?.alphaValue = 1
+
+        activePIPController = nil
+        presentedViewController = nil
+        attachedTab = nil
+        attachedFrame = nil
+        untuckedFrame = nil
+        model.tuckedEdge = nil
+        model.isHovering = false
+        model.isScrubbing = false
+        isClosing = false
+
+        if notifyDelegateDidClose, let pip, let delegate {
+            PIPRuntime.callDelegateVoid(delegate, selector: "pipDidClose:", pipController: pip)
+        }
+    }
+
+    // MARK: - Playback polling & JS bridge
+
+    private func startPolling() {
+        stopPolling()
+        let timer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
+            self?.pollPlaybackState()
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        pollTimer = timer
+    }
+
+    private func stopPolling() {
+        pollTimer?.invalidate()
+        pollTimer = nil
+    }
+
+    func refreshPlaybackState() {
+        pollPlaybackState(force: true)
+    }
+
+    private func pollPlaybackState(force: Bool = false) {
+        guard isShowing else { return }
+        if attachedTab == nil {
+            attachedTab = findFallbackTab(replacementWindow: activePIPController.flatMap(PIPRuntime.replacementWindow(of:)))
+            attachedFrame = attachedTab?.pictureInPictureFrame
+        }
+        syncTabMetadata()
+        // Only poll periodically while playing or hovering so an idle paused PiP costs nothing.
+        guard force || model.isPlaying || model.isHovering || model.isScrubbing else { return }
+        runControl(.state)
+    }
+
+    private func runControl(_ action: PictureInPictureScript.ControlAction, value: Any? = nil) {
+        guard let tab = attachedTab, let webView = tab.webView else { return }
+        let frame = attachedFrame ?? tab.pictureInPictureFrame
+        PictureInPicture.control(action, value: value, in: webView, frame: frame) { [weak self] snapshot in
+            guard let self, let snapshot else { return }
+            self.apply(snapshot)
+        }
+    }
+
+    private func apply(_ snapshot: PictureInPictureScript.PlaybackSnapshot) {
+        model.isLive = snapshot.isLive
+        model.duration = snapshot.duration
+        if !model.isScrubbing {
+            model.currentTime = snapshot.currentTime
+        }
+        model.isPlaying = !snapshot.paused
+        model.isMuted = snapshot.muted
+        model.volume = snapshot.volume
+        model.playbackRate = snapshot.playbackRate
+    }
+
+    // MARK: - Panel construction & geometry
+
+    private func ensurePanel() -> FloatingPiPPanel {
+        if let panel { return panel }
+        let p = FloatingPiPPanel()
+        let container = PiPContainerView(panel: p, controller: self)
+        p.contentView = container
+        self.panel = p
+        self.containerView = container
+        return p
+    }
+
+    func finishDrag(currentFrame: CGRect, freePlace: Bool) {
+        guard let panel else { return }
+        let screen = Self.screenContaining(frame: currentFrame) ?? panel.screen ?? NSScreen.main
+        guard let visible = screen?.visibleFrame else { return }
+
+        if freePlace {
+            model.tuckedEdge = nil
+            untuckedFrame = nil
+            let clamped = Self.clampedFrame(currentFrame, in: visible, margin: 0)
+            saveFrame(clamped)
+            if clamped != currentFrame {
+                panel.setFrame(clamped, display: true, animate: true)
+            }
+            return
+        }
+
+        let result = Self.snappedFrame(
+            for: currentFrame,
+            in: visible,
+            margin: Self.screenMargin,
+            snapThreshold: Self.snapThreshold
+        )
+        if let edge = result.tucked {
+            untuckedFrame = Self.clampedFrame(currentFrame, in: visible, margin: Self.screenMargin)
+            model.tuckedEdge = edge
+            model.isHovering = false
+        } else {
+            model.tuckedEdge = nil
+            untuckedFrame = nil
+            saveFrame(result.frame)
+        }
+
+        NSAnimationContext.runAnimationGroup { ctx in
+            ctx.duration = Motion.duration(0.22)
+            ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1, 0.36, 1)
+            panel.animator().setFrame(result.frame, display: true)
+        }
+    }
+
+    func performCornerResize(startFrame: CGRect, corner: ResizeCorner, delta: CGSize) {
+        guard let panel else { return }
+        let visible = (panel.screen ?? NSScreen.main)?.visibleFrame ?? CGRect(x: 0, y: 0, width: 1440, height: 900)
+        let maxW = max(Self.minWidth + 80, round(visible.width * 0.55))
+        let next = Self.aspectLockedFrame(
+            startFrame: startFrame,
+            corner: corner,
+            delta: delta,
+            aspectRatio: aspectRatio,
+            minWidth: Self.minWidth,
+            maxWidth: maxW,
+            visibleFrame: visible
+        )
+        panel.setFrame(next, display: true)
+        model.panelWidth = next.width
+    }
+
+    func finishCornerResize() {
+        guard let panel else { return }
+        saveFrame(panel.frame)
+    }
+
+    private func initialFrame(aspectRatio: CGFloat, on screen: NSScreen?) -> CGRect {
+        let visible = screen?.visibleFrame ?? CGRect(x: 0, y: 0, width: 1440, height: 900)
+        let maxW = max(Self.minWidth + 80, round(visible.width * 0.55))
+
+        if let savedString = UserDefaults.standard.string(forKey: Self.savedFrameKey) {
+            let saved = NSRectFromString(savedString)
+            if saved.width >= Self.minWidth && saved.height >= 100 {
+                let width = min(maxW, max(Self.minWidth, saved.width))
+                let height = round(width / aspectRatio)
+                let candidate = CGRect(x: saved.origin.x, y: saved.origin.y, width: width, height: height)
+                let targetVisible = Self.screenContaining(frame: candidate)?.visibleFrame ?? visible
+                return Self.clampedFrame(candidate, in: targetVisible, margin: Self.screenMargin)
+            }
+        }
+
+        let width = min(maxW, Self.defaultWidth)
+        let height = round(width / aspectRatio)
+        return CGRect(
+            x: visible.maxX - width - Self.screenMargin,
+            y: visible.minY + Self.screenMargin,
+            width: width,
+            height: height
+        )
+    }
+
+    private func saveFrame(_ frame: CGRect) {
+        guard frame.width >= Self.minWidth, frame.height >= 100 else { return }
+        UserDefaults.standard.set(NSStringFromRect(frame), forKey: Self.savedFrameKey)
+    }
+
+    private static func screenContaining(frame: CGRect) -> NSScreen? {
+        let center = CGPoint(x: frame.midX, y: frame.midY)
+        if let hit = NSScreen.screens.first(where: { $0.frame.contains(center) }) {
+            return hit
+        }
+        return NSScreen.screens.max { a, b in
+            let ia = a.frame.intersection(frame)
+            let ib = b.frame.intersection(frame)
+            return (ia.width * ia.height) < (ib.width * ib.height)
+        }
+    }
+
+    // MARK: - Pure geometry & formatting helpers (unit tested)
+
+    static func validAspectRatio(from size: CGSize) -> CGFloat {
+        guard size.width.isFinite, size.height.isFinite, size.width > 1, size.height > 1 else {
+            return 16.0 / 9.0
+        }
+        return min(3.0, max(0.4, size.width / size.height))
+    }
+
+    static func formatTime(_ seconds: Double) -> String {
+        guard seconds.isFinite, seconds > 0 else { return "0:00" }
+        let total = Int(seconds.rounded(.down))
+        let h = total / 3600
+        let m = (total % 3600) / 60
+        let s = total % 60
+        if h > 0 {
+            return String(format: "%d:%02d:%02d", h, m, s)
+        }
+        return String(format: "%d:%02d", m, s)
+    }
+
+    static func formatRate(_ rate: Double) -> String {
+        if abs(rate - round(rate)) < 0.01 {
+            return "\(Int(round(rate)))×"
+        }
+        let s = String(format: "%.3g", rate)
+        return "\(s)×"
+    }
+
+    static func nextPlaybackRate(after current: Double) -> Double {
+        for rate in playbackRates where rate > current + 0.05 {
+            return rate
+        }
+        return playbackRates[0]
+    }
+
+    static func clampedFrame(_ frame: CGRect, in visibleFrame: CGRect, margin: CGFloat) -> CGRect {
+        let minX = visibleFrame.minX + margin
+        let maxX = max(minX, visibleFrame.maxX - frame.width - margin)
+        let minY = visibleFrame.minY + margin
+        let maxY = max(minY, visibleFrame.maxY - frame.height - margin)
+        return CGRect(
+            x: min(maxX, max(minX, frame.origin.x)),
+            y: min(maxY, max(minY, frame.origin.y)),
+            width: frame.width,
+            height: frame.height
+        )
+    }
+
+    static func snappedFrame(
+        for frame: CGRect,
+        in visibleFrame: CGRect,
+        margin: CGFloat = screenMargin,
+        snapThreshold: CGFloat = snapThreshold
+    ) -> (frame: CGRect, tucked: TuckEdge?) {
+        let tuckTrigger = frame.width * 0.35
+        let clampedY = min(
+            max(visibleFrame.minY + margin, frame.origin.y),
+            max(visibleFrame.minY + margin, visibleFrame.maxY - frame.height - margin)
+        )
+
+        if frame.minX < visibleFrame.minX - tuckTrigger {
+            let tucked = CGRect(
+                x: visibleFrame.minX - frame.width + tuckPeekWidth,
+                y: clampedY,
+                width: frame.width,
+                height: frame.height
+            )
+            return (tucked, .left)
+        }
+        if frame.maxX > visibleFrame.maxX + tuckTrigger {
+            let tucked = CGRect(
+                x: visibleFrame.maxX - tuckPeekWidth,
+                y: clampedY,
+                width: frame.width,
+                height: frame.height
+            )
+            return (tucked, .right)
+        }
+
+        var out = clampedFrame(frame, in: visibleFrame, margin: margin)
+        let leftDist = abs(out.minX - (visibleFrame.minX + margin))
+        let rightDist = abs(out.maxX - (visibleFrame.maxX - margin))
+        if leftDist <= snapThreshold && leftDist <= rightDist {
+            out.origin.x = visibleFrame.minX + margin
+        } else if rightDist <= snapThreshold {
+            out.origin.x = visibleFrame.maxX - out.width - margin
+        }
+
+        let bottomDist = abs(out.minY - (visibleFrame.minY + margin))
+        let topDist = abs(out.maxY - (visibleFrame.maxY - margin))
+        if bottomDist <= snapThreshold && bottomDist <= topDist {
+            out.origin.y = visibleFrame.minY + margin
+        } else if topDist <= snapThreshold {
+            out.origin.y = visibleFrame.maxY - out.height - margin
+        }
+        return (out, nil)
+    }
+
+    static func aspectLockedFrame(
+        startFrame: CGRect,
+        corner: ResizeCorner,
+        delta: CGSize,
+        aspectRatio: CGFloat,
+        minWidth: CGFloat,
+        maxWidth: CGFloat,
+        visibleFrame: CGRect
+    ) -> CGRect {
+        let ratio = max(0.4, min(3.0, aspectRatio))
+        let proposedW: CGFloat
+        switch corner {
+        case .topRight, .bottomRight:
+            proposedW = startFrame.width + delta.width
+        case .topLeft, .bottomLeft:
+            proposedW = startFrame.width - delta.width
+        }
+
+        let maxH = max(120, visibleFrame.height - screenMargin * 2)
+        let effectiveMaxW = min(maxWidth, maxH * ratio)
+        let clampedW = min(effectiveMaxW, max(minWidth, round(proposedW)))
+        let clampedH = round(clampedW / ratio)
+
+        let originX: CGFloat
+        let originY: CGFloat
+        switch corner {
+        case .topLeft:
+            originX = startFrame.maxX - clampedW
+            originY = startFrame.minY
+        case .topRight:
+            originX = startFrame.minX
+            originY = startFrame.minY
+        case .bottomLeft:
+            originX = startFrame.maxX - clampedW
+            originY = startFrame.maxY - clampedH
+        case .bottomRight:
+            originX = startFrame.minX
+            originY = startFrame.maxY - clampedH
+        }
+
+        return CGRect(x: originX, y: originY, width: clampedW, height: clampedH)
+    }
+}
+
+// MARK: - Observable UI model
+
+@Observable
+final class PictureInPictureModel {
+    var title: String = "Picture in Picture"
+    var favicon: NSImage?
+    var isPlaying: Bool = true
+    var isMuted: Bool = false
+    var volume: Double = 1
+    var currentTime: Double = 0
+    var duration: Double = 0
+    var isLive: Bool = false
+    var playbackRate: Double = 1
+    var isHovering: Bool = false
+    var isScrubbing: Bool = false
+    var scrubTime: Double = 0
+    var hudText: String?
+    var tuckedEdge: PictureInPicturePanel.TuckEdge?
+    var panelWidth: CGFloat = PictureInPicturePanel.defaultWidth
+
+    @ObservationIgnored private var hudWork: DispatchWorkItem?
+
+    var isCompact: Bool { panelWidth < 270 }
+    var displayedTime: Double { isScrubbing ? scrubTime : currentTime }
+    var progress: Double {
+        guard !isLive, duration > 0 else { return 0 }
+        return min(1, max(0, displayedTime / duration))
+    }
+
+    func resetForSession(isPlaying: Bool, isMuted: Bool) {
+        self.isPlaying = isPlaying
+        self.isMuted = isMuted
+        self.volume = isMuted ? 0 : 1
+        self.currentTime = 0
+        self.duration = 0
+        self.isLive = false
+        self.playbackRate = 1
+        self.isHovering = false
+        self.isScrubbing = false
+        self.scrubTime = 0
+        self.hudText = nil
+        self.tuckedEdge = nil
+    }
+
+    func showHUD(_ text: String) {
+        hudWork?.cancel()
+        withAnimation(Motion.quick) { hudText = text }
+        let work = DispatchWorkItem { [weak self] in
+            withAnimation(.easeOut(duration: 0.2)) { self?.hudText = nil }
+        }
+        hudWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.85, execute: work)
+    }
+}
+
+// MARK: - Floating NSPanel
+
+private final class FloatingPiPPanel: NSPanel {
+    init() {
+        super.init(
+            contentRect: CGRect(x: 0, y: 0, width: PictureInPicturePanel.defaultWidth, height: 236),
+            styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered,
+            defer: false
+        )
+        isOpaque = false
+        backgroundColor = .clear
+        hasShadow = true
+        isMovable = false
+        hidesOnDeactivate = false
+        isReleasedWhenClosed = false
+        acceptsMouseMovedEvents = true
+        becomesKeyOnlyIfNeeded = true
+        // Floats above regular windows, follows across Spaces, and stays visible over full-screen apps.
+        level = .floating
+        collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
+    }
+
+    override var canBecomeKey: Bool { true }
+    override var canBecomeMain: Bool { false }
+}
+
+// MARK: - Container view (video host + SwiftUI overlay + hover/drag/resize/scroll)
+
+private final class PiPContainerView: NSView {
+    private weak var panel: FloatingPiPPanel?
+    private weak var controller: PictureInPicturePanel?
+
+    private let videoHostView = NSView()
+    private let overlayHostingView: NSHostingView<PictureInPictureOverlayView>
+    private var trackingArea: NSTrackingArea?
+    private var idleHideWork: DispatchWorkItem?
+    private var activeResizeCorner: PictureInPicturePanel.ResizeCorner?
+    private var resizeStartFrame: CGRect = .zero
+    private var resizeStartMouse: CGPoint = .zero
+
+    private let cornerHitSize: CGFloat = 8
+
+    init(panel: FloatingPiPPanel, controller: PictureInPicturePanel) {
+        self.panel = panel
+        self.controller = controller
+        self.overlayHostingView = NSHostingView(
+            rootView: PictureInPictureOverlayView(
+                model: controller.model,
+                onPlayPause: { [weak controller] in controller?.togglePlayPause() },
+                onSkipBack: { [weak controller] in controller?.skip(by: -10) },
+                onSkipForward: { [weak controller] in controller?.skip(by: 10) },
+                onSeek: { [weak controller] t in controller?.seek(to: t) },
+                onMute: { [weak controller] in controller?.toggleMute() },
+                onCycleRate: { [weak controller] in controller?.cyclePlaybackRate() },
+                onReturnToTab: { [weak controller] in controller?.returnToTab() },
+                onClose: { [weak controller] in controller?.closePictureInPicture() },
+                onUntuck: { [weak controller] in controller?.untuck() },
+                onStartDrag: { [weak panel] in
+                    panel?.frame ?? .zero
+                },
+                onDragDelta: { [weak panel, weak controller] startFrame, dx, dy in
+                    guard let panel, let controller else { return }
+                    if controller.model.tuckedEdge != nil {
+                        controller.model.tuckedEdge = nil
+                    }
+                    let next = CGRect(
+                        x: startFrame.origin.x + dx,
+                        y: startFrame.origin.y + dy,
+                        width: startFrame.width,
+                        height: startFrame.height
+                    )
+                    panel.setFrameOrigin(next.origin)
+                },
+                onEndDrag: { [weak panel, weak controller] freePlace in
+                    guard let panel, let controller else { return }
+                    controller.finishDrag(currentFrame: panel.frame, freePlace: freePlace)
+                }
+            )
+        )
+        super.init(frame: .zero)
+
+        wantsLayer = true
+        layer?.cornerRadius = 14
+        layer?.cornerCurve = .continuous
+        layer?.masksToBounds = true
+        layer?.backgroundColor = NSColor.black.cgColor
+
+        videoHostView.wantsLayer = true
+        videoHostView.autoresizingMask = [.width, .height]
+        videoHostView.frame = bounds
+        addSubview(videoHostView)
+
+        overlayHostingView.wantsLayer = true
+        overlayHostingView.autoresizingMask = [.width, .height]
+        overlayHostingView.frame = bounds
+        overlayHostingView.layer?.backgroundColor = NSColor.clear.cgColor
+        addSubview(overlayHostingView)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    func setVideoView(_ view: NSView) {
+        clearVideoView()
+        view.frame = videoHostView.bounds
+        view.autoresizingMask = [.width, .height]
+        videoHostView.addSubview(view)
+    }
+
+    func clearVideoView() {
+        for sub in videoHostView.subviews { sub.removeFromSuperview() }
+    }
+
+    override func layout() {
+        super.layout()
+        videoHostView.frame = bounds
+        overlayHostingView.frame = bounds
+        layer?.cornerRadius = bounds.width < 270 ? 12 : 14
+        controller?.model.panelWidth = bounds.width
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let trackingArea { removeTrackingArea(trackingArea) }
+        let area = NSTrackingArea(
+            rect: bounds,
+            options: [.mouseEnteredAndExited, .mouseMoved, .activeAlways, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        trackingArea = area
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        guard controller?.model.tuckedEdge == nil else { return }
+        revealControls()
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        guard controller?.model.tuckedEdge == nil else { return }
+        revealControls()
+        let point = convert(event.locationInWindow, from: nil)
+        if let corner = resizeCorner(at: point) {
+            cursor(for: corner).set()
+        } else {
+            NSCursor.arrow.set()
+        }
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        idleHideWork?.cancel()
+        idleHideWork = nil
+        NSCursor.arrow.set()
+        guard controller?.model.isScrubbing != true else { return }
+        withAnimation(.easeOut(duration: 0.2)) {
+            controller?.model.isHovering = false
+        }
+    }
+
+    override func scrollWheel(with event: NSEvent) {
+        guard controller?.model.tuckedEdge == nil else { return }
+        let dy = event.scrollingDeltaY
+        guard abs(dy) > 0.1 else { return }
+        let step = event.hasPreciseScrollingDeltas ? Double(dy) * 0.004 : Double(dy) * 0.05
+        controller?.adjustVolume(by: step)
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        if controller?.model.tuckedEdge == nil, resizeCorner(at: point) != nil {
+            return self
+        }
+        return super.hitTest(point)
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        let point = convert(event.locationInWindow, from: nil)
+        guard controller?.model.tuckedEdge == nil,
+              let corner = resizeCorner(at: point),
+              let panel else {
+            super.mouseDown(with: event)
+            return
+        }
+        activeResizeCorner = corner
+        resizeStartFrame = panel.frame
+        resizeStartMouse = NSEvent.mouseLocation
+        idleHideWork?.cancel()
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard let corner = activeResizeCorner else {
+            super.mouseDragged(with: event)
+            return
+        }
+        let mouse = NSEvent.mouseLocation
+        let delta = CGSize(width: mouse.x - resizeStartMouse.x, height: mouse.y - resizeStartMouse.y)
+        controller?.performCornerResize(startFrame: resizeStartFrame, corner: corner, delta: delta)
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        if activeResizeCorner != nil {
+            activeResizeCorner = nil
+            controller?.finishCornerResize()
+            scheduleIdleHide()
+            return
+        }
+        super.mouseUp(with: event)
+    }
+
+    private func revealControls() {
+        if controller?.model.isHovering != true {
+            withAnimation(Motion.quick) {
+                controller?.model.isHovering = true
+            }
+            controller?.refreshPlaybackState()
+        }
+        scheduleIdleHide()
+    }
+
+    private func scheduleIdleHide() {
+        idleHideWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, self.controller?.model.isScrubbing != true, self.activeResizeCorner == nil else { return }
+            withAnimation(.easeOut(duration: 0.25)) {
+                self.controller?.model.isHovering = false
+            }
+        }
+        idleHideWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.6, execute: work)
+    }
+
+    private func resizeCorner(at p: NSPoint) -> PictureInPicturePanel.ResizeCorner? {
+        let left = p.x <= cornerHitSize
+        let right = p.x >= bounds.width - cornerHitSize
+        let bottom = p.y <= cornerHitSize
+        let top = p.y >= bounds.height - cornerHitSize
+        if top && left { return .topLeft }
+        if top && right { return .topRight }
+        if bottom && left { return .bottomLeft }
+        if bottom && right { return .bottomRight }
+        return nil
+    }
+
+    private func cursor(for corner: PictureInPicturePanel.ResizeCorner) -> NSCursor {
+        // Use standard system diagonal resize cursors when available, falling back to crosshair.
+        let selectorName: String
+        switch corner {
+        case .topLeft, .bottomRight:
+            selectorName = "_windowResizeNorthWestSouthEastCursor"
+        case .topRight, .bottomLeft:
+            selectorName = "_windowResizeNorthEastSouthWestCursor"
+        }
+        let sel = NSSelectorFromString(selectorName)
+        if NSCursor.responds(to: sel), let result = NSCursor.perform(sel)?.takeUnretainedValue() as? NSCursor {
+            return result
+        }
+        return .crosshair
+    }
+}
+
+// MARK: - Theater Scrim SwiftUI overlay (#2)
+
+private struct PictureInPictureOverlayView: View {
+    @Bindable var model: PictureInPictureModel
+    let onPlayPause: () -> Void
+    let onSkipBack: () -> Void
+    let onSkipForward: () -> Void
+    let onSeek: (Double) -> Void
+    let onMute: () -> Void
+    let onCycleRate: () -> Void
+    let onReturnToTab: () -> Void
+    let onClose: () -> Void
+    let onUntuck: () -> Void
+    let onStartDrag: () -> CGRect
+    let onDragDelta: (CGRect, CGFloat, CGFloat) -> Void
+    let onEndDrag: (Bool) -> Void
+
+    @State private var dragStartFrame: CGRect?
+    @State private var dragStartMouse: CGPoint?
+
+    private var controlsVisible: Bool {
+        model.tuckedEdge == nil && (model.isHovering || model.isScrubbing)
+    }
+
+    var body: some View {
+        ZStack {
+            if let edge = model.tuckedEdge {
+                tuckedHandle(edge: edge)
+            } else {
+                // Background drag + double-click target (sits behind buttons and scrubber).
+                videoGestureLayer
+
+                // Top & bottom Theater Scrim gradients.
+                VStack(spacing: 0) {
+                    LinearGradient(
+                        colors: [.black.opacity(0.72), .clear],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                    .frame(height: 46)
+                    Spacer(minLength: 0)
+                    LinearGradient(
+                        colors: [.clear, .black.opacity(0.84)],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                    .frame(height: 68)
+                }
+                .allowsHitTesting(false)
+                .opacity(controlsVisible ? 1 : 0)
+                .animation(.easeOut(duration: 0.18), value: controlsVisible)
+
+                // Interactive chrome.
+                VStack(spacing: 0) {
+                    topBar
+                    Spacer(minLength: 0)
+                    centerControls
+                    Spacer(minLength: 0)
+                    bottomBar
+                }
+                .opacity(controlsVisible ? 1 : 0)
+                .allowsHitTesting(controlsVisible)
+                .animation(.easeOut(duration: 0.18), value: controlsVisible)
+
+                // Transient HUD pill (-10s, +10s, Volume 70%, 1.5×).
+                if let hudText = model.hudText {
+                    Text(hudText)
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 5)
+                        .background(Capsule().fill(.black.opacity(0.78)))
+                        .overlay(Capsule().strokeBorder(.white.opacity(0.22), lineWidth: 0.5))
+                        .allowsHitTesting(false)
+                        .transition(.opacity.combined(with: .scale(scale: 0.92)))
+                }
+            }
+        }
+        .overlay(
+            RoundedRectangle(cornerRadius: model.isCompact ? 12 : 14, style: .continuous)
+                .strokeBorder(.white.opacity(0.22), lineWidth: 0.5)
+                .allowsHitTesting(false)
+        )
+    }
+
+    private var videoGestureLayer: some View {
+        GeometryReader { geo in
+            Color.clear
+                .contentShape(Rectangle())
+                .gesture(
+                    DragGesture(minimumDistance: 3)
+                        .onChanged { _ in
+                            let mouse = NSEvent.mouseLocation
+                            if dragStartFrame == nil {
+                                dragStartFrame = onStartDrag()
+                                dragStartMouse = mouse
+                            }
+                            if let startFrame = dragStartFrame, let startMouse = dragStartMouse {
+                                onDragDelta(startFrame, mouse.x - startMouse.x, mouse.y - startMouse.y)
+                            }
+                        }
+                        .onEnded { _ in
+                            let freePlace = NSEvent.modifierFlags.contains(.command)
+                            dragStartFrame = nil
+                            dragStartMouse = nil
+                            onEndDrag(freePlace)
+                        }
+                )
+                .simultaneousGesture(
+                    SpatialTapGesture(count: 2)
+                        .onEnded { value in
+                            let w = max(1, geo.size.width)
+                            let fraction = value.location.x / w
+                            if fraction < 0.3 {
+                                onSkipBack()
+                            } else if fraction > 0.7 {
+                                onSkipForward()
+                            } else {
+                                onPlayPause()
+                            }
+                        }
+                )
+        }
+    }
+
+    private var topBar: some View {
+        HStack(spacing: 7) {
+            PiPIconButton(symbol: "xmark", size: 11, weight: .bold, help: "Close Picture in Picture", action: onClose)
+
+            if !model.isCompact {
+                HStack(spacing: 6) {
+                    if let favicon = model.favicon {
+                        Image(nsImage: favicon)
+                            .resizable()
+                            .interpolation(.high)
+                            .frame(width: 13, height: 13)
+                            .clipShape(RoundedRectangle(cornerRadius: 3, style: .continuous))
+                    }
+                    Text(model.title)
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(.white.opacity(0.92))
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .allowsHitTesting(false)
+            } else {
+                Spacer(minLength: 0)
+            }
+
+            PiPIconButton(symbol: "pip.exit", size: 12, weight: .medium, help: "Back to Tab", action: onReturnToTab)
+        }
+        .padding(.horizontal, 10)
+        .padding(.top, 8)
+    }
+
+    private var centerControls: some View {
+        HStack(spacing: model.isCompact ? 0 : 18) {
+            if !model.isCompact && !model.isLive {
+                PiPIconButton(symbol: "gobackward.10", size: 15, weight: .medium, side: 30, help: "Back 10 seconds", action: onSkipBack)
+            }
+
+            PiPPlayButton(isPlaying: model.isPlaying, compact: model.isCompact, action: onPlayPause)
+
+            if !model.isCompact && !model.isLive {
+                PiPIconButton(symbol: "goforward.10", size: 15, weight: .medium, side: 30, help: "Forward 10 seconds", action: onSkipForward)
+            }
+        }
+        .scaleEffect(controlsVisible ? 1 : 0.94)
+        .animation(Motion.quick, value: controlsVisible)
+    }
+
+    private var bottomBar: some View {
+        HStack(spacing: 7) {
+            if model.isLive {
+                HStack(spacing: 5) {
+                    Circle()
+                        .fill(Color.red)
+                        .frame(width: 6, height: 6)
+                    Text("LIVE")
+                        .font(.system(size: 9.5, weight: .bold))
+                        .foregroundStyle(.white.opacity(0.92))
+                }
+                Spacer(minLength: 0)
+            } else {
+                Text(PictureInPicturePanel.formatTime(model.displayedTime))
+                    .font(.system(size: 10, weight: .medium).monospacedDigit())
+                    .foregroundStyle(.white.opacity(0.88))
+
+                PiPScrubber(
+                    progress: model.progress,
+                    duration: model.duration,
+                    isScrubbing: $model.isScrubbing,
+                    scrubTime: $model.scrubTime,
+                    onCommit: onSeek
+                )
+
+                if !model.isCompact && model.duration > 0 {
+                    Text("-" + PictureInPicturePanel.formatTime(max(0, model.duration - model.displayedTime)))
+                        .font(.system(size: 10, weight: .medium).monospacedDigit())
+                        .foregroundStyle(.white.opacity(0.8))
+                }
+            }
+
+            PiPIconButton(
+                symbol: model.isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill",
+                size: 11,
+                weight: .medium,
+                side: 22,
+                help: model.isMuted ? "Unmute" : "Mute",
+                action: onMute
+            )
+
+            if !model.isCompact && !model.isLive {
+                PiPSpeedButton(rate: model.playbackRate, action: onCycleRate)
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.bottom, 8)
+    }
+
+    private func tuckedHandle(edge: PictureInPicturePanel.TuckEdge) -> some View {
+        HStack(spacing: 0) {
+            if edge == .left { Spacer(minLength: 0) }
+            Button(action: onUntuck) {
+                ZStack {
+                    VisualEffect(material: .hudWindow, blending: .withinWindow)
+                    Color.black.opacity(0.55)
+                    Image(systemName: edge == .left ? "chevron.right" : "chevron.left")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(.white.opacity(0.92))
+                }
+                .frame(width: PictureInPicturePanel.tuckPeekWidth)
+                .frame(maxHeight: .infinity)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help("Show Picture in Picture")
+            if edge == .right { Spacer(minLength: 0) }
+        }
+    }
+}
+
+private struct PiPPlayButton: View {
+    let isPlaying: Bool
+    let compact: Bool
+    let action: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        let side: CGFloat = compact ? 36 : 42
+        Button(action: action) {
+            ZStack {
+                VisualEffect(material: .hudWindow, blending: .withinWindow)
+                    .clipShape(Circle())
+                Circle()
+                    .fill(.white.opacity(hovering ? 0.28 : 0.18))
+                Circle()
+                    .strokeBorder(.white.opacity(0.34), lineWidth: 0.5)
+                Image(systemName: isPlaying ? "pause.fill" : "play.fill")
+                    .font(.system(size: compact ? 14 : 16, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .offset(x: isPlaying ? 0 : 1)
+            }
+            .frame(width: side, height: side)
+            .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .help(isPlaying ? "Pause" : "Play")
+        .onHover { hovering = $0 }
+    }
+}
+
+private struct PiPIconButton: View {
+    let symbol: String
+    var size: CGFloat = 12
+    var weight: Font.Weight = .medium
+    var side: CGFloat = 24
+    let help: String
+    let action: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: size, weight: weight))
+                .foregroundStyle(.white.opacity(hovering ? 1 : 0.9))
+                .frame(width: side, height: side)
+                .background(Circle().fill(.white.opacity(hovering ? 0.18 : 0)))
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .help(help)
+        .onHover { hovering = $0 }
+    }
+}
+
+private struct PiPSpeedButton: View {
+    let rate: Double
+    let action: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            Text(PictureInPicturePanel.formatRate(rate))
+                .font(.system(size: 10, weight: .semibold).monospacedDigit())
+                .foregroundStyle(.white.opacity(hovering ? 1 : 0.9))
+                .padding(.horizontal, 6)
+                .frame(height: 22)
+                .background(Capsule().fill(.white.opacity(hovering ? 0.18 : 0)))
+                .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .help("Playback speed")
+        .onHover { hovering = $0 }
+    }
+}
+
+private struct PiPScrubber: View {
+    let progress: Double
+    let duration: Double
+    @Binding var isScrubbing: Bool
+    @Binding var scrubTime: Double
+    let onCommit: (Double) -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        GeometryReader { geo in
+            let width = max(1, geo.size.width)
+            let fillW = width * CGFloat(min(1, max(0, progress)))
+            let thumbSize: CGFloat = isScrubbing ? 11 : (hovering ? 10 : 8.5)
+
+            ZStack(alignment: .leading) {
+                Capsule()
+                    .fill(.white.opacity(0.28))
+                    .frame(height: hovering || isScrubbing ? 4.5 : 3.5)
+
+                Capsule()
+                    .fill(.white)
+                    .frame(width: max(0, fillW), height: hovering || isScrubbing ? 4.5 : 3.5)
+
+                Circle()
+                    .fill(.white)
+                    .frame(width: thumbSize, height: thumbSize)
+                    .offset(x: max(0, min(width - thumbSize, fillW - thumbSize / 2)))
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { value in
+                        guard duration > 0 else { return }
+                        if !isScrubbing { isScrubbing = true }
+                        let ratio = min(1, max(0, Double(value.location.x / width)))
+                        scrubTime = ratio * duration
+                    }
+                    .onEnded { value in
+                        guard duration > 0 else {
+                            isScrubbing = false
+                            return
+                        }
+                        let ratio = min(1, max(0, Double(value.location.x / width)))
+                        let target = ratio * duration
+                        scrubTime = target
+                        isScrubbing = false
+                        onCommit(target)
+                    }
+            )
+            .onHover { hovering = $0 }
+        }
+        .frame(height: 16)
+    }
+}
+
+// MARK: - Objective-C runtime bridge to PIP.framework
+
+private enum PIPRuntime {
+    static func delegate(of pipController: AnyObject) -> AnyObject? {
+        let sel = NSSelectorFromString("delegate")
+        guard pipController.responds(to: sel) else { return nil }
+        return pipController.perform(sel)?.takeUnretainedValue()
+    }
+
+    static func aspectRatio(of pipController: AnyObject) -> CGSize {
+        let sel = NSSelectorFromString("aspectRatio")
+        guard pipController.responds(to: sel), let imp = pipController.method(for: sel) else {
+            return CGSize(width: 16, height: 9)
+        }
+        typealias Fn = @convention(c) (AnyObject, Selector) -> CGSize
+        return unsafeBitCast(imp, to: Fn.self)(pipController, sel)
+    }
+
+    static func replacementWindow(of pipController: AnyObject) -> NSWindow? {
+        let sel = NSSelectorFromString("replacementWindow")
+        guard pipController.responds(to: sel) else { return nil }
+        return pipController.perform(sel)?.takeUnretainedValue() as? NSWindow
+    }
+
+    static func replacementRect(of pipController: AnyObject) -> CGRect {
+        let sel = NSSelectorFromString("replacementRect")
+        guard pipController.responds(to: sel), let imp = pipController.method(for: sel) else {
+            return .zero
+        }
+        typealias Fn = @convention(c) (AnyObject, Selector) -> CGRect
+        return unsafeBitCast(imp, to: Fn.self)(pipController, sel)
+    }
+
+    static func isPlaying(_ pipController: AnyObject) -> Bool {
+        let sel = NSSelectorFromString("playing")
+        guard pipController.responds(to: sel), let imp = pipController.method(for: sel) else { return true }
+        typealias Fn = @convention(c) (AnyObject, Selector) -> Bool
+        return unsafeBitCast(imp, to: Fn.self)(pipController, sel)
+    }
+
+    static func isMuted(_ pipController: AnyObject) -> Bool {
+        let sel = NSSelectorFromString("muted")
+        guard pipController.responds(to: sel), let imp = pipController.method(for: sel) else { return false }
+        typealias Fn = @convention(c) (AnyObject, Selector) -> Bool
+        return unsafeBitCast(imp, to: Fn.self)(pipController, sel)
+    }
+
+    static func callDelegateVoid(_ delegate: AnyObject, selector: String, pipController: AnyObject) {
+        let sel = NSSelectorFromString(selector)
+        guard delegate.responds(to: sel), let imp = delegate.method(for: sel) else { return }
+        typealias Fn = @convention(c) (AnyObject, Selector, AnyObject) -> Void
+        unsafeBitCast(imp, to: Fn.self)(delegate, sel, pipController)
+    }
+
+    static func callDelegateShouldClose(_ delegate: AnyObject, pipController: AnyObject) -> Bool {
+        let sel = NSSelectorFromString("pipShouldClose:")
+        guard delegate.responds(to: sel), let imp = delegate.method(for: sel) else { return true }
+        typealias Fn = @convention(c) (AnyObject, Selector, AnyObject) -> Bool
+        return unsafeBitCast(imp, to: Fn.self)(delegate, sel, pipController)
+    }
+}
+
+private enum PictureInPictureInterceptor {
+    private(set) static var isInstalled = false
+    private static var attempted = false
+
+    @discardableResult
+    static func install() -> Bool {
+        if attempted { return isInstalled }
+        attempted = true
+
+        _ = dlopen("/System/Library/PrivateFrameworks/PIP.framework/PIP", RTLD_LAZY)
+        guard let cls: AnyClass = NSClassFromString("PIPViewController") else { return false }
+
+        let presentSel = NSSelectorFromString("presentViewControllerAsPictureInPicture:")
+        let presentCompSel = NSSelectorFromString("presentViewControllerAsPictureInPicture:completionHandler:")
+        let dismissSel = NSSelectorFromString("dismissViewController:")
+        let dismissFlybackSel = NSSelectorFromString("dismissViewControllerWithFlyback:")
+        let dismissRestoreSel = NSSelectorFromString("dismissPictureInPictureByRestoringToRect:inWindow:completionHandler:")
+        let dismissCompSel = NSSelectorFromString("dismissPictureInPictureWithCompletionHandler:")
+        let aspectSel = NSSelectorFromString("setAspectRatio:")
+        let playingSel = NSSelectorFromString("setPlaying:")
+        let mutedSel = NSSelectorFromString("setMuted:")
+
+        guard let presentMethod = class_getInstanceMethod(cls, presentSel),
+              let dismissMethod = class_getInstanceMethod(cls, dismissSel),
+              let aspectMethod = class_getInstanceMethod(cls, aspectSel),
+              let playingMethod = class_getInstanceMethod(cls, playingSel),
+              let mutedMethod = class_getInstanceMethod(cls, mutedSel) else {
+            return false
+        }
+
+        // presentViewControllerAsPictureInPicture:
+        let presentBlock: @convention(block) (AnyObject, NSViewController) -> Void = { obj, vc in
+            let work = {
+                PictureInPicturePanel.shared.present(pipController: obj, contentViewController: vc, completion: nil)
+            }
+            if Thread.isMainThread { work() } else { DispatchQueue.main.async(execute: work) }
+        }
+        method_setImplementation(presentMethod, imp_implementationWithBlock(presentBlock))
+
+        // presentViewControllerAsPictureInPicture:completionHandler:
+        if let presentCompMethod = class_getInstanceMethod(cls, presentCompSel) {
+            let block: @convention(block) (AnyObject, NSViewController, (@convention(block) () -> Void)?) -> Void = { obj, vc, completion in
+                let work = {
+                    PictureInPicturePanel.shared.present(pipController: obj, contentViewController: vc, completion: completion)
+                }
+                if Thread.isMainThread { work() } else { DispatchQueue.main.async(execute: work) }
+            }
+            method_setImplementation(presentCompMethod, imp_implementationWithBlock(block))
+        }
+
+        // dismissViewController:
+        let origDismiss = method_getImplementation(dismissMethod)
+        typealias DismissFn = @convention(c) (AnyObject, Selector, NSViewController) -> Void
+        let dismissBlock: @convention(block) (AnyObject, NSViewController) -> Void = { obj, vc in
+            let run = {
+                if PictureInPicturePanel.shared.isHandling(obj) {
+                    PictureInPicturePanel.shared.dismissFromWebKit(pipController: obj, restoreRect: nil, restoreWindow: nil, completion: nil)
+                } else {
+                    unsafeBitCast(origDismiss, to: DismissFn.self)(obj, dismissSel, vc)
+                }
+            }
+            if Thread.isMainThread { run() } else { DispatchQueue.main.async(execute: run) }
+        }
+        method_setImplementation(dismissMethod, imp_implementationWithBlock(dismissBlock))
+
+        // dismissViewControllerWithFlyback:
+        if let flybackMethod = class_getInstanceMethod(cls, dismissFlybackSel) {
+            let origFlyback = method_getImplementation(flybackMethod)
+            let block: @convention(block) (AnyObject, NSViewController) -> Void = { obj, vc in
+                let run = {
+                    if PictureInPicturePanel.shared.isHandling(obj) {
+                        PictureInPicturePanel.shared.dismissFromWebKit(pipController: obj, restoreRect: nil, restoreWindow: nil, completion: nil)
+                    } else {
+                        unsafeBitCast(origFlyback, to: DismissFn.self)(obj, dismissFlybackSel, vc)
+                    }
+                }
+                if Thread.isMainThread { run() } else { DispatchQueue.main.async(execute: run) }
+            }
+            method_setImplementation(flybackMethod, imp_implementationWithBlock(block))
+        }
+
+        // dismissPictureInPictureByRestoringToRect:inWindow:completionHandler:
+        if let restoreMethod = class_getInstanceMethod(cls, dismissRestoreSel) {
+            let origRestore = method_getImplementation(restoreMethod)
+            typealias RestoreFn = @convention(c) (AnyObject, Selector, CGRect, NSWindow?, (@convention(block) () -> Void)?) -> Void
+            let block: @convention(block) (AnyObject, CGRect, NSWindow?, (@convention(block) () -> Void)?) -> Void = { obj, rect, win, completion in
+                let run = {
+                    if PictureInPicturePanel.shared.isHandling(obj) {
+                        PictureInPicturePanel.shared.dismissFromWebKit(pipController: obj, restoreRect: rect, restoreWindow: win, completion: completion)
+                    } else {
+                        unsafeBitCast(origRestore, to: RestoreFn.self)(obj, dismissRestoreSel, rect, win, completion)
+                    }
+                }
+                if Thread.isMainThread { run() } else { DispatchQueue.main.async(execute: run) }
+            }
+            method_setImplementation(restoreMethod, imp_implementationWithBlock(block))
+        }
+
+        // dismissPictureInPictureWithCompletionHandler:
+        if let compMethod = class_getInstanceMethod(cls, dismissCompSel) {
+            let origComp = method_getImplementation(compMethod)
+            typealias CompFn = @convention(c) (AnyObject, Selector, (@convention(block) () -> Void)?) -> Void
+            let block: @convention(block) (AnyObject, (@convention(block) () -> Void)?) -> Void = { obj, completion in
+                let run = {
+                    if PictureInPicturePanel.shared.isHandling(obj) {
+                        PictureInPicturePanel.shared.dismissFromWebKit(pipController: obj, restoreRect: nil, restoreWindow: nil, completion: completion)
+                    } else {
+                        unsafeBitCast(origComp, to: CompFn.self)(obj, dismissCompSel, completion)
+                    }
+                }
+                if Thread.isMainThread { run() } else { DispatchQueue.main.async(execute: run) }
+            }
+            method_setImplementation(compMethod, imp_implementationWithBlock(block))
+        }
+
+        // setAspectRatio:
+        let origAspect = method_getImplementation(aspectMethod)
+        typealias AspectFn = @convention(c) (AnyObject, Selector, CGSize) -> Void
+        let aspectBlock: @convention(block) (AnyObject, CGSize) -> Void = { obj, size in
+            unsafeBitCast(origAspect, to: AspectFn.self)(obj, aspectSel, size)
+            if Thread.isMainThread {
+                PictureInPicturePanel.shared.updateAspectRatio(size, for: obj)
+            } else {
+                DispatchQueue.main.async { PictureInPicturePanel.shared.updateAspectRatio(size, for: obj) }
+            }
+        }
+        method_setImplementation(aspectMethod, imp_implementationWithBlock(aspectBlock))
+
+        // setPlaying:
+        let origPlaying = method_getImplementation(playingMethod)
+        typealias BoolFn = @convention(c) (AnyObject, Selector, Bool) -> Void
+        let playingBlock: @convention(block) (AnyObject, Bool) -> Void = { obj, playing in
+            unsafeBitCast(origPlaying, to: BoolFn.self)(obj, playingSel, playing)
+            if Thread.isMainThread {
+                PictureInPicturePanel.shared.updatePlaying(playing, for: obj)
+            } else {
+                DispatchQueue.main.async { PictureInPicturePanel.shared.updatePlaying(playing, for: obj) }
+            }
+        }
+        method_setImplementation(playingMethod, imp_implementationWithBlock(playingBlock))
+
+        // setMuted:
+        let origMuted = method_getImplementation(mutedMethod)
+        let mutedBlock: @convention(block) (AnyObject, Bool) -> Void = { obj, muted in
+            unsafeBitCast(origMuted, to: BoolFn.self)(obj, mutedSel, muted)
+            if Thread.isMainThread {
+                PictureInPicturePanel.shared.updateMuted(muted, for: obj)
+            } else {
+                DispatchQueue.main.async { PictureInPicturePanel.shared.updateMuted(muted, for: obj) }
+            }
+        }
+        method_setImplementation(mutedMethod, imp_implementationWithBlock(mutedBlock))
+
+        isInstalled = true
+        return true
+    }
+}

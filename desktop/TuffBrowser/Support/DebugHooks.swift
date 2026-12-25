@@ -2014,6 +2014,19 @@ for (name, sync) in [("mozilla", sync), ("icloud", SyncManager.icloud)] {
             for tab in state.allTabs where tab.isAwake {
                 log("pip \(tab.displayTitle.prefix(30)) selected=\(tab === state.selectedTab) pip=\(tab.isInPictureInPicture) auto=\(tab.enteredPictureInPictureAutomatically) audio=\(tab.isPlayingAudio)")
             }
+            let pm = PictureInPicturePanel.shared.model
+            log("pippanel installed=\(PictureInPicturePanel.isInterceptorInstalled) showing=\(PictureInPicturePanel.shared.isShowing) playing=\(pm.isPlaying) time=\(String(format: "%.1f", pm.currentTime))/\(String(format: "%.1f", pm.duration)) rate=\(pm.playbackRate) muted=\(pm.isMuted)")
+        case "pipctl":
+            switch argument {
+            case "hover": PictureInPicturePanel.shared.model.isHovering = true
+            case "play": PictureInPicturePanel.shared.togglePlayPause()
+            case "skip": PictureInPicturePanel.shared.skip(by: 10)
+            case "rate": PictureInPicturePanel.shared.cyclePlaybackRate()
+            case "mute": PictureInPicturePanel.shared.toggleMute()
+            case "return": PictureInPicturePanel.shared.returnToTab()
+            case "close": PictureInPicturePanel.shared.closePictureInPicture()
+            default: break
+            }
         case "newprofile":
             // newprofile [name] [@<SF Symbol>]
             var words = argument.split(separator: " ").map(String.init)
