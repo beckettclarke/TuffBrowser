@@ -174,7 +174,7 @@ public sealed class Page
     {
         core.NavigationStarting += (_, e) => Starting(e);
         core.SourceChanged += (_, e) => SourceChanged(core, e.IsNewDocument);
-        core.ContentLoading += (_, e) => { Translation.Moved(); Mod(isStart: true); if (!e.IsErrorPage) _upgraded = null; Card.Progress(0.45); };
+        core.ContentLoading += (_, e) => { if (e.IsErrorPage) _errorPage = e.NavigationId; else Recovered(core); Translation.Moved(); Mod(isStart: true); if (!e.IsErrorPage) _upgraded = null; Card.Progress(0.45); };
         core.DOMContentLoaded += (_, _) =>
         {
             Card.Progress(0.8);
@@ -290,6 +290,9 @@ public sealed class Page
 
     private void Starting(CoreWebView2NavigationStartingEventArgs e)
     {
+        // The browser tries a page that failed again by itself, a few times and ever later. What went wrong stays up meanwhile: a try
+        // that fails as well ends without a word.
+        if (Failed is not null && e.NavigationKind == CoreWebView2NavigationKind.Reload && !e.IsUserInitiated) return;
         if (_closed) return;
         var isInternal = InternalPages.Name(e.Uri) is not null;
         if (isInternal != IsInternal && e.Uri != "about:blank")
@@ -422,6 +425,9 @@ public sealed class Page
         Window.Browser.Edited();
     }
 
+    /// <summary>The last navigation that ended in the browser's error page.</summary>
+    private ulong? _errorPage;
+
     private void Completed(CoreWebView2 core, CoreWebView2NavigationCompletedEventArgs e)
     {
         if (_closed) return;
@@ -430,10 +436,11 @@ public sealed class Page
         Painted();
         ReadHeaderLater();
         if (IsInternal && !e.IsSuccess) Log.Write($"{core.Source} didn’t open: {e.WebErrorStatus} {e.HttpStatusCode}");
-        if (!e.IsSuccess && e.WebErrorStatus is not (CoreWebView2WebErrorStatus.OperationCanceled or CoreWebView2WebErrorStatus.Unknown or CoreWebView2WebErrorStatus.ConnectionAborted)
-            && e.HttpStatusCode == 0)
+        // The status alone doesn't say: a refused connection is "unknown", as is much that isn't an error. The browser's own error page,
+        // which is blank here, does. A server's own page about an error isn't one of those.
+        if (!e.IsSuccess && (_errorPage == e.NavigationId || e.HttpStatusCode == 0 && e.WebErrorStatus is not (CoreWebView2WebErrorStatus.OperationCanceled or CoreWebView2WebErrorStatus.Unknown or CoreWebView2WebErrorStatus.ConnectionAborted)))
         {
-            if (!HadNoHttps(e.WebErrorStatus)) ShowFailure(core.Source, e.WebErrorStatus);
+            if (e.HttpStatusCode != 0 || !HadNoHttps(e.WebErrorStatus)) ShowFailure(core.Source, e.WebErrorStatus);
             return;
         }
         _upgraded = null;
@@ -502,6 +509,16 @@ public sealed class Page
         if (symbol == "lock.open" && uri is not null)
             Card.ShowError(symbol, title, text, "Go Back", () => { if (Core?.CanGoBack == true) Back(); else Window.Close(this); }, "Visit Anyway", () => { App.TrustedHosts.Add(uri.Authority); Navigate(url); });
         else Card.ShowError(symbol, title, text, "Try Again", () => Navigate(url));
+    }
+
+    /// <summary>The site answered after all, when the browser tried it again.</summary>
+    private void Recovered(CoreWebView2 core)
+    {
+        if (_closed || Failed is null || core.Source is "about:blank" or "") return;
+        Failed = null;
+        Tab.Url = core.Source;
+        Tab.IsLoading = true;
+        Card.HideError();
     }
 
     private void ProcessFailed(CoreWebView2ProcessFailedEventArgs e)
