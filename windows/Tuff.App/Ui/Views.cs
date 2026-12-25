@@ -24,10 +24,14 @@ public sealed partial class Icon : Grid
     private readonly Canvas _canvas = new();
     private string _symbol = "";
 
+    /// <summary>What's added to the width of an outline's lines, which are 1 wide in a square of 20: they're thin on most screens.</summary>
+    private const double Extra = 0.5;
+
     public Icon(string symbol, double size, Brush brush)
     {
         Width = Height = size;
-        _path.Fill = brush;
+        _path.Fill = _path.Stroke = brush;
+        _path.StrokeLineJoin = PenLineJoin.Round;
         _canvas.Children.Add(_path);
         Children.Add(new Viewbox { Child = _canvas, Stretch = Stretch.Uniform });
         IsHitTestVisible = false;
@@ -35,7 +39,7 @@ public sealed partial class Icon : Grid
         Symbol = symbol;
     }
 
-    public Brush Brush { get => _path.Fill; set => _path.Fill = value; }
+    public Brush Brush { get => _path.Fill; set => _path.Fill = _path.Stroke = value; }
 
     public string Symbol
     {
@@ -46,8 +50,30 @@ public sealed partial class Icon : Grid
             _symbol = value;
             var (size, path) = IconData.All.TryGetValue(value, out var found) ? found : IconData.All["globe"];
             _canvas.Width = _canvas.Height = size;
-            _path.Data = (Geometry)XamlBindingHelper.ConvertValue(typeof(Geometry), path);
+            _path.StrokeThickness = IsFilled(value) ? 0 : Extra;
+            _path.Data = Shape(size, path);
         }
+    }
+
+    private static bool IsFilled(string symbol) => symbol.Contains(".fill");
+
+    /// <summary>The shape, with a line too short to see in two corners of its square. WinUI cuts a shape off at its bounds, rounded to whole pixels,
+    /// which took the right and bottom edges off the icons: with those, the bounds are the square, and the edges well inside.</summary>
+    private static Geometry Shape(int size, string path) => (Geometry)XamlBindingHelper.ConvertValue(typeof(Geometry), FormattableString.Invariant($"{path}M0 0h.001M{size} {size}h-.001"));
+
+    /// <summary>The same icon for a menu, whose icons can't have a stroke: an outline is drawn four times, a little apart.</summary>
+    public static PathIcon? ForMenu(string symbol)
+    {
+        if (!IconData.All.TryGetValue(symbol, out var icon)) return null;
+        if (IsFilled(symbol)) return new PathIcon { Data = Shape(icon.Size, icon.Path) };
+        var group = new GeometryGroup { FillRule = FillRule.Nonzero };
+        foreach (var (x, y) in new[] { (-1, -1), (1, -1), (-1, 1), (1, 1) })
+        {
+            var copy = Shape(icon.Size, icon.Path);
+            copy.Transform = new TranslateTransform { X = x * Extra / 2, Y = y * Extra / 2 };
+            group.Children.Add(copy);
+        }
+        return new PathIcon { Data = group };
     }
 }
 
