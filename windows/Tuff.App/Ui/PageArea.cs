@@ -194,6 +194,23 @@ public sealed partial class PageCard : Grid
         _page.View.Focus(FocusState.Programmatic);
     }
 
+    // Developer tools
+
+    public Inspector? Inspector { get; set; }
+    /// <summary>The window its developer tools were given, if they were (it may be gone).</summary>
+    public nint DetachedInspector { get; set; }
+
+    /// <summary>Opens the developer tools in the card; `toggle` closes them if they're open.</summary>
+    public async void Inspect(bool toggle = false)
+    {
+        if (Inspector is { } open) { if (toggle) open.Close(); return; }
+        if (_page.Core is null) return;
+        var inspector = Inspector = new Inspector(_page);
+        Children.Add(inspector);
+        inspector.Arrange();
+        if (!await inspector.Open()) inspector.Close();
+    }
+
     // Find
 
     public void Find(int move = 0)

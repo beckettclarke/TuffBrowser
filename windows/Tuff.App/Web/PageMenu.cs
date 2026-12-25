@@ -101,7 +101,7 @@ public static class PageMenu
             if (page.Tab.Url is { } here && Addresses.IsWebPage(here) && !browser.IsPrivate && window.WebApp is null) menu.Sub("Send to Device", "paperplane", sub => { foreach (var device in Devices.Targets) sub.Item(device.Name, device.Symbol, () => Devices.Send(page.Tab, device)); });
             if (window.WebApp is null) menu.Line().Command("viewSource");
         }
-        if (App.Settings.Current.Advanced.WebInspector) menu.Line().Item("Inspect", "hammer", () => page.Core?.OpenDevToolsWindow());
+        if (App.Settings.Current.Advanced.WebInspector) menu.Line().Item("Inspect", "hammer", () => page.Card.Inspect());
 
         menu.Closed += () => App.OnUi(() => closed.TrySetResult());
         // The page may have moved on while this was put together.

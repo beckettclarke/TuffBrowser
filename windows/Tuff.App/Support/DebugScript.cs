@@ -159,6 +159,7 @@ public static partial class DebugScript
                 Say(string.Join(" | ", WebApps.Installed().Select(a => $"{a.Name} {a.StartUrl} in {a.Scope} {a.ThemeColor} {a.Window} {a.Shortcut}")) + $" here: {window.WebApp?.Name} peek: {window.Peeked?.Tab.Url}");
                 break;
             case "leave": if (window.SelectedPage is { } left) WebApps.OpenInTuff(rest.Length > 0 ? rest : left.Tab.Url!); break;
+            case "inspector": if (window.SelectedPage?.Card.Inspector is not { } inspector) Say("no inspector"); else if (rest == "turn") inspector.Turn(); else if (rest == "detach") inspector.Detach(); else Say("open"); break;
             case "peek": window.Peek(rest); break;
             case "swipe": foreach (var step in rest.Split(' ')) { window.Swipe(double.Parse(step)); await Task.Delay(16); } break;
             case "backlist": await BackList.Show(window, (Microsoft.UI.Xaml.FrameworkElement)window.Content, rest == "forward" ? 1 : -1); break;

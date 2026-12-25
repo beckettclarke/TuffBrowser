@@ -463,6 +463,10 @@ public sealed partial class MainWindow : Window
         if (Addresses.Origin(url) is not null) App.Downloads.Add(url, this); else Wake(Browser.NewTab(url, select: false));
     }
 
+    /// <summary>Something of Tuff's own is over the page, which its developer tools would be on top of.</summary>
+    public bool IsCovered(Page page) => _bar.Visibility == Visibility.Visible || Prompts.Visibility == Visibility.Visible || Overlay is not null || Editor is not null || _peeking ||
+        Peeked is { } peeked && peeked != page;
+
     public Page? SelectedPage => Browser.SelectedTab?.Page as Page;
 
     /// <summary>The page that has the keyboard, if one does.</summary>

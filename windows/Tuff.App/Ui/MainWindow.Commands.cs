@@ -107,7 +107,7 @@ public sealed partial class MainWindow
                 catch (Exception e) { Log.Write($"Sharing: {e}"); Toast("exclamationmark.triangle", "Windows’ share window didn’t open"); }
                 break;
             case "pictureInPicture": if (page is not null) await Float(page); break;
-            case "devTools": if (App.Settings.Current.Advanced.WebInspector) page?.Core?.OpenDevToolsWindow(); break;
+            case "devTools": if (App.Settings.Current.Advanced.WebInspector) page?.Card.Inspect(toggle: true); break;
 
             case "back": page?.Back(); break;
             case "forward": page?.Forward(); break;

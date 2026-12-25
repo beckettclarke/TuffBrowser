@@ -168,6 +168,10 @@ public sealed record AdvancedSettings
     public bool SwipeNavigation { get; set; } = true;
     public bool LinkPreviews { get; set; } = true;
     public bool WebInspector { get; set; } = true;
+    /// <summary>The developer tools are under the page, not beside it.</summary>
+    public bool InspectorBelow { get; set; }
+    /// <summary>The part of the page's card that they take.</summary>
+    public double InspectorShare { get; set; } = 0.42;
 }
 
 /// <summary>How the viewers for pictures and PDFs were left.</summary>

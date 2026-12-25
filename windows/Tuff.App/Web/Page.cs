@@ -137,6 +137,7 @@ public sealed class Page
         Tab.IsAwake = Tab.IsLoading = Tab.IsPlaying = Tab.IsFloating = Tab.UsesCamera = Tab.UsesMicrophone = Tab.IsCapturePaused = false;
         Tab.Status = null;
         Card.CloseReader();
+        Card.Inspector?.Close();
         if (!windowToo && App.Downloads.Needs(this)) FinishDownloads(); else End();
     }
 
