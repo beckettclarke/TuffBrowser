@@ -1407,17 +1407,26 @@ private struct PictureInPictureOverlayView: View {
                 .allowsHitTesting(controlsVisible)
                 .animation(.easeOut(duration: 0.18), value: controlsVisible)
 
-                // Transient HUD pill (-10s, +10s, Volume 70%, 1.5×).
+                // Transient HUD pill (-10s, +10s, Volume 70%, 1.5×), positioned out of the way of
+                // the center play/pause cluster (above the scrubber on normal sizes, or in the
+                // empty top-center slot on compact sizes where the title is hidden).
                 if let hudText = model.hudText {
-                    Text(hudText)
-                        .font(.system(size: 11.5, weight: .semibold))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 11)
-                        .padding(.vertical, 5)
-                        .background(Capsule().fill(.black.opacity(0.78)))
-                        .overlay(Capsule().strokeBorder(.white.opacity(0.22), lineWidth: 0.5))
-                        .allowsHitTesting(false)
-                        .transition(.opacity.combined(with: .scale(scale: 0.92)))
+                    let dockTop = model.isCompact && controlsVisible
+                    VStack {
+                        if !dockTop { Spacer(minLength: 0) }
+                        Text(hudText)
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundStyle(.white.opacity(0.96))
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 4)
+                            .background(Capsule().fill(.black.opacity(0.76)))
+                            .overlay(Capsule().strokeBorder(.white.opacity(0.2), lineWidth: 0.5))
+                        if dockTop { Spacer(minLength: 0) }
+                    }
+                    .padding(.top, dockTop ? 9 : 0)
+                    .padding(.bottom, dockTop ? 0 : (controlsVisible ? 34 : 10))
+                    .allowsHitTesting(false)
+                    .transition(.opacity.combined(with: .offset(y: dockTop ? -4 : 4)))
                 }
             }
         }
