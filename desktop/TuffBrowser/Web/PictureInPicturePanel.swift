@@ -811,9 +811,10 @@ private final class FloatingPiPPanel: NSPanel {
         isReleasedWhenClosed = false
         acceptsMouseMovedEvents = true
         becomesKeyOnlyIfNeeded = true
-        // Floats above regular windows, follows across Spaces, and stays visible over full-screen apps.
-        level = .floating
-        collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
+        // `.statusBar` + `.stationary` keeps the PiP pinned in screen coordinates during Space
+        // swipes and Mission Control (just like the Dock/system PiP) while staying below menus.
+        level = .statusBar
+        collectionBehavior = [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary, .ignoresCycle]
     }
 
     override var canBecomeKey: Bool { true }

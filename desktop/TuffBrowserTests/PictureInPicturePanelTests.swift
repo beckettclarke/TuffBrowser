@@ -153,11 +153,12 @@ final class PictureInPicturePanelTests: XCTestCase {
         XCTAssertTrue(PictureInPicturePanel.shared.isShowing)
         XCTAssertNotNil(contentVC.view.superview)
 
-        // Verify window floats across Spaces and full-screen apps.
+        // Verify window stays pinned across Spaces and full-screen apps during Space transitions.
         let pipWindow = contentVC.view.window
         XCTAssertNotNil(pipWindow)
-        XCTAssertEqual(pipWindow?.level, .floating)
+        XCTAssertEqual(pipWindow?.level, .statusBar)
         XCTAssertTrue(pipWindow?.collectionBehavior.contains(.canJoinAllSpaces) == true)
+        XCTAssertTrue(pipWindow?.collectionBehavior.contains(.stationary) == true)
         XCTAssertTrue(pipWindow?.collectionBehavior.contains(.fullScreenAuxiliary) == true)
         XCTAssertEqual(pipWindow?.hidesOnDeactivate, false)
 
