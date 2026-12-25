@@ -7,6 +7,37 @@ Written 24 December 2026 from reading both apps' code, and since then the runnin
 - `[x]` done
 - `[~]` different on purpose or not possible, with the reason
 
+## 0. Found in the second comparison
+
+From comparing both apps' code again on 24 December 2026, after sections 1 to 5 were closed. Nothing was run on Windows. The first four can lose
+people's work or sign them out, so they come first.
+
+### Can lose work or sign-ins
+
+- [ ] **Typed text:** the Mac keeps a tab loaded while a form in it has text typed in (`checkUnsavedInput`). `Housekeeping.Idle` doesn't look, so a tab is
+  unloaded after 30 minutes and the text is lost. Close Duplicate Tabs (`DuplicatesToClose`) and closing idle tabs (`ArchiveIdleTabs`) don't look either.
+- [ ] **Back and Forward after unloading or a restart:** the Mac keeps each tab's list (`interactionState`). `MainWindow.Sleep` and the session keep only the address.
+- [ ] **Session cookies:** the Mac saves cookies with no expiry date and puts them back at launch (`Web/SessionCookies.swift`). Nothing here does, so quitting
+  probably signs you out of sites that use them (Schoology, some banks). † Check on a PC first.
+- [ ] **Startup recovery and damaged files:** the Mac has a recovery mode after repeated failed launches (`App/StartupRecovery.swift`) and says when a file was
+  damaged or couldn't be saved. `JsonFile` sets a damaged session or settings file aside without a word, and a failed save of one goes unmentioned.
+  Only the core's data has a message (`data.saveFailed`).
+
+### Smaller
+
+- [ ] Unloading tabs when memory runs low, when one gets very big, or when too many are loaded. Here there's only the timer.
+- [ ] The preview card (picture, title, site) when the pointer rests on a horizontal tab. Here it's only the title.
+- [ ] The question that lets an embedded site use its cookies (`requestStorageAccess`).
+- [ ] "Don’t let this page show more dialogs", from a page's second dialog on.
+- [ ] Show Certificate on the certificate warning.
+- [ ] Syncing extensions' settings (`storage.sync`): the core's list of what syncs leaves them out.
+- [ ] Copy One-Time Code in Settings → Passwords. Filling codes on pages works.
+
+### macOS only
+
+- [~] Filling from the "Me" card in Contacts: Windows has no equal; saved addresses do this.
+- [~] Force-click link previews: they need a Force Touch trackpad. Shift+click opens Peek.
+
 ## 1. Missing entirely on Windows
 
 ### Pages and viewers
@@ -191,6 +222,9 @@ On purpose, settled in PLAN.md:
 - [~] **Developer tools:** Edge DevTools instead of Web Inspector.
 - [~] **Window effects:** Acrylic and Mica instead of macOS blur.
 - [~] **Closing the last window** quits, as Windows apps do.
+- [~] **Swipe between pages** works on a touchscreen; on the Mac it's two fingers on the trackpad.
+
+Only on Windows: hiding the top bar (View menu, Settings → Layout), and telling websites to be light or dark (Settings → Theme).
 
 To close:
 
@@ -215,6 +249,11 @@ Most shortcuts simply swap ⌘ for Ctrl. These don't, on purpose: Windows' own h
 | Reader mode | ⌥⌘R | Alt+Shift+R |
 | Downloads | ⌥⌘L | Ctrl+J |
 | View source | ⌥⌘U | Ctrl+U |
+| History | ⌘Y | Ctrl+H |
+| Show all bookmarks | ⌥⌘B | Ctrl+Shift+O |
+| Duplicate tab | ⌥⌘D | None |
+| Picture in Picture | ⌃⌘P | None |
+| Copy as Markdown link | ⌥⇧⌘C | None |
 
 - [x] New space is Alt+Shift+S and New folder Alt+Shift+N (the Mac’s ⌃⌘N and ⌥⌘N)
 
@@ -254,9 +293,17 @@ the screen was locked, so nobody has seen them drawn. Still to do by hand: a rea
 - **Code signing** (Azure Artifact Signing, about US$10 a month): `installer.ps1 -AzureSign metadata.json`. Without it Windows warns people who open the installer.
 - Page summaries, if you want them on Copilot+ PCs: ask Microsoft for access to Windows' language model (a Limited Access Feature); Tuff would also need package identity
 
+## Before a release
+
+- There's no public Windows release, no code signing, and no Windows download on the website.
+- The installer is 119 MB; the target is 60 MB (PLAN.md).
+- Not gone through yet: signing in to Google, Netflix, the 20 most used extensions, accessibility, touch, high contrast and several monitors.
+- Speed and memory haven't been measured against Edge.
+- `scripts/bergamot.ps1` downloads from Mozilla's repository on each CI run, without trying again: the ARM64 build of 25 December 2026 (UTC) failed on a
+  503 from there.
+
 ## Suggested order
 
-1. **Installer and updates**, because nobody can easily get or keep the app without them.
-2. **Clear history on quit and the cookie and cache controls**, which are basic privacy features.
-3. **Download resume and backup**, which protect people's data.
-4. **Multi-select, horizontal tab reordering and folders**, which are the most visible everyday gaps.
+1. **Typed text, Back and Forward, session cookies and startup recovery** (section 0), which can lose people's work or sign them out.
+2. **The first release:** signing, the download on the website, and the checks by hand above.
+3. **The smaller gaps in section 0**, starting with unloading when memory runs low and the tab preview cards.
