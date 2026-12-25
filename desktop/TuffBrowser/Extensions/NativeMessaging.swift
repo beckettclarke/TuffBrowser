@@ -30,34 +30,30 @@ final class NativeMessagingHost {
         NSError(domain: "Tuff.NativeMessaging", code: code, userInfo: [NSLocalizedDescriptionKey: message])
     }
 
-    private static var searchDirectories: [URL] {
-        let home = FileManager.default.homeDirectoryForCurrentUser
-        return [
-            home.appendingPathComponent("Library/Application Support/TuffBrowser/NativeMessagingHosts"),
-            home.appendingPathComponent("Library/Application Support/Google/Chrome/NativeMessagingHosts"),
-            URL(fileURLWithPath: "/Library/Google/Chrome/NativeMessagingHosts"),
-            home.appendingPathComponent("Library/Application Support/Chromium/NativeMessagingHosts"),
-            URL(fileURLWithPath: "/Library/Application Support/Chromium/NativeMessagingHosts"),
-            home.appendingPathComponent("Library/Application Support/Mozilla/NativeMessagingHosts"),
-            URL(fileURLWithPath: "/Library/Application Support/Mozilla/NativeMessagingHosts"),
-        ]
+    /// Every browser's folder, not only Chrome's: an app may register with just some of them. 1Password
+    /// leaves out Chrome itself on a Mac without it, and writes to Chrome Beta's, Arc's and Vivaldi's.
+    static var searchDirectories: [URL] {
+        let support = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support")
+        let user = [
+            "TuffBrowser", "Google/Chrome", "Chromium", "Mozilla",
+            "Google/Chrome Beta", "Google/Chrome Dev", "Google/Chrome Canary", "Google/Chrome for Testing",
+            "Microsoft Edge", "Microsoft Edge Beta", "Microsoft Edge Dev", "Microsoft Edge Canary",
+            "BraveSoftware/Brave-Browser", "Arc/User Data", "Vivaldi", "Vivaldi Snapshot", "com.operasoftware.Opera",
+        ].map { support.appendingPathComponent($0) }
+        let system = [
+            "/Library/Google/Chrome", "/Library/Application Support/Chromium",
+            "/Library/Application Support/Mozilla", "/Library/Microsoft/Edge",
+        ].map { URL(fileURLWithPath: $0) }
+        return (user + system).map { $0.appendingPathComponent("NativeMessagingHosts") }
     }
 
-    init?(application: String, context: WKWebExtensionContext) {
-        #if DEBUG
-        if ProcessInfo.processInfo.environment["TUFF_NO_NATIVE_MESSAGING"] != nil { return nil }
-        #endif
-        name = application
+    /// The first host by that name whose manifest allows the extension, and what to call the extension to it.
+    static func find(
+        _ application: String, chromeOrigin: String, gecko: String?, in directories: [URL] = searchDirectories
+    ) -> (executable: URL, origin: String)? {
         // Host names are restricted to [a-z0-9_.], which also keeps them from escaping the folder.
         guard application.range(of: "^[a-z0-9_]+(\\.[a-z0-9_]+)*$", options: .regularExpression) != nil else { return nil }
-
-        let chromeOrigin = "chrome-extension://\(context.uniqueIdentifier)/"
-        let gecko = ExtensionManagedStorage.trustedGeckoID(
-            extensionID: context.uniqueIdentifier,
-            manifest: context.webExtension.manifest
-        )
-
-        for directory in Self.searchDirectories {
+        for directory in directories {
             let file = directory.appendingPathComponent(application + ".json")
             guard let data = try? Data(contentsOf: file),
                   let manifest = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
@@ -69,12 +65,25 @@ final class NativeMessagingHost {
             let allowedExtensions = manifest["allowed_extensions"] as? [String] ?? []
             let allowed = allowedOrigins.contains(chromeOrigin) || (gecko.map { allowedExtensions.contains($0) } ?? false)
             guard allowed, FileManager.default.isExecutableFile(atPath: path) else { continue }
-
-            executable = URL(fileURLWithPath: path)
-            origin = allowedOrigins.contains(chromeOrigin) ? chromeOrigin : (gecko ?? chromeOrigin)
-            return
+            return (URL(fileURLWithPath: path), allowedOrigins.contains(chromeOrigin) ? chromeOrigin : (gecko ?? chromeOrigin))
         }
         return nil
+    }
+
+    init?(application: String, context: WKWebExtensionContext) {
+        #if DEBUG
+        if ProcessInfo.processInfo.environment["TUFF_NO_NATIVE_MESSAGING"] != nil { return nil }
+        #endif
+        name = application
+        let gecko = ExtensionManagedStorage.trustedGeckoID(
+            extensionID: context.uniqueIdentifier,
+            manifest: context.webExtension.manifest
+        )
+        guard let found = Self.find(
+            application, chromeOrigin: "chrome-extension://\(context.uniqueIdentifier)/", gecko: gecko
+        ) else { return nil }
+        executable = found.executable
+        origin = found.origin
     }
 
     func start() {
