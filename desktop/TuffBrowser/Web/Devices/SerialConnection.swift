@@ -49,9 +49,16 @@ final class SerialConnection {
     private var source: DispatchSourceRead?
     private var paused = false
     private var waiting = Data()
+    private var waitingOffset = 0
     private var reader: (most: Int, reply: (Result<Data?, Failure>) -> Void)?
     private var lost = false
     private var closed = false
+    /// Shared with the read source's cancel handler so `close(done:)` waits until `Darwin.close` runs.
+    private final class CloseLatch {
+        var closed = false
+        var waiters: [() -> Void] = []
+    }
+    private let closeLatch = CloseLatch()
 
     // Any thread, under the lock.
     private let lock = NSLock()
@@ -120,9 +127,16 @@ final class SerialConnection {
     private init(_ descriptor: Int32, over wire: SerialWire? = nil) {
         self.descriptor = descriptor
         self.wire = wire
+        let latch = closeLatch
         let source = DispatchSource.makeReadSource(fileDescriptor: descriptor, queue: queue)
         source.setEventHandler { [weak self] in self?.receive() }
-        source.setCancelHandler { Darwin.close(descriptor) }
+        source.setCancelHandler {
+            Darwin.close(descriptor)
+            latch.closed = true
+            let waiters = latch.waiters
+            latch.waiters = []
+            waiters.forEach { $0() }
+        }
         self.source = source
         source.resume()
     }
@@ -151,7 +165,7 @@ final class SerialConnection {
         let count = Darwin.read(descriptor, &buffer, buffer.count)
         if count > 0 {
             waiting.append(contentsOf: buffer[0..<count])
-            if waiting.count >= Self.mostWaiting, !paused {
+            if waiting.count - waitingOffset >= Self.mostWaiting, !paused {
                 paused = true
                 source?.suspend()
             }
@@ -163,12 +177,21 @@ final class SerialConnection {
 
     private func deliver() {
         guard let reader else { return }
-        if !waiting.isEmpty {
-            let chunk = Data(waiting.prefix(reader.most))
-            waiting = Data(waiting.dropFirst(chunk.count))
+        let available = waiting.count - waitingOffset
+        if available > 0 {
+            let take = min(reader.most, available)
+            let chunk = Data(waiting[waitingOffset..<(waitingOffset + take)])
+            waitingOffset += take
+            if waitingOffset == waiting.count {
+                waiting = Data()
+                waitingOffset = 0
+            } else if waitingOffset >= 65536, waitingOffset >= waiting.count / 2 {
+                waiting = Data(waiting[waitingOffset...])
+                waitingOffset = 0
+            }
             self.reader = nil
             reader.reply(.success(chunk))
-            if paused, waiting.count < Self.mostWaiting / 2 {
+            if paused, waiting.count - waitingOffset < Self.mostWaiting / 2 {
                 paused = false
                 source?.resume()
             }
@@ -182,6 +205,7 @@ final class SerialConnection {
     func discardInput(done: @escaping () -> Void) {
         queue.async { [self] in
             waiting = Data()
+            waitingOffset = 0
             if !closed, !lost {
                 if wire == nil {
                     tcflush(descriptor, TCIFLUSH)
@@ -208,14 +232,24 @@ final class SerialConnection {
             var sent = 0
             while sent < data.count {
                 if let stop = stopped(run) { return reply(stop) }
-                let count = data.withUnsafeBytes { Darwin.write(descriptor, $0.baseAddress! + sent, data.count - sent) }
+                let (count, err): (Int, Int32) = data.withUnsafeBytes {
+                    let n = Darwin.write(descriptor, $0.baseAddress! + sent, data.count - sent)
+                    return (n, n < 0 ? errno : 0)
+                }
                 if count > 0 {
                     sent += count
-                } else if count < 0, errno == EAGAIN {
+                } else if count == 0 {
+                    queue.async { self.lose() }
+                    return reply(.lost)
+                } else if err == EAGAIN {
                     // Full: wait for room, looking up now and then in case it's been aborted.
                     var wait = pollfd(fd: descriptor, events: Int16(POLLOUT), revents: 0)
-                    _ = poll(&wait, 1, 50)
-                } else if count < 0, errno != EINTR {
+                    let ready = poll(&wait, 1, 50)
+                    if ready > 0, (wait.revents & Int16(POLLERR | POLLHUP | POLLNVAL)) != 0 {
+                        queue.async { self.lose() }
+                        return reply(.lost)
+                    }
+                } else if err != EINTR {
                     queue.async { self.lose() }
                     return reply(.lost)
                 }
@@ -245,11 +279,14 @@ final class SerialConnection {
     /// Ends the writes under way, and drops what hasn't left the Mac.
     func abortWrites(done: @escaping () -> Void) {
         lock.withLock { writeRun += 1 }
-        queue.async { [self] in
-            if !closed, !lost {
-                if let wire { wire.dropUnsent() } else { tcflush(descriptor, TCOFLUSH) }
+        // Wait past any in-flight write on `writeQueue` so it can't push bytes after `TCOFLUSH`.
+        writeQueue.async { [self] in
+            queue.async { [self] in
+                if !closed, !lost {
+                    if let wire { wire.dropUnsent() } else { tcflush(descriptor, TCOFLUSH) }
+                }
+                done()
             }
-            done()
         }
     }
 
@@ -280,14 +317,19 @@ final class SerialConnection {
         queue.async { [self] in
             guard !closed, !lost else { return reply(false) }
             guard wire == nil else { return reply(true) }
-            // Both lines in one call where they go the same way: boards that reset on a pattern
-            // of the two (ESP32) mind the time between them.
-            var on: Int32 = 0, off: Int32 = 0
-            if let terminalReady { if terminalReady { on |= TIOCM_DTR } else { off |= TIOCM_DTR } }
-            if let requestToSend { if requestToSend { on |= TIOCM_RTS } else { off |= TIOCM_RTS } }
+            // Set both lines in one `TIOCMSET` call even when they move in opposite directions
+            // (ESP32 bootloader reset sets DTR=false, RTS=true together).
             var fine = true
-            if on != 0 { fine = ioctl(descriptor, TIOCMBIS, &on) == 0 && fine }
-            if off != 0 { fine = ioctl(descriptor, TIOCMBIC, &off) == 0 && fine }
+            if terminalReady != nil || requestToSend != nil {
+                var bits: Int32 = 0
+                if ioctl(descriptor, TIOCMGET, &bits) == 0 {
+                    if let terminalReady { if terminalReady { bits |= TIOCM_DTR } else { bits &= ~TIOCM_DTR } }
+                    if let requestToSend { if requestToSend { bits |= TIOCM_RTS } else { bits &= ~TIOCM_RTS } }
+                    fine = ioctl(descriptor, TIOCMSET, &bits) == 0 && fine
+                } else {
+                    fine = false
+                }
+            }
             if let breaking { fine = ioctl(descriptor, breaking ? TIOCSBRK : TIOCCBRK) == 0 && fine }
             reply(fine)
         }
@@ -295,10 +337,17 @@ final class SerialConnection {
 
     // MARK: Ending
 
-    /// The device was unplugged.
-    func deviceGone() { queue.async { self.lose() } }
+    /// Whether the connection is still live (not unplugged/lost/closed).
+    var isAlive: Bool { lock.withLock { !finished } }
 
-    private func lose() {
+    /// The device was unplugged or its permission was revoked.
+    func deviceGone(dropBuffered: Bool = false) { queue.async { self.lose(dropBuffered: dropBuffered) } }
+
+    private func lose(dropBuffered: Bool = false) {
+        if dropBuffered {
+            waiting = Data()
+            waitingOffset = 0
+        }
         guard !lost, !closed else { return }
         lost = true
         lock.withLock { finished = true }
@@ -308,19 +357,29 @@ final class SerialConnection {
 
     func close(done: @escaping () -> Void) {
         lock.withLock { finished = true }
-        // Past any write still running, which uses the descriptor.
+        // Past any write still running, which uses the descriptor, and wait until `Darwin.close`
+        // actually finishes so an immediate `open()` doesn't race with `TIOCEXCL`.
         writeQueue.async { [self] in
             queue.async { [self] in
-                guard !closed else { return done() }
-                closed = true
-                waiting = Data()
-                if !lost {
-                    // Closing waits for unsent bytes to go, forever if the device isn't listening.
-                    tcflush(descriptor, TCIOFLUSH)
+                let finish = {
+                    if let wire = self.wire { wire.close(done: done) } else { done() }
                 }
-                endSource()
-                deliver()
-                if let wire { wire.close(done: done) } else { done() }
+                if !closed {
+                    closed = true
+                    waiting = Data()
+                    waitingOffset = 0
+                    if !lost, wire == nil {
+                        // Closing waits for unsent bytes to go, forever if the device isn't listening.
+                        tcflush(descriptor, TCIOFLUSH)
+                    }
+                    endSource()
+                    deliver()
+                }
+                if closeLatch.closed {
+                    finish()
+                } else {
+                    closeLatch.waiters.append(finish)
+                }
             }
         }
     }
