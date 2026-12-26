@@ -59,6 +59,7 @@ targets:
         NSMicrophoneUsageDescription: A website you opened in Tuff wants to use your microphone.
         NSSpeechRecognitionUsageDescription: A website you opened in Tuff wants to turn what you say into text.
         NSLocationUsageDescription: A website you opened in Tuff wants to use your location.
+        NSBluetoothAlwaysUsageDescription: A website you opened in Tuff wants to connect to a Bluetooth device.
         NSContactsUsageDescription: Tuff reads your Me card from Contacts to autofill your name, email, phone number and address into web forms.
         CFBundleURLTypes:
           - CFBundleURLName: Web site URL

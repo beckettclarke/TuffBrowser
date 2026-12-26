@@ -119,6 +119,8 @@
 	</dict>
 	<key>NSAppleScriptEnabled</key>
 	<true/>
+	<key>NSBluetoothAlwaysUsageDescription</key>
+	<string>A website you opened in Tuff wants to connect to a Bluetooth device.</string>
 	<key>NSCameraUsageDescription</key>
 	<string>A website you opened in Tuff wants to use your camera.</string>
 	<key>NSContactsUsageDescription</key>

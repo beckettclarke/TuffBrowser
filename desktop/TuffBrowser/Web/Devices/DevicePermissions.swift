@@ -136,6 +136,7 @@ final class DevicePermissions {
     /// Forgets one site's devices, in one profile or (nil) all of them.
     func removeAll(origin: String, profileID: UUID?) {
         passing = passing.filter { $0.site.incognito || $0.site.origin != origin || (profileID != nil && $0.site.profileID != profileID) }
+        forgetBluetooth { !$0.incognito && $0.origin == origin && (profileID == nil || $0.profileID == profileID) }
         change { $0.removeAll { $0.origin == origin && (profileID == nil || $0.profileID == profileID) } }
         onRevoke?()
     }
@@ -143,12 +144,18 @@ final class DevicePermissions {
     /// Forgets a whole profile's, or (nil) everyone's.
     func removeAll(for profileID: UUID?) {
         passing = passing.filter { $0.site.incognito || (profileID != nil && $0.site.profileID != profileID) }
+        forgetBluetooth { !$0.incognito && (profileID == nil || $0.profileID == profileID) }
         change { $0.removeAll { profileID == nil || $0.profileID == profileID } }
         onRevoke?()
     }
 
     /// Called when the last Incognito window closes.
-    func forgetIncognito() { passing = passing.filter { !$0.site.incognito } }
+    func forgetIncognito() {
+        passing = passing.filter { !$0.site.incognito }
+        forgetBluetooth { $0.incognito }
+    }
+
+    private func forgetBluetooth(_ gone: (Site) -> Bool) { MainActor.assumeIsolated { BluetoothGrants.shared.remove(where: gone) } }
 
     private func change(_ edit: (inout [Grant]) -> Void) {
         let before = saved

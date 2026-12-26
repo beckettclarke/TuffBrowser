@@ -82,35 +82,82 @@ final class DeviceChooser {
         }
     }
 
-    private var current: (request: Request, webView: WKWebView, prompt: UUID)?
+    /// The card on screen, and how to fill it in again.
+    private var current: (webView: WKWebView, prompt: UUID, choices: () -> [Prompt.Choice], placeholder: () -> String)?
 
     func choose(_ request: Request, for webView: WKWebView) async -> [AttachedDevice] {
+        let id = await ask(
+            request.site, in: webView, for: Self.noun(request.kind), symbol: request.kind.symbol,
+            choices: { [self] in Self.choices(options(for: request)) }, placeholder: { "No devices found. Plug one in and it appears here." }
+        )
+        return options(for: request).first { Self.id($0) == id } ?? []
+    }
+
+    /// The same for Bluetooth, looking around for as long as the card is up.
+    func choose(_ search: BluetoothSearch, for site: DevicePermissions.Site, in webView: WKWebView) async -> BluetoothSighting? {
+        let radio = PageBluetooth.radio
+        guard current == nil else { return nil }
+        radio.onState = { [weak self] in self?.refresh() }
+        radio.scan(for: search.servicesToFind) { [weak self] in if search.add($0) { self?.refresh() } }
+        defer {
+            radio.stopScan()
+            radio.onState = nil
+        }
+        let id = await ask(
+            site, in: webView, for: "a Bluetooth device", symbol: Self.radioSymbol,
+            choices: {
+                search.found.map { device in
+                    Prompt.Choice(
+                        id: device.id.uuidString, symbol: Self.radioSymbol, title: device.names.first ?? "Unnamed device (\(device.id.uuidString.prefix(4)))",
+                        subtitle: device.isConnected ? "Connected to this Mac" : nil
+                    )
+                }
+            },
+            placeholder: {
+                switch radio.state {
+                case .on, .starting: "Looking for devices… Turn on the one you want and keep it close."
+                case .off: "Bluetooth is off. Turn it on in Control Center to look for devices."
+                case .denied: "Tuff may not use Bluetooth. Allow it in System Settings → Privacy & Security → Bluetooth."
+                case .unsupported: "This Mac doesn’t have Bluetooth."
+                }
+            }
+        )
+        return search.found.first { $0.id.uuidString == id }
+    }
+
+    private static let radioSymbol = "antenna.radiowaves.left.and.right"
+
+    private func ask(
+        _ site: DevicePermissions.Site, in webView: WKWebView, for noun: String, symbol: String,
+        choices: @escaping () -> [Prompt.Choice], placeholder: @escaping () -> String
+    ) async -> String? {
         // One at a time: a page can't stack them up.
         let tab = (webView as? TuffWebView)?.tab, owner = ExtensionManager.shared.context(forPage: webView.url)?.uniqueIdentifier
-        guard current == nil, tab != nil || owner != nil else { return [] }
-        let site = SitePermissions.displayName(request.site.origin), asker = owner == nil ? "site" : "extension"
+        guard current == nil, tab != nil || owner != nil else { return nil }
+        let site = SitePermissions.displayName(site.origin), asker = owner == nil ? "site" : "extension"
         let prompt = Prompt(
             icon: owner.flatMap { SidePanelManager.shared.icon(for: $0) } ?? tab?.favicon,
-            symbol: request.kind.symbol,
-            title: "\(site) wants to connect to \(Self.noun(request.kind))",
+            symbol: symbol,
+            title: "\(site) wants to connect to \(noun)",
             message: "The \(asker) can control the device you pick, and may change its settings or firmware. Only connect to \(asker)s you trust.",
             confirmTitle: "Connect",
-            choices: Self.choices(options(for: request)),
-            choicesPlaceholder: "No devices found. Plug one in and it appears here."
+            choices: choices(),
+            choicesPlaceholder: placeholder()
         )
-        current = (request, webView, prompt.id)
+        current = (webView, prompt.id, choices, placeholder)
         defer { current = nil }
         let asked = if let tab { await tab.askForPage(prompt) } else { await PromptPresenter.ask(prompt) }
-        guard let answer = asked, answer.confirmed, let id = answer.selectedChoiceID else { return [] }
-        return options(for: request).first { Self.id($0) == id } ?? []
+        guard let answer = asked, answer.confirmed else { return nil }
+        return answer.selectedChoiceID
     }
 
     /// A device came or went while the card is up.
     func refresh() {
         guard let current else { return }
-        let choices = Self.choices(options(for: current.request))
+        let choices = current.choices(), placeholder = current.placeholder()
         PromptPresenter.update(current.prompt) { prompt in
             prompt.choices = choices
+            prompt.choicesPlaceholder = placeholder
             if !choices.contains(where: { $0.id == prompt.selectedChoiceID }) { prompt.selectedChoiceID = nil }
         }
     }

@@ -330,6 +330,7 @@ enum WebAppInstaller {
         info["NSCameraUsageDescription"] = "\(config.name) wants to use your camera."
         info["NSMicrophoneUsageDescription"] = "\(config.name) wants to use your microphone."
         info["NSLocationUsageDescription"] = "\(config.name) wants to use your location."
+        info["NSBluetoothAlwaysUsageDescription"] = "\(config.name) wants to connect to a Bluetooth device."
         info["NSContactsUsageDescription"] = "\(config.name) reads your Me card from Contacts to fill in forms."
         info[WebAppConfig.infoKey] = config.plistValue
         let infoData = try PropertyListSerialization.data(fromPropertyList: info, format: .xml, options: 0)

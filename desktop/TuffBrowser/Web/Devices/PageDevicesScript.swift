@@ -31,10 +31,18 @@ enum PageDevicesScript {
       }
     \(install)
       tuffInstall(window, Navigator.prototype, api);
+      if (!('bluetooth' in navigator)) {
+        var radio = null;
+        tuffInstall(window, Navigator.prototype, function () {
+          return radio || (radio = tuffBluetooth(tuffKit(window, function (m) { return bridge.postMessage(m); })));
+        }, ['bluetooth'], \(PageBluetoothScript.classNames));
+      }
       if (location.pathname === '/\(ExtensionCompat.socketRelayPage)' && /-extension:$/.test(location.protocol)) return relayExtensionWorker();
     \(relay)
     \(workers)
+    \(kit)
     \(devices)
+    \(PageBluetoothScript.script)
     })();
     """
 
@@ -42,6 +50,7 @@ enum PageDevicesScript {
     static let extensionWorker = """
     \(install)
     \(inWorker)
+    \(kit)
     \(devices)
       tuffExtensionWorker();
     """
@@ -138,10 +147,10 @@ enum PageDevicesScript {
       }
     """#
 
-    /// Puts the three getters and the class names in a page or a worker.
+    /// Puts the getters and the class names in a page or a worker: the three APIs both have, unless told which.
     private static let install = #"""
-      function tuffInstall(scope, proto, api) {
-        ['serial', 'hid', 'usb'].forEach(function (name) {
+      function tuffInstall(scope, proto, api, objects, classes) {
+        (objects || ['serial', 'hid', 'usb']).forEach(function (name) {
           Object.defineProperty(proto, name, {
             configurable: true, enumerable: true,
             get: function () {
@@ -150,10 +159,10 @@ enum PageDevicesScript {
             }
           });
         });
-        ['Serial', 'SerialPort', 'HID', 'HIDDevice', 'HIDConnectionEvent', 'HIDInputReportEvent',
+        (classes || ['Serial', 'SerialPort', 'HID', 'HIDDevice', 'HIDConnectionEvent', 'HIDInputReportEvent',
          'USB', 'USBDevice', 'USBConfiguration', 'USBInterface', 'USBAlternateInterface', 'USBEndpoint', 'USBConnectionEvent',
          'USBInTransferResult', 'USBOutTransferResult', 'USBIsochronousInTransferPacket', 'USBIsochronousInTransferResult',
-         'USBIsochronousOutTransferPacket', 'USBIsochronousOutTransferResult'].forEach(function (name) {
+         'USBIsochronousOutTransferPacket', 'USBIsochronousOutTransferResult']).forEach(function (name) {
           Object.defineProperty(scope, name, {
             configurable: true, enumerable: false,
             get: function () { return api().classes[name]; },
@@ -223,7 +232,7 @@ enum PageDevicesScript {
           if (!/\.\s*(serial|hid|usb)\b/.test(request.responseText)) return null;
         }
         var nonce = Array.from(crypto.getRandomValues(new Uint32Array(4)), function (n) { return n.toString(36); }).join('-');
-        var setup = '(' + tuffWorker + ')(' + JSON.stringify({ url: full.href, nonce: nonce }) + ',' + tuffInstall + ',' + tuffDevices + ');';
+        var setup = '(function () {' + tuffKit + '(' + tuffWorker + ')(' + JSON.stringify({ url: full.href, nonce: nonce }) + ',' + tuffInstall + ',' + tuffDevices + ');})();';
         var urls = [];
         var blob = function (text) {
           var made = URL.createObjectURL(new Blob([text], { type: 'text/javascript' }));
@@ -285,11 +294,12 @@ enum PageDevicesScript {
       }
     """#
 
-    private static let devices = #"""
-      function tuffDevices(scope, call, use) {
+    /// What the APIs' scripts share.
+    private static let kit = #"""
+      function tuffKit(scope, call) {
         'use strict';
         var ctx = Array.from(crypto.getRandomValues(new Uint32Array(4)), function (n) { return n.toString(36); }).join('-');
-        var key = {}, own = new WeakMap(), ports = new Map(), hids = new Map(), usbs = new Map();
+        var key = {}, own = new WeakMap(), returned = [];
 
         function problem(name, message) { return name === 'TypeError' ? new TypeError(message) : new DOMException(message, name); }
         function send(op, more) {
@@ -373,6 +383,29 @@ enum PageDevicesScript {
           // Back from the back/forward cache: Tuff closed everything when the page was left.
           if (!event.persisted) return;
           watched = {};
+          returned.forEach(function (tell) { tell(); });
+        });
+        // Read-only members, from what is kept for the object.
+        function show(type, names) {
+          names.forEach(function (name) {
+            Object.defineProperty(type.prototype, name, { configurable: true, enumerable: true, get: function () { var v = me(this)[name]; return v === undefined ? null : v; } });
+          });
+        }
+        return {
+          key: key, own: own, problem: problem, send: send, bytesOf: bytesOf, encode: encode, decode: decode, me: me, check: check,
+          readOnly: readOnly, handlers: handlers, tag: tag, active: active, whole: whole, watch: watch, show: show,
+          onReturn: function (tell) { returned.push(tell); }
+        };
+      }
+    """#
+
+    private static let devices = #"""
+      function tuffDevices(scope, call, use) {
+        'use strict';
+        var kit = tuffKit(scope, call), key = kit.key, own = kit.own, problem = kit.problem, send = kit.send, bytesOf = kit.bytesOf, encode = kit.encode,
+          decode = kit.decode, me = kit.me, check = kit.check, readOnly = kit.readOnly, handlers = kit.handlers, tag = kit.tag, active = kit.active,
+          whole = kit.whole, watch = kit.watch, show = kit.show, ports = new Map(), hids = new Map(), usbs = new Map();
+        kit.onReturn(function () {
           usbs.forEach(function (device) { var s = own.get(device); s.gone = true; shut(s); });
           [ports, hids, usbs].forEach(function (known) { known.clear(); });
           if (serialUsed) watch('serial', serialChange);
@@ -762,12 +795,6 @@ enum PageDevicesScript {
           usb.dispatchEvent(new USBConnectionEvent(change.attached ? 'connect' : 'disconnect', { device: device }));
         }
         // Read-only properties, from what is kept for the object.
-        function show(type, names) {
-          names.forEach(function (name) {
-            Object.defineProperty(type.prototype, name, { configurable: true, enumerable: true, get: function () { var v = me(this)[name]; return v === undefined ? null : v; } });
-          });
-        }
-
         class USBConnectionEvent extends Event {
           constructor(type, init) {
             super(type, init);

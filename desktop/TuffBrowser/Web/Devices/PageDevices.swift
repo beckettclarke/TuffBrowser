@@ -2,8 +2,8 @@ import AppKit
 import IOKit.hid
 import WebKit
 
-/// Web Serial (`navigator.serial`), WebHID (`navigator.hid`) and WebUSB (`navigator.usb`), which
-/// WebKit doesn't have: flashing a Flipper Zero, an ESP32 or an Android phone from a web page,
+/// Web Serial (`navigator.serial`), WebHID (`navigator.hid`), WebUSB (`navigator.usb`) and Web Bluetooth
+/// (`navigator.bluetooth`, see `PageBluetooth`), which WebKit doesn't have: flashing a Flipper Zero, an ESP32 or an Android phone from a web page,
 /// setting up a keyboard in NuPhyIO or VIA.
 ///
 /// The page's side is `PageDevicesScript`, in every frame of secure pages; `FramePolicy` says which
@@ -41,20 +41,22 @@ final class PageDevices {
     private let permissions = DevicePermissions.shared
 
     /// One page's or worker's use of the APIs.
-    private final class Context {
+    @MainActor private final class Context {
         weak var webView: WKWebView?
         /// Where the frame itself is from.
         let origin: String
         /// The site of the page it is in, whose devices it uses. Not known until a kind is allowed.
         var site: DevicePermissions.Site
-        var allowed: [DeviceKind: Bool] = [:]
-        var deciding: [DeviceKind: [(Bool) -> Void]] = [:]
+        /// By the API's name in Permissions Policy.
+        var allowed: [String: Bool] = [:]
+        var deciding: [String: [(Bool) -> Void]] = [:]
         /// The page's numbers for devices, so it never sees macOS's own.
         var numbers: [UInt64: Int] = [:]
         var devices: [Int: AttachedDevice] = [:]
         var serial: [Int: SerialConnection] = [:]
         var hid: [Int: HIDConnection] = [:]
         var usb: [Int: USBConnection] = [:]
+        lazy var bluetooth = PageBluetooth()
         /// Being opened now.
         var opening: Set<Int> = []
         var watching: [DeviceKind: Reply] = [:]
@@ -159,25 +161,33 @@ final class PageDevices {
         }
         // `serial.open`: which API, and what it wants.
         let words = op.split(separator: ".").map(String.init)
-        guard words.count == 2, let kind = DeviceKind(rawValue: words[0]) else { return reply(nil, .badRequest) }
-        decide(kind, for: message.frameInfo, in: context, webView: webView) { [self] allowed in
+        guard words.count == 2, let feature = words.first, DeviceKind(rawValue: feature) != nil || feature == "bluetooth" else { return reply(nil, .badRequest) }
+        decide(feature, for: message.frameInfo, in: context, webView: webView) { [self] allowed in
             guard !context.gone else { return reply(nil, .lost) }
+            // The one question that isn't refused.
+            if op == "bluetooth.availability" { return reply(allowed && PageBluetooth.isAvailable, nil) }
             guard allowed else {
-                return reply(nil, Problem(name: "SecurityError", message: "Access to the feature \"\(kind.rawValue)\" is disallowed by permissions policy."))
+                return reply(nil, Problem(name: "SecurityError", message: "Access to the feature \"\(feature)\" is disallowed by permissions policy."))
             }
-            perform(op, words[1], kind, body, in: context, webView: webView, reply: reply)
+            if let kind = DeviceKind(rawValue: feature) {
+                perform(op, words[1], kind, body, in: context, webView: webView, reply: reply)
+            } else if words[1] == "request" {
+                requestBluetooth(body, in: context, webView: webView, reply: reply)
+            } else {
+                context.bluetooth.perform(words[1], body, site: context.site, reply: onMain(context, reply))
+            }
         }
     }
 
     /// Whether the frame may use an API: worked out once, the first time it does.
-    private func decide(_ kind: DeviceKind, for frame: WKFrameInfo, in context: Context, webView: WKWebView, then: @escaping (Bool) -> Void) {
-        if let known = context.allowed[kind] { return then(known) }
-        context.deciding[kind, default: []].append(then)
-        guard context.deciding[kind]?.count == 1 else { return }
-        FramePolicy.site(allowing: kind.rawValue, in: frame, of: webView) { page in
+    private func decide(_ feature: String, for frame: WKFrameInfo, in context: Context, webView: WKWebView, then: @escaping (Bool) -> Void) {
+        if let known = context.allowed[feature] { return then(known) }
+        context.deciding[feature, default: []].append(then)
+        guard context.deciding[feature]?.count == 1 else { return }
+        FramePolicy.site(allowing: feature, in: frame, of: webView) { page in
             if let page { context.site = Self.site(origin: page, webView: webView) }
-            context.allowed[kind] = page != nil
-            context.deciding.removeValue(forKey: kind)?.forEach { $0(page != nil) }
+            context.allowed[feature] = page != nil
+            context.deciding.removeValue(forKey: feature)?.forEach { $0(page != nil) }
         }
     }
 
@@ -255,10 +265,10 @@ final class PageDevices {
         return ProcessInfo.processInfo.systemUptime - last < 5
     }
 
+    private static let notAsked = Problem(name: "SecurityError", message: "Must be handling a user gesture to show a permission request.")
+
     private func request(_ kind: DeviceKind, _ body: [String: Any], in context: Context, webView: WKWebView, reply: @escaping Reply) {
-        guard Self.isUserAsking(body, in: webView) else {
-            return reply(nil, Problem(name: "SecurityError", message: "Must be handling a user gesture to show a permission request."))
-        }
+        guard Self.isUserAsking(body, in: webView) else { return reply(nil, Self.notAsked) }
         func filters(_ key: String) -> [DeviceFilter] { (body[key] as? [[String: Any]] ?? []).map(DeviceFilter.init) }
         let request = DeviceChooser.Request(
             kind: kind, site: context.site, filters: filters("filters"), exclusions: filters("exclusionFilters")
@@ -275,6 +285,25 @@ final class PageDevices {
             } else {
                 reply(nil, Problem(name: "NotFoundError", message: kind == .usb ? "No device selected." : "No port selected by the user."))
             }
+        }
+    }
+
+    private func requestBluetooth(_ body: [String: Any], in context: Context, webView: WKWebView, reply: @escaping Reply) {
+        guard Self.isUserAsking(body, in: webView) else { return reply(nil, Self.notAsked) }
+        // The script found something wrong with them, and says what once it knows it may ask.
+        guard let options = body["options"] as? [String: Any] else { return reply(nil, nil) }
+        guard let search = BluetoothSearch(options) else { return reply(nil, .badRequest) }
+        guard !search.isBlocked else {
+            return reply(nil, Problem(name: "SecurityError", message: "requestDevice() called with a filter containing a blocklisted UUID or manufacturer data. https://goo.gl/4NeimX"))
+        }
+        Task { @MainActor in
+            let chosen = await PageBluetooth.choose(search, context.site, webView)
+            guard !context.gone else { return reply(nil, .lost) }
+            guard let chosen else { return reply(nil, Problem(name: "NotFoundError", message: "User cancelled the requestDevice() chooser.")) }
+            let grant = BluetoothGrants.shared.add(chosen, services: search.services, for: context.site)
+            var info: [String: Any] = ["id": grant.id]
+            info["name"] = grant.name
+            reply(info, nil)
         }
     }
 
@@ -603,6 +632,7 @@ final class PageDevices {
         context.serial = [:]
         context.hid = [:]
         context.usb = [:]
+        if context.allowed["bluetooth"] == true { context.bluetooth.end() }
         context.watching.values.forEach { $0(nil, .lost) }
         context.watching = [:]
     }
@@ -631,7 +661,9 @@ final class PageDevices {
     /// Whether the page has a device open: unloading its tab could leave one half flashed.
     nonisolated static func isConnected(_ webView: WKWebView) -> Bool {
         MainActor.assumeIsolated {
-            shared.contexts[ObjectIdentifier(webView)]?.values.contains { !$0.serial.isEmpty || !$0.hid.isEmpty || !$0.usb.isEmpty } ?? false
+            shared.contexts[ObjectIdentifier(webView)]?.values.contains {
+                !$0.serial.isEmpty || !$0.hid.isEmpty || !$0.usb.isEmpty || ($0.allowed["bluetooth"] == true && $0.bluetooth.isConnected)
+            } ?? false
         }
     }
 }
