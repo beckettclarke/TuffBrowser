@@ -81,25 +81,37 @@ final class DeviceChooser {
         /// The devices to list, each a serial port, a USB device or everything that fits of one HID device
         /// (a keyboard's interfaces are one thing to the user).
         func options(from devices: [AttachedDevice]) -> [[AttachedDevice]] {
+            if kind == .hid {
+                // Group by physical device first so exclusionFilters exclude the whole physical device
+                // whenever any of its interfaces match, matching WebHID's device-level exclusion model.
+                var order: [UInt64] = [], groups: [UInt64: [AttachedDevice]] = [:]
+                for device in devices where mayShow(device) {
+                    if groups[device.physicalID] == nil { order.append(device.physicalID) }
+                    groups[device.physicalID, default: []].append(device)
+                }
+                return order.compactMap { id in
+                    guard let group = groups[id], !group.contains(where: { dev in exclusions.contains { $0.matches(dev) } }) else { return nil }
+                    let matching = filters.isEmpty ? group : group.filter { dev in filters.contains { $0.matches(dev) } }
+                    return matching.isEmpty ? nil : matching
+                }
+            }
             let fitting = devices.filter { device in
                 mayShow(device) && (filters.isEmpty || filters.contains { $0.matches(device) }) && !exclusions.contains { $0.matches(device) }
             }
-            guard kind == .hid else { return fitting.map { [$0] } }
-            var order: [UInt64] = [], groups: [UInt64: [AttachedDevice]] = [:]
-            for device in fitting {
-                if groups[device.physicalID] == nil { order.append(device.physicalID) }
-                groups[device.physicalID, default: []].append(device)
-            }
-            return order.compactMap { groups[$0] }
+            return fitting.map { [$0] }
         }
     }
 
-    /// The card on screen, and how to fill it in again.
-    private var current: (webView: WKWebView, prompt: UUID, choices: () -> [Prompt.Choice], placeholder: () -> String)?
+    /// The cards currently open (at most one per web view), and how to fill each in again.
+    private var active: [UUID: (webView: WKWebView, prompt: UUID, choices: () -> [Prompt.Choice], placeholder: () -> String)] = [:]
+
+    private func isBusy(for webView: WKWebView) -> Bool {
+        active.values.contains { $0.webView === webView }
+    }
 
     func choose(_ request: Request, for webView: WKWebView) async -> [AttachedDevice] {
         let radio = request.wantsBluetooth ? PageBluetooth.radio : nil, only = request.wantsOnlyBluetooth
-        guard current == nil else { return [] }
+        guard !isBusy(for: webView) else { return [] }
         let looking = radio.map { look(for: $0) }
         defer {
             looking?.cancel()
@@ -144,7 +156,7 @@ final class DeviceChooser {
     /// The same for Bluetooth, looking around for as long as the card is up.
     func choose(_ search: BluetoothSearch, for site: DevicePermissions.Site, in webView: WKWebView) async -> BluetoothSighting? {
         let radio = PageBluetooth.radio
-        guard current == nil else { return nil }
+        guard !isBusy(for: webView) else { return nil }
         radio.onState = { [weak self] in self?.refresh() }
         radio.scan(for: search.servicesToFind) { [weak self] in if search.add($0) { self?.refresh() } }
         defer {
@@ -172,9 +184,10 @@ final class DeviceChooser {
         _ site: DevicePermissions.Site, in webView: WKWebView, for noun: String, symbol: String,
         choices: @escaping () -> [Prompt.Choice], placeholder: @escaping () -> String
     ) async -> String? {
-        // One at a time: a page can't stack them up.
+        // One at a time per page; background tabs cannot open a chooser or hold a lock while hidden.
         let tab = (webView as? TuffWebView)?.tab, owner = ExtensionManager.shared.context(forPage: webView.url)?.uniqueIdentifier
-        guard current == nil, tab != nil || owner != nil else { return nil }
+        guard !isBusy(for: webView), tab != nil || owner != nil else { return nil }
+        if let tab, tab.browser?.isOnScreen(tab) != true { return nil }
         let site = SitePermissions.displayName(site.origin), asker = owner == nil ? "site" : "extension"
         let prompt = Prompt(
             icon: owner.flatMap { SidePanelManager.shared.icon(for: $0) } ?? tab?.favicon,
@@ -185,26 +198,27 @@ final class DeviceChooser {
             choices: choices(),
             choicesPlaceholder: placeholder()
         )
-        current = (webView, prompt.id, choices, placeholder)
-        defer { current = nil }
+        active[prompt.id] = (webView, prompt.id, choices, placeholder)
+        defer { active[prompt.id] = nil }
         let asked = if let tab { await tab.askForPage(prompt) } else { await PromptPresenter.ask(prompt) }
         guard let answer = asked, answer.confirmed else { return nil }
         return answer.selectedChoiceID
     }
 
-    /// A device came or went while the card is up.
+    /// A device came or went while a card is up.
     func refresh() {
-        guard let current else { return }
-        let choices = current.choices(), placeholder = current.placeholder()
-        PromptPresenter.update(current.prompt) { prompt in
-            prompt.choices = choices
-            prompt.choicesPlaceholder = placeholder
-            if !choices.contains(where: { $0.id == prompt.selectedChoiceID }) { prompt.selectedChoiceID = nil }
+        for entry in active.values {
+            let choices = entry.choices(), placeholder = entry.placeholder()
+            PromptPresenter.update(entry.prompt) { prompt in
+                prompt.choices = choices
+                prompt.choicesPlaceholder = placeholder
+                if !choices.contains(where: { $0.id == prompt.selectedChoiceID }) { prompt.selectedChoiceID = nil }
+            }
         }
     }
 
     func pageGone(_ webView: WKWebView) {
-        if let current, current.webView === webView { PromptPresenter.withdraw(current.prompt) }
+        for entry in active.values where entry.webView === webView { PromptPresenter.withdraw(entry.prompt) }
     }
 
     private func options(for request: Request) -> [[AttachedDevice]] {
@@ -240,7 +254,7 @@ final class DeviceChooser {
         }
         return switch device.kind {
         // Two ports of one device have the same name.
-        case .serial: String(device.path.dropFirst("/dev/".count))
+        case .serial: device.path.hasPrefix("/dev/") ? String(device.path.dropFirst("/dev/".count)) : device.path
         case .hid: nil
         // "Android" and the like say little alone.
         case .usb: device.usb?.manufacturer.flatMap { device.name.localizedCaseInsensitiveContains($0) ? nil : $0 }

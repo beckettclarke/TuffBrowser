@@ -388,6 +388,11 @@ extension Tab: WKNavigationDelegate {
         ExtensionMenus.shared.pageGone(webView)
         WebNotifications.pageGone(webView)
         PageDevices.pageGone(webView)
+        if !dialogWaiters.isEmpty {
+            let waiters = dialogWaiters
+            dialogWaiters.removeAll()
+            waiters.forEach { $0.resume(returning: false) }
+        }
         // A "When clicked" grant for another site ends (Tuff's own loads set `url` before
         // the web view's changes, so the address observer doesn't report them).
         ExtensionClickAccess.shared.tabNavigated(self)
@@ -653,6 +658,11 @@ extension Tab: WKNavigationDelegate {
     /// gets an error page instead of reloading forever.
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         PageDevices.pageGone(webView)
+        if !dialogWaiters.isEmpty {
+            let waiters = dialogWaiters
+            dialogWaiters.removeAll()
+            waiters.forEach { $0.resume(returning: false) }
+        }
         // The page's drawing went with its process; the backdrop covers the blank until it is back.
         awaitingFirstPaint = true
         let now = Date()

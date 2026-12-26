@@ -14,9 +14,10 @@ enum FramePolicy {
     /// The page's own site when the frame may use `feature`; nil when it may not.
     static func site(allowing feature: String, in frame: WKFrameInfo, of webView: WKWebView, _ answer: @escaping (WKSecurityOrigin?) -> Void) {
         webView.framePath(to: frame) { path in
-            guard let path else { return answer(frame.isMainFrame ? frame.securityOrigin : nil) }
+            let steps = path ?? (frame.isMainFrame ? [WKWebView.FrameStep(frame: frame, index: 0, children: 0)] : nil)
+            guard let steps else { return answer(nil) }
             Task { @MainActor in
-                answer(await allows(feature, path, in: webView) ? path[0].frame.securityOrigin : nil)
+                answer(await allows(feature, steps, in: webView) ? steps[0].frame.securityOrigin : nil)
             }
         }
     }
@@ -30,10 +31,17 @@ enum FramePolicy {
             ) as? [String: Any]
             guard let said else { return false }
             let declared = (said["urls"] as? [String] ?? []).lazy.compactMap { headers.object(forKey: webView)?.lists[page($0)]?[feature] }.first
-            if let declared, !matches(declared, origin, own: origin) { return false }
-            guard let next else { return true }
+            guard let next else {
+                // Leaf frame: its own origin must be allowed by its Permissions-Policy header.
+                if let declared, !matches(declared, origin, own: origin) { return false }
+                return true
+            }
+            // Ancestor frame: must allow delegating to `child` (an ancestor can disable itself
+            // while delegating to a specific child origin, e.g. `usb=("https://child.example")`).
             let child = next.frame.securityOrigin.webOrigin
             if let declared, !matches(declared, child, own: origin) { return false }
+            // Fail closed if the iframe element could not be inspected (e.g. closed shadow root).
+            guard said["found"] as? Bool == true else { return false }
             if let allowed = attribute(said["allow"] as? String ?? "")[feature] {
                 let source = (said["source"] as? String).flatMap { URL(string: $0)?.webOrigin }
                 guard matches(allowed, child, own: origin, source: source ?? origin) else { return false }
@@ -44,22 +52,29 @@ enum FramePolicy {
         return false
     }
 
-    /// The web over https, this Mac itself, or an extension's own pages.
+    /// The web over https, this Mac itself (including `*.localhost`), or an extension's own pages.
     static func isSecure(_ origin: WKSecurityOrigin) -> Bool {
         let scheme = origin.protocol.lowercased()
-        return scheme == "https" || scheme.hasSuffix("-extension") || ["localhost", "127.0.0.1", "::1", "[::1]"].contains(origin.host.lowercased())
+        if scheme == "https" || scheme.hasSuffix("-extension") { return true }
+        guard scheme == "http" else { return false }
+        let host = origin.host.lowercased()
+        return host == "localhost" || host.hasSuffix(".localhost") || host == "127.0.0.1" || host == "::1" || host == "[::1]"
     }
 
     /// Asked of each frame on the way down: where it was loaded from (its address may have changed
-    /// since), and the iframe the next one is in.
+    /// since), and the iframe the next one is in (including inside open shadow roots).
     private static let question = """
     const loaded = performance.getEntriesByType('navigation')[0];
     const said = { urls: [document.URL].concat(loaded ? [loaded.name] : []) };
     if (index < 0 || window.length !== count) return said;
     const inside = window[index];
-    const frames = root => [...root.querySelectorAll('iframe, frame')];
-    const frame = frames(document).find(f => f.contentWindow === inside);
-    if (frame) { said.allow = frame.getAttribute('allow') || ''; said.source = frame.hasAttribute('srcdoc') ? '' : frame.src; }
+    const find = root => {
+      for (const f of root.querySelectorAll('iframe, frame')) if (f.contentWindow === inside) return f;
+      for (const el of root.querySelectorAll('*')) if (el.shadowRoot) { const hit = find(el.shadowRoot); if (hit) return hit; }
+      return null;
+    };
+    const frame = find(document);
+    if (frame) { said.found = true; said.allow = frame.getAttribute('allow') || ''; said.source = frame.hasAttribute('srcdoc') ? '' : frame.src; }
     return said;
     """
 
