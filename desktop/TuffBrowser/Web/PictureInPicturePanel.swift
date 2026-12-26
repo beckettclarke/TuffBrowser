@@ -40,6 +40,7 @@ final class PictureInPicturePanel {
     private var panel: FloatingPiPPanel?
     private var containerView: PiPContainerView?
     private var overlaySpace = SkyLightOverlaySpace()
+    private let originSpring = PiPOriginSpring()
     private var activePIPController: AnyObject?
     private var presentedViewController: NSViewController?
     private weak var attachedTab: Tab?
@@ -177,8 +178,8 @@ final class PictureInPicturePanel {
         overlaySpace.attach(panel)
 
         NSAnimationContext.runAnimationGroup({ ctx in
-            ctx.duration = Motion.duration(0.24)
-            ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1, 0.36, 1)
+            ctx.duration = Motion.duration(0.32)
+            ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.18, 1, 0.3, 1)
             panel.animator().setFrame(targetFrame, display: true)
             panel.animator().alphaValue = 1
         }, completionHandler: { [weak self] in
@@ -350,11 +351,7 @@ final class PictureInPicturePanel {
         model.tuckedEdge = nil
         untuckedFrame = nil
         saveFrame(target)
-        NSAnimationContext.runAnimationGroup { ctx in
-            ctx.duration = Motion.duration(0.24)
-            ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1, 0.36, 1)
-            panel.animator().setFrame(target, display: true)
-        }
+        originSpring.animate(panel, to: target.origin)
     }
 
     // MARK: - Dismissal internals
@@ -366,6 +363,7 @@ final class PictureInPicturePanel {
     ) {
         returnFallbackWork?.cancel()
         returnFallbackWork = nil
+        originSpring.stop()
         isClosing = true
         stopPolling()
 
@@ -392,8 +390,8 @@ final class PictureInPicturePanel {
         }
 
         NSAnimationContext.runAnimationGroup({ ctx in
-            ctx.duration = Motion.duration(0.18)
-            ctx.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            ctx.duration = Motion.duration(0.24)
+            ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1, 0.36, 1)
             panel.animator().setFrame(targetFrame, display: true)
             panel.animator().alphaValue = 0
         }, completionHandler: { [weak self] in
@@ -404,6 +402,7 @@ final class PictureInPicturePanel {
 
     private func teardownSession(notifyDelegateDidClose: Bool) {
         stopPolling()
+        originSpring.stop()
         returnFallbackWork?.cancel()
         returnFallbackWork = nil
 
@@ -496,6 +495,10 @@ final class PictureInPicturePanel {
         return p
     }
 
+    func cancelMovementAnimation() {
+        originSpring.stop()
+    }
+
     func finishDrag(currentFrame: CGRect, freePlace: Bool) {
         guard let panel else { return }
         let screen = Self.screenContaining(frame: currentFrame) ?? panel.screen ?? NSScreen.main
@@ -507,7 +510,7 @@ final class PictureInPicturePanel {
             let clamped = Self.clampedFrame(currentFrame, in: visible, margin: 0)
             saveFrame(clamped)
             if clamped != currentFrame {
-                panel.setFrame(clamped, display: true, animate: true)
+                originSpring.animate(panel, to: clamped.origin)
             }
             return
         }
@@ -528,11 +531,7 @@ final class PictureInPicturePanel {
             saveFrame(result.frame)
         }
 
-        NSAnimationContext.runAnimationGroup { ctx in
-            ctx.duration = Motion.duration(0.22)
-            ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1, 0.36, 1)
-            panel.animator().setFrame(result.frame, display: true)
-        }
+        originSpring.animate(panel, to: result.frame.origin)
     }
 
     func finishTwoFingerFling(currentFrame: CGRect, velocity: CGPoint, freePlace: Bool) {
@@ -562,16 +561,7 @@ final class PictureInPicturePanel {
             saveFrame(result.frame)
         }
 
-        let dx = result.frame.origin.x - currentFrame.origin.x
-        let dy = result.frame.origin.y - currentFrame.origin.y
-        let distance = hypot(dx, dy)
-        let baseDuration = min(0.36, max(0.22, Double(distance) / 2800.0 + 0.16))
-
-        NSAnimationContext.runAnimationGroup { ctx in
-            ctx.duration = Motion.duration(baseDuration)
-            ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.16, 1, 0.3, 1)
-            panel.animator().setFrame(result.frame, display: true)
-        }
+        originSpring.animate(panel, to: result.frame.origin, initialVelocity: velocity)
     }
 
     func performCornerResize(startFrame: CGRect, corner: ResizeCorner, delta: CGSize) {
@@ -750,7 +740,7 @@ final class PictureInPicturePanel {
         snapThreshold: CGFloat = snapThreshold
     ) -> (frame: CGRect, tucked: TuckEdge?) {
         let speed = hypot(velocity.x, velocity.y)
-        guard speed >= 420 else {
+        guard speed >= 360 else {
             return snappedFrame(for: frame, in: visibleFrame, margin: margin, snapThreshold: snapThreshold)
         }
 
@@ -1026,6 +1016,106 @@ private final class SkyLightOverlaySpace {
     }
 }
 
+/// Display-synced damped spring for smooth, unhurried PiP movement (flings, corner snaps, and
+/// untucking) at native refresh rate with continuous velocity handoff from trackpad gestures.
+private final class PiPOriginSpring: NSObject {
+    private weak var window: NSWindow?
+    private var displayLink: CADisplayLink?
+    private var position: CGPoint = .zero
+    private var target: CGPoint = .zero
+    private var velocity: CGPoint = .zero
+    private var lastTimestamp: CFTimeInterval = 0
+
+    /// Gentle, weighty response (~0.56s settle) with near-critical damping (no harsh snap or jitter).
+    private let baseResponse: CGFloat = 0.56
+    private let dampingRatio: CGFloat = 0.94
+    private let maxInitialSpeed: CGFloat = 1400
+
+    deinit { stop() }
+
+    func animate(_ window: NSWindow, to targetOrigin: CGPoint, initialVelocity: CGPoint = .zero) {
+        stop()
+
+        let current = window.frame.origin
+        if hypot(targetOrigin.x - current.x, targetOrigin.y - current.y) < 0.5 {
+            window.setFrameOrigin(targetOrigin)
+            return
+        }
+
+        if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = 0.16
+                ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                window.animator().setFrameOrigin(targetOrigin)
+            }
+            return
+        }
+
+        self.window = window
+        self.position = current
+        self.target = targetOrigin
+
+        // Cap release speed gently so even a hard flick glides smoothly instead of teleporting.
+        let speed = hypot(initialVelocity.x, initialVelocity.y)
+        if speed > maxInitialSpeed && speed > 0 {
+            let scale = maxInitialSpeed / speed
+            self.velocity = CGPoint(x: initialVelocity.x * scale, y: initialVelocity.y * scale)
+        } else {
+            self.velocity = initialVelocity
+        }
+        self.lastTimestamp = CACurrentMediaTime()
+
+        let link = window.displayLink(target: self, selector: #selector(step(_:)))
+        link.add(to: .main, forMode: .common)
+        self.displayLink = link
+    }
+
+    func stop() {
+        displayLink?.invalidate()
+        displayLink = nil
+        window = nil
+    }
+
+    @objc private func step(_ link: CADisplayLink) {
+        guard let window else {
+            stop()
+            return
+        }
+        let now = CACurrentMediaTime()
+        let rawDt = now - lastTimestamp
+        lastTimestamp = now
+        let dt = CGFloat(min(1.0 / 30.0, max(1.0 / 240.0, rawDt)))
+
+        let pace = CGFloat(max(0.25, Motion.pace))
+        let omega = (2 * CGFloat.pi) / (baseResponse * pace)
+        let stiffness = omega * omega
+        let damping = 2 * dampingRatio * omega
+
+        // Two sub-steps keep the semi-implicit Euler integrator unconditionally smooth at any refresh rate.
+        let subDt = dt * 0.5
+        for _ in 0..<2 {
+            let ax = (target.x - position.x) * stiffness - velocity.x * damping
+            let ay = (target.y - position.y) * stiffness - velocity.y * damping
+            velocity.x += ax * subDt
+            velocity.y += ay * subDt
+            position.x += velocity.x * subDt
+            position.y += velocity.y * subDt
+        }
+
+        let remaining = hypot(target.x - position.x, target.y - position.y)
+        let speed = hypot(velocity.x, velocity.y)
+        if remaining < 0.35 && speed < 8 {
+            window.setFrameOrigin(target)
+            stop()
+            return
+        }
+
+        // Align to half-points (Retina pixels) to keep the video layer crisp while gliding.
+        let aligned = CGPoint(x: round(position.x * 2) / 2, y: round(position.y * 2) / 2)
+        window.setFrameOrigin(aligned)
+    }
+}
+
 // MARK: - Container view (video host + SwiftUI overlay + hover/drag/resize/scroll)
 
 private final class PiPContainerView: NSView {
@@ -1063,8 +1153,9 @@ private final class PiPContainerView: NSView {
                 onReturnToTab: { [weak controller] in controller?.returnToTab() },
                 onClose: { [weak controller] in controller?.closePictureInPicture() },
                 onUntuck: { [weak controller] in controller?.untuck() },
-                onStartDrag: { [weak panel] in
-                    panel?.frame ?? .zero
+                onStartDrag: { [weak panel, weak controller] in
+                    controller?.cancelMovementAnimation()
+                    return panel?.frame ?? .zero
                 },
                 onDragDelta: { [weak panel, weak controller] startFrame, dx, dy in
                     guard let panel, let controller else { return }
@@ -1196,16 +1287,19 @@ private final class PiPContainerView: NSView {
             lastScrollTimestamp = event.timestamp
             twoFingerFinishWork?.cancel()
             idleHideWork?.cancel()
+            controller.cancelMovementAnimation()
             if controller.model.tuckedEdge != nil {
                 controller.model.tuckedEdge = nil
             }
         }
 
         if isTwoFingerDragging && (event.phase == .began || event.phase == .changed) {
-            // Keep physical 1:1 finger tracking regardless of Natural Scrolling preference.
+            // Dampen trackpad scroll acceleration so two-finger movement feels weighty and
+            // composed rather than twitchy, while preserving physical direction.
             let sign: CGFloat = event.isDirectionInvertedFromDevice ? 1 : -1
-            let dx = event.scrollingDeltaX * sign
-            let dy = -event.scrollingDeltaY * sign
+            let followGain: CGFloat = 0.68
+            let dx = event.scrollingDeltaX * sign * followGain
+            let dy = -event.scrollingDeltaY * sign * followGain
 
             if abs(dx) > 0.01 || abs(dy) > 0.01 {
                 var origin = panel.frame.origin
@@ -1218,8 +1312,8 @@ private final class PiPContainerView: NSView {
                     let instX = dx / CGFloat(dt)
                     let instY = dy / CGFloat(dt)
                     twoFingerVelocity = CGPoint(
-                        x: twoFingerVelocity.x * 0.45 + instX * 0.55,
-                        y: twoFingerVelocity.y * 0.45 + instY * 0.55
+                        x: twoFingerVelocity.x * 0.65 + instX * 0.35,
+                        y: twoFingerVelocity.y * 0.65 + instY * 0.35
                     )
                 }
                 lastScrollTimestamp = event.timestamp
@@ -1269,6 +1363,7 @@ private final class PiPContainerView: NSView {
         activeResizeCorner = corner
         resizeStartFrame = panel.frame
         resizeStartMouse = NSEvent.mouseLocation
+        controller?.cancelMovementAnimation()
         idleHideWork?.cancel()
     }
 
