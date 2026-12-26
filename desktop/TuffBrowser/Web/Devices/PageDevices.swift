@@ -3,7 +3,7 @@ import IOKit.hid
 import WebKit
 
 /// Web Serial (`navigator.serial`), WebHID (`navigator.hid`), WebUSB (`navigator.usb`) and Web Bluetooth
-/// (`navigator.bluetooth`, see `PageBluetooth`), which WebKit doesn't have: flashing a Flipper Zero, an ESP32 or an Android phone from a web page,
+/// (`navigator.bluetooth`, see `PageBluetooth`) and Web MIDI (`PageMIDI`), which WebKit doesn't have: flashing a Flipper Zero, an ESP32 or an Android phone from a web page,
 /// setting up a keyboard in NuPhyIO or VIA.
 ///
 /// The page's side is `PageDevicesScript`, in every frame of secure pages; `FramePolicy` says which
@@ -57,6 +57,9 @@ final class PageDevices {
         var hid: [Int: HIDConnection] = [:]
         var usb: [Int: USBConnection] = [:]
         lazy var bluetooth = PageBluetooth()
+        lazy var midi = PageMIDI(site: site)
+        /// Where the page it is in is from, once anything is allowed.
+        var page: WKSecurityOrigin?
         /// Being opened now.
         var opening: Set<Int> = []
         var watching: [DeviceKind: Reply] = [:]
@@ -161,16 +164,20 @@ final class PageDevices {
         }
         // `serial.open`: which API, and what it wants.
         let words = op.split(separator: ".").map(String.init)
-        guard words.count == 2, let feature = words.first, DeviceKind(rawValue: feature) != nil || feature == "bluetooth" else { return reply(nil, .badRequest) }
+        guard words.count == 2, let feature = words.first, DeviceKind(rawValue: feature) != nil || ["bluetooth", "midi"].contains(feature) else { return reply(nil, .badRequest) }
         decide(feature, for: message.frameInfo, in: context, webView: webView) { [self] allowed in
             guard !context.gone else { return reply(nil, .lost) }
             // The one question that isn't refused.
             if op == "bluetooth.availability" { return reply(allowed && PageBluetooth.isAvailable, nil) }
             guard allowed else {
+                if op == "midi.state" { return reply("denied", nil) }
+                if feature == "midi" { return reply(nil, Problem(name: "SecurityError", message: "Midi has been disabled in this document by permissions policy.")) }
                 return reply(nil, Problem(name: "SecurityError", message: "Access to the feature \"\(feature)\" is disallowed by permissions policy."))
             }
             if let kind = DeviceKind(rawValue: feature) {
                 perform(op, words[1], kind, body, in: context, webView: webView, reply: reply)
+            } else if feature == "midi" {
+                performMIDI(words[1], body, in: context, webView: webView, reply: reply)
             } else if words[1] == "request" {
                 requestBluetooth(body, in: context, webView: webView, reply: reply)
             } else {
@@ -185,7 +192,7 @@ final class PageDevices {
         context.deciding[feature, default: []].append(then)
         guard context.deciding[feature]?.count == 1 else { return }
         FramePolicy.site(allowing: feature, in: frame, of: webView) { page in
-            if let page { context.site = Self.site(origin: page, webView: webView) }
+            if let page { (context.site, context.page) = (Self.site(origin: page, webView: webView), page) }
             context.allowed[feature] = page != nil
             context.deciding.removeValue(forKey: feature)?.forEach { $0(page != nil) }
         }
@@ -304,6 +311,43 @@ final class PageDevices {
             var info: [String: Any] = ["id": grant.id]
             info["name"] = grant.name
             reply(info, nil)
+        }
+    }
+
+    // MARK: MIDI
+
+    /// Allowed per site, like the camera: a site sees every instrument, so there is none to pick.
+    private func performMIDI(_ what: String, _ body: [String: Any], in context: Context, webView: WKWebView, reply: @escaping Reply) {
+        let site = context.site
+        func known() -> Bool? {
+            SitePermissions.shared.decision(origin: site.origin, kind: .midi, profileID: site.profileID, incognito: site.incognito)
+        }
+        switch what {
+        case "state": reply(known().map { $0 ? "granted" : "denied" } ?? "prompt", nil)
+        case "request":
+            let answered: (Bool) -> Void = { allowed in
+                guard !context.gone else { return reply(nil, .lost) }
+                guard allowed else { return reply(nil, Problem(name: "NotAllowedError", message: "Permission to use Web MIDI API was not granted.")) }
+                context.midi.start(body, reply: self.onMain(context, reply))
+            }
+            if context.allowed["midi"] == true, context.midi.isStarted { return answered(true) }
+            askForMIDI(context, webView, answered)
+        default: context.midi.perform(what, body, reply: reply)
+        }
+    }
+
+    /// Asks the user, or answers as they did before. The tests answer it themselves.
+    var allowMIDI: ((_ site: DevicePermissions.Site) -> Bool)?
+
+    private func askForMIDI(_ context: Context, _ webView: WKWebView, _ answer: @escaping (Bool) -> Void) {
+        if let allowMIDI { return answer(allowMIDI(context.site)) }
+        guard let page = context.page else { return answer(false) }
+        if let tab = (webView as? TuffWebView)?.tab {
+            tab.askPermission(origin: page, kind: .midi) { answer($0 == true) }
+        } else if let panel = webView.uiDelegate as? SidePanelHost {
+            panel.askPermission(origin: page, kind: .midi, then: answer)
+        } else {
+            answer(SitePermissions.shared.decision(origin: context.site.origin, kind: .midi, profileID: context.site.profileID, incognito: context.site.incognito) == true)
         }
     }
 
@@ -633,6 +677,7 @@ final class PageDevices {
         context.hid = [:]
         context.usb = [:]
         if context.allowed["bluetooth"] == true { context.bluetooth.end() }
+        if context.allowed["midi"] == true { context.midi.end() }
         context.watching.values.forEach { $0(nil, .lost) }
         context.watching = [:]
     }

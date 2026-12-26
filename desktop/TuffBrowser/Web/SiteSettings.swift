@@ -774,8 +774,11 @@ struct SiteSettingsPanel: View {
 
             if let origin = SitePermissions.origin(of: url) {
                 VStack(spacing: 4) {
-                    // Incognito windows never get notifications.
-                    ForEach(SitePermissionKind.perSite.filter { !incognito || $0 != .notifications }, id: \.self) { kind in
+                    // Incognito windows never get notifications, and few sites ever want MIDI.
+                    ForEach(SitePermissionKind.perSite.filter { kind in
+                        kind == .midi ? SitePermissions.shared.setting(origin: origin, kind: kind, profileID: profileID, incognito: incognito) != .ask
+                            : !incognito || kind != .notifications
+                    }, id: \.self) { kind in
                         permissionRow(kind, origin: origin, profileID: profileID, incognito: incognito)
                     }
                 }

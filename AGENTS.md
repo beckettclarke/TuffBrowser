@@ -476,7 +476,7 @@ Examples:
 - Debug: `speechmic [uid,system,…]` sets the order and logs the devices; `TUFF_SPEECH_TEST_FILE=<audio file>` makes
   recognitions hear that file instead of the microphone (results without making a sound).
 
-## Web Serial, WebHID, WebUSB and Web Bluetooth
+## Web Serial, WebHID, WebUSB, Web Bluetooth and Web MIDI
 
 - `Web/Devices/`: `navigator.serial`, `navigator.hid` and `navigator.usb` for secure pages (Flipper Zero and ESP32 flashers,
   NuPhyIO, VIA, Android flashers); WebKit has none of them. `PageDevicesScript` is the page's side, `PageDevices` answers it, `DeviceRegistry` lists what is plugged in (IOKit),
@@ -516,6 +516,9 @@ Examples:
     reload; `BluetoothGrants` (until Tuff quits) only keeps the device's ID the same.
   - Notifications wait until the page's `await startNotifications()` has gone on, or it would miss the first ones. Unanswered writes wait for room, or CoreBluetooth drops them.
   - `TUFF_BLUETOOTH_TEST=1` (Debug) and the unit tests use `PretendRadio`, a heart rate strap that echoes.
+- **MIDI** (`requestMIDIAccess`): `PageMIDIScript`, `PageMIDI` for each page, `MIDIHub` over CoreMIDI. A site permission (`SitePermissionKind.midi`), not a device to pick, and one
+  answer covers system exclusive messages, as in Chrome. Message times are CoreMIDI's, turned into the page's `performance.now()` by asking Tuff's clock a few times at the start (`setClock`).
+  `MIDIStream` cuts what comes in into whole messages. `TUFF_MIDI_TEST=1` and the tests have a `PretendSynth`; the tests never list a developer's own instruments (`MIDIHub.endpoints`).
 
 ## Backup & Restore
 

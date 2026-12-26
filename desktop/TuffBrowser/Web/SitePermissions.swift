@@ -4,7 +4,7 @@ import SwiftUI
 import WebKit
 
 enum SitePermissionKind: String, Codable, CaseIterable {
-    case camera, microphone, cameraAndMicrophone, location, notifications
+    case camera, microphone, cameraAndMicrophone, location, notifications, midi
     /// Sharing the screen or a window (`getDisplayMedia`). Asked every time, never remembered,
     /// as in Chrome and Safari.
     case screen
@@ -24,6 +24,7 @@ enum SitePermissionKind: String, Codable, CaseIterable {
         case .cameraAndMicrophone: "Camera & Microphone"
         case .location: "Location"
         case .notifications: "Notifications"
+        case .midi: "MIDI Instruments"
         case .screen: "Screen Sharing"
         }
     }
@@ -36,6 +37,7 @@ enum SitePermissionKind: String, Codable, CaseIterable {
         case .cameraAndMicrophone: "wants to use your camera and microphone"
         case .location: "wants to know your location"
         case .notifications: "wants to send you notifications"
+        case .midi: "wants to use your MIDI instruments and change what’s stored in them"
         case .screen: "wants to see your screen"
         }
     }
@@ -48,6 +50,7 @@ enum SitePermissionKind: String, Codable, CaseIterable {
         case .cameraAndMicrophone: [("video.fill", "Camera"), ("mic.fill", "Microphone")]
         case .location: [("location.fill", "Location")]
         case .notifications: [("bell.badge.fill", "Notifications")]
+        case .midi: [("pianokeys", "MIDI instruments")]
         case .screen: [("display", "Screen or window")]
         }
     }
@@ -56,7 +59,7 @@ enum SitePermissionKind: String, Codable, CaseIterable {
 
     /// The permissions a site's settings list, each set on its own. Camera and microphone
     /// requested together are answered for both (`SitePermissions.record`).
-    static let perSite: [SitePermissionKind] = [.camera, .microphone, .location, .notifications]
+    static let perSite: [SitePermissionKind] = [.camera, .microphone, .location, .notifications, .midi]
 
     /// The two answers a camera-and-microphone request is kept as.
     var parts: [SitePermissionKind] { self == .cameraAndMicrophone ? [.camera, .microphone] : [self] }
@@ -319,7 +322,9 @@ final class SitePermissions {
                 record(origin: origin, kind: part, granted: setting == .allow, remember: true, profileID: profileID, incognito: incognito)
             }
         }
-        if setting == .deny, kind != .location, kind != .notifications {
+        if setting == .deny, kind == .midi {
+            MainActor.assumeIsolated { PageMIDI.stop(origin: origin, profileID: profileID, incognito: incognito) }
+        } else if setting == .deny, kind != .location, kind != .notifications {
             Self.stopCapture(kind, origin: origin, profileID: profileID, incognito: incognito)
         }
     }

@@ -37,12 +37,36 @@ enum PageDevicesScript {
           return radio || (radio = tuffBluetooth(tuffKit(window, function (m) { return bridge.postMessage(m); })));
         }, ['bluetooth'], \(PageBluetoothScript.classNames));
       }
+      if (!('requestMIDIAccess' in navigator)) {
+        var music = null;
+        var midi = function () { return music || (music = tuffMIDI(tuffKit(window, function (m) { return bridge.postMessage(m); }))); };
+        tuffInstall(window, Navigator.prototype, midi, [], \(PageMIDIScript.classNames));
+        Object.defineProperty(Navigator.prototype, 'requestMIDIAccess', {
+          configurable: true, enumerable: true, writable: true,
+          value: async function requestMIDIAccess(options) {
+            if (this !== navigator) throw new TypeError('Illegal invocation');
+            return midi().request(options);
+          }
+        });
+        if (window.Permissions) {
+          var query = Permissions.prototype.query;
+          Permissions.prototype.query = function (what) {
+            if (!what || what.name !== 'midi') return query.apply(this, arguments);
+            return midi().state().then(function (state) {
+              return Object.defineProperties(new EventTarget(), {
+                name: { value: 'midi', enumerable: true }, state: { value: state, enumerable: true }, onchange: { value: null, writable: true, enumerable: true }
+              });
+            });
+          };
+        }
+      }
       if (location.pathname === '/\(ExtensionCompat.socketRelayPage)' && /-extension:$/.test(location.protocol)) return relayExtensionWorker();
     \(relay)
     \(workers)
     \(kit)
     \(devices)
     \(PageBluetoothScript.script)
+    \(PageMIDIScript.script)
     })();
     """
 
