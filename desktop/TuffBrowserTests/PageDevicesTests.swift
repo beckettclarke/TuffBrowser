@@ -884,14 +884,17 @@ private final class WorkerSite {
         source.setEventHandler {
             let client = accept(listener, nil, nil)
             guard client >= 0 else { return }
-            var buffer = [UInt8](repeating: 0, count: 8192)
-            let count = read(client, &buffer, buffer.count)
-            let request = String(decoding: buffer[0..<max(0, count)], as: UTF8.self)
-            let isScript = request.contains("work.js"), body = isScript ? script : "near"
-            let type = isScript ? "text/javascript" : "text/plain"
-            let reply = "HTTP/1.1 200 OK\r\nContent-Type: \(type)\r\nContent-Length: \(body.utf8.count)\r\nConnection: close\r\n\r\n\(body)"
-            _ = Array(reply.utf8).withUnsafeBytes { write(client, $0.baseAddress, $0.count) }
-            close(client)
+            // Each on its own: WebKit opens connections it may say nothing on for half a minute.
+            DispatchQueue.global().async {
+                var buffer = [UInt8](repeating: 0, count: 8192)
+                let count = read(client, &buffer, buffer.count)
+                let request = String(decoding: buffer[0..<max(0, count)], as: UTF8.self)
+                let isScript = request.contains("work.js"), body = isScript ? script : "near"
+                let type = isScript ? "text/javascript" : "text/plain"
+                let reply = "HTTP/1.1 200 OK\r\nContent-Type: \(type)\r\nContent-Length: \(body.utf8.count)\r\nConnection: close\r\n\r\n\(body)"
+                _ = Array(reply.utf8).withUnsafeBytes { write(client, $0.baseAddress, $0.count) }
+                close(client)
+            }
         }
         source.resume()
     }
