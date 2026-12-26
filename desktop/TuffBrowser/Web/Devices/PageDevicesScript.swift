@@ -82,18 +82,28 @@ enum PageDevicesScript {
     private static let inWorker = #"""
       function tuffExtensionWorker() {
         var made = null, session = Array.from(crypto.getRandomValues(new Uint32Array(4)), function (n) { return n.toString(36); }).join('-');
-        var channel = null, ready = null, pending = new Map(), count = 0;
+        var channel = null, ready = null, pending = new Map(), count = 0, lockHeld = null, activeTimer = null, activeUp = null;
         // Tuff starts the relay page if it isn't up. The lock is how the page knows the worker has ended:
-        // WebKit stops an idle one without a word.
+        // WebKit stops an idle one without a word. Acquire the lock BEFORE posting `hello` so the relay
+        // cannot acquire the lock first and immediately drop the session.
+        function holdLock() {
+          return lockHeld || (lockHeld = new Promise(function (resolve) {
+            navigator.locks.request('__tuff_devices:' + session, function () {
+              resolve();
+              return new Promise(function () {});
+            });
+          }));
+        }
         function start() {
           return ready || (ready = new Promise(function (resolve) {
-            var timer = null;
             function hello() { channel.postMessage({ to: 'page', op: 'hello', session: session }); }
             if (!channel) {
               channel = new BroadcastChannel('__tuff_devices');
               channel.addEventListener('message', function (event) {
                 var m = event.data;
                 if (m.op === 'restarted') {
+                  if (activeTimer) { clearInterval(activeTimer); activeTimer = null; }
+                  if (activeUp) { channel.removeEventListener('message', activeUp); activeUp = null; }
                   pending.forEach(function (answer) { answer.reject(new Error('lost')); });
                   pending.clear();
                   ready = null;
@@ -105,17 +115,21 @@ enum PageDevicesScript {
                 if (!answer) return;
                 if (m.lost) answer.reject(new Error('lost')); else answer.resolve(m.reply);
               });
-              navigator.locks.request('__tuff_devices:' + session, function () { return new Promise(function () {}); });
             }
-            channel.addEventListener('message', function up(event) {
+            var up = activeUp = function (event) {
               if (event.data.op !== 'ready' || event.data.session !== session) return;
               channel.removeEventListener('message', up);
-              clearInterval(timer);
+              if (activeUp === up) activeUp = null;
+              if (activeTimer) { clearInterval(activeTimer); activeTimer = null; }
               resolve();
+            };
+            channel.addEventListener('message', up);
+            holdLock().then(function () {
+              if (activeUp !== up) return;
+              Promise.resolve(chrome.tabs.create({ url: 'tuff-api://devices/start/?d=%7B%7D', active: false })).catch(function () {});
+              activeTimer = setInterval(hello, 200);
+              hello();
             });
-            Promise.resolve(chrome.tabs.create({ url: 'tuff-api://devices/start/?d=%7B%7D', active: false })).catch(function () {});
-            timer = setInterval(hello, 200);
-            hello();
           }));
         }
         function call(message) {
@@ -199,11 +213,16 @@ enum PageDevicesScript {
     private static let workers = #"""
       // `granted` once the page has a device; before that, a worker is only started Tuff's way if
       // its script mentions the APIs.
-      var NativeWorker = null, granted = false, refused = false;
+      var NativeWorker = null, granted = false, refused = false, moduleRefused = false;
       function use(hasDevice) {
         granted = granted || !!hasDevice;
         if (NativeWorker || typeof Worker !== 'function') return;
         NativeWorker = window.Worker;
+        window.addEventListener('securitypolicyviolation', function (event) {
+          if (event.blockedURI !== 'blob') return;
+          if (event.effectiveDirective === 'worker-src' || event.effectiveDirective === 'child-src') refused = true;
+          if (event.effectiveDirective === 'script-src' || event.effectiveDirective === 'script-src-elem') moduleRefused = true;
+        });
         // A page's security policy may refuse workers made from a blob, and WebKit only says so
         // once one has been made: one that does nothing finds out before it matters.
         try {
@@ -219,6 +238,16 @@ enum PageDevicesScript {
             if (!plan) return;
             var channel = new MessageChannel(), port = channel.port1, contexts = new Set();
             port.onmessage = function (event) {
+              if (event.data && event.data.closed) {
+                workerPorts.delete(port);
+                port.close();
+                contexts.forEach(function (ctx) {
+                  workerContexts.delete(ctx);
+                  bridge.postMessage({ op: 'gone', ctx: ctx }).catch(function () {});
+                });
+                contexts.clear();
+                return;
+              }
               var id = event.data.id;
               contexts.add(event.data.message.ctx);
               workerContexts.add(event.data.message.ctx);
@@ -226,6 +255,7 @@ enum PageDevicesScript {
                 function (reply) { port.postMessage({ id: id, reply: reply }); },
                 function () { port.postMessage({ id: id, lost: true }); });
             };
+            workerPorts.add(port);
             relays.set(this, { port: port, contexts: contexts });
             NativeWorker.prototype.postMessage.call(this, { __tuffDevices: plan.nonce }, [channel.port2]);
             setTimeout(function () { plan.urls.forEach(function (u) { URL.revokeObjectURL(u); }); }, 60000);
@@ -235,25 +265,37 @@ enum PageDevicesScript {
             var relay = relays.get(this);
             if (!relay) return;
             relays.delete(this);
+            workerPorts.delete(relay.port);
             relay.port.close();
-            relay.contexts.forEach(function (ctx) { bridge.postMessage({ op: 'gone', ctx: ctx }).catch(function () {}); });
+            relay.contexts.forEach(function (ctx) {
+              workerContexts.delete(ctx);
+              bridge.postMessage({ op: 'gone', ctx: ctx }).catch(function () {});
+            });
+            relay.contexts.clear();
           }
         };
       }
       // Tuff only hears of a tab's page being left by itself, not of a frame or an extension's popup.
-      var relays = new WeakMap(), workerContexts = new Set();
+      var relays = new WeakMap(), workerContexts = new Set(), workerPorts = new Set();
       window.addEventListener('pagehide', function () {
         workerContexts.forEach(function (ctx) { bridge.postMessage({ op: 'gone', ctx: ctx }).catch(function () {}); });
       });
+      window.addEventListener('pageshow', function (event) {
+        if (!event.persisted) return;
+        workerPorts.forEach(function (port) { try { port.postMessage({ returned: true }); } catch (e) {} });
+      });
       function planWorker(url, options) {
         if (refused) return null;
+        var isModule = !!(options && options.type === 'module');
+        if (isModule && moduleRefused) return null;
         var full = new URL(String(url), document.baseURI);
-        if (full.origin !== location.origin || !/^https?:$/.test(full.protocol)) return null;
+        var isSameBlob = full.protocol === 'blob:' && full.href.indexOf('blob:' + location.origin + '/') === 0;
+        if (!isSameBlob && (full.origin !== location.origin || !/^https?:$/.test(full.protocol))) return null;
         if (!granted) {
           var request = new XMLHttpRequest();
           request.open('GET', full.href, false);
           request.send();
-          if (!/\.\s*(serial|hid|usb)\b/.test(request.responseText)) return null;
+          if (!/(\.\s*|\[\s*['"]|['"]\s+in\s+|\{\s*[^}]*\b)(serial|hid|usb)\b/.test(request.responseText)) return null;
         }
         var nonce = Array.from(crypto.getRandomValues(new Uint32Array(4)), function (n) { return n.toString(36); }).join('-');
         var setup = '(function () {' + tuffKit + '(' + tuffWorker + ')(' + JSON.stringify({ url: full.href, nonce: nonce }) + ',' + tuffInstall + ',' + tuffDevices + ');})();';
@@ -263,7 +305,7 @@ enum PageDevicesScript {
           urls.push(made);
           return made;
         };
-        var main = options && options.type === 'module'
+        var main = isModule
           // Imports run in order, and before any message is handed over.
           ? 'import ' + JSON.stringify(blob(setup)) + ';import ' + JSON.stringify(full.href) + ';'
           : setup + 'importScripts(' + JSON.stringify(full.href) + ');';
@@ -280,6 +322,10 @@ enum PageDevicesScript {
           self.removeEventListener('message', first);
           port = event.ports[0];
           port.onmessage = function (event) {
+            if (event.data && event.data.returned) {
+              if (made && made.returned) made.returned();
+              return;
+            }
             var answer = pending.get(event.data.id);
             pending.delete(event.data.id);
             if (!answer) return;
@@ -288,6 +334,12 @@ enum PageDevicesScript {
           waiting.forEach(function (m) { port.postMessage(m); });
           waiting = [];
         });
+        var closeWorker = self.close;
+        self.close = function () {
+          if (port) port.postMessage({ closed: true });
+          else waiting.push({ closed: true });
+          return closeWorker.apply(this, arguments);
+        };
         function call(message) {
           return new Promise(function (resolve, reject) {
             var m = { id: ++count, message: message };
@@ -304,13 +356,16 @@ enum PageDevicesScript {
         });
         Object.defineProperty(place, 'toString', { value: function () { return base.href; } });
         try { Object.defineProperty(self, 'location', { value: place, configurable: true }); } catch (e) {}
-        function full(url) { return typeof url === 'string' ? new URL(url, base).href : url; }
+        function full(url) { return typeof url === 'string' && base.protocol !== 'blob:' ? new URL(url, base).href : url; }
         var load = self.importScripts, fetch = self.fetch, open = XMLHttpRequest.prototype.open;
         self.importScripts = function () { return load.apply(self, Array.from(arguments, function (u) { return full(String(u)); })); };
-        self.fetch = function (input, init) { return fetch.call(self, full(input), init); };
+        self.fetch = function (input, init) {
+          try { input = full(input); } catch (e) { return Promise.reject(e); }
+          return fetch.call(self, input, init);
+        };
         XMLHttpRequest.prototype.open = function (method, url) {
           var rest = Array.from(arguments);
-          rest[1] = full(String(url));
+          if (rest.length > 1 && url !== undefined) rest[1] = full(String(url));
           return open.apply(this, rest);
         };
         self.Request = class Request extends self.Request { constructor(input, init) { super(full(input), init); } };
@@ -364,12 +419,13 @@ enum PageDevicesScript {
             var set = new WeakMap();
             Object.defineProperty(type.prototype, 'on' + name, {
               configurable: true, enumerable: true,
-              get: function () { var h = set.get(this); return h ? h.fn : null; },
+              get: function () { me(this); var h = set.get(this); return h ? h.fn : null; },
               set: function (fn) {
                 me(this);
                 fn = typeof fn === 'function' ? fn : null;
                 var h = set.get(this), self = this;
                 if (h) { h.fn = fn; return; }
+                if (!fn) return;
                 h = { fn: fn };
                 set.set(this, h);
                 this.addEventListener(name, function (event) { if (h.fn) return h.fn.call(self, event); });
@@ -402,12 +458,15 @@ enum PageDevicesScript {
             }, function () { if (watched[kind] === turn) watched[kind] = null; });
           })();
         }
+        function handleReturn() {
+          watched = {};
+          returned.forEach(function (tell) { tell(); });
+        }
         if (scope.document) scope.addEventListener('pagehide', function () { send('gone').catch(function () {}); });
         if (scope.document) scope.addEventListener('pageshow', function (event) {
           // Back from the back/forward cache: Tuff closed everything when the page was left.
           if (!event.persisted) return;
-          watched = {};
-          returned.forEach(function (tell) { tell(); });
+          handleReturn();
         });
         // Read-only members, from what is kept for the object.
         function show(type, names) {
@@ -418,7 +477,7 @@ enum PageDevicesScript {
         return {
           key: key, own: own, problem: problem, send: send, bytesOf: bytesOf, encode: encode, decode: decode, me: me, check: check,
           readOnly: readOnly, handlers: handlers, tag: tag, active: active, whole: whole, watch: watch, show: show,
-          onReturn: function (tell) { returned.push(tell); }
+          onReturn: function (tell) { returned.push(tell); }, returned: handleReturn
         };
       }
     """#
@@ -428,10 +487,21 @@ enum PageDevicesScript {
         'use strict';
         var kit = tuffKit(scope, call), key = kit.key, own = kit.own, problem = kit.problem, send = kit.send, bytesOf = kit.bytesOf, encode = kit.encode,
           decode = kit.decode, me = kit.me, check = kit.check, readOnly = kit.readOnly, handlers = kit.handlers, tag = kit.tag, active = kit.active,
-          whole = kit.whole, watch = kit.watch, show = kit.show, ports = new Map(), hids = new Map(), usbs = new Map();
+          whole = kit.whole, watch = kit.watch, show = kit.show, ports = new Map(), hids = new Map(), usbs = new Map(), goneIds = new Set();
+        function iterable(list, what) {
+          if (list == null || typeof list[Symbol.iterator] !== 'function') throw new TypeError("Failed to read '" + what + "': the provided value cannot be converted to a sequence.");
+          return Array.from(list);
+        }
+        function freezeTree(value) {
+          if (Array.isArray(value)) { value.forEach(freezeTree); return Object.freeze(value); }
+          if (value && typeof value === 'object') { Object.keys(value).forEach(function (k) { freezeTree(value[k]); }); return Object.freeze(value); }
+          return value;
+        }
         kit.onReturn(function () {
+          ports.forEach(function (port) { var s = own.get(port); s.state = 'closed'; s.connected = false; s.readable = s.writable = null; });
+          hids.forEach(function (device) { var s = own.get(device); s.state = 'closed'; s.turn = null; });
           usbs.forEach(function (device) { var s = own.get(device); s.gone = true; shut(s); });
-          [ports, hids, usbs].forEach(function (known) { known.clear(); });
+          [ports, hids, usbs, goneIds].forEach(function (known) { known.clear(); });
           if (serialUsed) watch('serial', serialChange);
           if (hidUsed) watch('hid', hidChange);
           if (usbUsed) watch('usb', usbChange);
@@ -454,13 +524,21 @@ enum PageDevicesScript {
           var port = portFor(change.device), s = own.get(port);
           s.connected = change.attached;
           // A paired Bluetooth device is the same port when it connects again.
-          if (!change.attached && !s.service) ports.delete(s.id);
+          if (!change.attached && !s.service) {
+            goneIds.add(s.id);
+            ports.delete(s.id);
+          }
+          var stopped = false;
           var event = new Event(change.attached ? 'connect' : 'disconnect', { bubbles: true });
+          var stopProp = event.stopPropagation, stopImm = event.stopImmediatePropagation;
+          event.stopPropagation = function () { stopped = true; return stopProp.call(this); };
+          event.stopImmediatePropagation = function () { stopped = true; return stopImm.call(this); };
+          readOnly(event, 'port', port);
           port.dispatchEvent(event);
-          var up = new Event(event.type, { bubbles: true });
-          readOnly(up, 'target', port);
-          readOnly(up, 'port', port);
-          serial.dispatchEvent(up);
+          if (!stopped) {
+            readOnly(event, 'target', port);
+            serial.dispatchEvent(event);
+          }
         }
 
         class Serial extends EventTarget {
@@ -471,7 +549,7 @@ enum PageDevicesScript {
             useSerial();
             var list = await send('serial.list');
             if (list.length) use(true);
-            return list.map(portFor);
+            return list.filter(function (info) { return !goneIds.has(info.id); }).map(portFor);
           }
         }
         function serviceID(value, message) {
@@ -483,7 +561,8 @@ enum PageDevicesScript {
           configurable: true, enumerable: true, writable: true,
           value: async function requestPort(options) {
             me(this);
-            var filters = Array.from((options && options.filters) || [], function (f) {
+            var rawFilters = options && options.filters !== undefined ? iterable(options.filters, 'filters') : [];
+            var filters = rawFilters.map(function (f) {
               var filter = {};
               if (f.bluetoothServiceClassId !== undefined) {
                 if (f.usbVendorId !== undefined || f.usbProductId !== undefined) throw new TypeError('A filter cannot specify both bluetoothServiceClassId and usbVendorId or usbProductId.');
@@ -497,11 +576,12 @@ enum PageDevicesScript {
               if (!Object.keys(filter).length) throw new TypeError('A filter must provide a property to filter by.');
               return filter;
             });
-            var services = Array.from((options && options.allowedBluetoothServiceClassIds) || [], function (id) {
+            var rawServices = options && options.allowedBluetoothServiceClassIds !== undefined ? iterable(options.allowedBluetoothServiceClassIds, 'allowedBluetoothServiceClassIds') : [];
+            var services = rawServices.map(function (id) {
               return serviceID(id, 'Invalid Bluetooth service class ID value.');
             });
             useSerial();
-            var info = await send('serial.request', { filters: filters, services: services, active: active() });
+            var info = await send('serial.request', { filters: filters, services: services });
             use(true);
             return portFor(info);
           }
@@ -548,9 +628,10 @@ enum PageDevicesScript {
             try {
               await send('serial.open', { id: s.id, baudRate: baudRate, dataBits: dataBits, stopBits: stopBits, parity: parity, hardwareFlow: flowControl === 'hardware' });
             } catch (error) {
-              s.state = 'closed';
+              if (s.state === 'opening') s.state = 'closed';
               throw error;
             }
+            if (s.state !== 'opening') return;
             s.state = 'opened';
             s.bufferSize = bufferSize;
             s.readFatal = s.writeFatal = false;
@@ -560,13 +641,31 @@ enum PageDevicesScript {
             if (s.readable) return s.readable;
             if (s.state !== 'opened' || s.readFatal) return null;
             var over = false, stream;
-            // What a page reads at a time: at least 4 KB, or a firmware image takes a trip per packet.
-            var most = Math.max(s.bufferSize, 4096);
+            // What a page reads at a time: at least 4 KB for default readers, or the BYOB view's length.
+            var defaultMost = Math.max(s.bufferSize, 4096);
             stream = new ReadableStream({
+              type: 'bytes',
               pull: function (controller) {
+                var byob = controller.byobRequest;
+                var most = byob && byob.view ? Math.max(1, byob.view.byteLength) : defaultMost;
                 return send('serial.read', { id: s.id, most: most }).then(function (data) {
-                  if (over || data == null) return;
-                  controller.enqueue(decode(data));
+                  if (over) return;
+                  if (data == null) {
+                    over = true;
+                    if (s.readable === stream) s.readable = null;
+                    controller.close();
+                    if (controller.byobRequest) controller.byobRequest.respond(0);
+                    return;
+                  }
+                  var bytes = decode(data);
+                  if (controller.byobRequest && controller.byobRequest.view) {
+                    var view = controller.byobRequest.view;
+                    var take = Math.min(bytes.length, view.byteLength);
+                    new Uint8Array(view.buffer, view.byteOffset, take).set(bytes.subarray(0, take));
+                    controller.byobRequest.respond(take);
+                  } else {
+                    controller.enqueue(bytes);
+                  }
                 }, function (error) {
                   if (over) return;
                   over = true;
@@ -630,6 +729,9 @@ enum PageDevicesScript {
             var s = me(this);
             if (s.state === 'closing') throw problem('InvalidStateError', 'A call to close() is already in progress.');
             if (s.state !== 'opened') throw problem('InvalidStateError', 'The port is already closed.');
+            if ((s.readable && s.readable.locked) || (s.writable && s.writable.locked)) {
+              throw new TypeError('Cannot cancel a locked stream.');
+            }
             s.state = 'closing';
             try {
               await Promise.all([s.readable ? s.readable.cancel() : null, s.writable ? s.writable.abort() : null]);
@@ -645,6 +747,7 @@ enum PageDevicesScript {
           async forget() {
             var s = me(this);
             s.state = 'forgotten';
+            s.readable = s.writable = null;
             ports.delete(s.id);
             await send('serial.forget', { id: s.id });
           }
@@ -669,6 +772,7 @@ enum PageDevicesScript {
           var device = hidFor(change.device);
           if (!change.attached) {
             own.get(device).state = 'closed';
+            goneIds.add(change.device.id);
             hids.delete(change.device.id);
           }
           hid.dispatchEvent(new HIDConnectionEvent(change.attached ? 'connect' : 'disconnect', { device: device }));
@@ -684,7 +788,8 @@ enum PageDevicesScript {
         tag(HIDConnectionEvent, 'HIDConnectionEvent');
 
         class HIDInputReportEvent extends Event {
-          constructor(type, init) {
+          constructor(token, type, init) {
+            check(token);
             super(type, init);
             readOnly(this, 'device', init.device);
             readOnly(this, 'reportId', init.reportId);
@@ -701,7 +806,7 @@ enum PageDevicesScript {
             useHID();
             var list = await send('hid.list');
             if (list.length) use(true);
-            return list.map(hidFor);
+            return list.filter(function (info) { return !goneIds.has(info.id); }).map(hidFor);
           }
         }
         if (scope.document) Object.defineProperty(HID.prototype, 'requestDevice', {
@@ -709,8 +814,8 @@ enum PageDevicesScript {
           value: async function requestDevice(options) {
             me(this);
             if (!options || options.filters === undefined) throw new TypeError("Failed to execute 'requestDevice' on 'HID': required member filters is undefined.");
-            var read = function (list) {
-              return Array.from(list, function (f) {
+            var read = function (list, what) {
+              return iterable(list, what).map(function (f) {
                 var filter = {};
                 if (f.vendorId !== undefined) filter.vendorId = whole(f.vendorId, 0xFFFFFFFF, 'vendorId');
                 if (f.productId !== undefined) filter.productId = whole(f.productId, 0xFFFF, 'productId');
@@ -722,10 +827,10 @@ enum PageDevicesScript {
                 return filter;
               });
             };
-            var filters = read(options.filters), without = read(options.exclusionFilters || []);
+            var filters = read(options.filters, 'filters'), without = options.exclusionFilters !== undefined ? read(options.exclusionFilters, 'exclusionFilters') : [];
             if (options.exclusionFilters !== undefined && !without.length) throw new TypeError("'exclusionFilters', if present, must contain at least one filter.");
             useHID();
-            var list = await send('hid.request', { filters: filters, exclusionFilters: without, active: active() });
+            var list = await send('hid.request', { filters: filters, exclusionFilters: without });
             if (list.length) use(true);
             return list.map(hidFor);
           }
@@ -743,7 +848,7 @@ enum PageDevicesScript {
           constructor(token, info) {
             check(token);
             super();
-            own.set(this, { id: info.id, vendorId: info.vendorId, productId: info.productId, productName: info.productName, collections: info.collections, state: 'closed' });
+            own.set(this, { id: info.id, vendorId: info.vendorId, productId: info.productId, productName: info.productName, collections: freezeTree(info.collections || []), state: 'closed' });
           }
           get opened() { return me(this).state === 'opened'; }
           get vendorId() { return me(this).vendorId; }
@@ -765,16 +870,18 @@ enum PageDevicesScript {
               send('hid.read', { id: s.id }).then(function (reports) {
                 if (s.turn !== turn || s.state !== 'opened') return;
                 if (reports == null) { s.state = 'closed'; return; }
-                next();
-                reports.forEach(function (r) {
-                  var bytes = decode(r[1]);
-                  self.dispatchEvent(new HIDInputReportEvent('inputreport', { device: self, reportId: r[0], data: new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength) }));
-                });
+                for (var i = 0; i < reports.length; i++) {
+                  if (s.turn !== turn || s.state !== 'opened') return;
+                  var r = reports[i], bytes = decode(r[1]);
+                  self.dispatchEvent(new HIDInputReportEvent(key, 'inputreport', { device: self, reportId: r[0], data: new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength) }));
+                }
+                if (s.turn === turn && s.state === 'opened') next();
               }, function () { if (s.turn === turn && s.state === 'opened') s.state = 'closed'; });
             })();
           }
           async close() {
             var s = me(this);
+            if (s.state === 'opening' || s.state === 'closing') throw problem('InvalidStateError', 'An operation that changes the device state is in progress.');
             if (s.state !== 'opened') return;
             s.state = 'closing';
             s.turn = null;
@@ -827,6 +934,7 @@ enum PageDevicesScript {
             var s = own.get(device);
             s.gone = true;
             shut(s);
+            goneIds.add(s.id);
             usbs.delete(s.id);
           }
           usb.dispatchEvent(new USBConnectionEvent(change.attached ? 'connect' : 'disconnect', { device: device }));
@@ -926,7 +1034,7 @@ enum PageDevicesScript {
             useUSB();
             var list = await send('usb.list');
             if (list.length) use(true);
-            return list.map(usbFor);
+            return list.filter(function (info) { return !goneIds.has(info.id); }).map(usbFor);
           }
         }
         if (scope.document) Object.defineProperty(USB.prototype, 'requestDevice', {
@@ -934,8 +1042,8 @@ enum PageDevicesScript {
           value: async function requestDevice(options) {
             me(this);
             if (!options || options.filters === undefined) throw new TypeError("Failed to execute 'requestDevice' on 'USB': required member filters is undefined.");
-            var read = function (list) {
-              return Array.from(list, function (f) {
+            var read = function (list, what) {
+              return iterable(list, what).map(function (f) {
                 var filter = {};
                 [['vendorId', 0xFFFF], ['productId', 0xFFFF], ['classCode', 255], ['subclassCode', 255], ['protocolCode', 255]].forEach(function (m) {
                   if (f[m[0]] !== undefined) filter[m[0]] = whole(f[m[0]], m[1], m[0]);
@@ -947,9 +1055,9 @@ enum PageDevicesScript {
                 return filter;
               });
             };
-            var filters = read(options.filters), without = read(options.exclusionFilters || []);
+            var filters = read(options.filters, 'filters'), without = options.exclusionFilters !== undefined ? read(options.exclusionFilters, 'exclusionFilters') : [];
             useUSB();
-            var info = await send('usb.request', { filters: filters, exclusionFilters: without, active: active() });
+            var info = await send('usb.request', { filters: filters, exclusionFilters: without });
             use(true);
             return usbFor(info);
           }
@@ -984,17 +1092,21 @@ enum PageDevicesScript {
           if (!found.claimed) throw invalid('The specified interface has not been claimed.');
           return found;
         }
-        function endpoint(s, direction, number) {
+        function findEndpoint(s, direction, number) {
           steady(s);
           opened(s);
           if (!s.configuration) throw invalid('The device must have a configuration selected.');
           if (number < 1 || number > 15) throw problem('IndexSizeError', 'The specified endpoint number is out of range.');
-          var there = parts(s).some(function (i) {
-            return i.claimed && !i.busy && i.alternate.endpoints.some(function (e) { return e.endpointNumber === number && e.direction === direction; });
+          var matched = null;
+          parts(s).some(function (i) {
+            if (!i.claimed || i.busy) return false;
+            matched = i.alternate.endpoints.find(function (e) { return e.endpointNumber === number && e.direction === direction; }) || null;
+            return !!matched;
           });
-          if (!there) throw problem('NotFoundError', 'The specified endpoint is not part of a claimed and selected alternate interface.');
-          return direction === 'in' ? number | 128 : number;
+          if (!matched) throw problem('NotFoundError', 'The specified endpoint is not part of a claimed and selected alternate interface.');
+          return { address: direction === 'in' ? number | 128 : number, type: matched.type };
         }
+        function endpoint(s, direction, number) { return findEndpoint(s, direction, number).address; }
         function unclaim(s) { parts(s).forEach(function (i) { i.claimed = i.busy = false; i.alternate = i.first; }); }
         function shut(s) { s.opened = false; unclaim(s); }
         function configure(s, value) {
@@ -1068,7 +1180,18 @@ enum PageDevicesScript {
               if (s.gone) steady(s);
               s.opened = true;
               configure(s, state.active);
-              s.configurations.forEach(function (c) { own.get(c).configurationName = state.names[own.get(c).configurationValue]; });
+              var ifNames = state.interfaceNames || {};
+              s.configurations.forEach(function (c) {
+                var cs = own.get(c);
+                cs.configurationName = state.names[cs.configurationValue];
+                cs.interfaces.forEach(function (iface) {
+                  var is = own.get(iface);
+                  is.alternates.forEach(function (alt) {
+                    var as = own.get(alt), key = cs.configurationValue + ':' + is.interfaceNumber + ':' + as.alternateSetting;
+                    if (as.interfaceName == null && ifNames[key] !== undefined) as.interfaceName = ifNames[key];
+                  });
+                });
+              });
             });
           }
           async close() {
@@ -1138,7 +1261,11 @@ enum PageDevicesScript {
           }
           async controlTransferOut(setup, data) {
             var s = me(this), message = request(s, setup);
-            if (data !== undefined) message.data = encode(payload(data));
+            if (data !== undefined) {
+              var bytes = payload(data);
+              if (bytes.length > 0xFFFF) throw problem('DataError', 'The data buffer exceeded supported maximum size of 65535 bytes.');
+              message.data = encode(bytes);
+            }
             return went(await send('usb.control', message));
           }
           async transferIn(number, length) {
@@ -1152,20 +1279,23 @@ enum PageDevicesScript {
             return went(await send('usb.transfer', { id: s.id, endpoint: address, data: encode(payload(data)) }));
           }
           async isochronousTransferIn(number, packetLengths) {
-            var s = me(this), address = endpoint(s, 'in', whole(number, 255, 'endpointNumber')), sizes = lengths(packetLengths), at = 0;
+            var s = me(this), ep = findEndpoint(s, 'in', whole(number, 255, 'endpointNumber')), sizes = lengths(packetLengths), at = 0;
+            if (ep.type !== 'isochronous') throw problem('SecurityError', 'The transfer was not allowed.');
             if (!sizes.each.length) return new USBIsochronousInTransferResult([], new DataView(new ArrayBuffer(0)));
-            var reply = await send('usb.isochronous', { id: s.id, endpoint: address, lengths: sizes.each }), bytes = decode(reply[1]);
+            var reply = await send('usb.isochronous', { id: s.id, endpoint: ep.address, lengths: sizes.each }), bytes = decode(reply[1]);
             return new USBIsochronousInTransferResult(reply[2].map(function (p, i) {
-              var data = new DataView(bytes.buffer, bytes.byteOffset + at, p[1]);
+              var len = Math.min(p[1], sizes.each[i], Math.max(0, bytes.byteLength - at));
+              var data = new DataView(bytes.buffer, bytes.byteOffset + at, len);
               at += sizes.each[i];
               return new USBIsochronousInTransferPacket(p[0], data);
             }), new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength));
           }
           async isochronousTransferOut(number, data, packetLengths) {
-            var s = me(this), address = endpoint(s, 'out', whole(number, 255, 'endpointNumber')), bytes = payload(data), sizes = lengths(packetLengths);
+            var s = me(this), ep = findEndpoint(s, 'out', whole(number, 255, 'endpointNumber')), bytes = payload(data), sizes = lengths(packetLengths);
+            if (ep.type !== 'isochronous') throw problem('SecurityError', 'The transfer was not allowed.');
             if (sizes.total !== bytes.length) throw problem('DataError', 'The data buffer size must match the total packet length.');
             if (!sizes.each.length) return new USBIsochronousOutTransferResult([]);
-            var reply = await send('usb.isochronous', { id: s.id, endpoint: address, lengths: sizes.each, data: encode(bytes) });
+            var reply = await send('usb.isochronous', { id: s.id, endpoint: ep.address, lengths: sizes.each, data: encode(bytes) });
             return new USBIsochronousOutTransferResult(reply[2].map(function (p) { return new USBIsochronousOutTransferPacket(p[0], p[1]); }));
           }
           async reset() {
@@ -1181,7 +1311,7 @@ enum PageDevicesScript {
 
         var serial = new Serial(key), hid = new HID(key), usb = new USB(key);
         return {
-          serial: serial, hid: hid, usb: usb,
+          serial: serial, hid: hid, usb: usb, returned: kit.returned,
           classes: {
             Serial: Serial, SerialPort: SerialPort, HID: HID, HIDDevice: HIDDevice, HIDConnectionEvent: HIDConnectionEvent, HIDInputReportEvent: HIDInputReportEvent,
             USB: USB, USBDevice: USBDevice, USBConfiguration: USBConfiguration, USBInterface: USBInterface, USBAlternateInterface: USBAlternateInterface,

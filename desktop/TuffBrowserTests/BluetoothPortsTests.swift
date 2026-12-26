@@ -26,10 +26,12 @@ final class BluetoothPortsTests: XCTestCase {
             asked.append(request)
             return request.options(from: DeviceRegistry.shared.attached(.serial)).first { $0[0].bluetooth != nil } ?? []
         }
+        PageDevices.shared.isUserAskingOverride = { _ in true }
     }
 
     override func tearDown() async throws {
         PageDevices.shared.choose = choose
+        PageDevices.shared.isUserAskingOverride = nil
         DevicePermissions.shared.forgetIncognito()
         printer.isPaired = false
     }
@@ -49,7 +51,6 @@ final class BluetoothPortsTests: XCTestCase {
 
     private func run(_ view: WKWebView, _ script: String) async throws -> String {
         let start = """
-        Object.defineProperty(navigator, 'userActivation', { value: { isActive: true }, configurable: true });
         const tried = async f => { try { return await f(); } catch (e) { return e.name + ':' + e.message; } };
         const pick = () => navigator.serial.requestPort({ filters: [{ bluetoothServiceClassId: 0x1101 }] });
         const say = async (p, s) => { const w = p.writable.getWriter(); await w.write(new TextEncoder().encode(s)); await w.close(); };

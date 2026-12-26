@@ -45,7 +45,32 @@ final class PageDevicesTests: XCTestCase {
 
     func testSecurityKeysAndBlockedReports() {
         let fido = Data([0x06, 0xD0, 0xF1, 0x09, 0x01, 0xA1, 0x01, 0x09, 0x20, 0x75, 0x08, 0x95, 0x40, 0x81, 0x02, 0xC0])
-        XCTAssertTrue(HIDAccess(vendorID: 1, productID: 1, collections: HIDReportDescriptor.parse(fido)).collections.isEmpty)
+        XCTAssertEqual(HIDAccess(vendorID: 1, productID: 1, collections: HIDReportDescriptor.parse(fido)).collections.isEmpty, true)
+        // A keyboard collection nested inside a vendor top-level collection must still be blocked.
+        let nestedKeyboard = Data([
+            0x06, 0x00, 0xFF, 0x09, 0x01, 0xA1, 0x01, // Vendor top-level collection
+            0x05, 0x01, 0x09, 0x06, 0xA1, 0x02,       // Nested Keyboard collection
+            0x85, 0x01, 0x75, 0x08, 0x95, 0x08, 0x81, 0x02,
+            0xC0,
+            0x06, 0x00, 0xFF, 0x85, 0x05, 0x09, 0x02, 0x75, 0x08, 0x95, 0x10, 0x81, 0x02,
+            0xC0,
+        ])
+        let nestedAccess = HIDAccess(vendorID: 1, productID: 1, collections: HIDReportDescriptor.parse(nestedKeyboard))
+        XCTAssertFalse(nestedAccess.allows(.input, id: 1), "nested keyboard report stays blocked")
+        XCTAssertTrue(nestedAccess.allows(.input, id: 5), "open vendor report stays allowed")
+        XCTAssertEqual(nestedAccess.reportLength(.input, id: 5), 16)
+        XCTAssertTrue(nestedAccess.collections.first?.children.isEmpty == true, "nested keyboard child is pruned")
+
+        // Local usages bind to the Usage Page active when the local item is parsed (HID 1.11 §6.2.2.8).
+        let switchedPage = Data([
+            0x05, 0x01, 0x09, 0x06,       // Usage Page (Generic Desktop), Usage (Keyboard)
+            0x06, 0x00, 0xFF, 0xA1, 0x01, // Switch Usage Page to Vendor before Collection
+            0x85, 0x02, 0x75, 0x08, 0x95, 0x08, 0x81, 0x02,
+            0xC0,
+        ])
+        let switchedAccess = HIDAccess(vendorID: 1, productID: 1, collections: HIDReportDescriptor.parse(switchedPage))
+        XCTAssertTrue(switchedAccess.collections.isEmpty, "switching Usage Page before Collection cannot bypass keyboard block")
+        XCTAssertFalse(switchedAccess.allows(.input, id: 2))
         let channel = HIDReportDescriptor.parse(mixed)
         let jabra = HIDAccess(vendorID: 0x0B0E, productID: 1, collections: channel)
         XCTAssertEqual(jabra.collections.count, 1)
@@ -91,6 +116,7 @@ final class PageDevicesTests: XCTestCase {
         XCTAssertEqual(ids([DeviceFilter(usagePage: 0xFF60, usage: 0x61)]), [[1], [3]])
         XCTAssertEqual(ids([DeviceFilter(vendorID: 0x0483, productID: 0x5740)]), [[1, 2]])
         XCTAssertEqual(ids([], without: [DeviceFilter(vendorID: 7)]), [[1, 2]])
+        XCTAssertEqual(ids([], without: [DeviceFilter(usagePage: 0xFF00)]), [[3]], "excluding one interface excludes the whole physical HID device")
         XCTAssertEqual(ids([DeviceFilter(usagePage: 1, usage: 6)]), [], "a keyboard can't be asked for")
         XCTAssertFalse(DeviceFilter(["service": "x"]).matches(device(4)))
     }
@@ -417,19 +443,26 @@ final class PageDevicesTests: XCTestCase {
         let choose = PageDevices.shared.choose
         defer { DeviceRegistry.shared.removeStandIn(port.id); PageDevices.shared.choose = choose; hardware.stop() }
         let view = await page()
-        // Tuff's own calls into the page count as a user's action, so what a page may do by
-        // itself is checked by taking that away.
-        let refused = try await run(view, """
+        defer { PageDevices.shared.isUserAskingOverride = nil }
+        let badFilters = try await run(view, """
         const out = [];
         for (const f of [() => navigator.serial.requestPort({ filters: [{ usbProductId: 1 }] }), () => navigator.serial.requestPort({ filters: [{}] }), () => navigator.hid.requestDevice(), () => new SerialPort()])
           try { await f(); out.push('fine'); } catch (e) { out.push(e.name); }
-        Object.defineProperty(navigator, 'userActivation', { value: { isActive: false }, configurable: true });
-        for (const f of [() => navigator.serial.requestPort(), () => navigator.hid.requestDevice({ filters: [] })])
-          try { await f(); out.push('fine'); } catch (e) { out.push(e.name); }
-        Object.defineProperty(navigator, 'userActivation', { value: { isActive: true }, configurable: true });
         return out.join();
         """)
-        XCTAssertEqual(refused, "TypeError,TypeError,TypeError,TypeError,SecurityError,SecurityError")
+        PageDevices.shared.isUserAskingOverride = { _ in false }
+        // Spoofing `navigator.userActivation` or sending `active: true` directly must still be refused.
+        let noGesture = try await run(view, """
+        const out = [];
+        Object.defineProperty(navigator, 'userActivation', { value: { isActive: true }, configurable: true });
+        for (const f of [() => navigator.serial.requestPort(), () => navigator.hid.requestDevice({ filters: [] })])
+          try { await f(); out.push('fine'); } catch (e) { out.push(e.name); }
+        const raw = await webkit.messageHandlers.tuffDevices.postMessage({ op: 'serial.request', ctx: 'spoof', active: true, filters: [] });
+        out.push(raw.error ? raw.error[0] : 'fine');
+        return out.join();
+        """)
+        XCTAssertEqual(badFilters + "," + noGesture, "TypeError,TypeError,TypeError,TypeError,SecurityError,SecurityError,SecurityError")
+        PageDevices.shared.isUserAskingOverride = { _ in true }
 
         PageDevices.shared.choose = { _, _ in [] }
         let none = try await run(view, "const d = await navigator.hid.requestDevice({ filters: [] }); return d.length + await navigator.serial.requestPort().catch(e => e.name + ':' + e.message)")
@@ -442,6 +475,72 @@ final class PageDevicesTests: XCTestCase {
         return [before, (await navigator.serial.getPorts())[0] === port].join();
         """)
         XCTAssertEqual(picked, "0,true")
+    }
+
+    @MainActor
+    func testSerialEdgeCasesAndDualPortIsolation() async throws {
+        // Dual-port USB serial chip: granting port A must not grant or revoke port B.
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("dual-port-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: file) }
+        let perms = DevicePermissions(file: file)
+        let site = DevicePermissions.Site(origin: "https://a.example", profileID: nil, incognito: false)
+        var portA = device(10, .serial, physical: 99, serial: "DUAL1", path: "/dev/cu.usbmodem101")
+        portA.portID = "if0"
+        var portB = device(11, .serial, physical: 99, serial: "DUAL1", path: "/dev/cu.usbmodem103")
+        portB.portID = "if2"
+        perms.grant(site, portA)
+        XCTAssertTrue(perms.allows(site, portA))
+        XCTAssertFalse(perms.allows(site, portB), "granting one port of a dual-UART chip must not grant the other")
+
+        // Same for a serial-number-less dual-port adapter (passing grant).
+        let namelessA = device(12, .serial, physical: 100, serial: nil, path: "/dev/cu.a")
+        let namelessB = device(13, .serial, physical: 100, serial: nil, path: "/dev/cu.b")
+        perms.grant(site, namelessA)
+        XCTAssertTrue(perms.allows(site, namelessA))
+        XCTAssertFalse(perms.allows(site, namelessB))
+
+        // BYOB reader, locked-stream close preservation, immediate close->reopen, and forget->reopen.
+        let hardware = try Hardware()
+        let port = attach(hardware, id: 9012)
+        defer { DeviceRegistry.shared.removeStandIn(port.id); hardware.stop() }
+        let view = await page()
+        let choose = PageDevices.shared.choose
+        PageDevices.shared.isUserAskingOverride = { _ in true }
+        PageDevices.shared.choose = { request, _ in request.options(from: DeviceRegistry.shared.attached(request.kind)).first { $0[0].id == 9012 } ?? [] }
+        defer { PageDevices.shared.choose = choose; PageDevices.shared.isUserAskingOverride = nil }
+
+        let result = try await run(view, """
+        const out = [], dec = new TextDecoder();
+        let port = (await navigator.serial.getPorts())[0];
+        await port.open({ baudRate: 115200 });
+        // Immediate close -> reopen must not race with TIOCEXCL.
+        await port.close();
+        await port.open({ baudRate: 9600 });
+        // Locking writable and calling close() must not discard readable's buffered data.
+        const w = port.writable.getWriter();
+        await w.write(new TextEncoder().encode('keep\\n'));
+        const r = port.readable;
+        try { await port.close(); out.push('closed'); } catch (e) { out.push(e.name); }
+        w.releaseLock();
+        // BYOB reader receives the still-intact data.
+        const byob = r.getReader({ mode: 'byob' });
+        let text = '';
+        while (!text.endsWith('\\n')) {
+          const { value } = await byob.read(new Uint8Array(8));
+          text += dec.decode(value);
+        }
+        out.push(text.trim());
+        await byob.cancel(); byob.releaseLock();
+        // Forget while open, then re-request and re-open without reloading the page.
+        await port.forget();
+        port = await navigator.serial.requestPort();
+        await port.open({ baudRate: 115200 });
+        await port.close();
+        out.push('reopened');
+        return out.join('|');
+        """)
+        XCTAssertEqual(result, "TypeError|re:keep|reopened")
+        XCTAssertFalse(PageDevices.isConnected(view))
     }
 
     @MainActor
@@ -609,13 +708,15 @@ final class PageDevicesTests: XCTestCase {
             "AbortError:The transfer was cancelled.", "false", "false",
         ].joined(separator: "|"))
 
-        // Taken back in Settings: ends as if unplugged. Leaving the page lets the device go.
+        // Taken back in Settings: ends as if unplugged; re-granting in the same page opens cleanly.
         _ = try await run(view, fastboot + "await open(); window.reading = phone.transferIn(1, 64).catch(fail); return ''")
         let mine = DevicePermissions.Site(origin: "https://devices.example", profileID: nil, incognito: true)
         DevicePermissions.shared.revoke(mine, device)
         let revoked = try await run(view, "return await reading")
         XCTAssertEqual(revoked, "NotFoundError:The device was disconnected.")
         DevicePermissions.shared.grant(mine, device)
+        let reopened = try await run(view, fastboot + "const prev = phone; await open(); const ok = (phone !== prev) + ':' + await ask('getvar:product'); await phone.close(); return ok;")
+        XCTAssertEqual(reopened, "true:OKAYpretend")
         let next = await page()
         _ = try await run(next, fastboot + "await open(); return ''")
         XCTAssertTrue(phone.isInUse)
@@ -660,12 +761,15 @@ final class PageDevicesTests: XCTestCase {
         out.push(came.packets.map(p => p.status + [...new Uint8Array(p.data.buffer, p.data.byteOffset, p.data.byteLength)]).join(' '), came instanceof USBIsochronousInTransferResult);
         out.push((await phone.isochronousTransferOut(6, new Uint8Array(6), [2, 4])).packets.map(p => p.status + p.bytesWritten).join(' '));
         out.push(await phone.isochronousTransferOut(6, new Uint8Array(6), [2]).catch(fail), await phone.transferIn(5, 8).catch(fail), await phone.isochronousTransferIn(1, [8]).catch(fail));
+        out.push(await phone.isochronousTransferIn(1, []).catch(fail));
+        out.push(await phone.controlTransferOut({ requestType: 'vendor', recipient: 'device', request: 0x51, value: 0, index: 0 }, new Uint8Array(65536)).catch(fail));
         await phone.close();
         return out.join('|');
         """)
         XCTAssertEqual(went, [
             "Everything", "7", "ok1,1,1 ok2,2", "true", "ok2 stall0", "DataError:The data buffer size must match the total packet length.",
             "SecurityError:The transfer was not allowed.", "SecurityError:The transfer was not allowed.",
+            "SecurityError:The transfer was not allowed.", "DataError:The data buffer exceeded supported maximum size of 65535 bytes.",
         ].joined(separator: "|"))
     }
 
@@ -881,10 +985,14 @@ final class PageDevicesTests: XCTestCase {
         out.push(await say('control', control), await say('control', { ...control, request: 0x51 }));
         out.push(await say('control', { ...control, request: 0x51, recipient: 'interface', index: 1 }), await say('control', { ...control, request: 0x51, recipient: 'endpoint', index: 0x83 }));
         out.push(await say('claim', { id, interface: 0 }), await say('transfer', { id, endpoint: 0x81, length: 1 << 26 }), await say('configure', { id, value: 7 }));
+        // Negative control length must not trap; standard SET_INTERFACE and ENDPOINT_HALT must be refused.
+        out.push(await say('control', { ...control, request: 0x51, length: -1 }));
+        out.push(await say('control', { ...control, recipient: 'interface', request: 11, value: 0, index: 0 }));
+        out.push(await say('control', { ...control, recipient: 'endpoint', request: 1, value: 0, index: 0x81 }));
         out.push(await say('open', { id: id + 1 }));
         return out.join();
         """)
-        XCTAssertEqual(refused, "InvalidStateError,fine,SecurityError,SecurityError,SecurityError,SecurityError,SecurityError,fine,SecurityError,SecurityError,fine,SecurityError,NetworkError,TypeError")
+        XCTAssertEqual(refused, "InvalidStateError,fine,SecurityError,SecurityError,SecurityError,SecurityError,SecurityError,fine,SecurityError,SecurityError,fine,SecurityError,NetworkError,SecurityError,SecurityError,SecurityError,TypeError")
         PageDevices.pageGone(view)
     }
 

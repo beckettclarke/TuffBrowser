@@ -88,6 +88,8 @@ final class PageDevices {
     }
 
     private var contexts: [ObjectIdentifier: [String: Context]] = [:]
+    /// USB connections currently driving a `reset()`, so `returned(_:as:)` knows not to close them.
+    private var resettingUSB: Set<ObjectIdentifier> = []
     nonisolated(unsafe) private static var lastNumber = 0
 
     private init() {
@@ -175,11 +177,11 @@ final class PageDevices {
                 return reply(nil, Problem(name: "SecurityError", message: "Access to the feature \"\(feature)\" is disallowed by permissions policy."))
             }
             if let kind = DeviceKind(rawValue: feature) {
-                perform(op, words[1], kind, body, in: context, webView: webView, reply: reply)
+                perform(op, words[1], kind, body, frame: message.frameInfo, in: context, webView: webView, reply: reply)
             } else if feature == "midi" {
                 performMIDI(words[1], body, in: context, webView: webView, reply: reply)
             } else if words[1] == "request" {
-                requestBluetooth(body, in: context, webView: webView, reply: reply)
+                requestBluetooth(body, frame: message.frameInfo, in: context, webView: webView, reply: reply)
             } else {
                 context.bluetooth.perform(words[1], body, site: context.site, reply: onMain(context, reply))
             }
@@ -207,7 +209,7 @@ final class PageDevices {
     }
 
     private func perform(
-        _ op: String, _ what: String, _ kind: DeviceKind, _ body: [String: Any], in context: Context, webView: WKWebView, reply: @escaping Reply
+        _ op: String, _ what: String, _ kind: DeviceKind, _ body: [String: Any], frame: WKFrameInfo, in context: Context, webView: WKWebView, reply: @escaping Reply
     ) {
         switch what {
         case "list":
@@ -221,12 +223,19 @@ final class PageDevices {
             context.watching[kind] = reply
             tell(context, kind)
         case "request":
-            request(kind, body, in: context, webView: webView, reply: reply)
+            request(kind, body, frame: frame, in: context, webView: webView, reply: reply)
         default:
             guard let number = body["id"] as? Int, let device = context.devices[number], device.kind == kind else { return reply(nil, .badRequest) }
             if what == "forget" {
+                let closingSerial = kind == .serial ? context.serial.removeValue(forKey: number) : nil
                 permissions.revoke(context.site, device)
-                return reply(nil, nil)
+                if let closingSerial {
+                    let answer = onMain(context, reply)
+                    closingSerial.close { answer(nil, nil) }
+                } else {
+                    reply(nil, nil)
+                }
+                return
             }
             switch kind {
             case .serial: performSerial(op, body, number: number, device: device, in: context, reply: reply)
@@ -267,26 +276,38 @@ final class PageDevices {
 
     // MARK: Asking
 
+    /// Override for tests that run in a plain `WKWebView` without real input events.
+    var isUserAskingOverride: ((WKWebView) -> Bool)?
+
     /// Sites can only ask in answer to a click or a key. They get the 5 seconds Chrome gives them:
     /// WebKit's own window is shorter, and Momentum's updater waits and loads code between the
-    /// click and the question. The page's word (`active`) covers clicks that aren't mouse events,
-    /// such as VoiceOver's.
-    private static func isUserAsking(_ body: [String: Any], in webView: WKWebView) -> Bool {
-        if body["active"] as? Bool == true { return true }
-        guard let last = (webView as? TuffWebView)?.lastUserInteractionAt else { return false }
-        return ProcessInfo.processInfo.systemUptime - last < 5
+    /// click and the question. When no recent mouse/key event was recorded (e.g. VoiceOver), check
+    /// `navigator.userActivation.isActive` in Tuff's isolated `WebEngine.scriptWorld` so page JS
+    /// cannot spoof it.
+    private func isUserAsking(in frame: WKFrameInfo, of webView: WKWebView) async -> Bool {
+        if let override = isUserAskingOverride { return override(webView) }
+        if let last = (webView as? TuffWebView)?.lastUserInteractionAt, last > 0,
+           ProcessInfo.processInfo.systemUptime - last < 5 {
+            return true
+        }
+        let active = try? await webView.callAsyncJavaScript(
+            "return Boolean(navigator.userActivation && navigator.userActivation.isActive);",
+            arguments: [:], in: frame, contentWorld: WebEngine.scriptWorld
+        ) as? Bool
+        return active == true
     }
 
     private static let notAsked = Problem(name: "SecurityError", message: "Must be handling a user gesture to show a permission request.")
 
-    private func request(_ kind: DeviceKind, _ body: [String: Any], in context: Context, webView: WKWebView, reply: @escaping Reply) {
-        guard Self.isUserAsking(body, in: webView) else { return reply(nil, Self.notAsked) }
+    private func request(_ kind: DeviceKind, _ body: [String: Any], frame: WKFrameInfo, in context: Context, webView: WKWebView, reply: @escaping Reply) {
         func filters(_ key: String) -> [DeviceFilter] { (body[key] as? [[String: Any]] ?? []).map(DeviceFilter.init) }
         let request = DeviceChooser.Request(
             kind: kind, site: context.site, filters: filters("filters"), exclusions: filters("exclusionFilters"),
             services: Set(body["services"] as? [String] ?? [])
         )
         Task { @MainActor in
+            guard await isUserAsking(in: frame, of: webView) else { return reply(nil, Self.notAsked) }
+            guard !context.gone else { return reply(nil, .lost) }
             let chosen = await choose(request, webView)
             guard !context.gone else { return reply(nil, .lost) }
             for device in chosen { permissions.grant(context.site, device) }
@@ -301,15 +322,16 @@ final class PageDevices {
         }
     }
 
-    private func requestBluetooth(_ body: [String: Any], in context: Context, webView: WKWebView, reply: @escaping Reply) {
-        guard Self.isUserAsking(body, in: webView) else { return reply(nil, Self.notAsked) }
-        // The script found something wrong with them, and says what once it knows it may ask.
-        guard let options = body["options"] as? [String: Any] else { return reply(nil, nil) }
-        guard let search = BluetoothSearch(options) else { return reply(nil, .badRequest) }
-        guard !search.isBlocked else {
-            return reply(nil, Problem(name: "SecurityError", message: "requestDevice() called with a filter containing a blocklisted UUID or manufacturer data. https://goo.gl/4NeimX"))
-        }
+    private func requestBluetooth(_ body: [String: Any], frame: WKFrameInfo, in context: Context, webView: WKWebView, reply: @escaping Reply) {
         Task { @MainActor in
+            guard await isUserAsking(in: frame, of: webView) else { return reply(nil, Self.notAsked) }
+            guard !context.gone else { return reply(nil, .lost) }
+            // The script found something wrong with them, and says what once it knows it may ask.
+            guard let options = body["options"] as? [String: Any] else { return reply(nil, nil) }
+            guard let search = BluetoothSearch(options) else { return reply(nil, .badRequest) }
+            guard !search.isBlocked else {
+                return reply(nil, Problem(name: "SecurityError", message: "requestDevice() called with a filter containing a blocklisted UUID or manufacturer data. https://goo.gl/4NeimX"))
+            }
             let chosen = await PageBluetooth.choose(search, context.site, webView)
             guard !context.gone else { return reply(nil, .lost) }
             guard let chosen else { return reply(nil, Problem(name: "NotFoundError", message: "User cancelled the requestDevice() chooser.")) }
@@ -411,6 +433,10 @@ final class PageDevices {
 
     private func openSerial(_ body: [String: Any], number: Int, device: AttachedDevice, in context: Context, reply: @escaping Reply) {
         let failed = Problem(name: "NetworkError", message: "Failed to open serial port.")
+        if let existing = context.serial[number], !existing.isAlive {
+            context.serial[number] = nil
+            existing.close {}
+        }
         guard permissions.allows(context.site, device), registry.device(device.id, kind: .serial) != nil,
               context.serial[number] == nil, context.opening.insert(number).inserted,
               let baudRate = body["baudRate"] as? Int, baudRate > 0 else { return reply(nil, failed) }
@@ -419,12 +445,12 @@ final class PageDevices {
             parity: (body["parity"] as? String).flatMap(SerialConnection.Options.Parity.init) ?? .none,
             hardwareFlow: body["hardwareFlow"] as? Bool ?? false
         )
-        let opened: (Result<SerialConnection, SerialConnection.Failure>) -> Void = { [permissions] result in
+        let opened: (Result<SerialConnection, SerialConnection.Failure>) -> Void = { [registry, permissions] result in
             MainActor.assumeIsolated {
                 context.opening.remove(number)
                 guard case .success(let connection) = result else { return reply(nil, failed) }
-                // The page left, or the user took the device back, while it opened.
-                guard !context.gone, permissions.allows(context.site, device) else {
+                // The page left, the device unplugged, or the user took it back while it opened.
+                guard !context.gone, permissions.allows(context.site, device), registry.device(device.id, kind: .serial) != nil else {
                     connection.close {}
                     return reply(nil, failed)
                 }
@@ -474,12 +500,12 @@ final class PageDevices {
         let failed = Problem(name: "NotAllowedError", message: "Failed to open the device.")
         guard permissions.allows(context.site, device), let access = device.access, registry.device(device.id, kind: .hid) != nil,
               context.hid[number] == nil, context.opening.insert(number).inserted else { return reply(nil, failed) }
-        HIDConnection.open(id: device.id, access: access) { [weak self, permissions] result in
+        HIDConnection.open(id: device.id, access: access) { [weak self, registry, permissions] result in
             MainActor.assumeIsolated {
                 context.opening.remove(number)
                 switch result {
                 case .success(let connection):
-                    guard !context.gone, permissions.allows(context.site, device) else {
+                    guard !context.gone, permissions.allows(context.site, device), registry.device(device.id, kind: .hid) != nil else {
                         connection.close()
                         return reply(nil, failed)
                     }
@@ -541,9 +567,12 @@ final class PageDevices {
         case "reset": resetUSB(connection, number: number, device: device, in: context, reply: reply)
         case "control":
             guard let kind = (body["type"] as? String).flatMap(USBSetup.Kind.init), let recipient = (body["recipient"] as? String).flatMap(USBSetup.Recipient.init),
-                  let request = body["request"] as? Int, let value = body["value"] as? Int, let index = body["index"] as? Int else { return reply(nil, .badRequest) }
+                  let request = body["request"] as? Int, (0...0xFF).contains(request),
+                  let value = body["value"] as? Int, (0...0xFFFF).contains(value),
+                  let index = body["index"] as? Int, (0...0xFFFF).contains(index) else { return reply(nil, .badRequest) }
+            if let length, !(0...0xFFFF).contains(length) { return reply(nil, .notAllowed) }
             let setup = USBSetup(
-                kind: kind, recipient: recipient, request: UInt8(clamping: request), value: UInt16(clamping: value), index: UInt16(clamping: index)
+                kind: kind, recipient: recipient, request: UInt8(request), value: UInt16(value), index: UInt16(index)
             )
             connection.control(setup, data: data, length: length, reply: finish(incoming: length != nil))
         case "close":
@@ -569,7 +598,7 @@ final class PageDevices {
                     }
                     context.usb[number] = opened.connection
                     PageDevices.shared.keepWorkerAwake(context)
-                    reply(["active": opened.active ?? 0, "names": opened.names] as [String: Any], nil)
+                    reply(["active": opened.active ?? 0, "names": opened.names, "interfaceNames": opened.interfaceNames] as [String: Any], nil)
                 case .failure(let problem): reply(nil, problem)
                 }
             }
@@ -581,13 +610,37 @@ final class PageDevices {
     private func resetUSB(_ connection: USBConnection, number: Int, device: AttachedDevice, in context: Context, reply: @escaping Reply) {
         let answer = onMain(context, reply)
         let failed = Problem.failed("Unable to reset the device.")
-        registry.expectReturn(of: device) { returned in
-            guard let returned else { return answer(nil, failed) }
-            connection.resume(on: returned.hardware) { answer(nil, $0) }
+        let connID = ObjectIdentifier(connection)
+        resettingUSB.insert(connID)
+        var resetStarted = false
+        let token = registry.expectReturn(of: device) { [weak self] returned in
+            self?.resettingUSB.remove(connID)
+            guard let returned else {
+                // If `USBDeviceReEnumerate` already closed the old handle, drop the dead connection.
+                if resetStarted, context.usb[number] === connection {
+                    context.usb[number] = nil
+                    connection.deviceGone()
+                }
+                return answer(nil, failed)
+            }
+            connection.resume(on: returned.hardware) { problem in
+                DispatchQueue.main.async {
+                    MainActor.assumeIsolated {
+                        if problem != nil, context.usb[number] === connection {
+                            context.usb[number] = nil
+                        }
+                        context.gone ? reply(nil, .lost) : reply(nil, problem)
+                    }
+                }
+            }
         }
         connection.reset { [registry] started in
-            guard !started else { return }
-            DispatchQueue.main.async { registry.stopExpecting(device) }
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    resetStarted = started
+                    if !started { registry.stopExpecting(device, token: token) }
+                }
+            }
         }
     }
 
@@ -597,6 +650,11 @@ final class PageDevices {
             guard let number = context.numbers.removeValue(forKey: old.id) else { continue }
             context.numbers[new.id] = number
             context.devices[number] = new
+            // Other contexts that had the pre-reset device open keep a dead handle unless closed.
+            if let other = context.usb[number], !resettingUSB.contains(ObjectIdentifier(other)) {
+                context.usb[number] = nil
+                other.deviceGone()
+            }
         }
     }
 
@@ -622,6 +680,8 @@ final class PageDevices {
             let allowed = permissions.allows(context.site, device)
             let number = context.numbers[device.id]
             if !attached, let number {
+                // Keep serial in map until closed so already-buffered final bytes (e.g. Bluetooth hangup)
+                // can still be drained; `isConnected` checks `isAlive`.
                 context.serial[number]?.deviceGone()
                 context.hid.removeValue(forKey: number)?.close()
                 context.usb.removeValue(forKey: number)?.deviceGone()
@@ -632,8 +692,11 @@ final class PageDevices {
             }
         }
         // Once for the whole device: a keyboard's interfaces go one by one, and each page
-        // should hear about all of them.
-        if !attached, !registry.attached(device.kind).contains(where: { $0.physicalID == device.physicalID }) {
+        // should hear about all of them. Serial ports track their own IDs.
+        let stillThere = device.kind == .serial
+            ? registry.attached(.serial).contains { $0.id == device.id }
+            : registry.attached(device.kind).contains { $0.physicalID == device.physicalID }
+        if !attached, !stillThere {
             DispatchQueue.main.async { self.permissions.deviceGone(device) }
         }
         DeviceChooser.shared.refresh()
@@ -693,23 +756,16 @@ final class PageDevices {
         context.watching = [:]
     }
 
-    /// Closes what a page has open of devices it may no longer use.
+    /// Closes what a page has open of devices it may no longer use, and forgets their context IDs
+    /// so re-granting the same device produces a fresh, unwedged handle in JS.
     private func closeRevoked() {
         for context in contexts.values.flatMap(\.values) {
-            for (number, connection) in context.serial {
+            for (deviceID, number) in context.numbers {
                 guard let device = context.devices[number], !permissions.allows(context.site, device) else { continue }
-                // Kept until the page closes it, so its reads and writes end as if unplugged.
-                connection.deviceGone()
-            }
-            for (number, connection) in context.hid {
-                guard let device = context.devices[number], !permissions.allows(context.site, device) else { continue }
-                context.hid[number] = nil
-                connection.close()
-            }
-            for (number, connection) in context.usb {
-                guard let device = context.devices[number], !permissions.allows(context.site, device) else { continue }
-                context.usb[number] = nil
-                connection.deviceGone()
+                context.numbers[deviceID] = nil
+                context.serial.removeValue(forKey: number)?.deviceGone(dropBuffered: true)
+                context.hid.removeValue(forKey: number)?.close()
+                context.usb.removeValue(forKey: number)?.deviceGone()
             }
         }
     }
@@ -718,7 +774,7 @@ final class PageDevices {
     nonisolated static func isConnected(_ webView: WKWebView) -> Bool {
         MainActor.assumeIsolated {
             shared.contexts[ObjectIdentifier(webView)]?.values.contains {
-                !$0.serial.isEmpty || !$0.hid.isEmpty || !$0.usb.isEmpty || ($0.allowed["bluetooth"] == true && $0.bluetooth.isConnected)
+                $0.serial.values.contains(where: \.isAlive) || !$0.hid.isEmpty || !$0.usb.isEmpty || ($0.allowed["bluetooth"] == true && $0.bluetooth.isConnected)
             } ?? false
         }
     }

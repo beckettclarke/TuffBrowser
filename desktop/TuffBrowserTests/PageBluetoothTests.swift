@@ -22,10 +22,12 @@ final class PageBluetoothTests: XCTestCase {
             radio.scan(for: search.servicesToFind) { _ = search.add($0) }
             return search.found.first { !$0.names.isEmpty }
         }
+        PageDevices.shared.isUserAskingOverride = { _ in true }
     }
 
     override func tearDown() async throws {
         PageBluetooth.choose = choose
+        PageDevices.shared.isUserAskingOverride = nil
         BluetoothGrants.shared.remove { _ in true }
     }
 
@@ -47,9 +49,7 @@ final class PageBluetoothTests: XCTestCase {
         return result as? String ?? "\(String(describing: result))"
     }
 
-    /// WebKit only counts Tuff's own call into the page as a click for a moment.
     private let start = """
-    Object.defineProperty(navigator, 'userActivation', { value: { isActive: true }, configurable: true });
     const out = [], tried = async f => { try { return await f(); } catch (e) { return e.name + ':' + e.message; } };
     const hex = v => Array.from(new Uint8Array(v.buffer, v.byteOffset, v.byteLength)).join('.');
     const echo = '6e400001-b5a3-f393-e0a9-e50e24dcca9e', echoIn = '6e400002-b5a3-f393-e0a9-e50e24dcca9e', echoOut = '6e400003-b5a3-f393-e0a9-e50e24dcca9e';
@@ -100,11 +100,15 @@ final class PageBluetoothTests: XCTestCase {
           { filters: [{ manufacturerData: [{ companyIdentifier: 1, mask: new Uint8Array(1) }] }] }, { filters: [{ services: [0x1812] }] },
           { filters: [{ manufacturerData: [{ companyIdentifier: 0x4c, dataPrefix: new Uint8Array([2, 21]) }] }] }])
           out.push((await ask(o)).split(' It must')[0]);
-        Object.defineProperty(navigator, 'userActivation', { value: { isActive: false }, configurable: true });
-        out.push(await ask({}));
         return out.join('\\n');
         """)
-        XCTAssertEqual(checked, """
+        PageDevices.shared.isUserAskingOverride = { _ in false }
+        let noGesture = try await run(view, start + """
+        Object.defineProperty(navigator, 'userActivation', { value: { isActive: true }, configurable: true });
+        return await tried(() => navigator.bluetooth.requestDevice({}));
+        """)
+        PageDevices.shared.isUserAskingOverride = { _ in true }
+        XCTAssertEqual(checked + "\n" + noGesture, """
         TypeError:Either 'filters' should be present or 'acceptAllDevices' should be true, but not both.
         TypeError:Either 'filters' should be present or 'acceptAllDevices' should be true, but not both.
         TypeError:'filters' member must be non-empty to find any devices.
