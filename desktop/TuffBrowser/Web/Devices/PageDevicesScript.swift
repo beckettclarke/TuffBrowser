@@ -18,7 +18,7 @@ import Foundation
 enum PageDevicesScript {
     static let source = """
     (function () {
-      if (!window.isSecureContext || window.top !== window) return;
+      if (!window.isSecureContext) return;
       var handlers = window.webkit && window.webkit.messageHandlers;
       var bridge = handlers && handlers.\(PageDevices.handlerName);
       if (!bridge || 'serial' in navigator || 'hid' in navigator || 'usb' in navigator) return;
@@ -83,6 +83,7 @@ enum PageDevicesScript {
             port.onmessage = function (event) {
               var id = event.data.id;
               contexts.add(event.data.message.ctx);
+              workerContexts.add(event.data.message.ctx);
               bridge.postMessage(event.data.message).then(
                 function (reply) { port.postMessage({ id: id, reply: reply }); },
                 function () { port.postMessage({ id: id, lost: true }); });
@@ -101,7 +102,11 @@ enum PageDevicesScript {
           }
         };
       }
-      var relays = new WeakMap();
+      // A frame can go without its page: Tuff doesn't hear of that by itself.
+      var relays = new WeakMap(), workerContexts = new Set();
+      if (window.top !== window) window.addEventListener('pagehide', function () {
+        workerContexts.forEach(function (ctx) { bridge.postMessage({ op: 'gone', ctx: ctx }).catch(function () {}); });
+      });
       function planWorker(url, options) {
         if (refused) return null;
         var full = new URL(String(url), document.baseURI);
@@ -258,6 +263,7 @@ enum PageDevicesScript {
             }, function () { if (watched[kind] === turn) watched[kind] = null; });
           })();
         }
+        if (scope.document && scope.top !== scope) scope.addEventListener('pagehide', function () { send('gone').catch(function () {}); });
         if (scope.document) scope.addEventListener('pageshow', function (event) {
           // Back from the back/forward cache: Tuff closed everything when the page was left.
           if (!event.persisted) return;

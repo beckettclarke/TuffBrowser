@@ -890,10 +890,7 @@ extension WKWebView {
     /// Every frame of the page, the main one first, cross-origin ones included (WebKit's
     /// private `_frames:`). Nil when that isn't there; then only the main frame can be reached.
     func allFrames(_ completion: @escaping ([WKFrameInfo]?) -> Void) {
-        let selector = NSSelectorFromString("_frames:")
-        typealias Frames = @convention(c) (AnyObject, Selector, @escaping @convention(block) (AnyObject?) -> Void) -> Void
-        guard let method = class_getInstanceMethod(WKWebView.self, selector) else { completion(nil); return }
-        unsafeBitCast(method_getImplementation(method), to: Frames.self)(self, selector) { root in
+        frameTree { root in
             var frames: [WKFrameInfo] = []
             func walk(_ node: AnyObject?) {
                 guard let node else { return }
@@ -903,6 +900,14 @@ extension WKWebView {
             walk(root)
             completion(frames.isEmpty ? nil : frames)
         }
+    }
+
+    /// The page's `_WKFrameTreeNode`, which has `info` and `childFrames`.
+    func frameTree(_ completion: @escaping (AnyObject?) -> Void) {
+        let selector = NSSelectorFromString("_frames:")
+        typealias Frames = @convention(c) (AnyObject, Selector, @escaping @convention(block) (AnyObject?) -> Void) -> Void
+        guard let method = class_getInstanceMethod(WKWebView.self, selector) else { completion(nil); return }
+        unsafeBitCast(method_getImplementation(method), to: Frames.self)(self, selector, completion)
     }
 
     /// Shows the items of a menu WebKit made in Tuff's card (`PageContextMenu`), at `click` (a

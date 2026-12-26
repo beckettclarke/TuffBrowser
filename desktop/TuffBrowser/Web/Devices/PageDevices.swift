@@ -6,7 +6,8 @@ import WebKit
 /// WebKit doesn't have: flashing a Flipper Zero, an ESP32 or an Android phone from a web page,
 /// setting up a keyboard in NuPhyIO or VIA.
 ///
-/// The page's side is `PageDevicesScript`, in main frames of secure pages. This side holds what
+/// The page's side is `PageDevicesScript`, in every frame of secure pages; `FramePolicy` says which
+/// of them may use it, and what they get is the page's, as in Chrome. This side holds what
 /// each page (or worker of a page) has open, and answers one message at a time. The script is in
 /// the page's own world, so nothing it says is trusted beyond what the page could ask for anyway:
 /// the origin comes from WebKit, each message is checked against the devices the user picked for
@@ -42,7 +43,12 @@ final class PageDevices {
     /// One page's or worker's use of the APIs.
     private final class Context {
         weak var webView: WKWebView?
-        let site: DevicePermissions.Site
+        /// Where the frame itself is from.
+        let origin: String
+        /// The site of the page it is in, whose devices it uses. Not known until a kind is allowed.
+        var site: DevicePermissions.Site
+        var allowed: [DeviceKind: Bool] = [:]
+        var deciding: [DeviceKind: [(Bool) -> Void]] = [:]
         /// The page's numbers for devices, so it never sees macOS's own.
         var numbers: [UInt64: Int] = [:]
         var devices: [Int: AttachedDevice] = [:]
@@ -56,8 +62,9 @@ final class PageDevices {
         var watched: Set<DeviceKind> = []
         var gone = false
 
-        init(webView: WKWebView, site: DevicePermissions.Site) {
+        init(webView: WKWebView, origin: String, site: DevicePermissions.Site) {
             self.webView = webView
+            self.origin = origin
             self.site = site
         }
 
@@ -91,7 +98,7 @@ final class PageDevices {
     // MARK: The page's messages
 
     private static let userScript = WKUserScript(
-        source: PageDevicesScript.source, injectionTime: .atDocumentStart, forMainFrameOnly: true, in: .page
+        source: PageDevicesScript.source, injectionTime: .atDocumentStart, forMainFrameOnly: false, in: .page
     )
     private static let handler = Handler()
 
@@ -121,7 +128,7 @@ final class PageDevices {
 
     private func receive(_ message: WKScriptMessage, reply: @escaping Reply) {
         let origin = message.frameInfo.securityOrigin
-        guard message.frameInfo.isMainFrame, Self.isSecure(origin), let webView = message.webView,
+        guard FramePolicy.isSecure(origin), let webView = message.webView,
               let body = message.body as? [String: Any], let op = body["op"] as? String,
               let token = body["ctx"] as? String, token.count <= 64 else { return reply(nil, .badRequest) }
         let view = ObjectIdentifier(webView)
@@ -131,17 +138,35 @@ final class PageDevices {
         }
         let context: Context
         if let known = contexts[view]?[token], known.webView === webView {
+            guard known.origin == origin.webOrigin else { return reply(nil, .badRequest) }
             context = known
         } else {
             guard (contexts[view]?.count ?? 0) < 64 else { return reply(nil, .badRequest) }
-            context = Context(webView: webView, site: Self.site(origin: origin, webView: webView))
+            context = Context(webView: webView, origin: origin.webOrigin, site: Self.site(origin: origin, webView: webView))
             contexts[view, default: [:]][token] = context
         }
-        perform(op, body, in: context, webView: webView, reply: reply)
+        // `serial.open`: which API, and what it wants.
+        let words = op.split(separator: ".").map(String.init)
+        guard words.count == 2, let kind = DeviceKind(rawValue: words[0]) else { return reply(nil, .badRequest) }
+        decide(kind, for: message.frameInfo, in: context, webView: webView) { [self] allowed in
+            guard !context.gone else { return reply(nil, .lost) }
+            guard allowed else {
+                return reply(nil, Problem(name: "SecurityError", message: "Access to the feature \"\(kind.rawValue)\" is disallowed by permissions policy."))
+            }
+            perform(op, words[1], kind, body, in: context, webView: webView, reply: reply)
+        }
     }
 
-    private static func isSecure(_ origin: WKSecurityOrigin) -> Bool {
-        origin.protocol.lowercased() == "https" || ["localhost", "127.0.0.1", "::1", "[::1]"].contains(origin.host.lowercased())
+    /// Whether the frame may use an API: worked out once, the first time it does.
+    private func decide(_ kind: DeviceKind, for frame: WKFrameInfo, in context: Context, webView: WKWebView, then: @escaping (Bool) -> Void) {
+        if let known = context.allowed[kind] { return then(known) }
+        context.deciding[kind, default: []].append(then)
+        guard context.deciding[kind]?.count == 1 else { return }
+        FramePolicy.site(allowing: kind.rawValue, in: frame, of: webView) { page in
+            if let page { context.site = Self.site(origin: page, webView: webView) }
+            context.allowed[kind] = page != nil
+            context.deciding.removeValue(forKey: kind)?.forEach { $0(page != nil) }
+        }
     }
 
     private static func site(origin: WKSecurityOrigin, webView: WKWebView) -> DevicePermissions.Site {
@@ -151,11 +176,10 @@ final class PageDevices {
         return DevicePermissions.Site(origin: SitePermissions.origin(of: origin), profileID: profileID, incognito: incognito)
     }
 
-    private func perform(_ op: String, _ body: [String: Any], in context: Context, webView: WKWebView, reply: @escaping Reply) {
-        // `serial.open`: which API, and what it wants.
-        let words = op.split(separator: ".").map(String.init)
-        guard words.count == 2, let kind = DeviceKind(rawValue: words[0]) else { return reply(nil, .badRequest) }
-        switch words[1] {
+    private func perform(
+        _ op: String, _ what: String, _ kind: DeviceKind, _ body: [String: Any], in context: Context, webView: WKWebView, reply: @escaping Reply
+    ) {
+        switch what {
         case "list":
             reply(registry.attached(kind).filter { permissions.allows(context.site, $0) }.map { describe($0, in: context) }, nil)
         case "watch":
@@ -169,14 +193,14 @@ final class PageDevices {
             request(kind, body, in: context, webView: webView, reply: reply)
         default:
             guard let number = body["id"] as? Int, let device = context.devices[number], device.kind == kind else { return reply(nil, .badRequest) }
-            if words[1] == "forget" {
+            if what == "forget" {
                 permissions.revoke(context.site, device)
                 return reply(nil, nil)
             }
             switch kind {
             case .serial: performSerial(op, body, number: number, device: device, in: context, reply: reply)
             case .hid: performHID(op, body, number: number, device: device, in: context, reply: reply)
-            case .usb: performUSB(words[1], body, number: number, device: device, in: context, reply: reply)
+            case .usb: performUSB(what, body, number: number, device: device, in: context, reply: reply)
             }
         }
     }

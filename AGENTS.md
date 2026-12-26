@@ -478,11 +478,14 @@ Examples:
 
 ## Web Serial, WebHID and WebUSB
 
-- `Web/Devices/`: `navigator.serial`, `navigator.hid` and `navigator.usb` for main frames of secure pages (Flipper Zero and ESP32 flashers,
+- `Web/Devices/`: `navigator.serial`, `navigator.hid` and `navigator.usb` for secure pages (Flipper Zero and ESP32 flashers,
   NuPhyIO, VIA, Android flashers); WebKit has none of them. `PageDevicesScript` is the page's side, `PageDevices` answers it, `DeviceRegistry` lists what is plugged in (IOKit),
   `SerialConnection` / `HIDConnection` / `USBConnection` are the open devices. Costs a page 0.26 ms: the classes are made on first use.
 - **Nothing is pushed at the page.** It asks for the next bytes, reports or plugging in, and Tuff answers when there are some, so a full
   buffer holds the device back and no bytes are dropped.
+- **Frames** (`FramePolicy`): every frame has the objects, as in Chrome, and Tuff decides at first use by the rules of Permissions Policy: a frame of the page's
+  own site may, another site's needs `allow="usb"`, and a `Permissions-Policy` header can turn one off. Devices are the page's site's, whichever frame asks. A frame
+  from another site inside a shadow root is refused even with `allow` (`window[i]` leaves those out, so its iframe can't be told).
 - **Workers:** Momentum's updater opens its port in one, where WebKit runs no user scripts. Once a page has used one of the APIs, `Worker` is
   replaced: its own site's worker scripts start from a blob that sets the APIs up first and talks through the page (`tuffWorker`).
 - Error names and wording are Chrome's, because sites compare them ("The port is already open."). So are the 5 seconds a site has to ask after a click.

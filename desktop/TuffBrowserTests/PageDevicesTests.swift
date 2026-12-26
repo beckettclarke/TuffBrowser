@@ -1,3 +1,4 @@
+import Network
 import WebKit
 import XCTest
 @testable import Tuff
@@ -185,12 +186,18 @@ final class PageDevicesTests: XCTestCase {
         var done: (() -> Void)?
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { done?() }
         func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) { PageDevices.pageGone(webView) }
+        func webView(
+            _ webView: WKWebView, decidePolicyFor response: WKNavigationResponse, decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void
+        ) {
+            FramePolicy.note(response.response, in: webView)
+            decisionHandler(.allow)
+        }
     }
 
     private let loader = Loader()
 
     @MainActor
-    private func page(_ url: String = "https://devices.example/tool/", policy: String? = nil) async -> WKWebView {
+    private func page(_ url: String = "https://devices.example/tool/", policy: String? = nil, loading: Bool = false) async -> WKWebView {
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .nonPersistent()
         PageDevices.install(into: configuration.userContentController)
@@ -198,6 +205,10 @@ final class PageDevicesTests: XCTestCase {
         view.navigationDelegate = loader
         await withCheckedContinuation { continuation in
             loader.done = { [loader] in loader.done = nil; continuation.resume() }
+            if loading, let url = URL(string: url) {
+                view.load(URLRequest(url: url))
+                return
+            }
             let head = policy.map { "<meta http-equiv='Content-Security-Policy' content=\"\($0)\">" } ?? ""
             view.loadHTMLString(head + "<p>x", baseURL: URL(string: url))
         }
@@ -656,6 +667,97 @@ final class PageDevicesTests: XCTestCase {
             "Everything", "7", "ok1,1,1 ok2,2", "true", "ok2 stall0", "DataError:The data buffer size must match the total packet length.",
             "SecurityError:The transfer was not allowed.", "SecurityError:The transfer was not allowed.",
         ].joined(separator: "|"))
+    }
+
+    // MARK: Frames
+
+    /// Pages by path, at two addresses that are different sites and both count as secure.
+    private final class Pages {
+        private let listener: NWListener
+        let port: UInt16
+
+        init(_ pages: [String: (headers: String, body: String)]) throws {
+            listener = try NWListener(using: .tcp, on: .any)
+            let ready = DispatchSemaphore(value: 0)
+            listener.stateUpdateHandler = { if case .ready = $0 { ready.signal() } }
+            listener.newConnectionHandler = { connection in
+                connection.start(queue: .global())
+                connection.receive(minimumIncompleteLength: 1, maximumLength: 1 << 16) { data, _, _, _ in
+                    let path = String(decoding: data ?? Data(), as: UTF8.self).split(separator: " ").dropFirst().first.map(String.init) ?? "/"
+                    let page = pages[path] ?? ("", ""), length = page.body.utf8.count
+                    let answer = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: \(length)\r\n\(page.headers)Connection: close\r\n\r\n\(page.body)"
+                    connection.send(content: Data(answer.utf8), completion: .contentProcessed { _ in connection.cancel() })
+                }
+            }
+            listener.start(queue: .global())
+            guard ready.wait(timeout: .now() + 3) == .success, let port = listener.port?.rawValue else { throw URLError(.cannotConnectToHost) }
+            self.port = port
+        }
+
+        func stop() { listener.cancel() }
+    }
+
+    @MainActor
+    func testReadingFramePolicies() {
+        let header = FramePolicy.header(#"camera=(), usb=(), serial=(self "https://a.example" "https://*.b.example"), hid=*;report-to=x, midi=self"#)
+        XCTAssertEqual(header, [
+            "usb": [], "serial": [.own, .origin("https://a.example"), .origin("https://*.b.example")], "hid": [.any], "midi": [.own],
+        ])
+        let allow = FramePolicy.attribute("camera; usb; serial 'self' https://a.example/x; hid *; midi 'none'")
+        XCTAssertEqual(allow, ["usb": [.source], "serial": [.own, .origin("https://a.example")], "hid": [.any], "midi": []])
+        func matches(_ origin: String) -> Bool { FramePolicy.matches(header["serial"] ?? [], origin, own: "https://me.example") }
+        XCTAssertEqual(
+            ["https://me.example", "https://x.b.example", "https://b.example", "https://xb.example", "http://x.b.example", "https://c.example"].map(matches),
+            [true, true, false, false, false, false]
+        )
+    }
+
+    /// Frames of the page's own site have the APIs, others only if the page says so, and what they get is the page's.
+    @MainActor
+    func testFrames() async throws {
+        let look = "<script>navigator.usb.getDevices().then(d => d.length, e => e.name + ':' + e.message).then(r => top.postMessage([location.hash.slice(1), r], '*'))</script>"
+        func frame(_ name: String, _ host: String = "", path: String = "/look", _ allow: String? = nil) -> String {
+            "<iframe id=\(name) src='\(host)\(path)#\(name)' \(allow.map { "allow=\"\($0)\"" } ?? "")></iframe>"
+        }
+        let start = "<script>seen = {}; onmessage = e => { if (Array.isArray(e.data)) seen[e.data[0]] = e.data[1]; }</script>"
+        // The other site's address needs the port, which is only known once the server is up.
+        let other = "<script>document.querySelectorAll('template').forEach(t => t.outerHTML = t.innerHTML.replaceAll('OTHER', 'http://127.0.0.1:' + location.port))</script>"
+        let pages = try Pages([
+            "/look": ("", look),
+            "/off": ("Permissions-Policy: usb=()\r\n", look),
+            "/outer": ("", "<template>" + frame("nested", "OTHER", "usb") + "</template>" + other),
+            "/": ("", start + "<template>" + [
+                frame("same"), frame("other", "OTHER"), frame("allowed", "OTHER", "serial; usb"), frame("wrong", "OTHER", "usb https://x.example"),
+                frame("own", "", "usb 'none'"), frame("off", path: "/off"), frame("outer", path: "/outer"),
+            ].joined() + "</template>" + other),
+            "/strict": ("Permissions-Policy: usb=(self)\r\n", start + "<template>" + frame("same") + frame("allowed", "OTHER", "usb") + "</template>" + other),
+        ])
+        defer { pages.stop() }
+        let phone = PretendPhone(), site = "http://localhost:\(pages.port)"
+        _ = plugIn(phone, id: 9109, origin: site)
+        defer { DeviceRegistry.shared.removeStandIn(9109) }
+        let no = "SecurityError:Access to the feature \"usb\" is disallowed by permissions policy."
+        let report = """
+        for (let i = 0; i < 100 && Object.keys(seen).length < count; i++) await new Promise(r => setTimeout(r, 50));
+        return Object.keys(seen).sort().map(k => k + '=' + seen[k]).join('|');
+        """
+        let view = await page(site + "/", loading: true)
+        let seen = try await run(view, "const count = 7;" + report)
+        XCTAssertEqual(seen, "allowed=1|nested=1|off=\(no)|other=\(no)|own=\(no)|same=1|wrong=\(no)")
+
+        // What a frame has open ends with it.
+        _ = try await run(view, """
+        const usb = document.getElementById('same').contentWindow.navigator.usb, phone = (await usb.getDevices())[0];
+        await phone.open(); return '';
+        """)
+        XCTAssertTrue(phone.isInUse)
+        _ = try await run(view, "document.getElementById('same').remove(); return ''")
+        for _ in 0..<40 where phone.isInUse { try await Task.sleep(for: .milliseconds(25)) }
+        XCTAssertFalse(phone.isInUse)
+
+        let strict = await page(site + "/strict", loading: true)
+        let few = try await run(strict, "const count = 2;" + report)
+        XCTAssertEqual(few, "allowed=\(no)|same=1")
     }
 
     /// The script's checks are in the page's reach: past them, Tuff still says no.

@@ -236,6 +236,7 @@ extension Tab: WKNavigationDelegate {
         #if DEBUG
         LaunchClock.mark("policyResponse")
         #endif
+        FramePolicy.note(navigationResponse.response, in: webView)
         if navigationResponse.isForMainFrame, browser === BrowserState.shared, hostExtension == nil,
            let goal = ExtensionPageRedirects.shared.destination(for: navigationResponse.response, in: self) {
             decisionHandler(.cancel)
