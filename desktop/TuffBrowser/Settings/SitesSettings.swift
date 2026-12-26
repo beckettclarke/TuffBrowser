@@ -5,11 +5,12 @@ import SwiftUI
 // overall settings unless the site has its own.
 
 /// The sites that have settings of their own, as origins (`https://example.com`): answers kept
-/// in `SitePermissions` (by origin) plus sites with their own JavaScript, pop-ups, autoplay
+/// in `SitePermissions` and `DevicePermissions` (by origin) plus sites with their own JavaScript, pop-ups, autoplay
 /// (`SiteSettings`) or zoom (`SiteZoom`), both kept by host without "www.".
 enum SiteList {
     static func origins(for profileID: UUID? = nil) -> [String] {
         var origins = SitePermissions.shared.origins(for: profileID)
+        for origin in DevicePermissions.shared.origins(for: profileID) where !origins.contains(origin) { origins.append(origin) }
         var hosts = Set(origins.compactMap { SiteSettings.key(for: URL(string: $0)) })
         let keys = SiteSettings.shared.sites.keys.sorted() + SiteZoom.shared.saved.keys.sorted()
         for key in keys {
@@ -48,6 +49,8 @@ enum SiteList {
             case .ask: break
             }
         }
+        let devices = DevicePermissions.shared.list(origin: origin, profileID: profileID).count
+        if devices > 0 { parts.append(devices == 1 ? "1 device" : "\(devices) devices") }
         if let key = settingsKey(for: origin), let entry = SiteSettings.shared.sites[key] {
             if let js = entry.javaScript { parts.append("JavaScript \(js ? "on" : "off")") }
             if let popups = entry.popups { parts.append("Pop-ups \(popups ? "allowed" : "blocked")") }
@@ -116,6 +119,7 @@ struct SiteListGroup: View {
                     ConfirmButton(title: "Reset All", confirmTitle: "Reset all sites?") {
                         withAnimation(Motion.snappy) {
                             if let profile { permissions.removeAll(for: profile) } else { permissions.removeAll() }
+                            DevicePermissions.shared.removeAll(for: profile)
                             siteSettings.removeSites()
                             siteZoom.removeAll()
                         }
@@ -249,6 +253,23 @@ struct SiteDetailPage: View {
                 }
             }
 
+            let devices = DevicePermissions.shared.list(origin: origin, profileID: profile)
+            if !devices.isEmpty {
+                SettingsGroup(title: "Devices", footer: "Serial ports and other devices you connected to this site. Remove one and the site has to ask again.") {
+                    ForEach(devices) { device in
+                        SettingsRow(
+                            title: device.name, detail: device.remembered ? nil : "Until it’s unplugged or Tuff quits",
+                            symbol: device.kind == .serial ? "cable.connector" : "keyboard"
+                        ) {
+                            Button("Remove") {
+                                withAnimation(Motion.snappy) { DevicePermissions.shared.remove(device, origin: origin, profileID: profile) }
+                            }
+                            .buttonStyle(TuffButtonStyle())
+                        }
+                    }
+                }
+            }
+
             if let key {
                 SettingsGroup(title: "Content", footer: "Default follows the settings on the Websites page (unloading, the Tabs page). Changes other than unloading apply the next time a page of this site loads.") {
                     SettingsRow(title: "JavaScript", symbol: "curlybraces") {
@@ -336,12 +357,13 @@ struct SiteDetailPage: View {
             let confirmed = await PromptPresenter.present(Prompt(
                 host: .settings, icon: SiteList.icon(for: origin), symbol: "arrow.counterclockwise", symbolColor: .red,
                 title: "Reset \(name)’s permissions?",
-                message: "Its permissions go back to Ask, and its JavaScript, pop-ups, autoplay and zoom follow your overall settings again.",
+                message: "Its permissions go back to Ask, its devices are disconnected, and its JavaScript, pop-ups, autoplay and zoom follow your overall settings again.",
                 confirmTitle: "Reset", destructive: true
             ))
             guard confirmed else { return }
             withAnimation(Motion.snappy) {
                 permissions.removeAll(origin: origin, profileID: activeProfileID)
+                DevicePermissions.shared.removeAll(origin: origin, profileID: activeProfileID)
                 if let key = SiteList.settingsKey(for: origin) { siteSettings.remove(site: key) }
                 if let key = SiteZoom.key(for: URL(string: origin)), siteZoom.saved[key] != nil { siteZoom.remove(key) }
             }

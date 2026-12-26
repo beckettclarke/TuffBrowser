@@ -639,14 +639,14 @@ final class Tab: NSObject, Identifiable {
 
     /// Doing something that unloading or closing it in the background would cut short:
     /// playing sound, loading, in picture in picture, using the camera or microphone (a call
-    /// with its sound off), or waiting on the user (a permission card, a page dialog, "Leave
+    /// with its sound off), connected to a serial port or HID device, or waiting on the user (a permission card, a page dialog, "Leave
     /// this page?").
     var isBusy: Bool {
         if isPlayingAudio || isLoading || isInPictureInPicture || permissionRequest != nil
             || !dialogWaiters.isEmpty || beforeUnloadShowing || pendingClose != nil
             || ExtensionDebugger.shared.isDebugging(self) { return true }
         if let webView, webView.cameraCaptureState != .none || webView.microphoneCaptureState != .none
-            || SpeechSessions.shared.isListening(in: webView) { return true }
+            || SpeechSessions.shared.isListening(in: webView) || PageDevices.isConnected(webView) { return true }
         return false
     }
 
@@ -864,6 +864,7 @@ final class Tab: NSObject, Identifiable {
         ExtensionContentScripts.shared.pageGone(view)
         ExtensionMenus.shared.pageGone(view)
         WebNotifications.pageGone(view)
+        PageDevices.pageGone(view)
         view.removeFromSuperview()
         WebEngine.closeWebView(view)
         webView = nil

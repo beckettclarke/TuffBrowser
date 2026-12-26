@@ -2292,6 +2292,7 @@ final class BrowserState {
             }
             HistoryStore.shared.moveAll(from: profile.id, to: fallback.id)
             SitePermissions.shared.removeAll(for: profile.id)
+            DevicePermissions.shared.removeAll(for: profile.id)
         }
         if !profile.usesSharedStore, !profile.isPrivate { DataStores.removeStore(forProfile: profile.id) }
         ext?.profileDeleted(profile.id)

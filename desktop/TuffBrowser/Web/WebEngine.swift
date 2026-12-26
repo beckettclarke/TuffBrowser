@@ -639,6 +639,7 @@ enum WebEngine {
         PictureInPicture.install(into: controller)
         MediaSessionHook.install(into: controller)
         PageSpeech.install(into: controller)
+        PageDevices.install(into: controller)
         LiveFavicon.install(into: controller)
         WebAppBadge.install(into: controller)
         PopupBlocker.install(into: controller)

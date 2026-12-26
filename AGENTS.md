@@ -476,6 +476,23 @@ Examples:
 - Debug: `speechmic [uid,system,…]` sets the order and logs the devices; `TUFF_SPEECH_TEST_FILE=<audio file>` makes
   recognitions hear that file instead of the microphone (results without making a sound).
 
+## Web Serial and WebHID
+
+- `Web/Devices/`: `navigator.serial` and `navigator.hid` for main frames of secure pages (Flipper Zero and ESP32 flashers, NuPhyIO, VIA);
+  WebKit has neither. `PageDevicesScript` is the page's side, `PageDevices` answers it, `DeviceRegistry` lists what is plugged in (IOKit),
+  `SerialConnection` / `HIDConnection` are the open devices. Costs a page 0.26 ms: the classes are made on first use.
+- **Nothing is pushed at the page.** It asks for the next bytes, reports or plugging in, and Tuff answers when there are some, so a full
+  buffer holds the device back and no bytes are dropped.
+- **Workers:** Momentum's updater opens its port in one, where WebKit runs no user scripts. Once a page has used either API, `Worker` is
+  replaced: its own site's worker scripts start from a blob that sets the APIs up first and talks through the page (`tuffWorker`).
+- Error names and wording are Chrome's, because sites compare them ("The port is already open."). So are the 5 seconds a site has to ask after a click.
+- **HID reports are checked against the device's descriptor and WebHID's blocklist** (`HIDAccess`): keyboards, mice and security keys never
+  reach a page, whatever the user picks. Built-in devices and AirPods' private channels aren't listed.
+- The user picks a device on a `Prompt` (`DeviceChooser`; `choicesPlaceholder` makes a card that is about picking). `DevicePermissions` remembers
+  it per site and profile in `site-devices.json` if it has a serial number, else until it's unplugged. Settings → Websites → the site lists them.
+- Testing without hardware: `TUFF_SERIAL_TEST_PORT=<path>|<vendor>|<product>|<name>` shows a pseudo-terminal as a port; `clickpage <expression>`,
+  `choose <n>` and `prompt yes` in `TUFF_DEBUG_SCRIPT` go through the card. `PageDevicesTests` does it in a page and a worker. WebUSB isn't there.
+
 ## Backup & Restore
 
 - `Backup/Backup.swift` + Settings → Backup & Restore (`Settings/BackupSettings.swift`): one `.tuffbackup`

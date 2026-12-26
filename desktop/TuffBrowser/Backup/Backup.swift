@@ -41,7 +41,7 @@ extension BackupItem {
             "extension-session-values.json", "extension-event-subscriptions.json", ExtensionCookieAccess.fileName,
             "pkcs11-modules.json", "ManagedStorage", "PKCS11Modules",
         ]
-        case .sites: ["site-permissions.json", "site-settings.json", "site-zoom.json", "site-mods.json"]
+        case .sites: ["site-permissions.json", "site-devices.json", "site-settings.json", "site-zoom.json", "site-mods.json"]
         case .downloads: ["downloads.json", "Torrents"]
         }
     }

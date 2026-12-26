@@ -1300,6 +1300,13 @@ for (name, sync) in [("mozilla", sync), ("icloud", SyncManager.icloud)] {
             MainActor.assumeIsolated {
                 if argument == "alt" { PromptPresenter.resolve(false, alternate: true) } else { PromptPresenter.resolve(argument != "no") }
             }
+        case "choose":
+            // choose <n> — picks the nth row of the card on screen (then `prompt yes`).
+            MainActor.assumeIsolated {
+                let choices = state.prompt?.choices ?? []
+                log("choose \(choices.map { [$0.title, $0.subtitle].compactMap { $0 }.joined(separator: " · ") })")
+                if let index = Int(argument), choices.indices.contains(index - 1) { state.prompt?.selectedChoiceID = choices[index - 1].id }
+            }
         case "snapview":
             // snapview <path> [settings] — draws the window's views without screen capture (works
             // without Screen Recording permission; blur and web content come out blank).
@@ -1924,6 +1931,16 @@ for (name, sync) in [("mozilla", sync), ("icloud", SyncManager.icloud)] {
                 let frame = view.convert(view.bounds, to: nil)
                 return "\(action.name)=\(Int(frame.midX)),\(Int(frame.midY))"
             }.joined(separator: " "))
+        case "clickpage":
+            // clickpage <expression> — clicks the page element the expression gives as if the user
+            // had, for things a page may only do after a click (works while Tuff isn't in front).
+            let rest2 = rest
+            state.selectedTab?.webView?.lastUserInteractionAt = ProcessInfo.processInfo.systemUptime
+            state.selectedTab?.webView?.evaluateJavaScript("(e => e ? (e.click(), e.outerHTML.slice(0, 80)) : null)(\(argument))") { result, error in
+                log("clickpage \(result as? String ?? "no element \(error?.localizedDescription ?? "")")")
+                run(rest2)
+            }
+            return
         case "mousedrag":
             // mousedrag x1 y1 x2 y2 — presses the left button at one window point, drags to the
             // other in small steps and lets go there.

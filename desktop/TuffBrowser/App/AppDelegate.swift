@@ -112,6 +112,7 @@ final class AppDelegate: NSObject {
                 self?.mainState.scheduleSave()
             } else if self?.additionalControllers.contains(where: { $0.state.isPrivate }) != true {
                 SitePermissions.shared.forgetIncognito()
+                DevicePermissions.shared.forgetIncognito()
                 SiteSettings.shared.forgetIncognito()
                 ExternalAppLinks.forgetIncognito()
                 HTTPSUpgrade.forgetIncognito()

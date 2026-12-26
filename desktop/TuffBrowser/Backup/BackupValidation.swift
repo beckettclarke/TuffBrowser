@@ -67,6 +67,7 @@ enum BackupValidation {
         case "downloads.json": try check([DownloadManager.Saved].self)
         case "site-settings.json": try check(SiteSettings.Saved.self)
         case "site-permissions.json": try check([SitePermissions.Entry].self)
+        case "site-devices.json": try check([DevicePermissions.Grant].self)
         case "site-mods.json": try check([SiteMod].self)
         case "site-zoom.json": try check([String: Double].self)
         case "extensions.json": try check([ExtensionRecord].self)

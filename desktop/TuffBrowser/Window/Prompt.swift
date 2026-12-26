@@ -67,6 +67,12 @@ struct Prompt: Identifiable {
     /// Selectable choices shown in a scrollable list; `PromptResult.selectedChoiceID` reports the pick.
     var choices: [Choice] = []
     var selectedChoiceID: String?
+    /// Shown in place of the list while it is empty. A card with one is about picking from the
+    /// list, which may fill up while it shows (`PromptPresenter.update`): it can't be confirmed
+    /// until something is picked.
+    var choicesPlaceholder: String?
+
+    var canConfirm: Bool { choicesPlaceholder == nil || selectedChoiceID != nil }
 
     /// Destructive actions need ⌘↩ so a stray Return can't confirm them; others take plain ↩.
     var confirmShortcut: KeyboardShortcut {
@@ -113,6 +119,7 @@ enum PromptPresenter {
 
     static func resolve(_ confirmed: Bool, alternate: Bool = false) {
         guard let (_, continuation) = current else { return }
+        if confirmed, currentState.prompt?.canConfirm == false { return }
         current = nil
         let state = currentState
         currentState = .shared
@@ -129,6 +136,16 @@ enum PromptPresenter {
         state.focusWebView()
         // Let the outgoing card fade before the next one comes in.
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { showNext() }
+    }
+
+    /// Changes a card on screen or waiting its turn.
+    static func update(_ id: UUID, _ change: (inout Prompt) -> Void) {
+        if current?.id == id, var prompt = currentState.prompt, prompt.id == id {
+            change(&prompt)
+            currentState.prompt = prompt
+        } else if let index = queue.firstIndex(where: { $0.0.id == id }) {
+            change(&queue[index].0)
+        }
     }
 
     /// Takes a card away unanswered (as Cancel): the one on screen, or one still waiting its turn.
@@ -246,6 +263,54 @@ struct PromptCard: View {
         confirmColor.luminance > 0.45 ? Color.black.opacity(0.85) : .white
     }
 
+    private var canConfirm: Bool { (state.prompt ?? prompt).canConfirm }
+    @State private var choicesHeight: CGFloat = 56
+
+    private var choiceList: some View {
+        VStack(spacing: 4) {
+            ForEach(prompt.choices) { choice in
+                let selected = (state.prompt?.selectedChoiceID ?? prompt.selectedChoiceID) == choice.id
+                Button {
+                    state.prompt?.selectedChoiceID = choice.id
+                } label: {
+                    HStack(spacing: 10) {
+                        Image(systemName: choice.symbol)
+                            .font(.system(size: 13, weight: .medium))
+                            .foregroundStyle(selected ? confirmFill : .secondary)
+                            .frame(width: 18)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(choice.title)
+                                .font(.system(size: 13, weight: selected ? .semibold : .regular))
+                                .lineLimit(1)
+                            if let subtitle = choice.subtitle, !subtitle.isEmpty {
+                                Text(subtitle)
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            }
+                        }
+                        Spacer(minLength: 0)
+                        if selected {
+                            Image(systemName: "checkmark.circle.fill")
+                                .font(.system(size: 13))
+                                .foregroundStyle(confirmFill)
+                        }
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 7)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .fill(selected ? confirmFill.opacity(0.16) : Color.clear)
+                    )
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(6)
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             HStack(spacing: 14) {
@@ -290,52 +355,23 @@ struct PromptCard: View {
                 accessory
             }
 
+            if prompt.choices.isEmpty, let placeholder = prompt.choicesPlaceholder {
+                Text(placeholder)
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 12)
+                    .frame(maxWidth: .infinity, minHeight: 72)
+                    .background(RoundedRectangle(cornerRadius: 11, style: .continuous).fill(.primary.opacity(0.06)))
+            }
+
             if !prompt.choices.isEmpty {
+                // As tall as its rows, scrolling once there are too many.
                 ScrollView {
-                    VStack(spacing: 4) {
-                        ForEach(prompt.choices) { choice in
-                            let selected = (state.prompt?.selectedChoiceID ?? prompt.selectedChoiceID) == choice.id
-                            Button {
-                                state.prompt?.selectedChoiceID = choice.id
-                            } label: {
-                                HStack(spacing: 10) {
-                                    Image(systemName: choice.symbol)
-                                        .font(.system(size: 13, weight: .medium))
-                                        .foregroundStyle(selected ? confirmFill : .secondary)
-                                        .frame(width: 18)
-                                    VStack(alignment: .leading, spacing: 1) {
-                                        Text(choice.title)
-                                            .font(.system(size: 13, weight: selected ? .semibold : .regular))
-                                            .lineLimit(1)
-                                        if let subtitle = choice.subtitle, !subtitle.isEmpty {
-                                            Text(subtitle)
-                                                .font(.system(size: 11))
-                                                .foregroundStyle(.secondary)
-                                                .lineLimit(1)
-                                        }
-                                    }
-                                    Spacer(minLength: 0)
-                                    if selected {
-                                        Image(systemName: "checkmark.circle.fill")
-                                            .font(.system(size: 13))
-                                            .foregroundStyle(confirmFill)
-                                    }
-                                }
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 7)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .background(
-                                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                        .fill(selected ? confirmFill.opacity(0.16) : Color.clear)
-                                )
-                                .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                    .padding(6)
+                    choiceList.onGeometryChange(for: CGFloat.self) { $0.size.height } action: { choicesHeight = $0 }
                 }
-                .frame(maxHeight: 220)
+                .scrollBounceBehavior(.basedOnSize)
+                .frame(height: min(choicesHeight, 220))
                 .background(RoundedRectangle(cornerRadius: 11, style: .continuous).fill(.primary.opacity(0.06)))
             }
 
@@ -414,6 +450,8 @@ struct PromptCard: View {
                 }
                 .buttonStyle(PromptButtonStyle(fill: confirmFill, text: confirmText, trailingPadding: 6))
                 .keyboardShortcut(prompt.confirmShortcut)
+                .disabled(!canConfirm)
+                .opacity(canConfirm ? 1 : 0.45)
             }
         }
         .padding(20)

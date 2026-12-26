@@ -311,7 +311,7 @@ enum SettingsSearch {
         // Websites
         .group("Site permissions", .websites, named: "Site permissions", "camera microphone location notifications allowed blocked forget"),
         .group("Sites", .websites, named: "Settings for each site",
-               "site permissions camera microphone location notifications ask allow deny block reset per site"),
+               "site permissions camera microphone location notifications ask allow deny block reset per site devices serial port usb hid keyboard connected remove"),
         .row("Remember my choice by default", .websites, in: "Site permissions", "permissions remember camera microphone"),
         .row("Block location requests", .websites, in: "Site permissions", "location geolocation gps deny automatically"),
         .group("Speech to text", .websites, named: "Microphone for speech to text",
