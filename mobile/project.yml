@@ -128,7 +128,7 @@ targets:
         TARGETED_DEVICE_FAMILY: "1,2"
         TUFF_ICLOUD: YES
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
-        ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES: AppIcon-Light AppIcon-Black AppIcon-Blue AppIcon-Teal AppIcon-Purple AppIcon-Pink AppIcon-Orange AppIcon-Green
+        ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES: AppIcon-Light AppIcon-Black AppIcon-Blue AppIcon-Teal AppIcon-Purple AppIcon-Pink AppIcon-Orange AppIcon-Green AppIcon-Winter AppIcon-Glacier AppIcon-Magma AppIcon-Meadow AppIcon-Autumn AppIcon-Bubble AppIcon-Synth AppIcon-Blueprint AppIcon-Kintsugi AppIcon-Forged AppIcon-LiquidChrome AppIcon-Pixel AppIcon-Plush
         GENERATE_INFOPLIST_FILE: NO
       configs:
         Debug:

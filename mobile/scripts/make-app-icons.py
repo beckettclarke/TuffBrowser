@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
-"""Draws the app icons to choose from in Settings → Appearance (mobile/AppIcons/*.icon): Tuff's mark on a colour.
-The colours are the ones `AppIcon` in mobile/Tuff/UI/AppIconSettings.swift draws them with; change both together."""
-import json, pathlib, shutil
+"""Draws the app icons to choose from in Settings → Appearance (mobile/AppIcons/*.icon): Tuff's mark on a colour,
+plus the illustrated editions (AppIcon-*.icon/Assets/Artwork.png) and their thumbnails in IconPreviews.xcassets.
+The names and colours are the ones `AppIcon` in mobile/Tuff/UI/AppIconSettings.swift uses; change both together."""
+import json, pathlib, shutil, subprocess
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
+APP_ICONS = ROOT / "mobile/AppIcons"
 MARK = (ROOT / "branding/TuffBrowser Logo.svg").read_text().split(' d="')[1].split('"')[0]
 # name: the background's colours from top to bottom, the mark's
 ICONS = {
@@ -16,6 +18,21 @@ ICONS = {
     "Orange": ("#FFA03C", "#DD4A12", "#FFFFFF"),
     "Green": ("#4CCB6B", "#12733A", "#FFFFFF"),
 }
+EDITIONS = [
+    "Winter",
+    "Glacier",
+    "Magma",
+    "Meadow",
+    "Autumn",
+    "Bubble",
+    "Synth",
+    "Blueprint",
+    "Kintsugi",
+    "Forged",
+    "LiquidChrome",
+    "Pixel",
+    "Plush",
+]
 
 
 def srgb(colour):
@@ -23,7 +40,7 @@ def srgb(colour):
 
 
 for name, (top, bottom, mark) in ICONS.items():
-    folder = ROOT / f"mobile/AppIcons/AppIcon-{name}.icon"
+    folder = APP_ICONS / f"AppIcon-{name}.icon"
     shutil.rmtree(folder, ignore_errors=True)
     (folder / "Assets").mkdir(parents=True)
     # As big and where it is on the main icon.
@@ -36,4 +53,35 @@ for name, (top, bottom, mark) in ICONS.items():
         "groups": [{"layers": [{"glass": False, "image-name": "Mark.svg", "name": "Mark"}],
                     "shadow": {"kind": "none", "opacity": 0}, "specular": False, "translucency": {"enabled": False, "value": 0}}],
         "supported-platforms": {"squares": ["iOS"]},
+    }, indent=2) + "\n")
+
+# Illustrated editions keep their 1024×1024 Artwork.png in place; write their icon.json and compact UI previews.
+previews = APP_ICONS / "IconPreviews.xcassets"
+shutil.rmtree(previews, ignore_errors=True)
+previews.mkdir(parents=True)
+(previews / "Contents.json").write_text(json.dumps({"info": {"author": "xcode", "version": 1}}, indent=2) + "\n")
+
+for name in EDITIONS:
+    folder = APP_ICONS / f"AppIcon-{name}.icon"
+    artwork = folder / "Assets/Artwork.png"
+    if not artwork.exists():
+        raise FileNotFoundError(f"Missing edition artwork: {artwork}")
+    (folder / "icon.json").write_text(json.dumps({
+        "fill": {"solid": "srgb:0.00000,0.00000,0.00000,1.00000"},
+        "groups": [{"layers": [{"glass": False, "image-name": "Artwork.png", "name": "Artwork",
+                                "position": {"scale": 1, "translation-in-points": [0, 0]}}],
+                    "shadow": {"kind": "none", "opacity": 0}, "specular": False, "translucency": {"enabled": False, "value": 0}}],
+        "supported-platforms": {"squares": ["iOS"]},
+    }, indent=2) + "\n")
+
+    imageset = previews / f"AppIconPreview-{name}.imageset"
+    imageset.mkdir(parents=True)
+    subprocess.run(
+        ["sips", "-s", "format", "jpeg", "-s", "formatOptions", "90", "-z", "276", "276",
+         str(artwork), "--out", str(imageset / "preview.jpg")],
+        check=True, stdout=subprocess.DEVNULL,
+    )
+    (imageset / "Contents.json").write_text(json.dumps({
+        "images": [{"filename": "preview.jpg", "idiom": "universal"}],
+        "info": {"author": "xcode", "version": 1},
     }, indent=2) + "\n")
