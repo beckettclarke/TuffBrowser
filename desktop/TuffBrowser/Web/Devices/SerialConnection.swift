@@ -1,6 +1,16 @@
 import Darwin
 import Foundation
 
+/// What a serial port that isn't a terminal of macOS's goes over: a socket, for one over Bluetooth. Any thread.
+protocol SerialWire: AnyObject {
+    var descriptor: Int32 { get }
+    /// Bytes taken from the page that haven't left the Mac.
+    var unsent: Int { get }
+    func dropUnsent()
+    /// Hangs up, whatever is still on its way. `done` comes once the port can be opened again.
+    func close(done: @escaping () -> Void)
+}
+
 /// An open serial port.
 ///
 /// Reading is by demand: bytes wait here (up to `mostWaiting`) until the page asks for them, and
@@ -30,6 +40,8 @@ final class SerialConnection {
     private static let mostWaiting = 1 << 20
 
     private let descriptor: Int32
+    /// Nil for a terminal.
+    private let wire: SerialWire?
     private let queue = DispatchQueue(label: "Tuff.Serial", qos: .userInitiated)
     private let writeQueue = DispatchQueue(label: "Tuff.Serial.write", qos: .userInitiated)
 
@@ -102,8 +114,12 @@ final class SerialConnection {
         return errno == ENOTTY
     }
 
-    private init(_ descriptor: Int32) {
+    /// Over Bluetooth, which has no speed or signals to set.
+    convenience init(over wire: SerialWire) { self.init(wire.descriptor, over: wire) }
+
+    private init(_ descriptor: Int32, over wire: SerialWire? = nil) {
         self.descriptor = descriptor
+        self.wire = wire
         let source = DispatchSource.makeReadSource(fileDescriptor: descriptor, queue: queue)
         source.setEventHandler { [weak self] in self?.receive() }
         source.setCancelHandler { Darwin.close(descriptor) }
@@ -114,6 +130,7 @@ final class SerialConnection {
     deinit {
         if paused { source?.resume() }
         source?.cancel()
+        wire?.close {}
     }
 
     // MARK: Reading
@@ -166,7 +183,12 @@ final class SerialConnection {
         queue.async { [self] in
             waiting = Data()
             if !closed, !lost {
-                tcflush(descriptor, TCIFLUSH)
+                if wire == nil {
+                    tcflush(descriptor, TCIFLUSH)
+                } else {
+                    var buffer = [UInt8](repeating: 0, count: 65536)
+                    while Darwin.read(descriptor, &buffer, buffer.count) > 0 {}
+                }
                 if paused {
                     paused = false
                     source?.resume()
@@ -208,6 +230,11 @@ final class SerialConnection {
         writeQueue.async { [self] in
             while true {
                 if let stop = stopped(run) { return reply(stop) }
+                if let wire {
+                    guard wire.unsent > 0 else { return reply(nil) }
+                    usleep(1000)
+                    continue
+                }
                 var left: Int32 = 0
                 guard ioctl(descriptor, TIOCOUTQ, &left) == 0, left > 0 else { return reply(nil) }
                 usleep(1000)
@@ -219,7 +246,9 @@ final class SerialConnection {
     func abortWrites(done: @escaping () -> Void) {
         lock.withLock { writeRun += 1 }
         queue.async { [self] in
-            if !closed, !lost { tcflush(descriptor, TCOFLUSH) }
+            if !closed, !lost {
+                if let wire { wire.dropUnsent() } else { tcflush(descriptor, TCOFLUSH) }
+            }
             done()
         }
     }
@@ -234,6 +263,10 @@ final class SerialConnection {
 
     func signals(reply: @escaping (Signals?) -> Void) {
         queue.async { [self] in
+            // As in Chrome, which has none to give either.
+            if wire != nil, !closed, !lost {
+                return reply(Signals(carrierDetect: false, clearToSend: false, ringIndicator: false, dataSetReady: false))
+            }
             var bits: Int32 = 0
             guard !closed, !lost, ioctl(descriptor, TIOCMGET, &bits) == 0 else { return reply(nil) }
             reply(Signals(
@@ -246,6 +279,7 @@ final class SerialConnection {
     func setSignals(terminalReady: Bool?, requestToSend: Bool?, breaking: Bool?, reply: @escaping (Bool) -> Void) {
         queue.async { [self] in
             guard !closed, !lost else { return reply(false) }
+            guard wire == nil else { return reply(true) }
             // Both lines in one call where they go the same way: boards that reset on a pattern
             // of the two (ESP32) mind the time between them.
             var on: Int32 = 0, off: Int32 = 0
@@ -286,7 +320,7 @@ final class SerialConnection {
                 }
                 endSource()
                 deliver()
-                done()
+                if let wire { wire.close(done: done) } else { done() }
             }
         }
     }
@@ -300,6 +334,7 @@ final class SerialConnection {
             source.resume()
         }
         self.source = nil
+        wire?.close {}
         writeQueue.async { source.cancel() }
     }
 }

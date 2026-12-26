@@ -24,6 +24,8 @@ struct AttachedDevice: Identifiable {
     let name: String
     /// Serial: `/dev/cu.…`.
     var path = ""
+    /// Serial, over Bluetooth: which service of which device.
+    var bluetooth: BluetoothPort?
     /// HID: what pages may see and use.
     var access: HIDAccess?
     var usb: USBDescription?
@@ -50,6 +52,7 @@ final class DeviceRegistry {
     private var devices: [DeviceKind: [UInt64: AttachedDevice]] = [:]
     private var port: IONotificationPortRef?
     private var iterators: [io_iterator_t] = []
+    private var usesBluetooth = false
     /// Stand-ins for hardware, for tests.
     private var standIns: [AttachedDevice] = []
 
@@ -106,12 +109,21 @@ final class DeviceRegistry {
             }
             IOObjectRelease(iterator)
         }
+        if kind == .serial, usesBluetooth {
+            for port in BluetoothPorts.shared.attached() { now[port.id] = port }
+        }
         devices[kind] = now
         guard announce else { return }
         for (id, device) in known where now[id] == nil {
             if returning[id] != nil { returning[id]?.isGone = true } else { onChange?(device, false) }
         }
-        for (id, device) in now where known[id] == nil {
+        for (id, device) in now {
+            // A paired device is there whether it is connected or not, and pages hear of it connecting.
+            if let port = device.bluetooth {
+                if port.isConnected != known[id]?.bluetooth?.isConnected ?? false { onChange?(device, port.isConnected) }
+                continue
+            }
+            guard known[id] == nil else { continue }
             if let back = returning.first(where: { $0.value.isGone && Self.isSame($0.value.device, device) }) {
                 returning[back.key] = nil
                 onReturn?(back.value.device, device)
@@ -120,6 +132,15 @@ final class DeviceRegistry {
                 onChange?(device, true)
             }
         }
+    }
+
+    /// Counts the serial ports of paired Bluetooth devices in from now on.
+    func lookForBluetoothPorts() {
+        watch(.serial)
+        BluetoothPorts.source.onChange = { [weak self] in self?.refresh(.serial, announce: true) }
+        let known = usesBluetooth
+        usesBluetooth = true
+        refresh(.serial, announce: known)
     }
 
     private static func isSame(_ one: AttachedDevice, _ other: AttachedDevice) -> Bool {

@@ -211,6 +211,7 @@ final class PageDevices {
     ) {
         switch what {
         case "list":
+            if kind == .serial, permissions.hasBluetoothPort(context.site), BluetoothPorts.source.isAllowed { registry.lookForBluetoothPorts() }
             reply(registry.attached(kind).filter { permissions.allows(context.site, $0) }.map { describe($0, in: context) }, nil)
         case "watch":
             // Starts macOS telling Tuff about them.
@@ -239,6 +240,10 @@ final class PageDevices {
         var info: [String: Any] = ["id": context.number(device)]
         info["vendorId"] = device.vendorID
         info["productId"] = device.productID
+        if let port = device.bluetooth {
+            info["service"] = port.service
+            info["connected"] = port.isConnected
+        }
         if let access = device.access {
             info["productName"] = device.name
             info["collections"] = access.collections.map(\.forPage)
@@ -278,7 +283,8 @@ final class PageDevices {
         guard Self.isUserAsking(body, in: webView) else { return reply(nil, Self.notAsked) }
         func filters(_ key: String) -> [DeviceFilter] { (body[key] as? [[String: Any]] ?? []).map(DeviceFilter.init) }
         let request = DeviceChooser.Request(
-            kind: kind, site: context.site, filters: filters("filters"), exclusions: filters("exclusionFilters")
+            kind: kind, site: context.site, filters: filters("filters"), exclusions: filters("exclusionFilters"),
+            services: Set(body["services"] as? [String] ?? [])
         )
         Task { @MainActor in
             let chosen = await choose(request, webView)
@@ -413,7 +419,7 @@ final class PageDevices {
             parity: (body["parity"] as? String).flatMap(SerialConnection.Options.Parity.init) ?? .none,
             hardwareFlow: body["hardwareFlow"] as? Bool ?? false
         )
-        SerialConnection.open(path: device.path, options: options) { [permissions] result in
+        let opened: (Result<SerialConnection, SerialConnection.Failure>) -> Void = { [permissions] result in
             MainActor.assumeIsolated {
                 context.opening.remove(number)
                 guard case .success(let connection) = result else { return reply(nil, failed) }
@@ -425,6 +431,11 @@ final class PageDevices {
                 context.serial[number] = connection
                 reply(nil, nil)
             }
+        }
+        if let port = device.bluetooth {
+            BluetoothPorts.shared.open(port, done: opened)
+        } else {
+            SerialConnection.open(path: device.path, options: options, done: opened)
         }
     }
 

@@ -16,12 +16,16 @@ final class DevicePermissions {
         var name: String
         var vendorID: Int
         var productID: Int
+        /// For a port over Bluetooth, the device's address.
         var serialNumber: String
+        /// A Bluetooth port's service. Such a port has no maker or model.
+        var service: String?
 
-        var id: String { "\(profileID?.uuidString ?? "")|\(origin)|\(kind.rawValue)|\(vendorID)|\(productID)|\(serialNumber)" }
+        var id: String { "\(profileID?.uuidString ?? "")|\(origin)|\(kind.rawValue)|\(vendorID)|\(productID)|\(serialNumber)" + (service.map { "|\($0)" } ?? "") }
 
         func covers(_ device: AttachedDevice) -> Bool {
-            kind == device.kind && vendorID == device.vendorID && productID == device.productID && serialNumber == device.serialNumber
+            kind == device.kind && serialNumber == device.serialNumber && service == device.bluetooth?.service
+                && (service != nil || (vendorID == device.vendorID && productID == device.productID))
         }
     }
 
@@ -69,16 +73,23 @@ final class DevicePermissions {
 
     func grant(_ site: Site, _ device: AttachedDevice) {
         guard !allows(site, device) else { return }
-        guard !site.incognito, let vendorID = device.vendorID, let productID = device.productID,
+        let isBluetooth = device.bluetooth != nil
+        guard !site.incognito, let vendorID = device.vendorID ?? (isBluetooth ? 0 : nil), let productID = device.productID ?? (isBluetooth ? 0 : nil),
               let serialNumber = device.serialNumber, !serialNumber.isEmpty else {
             passing.insert(Passing(site: site, kind: device.kind, physicalID: device.physicalID, name: device.name))
             return
         }
         saved.append(Grant(
             origin: site.origin, profileID: site.profileID, kind: device.kind, name: device.name,
-            vendorID: vendorID, productID: productID, serialNumber: serialNumber
+            vendorID: vendorID, productID: productID, serialNumber: serialNumber,
+            service: device.bluetooth?.service
         ))
         save()
+    }
+
+    /// Whether the site was given a serial port over Bluetooth, so it's worth looking for.
+    func hasBluetoothPort(_ site: Site) -> Bool {
+        !site.incognito && saved.contains { $0.service != nil && $0.origin == site.origin && $0.profileID == site.profileID }
     }
 
     /// The site gave the device up itself (`forget()`).

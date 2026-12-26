@@ -92,7 +92,7 @@ final class PageDevicesTests: XCTestCase {
         XCTAssertEqual(ids([DeviceFilter(vendorID: 0x0483, productID: 0x5740)]), [[1, 2]])
         XCTAssertEqual(ids([], without: [DeviceFilter(vendorID: 7)]), [[1, 2]])
         XCTAssertEqual(ids([DeviceFilter(usagePage: 1, usage: 6)]), [], "a keyboard can't be asked for")
-        XCTAssertFalse(DeviceFilter(["bluetooth": "x"]).matches(device(4)))
+        XCTAssertFalse(DeviceFilter(["service": "x"]).matches(device(4)))
     }
 
     func testAnswersAreKeptPerSiteProfileAndDevice() throws {
@@ -169,7 +169,7 @@ final class PageDevicesTests: XCTestCase {
         /// Keeps the terminal alive between openings.
         private let spare: Int32
 
-        func say(_ data: Data) { _ = data.withUnsafeBytes { write(end, $0.baseAddress, data.count) } }
+        func say(_ data: Data) { _ = data.withUnsafeBytes { Darwin.write(end, $0.baseAddress, data.count) } }
         /// Stops listening, as a crashed device does.
         func pause() {
             source?.cancel()
@@ -389,7 +389,7 @@ final class PageDevicesTests: XCTestCase {
         DispatchQueue.global().async {
             expected.withUnsafeBytes { raw in
                 var at = 0
-                while at < raw.count { let n = write(end, raw.baseAddress! + at, min(raw.count - at, 1024)); if n <= 0 { break }; at += n }
+                while at < raw.count { let n = Darwin.write(end, raw.baseAddress! + at, min(raw.count - at, 1024)); if n <= 0 { break }; at += n }
             }
         }
         let sum = expected.reduce(UInt32(0)) { $0 &* 31 &+ UInt32($1) }

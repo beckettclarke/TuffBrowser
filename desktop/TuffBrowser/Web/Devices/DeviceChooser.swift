@@ -7,8 +7,8 @@ struct DeviceFilter {
     var productID: Int?
     var usagePage: Int?
     var usage: Int?
-    /// A Bluetooth serial service, which macOS's serial ports don't say they are.
-    var bluetooth = false
+    /// A Bluetooth service, for serial ports over it.
+    var service: String?
     /// USB: the device's own class, or that of one of its interfaces.
     var classCode: Int?
     var subclassCode: Int?
@@ -24,7 +24,7 @@ struct DeviceFilter {
         productID = message["productId"] as? Int
         usagePage = message["usagePage"] as? Int
         usage = message["usage"] as? Int
-        bluetooth = message["bluetooth"] != nil
+        service = message["service"] as? String
         classCode = message["classCode"] as? Int
         subclassCode = message["subclassCode"] as? Int
         protocolCode = message["protocolCode"] as? Int
@@ -32,7 +32,7 @@ struct DeviceFilter {
     }
 
     func matches(_ device: AttachedDevice) -> Bool {
-        guard !bluetooth, vendorID == nil || vendorID == device.vendorID,
+        guard service == nil || service == device.bluetooth?.service, vendorID == nil || vendorID == device.vendorID,
               productID == nil || productID == device.productID,
               serialNumber == nil || serialNumber == device.serialNumber, matchesClass(device.usb) else { return false }
         guard usagePage != nil || usage != nil else { return true }
@@ -65,12 +65,24 @@ final class DeviceChooser {
         let site: DevicePermissions.Site
         var filters: [DeviceFilter] = []
         var exclusions: [DeviceFilter] = []
+        /// Bluetooth services the site may be shown ports of, besides the standard one.
+        var services: Set<String> = []
+
+        /// Whether the site means ports over Bluetooth, and whether it means nothing else.
+        var wantsBluetooth: Bool { !services.isEmpty || filters.contains { $0.service != nil } }
+        var wantsOnlyBluetooth: Bool { !filters.isEmpty && filters.allSatisfy { $0.service != nil } }
+
+        private func mayShow(_ device: AttachedDevice) -> Bool {
+            guard let port = device.bluetooth else { return true }
+            // To a site that doesn't say, macOS's own port for the device is enough: it would be there twice.
+            return wantsBluetooth && (port.service == BluetoothPort.standardService || services.contains(port.service))
+        }
 
         /// The devices to list, each a serial port, a USB device or everything that fits of one HID device
         /// (a keyboard's interfaces are one thing to the user).
         func options(from devices: [AttachedDevice]) -> [[AttachedDevice]] {
             let fitting = devices.filter { device in
-                (filters.isEmpty || filters.contains { $0.matches(device) }) && !exclusions.contains { $0.matches(device) }
+                mayShow(device) && (filters.isEmpty || filters.contains { $0.matches(device) }) && !exclusions.contains { $0.matches(device) }
             }
             guard kind == .hid else { return fitting.map { [$0] } }
             var order: [UInt64] = [], groups: [UInt64: [AttachedDevice]] = [:]
@@ -86,11 +98,47 @@ final class DeviceChooser {
     private var current: (webView: WKWebView, prompt: UUID, choices: () -> [Prompt.Choice], placeholder: () -> String)?
 
     func choose(_ request: Request, for webView: WKWebView) async -> [AttachedDevice] {
+        let radio = request.wantsBluetooth ? PageBluetooth.radio : nil, only = request.wantsOnlyBluetooth
+        guard current == nil else { return [] }
+        let looking = radio.map { look(for: $0) }
+        defer {
+            looking?.cancel()
+            radio?.onState = nil
+        }
         let id = await ask(
-            request.site, in: webView, for: Self.noun(request.kind), symbol: request.kind.symbol,
-            choices: { [self] in Self.choices(options(for: request)) }, placeholder: { "No devices found. Plug one in and it appears here." }
+            request.site, in: webView, for: only ? "a Bluetooth device" : Self.noun(request.kind), symbol: only ? Self.radioSymbol : request.kind.symbol,
+            choices: { [self] in Self.choices(options(for: request)) },
+            placeholder: {
+                guard only, let radio else { return "No devices found. Plug one in and it appears here." }
+                return Self.trouble(radio.state) ?? "No paired devices that fit. Pair yours in System Settings → Bluetooth and it appears here."
+            }
         )
         return options(for: request).first { Self.id($0) == id } ?? []
+    }
+
+    /// Keeps the list of paired devices up to date while a card is up: macOS doesn't say when one is paired.
+    private func look(for radio: BluetoothRadio) -> Task<Void, Never> {
+        let look = { [weak self] in
+            if radio.state == .on { DeviceRegistry.shared.lookForBluetoothPorts() }
+            self?.refresh()
+        }
+        radio.onState = look
+        radio.start()
+        return Task { @MainActor in
+            while !Task.isCancelled {
+                look()
+                try? await Task.sleep(for: .seconds(2))
+            }
+        }
+    }
+
+    private static func trouble(_ state: BluetoothRadioState) -> String? {
+        switch state {
+        case .on, .starting: nil
+        case .off: "Bluetooth is off. Turn it on in Control Center to look for devices."
+        case .denied: "Tuff may not use Bluetooth. Allow it in System Settings → Privacy & Security → Bluetooth."
+        case .unsupported: "This Mac doesn’t have Bluetooth."
+        }
     }
 
     /// The same for Bluetooth, looking around for as long as the card is up.
@@ -113,14 +161,7 @@ final class DeviceChooser {
                     )
                 }
             },
-            placeholder: {
-                switch radio.state {
-                case .on, .starting: "Looking for devices… Turn on the one you want and keep it close."
-                case .off: "Bluetooth is off. Turn it on in Control Center to look for devices."
-                case .denied: "Tuff may not use Bluetooth. Allow it in System Settings → Privacy & Security → Bluetooth."
-                case .unsupported: "This Mac doesn’t have Bluetooth."
-                }
-            }
+            placeholder: { Self.trouble(radio.state) ?? "Looking for devices… Turn on the one you want and keep it close." }
         )
         return search.found.first { $0.id.uuidString == id }
     }
@@ -187,13 +228,17 @@ final class DeviceChooser {
         options.compactMap { option in
             guard let device = option.first else { return nil }
             return Prompt.Choice(
-                id: id(option), symbol: device.kind.symbol, title: device.name, subtitle: detail(device)
+                id: id(option), symbol: device.bluetooth == nil ? device.kind.symbol : radioSymbol, title: device.name, subtitle: detail(device)
             )
         }
     }
 
     private static func detail(_ device: AttachedDevice) -> String? {
-        switch device.kind {
+        if let port = device.bluetooth {
+            // One device can have several.
+            return "Bluetooth: " + (port.serviceName ?? (port.service == BluetoothPort.standardService ? "Serial Port" : port.service))
+        }
+        return switch device.kind {
         // Two ports of one device have the same name.
         case .serial: String(device.path.dropFirst("/dev/".count))
         case .hid: nil

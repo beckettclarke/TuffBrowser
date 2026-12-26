@@ -453,7 +453,8 @@ enum PageDevicesScript {
         function serialChange(change) {
           var port = portFor(change.device), s = own.get(port);
           s.connected = change.attached;
-          if (!change.attached) ports.delete(s.id);
+          // A paired Bluetooth device is the same port when it connects again.
+          if (!change.attached && !s.service) ports.delete(s.id);
           var event = new Event(change.attached ? 'connect' : 'disconnect', { bubbles: true });
           port.dispatchEvent(event);
           var up = new Event(event.type, { bubbles: true });
@@ -473,23 +474,34 @@ enum PageDevicesScript {
             return list.map(portFor);
           }
         }
+        function serviceID(value, message) {
+          var id = typeof value === 'number' ? (value >>> 0).toString(16).padStart(8, '0') + '-0000-1000-8000-00805f9b34fb' : String(value);
+          if (!/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(id)) throw new TypeError(message);
+          return id;
+        }
         if (scope.document) Object.defineProperty(Serial.prototype, 'requestPort', {
           configurable: true, enumerable: true, writable: true,
           value: async function requestPort(options) {
             me(this);
             var filters = Array.from((options && options.filters) || [], function (f) {
               var filter = {};
+              if (f.bluetoothServiceClassId !== undefined) {
+                if (f.usbVendorId !== undefined || f.usbProductId !== undefined) throw new TypeError('A filter cannot specify both bluetoothServiceClassId and usbVendorId or usbProductId.');
+                return { service: serviceID(f.bluetoothServiceClassId, 'Invalid Bluetooth service class ID filter value.') };
+              }
               if (f.usbVendorId !== undefined) filter.vendorId = whole(f.usbVendorId, 0xFFFF, 'usbVendorId');
               if (f.usbProductId !== undefined) {
                 if (f.usbVendorId === undefined) throw new TypeError('A filter containing a usbProductId must also specify a usbVendorId.');
                 filter.productId = whole(f.usbProductId, 0xFFFF, 'usbProductId');
               }
-              if (f.bluetoothServiceClassId !== undefined) filter.bluetooth = String(f.bluetoothServiceClassId);
-              if (!Object.keys(filter).length) throw new TypeError('A filter cannot be empty.');
+              if (!Object.keys(filter).length) throw new TypeError('A filter must provide a property to filter by.');
               return filter;
             });
+            var services = Array.from((options && options.allowedBluetoothServiceClassIds) || [], function (id) {
+              return serviceID(id, 'Invalid Bluetooth service class ID value.');
+            });
             useSerial();
-            var info = await send('serial.request', { filters: filters, active: active() });
+            var info = await send('serial.request', { filters: filters, services: services, active: active() });
             use(true);
             return portFor(info);
           }
@@ -502,7 +514,7 @@ enum PageDevicesScript {
             check(token);
             super();
             own.set(this, {
-              id: info.id, vendorId: info.vendorId, productId: info.productId, connected: true,
+              id: info.id, vendorId: info.vendorId, productId: info.productId, service: info.service, connected: info.connected !== false,
               state: 'closed', readable: null, writable: null, readFatal: false, writeFatal: false, bufferSize: 255
             });
           }
@@ -511,6 +523,7 @@ enum PageDevicesScript {
             var s = me(this), info = {};
             if (s.vendorId != null) info.usbVendorId = s.vendorId;
             if (s.productId != null) info.usbProductId = s.productId;
+            if (s.service != null) info.bluetoothServiceClassId = s.service;
             return info;
           }
           async open(options) {
