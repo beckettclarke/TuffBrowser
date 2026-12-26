@@ -80,6 +80,9 @@ final class PageDevices {
         registry.onChange = { device, attached in
             MainActor.assumeIsolated { PageDevices.shared.changed(device, attached: attached) }
         }
+        registry.onReturn = { old, new in
+            MainActor.assumeIsolated { PageDevices.shared.returned(old, as: new) }
+        }
         permissions.onRevoke = {
             MainActor.assumeIsolated { PageDevices.shared.closeRevoked() }
         }
@@ -398,7 +401,9 @@ final class PageDevices {
         // How it went, then what came in or how much went out.
         func finish(incoming: Bool) -> (USBOutcome?, Problem?) -> Void {
             { outcome, problem in
-                answer(outcome.map { ["\($0.status)", incoming ? $0.data.base64EncodedString() : $0.count] as [Any] }, problem)
+                answer(outcome.map {
+                    ["\($0.status)", incoming ? $0.data.base64EncodedString() : $0.count, $0.packets.map { ["\($0.status)", $0.count] as [Any] }] as [Any]
+                }, problem)
             }
         }
         switch op {
@@ -409,6 +414,9 @@ final class PageDevices {
         case "clearHalt": connection.clearHalt(endpoint, reply: settle)
         case "transfer":
             connection.transfer(endpoint, data: data, length: length ?? 0, reply: finish(incoming: endpoint & 0x80 != 0))
+        case "isochronous":
+            connection.isochronous(endpoint, data: data, lengths: body["lengths"] as? [Int] ?? [], reply: finish(incoming: endpoint & 0x80 != 0))
+        case "reset": resetUSB(connection, number: number, device: device, in: context, reply: reply)
         case "control":
             guard let kind = (body["type"] as? String).flatMap(USBSetup.Kind.init), let recipient = (body["recipient"] as? String).flatMap(USBSetup.Recipient.init),
                   let request = body["request"] as? Int, let value = body["value"] as? Int, let index = body["index"] as? Int else { return reply(nil, .badRequest) }
@@ -428,8 +436,7 @@ final class PageDevices {
         guard permissions.allows(context.site, device), context.usb[number] == nil, context.opening.insert(number).inserted else {
             return reply(nil, Problem(name: "SecurityError", message: "Access denied."))
         }
-        let hardware = device.pretend ?? USBDeviceIO(id: device.id, configurations: usb.configurations)
-        USBConnection.open(hardware, description: usb) { [registry, permissions] result in
+        USBConnection.open(device.hardware, description: usb) { [registry, permissions] result in
             MainActor.assumeIsolated {
                 context.opening.remove(number)
                 switch result {
@@ -439,10 +446,34 @@ final class PageDevices {
                         return reply(nil, .disconnected)
                     }
                     context.usb[number] = opened.connection
-                    reply(["active": opened.active ?? 0], nil)
+                    reply(["active": opened.active ?? 0, "names": opened.names] as [String: Any], nil)
                 case .failure(let problem): reply(nil, problem)
                 }
             }
+        }
+    }
+
+    /// On a Mac a reset makes the device leave and come back as another. The page isn't told: for
+    /// it, as in Chrome, it is one device throughout, set up as it was.
+    private func resetUSB(_ connection: USBConnection, number: Int, device: AttachedDevice, in context: Context, reply: @escaping Reply) {
+        let answer = onMain(context, reply)
+        let failed = Problem.failed("Unable to reset the device.")
+        registry.expectReturn(of: device) { returned in
+            guard let returned else { return answer(nil, failed) }
+            connection.resume(on: returned.hardware) { answer(nil, $0) }
+        }
+        connection.reset { [registry] started in
+            guard !started else { return }
+            DispatchQueue.main.async { registry.stopExpecting(device) }
+        }
+    }
+
+    private func returned(_ old: AttachedDevice, as new: AttachedDevice) {
+        permissions.deviceReturned(old, as: new)
+        for context in contexts.values.flatMap(\.values) {
+            guard let number = context.numbers.removeValue(forKey: old.id) else { continue }
+            context.numbers[new.id] = number
+            context.devices[number] = new
         }
     }
 

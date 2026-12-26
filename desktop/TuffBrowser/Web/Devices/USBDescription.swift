@@ -45,6 +45,8 @@ struct USBDescription {
 
 struct USBConfiguration {
     let value: Int
+    /// Which of the device's texts is its name; 0 for none.
+    var nameIndex: UInt8 = 0
     var interfaces: [USBInterface] = []
 
     var forPage: [String: Any] { ["value": value, "interfaces": interfaces.map(\.forPage)] }
@@ -54,7 +56,7 @@ struct USBConfiguration {
     static func parse(_ data: Data, names: [Int: String] = [:]) -> USBConfiguration? {
         let bytes = [UInt8](data)
         guard bytes.count >= 9, bytes[0] >= 9, bytes[1] == 2 else { return nil }
-        var configuration = USBConfiguration(value: Int(bytes[5]))
+        var configuration = USBConfiguration(value: Int(bytes[5]), nameIndex: bytes[6])
         // Where the endpoints that follow belong.
         var current: (interface: Int, alternate: Int)?
         var at = Int(bytes[0])
@@ -80,7 +82,7 @@ struct USBConfiguration {
             case 5 where length >= 7:
                 guard let current, let kind = USBEndpoint.Kind(rawValue: part[3] & 3), part[2] & 0x0F != 0 else { continue }
                 configuration.interfaces[current.interface].alternates[current.alternate].endpoints.append(USBEndpoint(
-                    address: part[2] & 0x8F, kind: kind, packetSize: (Int(part[4]) | Int(part[5]) << 8) & 0x7FF
+                    address: part[2] & 0x8F, kind: kind, packetSize: (Int(part[4]) | Int(part[5]) << 8) & 0x7FF, interval: Int(part[6])
                 ))
             default: continue
             }
@@ -125,6 +127,8 @@ struct USBEndpoint {
     let address: UInt8
     let kind: Kind
     let packetSize: Int
+    /// How often an isochronous or interrupt endpoint has a turn (`bInterval`).
+    var interval = 0
 
     var forPage: [String: Any] { ["address": Int(address), "type": "\(kind)", "packetSize": packetSize] }
 }

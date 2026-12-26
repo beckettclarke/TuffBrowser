@@ -496,8 +496,9 @@ Examples:
   its descriptors, which fails when macOS has a driver on it. An interface a driver holds can't be claimed (that takes Apple's
   `com.apple.vm.device-access`). `USBConnection` makes the script's checks again: only claimed interfaces, never a protected class (storage, HID, audio…) or
   a security key on WebUSB's blocklist.
-- `USBDevice.reset()` always fails, as it may in Chrome: on a Mac it makes the device leave and come back as another. fastboot.js and webdfu allow for it.
-  Isochronous transfers aren't there.
+- `USBDevice.reset()` makes the device leave and come back as another on a Mac (`USBDeviceReEnumerate`). `DeviceRegistry.expectReturn` keeps that quiet for
+  up to 5 s, and `USBConnection.resume` sets the new one up as the old one was, so for the page it's one device throughout.
+- Isochronous transfers (`ReadIsochPipeAsync`) start 4 bus frames ahead or right after the endpoint's last one, as libusb does.
 - `TUFF_USB_TEST_PHONE=1` (Debug) plugs in `PretendPhone`, a phone in fastboot mode, which GrapheneOS's installer page and fastboot.js work with. Real USB
   devices are then left alone, as they are in the unit tests: never open or enumerate a developer's own while trying things.
 

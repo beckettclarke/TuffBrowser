@@ -6,7 +6,7 @@ import Foundation
 /// "Restarting" it unplugs it and plugs it back in.
 ///
 /// Beside fastboot (interface 0) it has a storage interface no page may have (1), one with two
-/// settings (2), and vendor requests to try transfers with.
+/// settings (2), the second with isochronous endpoints, and vendor requests to try transfers with.
 final class PretendPhone: USBHardware {
     private struct Reading { let length: Int; let done: (USBOutcome) -> Void }
 
@@ -48,10 +48,11 @@ final class PretendPhone: USBHardware {
     }
 
     static let descriptor = Data([
-        9, 2, 73, 0, 3, 1, 0, 0x80, 250,
+        9, 2, 87, 0, 3, 1, 4, 0x80, 250,
         9, 4, 0, 0, 2, 0xFF, 0x42, 0x03, 4, 7, 5, 0x81, 2, 0x00, 0x02, 0, 7, 5, 0x02, 2, 0x00, 0x02, 0,
         9, 4, 1, 0, 1, 0x08, 0x06, 0x50, 0, 7, 5, 0x83, 2, 0x00, 0x02, 0,
-        9, 4, 2, 0, 0, 0xFF, 0, 0, 0, 9, 4, 2, 1, 1, 0xFF, 0, 0, 0, 7, 5, 0x84, 3, 8, 0, 10,
+        9, 4, 2, 0, 0, 0xFF, 0, 0, 0, 9, 4, 2, 1, 3, 0xFF, 0, 0, 0, 7, 5, 0x84, 3, 8, 0, 10,
+        7, 5, 0x85, 1, 64, 0, 1, 7, 5, 0x06, 1, 64, 0, 1,
     ])
 
     // MARK: USBHardware
@@ -91,6 +92,33 @@ final class PretendPhone: USBHardware {
             let bytes = Data([setup.requestType(incoming: true), setup.request, UInt8(setup.value & 0xFF), UInt8(setup.value >> 8), UInt8(setup.index & 0xFF)])
             done(USBOutcome(status: .ok, data: bytes.prefix(length)))
         }
+    }
+
+    /// Fills each packet but its last byte with the packet's number; the second going out is refused.
+    func isochronous(_ endpoint: USBEndpoint, data: Data, lengths: [Int], done: @escaping (USBOutcome) -> Void) {
+        queue.async {
+            var outcome = USBOutcome(status: .ok)
+            for (index, length) in lengths.enumerated() {
+                if endpoint.address & 0x80 != 0 {
+                    outcome.data.append(Data(repeating: UInt8(index + 1), count: length - 1) + [0])
+                    outcome.packets.append((.ok, length - 1))
+                } else {
+                    outcome.packets.append(index == 1 ? (.stall, 0) : (.ok, length))
+                }
+            }
+            done(outcome)
+        }
+    }
+
+    func text(_ index: UInt8) -> String? { index == 4 ? "Everything" : nil }
+
+    var refusesReset = false
+
+    func reset() -> Bool {
+        if refusesReset { return false }
+        close()
+        restart(after: 0)
+        return true
     }
 
     func transfer(_ endpoint: UInt8, data: Data, length: Int, done: @escaping (USBOutcome) -> Void) {
@@ -153,14 +181,14 @@ final class PretendPhone: USBHardware {
             endReadings(.stall)
         case "reboot-bootloader", "reboot":
             say("OKAY")
-            restart()
+            restart(after: 0.3)
         default: say("FAILunknown command")
         }
     }
 
-    private func restart() {
-        let old = id
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+    private func restart(after delay: Double) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [self] in
+            let old = queue.sync { id }
             DeviceRegistry.shared.removeStandIn(old)
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { DeviceRegistry.shared.addStandIn(self.device(id: old + 1000)) }
         }

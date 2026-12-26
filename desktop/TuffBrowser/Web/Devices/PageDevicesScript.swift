@@ -47,7 +47,8 @@ enum PageDevicesScript {
         });
         ['Serial', 'SerialPort', 'HID', 'HIDDevice', 'HIDConnectionEvent', 'HIDInputReportEvent',
          'USB', 'USBDevice', 'USBConfiguration', 'USBInterface', 'USBAlternateInterface', 'USBEndpoint', 'USBConnectionEvent',
-         'USBInTransferResult', 'USBOutTransferResult'].forEach(function (name) {
+         'USBInTransferResult', 'USBOutTransferResult', 'USBIsochronousInTransferPacket', 'USBIsochronousInTransferResult',
+         'USBIsochronousOutTransferPacket', 'USBIsochronousOutTransferResult'].forEach(function (name) {
           Object.defineProperty(scope, name, {
             configurable: true, enumerable: false,
             get: function () { return api().classes[name]; },
@@ -718,6 +719,30 @@ enum PageDevicesScript {
         show(USBOutTransferResult, ['status', 'bytesWritten']);
         tag(USBOutTransferResult, 'USBOutTransferResult');
 
+        class USBIsochronousInTransferPacket {
+          constructor(status, data) { own.set(this, { status: String(status), data: data }); }
+        }
+        show(USBIsochronousInTransferPacket, ['status', 'data']);
+        tag(USBIsochronousInTransferPacket, 'USBIsochronousInTransferPacket');
+
+        class USBIsochronousInTransferResult {
+          constructor(packets, data) { own.set(this, { packets: Object.freeze(Array.from(packets)), data: data }); }
+        }
+        show(USBIsochronousInTransferResult, ['data', 'packets']);
+        tag(USBIsochronousInTransferResult, 'USBIsochronousInTransferResult');
+
+        class USBIsochronousOutTransferPacket {
+          constructor(status, bytesWritten) { own.set(this, { status: String(status), bytesWritten: bytesWritten === undefined ? 0 : Number(bytesWritten) }); }
+        }
+        show(USBIsochronousOutTransferPacket, ['status', 'bytesWritten']);
+        tag(USBIsochronousOutTransferPacket, 'USBIsochronousOutTransferPacket');
+
+        class USBIsochronousOutTransferResult {
+          constructor(packets) { own.set(this, { packets: Object.freeze(Array.from(packets)) }); }
+        }
+        show(USBIsochronousOutTransferResult, ['packets']);
+        tag(USBIsochronousOutTransferResult, 'USBIsochronousOutTransferResult');
+
         class USB extends EventTarget {
           constructor(token) { check(token); super(); own.set(this, {}); }
           addEventListener() { useUSB(); return super.addEventListener.apply(this, arguments); }
@@ -817,6 +842,13 @@ enum PageDevicesScript {
           size(bytes.length);
           return bytes;
         }
+        // An isochronous transfer's packets, and how much they come to.
+        function lengths(list) {
+          var each = Array.from(list, function (n) { return whole(n, 0xFFFFFFFF, 'packetLengths'); });
+          var total = each.reduce(function (sum, n) { return sum + n; }, 0);
+          if (total > 0xFFFFFFFF) throw problem('DataError', 'The total packet length exceeded the maximum size.');
+          return { each: each, total: size(total) };
+        }
         function came(reply) {
           var bytes = decode(reply[1]);
           return new USBInTransferResult(reply[0], new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength));
@@ -861,6 +893,7 @@ enum PageDevicesScript {
               if (s.gone) steady(s);
               s.opened = true;
               configure(s, state.active);
+              s.configurations.forEach(function (c) { own.get(c).configurationName = state.names[own.get(c).configurationValue]; });
             });
           }
           async close() {
@@ -943,15 +976,28 @@ enum PageDevicesScript {
             var s = me(this), address = endpoint(s, 'out', whole(number, 255, 'endpointNumber'));
             return went(await send('usb.transfer', { id: s.id, endpoint: address, data: encode(payload(data)) }));
           }
-          async isochronousTransferIn() { throw problem('NotSupportedError', 'Isochronous transfers are not supported.'); }
-          async isochronousTransferOut() { throw problem('NotSupportedError', 'Isochronous transfers are not supported.'); }
-          // On a Mac a reset makes the device leave and come back as another. Pages expect to go on
-          // with the one they have, and those that reset all allow for it not working.
+          async isochronousTransferIn(number, packetLengths) {
+            var s = me(this), address = endpoint(s, 'in', whole(number, 255, 'endpointNumber')), sizes = lengths(packetLengths), at = 0;
+            if (!sizes.each.length) return new USBIsochronousInTransferResult([], new DataView(new ArrayBuffer(0)));
+            var reply = await send('usb.isochronous', { id: s.id, endpoint: address, lengths: sizes.each }), bytes = decode(reply[1]);
+            return new USBIsochronousInTransferResult(reply[2].map(function (p, i) {
+              var data = new DataView(bytes.buffer, bytes.byteOffset + at, p[1]);
+              at += sizes.each[i];
+              return new USBIsochronousInTransferPacket(p[0], data);
+            }), new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength));
+          }
+          async isochronousTransferOut(number, data, packetLengths) {
+            var s = me(this), address = endpoint(s, 'out', whole(number, 255, 'endpointNumber')), bytes = payload(data), sizes = lengths(packetLengths);
+            if (sizes.total !== bytes.length) throw problem('DataError', 'The data buffer size must match the total packet length.');
+            if (!sizes.each.length) return new USBIsochronousOutTransferResult([]);
+            var reply = await send('usb.isochronous', { id: s.id, endpoint: address, lengths: sizes.each, data: encode(bytes) });
+            return new USBIsochronousOutTransferResult(reply[2].map(function (p) { return new USBIsochronousOutTransferPacket(p[0], p[1]); }));
+          }
           async reset() {
             var s = me(this);
             settled(s);
             opened(s);
-            throw problem('NetworkError', 'Unable to reset the device.');
+            await changing(s, function () { return send('usb.reset', { id: s.id }); });
           }
         }
         show(USBDevice, ['usbVersionMajor', 'usbVersionMinor', 'usbVersionSubminor', 'deviceClass', 'deviceSubclass', 'deviceProtocol', 'vendorId', 'productId',
@@ -964,7 +1010,9 @@ enum PageDevicesScript {
           classes: {
             Serial: Serial, SerialPort: SerialPort, HID: HID, HIDDevice: HIDDevice, HIDConnectionEvent: HIDConnectionEvent, HIDInputReportEvent: HIDInputReportEvent,
             USB: USB, USBDevice: USBDevice, USBConfiguration: USBConfiguration, USBInterface: USBInterface, USBAlternateInterface: USBAlternateInterface,
-            USBEndpoint: USBEndpoint, USBConnectionEvent: USBConnectionEvent, USBInTransferResult: USBInTransferResult, USBOutTransferResult: USBOutTransferResult
+            USBEndpoint: USBEndpoint, USBConnectionEvent: USBConnectionEvent, USBInTransferResult: USBInTransferResult, USBOutTransferResult: USBOutTransferResult,
+            USBIsochronousInTransferPacket: USBIsochronousInTransferPacket, USBIsochronousInTransferResult: USBIsochronousInTransferResult,
+            USBIsochronousOutTransferPacket: USBIsochronousOutTransferPacket, USBIsochronousOutTransferResult: USBIsochronousOutTransferResult
           }
         };
       }

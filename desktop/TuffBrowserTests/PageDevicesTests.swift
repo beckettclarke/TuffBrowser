@@ -501,6 +501,7 @@ final class PageDevicesTests: XCTestCase {
     @MainActor
     func testAPageFlashesAPhone() async throws {
         let phone = PretendPhone(configured: nil)
+        phone.refusesReset = true
         _ = plugIn(phone, id: 9101)
         defer { DeviceRegistry.shared.removeStandIn(9101); DeviceRegistry.shared.removeStandIn(10101) }
         let view = await page()
@@ -610,6 +611,51 @@ final class PageDevicesTests: XCTestCase {
         PageDevices.pageGone(next)
         for _ in 0..<50 where phone.isInUse { try await Task.sleep(for: .milliseconds(20)) }
         XCTAssertFalse(phone.isInUse)
+    }
+
+    /// A reset sends the phone away and back under another ID; the page goes on as if it hadn't.
+    @MainActor
+    func testResettingAUSBDevice() async throws {
+        let phone = PretendPhone()
+        _ = plugIn(phone, id: 9107)
+        defer { [9107, 10107, 11107].forEach { DeviceRegistry.shared.removeStandIn($0) } }
+        let view = await page()
+        let reset = try await run(view, fastboot + """
+        const out = [], seen = [];
+        navigator.usb.addEventListener('connect', () => seen.push('connect')); navigator.usb.addEventListener('disconnect', () => seen.push('disconnect'));
+        await open(); await phone.claimInterface(2); await phone.selectAlternateInterface(2, 1);
+        const resetting = phone.reset();
+        out.push(await phone.transferIn(1, 8).catch(fail));
+        await resetting;
+        out.push(phone.opened, await ask('getvar:product'), (await phone.transferIn(4, 8)).data.getUint8(0));
+        out.push((await navigator.usb.getDevices())[0] === phone, seen.length);
+        await phone.reset(); out.push(await ask('getvar:product'));
+        await phone.close(); await phone.open(); await phone.claimInterface(0); out.push(await ask('getvar:product'));
+        await phone.close();
+        return out.join('|');
+        """)
+        XCTAssertEqual(reset, "InvalidStateError:An operation that changes the device state is in progress.|true|OKAYpretend|7|true|0|OKAYpretend|OKAYpretend")
+        XCTAssertFalse(phone.isInUse)
+    }
+
+    @MainActor
+    func testIsochronousTransfersAndNames() async throws {
+        _ = plugIn(PretendPhone(), id: 9108)
+        defer { DeviceRegistry.shared.removeStandIn(9108) }
+        let view = await page()
+        let went = try await run(view, fastboot + """
+        await open(); await phone.claimInterface(2); await phone.selectAlternateInterface(2, 1);
+        const came = await phone.isochronousTransferIn(5, [4, 3]), out = [phone.configuration.configurationName, came.data.byteLength];
+        out.push(came.packets.map(p => p.status + [...new Uint8Array(p.data.buffer, p.data.byteOffset, p.data.byteLength)]).join(' '), came instanceof USBIsochronousInTransferResult);
+        out.push((await phone.isochronousTransferOut(6, new Uint8Array(6), [2, 4])).packets.map(p => p.status + p.bytesWritten).join(' '));
+        out.push(await phone.isochronousTransferOut(6, new Uint8Array(6), [2]).catch(fail), await phone.transferIn(5, 8).catch(fail), await phone.isochronousTransferIn(1, [8]).catch(fail));
+        await phone.close();
+        return out.join('|');
+        """)
+        XCTAssertEqual(went, [
+            "Everything", "7", "ok1,1,1 ok2,2", "true", "ok2 stall0", "DataError:The data buffer size must match the total packet length.",
+            "SecurityError:The transfer was not allowed.", "SecurityError:The transfer was not allowed.",
+        ].joined(separator: "|"))
     }
 
     /// The script's checks are in the page's reach: past them, Tuff still says no.

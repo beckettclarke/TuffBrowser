@@ -27,8 +27,13 @@ struct AttachedDevice: Identifiable {
     /// HID: what pages may see and use.
     var access: HIDAccess?
     var usb: USBDescription?
+    /// USB: which socket it is in, through any hubs.
+    var location: Int?
     /// USB: what plays the device's part, for tests; nil for a real one.
     var pretend: USBHardware?
+
+    /// USB: the way to the device itself.
+    var hardware: USBHardware { pretend ?? USBDeviceIO(id: id, configurations: usb?.configurations ?? []) }
 }
 
 /// The serial ports, HID devices and USB devices of this Mac, kept up to date while a page is using
@@ -38,6 +43,10 @@ final class DeviceRegistry {
 
     /// Told of each device that comes or goes.
     var onChange: ((_ device: AttachedDevice, _ attached: Bool) -> Void)?
+    /// Told, before anyone waiting for it, that a USB device is back from a reset under another ID.
+    var onReturn: ((_ old: AttachedDevice, _ new: AttachedDevice) -> Void)?
+    private struct Return { let device: AttachedDevice; var isGone = false; let done: (AttachedDevice?) -> Void }
+    private var returning: [UInt64: Return] = [:]
     private var devices: [DeviceKind: [UInt64: AttachedDevice]] = [:]
     private var port: IONotificationPortRef?
     private var iterators: [io_iterator_t] = []
@@ -99,8 +108,36 @@ final class DeviceRegistry {
         }
         devices[kind] = now
         guard announce else { return }
-        for (id, device) in known where now[id] == nil { onChange?(device, false) }
-        for (id, device) in now where known[id] == nil { onChange?(device, true) }
+        for (id, device) in known where now[id] == nil {
+            if returning[id] != nil { returning[id]?.isGone = true } else { onChange?(device, false) }
+        }
+        for (id, device) in now where known[id] == nil {
+            if let back = returning.first(where: { $0.value.isGone && Self.isSame($0.value.device, device) }) {
+                returning[back.key] = nil
+                onReturn?(back.value.device, device)
+                back.value.done(device)
+            } else {
+                onChange?(device, true)
+            }
+        }
+    }
+
+    private static func isSame(_ one: AttachedDevice, _ other: AttachedDevice) -> Bool {
+        one.kind == other.kind && one.vendorID == other.vendorID && one.productID == other.productID
+            && one.serialNumber == other.serialNumber && one.location == other.location
+    }
+
+    /// Keeps quiet about a USB device leaving and coming back, as it does when it is reset. `done`
+    /// gets it as it came back, or nil if it hasn't in 5 seconds.
+    func expectReturn(of device: AttachedDevice, done: @escaping (AttachedDevice?) -> Void) {
+        returning[device.id] = Return(device: device, done: done)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [self] in stopExpecting(device) }
+    }
+
+    func stopExpecting(_ device: AttachedDevice) {
+        guard let late = returning.removeValue(forKey: device.id) else { return }
+        if late.isGone { onChange?(device, false) }
+        late.done(nil)
     }
 
     // MARK: Stand-ins
@@ -254,7 +291,7 @@ final class DeviceRegistry {
             id: id, kind: .usb, physicalID: id, vendorID: vendor, productID: product,
             serialNumber: text(property(service, "USB Serial Number")),
             name: text(property(service, "USB Product Name")) ?? maker.map { "\($0) device" } ?? String(format: "Unnamed device (%04x:%04x)", vendor, product),
-            usb: usb
+            usb: usb, location: number("locationID")
         )
     }
 

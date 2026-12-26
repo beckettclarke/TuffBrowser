@@ -27,6 +27,8 @@ final class USBDeviceIO: USBHardware {
     /// can still be claimed.
     private var isOwner = false
     private var claimed: [Int: Claimed] = [:]
+    /// The bus frame each isochronous endpoint's next transfer starts at, so they follow on.
+    private var nextFrame: [UInt8: UInt64] = [:]
     private let underWay = DispatchGroup()
 
     init(id: UInt64, configurations: [USBConfiguration]) {
@@ -126,6 +128,36 @@ final class USBDeviceIO: USBHardware {
     func configure(_ value: Int) -> Bool {
         guard let device, isOwner else { return false }
         return device.pointee.pointee.SetConfiguration(device, UInt8(clamping: value)) == kIOReturnSuccess
+    }
+
+    func text(_ index: UInt8) -> String? {
+        guard let device else { return nil }
+        // In the first language the device has.
+        guard let languages = descriptor(device, 3 << 8, 0), languages.count >= 4 else { return nil }
+        let language = UInt16(languages[2]) | UInt16(languages[3]) << 8
+        guard let text = descriptor(device, 3 << 8 | UInt16(index), language), text.count > 2, text[1] == 3 else { return nil }
+        return String(data: Data(text[2..<max(2, min(text.count, Int(text[0])))]), encoding: .utf16LittleEndian).flatMap { $0.isEmpty ? nil : $0 }
+    }
+
+    /// Asks the device for a descriptor, for at most a tenth of a second.
+    private func descriptor(_ device: Device, _ value: UInt16, _ index: UInt16) -> [UInt8]? {
+        var bytes = [UInt8](repeating: 0, count: 255), read = 0
+        let result = bytes.withUnsafeMutableBytes { raw -> IOReturn in
+            var request = IOUSBDevRequestTO(
+                bmRequestType: 0x80, bRequest: 6, wValue: value, wIndex: index, wLength: UInt16(raw.count), pData: raw.baseAddress,
+                wLenDone: 0, noDataTimeout: 20, completionTimeout: 100
+            )
+            defer { read = Int(request.wLenDone) }
+            return device.pointee.pointee.DeviceRequestTO(device, &request)
+        }
+        return result == kIOReturnSuccess ? Array(bytes.prefix(read)) : nil
+    }
+
+    func reset() -> Bool {
+        // ResetDevice has done nothing since OS X 10.11.
+        guard let device, isOwner, device.pointee.pointee.USBDeviceReEnumerate(device, 0) == kIOReturnSuccess else { return false }
+        close()
+        return true
     }
 
     // MARK: Interfaces
@@ -245,21 +277,26 @@ final class USBDeviceIO: USBHardware {
         let bytes: UnsafeMutableRawPointer
         let request = UnsafeMutablePointer<IOUSBDevRequestTO>.allocate(capacity: 1)
         let size: Int
+        /// An isochronous transfer's packets.
+        let frames: UnsafeMutableBufferPointer<IOUSBIsocFrame>
         private let incoming: Bool
         private let group: DispatchGroup
         private let done: (USBOutcome) -> Void
 
-        init(data: Data, length: Int?, group: DispatchGroup, done: @escaping (USBOutcome) -> Void) {
+        init(data: Data, length: Int?, packets: [Int] = [], group: DispatchGroup, done: @escaping (USBOutcome) -> Void) {
             incoming = length != nil
             size = length ?? data.count
             bytes = .allocate(byteCount: max(size, 1), alignment: 16)
             if incoming { memset(bytes, 0, max(size, 1)) } else { data.copyBytes(to: UnsafeMutableRawBufferPointer(start: bytes, count: size)) }
+            frames = .allocate(capacity: packets.count)
+            _ = frames.initialize(from: packets.map { IOUSBIsocFrame(frStatus: kIOReturnSuccess, frReqCount: UInt16(clamping: $0), frActCount: 0) })
             (self.group, self.done) = (group, done)
         }
 
         deinit {
             bytes.deallocate()
             request.deallocate()
+            frames.deallocate()
         }
 
         /// Starts it with one of IOUSBLib's calls, which takes a function and what to give it.
@@ -276,8 +313,12 @@ final class USBDeviceIO: USBHardware {
         }
 
         private func finish(_ result: IOReturn, count: Int) {
-            let count = min(max(count, 0), size)
-            done(USBOutcome(status: USBDeviceIO.status(result), data: incoming ? Data(bytes: bytes, count: count) : Data(), count: count))
+            // Isochronous: every packet's place in the memory is as it was asked for.
+            let count = frames.isEmpty ? min(max(count, 0), size) : size
+            done(USBOutcome(
+                status: USBDeviceIO.status(result), data: incoming ? Data(bytes: bytes, count: count) : Data(), count: count,
+                packets: frames.map { (USBDeviceIO.status($0.frStatus), Int($0.frActCount)) }
+            ))
             group.leave()
         }
     }
@@ -290,6 +331,30 @@ final class USBDeviceIO: USBHardware {
             incoming
                 ? calls.ReadPipeAsync(interface, pipe, transfer.bytes, UInt32(transfer.size), callback, me)
                 : calls.WritePipeAsync(interface, pipe, transfer.bytes, UInt32(transfer.size), callback, me)
+        }
+    }
+
+    func isochronous(_ endpoint: USBEndpoint, data: Data, lengths: [Int], done: @escaping (USBOutcome) -> Void) {
+        guard let device, let (claim, pipe) = pipe(endpoint.address) else { return done(USBOutcome(status: .failed)) }
+        let interface = claim.interface, calls = interface.pointee.pointee, incoming = endpoint.address & 0x80 != 0
+        var frame: UInt64 = 0, time: UInt64 = 0, speed: UInt8 = 0
+        // The time's own type, AbsoluteTime, has no name in Swift.
+        let isKnown = withUnsafeMutablePointer(to: &time) {
+            calls.GetBusFrameNumber(interface, &frame, UnsafeMutablePointer(OpaquePointer($0))) == kIOReturnSuccess
+        }
+        guard isKnown else { return done(USBOutcome(status: .failed)) }
+        _ = device.pointee.pointee.GetDeviceSpeed(device, &speed)
+        // A little ahead, or straight after the one before. A turn comes every 2^(interval - 1)
+        // frames, or eighths of a frame from high speed up.
+        frame = max(frame + 4, nextFrame[endpoint.address] ?? 0)
+        let turns = UInt64(lengths.count) << UInt64(min(max(endpoint.interval, 1), 16) - 1)
+        nextFrame[endpoint.address] = frame + (Int(speed) <= kUSBDeviceSpeedFull ? turns : max(turns / 8, 1))
+        let transfer = Transfer(data: data, length: incoming ? lengths.reduce(0, +) : nil, packets: lengths, group: claim.underWay, done: done)
+        let frames = transfer.frames.baseAddress, count = UInt32(lengths.count)
+        transfer.start { callback, me in
+            incoming
+                ? calls.ReadIsochPipeAsync(interface, pipe, transfer.bytes, frame, count, frames, callback, me)
+                : calls.WriteIsochPipeAsync(interface, pipe, transfer.bytes, frame, count, frames, callback, me)
         }
     }
 
@@ -329,6 +394,7 @@ final class USBDeviceIO: USBHardware {
 
     func close() {
         claimed.keys.forEach(release)
+        nextFrame = [:]
         guard let device else { return }
         self.device = nil
         _ = device.pointee.pointee.USBDeviceAbortPipeZero(device)

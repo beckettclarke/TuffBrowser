@@ -96,6 +96,17 @@ final class DevicePermissions {
         passing = passing.filter { !($0.kind == device.kind && $0.physicalID == device.physicalID) }
     }
 
+    /// Back from a reset: the same device, under another ID.
+    func deviceReturned(_ old: AttachedDevice, as new: AttachedDevice) {
+        guard passing.contains(where: { $0.kind == old.kind && $0.physicalID == old.physicalID }) else { return }
+        passing = Set(passing.map { answer in
+            guard answer.kind == old.kind, answer.physicalID == old.physicalID else { return answer }
+            var answer = answer
+            answer.physicalID = new.physicalID
+            return answer
+        })
+    }
+
     // MARK: Settings
 
     func origins(for profileID: UUID?) -> [String] {

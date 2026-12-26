@@ -25,6 +25,8 @@ struct USBOutcome {
     var status: Status
     var data = Data()
     var count = 0
+    /// Isochronous transfers: how each packet went.
+    var packets: [(status: Status, count: Int)] = []
 }
 
 /// The device itself: `USBDeviceIO`, or something playing its part in a test. Everything is called
@@ -42,6 +44,13 @@ protocol USBHardware: AnyObject {
     /// `length` is how much to read; nil to send `data`.
     func control(_ setup: USBSetup, data: Data, length: Int?, done: @escaping (USBOutcome) -> Void)
     func transfer(_ endpoint: UInt8, data: Data, length: Int, done: @escaping (USBOutcome) -> Void)
+    /// One packet per turn of the endpoint, each of the length given. What came in is laid out by those lengths.
+    func isochronous(_ endpoint: USBEndpoint, data: Data, lengths: [Int], done: @escaping (USBOutcome) -> Void)
+    /// One of the device's own texts.
+    func text(_ index: UInt8) -> String?
+    /// Restarts the device's side of USB. When it says yes, this object is finished with, and the
+    /// device comes back as another. When it says no, nothing has changed.
+    func reset() -> Bool
     /// Ends every transfer and lets everything go.
     func close()
 }
@@ -54,10 +63,10 @@ final class USBConnection {
     /// Chrome's limit for one transfer.
     static let mostBytes = 32 << 20
 
-    private let hardware: USBHardware
+    // On `queue`, from here on.
+    private var hardware: USBHardware
     private let description: USBDescription
     private let queue = DispatchQueue(label: "Tuff.USB", qos: .userInitiated)
-    // On `queue`.
     private var active: USBConfiguration?
     /// The claimed interfaces, with the alternate setting each is on.
     private var claimed: [Int: Int] = [:]
@@ -67,9 +76,10 @@ final class USBConnection {
     private var unplugged = false
 
     /// Opens the device off the main thread. `done` is called on the main one, with the
-    /// configuration in use.
+    /// configuration in use and the names of those that have one.
     static func open(
-        _ hardware: USBHardware, description: USBDescription, done: @escaping (Result<(connection: USBConnection, active: Int?), Problem>) -> Void
+        _ hardware: USBHardware, description: USBDescription,
+        done: @escaping (Result<(connection: USBConnection, active: Int?, names: [String: String]), Problem>) -> Void
     ) {
         let connection = USBConnection(hardware, description: description)
         connection.queue.async {
@@ -79,7 +89,12 @@ final class USBConnection {
             }
             let value = hardware.configuration()
             connection.active = description.configurations.first { $0.value == value }
-            DispatchQueue.main.async { done(.success((connection, connection.active == nil ? nil : value))) }
+            let active = connection.active == nil ? nil : value
+            var names: [String: String] = [:]
+            for configuration in description.configurations where configuration.nameIndex != 0 {
+                names[String(configuration.value)] = hardware.text(configuration.nameIndex)
+            }
+            DispatchQueue.main.async { done(.success((connection, active, names))) }
         }
     }
 
@@ -147,9 +162,36 @@ final class USBConnection {
     private func interface(_ number: Int) -> USBInterface? { active?.interfaces.first { $0.number == number } }
 
     /// Whether an endpoint is part of an interface the page has claimed, on the setting it is on.
-    private func isAvailable(_ address: UInt8) -> Bool {
-        claimed.contains { number, setting in
-            interface(number)?.alternates.first { $0.setting == setting }?.endpoints.contains { $0.address == address && $0.kind != .isochronous } ?? false
+    private func isAvailable(_ address: UInt8) -> Bool { endpoint(address) != nil }
+
+    private func endpoint(_ address: UInt8) -> USBEndpoint? {
+        for (number, setting) in claimed {
+            let alternate = interface(number)?.alternates.first { $0.setting == setting }
+            if let found = alternate?.endpoints.first(where: { $0.address == address }) { return found }
+        }
+        return nil
+    }
+
+    // MARK: Resetting
+
+    func reset(reply: @escaping (Bool) -> Void) {
+        queue.async { [self] in reply(!ended && hardware.reset()) }
+    }
+
+    /// Goes on with the device as it came back from a reset, set up as it was.
+    func resume(on hardware: USBHardware, reply: @escaping (Problem?) -> Void) {
+        change(reply) { [self] in
+            self.hardware = hardware
+            guard hardware.open(), active == nil || hardware.configuration() == active?.value || hardware.configure(active?.value ?? 0) else {
+                return .failed("Unable to reset the device.")
+            }
+            for (number, setting) in claimed {
+                let first = interface(number)?.alternates.first { $0.setting == 0 }?.setting ?? setting
+                guard hardware.claim(number), setting == first || hardware.select(number, alternate: setting) else {
+                    return .failed("Unable to reset the device.")
+                }
+            }
+            return nil
         }
     }
 
@@ -178,8 +220,28 @@ final class USBConnection {
     func transfer(_ endpoint: UInt8, data: Data, length: Int, reply: @escaping (USBOutcome?, Problem?) -> Void) {
         queue.async { [self] in
             guard !ended else { return reply(nil, isUnplugged ? .disconnected : .usbNotOpen) }
-            guard isAvailable(endpoint), data.count <= Self.mostBytes, (0...Self.mostBytes).contains(length) else { return reply(nil, .notAllowed) }
+            guard let found = self.endpoint(endpoint), found.kind != .isochronous, data.count <= Self.mostBytes, (0...Self.mostBytes).contains(length) else {
+                return reply(nil, .notAllowed)
+            }
             hardware.transfer(endpoint, data: data, length: length) { self.settle($0, reply) }
+        }
+    }
+
+    /// `lengths` are the packets'; `data` is all of them on end, going out.
+    func isochronous(_ endpoint: UInt8, data: Data, lengths: [Int], reply: @escaping (USBOutcome?, Problem?) -> Void) {
+        queue.async { [self] in
+            guard !ended else { return reply(nil, isUnplugged ? .disconnected : .usbNotOpen) }
+            let total = lengths.reduce(0) { $0 &+ $1 }
+            guard let found = self.endpoint(endpoint), found.kind == .isochronous, !lengths.isEmpty, lengths.count <= 1 << 16,
+                  lengths.allSatisfy({ (0...0xFFFF).contains($0) }), total <= Self.mostBytes,
+                  endpoint & 0x80 != 0 || data.count == total else { return reply(nil, .notAllowed) }
+            hardware.isochronous(found, data: data, lengths: lengths) { outcome in
+                // One packet that failed for good ends the lot, as in Chrome.
+                let bad = outcome.packets.first { ![.ok, .stall, .babble].contains($0.status) }?.status
+                var outcome = outcome
+                if outcome.status == .ok, let bad { outcome.status = bad }
+                self.settle(outcome, reply)
+            }
         }
     }
 
