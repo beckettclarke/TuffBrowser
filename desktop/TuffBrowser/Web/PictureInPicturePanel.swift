@@ -54,6 +54,7 @@ final class PictureInPicturePanel {
 
     var isShowing: Bool { activePIPController != nil && panel?.isVisible == true }
     var isPinnedToOverlaySpace: Bool { overlaySpace.isActive }
+    var isAnimatingMovement: Bool { originSpring.isRunning }
 
     /// Installs the `PIPViewController` interceptor once. Returns `true` when active.
     @discardableResult
@@ -410,6 +411,7 @@ final class PictureInPicturePanel {
         let delegate = pip.flatMap(PIPRuntime.delegate(of:))
 
         presentedViewController?.view.removeFromSuperview()
+        containerView?.cancelTwoFingerDrag()
         containerView?.clearVideoView()
         overlaySpace.detach()
         panel?.orderOut(nil)
@@ -451,7 +453,7 @@ final class PictureInPicturePanel {
     }
 
     private func pollPlaybackState(force: Bool = false) {
-        guard isShowing else { return }
+        guard isShowing, !originSpring.isRunning else { return }
         if attachedTab == nil {
             attachedTab = findFallbackTab(replacementWindow: activePIPController.flatMap(PIPRuntime.replacementWindow(of:)))
             attachedFrame = attachedTab?.pictureInPictureFrame
@@ -616,7 +618,7 @@ final class PictureInPicturePanel {
         UserDefaults.standard.set(NSStringFromRect(frame), forKey: Self.savedFrameKey)
     }
 
-    private static func screenContaining(frame: CGRect) -> NSScreen? {
+    static func screenContaining(frame: CGRect) -> NSScreen? {
         let center = CGPoint(x: frame.midX, y: frame.midY)
         if let hit = NSScreen.screens.first(where: { $0.frame.contains(center) }) {
             return hit
@@ -635,6 +637,12 @@ final class PictureInPicturePanel {
             return 16.0 / 9.0
         }
         return min(3.0, max(0.4, size.width / size.height))
+    }
+
+    /// Converts an AppKit screen point (bottom-left origin of primary display) to a CoreGraphics
+    /// Quartz display point (top-left origin of primary display) for `CGWarpMouseCursorPosition`.
+    static func quartzCursorPoint(forCocoaPoint point: CGPoint, primaryScreenHeight: CGFloat) -> CGPoint {
+        CGPoint(x: point.x, y: primaryScreenHeight - point.y)
     }
 
     static func formatTime(_ seconds: Double) -> String {
@@ -1017,19 +1025,21 @@ private final class SkyLightOverlaySpace {
 }
 
 /// Display-synced damped spring for smooth, unhurried PiP movement (flings, corner snaps, and
-/// untucking) at native refresh rate with continuous velocity handoff from trackpad gestures.
+/// untucking) at native ProMotion refresh rate (up to 120Hz) with continuous velocity handoff.
 private final class PiPOriginSpring: NSObject {
     private weak var window: NSWindow?
     private var displayLink: CADisplayLink?
     private var position: CGPoint = .zero
     private var target: CGPoint = .zero
     private var velocity: CGPoint = .zero
-    private var lastTimestamp: CFTimeInterval = 0
+    private var lastTargetTimestamp: CFTimeInterval = 0
 
-    /// Gentle, weighty response (~0.56s settle) with near-critical damping (no harsh snap or jitter).
-    private let baseResponse: CGFloat = 0.56
-    private let dampingRatio: CGFloat = 0.94
-    private let maxInitialSpeed: CGFloat = 1400
+    /// Smooth, unhurried critically-damped glide (~0.62s response, zero bounce or harsh snap).
+    private let baseResponse: CGFloat = 0.62
+    private let dampingRatio: CGFloat = 0.98
+    private let maxInitialSpeed: CGFloat = 1350
+
+    var isRunning: Bool { displayLink != nil }
 
     deinit { stop() }
 
@@ -1055,7 +1065,7 @@ private final class PiPOriginSpring: NSObject {
         self.position = current
         self.target = targetOrigin
 
-        // Cap release speed gently so even a hard flick glides smoothly instead of teleporting.
+        // Cap release speed gently so even a hard flick glides smoothly instead of snapping.
         let speed = hypot(initialVelocity.x, initialVelocity.y)
         if speed > maxInitialSpeed && speed > 0 {
             let scale = maxInitialSpeed / speed
@@ -1063,9 +1073,12 @@ private final class PiPOriginSpring: NSObject {
         } else {
             self.velocity = initialVelocity
         }
-        self.lastTimestamp = CACurrentMediaTime()
+        self.lastTargetTimestamp = 0
 
         let link = window.displayLink(target: self, selector: #selector(step(_:)))
+        // Explicitly request 120Hz on ProMotion displays so adaptive refresh doesn't stay
+        // clocked down to a 24fps/30fps video while the window glides across the screen.
+        link.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
         link.add(to: .main, forMode: .common)
         self.displayLink = link
     }
@@ -1074,6 +1087,7 @@ private final class PiPOriginSpring: NSObject {
         displayLink?.invalidate()
         displayLink = nil
         window = nil
+        lastTargetTimestamp = 0
     }
 
     @objc private func step(_ link: CADisplayLink) {
@@ -1081,9 +1095,14 @@ private final class PiPOriginSpring: NSObject {
             stop()
             return
         }
-        let now = CACurrentMediaTime()
-        let rawDt = now - lastTimestamp
-        lastTimestamp = now
+        // Use VSync target timestamps instead of wall-clock wake time to avoid frame-pacing jitter.
+        let rawDt: CFTimeInterval
+        if lastTargetTimestamp > 0 {
+            rawDt = link.targetTimestamp - lastTargetTimestamp
+        } else {
+            rawDt = link.targetTimestamp - link.timestamp
+        }
+        lastTargetTimestamp = link.targetTimestamp
         let dt = CGFloat(min(1.0 / 30.0, max(1.0 / 240.0, rawDt)))
 
         let pace = CGFloat(max(0.25, Motion.pace))
@@ -1091,7 +1110,6 @@ private final class PiPOriginSpring: NSObject {
         let stiffness = omega * omega
         let damping = 2 * dampingRatio * omega
 
-        // Two sub-steps keep the semi-implicit Euler integrator unconditionally smooth at any refresh rate.
         let subDt = dt * 0.5
         for _ in 0..<2 {
             let ax = (target.x - position.x) * stiffness - velocity.x * damping
@@ -1104,15 +1122,21 @@ private final class PiPOriginSpring: NSObject {
 
         let remaining = hypot(target.x - position.x, target.y - position.y)
         let speed = hypot(velocity.x, velocity.y)
-        if remaining < 0.35 && speed < 8 {
+        if remaining < 0.35 && speed < 6 {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
             window.setFrameOrigin(target)
+            CATransaction.commit()
             stop()
             return
         }
 
-        // Align to half-points (Retina pixels) to keep the video layer crisp while gliding.
-        let aligned = CGPoint(x: round(position.x * 2) / 2, y: round(position.y * 2) / 2)
+        let scale = max(1, window.backingScaleFactor)
+        let aligned = CGPoint(x: round(position.x * scale) / scale, y: round(position.y * scale) / scale)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
         window.setFrameOrigin(aligned)
+        CATransaction.commit()
     }
 }
 
@@ -1134,7 +1158,8 @@ private final class PiPContainerView: NSView {
     private var isTwoFingerDragging = false
     private var twoFingerVelocity: CGPoint = .zero
     private var lastScrollTimestamp: TimeInterval = 0
-    private var twoFingerFinishWork: DispatchWorkItem?
+    private var absorbedCursorOffset: CGPoint = .zero
+    private var cursorHidden = false
 
     private let cornerHitSize: CGFloat = 8
 
@@ -1199,6 +1224,10 @@ private final class PiPContainerView: NSView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
 
+    deinit {
+        restoreCursorIfHidden()
+    }
+
     func setVideoView(_ view: NSView) {
         clearVideoView()
         view.frame = videoHostView.bounds
@@ -1232,12 +1261,16 @@ private final class PiPContainerView: NSView {
     }
 
     override func mouseEntered(with event: NSEvent) {
-        guard controller?.model.tuckedEdge == nil else { return }
+        guard !isTwoFingerDragging,
+              controller?.isAnimatingMovement != true,
+              controller?.model.tuckedEdge == nil else { return }
         revealControls()
     }
 
     override func mouseMoved(with event: NSEvent) {
-        guard controller?.model.tuckedEdge == nil else { return }
+        guard !isTwoFingerDragging,
+              controller?.isAnimatingMovement != true,
+              controller?.model.tuckedEdge == nil else { return }
         revealControls()
         let point = convert(event.locationInWindow, from: nil)
         if let corner = resizeCorner(at: point) {
@@ -1248,21 +1281,38 @@ private final class PiPContainerView: NSView {
     }
 
     override func mouseExited(with event: NSEvent) {
-        if isTwoFingerDragging {
-            commitTwoFingerFling(freePlace: NSEvent.modifierFlags.contains(.command))
-        }
+        guard !isTwoFingerDragging else { return }
         idleHideWork?.cancel()
         idleHideWork = nil
         NSCursor.arrow.set()
-        guard controller?.model.isScrubbing != true else { return }
+        guard controller?.isAnimatingMovement != true,
+              controller?.model.isScrubbing != true else { return }
         withAnimation(.easeOut(duration: 0.2)) {
             controller?.model.isHovering = false
         }
     }
 
+    func cancelTwoFingerDrag() {
+        isTwoFingerDragging = false
+        twoFingerVelocity = .zero
+        restoreCursorIfHidden()
+    }
+
+    private func hideCursorForDrag() {
+        guard !cursorHidden else { return }
+        cursorHidden = true
+        NSCursor.hide()
+    }
+
+    private func restoreCursorIfHidden() {
+        guard cursorHidden else { return }
+        cursorHidden = false
+        NSCursor.unhide()
+    }
+
     override func scrollWheel(with event: NSEvent) {
-        // Trackpad two-finger drag & fling (plain two-finger gesture moves and flings the PiP
-        // window directly; Option + scroll or a notched mouse wheel adjusts volume instead).
+        // Trackpad two-finger drag & fling (plain two-finger gesture absorbs the cursor and moves
+        // or flings the PiP window; Option + scroll or a notched mouse wheel adjusts volume).
         if event.hasPreciseScrollingDeltas, !event.modifierFlags.contains(.option) {
             handleTwoFingerScroll(event)
             return
@@ -1285,60 +1335,103 @@ private final class PiPContainerView: NSView {
             isTwoFingerDragging = true
             twoFingerVelocity = .zero
             lastScrollTimestamp = event.timestamp
-            twoFingerFinishWork?.cancel()
             idleHideWork?.cancel()
             controller.cancelMovementAnimation()
+            controller.model.isHovering = false
             if controller.model.tuckedEdge != nil {
                 controller.model.tuckedEdge = nil
             }
+            // Remember where the cursor sits inside the panel so we can carry it along with the
+            // window and never lose scroll delivery mid-swipe.
+            let frame = panel.frame
+            let mouse = NSEvent.mouseLocation
+            let insetX = min(20, frame.width * 0.25)
+            let insetY = min(20, frame.height * 0.25)
+            absorbedCursorOffset = CGPoint(
+                x: min(frame.width - insetX, max(insetX, mouse.x - frame.origin.x)),
+                y: min(frame.height - insetY, max(insetY, mouse.y - frame.origin.y))
+            )
+            hideCursorForDrag()
         }
 
         if isTwoFingerDragging && (event.phase == .began || event.phase == .changed) {
             // Dampen trackpad scroll acceleration so two-finger movement feels weighty and
-            // composed rather than twitchy, while preserving physical direction.
+            // composed, while preserving physical direction regardless of Natural Scrolling.
             let sign: CGFloat = event.isDirectionInvertedFromDevice ? 1 : -1
-            let followGain: CGFloat = 0.68
+            let followGain: CGFloat = 0.72
             let dx = event.scrollingDeltaX * sign * followGain
             let dy = -event.scrollingDeltaY * sign * followGain
 
             if abs(dx) > 0.01 || abs(dy) > 0.01 {
-                var origin = panel.frame.origin
-                origin.x += dx
-                origin.y += dy
-                panel.setFrameOrigin(origin)
+                var frame = panel.frame
+                frame.origin.x += dx
+                frame.origin.y += dy
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
+                panel.setFrameOrigin(frame.origin)
+                CATransaction.commit()
+
+                // Carry the absorbed cursor along inside the panel's on-screen area so you can
+                // smoothly hold a two-finger swipe across the entire screen without losing focus.
+                warpAbsorbedCursor(inside: frame, on: panel.screen)
 
                 let dt = event.timestamp - lastScrollTimestamp
-                if dt > 0.001 && dt < 0.25 {
+                if dt > 0.001 && dt < 0.08 {
                     let instX = dx / CGFloat(dt)
                     let instY = dy / CGFloat(dt)
                     twoFingerVelocity = CGPoint(
                         x: twoFingerVelocity.x * 0.65 + instX * 0.35,
                         y: twoFingerVelocity.y * 0.65 + instY * 0.35
                     )
+                } else if dt >= 0.08 {
+                    // Fingers paused mid-drag; clear stale velocity so lifting places it gently.
+                    twoFingerVelocity = .zero
                 }
                 lastScrollTimestamp = event.timestamp
             }
-
-            // Safety net if the window slides out from under the stationary cursor before `.ended`.
-            twoFingerFinishWork?.cancel()
-            let freePlace = event.modifierFlags.contains(.command)
-            let work = DispatchWorkItem { [weak self] in
-                self?.commitTwoFingerFling(freePlace: freePlace)
-            }
-            twoFingerFinishWork = work
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.14, execute: work)
         }
 
         if isTwoFingerDragging && (event.phase == .ended || event.phase == .cancelled) {
+            // If fingers paused briefly before lifting, place gently instead of flinging.
+            if event.timestamp - lastScrollTimestamp > 0.07 {
+                twoFingerVelocity = .zero
+            }
             commitTwoFingerFling(freePlace: event.modifierFlags.contains(.command))
         }
+    }
+
+    private func warpAbsorbedCursor(inside panelFrame: CGRect, on screen: NSScreen?) {
+        guard let primaryHeight = NSScreen.screens.first?.frame.height else { return }
+        let displayBounds = (PictureInPicturePanel.screenContaining(frame: panelFrame) ?? screen ?? NSScreen.main)?.frame
+            ?? CGRect(x: 0, y: 0, width: 1440, height: 900)
+        let onScreenPanel = panelFrame.intersection(displayBounds.insetBy(dx: 4, dy: 4))
+        let desired = CGPoint(
+            x: panelFrame.origin.x + absorbedCursorOffset.x,
+            y: panelFrame.origin.y + absorbedCursorOffset.y
+        )
+        let clampedCocoa: CGPoint
+        if !onScreenPanel.isNull && onScreenPanel.width >= 8 && onScreenPanel.height >= 8 {
+            let safe = onScreenPanel.insetBy(dx: 4, dy: 4)
+            clampedCocoa = CGPoint(
+                x: min(safe.maxX, max(safe.minX, desired.x)),
+                y: min(safe.maxY, max(safe.minY, desired.y))
+            )
+        } else {
+            let safe = displayBounds.insetBy(dx: 4, dy: 4)
+            clampedCocoa = CGPoint(
+                x: min(safe.maxX, max(safe.minX, desired.x)),
+                y: min(safe.maxY, max(safe.minY, desired.y))
+            )
+        }
+        let quartz = PictureInPicturePanel.quartzCursorPoint(forCocoaPoint: clampedCocoa, primaryScreenHeight: primaryHeight)
+        CGWarpMouseCursorPosition(quartz)
+        CGAssociateMouseAndMouseCursorPosition(1)
     }
 
     private func commitTwoFingerFling(freePlace: Bool) {
         guard isTwoFingerDragging, let panel, let controller else { return }
         isTwoFingerDragging = false
-        twoFingerFinishWork?.cancel()
-        twoFingerFinishWork = nil
+        restoreCursorIfHidden()
         let velocity = twoFingerVelocity
         twoFingerVelocity = .zero
         controller.finishTwoFingerFling(currentFrame: panel.frame, velocity: velocity, freePlace: freePlace)

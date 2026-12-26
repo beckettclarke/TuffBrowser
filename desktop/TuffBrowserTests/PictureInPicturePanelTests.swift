@@ -72,6 +72,10 @@ final class PictureInPicturePanelTests: XCTestCase {
         XCTAssertEqual(PictureInPicturePanel.validAspectRatio(from: .zero), 16.0 / 9.0, accuracy: 0.001)
         XCTAssertEqual(PictureInPicturePanel.validAspectRatio(from: CGSize(width: 10000, height: 100)), 3.0, accuracy: 0.001)
         XCTAssertEqual(PictureInPicturePanel.validAspectRatio(from: CGSize(width: 100, height: 10000)), 0.4, accuracy: 0.001)
+
+        // Cocoa bottom-left -> Quartz top-left cursor conversion.
+        let quartz = PictureInPicturePanel.quartzCursorPoint(forCocoaPoint: CGPoint(x: 320, y: 200), primaryScreenHeight: 900)
+        XCTAssertEqual(quartz, CGPoint(x: 320, y: 700))
     }
 
     func testSnappedFrameCornersAndEdgeTuck() {
