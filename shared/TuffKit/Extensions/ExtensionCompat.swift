@@ -5623,6 +5623,9 @@ enum ExtensionCompat {
         });
         add(scope, 'WebSocket', WebSocket);
       }
+      if (privileged && typeof ServiceWorkerGlobalScope !== 'undefined' && scope instanceof ServiceWorkerGlobalScope) {
+    \(ExtensionShimHost.workerScript)
+      }
       try { Object.defineProperty(scope, '__tuffCompat', { value: pins, configurable: true }); } catch (e) {}
     })();
     """

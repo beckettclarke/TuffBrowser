@@ -151,6 +151,12 @@ final class ExtensionManager: ExtensionPackages {
     func forgetOptionalPermissions(_ names: [String], id: String) {}
 }
 
+/// What the app adds to extensions' service workers (each app's Extensions folder or the feature's own).
+enum ExtensionShimHost {
+    /// Runs in the worker, inside the shim, once the rest of it has.
+    static let workerScript = ""
+}
+
 /// What the app does as extensions listen to events Tuff sends them (each app's Extensions/ExtensionEventHost.swift).
 enum ExtensionEventHost {
     static func subscribed(to event: String, extensionID: String, context: WKWebExtensionContext) {}

@@ -1365,8 +1365,8 @@ final class ExtensionManager: ExtensionPackages {
 }
 
 extension ExtensionManager {
-    /// Starts (once) the hidden page an extension's service worker uses to open WebSockets.
-    fileprivate func startSocketRelay(for context: WKWebExtensionContext) {
+    /// Starts (once) the hidden page an extension's service worker uses to open WebSockets and reach devices.
+    func startSocketRelay(for context: WKWebExtensionContext) {
         let id = context.uniqueIdentifier
         guard socketRelays[id] == nil, contexts[id] === context else { return }
         let url = context.baseURL.appendingPathComponent(ExtensionCompat.socketRelayPage)

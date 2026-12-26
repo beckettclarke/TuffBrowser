@@ -36,6 +36,11 @@ final class ExtensionAPIBridge: ExtensionAPISupport {
         finish: @escaping (Any?) -> Void, fail: @escaping (Error) -> Void
     ) throws {
         switch (namespace, method) {
+        // navigator.hid and navigator.usb in a service worker (`PageDevicesScript`)
+        case ("devices", "start"):
+            extensions.startSocketRelay(for: context)
+            finish(nil)
+
         // chrome.browsingData
         case ("browsingData", "remove"):
             removeBrowsingData(

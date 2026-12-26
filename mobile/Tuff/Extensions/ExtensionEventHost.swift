@@ -39,3 +39,8 @@ enum ExtensionEventHost {
     static let notificationSettingsName = "Settings › Notifications › Tuff"
     static func answered(_ response: UNNotificationResponse) -> Bool { false }
 }
+
+/// Nothing to add here: workers run as pages (`ExtensionCompat.runWorkerInPage`), and iOS shows apps no devices.
+enum ExtensionShimHost {
+    static let workerScript = ""
+}

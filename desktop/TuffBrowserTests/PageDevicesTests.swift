@@ -806,6 +806,66 @@ final class PageDevicesTests: XCTestCase {
         XCTAssertFalse(phone.isInUse)
     }
 
+    /// An extension's service worker has HID and USB, by way of its relay page, and what it has open ends with it.
+    @MainActor
+    func testExtensionWorkers() async throws {
+        let phone = PretendPhone()
+        _ = plugIn(phone, id: 9111, origin: "webkit-extension://devices")
+        defer { DeviceRegistry.shared.removeStandIn(9111) }
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("device-worker-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try #"{"manifest_version":3,"name":"Devices","version":"1.0","background":{"service_worker":"worker.js"}}"#
+            .write(to: folder.appendingPathComponent("manifest.json"), atomically: true, encoding: .utf8)
+        try (fastboot + """
+        const results = new BroadcastChannel('results');
+        const kinds = [typeof navigator.serial, typeof SerialPort, typeof navigator.usb.requestDevice, typeof navigator.hid.getDevices].join();
+        open().then(() => ask('getvar:product')).catch(fail).then(answer => {
+          results.onmessage = () => results.postMessage(kinds + '|' + answer);
+          results.postMessage(kinds + '|' + answer);
+        });
+        """).replacingOccurrences(of: "window.phone", with: "self.phone")
+            .write(to: folder.appendingPathComponent("worker.js"), atomically: true, encoding: .utf8)
+        ExtensionCompat.patch(extensionAt: folder)
+        ExtensionCompat.refresh(extensionAt: folder)
+        let configuration = WKWebExtensionController.Configuration.nonPersistent()
+        configuration.defaultWebsiteDataStore = .nonPersistent()
+        let controller = WKWebExtensionController(configuration: configuration)
+        let context = WKWebExtensionContext(for: try await WKWebExtension(resourceBaseURL: folder))
+        context.baseURL = try XCTUnwrap(URL(string: "webkit-extension://devices/"))
+        try controller.load(context)
+        var loaded = true
+        defer { if loaded { try? controller.unload(context) } }
+
+        // In Tuff the worker's own call starts it (`devices/start`).
+        let relay = SocketRelay(configuration: context.webViewConfiguration, url: context.baseURL.appendingPathComponent(ExtensionCompat.socketRelayPage))
+        let view = WKWebView(frame: .zero, configuration: ExtensionManager.extensionPageConfiguration(try XCTUnwrap(context.webViewConfiguration)))
+        view.navigationDelegate = loader
+        defer { relay.stop() }
+        await withCheckedContinuation { continuation in
+            loader.done = { [loader] in loader.done = nil; continuation.resume() }
+            view.load(URLRequest(url: context.baseURL.appendingPathComponent("manifest.json")))
+        }
+        try await context.loadBackgroundContent()
+        let answer = try await run(view, """
+        const results = new BroadcastChannel('results');
+        const answer = new Promise(done => { results.onmessage = e => done(e.data); });
+        results.postMessage('?');
+        return await Promise.race([answer, new Promise(r => setTimeout(() => r('nothing'), 8000))]);
+        """)
+        XCTAssertEqual(answer, "undefined,undefined,undefined,function|OKAYpretend")
+        XCTAssertTrue(phone.isInUse)
+        if ProcessInfo.processInfo.environment["TUFF_SLOW_TESTS"] == "1" {
+            // WebKit stops an idle worker after half a minute, but not one using a device.
+            try await Task.sleep(for: .seconds(42))
+            XCTAssertTrue(phone.isInUse)
+        }
+        try controller.unload(context)
+        loaded = false
+        for _ in 0..<100 where phone.isInUse { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertFalse(phone.isInUse)
+    }
+
     /// The script's checks are in the page's reach: past them, Tuff still says no.
     @MainActor
     func testWhatAUSBPageMayNotDo() async throws {

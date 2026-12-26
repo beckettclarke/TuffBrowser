@@ -14,6 +14,9 @@ import Foundation
 /// that sets up the same objects, talking over a `MessageChannel` to the page, which passes the
 /// messages on. Pages that never touch these APIs keep WebKit's own `Worker`.
 ///
+/// Extensions' service workers have `hid` and `usb` too, as in Chrome, without the asking. They talk to the
+/// extension's hidden relay page over a `BroadcastChannel`, which passes their messages on in the same way.
+///
 /// Error names and wording are Chrome's: sites compare them ("The port is already open.").
 enum PageDevicesScript {
     static let source = """
@@ -28,10 +31,112 @@ enum PageDevicesScript {
       }
     \(install)
       tuffInstall(window, Navigator.prototype, api);
+      if (location.pathname === '/\(ExtensionCompat.socketRelayPage)' && /-extension:$/.test(location.protocol)) return relayExtensionWorker();
+    \(relay)
     \(workers)
     \(devices)
     })();
     """
+
+    /// Added to the shim that starts every extension's service worker.
+    static let extensionWorker = """
+    \(install)
+    \(inWorker)
+    \(devices)
+      tuffExtensionWorker();
+    """
+
+    private static let inWorker = #"""
+      function tuffExtensionWorker() {
+        var made = null, session = Array.from(crypto.getRandomValues(new Uint32Array(4)), function (n) { return n.toString(36); }).join('-');
+        var channel = null, ready = null, pending = new Map(), count = 0;
+        // Tuff starts the relay page if it isn't up. The lock is how the page knows the worker has ended:
+        // WebKit stops an idle one without a word.
+        function start() {
+          return ready || (ready = new Promise(function (resolve) {
+            var timer = null;
+            function hello() { channel.postMessage({ to: 'page', op: 'hello', session: session }); }
+            if (!channel) {
+              channel = new BroadcastChannel('__tuff_devices');
+              channel.addEventListener('message', function (event) {
+                var m = event.data;
+                if (m.op === 'restarted') {
+                  pending.forEach(function (answer) { answer.reject(new Error('lost')); });
+                  pending.clear();
+                  ready = null;
+                  return;
+                }
+                if (m.session !== session || m.to === 'page') return;
+                var answer = pending.get(m.id);
+                pending.delete(m.id);
+                if (!answer) return;
+                if (m.lost) answer.reject(new Error('lost')); else answer.resolve(m.reply);
+              });
+              navigator.locks.request('__tuff_devices:' + session, function () { return new Promise(function () {}); });
+            }
+            channel.addEventListener('message', function up(event) {
+              if (event.data.op !== 'ready' || event.data.session !== session) return;
+              channel.removeEventListener('message', up);
+              clearInterval(timer);
+              resolve();
+            });
+            Promise.resolve(chrome.tabs.create({ url: 'tuff-api://devices/start/?d=%7B%7D', active: false })).catch(function () {});
+            timer = setInterval(hello, 200);
+            hello();
+          }));
+        }
+        function call(message) {
+          return start().then(function () {
+            return new Promise(function (resolve, reject) {
+              var id = ++count;
+              pending.set(id, { resolve: resolve, reject: reject });
+              channel.postMessage({ to: 'page', session: session, id: id, message: message });
+            });
+          });
+        }
+        tuffInstall(self, WorkerNavigator.prototype, function () {
+          if (made) return made;
+          made = tuffDevices(self, call, function () {});
+          // Only a page can ask the user.
+          delete made.classes.HID.prototype.requestDevice;
+          delete made.classes.USB.prototype.requestDevice;
+          return made;
+        });
+        [[WorkerNavigator.prototype, 'serial'], [self, 'Serial'], [self, 'SerialPort']].forEach(function (one) { delete one[0][one[1]]; });
+      }
+    """#
+
+    /// The relay page's side.
+    private static let relay = #"""
+      function relayExtensionWorker() {
+        var channel = new BroadcastChannel('__tuff_devices'), sessions = new Map();
+        channel.onmessage = function (event) {
+          var m = event.data;
+          if (!m || m.to !== 'page') return;
+          if (m.op === 'hello') {
+            if (!sessions.has(m.session)) {
+              var contexts = new Set();
+              sessions.set(m.session, contexts);
+              navigator.locks.request('__tuff_devices:' + m.session, function () {
+                sessions.delete(m.session);
+                contexts.forEach(function (ctx) { bridge.postMessage({ op: 'gone', ctx: ctx }).catch(function () {}); });
+              });
+            }
+            channel.postMessage({ op: 'ready', session: m.session });
+            return;
+          }
+          var known = sessions.get(m.session);
+          if (!known) return;
+          known.add(m.message.ctx);
+          bridge.postMessage(m.message).then(
+            function (reply) { channel.postMessage({ session: m.session, id: m.id, reply: reply }); },
+            function () { channel.postMessage({ session: m.session, id: m.id, lost: true }); });
+        };
+        // The page before this one, if its process died, had devices open.
+        bridge.postMessage({ op: 'gone', ctx: '*' }).catch(function () {});
+        channel.postMessage({ op: 'restarted' });
+      }
+    """#
 
     /// Puts the three getters and the class names in a page or a worker.
     private static let install = #"""
@@ -1023,4 +1128,8 @@ enum PageDevicesScript {
         };
       }
     """#
+}
+
+enum ExtensionShimHost {
+    static let workerScript = PageDevicesScript.extensionWorker
 }

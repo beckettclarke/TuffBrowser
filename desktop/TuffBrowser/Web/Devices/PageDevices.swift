@@ -61,6 +61,8 @@ final class PageDevices {
         var changes: [DeviceKind: [[String: Any]]] = [:]
         var watched: Set<DeviceKind> = []
         var gone = false
+        /// An extension's worker, kept running while it has a device open.
+        var keepsWorker = false
 
         init(webView: WKWebView, origin: String, site: DevicePermissions.Site) {
             self.webView = webView
@@ -137,6 +139,10 @@ final class PageDevices {
               let body = message.body as? [String: Any], let op = body["op"] as? String,
               let token = body["ctx"] as? String, token.count <= 64 else { return reply(nil, .badRequest) }
         let view = ObjectIdentifier(webView)
+        if op == "gone", token == "*", message.frameInfo.isMainFrame {
+            closeAll(in: view)
+            return reply(nil, nil)
+        }
         if op == "gone" {
             if let context = contexts[view]?.removeValue(forKey: token) { end(context) }
             return reply(nil, nil)
@@ -394,6 +400,7 @@ final class PageDevices {
                         return reply(nil, failed)
                     }
                     context.hid[number] = connection
+                    PageDevices.shared.keepWorkerAwake(context)
                     reply(nil, nil)
                 case .failure(let failure):
                     if failure == .needsInputMonitoring { self?.askForInputMonitoring(device, in: context) }
@@ -477,6 +484,7 @@ final class PageDevices {
                         return reply(nil, .disconnected)
                     }
                     context.usb[number] = opened.connection
+                    PageDevices.shared.keepWorkerAwake(context)
                     reply(["active": opened.active ?? 0, "names": opened.names] as [String: Any], nil)
                 case .failure(let problem): reply(nil, problem)
                 }
@@ -505,6 +513,21 @@ final class PageDevices {
             guard let number = context.numbers.removeValue(forKey: old.id) else { continue }
             context.numbers[new.id] = number
             context.devices[number] = new
+        }
+    }
+
+    /// WebKit stops an extension's service worker after 30 idle seconds; Chrome leaves one with a device open.
+    private func keepWorkerAwake(_ context: Context) {
+        guard !context.keepsWorker, let view = context.webView, let url = view.url, url.lastPathComponent == ExtensionCompat.socketRelayPage,
+              let owner = view.configuration.webExtensionController?.extensionContext(for: url) else { return }
+        context.keepsWorker = true
+        Task { @MainActor [weak context, weak owner] in
+            while true {
+                try? await Task.sleep(for: .seconds(15))
+                guard let context, let owner, !context.gone, !context.hid.isEmpty || !context.usb.isEmpty else { break }
+                try? await owner.loadBackgroundContent()
+            }
+            context?.keepsWorker = false
         }
     }
 
