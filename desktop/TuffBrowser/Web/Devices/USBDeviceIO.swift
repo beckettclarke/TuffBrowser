@@ -26,6 +26,7 @@ final class USBDeviceIO: USBHardware {
     /// Whether macOS let Tuff have the device itself. Without it, the interfaces no driver holds
     /// can still be claimed.
     private var isOwner = false
+    var canConfigure: Bool { isOwner }
     private var claimed: [Int: Claimed] = [:]
     /// The bus frame each isochronous endpoint's next transfer starts at, so they follow on.
     private var nextFrame: [UInt8: UInt64] = [:]
@@ -150,7 +151,7 @@ final class USBDeviceIO: USBHardware {
             defer { read = Int(request.wLenDone) }
             return device.pointee.pointee.DeviceRequestTO(device, &request)
         }
-        return result == kIOReturnSuccess ? Array(bytes.prefix(read)) : nil
+        return (result == kIOReturnSuccess || result == kIOReturnUnderrun) ? Array(bytes.prefix(read)) : nil
     }
 
     func reset() -> Bool {
@@ -233,10 +234,17 @@ final class USBDeviceIO: USBHardware {
 
     func release(_ number: Int) {
         guard let claim = claimed.removeValue(forKey: number) else { return }
+        for endpoint in claim.pipes { nextFrame[endpoint] = nil }
         let interface = claim.interface
         for pipe in 0...claim.pipes.count { _ = interface.pointee.pointee.AbortPipe(interface, UInt8(pipe)) }
         // Each transfer hears how it ended before what would tell it goes away.
         _ = claim.underWay.wait(timeout: .now() + 2)
+        // Per WebUSB, releasing an interface resets its alternate setting back to 0 so a later
+        // claim starts with alternate 0 active in both macOS and JS.
+        var setting: UInt8 = 0
+        if interface.pointee.pointee.GetAlternateSetting(interface, &setting) == kIOReturnSuccess, setting != 0 {
+            _ = interface.pointee.pointee.SetAlternateInterface(interface, 0)
+        }
         CFRunLoopRemoveSource(USBEvents.runLoop, claim.source, .commonModes)
         _ = interface.pointee.pointee.USBInterfaceClose(interface)
         _ = interface.pointee.pointee.Release(interface)
@@ -254,6 +262,7 @@ final class USBDeviceIO: USBHardware {
             return true
         }
         guard result == kIOReturnSuccess else { return false }
+        for endpoint in claim.pipes { nextFrame[endpoint] = nil }
         readPipes(number)
         return true
     }
@@ -285,7 +294,7 @@ final class USBDeviceIO: USBHardware {
 
         init(data: Data, length: Int?, packets: [Int] = [], group: DispatchGroup, done: @escaping (USBOutcome) -> Void) {
             incoming = length != nil
-            size = length ?? data.count
+            size = max(length ?? data.count, 0)
             bytes = .allocate(byteCount: max(size, 1), alignment: 16)
             if incoming { memset(bytes, 0, max(size, 1)) } else { data.copyBytes(to: UnsafeMutableRawBufferPointer(start: bytes, count: size)) }
             frames = .allocate(capacity: packets.count)
@@ -317,7 +326,7 @@ final class USBDeviceIO: USBHardware {
             let count = frames.isEmpty ? min(max(count, 0), size) : size
             done(USBOutcome(
                 status: USBDeviceIO.status(result), data: incoming ? Data(bytes: bytes, count: count) : Data(), count: count,
-                packets: frames.map { (USBDeviceIO.status($0.frStatus), Int($0.frActCount)) }
+                packets: frames.map { (USBDeviceIO.status($0.frStatus), min(Int($0.frActCount), Int($0.frReqCount))) }
             ))
             group.leave()
         }
@@ -345,10 +354,10 @@ final class USBDeviceIO: USBHardware {
         guard isKnown else { return done(USBOutcome(status: .failed)) }
         _ = device.pointee.pointee.GetDeviceSpeed(device, &speed)
         // A little ahead, or straight after the one before. A turn comes every 2^(interval - 1)
-        // frames, or eighths of a frame from high speed up.
+        // frames, or eighths of a frame from high speed up (round up so trailing microframes don't overlap).
         frame = max(frame + 4, nextFrame[endpoint.address] ?? 0)
         let turns = UInt64(lengths.count) << UInt64(min(max(endpoint.interval, 1), 16) - 1)
-        nextFrame[endpoint.address] = frame + (Int(speed) <= kUSBDeviceSpeedFull ? turns : max(turns / 8, 1))
+        nextFrame[endpoint.address] = frame + (Int(speed) <= kUSBDeviceSpeedFull ? turns : (turns + 7) / 8)
         let transfer = Transfer(data: data, length: incoming ? lengths.reduce(0, +) : nil, packets: lengths, group: claim.underWay, done: done)
         let frames = transfer.frames.baseAddress, count = UInt32(lengths.count)
         transfer.start { callback, me in
@@ -360,8 +369,18 @@ final class USBDeviceIO: USBHardware {
 
     func control(_ setup: USBSetup, data: Data, length: Int?, done: @escaping (USBOutcome) -> Void) {
         guard let device else { return done(USBOutcome(status: .disconnected)) }
-        // A device macOS wouldn't hand over still answers through an interface that was claimed.
-        let through = isOwner ? nil : claimed.values.first
+        // A device macOS wouldn't hand over still answers through a claimed interface; prefer the
+        // targeted interface/endpoint's claim so releasing an unrelated interface won't abort it.
+        let through: Claimed?
+        if isOwner {
+            through = nil
+        } else {
+            switch setup.recipient {
+            case .interface: through = claimed[Int(setup.index & 0xFF)] ?? claimed.values.first
+            case .endpoint: through = pipe(UInt8(setup.index & 0x8F))?.claim ?? claimed.values.first
+            case .device, .other: through = claimed.values.first
+            }
+        }
         let transfer = Transfer(data: data, length: length, group: through?.underWay ?? underWay, done: done)
         transfer.request.initialize(to: IOUSBDevRequestTO(
             bmRequestType: setup.requestType(incoming: length != nil), bRequest: setup.request, wValue: setup.value, wIndex: setup.index,

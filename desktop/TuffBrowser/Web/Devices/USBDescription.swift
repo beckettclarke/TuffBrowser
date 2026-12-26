@@ -67,9 +67,10 @@ struct USBConfiguration {
             at += length
             switch type {
             case 4 where length >= 9:
-                let number = Int(part[2]), setting = Int(part[3])
+                let number = Int(part[2]), setting = Int(part[3]), nameIndex = part[8]
                 let alternate = USBAlternate(
-                    setting: setting, classCode: Int(part[5]), subclassCode: Int(part[6]), protocolCode: Int(part[7]), name: names[number]
+                    setting: setting, classCode: Int(part[5]), subclassCode: Int(part[6]), protocolCode: Int(part[7]),
+                    nameIndex: nameIndex, name: nameIndex != 0 && setting == 0 ? names[number] : nil
                 )
                 let index = configuration.interfaces.firstIndex { $0.number == number } ?? configuration.interfaces.count
                 if index == configuration.interfaces.count { configuration.interfaces.append(USBInterface(number: number)) }
@@ -108,6 +109,7 @@ struct USBAlternate {
     let classCode: Int
     let subclassCode: Int
     let protocolCode: Int
+    var nameIndex: UInt8 = 0
     var name: String?
     var endpoints: [USBEndpoint] = []
 

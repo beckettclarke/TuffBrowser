@@ -57,6 +57,7 @@ final class PretendPhone: USBHardware {
 
     // MARK: USBHardware
 
+    var canConfigure: Bool { true }
     func open() -> Bool { queue.sync { defer { isOpen = true }; return !isOpen } }
     func configuration() -> Int? { queue.sync { configured } }
     func configure(_ value: Int) -> Bool { queue.sync { configured = value; return true } }

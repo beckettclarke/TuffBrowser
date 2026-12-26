@@ -32,6 +32,8 @@ struct USBOutcome {
 /// The device itself: `USBDeviceIO`, or something playing its part in a test. Everything is called
 /// on the connection's queue; `done` may come from any thread.
 protocol USBHardware: AnyObject {
+    /// Whether changing configurations is permitted (`USBDeviceIO.isOwner`).
+    var canConfigure: Bool { get }
     func open() -> Bool
     /// The value of the configuration in use.
     func configuration() -> Int?
@@ -76,10 +78,10 @@ final class USBConnection {
     private var unplugged = false
 
     /// Opens the device off the main thread. `done` is called on the main one, with the
-    /// configuration in use and the names of those that have one.
+    /// configuration in use and the names of configurations and alternates that have one.
     static func open(
         _ hardware: USBHardware, description: USBDescription,
-        done: @escaping (Result<(connection: USBConnection, active: Int?, names: [String: String]), Problem>) -> Void
+        done: @escaping (Result<(connection: USBConnection, active: Int?, names: [String: String], interfaceNames: [String: String]), Problem>) -> Void
     ) {
         let connection = USBConnection(hardware, description: description)
         connection.queue.async {
@@ -91,10 +93,27 @@ final class USBConnection {
             connection.active = description.configurations.first { $0.value == value }
             let active = connection.active == nil ? nil : value
             var names: [String: String] = [:]
-            for configuration in description.configurations where configuration.nameIndex != 0 {
-                names[String(configuration.value)] = hardware.text(configuration.nameIndex)
+            var interfaceNames: [String: String] = [:]
+            var cachedText: [UInt8: String?] = [:]
+            func readText(_ index: UInt8) -> String? {
+                if let known = cachedText[index] { return known }
+                let value = hardware.text(index)
+                cachedText[index] = value
+                return value
             }
-            DispatchQueue.main.async { done(.success((connection, active, names))) }
+            for configuration in description.configurations {
+                if configuration.nameIndex != 0 {
+                    names[String(configuration.value)] = readText(configuration.nameIndex)
+                }
+                for iface in configuration.interfaces {
+                    for alt in iface.alternates where alt.name == nil && alt.nameIndex != 0 {
+                        if let text = readText(alt.nameIndex) {
+                            interfaceNames["\(configuration.value):\(iface.number):\(alt.setting)"] = text
+                        }
+                    }
+                }
+            }
+            DispatchQueue.main.async { done(.success((connection, active, names, interfaceNames))) }
         }
     }
 
@@ -116,9 +135,23 @@ final class USBConnection {
         change(reply) { [self] in
             guard let configuration = description.configurations.first(where: { $0.value == value }) else { return .failed("Unable to set device configuration.") }
             if active?.value == value { return nil }
+            guard hardware.canConfigure else { return .failed("Unable to set device configuration.") }
+            let previous = claimed
             claimed.keys.forEach(hardware.release)
             claimed = [:]
-            guard hardware.configure(value) else { return .failed("Unable to set device configuration.") }
+            guard hardware.configure(value) else {
+                // Restore previously claimed interfaces so JS and Swift state stay aligned.
+                for (number, setting) in previous {
+                    guard hardware.claim(number) else { continue }
+                    let first = interface(number)?.alternates.first { $0.setting == 0 }?.setting ?? 0
+                    if setting == first || hardware.select(number, alternate: setting) {
+                        claimed[number] = setting
+                    } else {
+                        claimed[number] = first
+                    }
+                }
+                return .failed("Unable to set device configuration.")
+            }
             active = configuration
             return nil
         }
@@ -181,14 +214,21 @@ final class USBConnection {
     /// Goes on with the device as it came back from a reset, set up as it was.
     func resume(on hardware: USBHardware, reply: @escaping (Problem?) -> Void) {
         change(reply) { [self] in
-            self.hardware = hardware
-            guard hardware.open(), active == nil || hardware.configuration() == active?.value || hardware.configure(active?.value ?? 0) else {
+            func fail() -> Problem {
+                hardware.close()
+                ended = true
+                claimed = [:]
                 return .failed("Unable to reset the device.")
+            }
+            guard hardware.open() else { return fail() }
+            self.hardware = hardware
+            guard active == nil || hardware.configuration() == active?.value || hardware.configure(active?.value ?? 0) else {
+                return fail()
             }
             for (number, setting) in claimed {
                 let first = interface(number)?.alternates.first { $0.setting == 0 }?.setting ?? setting
                 guard hardware.claim(number), setting == first || hardware.select(number, alternate: setting) else {
-                    return .failed("Unable to reset the device.")
+                    return fail()
                 }
             }
             return nil
@@ -201,15 +241,21 @@ final class USBConnection {
     func control(_ setup: USBSetup, data: Data, length: Int?, reply: @escaping (USBOutcome?, Problem?) -> Void) {
         queue.async { [self] in
             guard !ended else { return reply(nil, isUnplugged ? .disconnected : .usbNotOpen) }
-            guard allows(setup, incoming: length != nil), data.count <= 0xFFFF, length ?? 0 <= 0xFFFF else { return reply(nil, .notAllowed) }
+            guard allows(setup, incoming: length != nil), data.count <= 0xFFFF, (0...0xFFFF).contains(length ?? 0) else { return reply(nil, .notAllowed) }
             hardware.control(setup, data: data, length: length) { self.settle($0, reply) }
         }
     }
 
     private func allows(_ setup: USBSetup, incoming: Bool) -> Bool {
         switch setup.recipient {
-        case .interface: guard claimed[Int(setup.index & 0xFF)] != nil else { return false }
-        case .endpoint: guard isAvailable(UInt8(setup.index & 0x8F)) else { return false }
+        case .interface:
+            guard claimed[Int(setup.index & 0xFF)] != nil else { return false }
+            // Alternate settings must go through `selectAlternateInterface` so macOS pipes stay in sync.
+            if setup.kind == .standard, !incoming, setup.request == 11 { return false }
+        case .endpoint:
+            guard isAvailable(UInt8(setup.index & 0x8F)) else { return false }
+            // Halt clearing/setting on an endpoint must go through `clearHalt`.
+            if setup.kind == .standard, !incoming, [1, 3].contains(setup.request), setup.value == 0 { return false }
         // The device's address and configuration are macOS's to change (`configure` asks it to).
         case .device: if setup.kind == .standard, !incoming, [5, 9].contains(setup.request) { return false }
         case .other: break
