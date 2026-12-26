@@ -24,6 +24,8 @@ struct AttachedDevice: Identifiable {
     let name: String
     /// Serial: `/dev/cu.…`.
     var path = ""
+    /// Serial: distinguishes ports on a multi-port USB adapter (e.g. `bInterfaceNumber`).
+    var portID: String?
     /// Serial, over Bluetooth: which service of which device.
     var bluetooth: BluetoothPort?
     /// HID: what pages may see and use.
@@ -47,7 +49,7 @@ final class DeviceRegistry {
     var onChange: ((_ device: AttachedDevice, _ attached: Bool) -> Void)?
     /// Told, before anyone waiting for it, that a USB device is back from a reset under another ID.
     var onReturn: ((_ old: AttachedDevice, _ new: AttachedDevice) -> Void)?
-    private struct Return { let device: AttachedDevice; var isGone = false; let done: (AttachedDevice?) -> Void }
+    private struct Return { let token = UUID(); let device: AttachedDevice; var isGone = false; let done: (AttachedDevice?) -> Void }
     private var returning: [UInt64: Return] = [:]
     private var devices: [DeviceKind: [UInt64: AttachedDevice]] = [:]
     private var port: IONotificationPortRef?
@@ -150,12 +152,16 @@ final class DeviceRegistry {
 
     /// Keeps quiet about a USB device leaving and coming back, as it does when it is reset. `done`
     /// gets it as it came back, or nil if it hasn't in 5 seconds.
-    func expectReturn(of device: AttachedDevice, done: @escaping (AttachedDevice?) -> Void) {
-        returning[device.id] = Return(device: device, done: done)
-        DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [self] in stopExpecting(device) }
+    @discardableResult
+    func expectReturn(of device: AttachedDevice, done: @escaping (AttachedDevice?) -> Void) -> UUID {
+        let entry = Return(device: device, done: done)
+        returning[device.id] = entry
+        DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [self] in stopExpecting(device, token: entry.token) }
+        return entry.token
     }
 
-    func stopExpecting(_ device: AttachedDevice) {
+    func stopExpecting(_ device: AttachedDevice, token: UUID? = nil) {
+        if let token, returning[device.id]?.token != token { return }
         guard let late = returning.removeValue(forKey: device.id) else { return }
         if late.isGone { onChange?(device, false) }
         late.done(nil)
@@ -230,25 +236,40 @@ final class DeviceRegistry {
         IORegistryEntryCreateCFProperty(service, key as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue()
     }
 
-    /// The property on the service or whatever it hangs off (the USB device).
-    private static func inherited(_ service: io_registry_entry_t, _ key: String) -> Any? {
-        IORegistryEntrySearchCFProperty(
-            service, kIOServicePlane, key as CFString, kCFAllocatorDefault,
-            IOOptionBits(kIORegistryIterateRecursively | kIORegistryIterateParents)
-        )
-    }
-
-    /// The USB device a service belongs to, or itself when it isn't on USB.
-    private static func physicalID(_ service: io_registry_entry_t, fallback: UInt64) -> UInt64 {
+    /// The nearest ancestor conforming to `className` (caller must `IOObjectRelease`), or nil.
+    private static func ancestor(_ service: io_registry_entry_t, conformingTo className: String) -> io_registry_entry_t? {
         var entry = service
         IOObjectRetain(entry)
-        defer { IOObjectRelease(entry) }
         for _ in 0..<24 {
-            if IOObjectConformsTo(entry, "IOUSBHostDevice") != 0 { return entryID(entry) ?? fallback }
+            if IOObjectConformsTo(entry, className) != 0 { return entry }
             var parent: io_registry_entry_t = 0
-            guard IORegistryEntryGetParentEntry(entry, kIOServicePlane, &parent) == KERN_SUCCESS else { return fallback }
+            guard IORegistryEntryGetParentEntry(entry, kIOServicePlane, &parent) == KERN_SUCCESS else {
+                IOObjectRelease(entry)
+                return nil
+            }
             IOObjectRelease(entry)
             entry = parent
+        }
+        IOObjectRelease(entry)
+        return nil
+    }
+
+    /// The USB device a service belongs to, or a stable Bluetooth group ID, or `fallback`.
+    private static func physicalID(_ service: io_registry_entry_t, fallback: UInt64) -> UInt64 {
+        if let usb = ancestor(service, conformingTo: "IOUSBHostDevice") {
+            defer { IOObjectRelease(usb) }
+            return entryID(usb) ?? fallback
+        }
+        if let unique = text(property(service, kIOHIDPhysicalDeviceUniqueIDKey))
+            ?? text(property(service, "DeviceAddress")) {
+            // Stable FNV-1a 64-bit hash so all interfaces of a Bluetooth HID device share one physicalID.
+            var hash: UInt64 = 0xcbf2_9ce4_8422_2325
+            for byte in unique.utf8 {
+                hash ^= UInt64(byte)
+                hash &*= 0x0000_0100_0000_01b3
+            }
+            // Keep out of macOS's registry entry IDs (low 62 bits) and BluetoothPorts's (bit 63).
+            return (hash & 0x3FFF_FFFF_FFFF_FFFF) | (1 << 62)
         }
         return fallback
     }
@@ -262,14 +283,22 @@ final class DeviceRegistry {
 
     private static func serialPort(_ service: io_registry_entry_t, id: UInt64) -> AttachedDevice? {
         guard let path = property(service, kIOCalloutDeviceKey) as? String, !hiddenPorts.contains(path) else { return nil }
-        let vendor = inherited(service, "idVendor") as? Int
+        // Read USB properties only from the device's own `IOUSBHostDevice`, never from parent USB hubs/docks.
+        let usb = ancestor(service, conformingTo: "IOUSBHostDevice")
+        defer { if let usb { IOObjectRelease(usb) } }
+        let vendor = usb.flatMap { property($0, "idVendor") as? Int }
+        let product = vendor == nil ? nil : usb.flatMap { property($0, "idProduct") as? Int }
+        let serial = vendor == nil ? nil : usb.flatMap { text(property($0, "USB Serial Number")) }
+        let usbName = vendor == nil ? nil : usb.flatMap { text(property($0, "USB Product Name")) }
+        let fallbackName = path.hasPrefix("/dev/cu.") ? String(path.dropFirst("/dev/cu.".count)) : path
+        let iface = ancestor(service, conformingTo: "IOUSBHostInterface")
+        defer { if let iface { IOObjectRelease(iface) } }
+        let portID = iface.flatMap { property($0, "bInterfaceNumber") as? Int }.map { "if\($0)" }
+            ?? text(property(service, kIOTTYSuffixKey))
         return AttachedDevice(
-            id: id, kind: .serial, physicalID: physicalID(service, fallback: id),
-            vendorID: vendor, productID: vendor == nil ? nil : inherited(service, "idProduct") as? Int,
-            serialNumber: vendor == nil ? nil : text(inherited(service, "USB Serial Number")),
-            name: (vendor == nil ? nil : text(inherited(service, "USB Product Name")))
-                ?? String(path.dropFirst("/dev/cu.".count)),
-            path: path
+            id: id, kind: .serial, physicalID: usb.flatMap(entryID) ?? id,
+            vendorID: vendor, productID: product, serialNumber: serial,
+            name: usbName ?? fallbackName, path: path, portID: portID
         )
     }
 

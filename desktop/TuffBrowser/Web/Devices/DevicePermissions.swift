@@ -20,12 +20,20 @@ final class DevicePermissions {
         var serialNumber: String
         /// A Bluetooth port's service. Such a port has no maker or model.
         var service: String?
+        /// Distinguishes serial ports on a multi-port USB adapter (`bInterfaceNumber`).
+        var portID: String?
 
-        var id: String { "\(profileID?.uuidString ?? "")|\(origin)|\(kind.rawValue)|\(vendorID)|\(productID)|\(serialNumber)" + (service.map { "|\($0)" } ?? "") }
+        var id: String {
+            "\(profileID?.uuidString ?? "")|\(origin)|\(kind.rawValue)|\(vendorID)|\(productID)|\(serialNumber)"
+                + (service.map { "|\($0)" } ?? "")
+                + (portID.map { "|p:\($0)" } ?? "")
+        }
 
         func covers(_ device: AttachedDevice) -> Bool {
-            kind == device.kind && serialNumber == device.serialNumber && service == device.bluetooth?.service
-                && (service != nil || (vendorID == device.vendorID && productID == device.productID))
+            guard kind == device.kind, serialNumber == device.serialNumber, service == device.bluetooth?.service,
+                  service != nil || (vendorID == device.vendorID && productID == device.productID) else { return false }
+            if kind == .serial, let portID, let devicePort = device.portID, portID != devicePort { return false }
+            return true
         }
     }
 
@@ -33,8 +41,13 @@ final class DevicePermissions {
     private struct Passing: Hashable {
         var site: Site
         var kind: DeviceKind
-        var physicalID: UInt64
+        /// Serial ports match by `device.id` so multi-port adapters stay separate; HID/USB match by `physicalID`.
+        var matchID: UInt64
         var name: String
+    }
+
+    private static func matchID(for device: AttachedDevice) -> UInt64 {
+        device.kind == .serial ? device.id : device.physicalID
     }
 
     /// Who is asking.
@@ -66,7 +79,8 @@ final class DevicePermissions {
     }
 
     func allows(_ site: Site, _ device: AttachedDevice) -> Bool {
-        if passing.contains(where: { $0.site == site && $0.kind == device.kind && $0.physicalID == device.physicalID }) { return true }
+        let key = Self.matchID(for: device)
+        if passing.contains(where: { $0.site == site && $0.kind == device.kind && $0.matchID == key }) { return true }
         guard !site.incognito else { return false }
         return saved.contains { $0.origin == site.origin && $0.profileID == site.profileID && $0.covers(device) }
     }
@@ -76,13 +90,13 @@ final class DevicePermissions {
         let isBluetooth = device.bluetooth != nil
         guard !site.incognito, let vendorID = device.vendorID ?? (isBluetooth ? 0 : nil), let productID = device.productID ?? (isBluetooth ? 0 : nil),
               let serialNumber = device.serialNumber, !serialNumber.isEmpty else {
-            passing.insert(Passing(site: site, kind: device.kind, physicalID: device.physicalID, name: device.name))
+            passing.insert(Passing(site: site, kind: device.kind, matchID: Self.matchID(for: device), name: device.name))
             return
         }
         saved.append(Grant(
             origin: site.origin, profileID: site.profileID, kind: device.kind, name: device.name,
             vendorID: vendorID, productID: productID, serialNumber: serialNumber,
-            service: device.bluetooth?.service
+            service: device.bluetooth?.service, portID: device.portID
         ))
         save()
     }
@@ -94,7 +108,8 @@ final class DevicePermissions {
 
     /// The site gave the device up itself (`forget()`).
     func revoke(_ site: Site, _ device: AttachedDevice) {
-        passing = passing.filter { !($0.site == site && $0.kind == device.kind && $0.physicalID == device.physicalID) }
+        let key = Self.matchID(for: device)
+        passing = passing.filter { !($0.site == site && $0.kind == device.kind && $0.matchID == key) }
         if !site.incognito {
             change { $0.removeAll { $0.origin == site.origin && $0.profileID == site.profileID && $0.covers(device) } }
         }
@@ -103,17 +118,19 @@ final class DevicePermissions {
 
     /// Unplugged: nothing says the next device in its place is the same one.
     func deviceGone(_ device: AttachedDevice) {
-        guard passing.contains(where: { $0.kind == device.kind && $0.physicalID == device.physicalID }) else { return }
-        passing = passing.filter { !($0.kind == device.kind && $0.physicalID == device.physicalID) }
+        let key = Self.matchID(for: device)
+        guard passing.contains(where: { $0.kind == device.kind && $0.matchID == key }) else { return }
+        passing = passing.filter { !($0.kind == device.kind && $0.matchID == key) }
     }
 
     /// Back from a reset: the same device, under another ID.
     func deviceReturned(_ old: AttachedDevice, as new: AttachedDevice) {
-        guard passing.contains(where: { $0.kind == old.kind && $0.physicalID == old.physicalID }) else { return }
+        let oldKey = Self.matchID(for: old), newKey = Self.matchID(for: new)
+        guard passing.contains(where: { $0.kind == old.kind && $0.matchID == oldKey }) else { return }
         passing = Set(passing.map { answer in
-            guard answer.kind == old.kind, answer.physicalID == old.physicalID else { return answer }
+            guard answer.kind == old.kind, answer.matchID == oldKey else { return answer }
             var answer = answer
-            answer.physicalID = new.physicalID
+            answer.matchID = newKey
             return answer
         })
     }
@@ -127,10 +144,10 @@ final class DevicePermissions {
     }
 
     func list(origin: String, profileID: UUID?) -> [Listed] {
-        let kept = saved.filter { $0.origin == origin && $0.profileID == profileID }
+        let kept = saved.filter { $0.origin == origin && (profileID == nil || $0.profileID == profileID) }
             .map { Listed(id: $0.id, name: $0.name, kind: $0.kind, remembered: true) }
-        let brief = passing.filter { $0.site == Site(origin: origin, profileID: profileID, incognito: false) }
-            .map { Listed(id: "\($0.kind.rawValue)|\($0.physicalID)", name: $0.name, kind: $0.kind, remembered: false) }
+        let brief = passing.filter { !$0.site.incognito && $0.site.origin == origin && (profileID == nil || $0.site.profileID == profileID) }
+            .map { Listed(id: "\($0.kind.rawValue)|\($0.matchID)", name: $0.name, kind: $0.kind, remembered: false) }
         return (kept + brief).sorted { ($0.name, $0.id) < ($1.name, $1.id) }
     }
 
@@ -138,8 +155,10 @@ final class DevicePermissions {
         if listed.remembered {
             change { $0.removeAll { $0.id == listed.id } }
         } else {
-            let site = Site(origin: origin, profileID: profileID, incognito: false)
-            passing = passing.filter { !($0.site == site && "\($0.kind.rawValue)|\($0.physicalID)" == listed.id) }
+            passing = passing.filter {
+                !(!$0.site.incognito && $0.site.origin == origin && (profileID == nil || $0.site.profileID == profileID)
+                    && "\($0.kind.rawValue)|\($0.matchID)" == listed.id)
+            }
         }
         onRevoke?()
     }
