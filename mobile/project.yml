@@ -98,9 +98,10 @@ targets:
         NSSpeechRecognitionUsageDescription: Tuff turns what you say into a search when you search by voice.
         NSLocationWhenInUseUsageDescription: A website you opened in Tuff wants to use your location.
         NSPhotoLibraryAddUsageDescription: Tuff saves images you choose to your photo library.
-        # iCloud's silent pushes: another device changed something (Settings → Sync). And listening to an article (`Reader`).
+        # iCloud's silent pushes: another device changed something (Settings → Sync). Listening to an article (`Reader`)
+        # and Picture in Picture (`audio`). Long downloads continuing in the background (`LongDownloads`, `processing`).
         NSPrincipalClass: TuffApplication
-        UIBackgroundModes: [remote-notification, audio]
+        UIBackgroundModes: [remote-notification, audio, processing]
         # A long download goes on when Tuff is left (`LongDownloads`).
         BGTaskSchedulerPermittedIdentifiers: [$(PRODUCT_BUNDLE_IDENTIFIER).downloads]
         # Downloads show in the Files app, in Tuff's folder.
