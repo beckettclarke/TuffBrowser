@@ -486,6 +486,8 @@ Examples:
 - **Frames** (`FramePolicy`): every frame has the objects, as in Chrome, and Tuff decides at first use by the rules of Permissions Policy: a frame of the page's
   own site may, another site's needs `allow="usb"`, and a `Permissions-Policy` header can turn one off. Devices are the page's site's, whichever frame asks. A frame
   from another site inside a shadow root is refused even with `allow` (`window[i]` leaves those out, so its iframe can't be told).
+- **Extensions'** own pages have the APIs too (`ExtensionManager.extensionPageConfiguration`, and the controller of the context for the popup WebKit makes itself). What a page
+  has open closes with its web view (`PageDevices.Ending`), as nobody tells Tuff of a popup closing. Uninstalling forgets the extension's devices.
 - **Workers:** Momentum's updater opens its port in one, where WebKit runs no user scripts. Once a page has used one of the APIs, `Worker` is
   replaced: its own site's worker scripts start from a blob that sets the APIs up first and talks through the page (`tuffWorker`).
 - Error names and wording are Chrome's, because sites compare them ("The port is already open."). So are the 5 seconds a site has to ask after a click.

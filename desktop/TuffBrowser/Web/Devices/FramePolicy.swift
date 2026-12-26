@@ -44,8 +44,10 @@ enum FramePolicy {
         return false
     }
 
+    /// The web over https, this Mac itself, or an extension's own pages.
     static func isSecure(_ origin: WKSecurityOrigin) -> Bool {
-        origin.protocol.lowercased() == "https" || ["localhost", "127.0.0.1", "::1", "[::1]"].contains(origin.host.lowercased())
+        let scheme = origin.protocol.lowercased()
+        return scheme == "https" || scheme.hasSuffix("-extension") || ["localhost", "127.0.0.1", "::1", "[::1]"].contains(origin.host.lowercased())
     }
 
     /// Asked of each frame on the way down: where it was loaded from (its address may have changed

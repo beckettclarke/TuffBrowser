@@ -102,9 +102,9 @@ enum PageDevicesScript {
           }
         };
       }
-      // A frame can go without its page: Tuff doesn't hear of that by itself.
+      // Tuff only hears of a tab's page being left by itself, not of a frame or an extension's popup.
       var relays = new WeakMap(), workerContexts = new Set();
-      if (window.top !== window) window.addEventListener('pagehide', function () {
+      window.addEventListener('pagehide', function () {
         workerContexts.forEach(function (ctx) { bridge.postMessage({ op: 'gone', ctx: ctx }).catch(function () {}); });
       });
       function planWorker(url, options) {
@@ -263,7 +263,7 @@ enum PageDevicesScript {
             }, function () { if (watched[kind] === turn) watched[kind] = null; });
           })();
         }
-        if (scope.document && scope.top !== scope) scope.addEventListener('pagehide', function () { send('gone').catch(function () {}); });
+        if (scope.document) scope.addEventListener('pagehide', function () { send('gone').catch(function () {}); });
         if (scope.document) scope.addEventListener('pageshow', function (event) {
           // Back from the back/forward cache: Tuff closed everything when the page was left.
           if (!event.persisted) return;

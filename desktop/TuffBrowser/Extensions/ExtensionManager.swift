@@ -387,6 +387,8 @@ final class ExtensionManager: ExtensionPackages {
             // The space changed while the files were being read.
             if !firstInstall, !shouldRun(id: record.id) { return nil }
             try controller.load(context)
+            // WebKit makes the popup and the background page itself, on the same controller.
+            if let pages = context.webViewConfiguration?.userContentController { PageDevices.install(into: pages) }
             if checkingUpdate { ExtensionEventPush.shared.forgetSavedSubscriptions(record.id) }
             // Store pages and onboarding observe records directly. A new install
             // becomes visible only after WebKit accepts its context.
@@ -520,6 +522,9 @@ final class ExtensionManager: ExtensionPackages {
         ExtensionSessionValues.shared.extensionUninstalled(id)
         ExtensionDNR.shared.extensionUninstalled(id)
         ExtensionPageRedirects.shared.extensionUninstalled(id)
+        if let origin = Self.baseURL(for: record)?.absoluteString.dropLast() {
+            DevicePermissions.shared.removeAll(origin: String(origin), profileID: nil)
+        }
         ExtensionEventPush.shared.forgetSavedSubscriptions(id)
         ExtensionSyncStorage.shared.extensionUninstalled(id, keepingSyncedData: MainActor.assumeIsolated { Sync.isSignedIn })
         ExtensionGCM.shared.extensionUninstalled(id)
@@ -1400,6 +1405,7 @@ extension ExtensionManager {
         if let store { configuration.websiteDataStore = store }
         // Voice input in an extension's pages (TuffAgent's side panel) uses Tuff's speech recognition.
         PageSpeech.install(into: configuration.userContentController)
+        PageDevices.install(into: configuration.userContentController)
         let getter = NSSelectorFromString("_relatedWebView")
         let setter = NSSelectorFromString("_setRelatedWebView:")
         guard configuration.responds(to: getter), configuration.responds(to: setter),

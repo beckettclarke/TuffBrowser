@@ -102,8 +102,13 @@ final class PageDevices {
     )
     private static let handler = Handler()
 
+    /// Controllers already given the script (an extension's pages share one).
+    private static let installed = NSHashTable<WKUserContentController>.weakObjects()
+
     nonisolated static func install(into controller: WKUserContentController) {
         MainActor.assumeIsolated {
+            guard !installed.contains(controller) else { return }
+            installed.add(controller)
             controller.addUserScript(userScript)
             controller.addScriptMessageHandler(handler, contentWorld: .page, name: handlerName)
         }
@@ -144,6 +149,7 @@ final class PageDevices {
             guard (contexts[view]?.count ?? 0) < 64 else { return reply(nil, .badRequest) }
             context = Context(webView: webView, origin: origin.webOrigin, site: Self.site(origin: origin, webView: webView))
             contexts[view, default: [:]][token] = context
+            Ending.watch(webView)
         }
         // `serial.open`: which API, and what it wants.
         let words = op.split(separator: ".").map(String.init)
@@ -172,7 +178,8 @@ final class PageDevices {
     private static func site(origin: WKSecurityOrigin, webView: WKWebView) -> DevicePermissions.Site {
         let tab = (webView as? TuffWebView)?.tab, browser = tab?.browser
         let incognito = browser?.isPrivate ?? !webView.configuration.websiteDataStore.isPersistent
-        let profileID = incognito ? nil : tab.flatMap { browser?.profile(containing: $0)?.id } ?? browser?.currentProfile.id
+        // An extension's popup or side panel is in no tab.
+        let profileID = incognito ? nil : tab == nil ? BrowserState.shared.currentProfile.id : tab.flatMap { browser?.profile(containing: $0)?.id } ?? browser?.currentProfile.id
         return DevicePermissions.Site(origin: SitePermissions.origin(of: origin), profileID: profileID, incognito: incognito)
     }
 
@@ -540,7 +547,29 @@ final class PageDevices {
 
     private func closeAll(in webView: WKWebView) {
         DeviceChooser.shared.pageGone(webView)
-        for context in contexts.removeValue(forKey: ObjectIdentifier(webView))?.values.map({ $0 }) ?? [] { end(context) }
+        closeAll(in: ObjectIdentifier(webView))
+    }
+
+    private func closeAll(in view: ObjectIdentifier) {
+        for context in contexts.removeValue(forKey: view)?.values.map({ $0 }) ?? [] { end(context) }
+    }
+
+    /// Goes with a web view: nobody tells Tuff when an extension's popup closes.
+    private final class Ending {
+        private let view: ObjectIdentifier
+        private static let key = malloc(1)!
+
+        private init(_ view: ObjectIdentifier) { self.view = view }
+
+        static func watch(_ webView: WKWebView) {
+            guard objc_getAssociatedObject(webView, key) == nil else { return }
+            objc_setAssociatedObject(webView, key, Ending(ObjectIdentifier(webView)), .OBJC_ASSOCIATION_RETAIN)
+        }
+
+        deinit {
+            let view = view
+            MainActor.assumeIsolated { PageDevices.shared.closeAll(in: view) }
+        }
     }
 
     private func end(_ context: Context) {

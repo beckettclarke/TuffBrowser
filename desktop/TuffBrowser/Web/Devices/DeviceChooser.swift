@@ -86,20 +86,22 @@ final class DeviceChooser {
 
     func choose(_ request: Request, for webView: WKWebView) async -> [AttachedDevice] {
         // One at a time: a page can't stack them up.
-        guard current == nil, let tab = (webView as? TuffWebView)?.tab else { return [] }
-        let site = SitePermissions.displayName(request.site.origin)
+        let tab = (webView as? TuffWebView)?.tab, owner = ExtensionManager.shared.context(forPage: webView.url)?.uniqueIdentifier
+        guard current == nil, tab != nil || owner != nil else { return [] }
+        let site = SitePermissions.displayName(request.site.origin), asker = owner == nil ? "site" : "extension"
         let prompt = Prompt(
-            icon: tab.favicon,
+            icon: owner.flatMap { SidePanelManager.shared.icon(for: $0) } ?? tab?.favicon,
             symbol: request.kind.symbol,
             title: "\(site) wants to connect to \(Self.noun(request.kind))",
-            message: "The site can control the device you pick, and may change its settings or firmware. Only connect to sites you trust.",
+            message: "The \(asker) can control the device you pick, and may change its settings or firmware. Only connect to \(asker)s you trust.",
             confirmTitle: "Connect",
             choices: Self.choices(options(for: request)),
             choicesPlaceholder: "No devices found. Plug one in and it appears here."
         )
         current = (request, webView, prompt.id)
         defer { current = nil }
-        guard let answer = await tab.askForPage(prompt), answer.confirmed, let id = answer.selectedChoiceID else { return [] }
+        let asked = if let tab { await tab.askForPage(prompt) } else { await PromptPresenter.ask(prompt) }
+        guard let answer = asked, answer.confirmed, let id = answer.selectedChoiceID else { return [] }
         return options(for: request).first { Self.id($0) == id } ?? []
     }
 

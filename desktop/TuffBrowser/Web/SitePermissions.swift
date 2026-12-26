@@ -185,7 +185,10 @@ final class SitePermissions {
 
     /// The host alone for an https origin on the default port, else the whole origin.
     static func displayName(_ origin: String) -> String {
-        origin.hasPrefix("https://") && !origin.dropFirst(8).contains(":") ? String(origin.dropFirst(8)) : origin
+        // An extension's address says nothing to anyone.
+        if let url = URL(string: origin), ExtensionManager.isExtensionPage(url),
+           let record = ExtensionManager.shared.records.first(where: { $0.id == url.host(percentEncoded: false) }) { return record.name }
+        return origin.hasPrefix("https://") && !origin.dropFirst(8).contains(":") ? String(origin.dropFirst(8)) : origin
     }
 
     /// The key permissions are kept under for a page's address, or nil for a page that isn't

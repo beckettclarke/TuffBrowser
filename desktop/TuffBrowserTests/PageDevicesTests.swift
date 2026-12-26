@@ -760,6 +760,52 @@ final class PageDevicesTests: XCTestCase {
         XCTAssertEqual(few, "allowed=\(no)|same=1")
     }
 
+    // MARK: Extensions
+
+    /// An extension of these files, running, and a way to open its pages.
+    @MainActor
+    private func load(_ files: [String: String]) async throws -> (controller: WKWebExtensionController, context: WKWebExtensionContext, end: () -> Void) {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("device-extension-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        for (name, text) in files { try text.write(to: folder.appendingPathComponent(name), atomically: true, encoding: .utf8) }
+        let configuration = WKWebExtensionController.Configuration.nonPersistent()
+        configuration.defaultWebsiteDataStore = .nonPersistent()
+        let controller = WKWebExtensionController(configuration: configuration)
+        let context = WKWebExtensionContext(for: try await WKWebExtension(resourceBaseURL: folder))
+        context.uniqueIdentifier = "devices"
+        context.baseURL = try XCTUnwrap(URL(string: "webkit-extension://devices/"))
+        try controller.load(context)
+        return (controller, context, { try? controller.unload(context); try? FileManager.default.removeItem(at: folder) })
+    }
+
+    /// An extension's own pages have the APIs, and what a popup has open closes with it.
+    @MainActor
+    func testExtensionPages() async throws {
+        let phone = PretendPhone()
+        _ = plugIn(phone, id: 9110, origin: "webkit-extension://devices")
+        defer { DeviceRegistry.shared.removeStandIn(9110) }
+        let (_, context, end) = try await load([
+            "manifest.json": #"{"manifest_version":3,"name":"Devices","version":"1.0"}"#, "page.html": "<!doctype html><title>x</title>",
+        ])
+        defer { end() }
+        try await autoreleasepool { () -> Task<Void, Error> in
+            Task { @MainActor in
+                let configuration = ExtensionManager.extensionPageConfiguration(try XCTUnwrap(context.webViewConfiguration))
+                let view = WKWebView(frame: .zero, configuration: configuration)
+                view.navigationDelegate = loader
+                await withCheckedContinuation { continuation in
+                    loader.done = { [loader] in loader.done = nil; continuation.resume() }
+                    view.load(URLRequest(url: context.baseURL.appendingPathComponent("page.html")))
+                }
+                let product = try await run(view, fastboot + "await open(); return [typeof navigator.serial, typeof navigator.hid, await ask('getvar:product')].join()")
+                XCTAssertEqual(product, "object,object,OKAYpretend")
+                XCTAssertTrue(phone.isInUse)
+            }
+        }.value
+        for _ in 0..<100 where phone.isInUse { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertFalse(phone.isInUse)
+    }
+
     /// The script's checks are in the page's reach: past them, Tuff still says no.
     @MainActor
     func testWhatAUSBPageMayNotDo() async throws {
