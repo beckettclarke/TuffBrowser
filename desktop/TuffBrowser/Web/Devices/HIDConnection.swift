@@ -22,10 +22,15 @@ final class HIDConnection {
     private let buffer: UnsafeMutablePointer<UInt8>
     private let bufferSize: Int
 
+    // On `sendQueue`.
+    private var sendClosed = false
+
     // On `inputQueue`.
     private var waiting: [Input] = []
     private var reader: (([Input]?) -> Void)?
     private var ended = false
+    private var closed = false
+    private var closeWaiters: [() -> Void] = []
 
     /// Opens the device off the main thread; `done` is called on the main one.
     static func open(id: UInt64, access: HIDAccess, done: @escaping (Result<HIDConnection, Failure>) -> Void) {
@@ -64,6 +69,11 @@ final class HIDConnection {
         IOHIDDeviceSetDispatchQueue(device, inputQueue)
         IOHIDDeviceSetCancelHandler(device) {
             IOHIDDeviceClose(device, IOOptionBits(kIOHIDOptionsTypeNone))
+            let connection = me.takeUnretainedValue()
+            connection.closed = true
+            let waiters = connection.closeWaiters
+            connection.closeWaiters = []
+            waiters.forEach { $0() }
             me.release()
         }
         IOHIDDeviceActivate(device)
@@ -76,7 +86,7 @@ final class HIDConnection {
     private func receive(id: UInt8, _ bytes: Data) {
         guard !ended, access.allows(.input, id: id) else { return }
         // Numbered reports arrive with their number in front.
-        let input = Input(id: id, data: access.numbered ? Data(bytes.dropFirst()) : bytes)
+        let input = Input(id: id, data: id != 0 ? Data(bytes.dropFirst()) : bytes)
         // Nobody is reading: the newest ones matter.
         if waiting.count >= Self.mostWaiting { waiting.removeFirst(Self.mostWaiting / 4) }
         waiting.append(input)
@@ -104,12 +114,18 @@ final class HIDConnection {
 
     func send(_ kind: HIDCollection.ReportKind, id: UInt8, data: Data, reply: @escaping (Bool) -> Void) {
         sendQueue.async { [self] in
-            guard access.numbered == (id != 0), access.allows(kind, id: id) else { return reply(false) }
-            let bytes = access.numbered ? Data([id]) + data : data
+            guard !sendClosed, access.allows(kind, id: id) else { return reply(false) }
+            let bytes = id != 0 ? Data([id]) + data : data
             let type = kind == .feature ? kIOHIDReportTypeFeature : kIOHIDReportTypeOutput
-            let result = bytes.withUnsafeBytes { raw -> IOReturn in
-                guard let base = raw.bindMemory(to: UInt8.self).baseAddress else { return kIOReturnBadArgument }
-                return IOHIDDeviceSetReport(device, type, CFIndex(id), base, bytes.count)
+            let result: IOReturn
+            if bytes.isEmpty {
+                var empty: UInt8 = 0
+                result = IOHIDDeviceSetReport(device, type, CFIndex(id), &empty, 0)
+            } else {
+                result = bytes.withUnsafeBytes { raw -> IOReturn in
+                    guard let base = raw.bindMemory(to: UInt8.self).baseAddress else { return kIOReturnBadArgument }
+                    return IOHIDDeviceSetReport(device, type, CFIndex(id), base, bytes.count)
+                }
             }
             reply(result == kIOReturnSuccess)
         }
@@ -118,9 +134,16 @@ final class HIDConnection {
     /// A feature report, its number first when the device numbers them (as Chrome gives it).
     func feature(id: UInt8, reply: @escaping (Data?) -> Void) {
         sendQueue.async { [self] in
-            guard access.numbered == (id != 0), access.allows(.feature, id: id) else { return reply(nil) }
-            let most = IOHIDDeviceGetProperty(device, kIOHIDMaxFeatureReportSizeKey as CFString) as? Int ?? 0
-            var bytes = [UInt8](repeating: 0, count: max(64, min(most, 1 << 16)) + 1)
+            guard !sendClosed, access.allows(.feature, id: id) else { return reply(nil) }
+            let declared = access.reportLength(.feature, id: id) ?? 0
+            let length: Int
+            if declared > 0 {
+                length = min(declared, 1 << 16) + (id != 0 ? 1 : 0)
+            } else {
+                let most = IOHIDDeviceGetProperty(device, kIOHIDMaxFeatureReportSizeKey as CFString) as? Int ?? 0
+                length = max(1, min(most > 0 ? most : 64, 1 << 16)) + (id != 0 ? 1 : 0)
+            }
+            var bytes = [UInt8](repeating: 0, count: length)
             bytes[0] = id
             var count = CFIndex(bytes.count)
             let result = IOHIDDeviceGetReport(device, kIOHIDReportTypeFeature, CFIndex(id), &bytes, &count)
@@ -131,15 +154,17 @@ final class HIDConnection {
     // MARK: Ending
 
     func close(done: @escaping () -> Void = {}) {
-        // After the reports already on their way.
+        // After the reports already on their way; `done` runs only once `IOHIDDeviceClose` finishes.
         sendQueue.async { [self] in
+            sendClosed = true
             inputQueue.async { [self] in
+                if closed { return done() }
+                closeWaiters.append(done)
                 if !ended {
                     ended = true
                     deliver()
                     IOHIDDeviceCancel(device)
                 }
-                done()
             }
         }
     }

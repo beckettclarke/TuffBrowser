@@ -72,10 +72,10 @@ enum HIDReportDescriptor {
     }
 
     private struct Locals {
-        /// Value, and whether it was four bytes long and so names its own page.
-        var usages: [(value: UInt32, full: Bool)] = []
-        var minimum: (value: UInt32, full: Bool)?
-        var maximum: (value: UInt32, full: Bool)?
+        /// Full usages (page in the high half), resolved against the active Usage Page when read.
+        var usages: [UInt32] = []
+        var minimum: UInt32?
+        var maximum: UInt32?
     }
 
     private static let deepest = 32
@@ -88,8 +88,8 @@ enum HIDReportDescriptor {
         var open: [HIDCollection] = [], done: [HIDCollection] = []
         var index = 0
 
-        func full(_ usage: (value: UInt32, full: Bool)) -> UInt32 {
-            usage.full ? usage.value : globals.usagePage << 16 | usage.value
+        func resolveUsage(_ value: UInt32, size: Int) -> UInt32 {
+            size == 4 ? value : (globals.usagePage << 16) | (value & 0xFFFF)
         }
         func close() {
             guard let last = open.popLast() else { return }
@@ -121,9 +121,9 @@ enum HIDReportDescriptor {
             case 0x80, 0x90, 0xB0:
                 let kind: HIDCollection.ReportKind = prefix & 0xFC == 0x80 ? .input : prefix & 0xFC == 0x90 ? .output : .feature
                 var range: ClosedRange<UInt32>?
-                if let low = locals.minimum.map(full), let high = locals.maximum.map(full), low <= high { range = low...high }
+                if let low = locals.minimum, let high = locals.maximum, low <= high { range = low...high }
                 let item = HIDCollection.Item(
-                    flags: value, usages: range == nil ? locals.usages.map(full) : [], usageRange: range,
+                    flags: value, usages: range == nil ? locals.usages : [], usageRange: range,
                     reportSize: globals.reportSize, reportCount: globals.reportCount,
                     unitExponent: globals.unitExponent, unit: globals.unit,
                     logicalMinimum: globals.logicalMinimum, logicalMaximum: globals.logicalMaximum,
@@ -133,7 +133,7 @@ enum HIDReportDescriptor {
                 locals = Locals()
             case 0xA0:
                 guard open.count < deepest else { return done }
-                let usage = locals.usages.first.map(full) ?? locals.minimum.map(full) ?? globals.usagePage << 16
+                let usage = locals.usages.first ?? locals.minimum ?? globals.usagePage << 16
                 open.append(HIDCollection(usagePage: Int(usage >> 16), usage: Int(usage & 0xFFFF), type: Int(value & 0xFF)))
                 locals = Locals()
             case 0xC0:
@@ -149,14 +149,14 @@ enum HIDReportDescriptor {
             case 0x54: globals.unitExponent = nibble(value)
             case 0x64: globals.unit = value
             case 0x74: globals.reportSize = Int(value)
-            case 0x84: globals.reportID = UInt8(truncatingIfNeeded: value)
+            case 0x84: if value >= 1 && value <= 255 { globals.reportID = UInt8(value) }
             case 0x94: globals.reportCount = Int(value)
             case 0xA4: if saved.count < deepest { saved.append(globals) }
             case 0xB4: if let last = saved.popLast() { globals = last }
             // Local items
-            case 0x08: if locals.usages.count < 4096 { locals.usages.append((value, size == 4)) }
-            case 0x18: locals.minimum = (value, size == 4)
-            case 0x28: locals.maximum = (value, size == 4)
+            case 0x08: if locals.usages.count < 4096 { locals.usages.append(resolveUsage(value, size: size)) }
+            case 0x18: locals.minimum = resolveUsage(value, size: size)
+            case 0x28: locals.maximum = resolveUsage(value, size: size)
             default: break
             }
         }
@@ -214,33 +214,69 @@ struct HIDAccess {
     /// Whether reports start with their ID.
     let numbered: Bool
     private let allowed: [HIDCollection.ReportKind: Set<UInt8>]
+    /// Payload byte length of each report from the descriptor (excluding report ID).
+    private let lengths: [HIDCollection.ReportKind: [UInt8: Int]]
 
     init(vendorID: Int, productID: Int, collections all: [HIDCollection]) {
         let rules = Self.blocklist.filter { $0.covers(vendorID: vendorID, productID: productID) }
-        collections = all.filter { collection in
-            !rules.contains { $0.isWholeCollection && $0.covers(collection) }
+
+        func prune(_ collection: HIDCollection) -> HIDCollection? {
+            guard !rules.contains(where: { $0.isWholeCollection && $0.covers(collection) }) else { return nil }
+            var copy = collection
+            copy.children = collection.children.compactMap(prune)
+            return copy
         }
+        collections = all.compactMap(prune)
+
         var numbered = false
         var allowed: [HIDCollection.ReportKind: Set<UInt8>] = [:]
+        var lengths: [HIDCollection.ReportKind: [UInt8: Int]] = [:]
+
         for kind in [HIDCollection.ReportKind.input, .output, .feature] {
             var open = Set<UInt8>(), blocked = Set<UInt8>()
-            for collection in all {
+            var bitCounts: [UInt8: Int] = [:]
+
+            func collect(_ collection: HIDCollection, inheritedBlock: Bool) {
                 let mine = rules.filter { $0.covers(collection) }
+                let wholeBlocked = inheritedBlock || mine.contains(where: \.isWholeCollection)
                 for report in collection.reports(kind) {
                     if report.id != 0 { numbered = true }
-                    let hit = mine.contains { $0.covers(kind, id: report.id) }
-                    if hit { blocked.insert(report.id) } else { open.insert(report.id) }
+                    if wholeBlocked || mine.contains(where: { $0.covers(kind, id: report.id) }) {
+                        blocked.insert(report.id)
+                    } else {
+                        open.insert(report.id)
+                    }
+                }
+                for child in collection.children { collect(child, inheritedBlock: wholeBlocked) }
+            }
+
+            for collection in all {
+                collect(collection, inheritedBlock: false)
+                // Each item in a top-level collection (including nested ones) appears once on the top-level report.
+                for report in collection.reports(kind) {
+                    var bits = bitCounts[report.id] ?? 0
+                    for item in report.items {
+                        let (itemBits, overflow1) = max(0, item.reportSize).multipliedReportingOverflow(by: max(0, item.reportCount))
+                        let (sum, overflow2) = bits.addingReportingOverflow(overflow1 ? (1 << 19) : itemBits)
+                        bits = (overflow1 || overflow2) ? (1 << 19) : min(sum, 1 << 19)
+                    }
+                    bitCounts[report.id] = bits
                 }
             }
-            // A report shared by a protected collection and an open one stays protected.
+            // A report shared by a protected collection (top-level or nested) and an open one stays protected.
             allowed[kind] = open.subtracting(blocked)
+            lengths[kind] = bitCounts.mapValues { ($0 + 7) / 8 }
         }
         self.numbered = numbered
         self.allowed = allowed
+        self.lengths = lengths
     }
 
     /// Only reports the device describes, outside protected collections.
     func allows(_ kind: HIDCollection.ReportKind, id: UInt8) -> Bool { allowed[kind]?.contains(id) ?? false }
+
+    /// Declared payload byte length for a report (excluding any leading report ID).
+    func reportLength(_ kind: HIDCollection.ReportKind, id: UInt8) -> Int? { lengths[kind]?[id] }
 }
 
 // MARK: - For pages
