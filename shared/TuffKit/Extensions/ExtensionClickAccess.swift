@@ -23,6 +23,9 @@ final class ExtensionClickAccess {
     }
 
     private var grants: [Grant] = []
+    /// True while revoking temporary click grants so `ExtensionManager` doesn't mistake those
+    /// removals for an extension calling `chrome.permissions.remove()`.
+    private(set) var isEndingGrants = false
 
     /// The pattern a click grants for a page, if it is one an extension can be given.
     static func sitePattern(for url: URL?) -> String? {
@@ -79,6 +82,8 @@ final class ExtensionClickAccess {
     private func end(where ending: (Grant) -> Bool) {
         let ended = grants.filter(ending)
         guard !ended.isEmpty else { return }
+        isEndingGrants = true
+        defer { isEndingGrants = false }
         grants.removeAll(where: ending)
         for (id, gone) in Dictionary(grouping: ended, by: \.extensionID) {
             guard let context = gone.first?.context else { continue }

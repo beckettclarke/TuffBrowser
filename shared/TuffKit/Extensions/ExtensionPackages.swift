@@ -106,9 +106,127 @@ class ExtensionPackages: NSObject {
         url?.scheme?.hasSuffix("-extension") ?? false
     }
 
+    /// Optional named permissions listed in the manifest (excluding MV2 host patterns).
+    static func declaredOptionalPermissions(of webExtension: WKWebExtension) -> Set<String> {
+        let fromManifest = (webExtension.manifest["optional_permissions"] as? [Any] ?? [])
+            .compactMap { $0 as? String }
+            .filter { $0 != "<all_urls>" && !$0.contains("://") }
+        return Set(fromManifest).union(webExtension.optionalPermissions.map(\.rawValue))
+    }
+
+    /// Optional host match patterns listed in the manifest (`optional_host_permissions` in MV3,
+    /// host patterns in `optional_permissions` in MV2).
+    static func declaredOptionalMatchPatterns(of webExtension: WKWebExtension) -> Set<WKWebExtension.MatchPattern> {
+        var patterns = webExtension.optionalPermissionMatchPatterns
+        let manifestHosts = ((webExtension.manifest["optional_host_permissions"] as? [Any] ?? [])
+            + (webExtension.manifest["optional_permissions"] as? [Any] ?? []))
+            .compactMap { $0 as? String }
+            .filter { $0 == "<all_urls>" || $0.contains("://") }
+        for text in manifestHosts {
+            if let pattern = try? WKWebExtension.MatchPattern(string: text) {
+                patterns.insert(pattern)
+            }
+        }
+        return patterns
+    }
+
+    /// The broadest optional match pattern for `url` that is covered by `webExtension`'s declared
+    /// optional host patterns (`scheme://host/*`, falling back to `url`'s path if narrowed).
+    static func optionalHostPattern(for url: URL, in webExtension: WKWebExtension) -> WKWebExtension.MatchPattern? {
+        guard let scheme = url.scheme?.lowercased(), !scheme.isEmpty else { return nil }
+        let optional = declaredOptionalMatchPatterns(of: webExtension)
+        if scheme == "file" {
+            if let allFiles = try? WKWebExtension.MatchPattern(string: "file:///*"),
+               optional.contains(where: { $0.matches(allFiles) }) {
+                return allFiles
+            }
+            if let exact = try? WKWebExtension.MatchPattern(scheme: "file", host: "", path: url.path.isEmpty ? "/*" : url.path),
+               optional.contains(where: { $0.matches(exact) }) {
+                return exact
+            }
+            return nil
+        }
+        guard let host = url.host(percentEncoded: false)?.lowercased(), !host.isEmpty else { return nil }
+        let bracketed = host.contains(":") ? "[\(host)]" : host
+        if let origin = try? WKWebExtension.MatchPattern(scheme: scheme, host: bracketed, path: "/*"),
+           optional.contains(where: { $0.matches(origin) }) {
+            return origin
+        }
+        let path = url.path.isEmpty ? "/" : url.path
+        if let exact = try? WKWebExtension.MatchPattern(scheme: scheme, host: bracketed, path: path),
+           optional.contains(where: { $0.matches(exact) }) {
+            return exact
+        }
+        return nil
+    }
+
+    /// Records optional named permissions the user explicitly allowed, filtering to those the
+    /// manifest declares as optional and the user has not switched off.
+    static func addOptionalPermissions(_ names: [String], of webExtension: WKWebExtension, to record: inout ExtensionRecord) {
+        let optional = declaredOptionalPermissions(of: webExtension)
+        let denied = Set(record.deniedPermissions ?? [])
+        var saved = Set(record.optionalPermissions ?? [])
+        for name in names where optional.contains(name) && !denied.contains(name) {
+            saved.insert(name)
+        }
+        record.optionalPermissions = saved.isEmpty ? nil : saved.sorted()
+    }
+
+    /// Records optional host match patterns the user explicitly allowed, filtering to those
+    /// covered by the manifest's optional host patterns.
+    static func addOptionalHosts(_ patterns: Set<WKWebExtension.MatchPattern>, of webExtension: WKWebExtension, to record: inout ExtensionRecord) {
+        guard record.access == .all else { return }
+        let optional = declaredOptionalMatchPatterns(of: webExtension)
+        var saved = Set(record.optionalHosts ?? [])
+        for pattern in patterns {
+            if record.fileAccess == false, pattern.scheme == "file" { continue }
+            if optional.contains(where: { $0.matches(pattern) }) {
+                saved.insert(pattern.string)
+            }
+        }
+        record.optionalHosts = saved.isEmpty ? nil : saved.sorted()
+    }
+
+    /// Forgets optional named permissions that were revoked or switched off.
+    static func removeOptionalPermissions(_ names: [String], from record: inout ExtensionRecord) {
+        guard var saved = record.optionalPermissions, !saved.isEmpty else { return }
+        let drop = Set(names)
+        saved.removeAll { drop.contains($0) }
+        record.optionalPermissions = saved.isEmpty ? nil : saved
+    }
+
+    /// Forgets optional host patterns that were revoked (`chrome.permissions.remove`).
+    static func removeOptionalHosts(_ removed: Set<WKWebExtension.MatchPattern>, from record: inout ExtensionRecord) {
+        guard !removed.isEmpty, var saved = record.optionalHosts, !saved.isEmpty else { return }
+        let removedStrings = Set(removed.map(\.string))
+        saved.removeAll { text in
+            if removedStrings.contains(text) { return true }
+            guard let pattern = try? WKWebExtension.MatchPattern(string: text) else { return false }
+            return removed.contains { $0.matches(pattern) }
+        }
+        record.optionalHosts = saved.isEmpty ? nil : saved
+    }
+
+    /// Drops saved optional grants that the current manifest no longer lists as optional.
+    static func pruneOptionalGrants(of webExtension: WKWebExtension, in record: inout ExtensionRecord) {
+        if let saved = record.optionalPermissions {
+            let optional = declaredOptionalPermissions(of: webExtension)
+            let kept = saved.filter { optional.contains($0) }
+            record.optionalPermissions = kept.isEmpty ? nil : kept
+        }
+        if let saved = record.optionalHosts {
+            let optional = declaredOptionalMatchPatterns(of: webExtension)
+            let kept = saved.filter { text in
+                guard let pattern = try? WKWebExtension.MatchPattern(string: text) else { return false }
+                return optional.contains { $0.matches(pattern) }
+            }
+            record.optionalHosts = kept.isEmpty ? nil : kept
+        }
+    }
+
     /// Like Chrome, permissions listed in the manifest are granted at install time (the user
-    /// already confirmed them in the install prompt), then the choices from the extension's
-    /// details page are applied on top.
+    /// already confirmed them in the install prompt), then previously allowed optional grants
+    /// and the choices from the extension's details page are applied on top.
     static func grantPermissions(to context: WKWebExtensionContext, webExtension: WKWebExtension, record: ExtensionRecord) {
         let denied = Set(record.deniedPermissions ?? [])
         for name in webExtension.manifest["permissions"] as? [String] ?? []
@@ -118,11 +236,18 @@ class ExtensionPackages: NSObject {
         for permission in webExtension.requestedPermissions {
             context.setPermissionStatus(.grantedExplicitly, for: permission)
         }
+        let optionalNamed = declaredOptionalPermissions(of: webExtension)
+        for name in record.optionalPermissions ?? [] where optionalNamed.contains(name) && !denied.contains(name) {
+            context.setPermissionStatus(.grantedExplicitly, for: WKWebExtension.Permission(rawValue: name))
+        }
         // WebKit only delivers webRequest events to an extension that also holds
         // webRequestBlocking (it can't block either way). Chrome and Firefox deliver them with
         // webRequest alone, which is all a request-watching extension asks for.
         let blocking = WKWebExtension.Permission(rawValue: "webRequestBlocking")
-        if webExtension.requestedPermissions.contains(.webRequest), !webExtension.requestedPermissions.contains(blocking) {
+        if context.currentPermissions.contains(.webRequest),
+           !context.currentPermissions.contains(blocking),
+           !denied.contains("webRequest"),
+           !denied.contains("webRequestBlocking") {
             context.setPermissionStatus(.grantedExplicitly, for: blocking)
         }
         switch record.access {
@@ -130,8 +255,19 @@ class ExtensionPackages: NSObject {
             for pattern in webExtension.allRequestedMatchPatterns {
                 context.setPermissionStatus(.grantedExplicitly, for: pattern)
             }
+            let optionalHosts = declaredOptionalMatchPatterns(of: webExtension)
+            for text in record.optionalHosts ?? [] {
+                guard let pattern = try? WKWebExtension.MatchPattern(string: text) else { continue }
+                if record.fileAccess == false, pattern.scheme == "file" { continue }
+                if optionalHosts.contains(where: { $0.matches(pattern) }) {
+                    context.setPermissionStatus(.grantedExplicitly, for: pattern)
+                }
+            }
         case .none:
             for pattern in webExtension.allRequestedMatchPatterns {
+                context.setPermissionStatus(.deniedExplicitly, for: pattern)
+            }
+            for pattern in declaredOptionalMatchPatterns(of: webExtension) {
                 context.setPermissionStatus(.deniedExplicitly, for: pattern)
             }
         case .specific, .onClick:
@@ -261,6 +397,8 @@ class ExtensionPackages: NSObject {
         record.siteAccess = existing.siteAccess
         record.allowedSites = existing.allowedSites
         record.fileAccess = existing.fileAccess
+        record.optionalPermissions = existing.optionalPermissions
+        record.optionalHosts = existing.optionalHosts
         return record
     }
 

@@ -302,7 +302,12 @@ struct ExtensionDetail: View {
                     Toggle(isOn: Binding { record.deniedPermissions?.contains(name) != true } set: { allowed in
                         extensions.changeAccess(id: id) {
                             var denied = Set($0.deniedPermissions ?? [])
-                            if allowed { denied.remove(name) } else { denied.insert(name) }
+                            if allowed {
+                                denied.remove(name)
+                            } else {
+                                denied.insert(name)
+                                ExtensionManager.removeOptionalPermissions([name], from: &$0)
+                            }
                             $0.deniedPermissions = denied.isEmpty ? nil : denied.sorted()
                         }
                     }) {

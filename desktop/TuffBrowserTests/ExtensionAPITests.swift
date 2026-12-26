@@ -3348,4 +3348,339 @@ final class ExtensionAPIExpansionTests: XCTestCase {
         XCTAssertEqual(js.evaluateScript("extrasCalled")?.toBool(), false)
         XCTAssertEqual(js.evaluateScript("queryResult && queryResult[0].favIconUrl === undefined")?.toBool(), true)
     }
+
+    // MARK: - Persistent optional permissions & hosts
+
+    @MainActor
+    func testOptionalPermissionsBackwardCompatibilityAndGrantFiltering() async throws {
+        // Legacy records without optionalPermissions / optionalHosts decode cleanly.
+        let legacyJSON = Data("""
+        {"id":"legacy-ext","source":"chrome","name":"Legacy","version":"1.0","enabled":true}
+        """.utf8)
+        let decoded = try JSONDecoder().decode(ExtensionRecord.self, from: legacyJSON)
+        XCTAssertEqual(decoded.id, "legacy-ext")
+        XCTAssertNil(decoded.optionalPermissions)
+        XCTAssertNil(decoded.optionalHosts)
+
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("opt-filter-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try """
+        {
+          "manifest_version": 3,
+          "name": "Optional Filter",
+          "version": "1.0",
+          "permissions": ["storage"],
+          "optional_permissions": ["nativeMessaging", "history", "bookmarks"],
+          "optional_host_permissions": ["https://*.example.com/*", "file:///*"]
+        }
+        """.write(to: dir.appendingPathComponent("manifest.json"), atomically: true, encoding: .utf8)
+
+        let webExtension = try await WKWebExtension(resourceBaseURL: dir)
+        var record = ExtensionRecord(
+            id: "opt-filter-\(UUID().uuidString)", source: .unpacked, name: "Optional Filter", version: "1.0", enabled: true,
+            deniedPermissions: ["history"],
+            fileAccess: false,
+            optionalPermissions: ["nativeMessaging", "history", "removedFromManifest"],
+            optionalHosts: ["https://api.example.com/*", "https://unlisted.org/*", "file:///*"]
+        )
+
+        // Default site access (.all): restores allowed optional grants that are still in manifest and not denied/file-blocked.
+        let ctx = WKWebExtensionContext(for: webExtension)
+        ExtensionManager.grantPermissions(to: ctx, webExtension: webExtension, record: record)
+        XCTAssertTrue(ctx.hasPermission(.nativeMessaging))
+        XCTAssertFalse(ctx.currentPermissions.contains(.init(rawValue: "history")), "Switched-off permission must not be restored")
+        XCTAssertFalse(ctx.currentPermissions.contains(.init(rawValue: "bookmarks")), "Unallowed optional permission must not be restored")
+        XCTAssertFalse(ctx.currentPermissions.contains(.init(rawValue: "removedFromManifest")), "Permission no longer in manifest must not be restored")
+        XCTAssertTrue(ctx.hasAccess(to: URL(string: "https://api.example.com/path")!))
+        XCTAssertFalse(ctx.hasAccess(to: URL(string: "https://other.example.com/")!))
+        XCTAssertFalse(ctx.hasAccess(to: URL(string: "https://unlisted.org/")!))
+        XCTAssertFalse(ctx.hasAccess(to: URL(string: "file:///tmp/a.html")!), "file:///* must not be restored when fileAccess is off")
+
+        // Restricted site access (.none / .onClick) must not restore optional hosts.
+        for access in [SiteAccess.none, .onClick, .specific] {
+            record.siteAccess = access
+            let restricted = WKWebExtensionContext(for: webExtension)
+            ExtensionManager.grantPermissions(to: restricted, webExtension: webExtension, record: record)
+            XCTAssertFalse(restricted.hasAccess(to: URL(string: "https://api.example.com/path")!), "Optional host leaked under \(access)")
+        }
+
+        // preservingState keeps optional grants across updates.
+        record.siteAccess = nil
+        let preserved = ExtensionManager.preservingState(of: record, into: ExtensionRecord(
+            id: record.id, source: .unpacked, name: "Optional Filter", version: "2.0", enabled: true
+        ))
+        XCTAssertEqual(preserved.optionalPermissions, record.optionalPermissions)
+        XCTAssertEqual(preserved.optionalHosts, record.optionalHosts)
+    }
+
+    @MainActor
+    func testOptionalPermissionsAllowRefuseRemoveReloadUpdateAndSwitchedOff() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("opt-lifecycle-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+
+        func writeExtension(version: String, optionalPermissions: [String], optionalHosts: [String]) throws {
+            let permsJSON = optionalPermissions.map { "\"\($0)\"" }.joined(separator: ", ")
+            let hostsJSON = optionalHosts.map { "\"\($0)\"" }.joined(separator: ", ")
+            let manifest = """
+            {
+              "manifest_version": 3,
+              "name": "Optional Perms Test",
+              "version": "\(version)",
+              "permissions": ["storage"],
+              "optional_permissions": [\(permsJSON)],
+              "optional_host_permissions": [\(hostsJSON)],
+              "options_ui": { "page": "options.html" },
+              "background": { "service_worker": "bg.js" }
+            }
+            """
+            try manifest.write(to: folder.appendingPathComponent("manifest.json"), atomically: true, encoding: .utf8)
+            try """
+            self.addEventListener('install', () => self.skipWaiting());
+            """.write(to: folder.appendingPathComponent("bg.js"), atomically: true, encoding: .utf8)
+            try """
+            <!doctype html><html><body data-ready="yes"></body></html>
+            """.write(to: folder.appendingPathComponent("options.html"), atomically: true, encoding: .utf8)
+        }
+
+        try writeExtension(
+            version: "1.0",
+            optionalPermissions: ["nativeMessaging", "history", "bookmarks"],
+            optionalHosts: ["https://*.example.com/*", "https://other.org/*"]
+        )
+
+        let manager = ExtensionManager.shared
+        let id = ExtensionManager.generatedID(from: folder.path)
+        let main = BrowserState.shared
+        let oldWindow = main.window
+        let testWindow = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 320, height: 200),
+            styleMask: [.titled, .closable], backing: .buffered, defer: false
+        )
+        main.window = testWindow
+        defer {
+            PromptPresenter.withdrawAll(for: main)
+            main.window = oldWindow
+            testWindow.isReleasedWhenClosed = false
+            testWindow.close()
+            manager.uninstall(id: id)
+        }
+
+        try await manager.performInstall(.folder(folder), confirm: false)
+        let initialContext = try XCTUnwrap(manager.contexts[id])
+
+        // Helper: wait for a prompt card and resolve it with `allow`.
+        func answerPrompt(_ allow: Bool, line: UInt = #line) async throws {
+            let deadline = Date(timeIntervalSinceNow: 5)
+            while PromptPresenter.currentID == nil, Date() < deadline {
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            XCTAssertNotNil(PromptPresenter.currentID, "Expected permission prompt", line: line)
+            PromptPresenter.resolve(allow)
+            // Let PromptPresenter's 0.2s outgoing fade finish before the next prompt.
+            try await Task.sleep(for: .milliseconds(260))
+        }
+
+        // Helper: run async JS on the extension's options page.
+        func evalInOptions(_ body: String) async throws -> Any? {
+            let url = try XCTUnwrap(manager.contexts[id]?.optionsPageURL)
+            let config = try XCTUnwrap(manager.configuration(forExtensionPage: url))
+            let webView = WKWebView(frame: NSRect(x: 0, y: 0, width: 200, height: 200), configuration: config)
+            webView.load(URLRequest(url: url))
+            let deadline = Date(timeIntervalSinceNow: 10)
+            while Date() < deadline {
+                let ready = (try? await webView.evaluateJavaScript("document.body && document.body.dataset.ready")) as? String
+                if ready == "yes" { break }
+                try await Task.sleep(for: .milliseconds(40))
+            }
+            return try await webView.callAsyncJavaScript(body, contentWorld: .page)
+        }
+
+        // Helper: wait until reload produces a fresh context.
+        func waitForReload(previous: WKWebExtensionContext, line: UInt = #line) async throws -> WKWebExtensionContext {
+            let deadline = Date(timeIntervalSinceNow: 10)
+            while Date() < deadline {
+                if let current = manager.contexts[id], current !== previous { return current }
+                try await Task.sleep(for: .milliseconds(40))
+            }
+            XCTFail("Extension did not reload in time", line: line)
+            throw CancellationError()
+        }
+
+        // Initially nothing optional is granted.
+        XCTAssertFalse(initialContext.hasPermission(.nativeMessaging))
+        XCTAssertFalse(initialContext.currentPermissions.contains(.init(rawValue: "history")))
+        XCTAssertFalse(initialContext.hasAccess(to: URL(string: "https://api.example.com/a")!))
+        XCTAssertNil(manager.records.first { $0.id == id }?.optionalPermissions)
+        XCTAssertNil(manager.records.first { $0.id == id }?.optionalHosts)
+
+        // 1. Refuse (Don't Allow) saves nothing for WebKit permission, native permission, and optional host.
+        let refusePerm = Task { @MainActor in
+            await withCheckedContinuation { (cont: CheckedContinuation<Set<WKWebExtension.Permission>, Never>) in
+                manager.webExtensionController(manager.controller, promptForPermissions: [.nativeMessaging], in: nil, for: initialContext) { allowed, _ in
+                    cont.resume(returning: allowed)
+                }
+            }
+        }
+        try await answerPrompt(false)
+        let refusedPerms = await refusePerm.value
+        XCTAssertTrue(refusedPerms.isEmpty)
+        XCTAssertNil(manager.records.first { $0.id == id }?.optionalPermissions)
+
+        let refuseNative = Task { @MainActor in
+            await withCheckedContinuation { (cont: CheckedContinuation<Bool, Never>) in
+                manager.requestNativePermissions(["history"], context: initialContext) { cont.resume(returning: $0) }
+            }
+        }
+        try await answerPrompt(false)
+        let refusedNative = await refuseNative.value
+        XCTAssertFalse(refusedNative)
+        XCTAssertNil(manager.records.first { $0.id == id }?.optionalPermissions)
+
+        let apiPattern = try XCTUnwrap(WKWebExtension.MatchPattern(string: "https://api.example.com/*"))
+        let refuseHost = Task { @MainActor in
+            await withCheckedContinuation { (cont: CheckedContinuation<Set<WKWebExtension.MatchPattern>, Never>) in
+                manager.webExtensionController(manager.controller, promptForPermissionMatchPatterns: [apiPattern], in: nil, for: initialContext) { allowed, _ in
+                    cont.resume(returning: allowed)
+                }
+            }
+        }
+        try await answerPrompt(false)
+        let refusedHosts = await refuseHost.value
+        XCTAssertTrue(refusedHosts.isEmpty)
+        XCTAssertNil(manager.records.first { $0.id == id }?.optionalHosts)
+
+        // 2. Allow saves WebKit permission, native permission, match-pattern host, and URL host.
+        let allowPerm = Task { @MainActor in
+            await withCheckedContinuation { (cont: CheckedContinuation<Set<WKWebExtension.Permission>, Never>) in
+                manager.webExtensionController(manager.controller, promptForPermissions: [.nativeMessaging], in: nil, for: initialContext) { allowed, _ in
+                    for p in allowed { initialContext.setPermissionStatus(.grantedExplicitly, for: p) }
+                    cont.resume(returning: allowed)
+                }
+            }
+        }
+        try await answerPrompt(true)
+        let allowedPerms = await allowPerm.value
+        XCTAssertEqual(allowedPerms, [.nativeMessaging])
+
+        let allowNative = Task { @MainActor in
+            await withCheckedContinuation { (cont: CheckedContinuation<Bool, Never>) in
+                manager.requestNativePermissions(["history"], context: initialContext) { cont.resume(returning: $0) }
+            }
+        }
+        try await answerPrompt(true)
+        let allowedNative = await allowNative.value
+        XCTAssertTrue(allowedNative)
+
+        let allowHost = Task { @MainActor in
+            await withCheckedContinuation { (cont: CheckedContinuation<Set<WKWebExtension.MatchPattern>, Never>) in
+                manager.webExtensionController(manager.controller, promptForPermissionMatchPatterns: [apiPattern], in: nil, for: initialContext) { allowed, _ in
+                    for p in allowed { initialContext.setPermissionStatus(.grantedExplicitly, for: p) }
+                    cont.resume(returning: allowed)
+                }
+            }
+        }
+        try await answerPrompt(true)
+        let allowedHosts = await allowHost.value
+        XCTAssertEqual(allowedHosts, [apiPattern])
+
+        let otherURL = URL(string: "https://other.org/page")!
+        let allowURL = Task { @MainActor in
+            await withCheckedContinuation { (cont: CheckedContinuation<Set<URL>, Never>) in
+                manager.webExtensionController(manager.controller, promptForPermissionToAccess: [otherURL], in: nil, for: initialContext) { allowed, _ in
+                    for u in allowed { initialContext.setPermissionStatus(.grantedExplicitly, for: u) }
+                    cont.resume(returning: allowed)
+                }
+            }
+        }
+        try await answerPrompt(true)
+        let allowedURLs = await allowURL.value
+        XCTAssertEqual(allowedURLs, [otherURL])
+
+        XCTAssertEqual(manager.records.first { $0.id == id }?.optionalPermissions, ["history", "nativeMessaging"])
+        XCTAssertEqual(manager.records.first { $0.id == id }?.optionalHosts, ["https://api.example.com/*", "https://other.org/*"])
+
+        // 3. Reload restores all allowed optional permissions & hosts (and nothing unallowed) without prompting.
+        manager.reload(id: id)
+        let reloadedContext = try await waitForReload(previous: initialContext)
+        XCTAssertNil(PromptPresenter.currentID)
+        XCTAssertTrue(reloadedContext.hasPermission(.nativeMessaging))
+        XCTAssertTrue(reloadedContext.currentPermissions.contains(.init(rawValue: "history")))
+        XCTAssertFalse(reloadedContext.currentPermissions.contains(.init(rawValue: "bookmarks")))
+        XCTAssertTrue(reloadedContext.hasAccess(to: URL(string: "https://api.example.com/test")!))
+        XCTAssertTrue(reloadedContext.hasAccess(to: URL(string: "https://other.org/test")!))
+
+        let containsAfterReload = try await evalInOptions("""
+            return [
+              await chrome.permissions.contains({ permissions: ['nativeMessaging'] }),
+              await chrome.permissions.contains({ permissions: ['history'] }),
+              await chrome.permissions.contains({ permissions: ['bookmarks'] }),
+              await chrome.permissions.contains({ origins: ['https://api.example.com/*'] }),
+              await chrome.permissions.contains({ origins: ['https://other.org/*'] })
+            ];
+            """) as? [Bool]
+        XCTAssertEqual(containsAfterReload, [true, true, false, true, true])
+
+        // 4. chrome.permissions.remove() forgets WebKit permissions, native permissions, and optional hosts.
+        let removeResults = try await evalInOptions("""
+            return [
+              await chrome.permissions.remove({ permissions: ['nativeMessaging'] }),
+              await chrome.permissions.remove({ permissions: ['history'] }),
+              await chrome.permissions.remove({ origins: ['https://api.example.com/*'] })
+            ];
+            """) as? [Bool]
+        XCTAssertEqual(removeResults, [true, true, true])
+        XCTAssertNil(manager.records.first { $0.id == id }?.optionalPermissions)
+        XCTAssertEqual(manager.records.first { $0.id == id }?.optionalHosts, ["https://other.org/*"])
+
+        manager.reload(id: id)
+        let afterRemoveContext = try await waitForReload(previous: reloadedContext)
+        XCTAssertFalse(afterRemoveContext.hasPermission(.nativeMessaging))
+        XCTAssertFalse(afterRemoveContext.currentPermissions.contains(.init(rawValue: "history")))
+        XCTAssertFalse(afterRemoveContext.hasAccess(to: URL(string: "https://api.example.com/test")!))
+        XCTAssertTrue(afterRemoveContext.hasAccess(to: URL(string: "https://other.org/test")!))
+
+        // 5. Update keeps optional grants still in the new manifest and drops those removed from the manifest.
+        manager.recordOptionalPermissions(["nativeMessaging", "history"], for: afterRemoveContext)
+        manager.recordOptionalHosts([apiPattern], for: afterRemoveContext)
+        try writeExtension(
+            version: "2.0",
+            optionalPermissions: ["nativeMessaging"],
+            optionalHosts: ["https://*.example.com/*"]
+        )
+        try await manager.performInstall(.folder(folder), confirm: false)
+        let updatedContext = try XCTUnwrap(manager.contexts[id])
+        XCTAssertTrue(updatedContext.hasPermission(.nativeMessaging))
+        XCTAssertFalse(updatedContext.currentPermissions.contains(.init(rawValue: "history")))
+        XCTAssertTrue(updatedContext.hasAccess(to: URL(string: "https://api.example.com/v2")!))
+        XCTAssertFalse(updatedContext.hasAccess(to: URL(string: "https://other.org/v2")!))
+        XCTAssertEqual(manager.records.first { $0.id == id }?.optionalPermissions, ["nativeMessaging"])
+        XCTAssertEqual(manager.records.first { $0.id == id }?.optionalHosts, ["https://api.example.com/*"])
+
+        // 6. Switching a permission off in the details page prevents restoring it (and refuses native requests).
+        manager.changeAccess(id: id) {
+            $0.deniedPermissions = ["nativeMessaging", "history"]
+            ExtensionManager.removeOptionalPermissions(["nativeMessaging", "history"], from: &$0)
+        }
+        let deniedContext = try await waitForReload(previous: updatedContext)
+        XCTAssertFalse(deniedContext.hasPermission(.nativeMessaging))
+        XCTAssertEqual(deniedContext.permissionStatus(for: .nativeMessaging), .deniedExplicitly)
+        XCTAssertNil(manager.records.first { $0.id == id }?.optionalPermissions)
+        let deniedNative = await withCheckedContinuation { (cont: CheckedContinuation<Bool, Never>) in
+            manager.requestNativePermissions(["history"], context: deniedContext) { cont.resume(returning: $0) }
+        }
+        XCTAssertFalse(deniedNative)
+        XCTAssertNil(PromptPresenter.currentID)
+
+        // 7. Uninstalling forgets all saved optional grants; a fresh install starts clean.
+        manager.uninstall(id: id)
+        XCTAssertNil(manager.records.first { $0.id == id })
+        try await manager.performInstall(.folder(folder), confirm: false)
+        let freshContext = try XCTUnwrap(manager.contexts[id])
+        XCTAssertFalse(freshContext.hasPermission(.nativeMessaging))
+        XCTAssertFalse(freshContext.hasAccess(to: URL(string: "https://api.example.com/fresh")!))
+        XCTAssertNil(manager.records.first { $0.id == id }?.optionalPermissions)
+        XCTAssertNil(manager.records.first { $0.id == id }?.optionalHosts)
+    }
 }

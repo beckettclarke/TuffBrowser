@@ -44,6 +44,10 @@ struct ExtensionRecord: Codable, Identifiable, Equatable {
     var allowedSites: [String]?
     /// Access to `file://` pages (on unless switched off).
     var fileAccess: Bool?
+    /// Optional permissions the user granted at runtime (`chrome.permissions.request`).
+    var optionalPermissions: [String]?
+    /// Optional host match patterns the user granted at runtime.
+    var optionalHosts: [String]?
 
     var isPinned: Bool { pinned ?? false }
     var shownVersion: String { versionName ?? version }

@@ -235,11 +235,12 @@ class ExtensionAPISupport {
             extensions.requestNativePermissions(args["permissions"] as? [String] ?? [], context: context, completion: finish)
         case ("__permissions", "remove"):
             let names = args["permissions"] as? [String] ?? []
-            let optional = Set(context.webExtension.manifest["optional_permissions"] as? [String] ?? [])
+            let optional = ExtensionPackages.declaredOptionalPermissions(of: context.webExtension)
             guard !names.isEmpty, Set(names).isSubset(of: optional) else { finish(false); break }
             for name in names {
                 context.setPermissionStatus(.unknown, for: WKWebExtension.Permission(rawValue: name))
             }
+            extensions.forgetOptionalPermissions(names, id: context.uniqueIdentifier)
             finish(true)
         // Event subscriptions from the shim (see ExtensionEventPush).
         case ("__events", "unsubscribe"):

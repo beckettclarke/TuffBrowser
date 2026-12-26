@@ -147,6 +147,8 @@ final class ExtensionManager: ExtensionPackages {
     func resourcesDirectory(forID id: String) -> URL? { nil }
     /// Asks the user for permissions of the extension's own optional ones.
     func requestNativePermissions(_ names: [String], context: WKWebExtensionContext, completion: @escaping (Bool) -> Void) {}
+    /// Forgets saved optional permissions after `chrome.permissions.remove()`.
+    func forgetOptionalPermissions(_ names: [String], id: String) {}
 }
 
 /// What the app does as extensions listen to events Tuff sends them (each app's Extensions/ExtensionEventHost.swift).

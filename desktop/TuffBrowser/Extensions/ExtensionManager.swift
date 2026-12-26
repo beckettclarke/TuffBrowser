@@ -72,6 +72,18 @@ final class ExtensionManager: ExtensionPackages {
         controller = WKWebExtensionController(configuration: configuration)
         super.init()
         controller.delegate = self
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(grantedPermissionsWereRemoved(_:)),
+            name: WKWebExtensionContext.grantedPermissionsWereRemovedNotification,
+            object: nil
+        )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(grantedPermissionMatchPatternsWereRemoved(_:)),
+            name: WKWebExtensionContext.grantedPermissionMatchPatternsWereRemovedNotification,
+            object: nil
+        )
         try? FileManager.default.createDirectory(at: extensionsDirectory, withIntermediateDirectories: true)
     }
 
@@ -428,6 +440,7 @@ final class ExtensionManager: ExtensionPackages {
                     deferredBackgroundIDs.insert(record.id)
                 }
             }
+            update(record.id) { Self.pruneOptionalGrants(of: webExtension, in: &$0) }
             SidePanelManager.shared.extensionLoaded(record.id)
             revision += 1
         } catch {
@@ -554,7 +567,8 @@ final class ExtensionManager: ExtensionPackages {
             // Pages of the extension are cached by WebKit under their own address (the HTTP and
             // memory caches), so the old scripts and styles would be served again.
             await self.clearCaches(forExtension: id)
-            await self.load(record, reloaded: true)
+            guard let current = self.records.first(where: { $0.id == id }), current.enabled, self.shouldRun(current) else { return }
+            await self.load(current, reloaded: true)
         }
     }
 
@@ -1523,21 +1537,62 @@ extension ExtensionManager: WKWebExtensionControllerDelegate {
         Task { @MainActor in answer(await PromptPresenter.present(prompt)) }
     }
 
+    func recordOptionalPermissions(_ names: [String], for context: WKWebExtensionContext) {
+        update(context.uniqueIdentifier) { Self.addOptionalPermissions(names, of: context.webExtension, to: &$0) }
+    }
+
+    func recordOptionalHosts(_ patterns: Set<WKWebExtension.MatchPattern>, for context: WKWebExtensionContext) {
+        update(context.uniqueIdentifier) { Self.addOptionalHosts(patterns, of: context.webExtension, to: &$0) }
+    }
+
+    func forgetOptionalPermissions(_ names: [String], id: String) {
+        update(id) { Self.removeOptionalPermissions(names, from: &$0) }
+    }
+
+    func forgetOptionalHosts(_ patterns: Set<WKWebExtension.MatchPattern>, id: String) {
+        update(id) { Self.removeOptionalHosts(patterns, from: &$0) }
+    }
+
+    @objc private func grantedPermissionsWereRemoved(_ notification: Notification) {
+        MainActor.assumeIsolated {
+            guard let context = notification.object as? WKWebExtensionContext,
+                  contexts[context.uniqueIdentifier] === context,
+                  let permissions = notification.userInfo?[WKWebExtensionContext.NotificationUserInfoKey.permissions] as? Set<WKWebExtension.Permission> else { return }
+            forgetOptionalPermissions(permissions.map(\.rawValue), id: context.uniqueIdentifier)
+        }
+    }
+
+    @objc private func grantedPermissionMatchPatternsWereRemoved(_ notification: Notification) {
+        MainActor.assumeIsolated {
+            guard !ExtensionClickAccess.shared.isEndingGrants,
+                  let context = notification.object as? WKWebExtensionContext,
+                  contexts[context.uniqueIdentifier] === context,
+                  let patterns = notification.userInfo?[WKWebExtensionContext.NotificationUserInfoKey.matchPatterns] as? Set<WKWebExtension.MatchPattern> else { return }
+            forgetOptionalHosts(patterns, id: context.uniqueIdentifier)
+        }
+    }
+
     func requestNativePermissions(
         _ names: [String], context: WKWebExtensionContext, completion: @escaping (Bool) -> Void
     ) {
         guard !names.isEmpty else { completion(false); return }
         let current = context.currentPermissions
         if names.allSatisfy({ current.contains(WKWebExtension.Permission(rawValue: $0)) }) { completion(true); return }
-        let optional = Set(context.webExtension.manifest["optional_permissions"] as? [String] ?? [])
+        let optional = Self.declaredOptionalPermissions(of: context.webExtension)
         guard Set(names).isSubset(of: optional) else { completion(false); return }
+        let denied = Set(records.first(where: { $0.id == context.uniqueIdentifier })?.deniedPermissions ?? [])
+        if names.contains(where: { denied.contains($0) || context.permissionStatus(for: WKWebExtension.Permission(rawValue: $0)) == .deniedExplicitly }) {
+            completion(false)
+            return
+        }
         var items = Self.permissionSummary(["permissions": names])
         if items.isEmpty { items = [.init(symbol: "puzzlepiece.extension", text: "Use " + names.joined(separator: ", "))] }
-        ask(context, items) { granted in
+        ask(context, items) { [weak self] granted in
             if granted {
                 for name in names {
                     context.setPermissionStatus(.grantedExplicitly, for: WKWebExtension.Permission(rawValue: name))
                 }
+                self?.recordOptionalPermissions(names, for: context)
             }
             completion(granted)
         }
@@ -1552,7 +1607,18 @@ extension ExtensionManager: WKWebExtensionControllerDelegate {
         let described = Set(Self.permissionDescriptions.flatMap(\.permissions))
         let others = permissions.map(\.rawValue).filter { !described.contains($0) }.sorted()
         if !others.isEmpty { items.append(.init(symbol: "puzzlepiece.extension", text: "Use " + others.joined(separator: ", "))) }
-        ask(extensionContext, items) { completionHandler($0 ? permissions : [], nil) }
+        ask(extensionContext, items) { [weak self] granted in
+            if granted {
+                self?.recordOptionalPermissions(permissions.map(\.rawValue), for: extensionContext)
+                let blocking = WKWebExtension.Permission(rawValue: "webRequestBlocking")
+                if permissions.contains(.webRequest),
+                   !extensionContext.currentPermissions.contains(blocking),
+                   extensionContext.permissionStatus(for: blocking) != .deniedExplicitly {
+                    extensionContext.setPermissionStatus(.grantedExplicitly, for: blocking)
+                }
+            }
+            completionHandler(granted ? permissions : [], nil)
+        }
     }
 
     func webExtensionController(
@@ -1568,8 +1634,12 @@ extension ExtensionManager: WKWebExtensionControllerDelegate {
         }
         let hosts = Set(urls.compactMap { $0.host }).sorted()
         let shown = hosts.prefix(4).joined(separator: ", ") + (hosts.count > 4 ? " and \(hosts.count - 4) more" : "")
-        ask(extensionContext, [.init(symbol: "globe", text: "Read and change your data on \(shown)")]) {
-            completionHandler($0 ? urls : [], nil)
+        ask(extensionContext, [.init(symbol: "globe", text: "Read and change your data on \(shown)")]) { [weak self] granted in
+            if granted {
+                let patterns = Set(urls.compactMap { Self.optionalHostPattern(for: $0, in: extensionContext.webExtension) })
+                self?.recordOptionalHosts(patterns, for: extensionContext)
+            }
+            completionHandler(granted ? urls : [], nil)
         }
     }
 
@@ -1578,11 +1648,20 @@ extension ExtensionManager: WKWebExtensionControllerDelegate {
         in tab: (any WKWebExtensionTab)?, for extensionContext: WKWebExtensionContext,
         completionHandler: @escaping (Set<WKWebExtension.MatchPattern>, Date?) -> Void
     ) {
+        if let record = records.first(where: { $0.id == extensionContext.uniqueIdentifier }), record.access != .all {
+            completionHandler([], nil)
+            return
+        }
         var items = Self.permissionSummary(["host_permissions": matchPatterns.map(\.string)])
         if items.isEmpty {
             items = [.init(symbol: "globe", text: "Read and change your data on " + matchPatterns.map(\.string).sorted().prefix(4).joined(separator: ", "))]
         }
-        ask(extensionContext, items) { completionHandler($0 ? matchPatterns : [], nil) }
+        ask(extensionContext, items) { [weak self] granted in
+            if granted {
+                self?.recordOptionalHosts(matchPatterns, for: extensionContext)
+            }
+            completionHandler(granted ? matchPatterns : [], nil)
+        }
     }
 
     func webExtensionController(
