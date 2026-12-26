@@ -235,7 +235,8 @@ final class ExtensionAPIBridge: ExtensionAPISupport {
             configuration.rect = page.area
             // Counted from where the page begins, wherever it's scrolled to.
             if let rect = options["rect"] as? [String: Any], !page.area.isNull {
-                func number(_ key: String) -> Double { ((rect[key] as? NSNumber)?.doubleValue ?? 0) * view.pageZoom * view.scrollView.zoomScale }
+                let zoom = view.pageZoom * view.scrollView.zoomScale
+                func number(_ key: String) -> Double { ((rect[key] as? NSNumber)?.doubleValue ?? 0) * zoom }
                 configuration.rect = CGRect(x: number("x") - page.scroll.x + page.area.minX, y: number("y") - page.scroll.y + page.area.minY, width: number("width"), height: number("height"))
             }
             let image: UIImage
