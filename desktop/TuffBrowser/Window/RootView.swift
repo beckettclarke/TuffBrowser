@@ -693,10 +693,7 @@ struct WebCard: View {
 
             if let tab {
                 LinkPreview(tab: tab)
-                // One per tab: two tabs translating the same languages have equal configurations,
-                // so switching between them wouldn't restart `.translationTask` for the new one.
                 TranslationHost(tab: tab)
-                    .id(ObjectIdentifier(tab))
             }
 
             // An office document has nothing to search (Quick Look draws it).

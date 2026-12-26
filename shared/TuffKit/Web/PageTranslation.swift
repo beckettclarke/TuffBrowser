@@ -74,9 +74,9 @@ enum PageTranslator {
     static let handlerName = "tuffTranslate"
     private static let handler = MessageHandler()
     private static var findTab: @MainActor (WKWebView) -> (any TranslatableTab)? = { _ in nil }
-    /// Text nodes put back into the page at a time: small on this Mac, so the top of the page
-    /// changes quickly; larger for Google, which splits them into requests of its own.
-    static func batchSize(for engine: PageTranslation.Engine) -> Int { engine == .device ? 60 : 400 }
+    /// Unique text nodes sent per request: small on this device so cancellation stops quickly and
+    /// results stream immediately; larger for Google, which splits them into requests of its own.
+    static func batchSize(for engine: PageTranslation.Engine) -> Int { engine == .device ? 16 : 400 }
 
     /// `tab` finds the tab of a web view that sent a message.
     static func install(into controller: WKUserContentController, tab: @escaping @MainActor (WKWebView) -> (any TranslatableTab)?) {
@@ -115,8 +115,8 @@ enum PageTranslator {
       if (window.__tuffTranslate) return;
       var bridge = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.tuffTranslate;
       var skip = { SCRIPT: 1, STYLE: 1, NOSCRIPT: 1, TEXTAREA: 1, INPUT: 1, SELECT: 1, CODE: 1, PRE: 1, KBD: 1, SAMP: 1, VAR: 1, SVG: 1, MATH: 1, TEMPLATE: 1 };
-      var letters = /[A-Za-zÀ-ɏͰ-ϿЀ-ӿ֐-ۿऀ-෿฀-࿿ᄀ-ᇿ぀-ヿ㐀-鿿가-힯]/;
-      var nodes = [], originals = new Map(), applied = new WeakMap(), observer = null, timer = null, originalTitle = null;
+      var letters = /\p{L}/u;
+      var nodes = [], originals = new Map(), applied = new WeakMap(), observer = null, timer = null, originalTitle = null, appliedTitle = null;
 
       function translatable(node) {
         var text = node.nodeValue;
@@ -129,16 +129,29 @@ enum PageTranslator {
       }
 
       function collect() {
-        var out = [];
+        var inView = [], visible = [], hidden = [];
         var root = document.body || document.documentElement;
-        if (!root) return out;
+        if (!root) return inView;
         // Let go of text the page has removed (a feed's old items), so it can be freed.
         for (var i = 0; i < nodes.length; i++) {
           if (nodes[i] && !nodes[i].isConnected) { originals.delete(nodes[i]); nodes[i] = null; }
         }
-        if (originalTitle === null && document.title && letters.test(document.title)) {
-          originalTitle = document.title;
-          out.push([-1, document.title]);
+        if (document.title && letters.test(document.title) && appliedTitle !== document.title) {
+          if (originalTitle === null) originalTitle = document.title;
+          inView.push([-1, document.title]);
+        }
+        var viewW = window.innerWidth || 0, viewH = window.innerHeight || 0;
+        var buckets = new Map();
+        function bucketFor(el) {
+          if (!el) return hidden;
+          var cached = buckets.get(el);
+          if (cached) return cached;
+          var r = el.getBoundingClientRect();
+          var b = (r.width === 0 && r.height === 0)
+            ? hidden
+            : (r.bottom >= -200 && r.top <= viewH + 400 && r.right >= -100 && r.left <= viewW + 100 ? inView : visible);
+          buckets.set(el, b);
+          return b;
         }
         var walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
         var node;
@@ -148,16 +161,16 @@ enum PageTranslator {
           if (!translatable(node)) continue;
           // `apply` marks it done: a run cancelled before its batch comes back collects it again.
           originals.set(node, node.nodeValue);
-          out.push([nodes.length, node.nodeValue.trim()]);
+          bucketFor(node.parentElement).push([nodes.length, node.nodeValue.trim()]);
           nodes.push(node);
         }
-        return out;
+        return inView.concat(visible, hidden);
       }
 
       function apply(results) {
         for (var i = 0; i < results.length; i++) {
           var id = results[i][0], text = results[i][1];
-          if (id === -1) { document.title = text; continue; }
+          if (id === -1) { document.title = text; appliedTitle = document.title; continue; }
           var node = nodes[id];
           if (!node) continue;
           var original = originals.get(node) || '';
@@ -188,7 +201,7 @@ enum PageTranslator {
         timer = null;
         originals.forEach(function (value, node) { node.nodeValue = value; });
         if (originalTitle !== null) document.title = originalTitle;
-        nodes = []; originals = new Map(); applied = new WeakMap(); originalTitle = null;
+        nodes = []; originals = new Map(); applied = new WeakMap(); originalTitle = null; appliedTitle = null;
       }
 
       function sample() {
@@ -376,8 +389,11 @@ extension TranslatableTab {
         // On this device, the app's `.translationTask` hands over a session and runs it.
         guard run.engine == .google else { return }
         translationRun = Task { @MainActor [weak self] in
-            await self?.runTranslation(run.id) { texts in
-                try await GoogleTranslate.translate(texts, from: run.source, to: run.target)
+            await self?.runTranslation(run.id) { texts, emit in
+                let translated = try await GoogleTranslate.translate(texts, from: run.source, to: run.target)
+                for (index, text) in translated.enumerated() {
+                    try await emit(index, text)
+                }
             }
         }
     }
@@ -429,27 +445,33 @@ extension TranslatableTab {
             if translation?.id == run.id { stopTranslation() }
             return
         }
-        await runTranslation(run.id) { texts in
-            let requests = texts.enumerated().map { TranslationSession.Request(sourceText: $0.element, clientIdentifier: String($0.offset)) }
-            var results = texts
-            for response in try await session.translations(from: requests) {
-                if let index = response.clientIdentifier.flatMap(Int.init), results.indices.contains(index) {
-                    results[index] = response.targetText
+        await withTaskCancellationHandler {
+            await runTranslation(run.id) { texts, emit in
+                let requests = texts.enumerated().map { TranslationSession.Request(sourceText: $0.element, clientIdentifier: String($0.offset)) }
+                for try await response in session.translate(batch: requests) {
+                    try Task.checkCancellation()
+                    if let index = response.clientIdentifier.flatMap(Int.init), texts.indices.contains(index) {
+                        try await emit(index, response.targetText)
+                    }
                 }
             }
-            return results
+        } onCancel: {
+            if #available(macOS 26.0, iOS 26.0, *) { session.cancel() }
         }
     }
 
+    private typealias BatchTranslator = (_ texts: [String], _ emit: (Int, String) async throws -> Void) async throws -> Void
+
     /// Translates the page's text in batches, then whatever the page adds, until the tab moves
     /// on or Show Original.
-    private func runTranslation(_ id: UUID, translate: @escaping ([String]) async throws -> [String]) async {
+    private func runTranslation(_ id: UUID, translate: BatchTranslator) async {
         guard let run = translation, run.id == id, let webView = translatableWebView else { return }
         let stream = AsyncStream<Void> { translationMore = $0 }
+        var cache: [String: String] = [:]
         do {
             // Pages the tab goes to next follow along, even before this one is done.
             keepTranslating = (run.source, run.target, run.engine, Self.translationSite(url))
-            try await translateNewText(in: webView, engine: run.engine, with: translate)
+            try await translateNewText(id: id, in: webView, engine: run.engine, cache: &cache, with: translate)
             guard translation?.id == id else { return }
             translation?.phase = .translated
             // Once: coming back to the tab runs this again.
@@ -461,7 +483,7 @@ extension TranslatableTab {
             _ = try? await webView.callAsyncJavaScript("window.__tuffTranslate.watch()", contentWorld: PageTranslator.world)
             for await _ in stream {
                 guard translation?.id == id else { break }
-                try await translateNewText(in: webView, engine: run.engine, with: translate)
+                try await translateNewText(id: id, in: webView, engine: run.engine, cache: &cache, with: translate)
             }
         } catch is CancellationError {
             return
@@ -473,25 +495,66 @@ extension TranslatableTab {
     }
 
     private func translateNewText(
-        in webView: WKWebView, engine: PageTranslation.Engine, with translate: ([String]) async throws -> [String]
+        id: UUID, in webView: WKWebView, engine: PageTranslation.Engine, cache: inout [String: String], with translate: BatchTranslator
     ) async throws {
         let collected = try await webView.callAsyncJavaScript("return window.__tuffTranslate.collect()", contentWorld: PageTranslator.world)
         guard let pairs = collected as? [[Any]], !pairs.isEmpty else { return }
         let segments: [(id: Int, text: String)] = pairs.compactMap { pair in
-            guard pair.count == 2, let id = (pair[0] as? NSNumber)?.intValue, let text = pair[1] as? String else { return nil }
-            return (id, text)
+            guard pair.count == 2, let nodeID = (pair[0] as? NSNumber)?.intValue, let text = pair[1] as? String else { return nil }
+            return (nodeID, text)
+        }
+        // Apply already-seen strings right away and translate each remaining unique string once.
+        var cachedResults: [[Any]] = []
+        var uniqueTexts: [String] = []
+        var idsByText: [String: [Int]] = [:]
+        for segment in segments {
+            if let translated = cache[segment.text] {
+                cachedResults.append([segment.id, translated])
+            } else {
+                if idsByText[segment.text] == nil { uniqueTexts.append(segment.text) }
+                idsByText[segment.text, default: []].append(segment.id)
+            }
+        }
+        if !cachedResults.isEmpty {
+            try Task.checkCancellation()
+            guard translation?.id == id, translatableWebView === webView else { throw CancellationError() }
+            _ = try await webView.callAsyncJavaScript(
+                "window.__tuffTranslate.apply(results)", arguments: ["results": cachedResults], contentWorld: PageTranslator.world
+            )
         }
         let size = PageTranslator.batchSize(for: engine)
-        for start in stride(from: 0, to: segments.count, by: size) {
+        for start in stride(from: 0, to: uniqueTexts.count, by: size) {
             try Task.checkCancellation()
-            let batch = Array(segments[start..<min(start + size, segments.count)])
-            let translated = try await translate(batch.map(\.text))
-            try Task.checkCancellation()
-            guard translatableWebView === webView else { return }
-            let results: [[Any]] = zip(batch, translated).map { [$0.id, $1] }
-            _ = try await webView.callAsyncJavaScript(
-                "window.__tuffTranslate.apply(results)", arguments: ["results": results], contentWorld: PageTranslator.world
-            )
+            guard translation?.id == id, translatableWebView === webView else { throw CancellationError() }
+            let batch = Array(uniqueTexts[start..<min(start + size, uniqueTexts.count)])
+            var pending: [[Any]] = []
+            var flushedAny = false
+            var lastFlush = ContinuousClock.now
+            func flush() async throws {
+                guard !pending.isEmpty else { return }
+                try Task.checkCancellation()
+                guard translation?.id == id, translatableWebView === webView else { throw CancellationError() }
+                let toApply = pending
+                pending.removeAll(keepingCapacity: true)
+                _ = try await webView.callAsyncJavaScript(
+                    "window.__tuffTranslate.apply(results)", arguments: ["results": toApply], contentWorld: PageTranslator.world
+                )
+                flushedAny = true
+                lastFlush = .now
+            }
+            try await translate(batch) { index, translated in
+                try Task.checkCancellation()
+                guard translation?.id == id, translatableWebView === webView else { throw CancellationError() }
+                let source = batch[index]
+                cache[source] = translated
+                for nodeID in idsByText[source] ?? [] {
+                    pending.append([nodeID, translated])
+                }
+                if engine == .device, !flushedAny || pending.count >= 4 || ContinuousClock.now - lastFlush >= .milliseconds(150) {
+                    try await flush()
+                }
+            }
+            try await flush()
         }
     }
 }

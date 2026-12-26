@@ -191,7 +191,7 @@ struct PageArea: View {
                     }
                 }
                 .animation(.easeOut(duration: 0.15), value: tab.awaitingFirstPaint)
-                .background { TranslationHost(tab: tab).id(tab.id) }
+                .background { TranslationHost(tab: tab) }
                 .overlay(alignment: .bottomTrailing) {
                     ZStack {
                         if let reader = tab.reader {

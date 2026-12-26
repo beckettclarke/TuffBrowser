@@ -37,12 +37,19 @@ extension WebTab: TranslatableTab {
 
 /// Gets the Translation framework's session for a tab's page: it only hands one out through a SwiftUI view, which
 /// also holds its sheet for downloading a language. Draws nothing.
+///
+/// Keyed by `translation.id` so toggling Show Original → Translate, or following a translation
+/// onto a later page in the same language, always gets a fresh `.translationTask`.
 struct TranslationHost: View {
     let tab: WebTab
 
     var body: some View {
-        Color.clear.translationTask(tab.translation?.configuration) { session in
-            await tab.runTranslation(session)
+        if let translation = tab.translation, let configuration = translation.configuration {
+            Color.clear
+                .translationTask(configuration) { session in
+                    await tab.runTranslation(session)
+                }
+                .id(translation.id)
         }
     }
 }
