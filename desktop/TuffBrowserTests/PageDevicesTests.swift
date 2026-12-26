@@ -2,7 +2,7 @@ import WebKit
 import XCTest
 @testable import Tuff
 
-/// Web Serial and WebHID (`Web/Devices`).
+/// Web Serial, WebHID and WebUSB (`Web/Devices`).
 final class PageDevicesTests: XCTestCase {
     // MARK: HID descriptors
 
@@ -436,10 +436,279 @@ final class PageDevicesTests: XCTestCase {
     @MainActor
     func testOnlySecurePagesHaveIt() async throws {
         let secure = await page(), plain = await page("http://devices.example/")
-        let look = "return ['serial' in navigator, 'hid' in navigator, typeof HIDDevice, String(Worker).includes('[native code]')].join()"
+        let look = "return ['serial' in navigator, 'hid' in navigator, 'usb' in navigator, typeof HIDDevice, String(Worker).includes('[native code]')].join()"
         let first = try await run(secure, look), second = try await run(plain, look)
-        XCTAssertEqual(first, "true,true,function,true", "a page that doesn't use them keeps WebKit's Worker")
-        XCTAssertEqual(second, "false,false,undefined,true")
+        XCTAssertEqual(first, "true,true,true,function,true", "a page that doesn't use them keeps WebKit's Worker")
+        XCTAssertEqual(second, "false,false,false,undefined,true")
+    }
+
+    // MARK: USB
+
+    func testReadsAUSBDescriptor() throws {
+        let configuration = try XCTUnwrap(USBConfiguration.parse(PretendPhone.descriptor, names: [0: "fastboot"]))
+        XCTAssertEqual(configuration.value, 1)
+        XCTAssertEqual(configuration.interfaces.map(\.number), [0, 1, 2])
+        XCTAssertEqual(configuration.interfaces.map(\.isProtected), [false, true, false], "storage isn't a page's business")
+        XCTAssertEqual(configuration.interfaces[2].alternates.map(\.setting), [0, 1])
+        let fastboot = configuration.interfaces[0].alternates[0]
+        XCTAssertEqual([fastboot.classCode, fastboot.subclassCode, fastboot.protocolCode], [0xFF, 0x42, 3])
+        XCTAssertEqual(fastboot.endpoints.map(\.address), [0x81, 0x02])
+        XCTAssertEqual(fastboot.endpoints.map(\.packetSize), [512, 512])
+        XCTAssertEqual(fastboot.name, "fastboot")
+
+        for length in 0...PretendPhone.descriptor.count { _ = USBConfiguration.parse(PretendPhone.descriptor.prefix(length)) }
+        for _ in 0..<2000 {
+            let bytes = [9, 2, 0, 0, 1, 1, 0, 0, 0] + (0..<Int.random(in: 0..<60)).map { _ in UInt8.random(in: 0...12) }
+            _ = USBConfiguration.parse(Data(bytes))?.forPage
+        }
+        XCTAssertTrue(USBDescription.isBlocked(vendorID: 0x1050, productID: 0x0407), "a YubiKey")
+        XCTAssertFalse(USBDescription.isBlocked(vendorID: 0x18D1, productID: 0x4EE0))
+    }
+
+    func testUSBFilters() {
+        let phone = PretendPhone().device(id: 1)
+        func fits(_ filter: [String: Any]) -> Bool { DeviceFilter(filter).matches(phone) }
+        XCTAssertTrue(fits([:]))
+        XCTAssertTrue(fits(["classCode": 0xFF, "subclassCode": 0x42, "protocolCode": 3]))
+        XCTAssertFalse(fits(["classCode": 0xFF, "subclassCode": 0x42, "protocolCode": 1]), "ADB")
+        XCTAssertTrue(fits(["vendorId": 0x18D1, "serialNumber": "PRETEND1"]))
+        XCTAssertFalse(fits(["serialNumber": "other"]))
+        XCTAssertFalse(DeviceFilter(["classCode": 0xFF]).matches(device(2)), "a serial port has no class")
+    }
+
+    @MainActor
+    private func plugIn(_ phone: PretendPhone, id: UInt64, origin: String = "https://devices.example") -> AttachedDevice {
+        let device = phone.device(id: id)
+        _ = DeviceRegistry.shared.attached(.usb)
+        DeviceRegistry.shared.addStandIn(device)
+        DevicePermissions.shared.grant(.init(origin: origin, profileID: nil, incognito: true), device)
+        return device
+    }
+
+    /// Opens the phone and talks fastboot, as the web flashers do.
+    private let fastboot = """
+    const text = new TextDecoder(), wait = ms => new Promise(r => setTimeout(r, ms));
+    const fail = e => e.name + ':' + e.message;
+    const open = async () => {
+      window.phone = (await navigator.usb.getDevices())[0];
+      await phone.open(); await phone.selectConfiguration(1); await phone.claimInterface(0);
+    };
+    const hear = async () => text.decode((await phone.transferIn(1, 64)).data);
+    const ask = async command => { await phone.transferOut(2, new TextEncoder().encode(command)); return hear(); };
+
+    """
+
+    @MainActor
+    func testAPageFlashesAPhone() async throws {
+        let phone = PretendPhone(configured: nil)
+        _ = plugIn(phone, id: 9101)
+        defer { DeviceRegistry.shared.removeStandIn(9101); DeviceRegistry.shared.removeStandIn(10101) }
+        let view = await page()
+        let described = try await run(view, """
+        const phone = (await navigator.usb.getDevices())[0], c = phone.configurations[0], i = c.interfaces[0], e = i.alternate.endpoints[0];
+        return JSON.stringify([phone === (await navigator.usb.getDevices())[0], phone instanceof USBDevice, phone.opened, phone.configuration,
+          phone.vendorId, phone.productName, phone.manufacturerName, phone.serialNumber, phone.usbVersionMajor, phone.usbVersionMinor, phone.deviceVersionSubminor,
+          c.configurationValue, c.configurationName, c.interfaces.length, i.claimed, i.alternate === i.alternates[0], i.alternate.interfaceName,
+          e.endpointNumber, e.direction, e.type, e.packetSize]);
+        """)
+        XCTAssertEqual(described, #"[true,true,false,null,6353,"Pretend Phone","Google","PRETEND1",2,1,4,1,null,3,false,true,"fastboot",1,"in","bulk",512]"#)
+
+        let flashed = try await run(view, fastboot + """
+        const out = [];
+        await open();
+        out.push(phone.opened, phone.configuration.interfaces[0].claimed, await phone.reset().catch(fail), await ask('getvar:product'));
+        const image = new Uint8Array(3 << 20).map((_, i) => (i * 13 + (i >> 9)) & 255);
+        out.push(await ask('download:' + image.length.toString(16).padStart(8, '0')));
+        for (let i = 0; i < image.length; i += 16384) {
+          const sent = await phone.transferOut(2, image.subarray(i, i + 16384));
+          if (sent.status !== 'ok' || sent.bytesWritten !== 16384) throw new Error('short ' + sent.bytesWritten);
+        }
+        out.push(await hear(), await ask('flash:boot_a'), await hear());
+        return out.join('|');
+        """)
+        XCTAssertEqual(flashed, "true|true|NetworkError:Unable to reset the device.|OKAYpretend|DATA00300000|OKAY|INFOwriting|OKAY")
+        XCTAssertEqual(phone.flashed["boot_a"], Data((0..<(3 << 20)).map { UInt8(truncatingIfNeeded: $0 * 13 + ($0 >> 9)) }))
+        XCTAssertTrue(PageDevices.isConnected(view))
+
+        // It restarts: gone, then back as another device, which the page may use at once.
+        DevicePermissions.shared.grant(.init(origin: "https://devices.example", profileID: nil, incognito: true), phone.device(id: 10101))
+        _ = phone.device(id: 9101)
+        let back = try await run(view, fastboot + """
+        const old = phone, seen = [];
+        navigator.usb.addEventListener('disconnect', e => seen.push('gone ' + (e.device === old)));
+        const again = new Promise(r => navigator.usb.onconnect = e => r(e.device));
+        seen.push(await ask('reboot-bootloader'));
+        const waiting = old.transferIn(1, 64).catch(fail);
+        const device = await again;
+        seen.push(await waiting, old.opened, await old.open().catch(fail), device === old);
+        await open();
+        seen.push(phone === device, await ask('getvar:unlocked'));
+        await phone.close();
+        return seen.join('|');
+        """)
+        XCTAssertEqual(back, "OKAY|gone true|NotFoundError:The device was disconnected.|false|NotFoundError:The device was disconnected.|false|true|OKAYno")
+        XCTAssertFalse(PageDevices.isConnected(view))
+        XCTAssertFalse(phone.isInUse)
+    }
+
+    @MainActor
+    func testUSBTransfersAndTheirEndings() async throws {
+        let phone = PretendPhone()
+        let device = plugIn(phone, id: 9102)
+        defer { DeviceRegistry.shared.removeStandIn(9102) }
+        let view = await page()
+        let went = try await run(view, fastboot + """
+        const out = [], vendor = { requestType: 'vendor', recipient: 'device', request: 0x51, value: 0x1234, index: 5 };
+        out.push(await (window.phone = (await navigator.usb.getDevices())[0]).claimInterface(0).catch(fail));
+        await open();
+        out.push(new Uint8Array((await phone.controlTransferIn(vendor, 5)).data.buffer).join(' '));
+        out.push((await phone.controlTransferOut(vendor, new Uint8Array(9))).bytesWritten, (await phone.controlTransferIn({ ...vendor, request: 1 }, 5)).status);
+        out.push(await phone.controlTransferIn({ ...vendor, recipient: 'interface', index: 2 }, 5).catch(fail));
+        out.push(await phone.transferIn(4, 8).catch(fail), await phone.transferIn(16, 8).catch(fail), await phone.claimInterface(9).catch(fail));
+        // Another setting brings another endpoint.
+        await phone.claimInterface(2); await phone.selectAlternateInterface(2, 1);
+        out.push((await phone.transferIn(4, 8)).data.getUint8(0), phone.configuration.interfaces[2].alternate.alternateSetting);
+        await phone.releaseInterface(2);
+        out.push(await phone.transferIn(4, 8).catch(e => e.name));
+        // Refused until the page clears it.
+        const pending = phone.transferIn(1, 64);
+        await phone.transferOut(2, new TextEncoder().encode('halt'));
+        out.push((await pending).status, (await phone.transferIn(1, 64)).status);
+        await phone.clearHalt('in', 1);
+        out.push(await ask('getvar:product'));
+        await phone.transferOut(2, new TextEncoder().encode('getvar:product'));
+        out.push((await phone.transferIn(1, 4)).status);
+        // Two at once are answered in order; letting go ends the one still waiting.
+        const both = [hear(), hear()];
+        await phone.transferOut(2, new TextEncoder().encode('getvar:slot-count')); await phone.transferOut(2, new TextEncoder().encode('getvar:secure'));
+        out.push((await Promise.all(both)).join('+'));
+        const last = phone.transferIn(1, 64).catch(fail);
+        await phone.close();
+        out.push(await last, phone.opened, phone.configuration.interfaces[0].claimed);
+        return out.join('|');
+        """)
+        XCTAssertEqual(went, [
+            "InvalidStateError:The device must be opened first.", "192 81 52 18 5", "9", "stall",
+            "InvalidStateError:The specified interface has not been claimed.",
+            "NotFoundError:The specified endpoint is not part of a claimed and selected alternate interface.",
+            "IndexSizeError:The specified endpoint number is out of range.",
+            "NotFoundError:The interface number provided is not supported by the device in its current configuration.",
+            "7", "1", "NotFoundError", "stall", "stall", "OKAYpretend", "babble", "OKAY2+OKAYyes",
+            "AbortError:The transfer was cancelled.", "false", "false",
+        ].joined(separator: "|"))
+
+        // Taken back in Settings: ends as if unplugged. Leaving the page lets the device go.
+        _ = try await run(view, fastboot + "await open(); window.reading = phone.transferIn(1, 64).catch(fail); return ''")
+        let mine = DevicePermissions.Site(origin: "https://devices.example", profileID: nil, incognito: true)
+        DevicePermissions.shared.revoke(mine, device)
+        let revoked = try await run(view, "return await reading")
+        XCTAssertEqual(revoked, "NotFoundError:The device was disconnected.")
+        DevicePermissions.shared.grant(mine, device)
+        let next = await page()
+        _ = try await run(next, fastboot + "await open(); return ''")
+        XCTAssertTrue(phone.isInUse)
+        PageDevices.pageGone(next)
+        for _ in 0..<50 where phone.isInUse { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertFalse(phone.isInUse)
+    }
+
+    /// The script's checks are in the page's reach: past them, Tuff still says no.
+    @MainActor
+    func testWhatAUSBPageMayNotDo() async throws {
+        _ = plugIn(PretendPhone(), id: 9103)
+        defer { DeviceRegistry.shared.removeStandIn(9103) }
+        let view = await page()
+        let refused = try await run(view, """
+        const say = async (op, more) => { const r = await webkit.messageHandlers.tuffDevices.postMessage({ op: 'usb.' + op, ctx: 'mine', ...more }); return r.error ? r.error[0] : 'fine'; };
+        const id = (await webkit.messageHandlers.tuffDevices.postMessage({ op: 'usb.list', ctx: 'mine' })).value[0].id, out = [];
+        const control = { id, type: 'standard', recipient: 'device', request: 9, value: 1, index: 0 };
+        out.push(await say('claim', { id, interface: 0 }), await say('open', { id }), await say('open', { id }));
+        out.push(await say('claim', { id, interface: 1 }), await say('transfer', { id, endpoint: 0x83, length: 8 }), await say('transfer', { id, endpoint: 0x81, length: 8 }));
+        out.push(await say('control', control), await say('control', { ...control, request: 0x51 }));
+        out.push(await say('control', { ...control, request: 0x51, recipient: 'interface', index: 1 }), await say('control', { ...control, request: 0x51, recipient: 'endpoint', index: 0x83 }));
+        out.push(await say('claim', { id, interface: 0 }), await say('transfer', { id, endpoint: 0x81, length: 1 << 26 }), await say('configure', { id, value: 7 }));
+        out.push(await say('open', { id: id + 1 }));
+        return out.join();
+        """)
+        XCTAssertEqual(refused, "InvalidStateError,fine,SecurityError,SecurityError,SecurityError,SecurityError,SecurityError,fine,SecurityError,SecurityError,fine,SecurityError,NetworkError,TypeError")
+        PageDevices.pageGone(view)
+    }
+
+    @MainActor
+    func testAskingForAUSBDevice() async throws {
+        let phone = PretendPhone().device(id: 9104)
+        _ = DeviceRegistry.shared.attached(.usb)
+        DeviceRegistry.shared.addStandIn(phone)
+        let choose = PageDevices.shared.choose
+        defer { DeviceRegistry.shared.removeStandIn(9104); PageDevices.shared.choose = choose }
+        PageDevices.shared.choose = { request, _ in request.options(from: DeviceRegistry.shared.attached(request.kind)).first { $0[0].id == 9104 } ?? [] }
+        let view = await page()
+        let asked = try await run(view, """
+        const out = [(await navigator.usb.getDevices()).length];
+        for (const o of [undefined, { filters: [{ productId: 1 }] }, { filters: [{ classCode: 300 }] }, { filters: [{ classCode: 8, subclassCode: 9 }] }])
+          await navigator.usb.requestDevice(o).then(() => out.push('fine'), e => out.push(e.name));
+        const phone = await navigator.usb.requestDevice({ filters: [{ classCode: 255, subclassCode: 0x42, protocolCode: 3 }] });
+        out.push(phone.productName, (await navigator.usb.getDevices())[0] === phone);
+        await phone.forget();
+        out.push((await navigator.usb.getDevices()).length);
+        return out.join('|');
+        """)
+        XCTAssertEqual(asked, "0|TypeError|TypeError|TypeError|NotFoundError|Pretend Phone|true|0")
+    }
+
+    @MainActor
+    func testAWorkerTalksToAUSBDevice() async throws {
+        let server = try WorkerSite(script: """
+        self.onmessage = async () => {
+          const phone = (await navigator.usb.getDevices())[0];
+          await phone.open(); await phone.claimInterface(0);
+          await phone.transferOut(2, new TextEncoder().encode('getvar:product'));
+          const said = new TextDecoder().decode((await phone.transferIn(1, 64)).data);
+          await phone.close();
+          self.postMessage(said + typeof navigator.usb.requestDevice);
+        };
+        """)
+        _ = plugIn(PretendPhone(), id: 9105, origin: server.origin)
+        defer { DeviceRegistry.shared.removeStandIn(9105); server.stop() }
+        let view = await page(server.origin + "/tool/")
+        let said = try await run(view, """
+        await navigator.usb.getDevices();
+        const worker = new Worker('work.js');
+        const said = new Promise((resolve, reject) => { worker.onmessage = e => resolve(e.data); worker.onerror = e => reject(new Error(e.message)); });
+        worker.postMessage('go');
+        const s = await said; worker.terminate();
+        return s;
+        """)
+        XCTAssertEqual(said, "OKAYpretendundefined")
+    }
+
+    /// Back to a page the back button kept: what it had is over, and it can start again.
+    @MainActor
+    func testComingBackToAPage() async throws {
+        let server = try WorkerSite(script: "")
+        _ = plugIn(PretendPhone(), id: 9106, origin: server.origin)
+        defer { DeviceRegistry.shared.removeStandIn(9106); server.stop() }
+        let view = await page(server.origin + "/tool/")
+        func go(_ start: () -> Void) async {
+            await withCheckedContinuation { continuation in
+                loader.done = { [loader] in loader.done = nil; continuation.resume() }
+                start()
+            }
+        }
+        await go { view.load(URLRequest(url: URL(string: server.origin + "/one")!)) }
+        _ = try await run(view, fastboot + "addEventListener('pageshow', e => window.kept = e.persisted); await open(); window.old = phone; return ''")
+        await go { view.load(URLRequest(url: URL(string: server.origin + "/two")!)) }
+        await go { view.goBack() }
+        let state = try await run(view, "return String(window.kept)")
+        try XCTSkipUnless(state == "true", "WebKit loaded the page again")
+        let again = try await run(view, fastboot + """
+        const out = [await old.transferIn(1, 8).catch(e => e.name)];
+        await open();
+        out.push(old === phone, await ask('getvar:product'));
+        await phone.close();
+        return out.join('|');
+        """)
+        XCTAssertEqual(again, "NotFoundError|false|OKAYpretend")
     }
 }
 

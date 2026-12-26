@@ -1,6 +1,6 @@
 import Foundation
 
-/// The page's side of `PageDevices`: `navigator.serial` and `navigator.hid`.
+/// The page's side of `PageDevices`: `navigator.serial`, `navigator.hid` and `navigator.usb`.
 ///
 /// Every page only pays for a few getters. The classes are made the first time a page touches one
 /// of them, from `tuffDevices`, which works out everything through one function: `call(message)`,
@@ -10,7 +10,7 @@ import Foundation
 ///
 /// Workers: Web Serial is used from them (Momentum's Flipper updater opens its port in one), but
 /// WebKit runs no user scripts in workers and gives them no way to reach the app. So once a page
-/// has used either API, a worker it starts from its own site is started through a small script
+/// has used one of the APIs, a worker it starts from its own site is started through a small script
 /// that sets up the same objects, talking over a `MessageChannel` to the page, which passes the
 /// messages on. Pages that never touch these APIs keep WebKit's own `Worker`.
 ///
@@ -21,7 +21,7 @@ enum PageDevicesScript {
       if (!window.isSecureContext || window.top !== window) return;
       var handlers = window.webkit && window.webkit.messageHandlers;
       var bridge = handlers && handlers.\(PageDevices.handlerName);
-      if (!bridge || 'serial' in navigator || 'hid' in navigator) return;
+      if (!bridge || 'serial' in navigator || 'hid' in navigator || 'usb' in navigator) return;
       var made = null;
       function api() {
         return made || (made = tuffDevices(window, function (m) { return bridge.postMessage(m); }, use));
@@ -33,10 +33,10 @@ enum PageDevicesScript {
     })();
     """
 
-    /// Puts the two getters and the class names in a page or a worker.
+    /// Puts the three getters and the class names in a page or a worker.
     private static let install = #"""
       function tuffInstall(scope, proto, api) {
-        ['serial', 'hid'].forEach(function (name) {
+        ['serial', 'hid', 'usb'].forEach(function (name) {
           Object.defineProperty(proto, name, {
             configurable: true, enumerable: true,
             get: function () {
@@ -45,7 +45,9 @@ enum PageDevicesScript {
             }
           });
         });
-        ['Serial', 'SerialPort', 'HID', 'HIDDevice', 'HIDConnectionEvent', 'HIDInputReportEvent'].forEach(function (name) {
+        ['Serial', 'SerialPort', 'HID', 'HIDDevice', 'HIDConnectionEvent', 'HIDInputReportEvent',
+         'USB', 'USBDevice', 'USBConfiguration', 'USBInterface', 'USBAlternateInterface', 'USBEndpoint', 'USBConnectionEvent',
+         'USBInTransferResult', 'USBOutTransferResult'].forEach(function (name) {
           Object.defineProperty(scope, name, {
             configurable: true, enumerable: false,
             get: function () { return api().classes[name]; },
@@ -107,7 +109,7 @@ enum PageDevicesScript {
           var request = new XMLHttpRequest();
           request.open('GET', full.href, false);
           request.send();
-          if (!/\.\s*(serial|hid)\b/.test(request.responseText)) return null;
+          if (!/\.\s*(serial|hid|usb)\b/.test(request.responseText)) return null;
         }
         var nonce = Array.from(crypto.getRandomValues(new Uint32Array(4)), function (n) { return n.toString(36); }).join('-');
         var setup = '(' + tuffWorker + ')(' + JSON.stringify({ url: full.href, nonce: nonce }) + ',' + tuffInstall + ',' + tuffDevices + ');';
@@ -176,7 +178,7 @@ enum PageDevicesScript {
       function tuffDevices(scope, call, use) {
         'use strict';
         var ctx = Array.from(crypto.getRandomValues(new Uint32Array(4)), function (n) { return n.toString(36); }).join('-');
-        var key = {}, own = new WeakMap(), ports = new Map(), hids = new Map();
+        var key = {}, own = new WeakMap(), ports = new Map(), hids = new Map(), usbs = new Map();
 
         function problem(name, message) { return name === 'TypeError' ? new TypeError(message) : new DOMException(message, name); }
         function send(op, more) {
@@ -259,8 +261,11 @@ enum PageDevicesScript {
           // Back from the back/forward cache: Tuff closed everything when the page was left.
           if (!event.persisted) return;
           watched = {};
+          usbs.forEach(function (device) { var s = own.get(device); s.gone = true; shut(s); });
+          [ports, hids, usbs].forEach(function (known) { known.clear(); });
           if (serialUsed) watch('serial', serialChange);
           if (hidUsed) watch('hid', hidChange);
+          if (usbUsed) watch('usb', usbChange);
         });
 
         // MARK: Serial
@@ -621,10 +626,346 @@ enum PageDevicesScript {
         handlers(HIDDevice, ['inputreport']);
         tag(HIDDevice, 'HIDDevice');
 
-        var serial = new Serial(key), hid = new HID(key);
+        // MARK: USB
+
+        var usbUsed = false;
+        function useUSB() { usbUsed = true; use(false); watch('usb', usbChange); }
+
+        function usbFor(info) {
+          var device = usbs.get(info.id);
+          if (!device) {
+            device = new USBDevice(key, info);
+            usbs.set(info.id, device);
+          }
+          return device;
+        }
+        function usbChange(change) {
+          var device = usbFor(change.device);
+          if (!change.attached) {
+            var s = own.get(device);
+            s.gone = true;
+            shut(s);
+            usbs.delete(s.id);
+          }
+          usb.dispatchEvent(new USBConnectionEvent(change.attached ? 'connect' : 'disconnect', { device: device }));
+        }
+        // Read-only properties, from what is kept for the object.
+        function show(type, names) {
+          names.forEach(function (name) {
+            Object.defineProperty(type.prototype, name, { configurable: true, enumerable: true, get: function () { var v = me(this)[name]; return v === undefined ? null : v; } });
+          });
+        }
+
+        class USBConnectionEvent extends Event {
+          constructor(type, init) {
+            super(type, init);
+            if (!init || !(init.device instanceof USBDevice)) throw new TypeError("Failed to construct 'USBConnectionEvent': required member device is undefined.");
+            readOnly(this, 'device', init.device);
+          }
+        }
+        tag(USBConnectionEvent, 'USBConnectionEvent');
+
+        class USBEndpoint {
+          constructor(token, e) {
+            check(token);
+            own.set(this, { endpointNumber: e.address & 15, direction: e.address & 128 ? 'in' : 'out', type: e.type, packetSize: e.packetSize });
+          }
+        }
+        show(USBEndpoint, ['endpointNumber', 'direction', 'type', 'packetSize']);
+        tag(USBEndpoint, 'USBEndpoint');
+
+        class USBAlternateInterface {
+          constructor(token, a) {
+            check(token);
+            own.set(this, {
+              alternateSetting: a.setting, interfaceClass: a.class, interfaceSubclass: a.subclass, interfaceProtocol: a.protocol,
+              interfaceName: a.name, endpoints: Object.freeze(a.endpoints.map(function (e) { return new USBEndpoint(key, e); }))
+            });
+          }
+        }
+        show(USBAlternateInterface, ['alternateSetting', 'interfaceClass', 'interfaceSubclass', 'interfaceProtocol', 'interfaceName', 'endpoints']);
+        tag(USBAlternateInterface, 'USBAlternateInterface');
+
+        class USBInterface {
+          constructor(token, i) {
+            check(token);
+            var alternates = Object.freeze(i.alternates.map(function (a) { return new USBAlternateInterface(key, a); }));
+            var first = alternates.find(function (a) { return a.alternateSetting === 0; }) || alternates[0];
+            own.set(this, { interfaceNumber: i.number, alternates: alternates, first: first, alternate: first, claimed: false, busy: false });
+          }
+        }
+        show(USBInterface, ['interfaceNumber', 'alternate', 'alternates', 'claimed']);
+        tag(USBInterface, 'USBInterface');
+
+        class USBConfiguration {
+          constructor(token, c) {
+            check(token);
+            own.set(this, { configurationValue: c.value, interfaces: Object.freeze(c.interfaces.map(function (i) { return new USBInterface(key, i); })) });
+          }
+        }
+        show(USBConfiguration, ['configurationValue', 'configurationName', 'interfaces']);
+        tag(USBConfiguration, 'USBConfiguration');
+
+        class USBInTransferResult {
+          constructor(status, data) { own.set(this, { status: String(status), data: data }); }
+        }
+        show(USBInTransferResult, ['status', 'data']);
+        tag(USBInTransferResult, 'USBInTransferResult');
+
+        class USBOutTransferResult {
+          constructor(status, bytesWritten) { own.set(this, { status: String(status), bytesWritten: bytesWritten === undefined ? 0 : Number(bytesWritten) }); }
+        }
+        show(USBOutTransferResult, ['status', 'bytesWritten']);
+        tag(USBOutTransferResult, 'USBOutTransferResult');
+
+        class USB extends EventTarget {
+          constructor(token) { check(token); super(); own.set(this, {}); }
+          addEventListener() { useUSB(); return super.addEventListener.apply(this, arguments); }
+          async getDevices() {
+            me(this);
+            useUSB();
+            var list = await send('usb.list');
+            if (list.length) use(true);
+            return list.map(usbFor);
+          }
+        }
+        if (scope.document) Object.defineProperty(USB.prototype, 'requestDevice', {
+          configurable: true, enumerable: true, writable: true,
+          value: async function requestDevice(options) {
+            me(this);
+            if (!options || options.filters === undefined) throw new TypeError("Failed to execute 'requestDevice' on 'USB': required member filters is undefined.");
+            var read = function (list) {
+              return Array.from(list, function (f) {
+                var filter = {};
+                [['vendorId', 0xFFFF], ['productId', 0xFFFF], ['classCode', 255], ['subclassCode', 255], ['protocolCode', 255]].forEach(function (m) {
+                  if (f[m[0]] !== undefined) filter[m[0]] = whole(f[m[0]], m[1], m[0]);
+                });
+                if (f.serialNumber !== undefined) filter.serialNumber = String(f.serialNumber);
+                if (filter.productId !== undefined && filter.vendorId === undefined) throw new TypeError('A filter containing a productId must also contain a vendorId.');
+                if (filter.subclassCode !== undefined && filter.classCode === undefined) throw new TypeError('A filter containing a subclassCode must also contain a classCode.');
+                if (filter.protocolCode !== undefined && filter.subclassCode === undefined) throw new TypeError('A filter containing a protocolCode must also contain a subclassCode.');
+                return filter;
+              });
+            };
+            var filters = read(options.filters), without = read(options.exclusionFilters || []);
+            useUSB();
+            var info = await send('usb.request', { filters: filters, exclusionFilters: without, active: active() });
+            use(true);
+            return usbFor(info);
+          }
+        });
+        handlers(USB, ['connect', 'disconnect']);
+        tag(USB, 'USB');
+
+        // What Chrome checks before asking the device, in its order and words. Tuff checks what
+        // matters again (`USBConnection`).
+        function invalid(message) { return problem('InvalidStateError', message); }
+        function parts(s) { return s.configuration ? s.configuration.interfaces.map(me) : []; }
+        function steady(s) {
+          if (s.gone) throw problem('NotFoundError', 'The device was disconnected.');
+          if (s.busy) throw invalid('An operation that changes the device state is in progress.');
+        }
+        function settled(s) {
+          steady(s);
+          if (parts(s).some(function (i) { return i.busy; })) throw invalid('An operation that changes interface state is in progress.');
+        }
+        function opened(s) { if (!s.opened) throw invalid('The device must be opened first.'); }
+        function part(s, number) {
+          steady(s);
+          opened(s);
+          if (!s.configuration) throw invalid('The device must have a configuration selected.');
+          var found = parts(s).find(function (i) { return i.interfaceNumber === number; });
+          if (!found) throw problem('NotFoundError', 'The interface number provided is not supported by the device in its current configuration.');
+          if (found.busy) throw invalid('An operation that changes interface state is in progress.');
+          return found;
+        }
+        function claimedPart(s, number) {
+          var found = part(s, number);
+          if (!found.claimed) throw invalid('The specified interface has not been claimed.');
+          return found;
+        }
+        function endpoint(s, direction, number) {
+          steady(s);
+          opened(s);
+          if (!s.configuration) throw invalid('The device must have a configuration selected.');
+          if (number < 1 || number > 15) throw problem('IndexSizeError', 'The specified endpoint number is out of range.');
+          var there = parts(s).some(function (i) {
+            return i.claimed && !i.busy && i.alternate.endpoints.some(function (e) { return e.endpointNumber === number && e.direction === direction; });
+          });
+          if (!there) throw problem('NotFoundError', 'The specified endpoint is not part of a claimed and selected alternate interface.');
+          return direction === 'in' ? number | 128 : number;
+        }
+        function unclaim(s) { parts(s).forEach(function (i) { i.claimed = i.busy = false; i.alternate = i.first; }); }
+        function shut(s) { s.opened = false; unclaim(s); }
+        function configure(s, value) {
+          unclaim(s);
+          s.configuration = s.configurations.find(function (c) { return c.configurationValue === value; }) || null;
+          unclaim(s);
+        }
+        // Holds off other changes while one is under way.
+        async function changing(what, work) {
+          what.busy = true;
+          try { return await work(); } finally { what.busy = false; }
+        }
+        function size(length) {
+          if (length > 33554432) throw problem('DataError', 'The data buffer exceeded supported maximum size of 33554432 bytes');
+          return length;
+        }
+        function payload(data) {
+          var bytes = bytesOf(data);
+          if (!bytes) throw new TypeError("The provided value is not of type '(ArrayBuffer or ArrayBufferView)'.");
+          size(bytes.length);
+          return bytes;
+        }
+        function came(reply) {
+          var bytes = decode(reply[1]);
+          return new USBInTransferResult(reply[0], new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength));
+        }
+        function went(reply) { return new USBOutTransferResult(reply[0], reply[1]); }
+        function request(s, setup) {
+          settled(s);
+          opened(s);
+          setup = setup || {};
+          ['requestType', 'recipient', 'request', 'value', 'index'].forEach(function (name) {
+            if (setup[name] === undefined) throw new TypeError("Failed to read the '" + name + "' property from 'USBControlTransferParameters': Required member is undefined.");
+          });
+          var type = String(setup.requestType), recipient = String(setup.recipient), index = whole(setup.index, 0xFFFF, 'index');
+          if (['standard', 'class', 'vendor'].indexOf(type) < 0) throw new TypeError("The provided value '" + type + "' is not a valid enum value of type USBRequestType.");
+          if (['device', 'interface', 'endpoint', 'other'].indexOf(recipient) < 0) throw new TypeError("The provided value '" + recipient + "' is not a valid enum value of type USBRecipient.");
+          if (recipient === 'interface') claimedPart(s, index & 255);
+          if (recipient === 'endpoint') endpoint(s, index & 128 ? 'in' : 'out', index & 15);
+          return { id: s.id, type: type, recipient: recipient, request: whole(setup.request, 255, 'request'), value: whole(setup.value, 0xFFFF, 'value'), index: index };
+        }
+
+        class USBDevice {
+          constructor(token, info) {
+            check(token);
+            var s = {
+              id: info.id, vendorId: info.vendorId, productId: info.productId, productName: info.productName,
+              manufacturerName: info.manufacturerName, serialNumber: info.serialNumber,
+              deviceClass: info.deviceClass, deviceSubclass: info.deviceSubclass, deviceProtocol: info.deviceProtocol,
+              usbVersionMajor: info.usbVersion >> 8, usbVersionMinor: (info.usbVersion >> 4) & 15, usbVersionSubminor: info.usbVersion & 15,
+              deviceVersionMajor: info.deviceVersion >> 8, deviceVersionMinor: (info.deviceVersion >> 4) & 15, deviceVersionSubminor: info.deviceVersion & 15,
+              configurations: Object.freeze(info.configurations.map(function (c) { return new USBConfiguration(key, c); })),
+              configuration: null, opened: false, busy: false, gone: false
+            };
+            own.set(this, s);
+            configure(s, info.active);
+          }
+          async open() {
+            var s = me(this);
+            settled(s);
+            if (s.opened) return;
+            await changing(s, async function () {
+              var state = await send('usb.open', { id: s.id });
+              if (s.gone) steady(s);
+              s.opened = true;
+              configure(s, state.active);
+            });
+          }
+          async close() {
+            var s = me(this);
+            settled(s);
+            if (!s.opened) return;
+            await changing(s, async function () {
+              await send('usb.close', { id: s.id }).catch(function () {});
+              shut(s);
+            });
+          }
+          async forget() {
+            var s = me(this);
+            shut(s);
+            s.gone = true;
+            usbs.delete(s.id);
+            await send('usb.forget', { id: s.id });
+          }
+          async selectConfiguration(value) {
+            var s = me(this);
+            value = whole(value, 255, 'configurationValue');
+            settled(s);
+            opened(s);
+            if (!s.configurations.some(function (c) { return c.configurationValue === value; })) throw problem('NotFoundError', 'The configuration value provided is not supported by the device.');
+            if (s.configuration && s.configuration.configurationValue === value) return;
+            await changing(s, async function () {
+              await send('usb.configure', { id: s.id, value: value });
+              configure(s, value);
+            });
+          }
+          async claimInterface(number) {
+            var s = me(this), i = part(s, whole(number, 255, 'interfaceNumber'));
+            if (i.claimed) return;
+            await changing(i, async function () {
+              await send('usb.claim', { id: s.id, interface: i.interfaceNumber });
+              if (s.opened) i.claimed = true;
+            });
+          }
+          async releaseInterface(number) {
+            var s = me(this), i = part(s, whole(number, 255, 'interfaceNumber'));
+            if (!i.claimed) return;
+            await changing(i, async function () {
+              await send('usb.release', { id: s.id, interface: i.interfaceNumber });
+              i.claimed = false;
+              i.alternate = i.first;
+            });
+          }
+          async selectAlternateInterface(number, setting) {
+            var s = me(this), i = claimedPart(s, whole(number, 255, 'interfaceNumber'));
+            setting = whole(setting, 255, 'alternateSetting');
+            var alternate = i.alternates.find(function (a) { return a.alternateSetting === setting; });
+            if (!alternate) throw problem('NotFoundError', 'The alternate setting provided is not supported by the device in its current configuration.');
+            await changing(i, async function () {
+              await send('usb.select', { id: s.id, interface: i.interfaceNumber, alternate: setting });
+              i.alternate = alternate;
+            });
+          }
+          async clearHalt(direction, number) {
+            var s = me(this);
+            if (direction !== 'in' && direction !== 'out') throw new TypeError("The provided value '" + direction + "' is not a valid enum value of type USBDirection.");
+            await send('usb.clearHalt', { id: s.id, endpoint: endpoint(s, direction, whole(number, 255, 'endpointNumber')) });
+          }
+          async controlTransferIn(setup, length) {
+            var s = me(this);
+            length = whole(length, 0xFFFF, 'length');
+            return came(await send('usb.control', Object.assign(request(s, setup), { length: length })));
+          }
+          async controlTransferOut(setup, data) {
+            var s = me(this), message = request(s, setup);
+            if (data !== undefined) message.data = encode(payload(data));
+            return went(await send('usb.control', message));
+          }
+          async transferIn(number, length) {
+            var s = me(this);
+            number = whole(number, 255, 'endpointNumber');
+            length = size(whole(length, 0xFFFFFFFF, 'length'));
+            return came(await send('usb.transfer', { id: s.id, endpoint: endpoint(s, 'in', number), length: length }));
+          }
+          async transferOut(number, data) {
+            var s = me(this), address = endpoint(s, 'out', whole(number, 255, 'endpointNumber'));
+            return went(await send('usb.transfer', { id: s.id, endpoint: address, data: encode(payload(data)) }));
+          }
+          async isochronousTransferIn() { throw problem('NotSupportedError', 'Isochronous transfers are not supported.'); }
+          async isochronousTransferOut() { throw problem('NotSupportedError', 'Isochronous transfers are not supported.'); }
+          // On a Mac a reset makes the device leave and come back as another. Pages expect to go on
+          // with the one they have, and those that reset all allow for it not working.
+          async reset() {
+            var s = me(this);
+            settled(s);
+            opened(s);
+            throw problem('NetworkError', 'Unable to reset the device.');
+          }
+        }
+        show(USBDevice, ['usbVersionMajor', 'usbVersionMinor', 'usbVersionSubminor', 'deviceClass', 'deviceSubclass', 'deviceProtocol', 'vendorId', 'productId',
+          'deviceVersionMajor', 'deviceVersionMinor', 'deviceVersionSubminor', 'manufacturerName', 'productName', 'serialNumber', 'configuration', 'configurations', 'opened']);
+        tag(USBDevice, 'USBDevice');
+
+        var serial = new Serial(key), hid = new HID(key), usb = new USB(key);
         return {
-          serial: serial, hid: hid,
-          classes: { Serial: Serial, SerialPort: SerialPort, HID: HID, HIDDevice: HIDDevice, HIDConnectionEvent: HIDConnectionEvent, HIDInputReportEvent: HIDInputReportEvent }
+          serial: serial, hid: hid, usb: usb,
+          classes: {
+            Serial: Serial, SerialPort: SerialPort, HID: HID, HIDDevice: HIDDevice, HIDConnectionEvent: HIDConnectionEvent, HIDInputReportEvent: HIDInputReportEvent,
+            USB: USB, USBDevice: USBDevice, USBConfiguration: USBConfiguration, USBInterface: USBInterface, USBAlternateInterface: USBAlternateInterface,
+            USBEndpoint: USBEndpoint, USBConnectionEvent: USBConnectionEvent, USBInTransferResult: USBInTransferResult, USBOutTransferResult: USBOutTransferResult
+          }
         };
       }
     """#

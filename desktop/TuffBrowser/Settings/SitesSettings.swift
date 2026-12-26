@@ -259,7 +259,7 @@ struct SiteDetailPage: View {
                     ForEach(devices) { device in
                         SettingsRow(
                             title: device.name, detail: device.remembered ? nil : "Until it’s unplugged or Tuff quits",
-                            symbol: device.kind == .serial ? "cable.connector" : "keyboard"
+                            symbol: device.kind.symbol
                         ) {
                             Button("Remove") {
                                 withAnimation(Motion.snappy) { DevicePermissions.shared.remove(device, origin: origin, profileID: profile) }

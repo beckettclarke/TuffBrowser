@@ -3,10 +3,14 @@ import IOKit
 import IOKit.hid
 import IOKit.serial
 
-/// Which of the two APIs a device is reached through.
-enum DeviceKind: String, Codable, CaseIterable { case serial, hid }
+/// Which of the three APIs a device is reached through.
+enum DeviceKind: String, Codable, CaseIterable {
+    case serial, hid, usb
 
-/// A serial port, or one interface of a HID device, plugged in or paired now.
+    var symbol: String { self == .hid ? "keyboard" : "cable.connector" }
+}
+
+/// A serial port, one interface of a HID device or a whole USB device, plugged in or paired now.
 struct AttachedDevice: Identifiable {
     /// macOS's ID for this connection: another one after unplugging and plugging back in.
     let id: UInt64
@@ -22,10 +26,13 @@ struct AttachedDevice: Identifiable {
     var path = ""
     /// HID: what pages may see and use.
     var access: HIDAccess?
+    var usb: USBDescription?
+    /// USB: what plays the device's part, for tests; nil for a real one.
+    var pretend: USBHardware?
 }
 
-/// The serial ports and HID devices of this Mac, kept up to date while a page is using either API
-/// (`watch`). Main thread only.
+/// The serial ports, HID devices and USB devices of this Mac, kept up to date while a page is using
+/// one of the APIs (`watch`). Main thread only.
 final class DeviceRegistry {
     static let shared = DeviceRegistry()
 
@@ -80,11 +87,11 @@ final class DeviceRegistry {
         var now: [UInt64: AttachedDevice] = [:]
         for device in standIns where device.kind == kind { now[device.id] = device }
         var iterator: io_iterator_t = 0
-        if IOServiceGetMatchingServices(kIOMainPortDefault, Self.matching(kind), &iterator) == KERN_SUCCESS {
+        if !(kind == .usb && Self.isPretending), IOServiceGetMatchingServices(kIOMainPortDefault, Self.matching(kind), &iterator) == KERN_SUCCESS {
             while case let service = IOIteratorNext(iterator), service != 0 {
                 defer { IOObjectRelease(service) }
                 guard let id = Self.entryID(service) else { continue }
-                if let device = known[id] ?? (kind == .serial ? Self.serialPort(service, id: id) : Self.hidDevice(service, id: id)) {
+                if let device = known[id] ?? Self.read(service, kind, id: id) {
                     now[id] = device
                 }
             }
@@ -109,23 +116,47 @@ final class DeviceRegistry {
     }
 
     #if DEBUG
+    /// While trying things on a `PretendPhone`, real USB devices are left alone: one may be in the
+    /// middle of something.
+    private static let isPretending = ProcessInfo.processInfo.environment["TUFF_USB_TEST_PHONE"] != nil || hostingTests
+    #else
+    private static let isPretending = false
+    #endif
+
+    #if DEBUG
     /// `TUFF_SERIAL_TEST_PORT=<path>|<vendor>|<product>|<name>`: a terminal device to show as a
-    /// serial port, so a script can play the part of the hardware.
+    /// serial port, so a script can play the part of the hardware. `TUFF_USB_TEST_PHONE=1`: a
+    /// `PretendPhone` on USB.
     private static func standInsFromEnvironment() -> [AttachedDevice] {
-        guard let value = ProcessInfo.processInfo.environment["TUFF_SERIAL_TEST_PORT"] else { return [] }
-        let parts = value.split(separator: "|", omittingEmptySubsequences: false).map(String.init)
-        guard parts.count == 4 else { return [] }
-        return [AttachedDevice(
-            id: 1, kind: .serial, physicalID: 1, vendorID: Int(parts[1]), productID: Int(parts[2]),
-            serialNumber: "test", name: parts[3], path: parts[0]
-        )]
+        let environment = ProcessInfo.processInfo.environment
+        var devices = environment["TUFF_USB_TEST_PHONE"] == nil ? [] : [PretendPhone().device(id: 2)]
+        let parts = (environment["TUFF_SERIAL_TEST_PORT"] ?? "").split(separator: "|", omittingEmptySubsequences: false).map(String.init)
+        if parts.count == 4 {
+            devices.append(AttachedDevice(
+                id: 1, kind: .serial, physicalID: 1, vendorID: Int(parts[1]), productID: Int(parts[2]),
+                serialNumber: "test", name: parts[3], path: parts[0]
+            ))
+        }
+        return devices
     }
     #endif
 
     // MARK: Reading the registry
 
     private static func matching(_ kind: DeviceKind) -> CFDictionary {
-        IOServiceMatching(kind == .serial ? kIOSerialBSDServiceValue : kIOHIDDeviceKey)
+        switch kind {
+        case .serial: IOServiceMatching(kIOSerialBSDServiceValue)
+        case .hid: IOServiceMatching(kIOHIDDeviceKey)
+        case .usb: IOServiceMatching("IOUSBHostDevice")
+        }
+    }
+
+    private static func read(_ service: io_registry_entry_t, _ kind: DeviceKind, id: UInt64) -> AttachedDevice? {
+        switch kind {
+        case .serial: serialPort(service, id: id)
+        case .hid: hidDevice(service, id: id)
+        case .usb: usbDevice(service, id: id)
+        }
     }
 
     private static func drain(_ iterator: io_iterator_t) {
@@ -202,5 +233,41 @@ final class DeviceRegistry {
             name: text(property(service, kIOHIDProductKey)) ?? "Unnamed device",
             access: access
         )
+    }
+
+    private static func usbDevice(_ service: io_registry_entry_t, id: UInt64) -> AttachedDevice? {
+        func number(_ key: String) -> Int? { property(service, key) as? Int }
+        let hub = 9
+        guard let vendor = number("idVendor"), let product = number("idProduct"), number("bDeviceClass") != hub,
+              (property(service, "Built-In") as? NSNumber)?.boolValue != true,
+              !USBDescription.isBlocked(vendorID: vendor, productID: product) else { return nil }
+        let names = interfaceNames(service)
+        let maker = text(property(service, "USB Vendor Name"))
+        let usb = USBDescription(
+            manufacturer: maker, usbVersion: number("bcdUSB") ?? 0x0200, deviceVersion: number("bcdDevice") ?? 0,
+            classCode: number("bDeviceClass") ?? 0, subclassCode: number("bDeviceSubClass") ?? 0, protocolCode: number("bDeviceProtocol") ?? 0,
+            configurations: USBDeviceIO.configurations(of: service).compactMap { USBConfiguration.parse($0, names: names) },
+            activeConfiguration: USBDeviceIO.activeConfiguration(id)
+        )
+        guard usb.isUsable else { return nil }
+        return AttachedDevice(
+            id: id, kind: .usb, physicalID: id, vendorID: vendor, productID: product,
+            serialNumber: text(property(service, "USB Serial Number")),
+            name: text(property(service, "USB Product Name")) ?? maker.map { "\($0) device" } ?? String(format: "Unnamed device (%04x:%04x)", vendor, product),
+            usb: usb
+        )
+    }
+
+    /// What a USB device calls its interfaces, by number, for those macOS has asked.
+    private static func interfaceNames(_ service: io_registry_entry_t) -> [Int: String] {
+        var iterator: io_iterator_t = 0
+        guard IORegistryEntryGetChildIterator(service, kIOServicePlane, &iterator) == KERN_SUCCESS else { return [:] }
+        defer { IOObjectRelease(iterator) }
+        var names: [Int: String] = [:]
+        while case let child = IOIteratorNext(iterator), child != 0 {
+            if let number = property(child, "bInterfaceNumber") as? Int, let name = text(property(child, "kUSBString")) { names[number] = name }
+            IOObjectRelease(child)
+        }
+        return names
     }
 }

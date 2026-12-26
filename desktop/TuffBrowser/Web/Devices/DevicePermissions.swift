@@ -1,7 +1,7 @@
 import Foundation
 import Observation
 
-/// Which serial ports and HID devices each site may use, per origin and per profile. A site only
+/// Which serial ports, HID devices and USB devices each site may use, per origin and per profile. A site only
 /// ever learns of a device the user picked for it (`DeviceChooser`).
 ///
 /// As in Chrome, a device with a serial number is remembered, so the site finds it again next

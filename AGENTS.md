@@ -476,14 +476,14 @@ Examples:
 - Debug: `speechmic [uid,system,…]` sets the order and logs the devices; `TUFF_SPEECH_TEST_FILE=<audio file>` makes
   recognitions hear that file instead of the microphone (results without making a sound).
 
-## Web Serial and WebHID
+## Web Serial, WebHID and WebUSB
 
-- `Web/Devices/`: `navigator.serial` and `navigator.hid` for main frames of secure pages (Flipper Zero and ESP32 flashers, NuPhyIO, VIA);
-  WebKit has neither. `PageDevicesScript` is the page's side, `PageDevices` answers it, `DeviceRegistry` lists what is plugged in (IOKit),
-  `SerialConnection` / `HIDConnection` are the open devices. Costs a page 0.26 ms: the classes are made on first use.
+- `Web/Devices/`: `navigator.serial`, `navigator.hid` and `navigator.usb` for main frames of secure pages (Flipper Zero and ESP32 flashers,
+  NuPhyIO, VIA, Android flashers); WebKit has none of them. `PageDevicesScript` is the page's side, `PageDevices` answers it, `DeviceRegistry` lists what is plugged in (IOKit),
+  `SerialConnection` / `HIDConnection` / `USBConnection` are the open devices. Costs a page 0.26 ms: the classes are made on first use.
 - **Nothing is pushed at the page.** It asks for the next bytes, reports or plugging in, and Tuff answers when there are some, so a full
   buffer holds the device back and no bytes are dropped.
-- **Workers:** Momentum's updater opens its port in one, where WebKit runs no user scripts. Once a page has used either API, `Worker` is
+- **Workers:** Momentum's updater opens its port in one, where WebKit runs no user scripts. Once a page has used one of the APIs, `Worker` is
   replaced: its own site's worker scripts start from a blob that sets the APIs up first and talks through the page (`tuffWorker`).
 - Error names and wording are Chrome's, because sites compare them ("The port is already open."). So are the 5 seconds a site has to ask after a click.
 - **HID reports are checked against the device's descriptor and WebHID's blocklist** (`HIDAccess`): keyboards, mice and security keys never
@@ -491,7 +491,15 @@ Examples:
 - The user picks a device on a `Prompt` (`DeviceChooser`; `choicesPlaceholder` makes a card that is about picking). `DevicePermissions` remembers
   it per site and profile in `site-devices.json` if it has a serial number, else until it's unplugged. Settings → Websites → the site lists them.
 - Testing without hardware: `TUFF_SERIAL_TEST_PORT=<path>|<vendor>|<product>|<name>` shows a pseudo-terminal as a port; `clickpage <expression>`,
-  `choose <n>` and `prompt yes` in `TUFF_DEBUG_SCRIPT` go through the card. `PageDevicesTests` does it in a page and a worker. WebUSB isn't there.
+  `choose <n>` and `prompt yes` in `TUFF_DEBUG_SCRIPT` go through the card. `PageDevicesTests` does it in a page and a worker.
+- **USB** is IOUSBLib (`USBDeviceIO`), used as libusb and so Chrome use it. IOUSBHost isn't: it needs the whole device to itself before it shows
+  its descriptors, which fails when macOS has a driver on it. An interface a driver holds can't be claimed (that takes Apple's
+  `com.apple.vm.device-access`). `USBConnection` makes the script's checks again: only claimed interfaces, never a protected class (storage, HID, audio…) or
+  a security key on WebUSB's blocklist.
+- `USBDevice.reset()` always fails, as it may in Chrome: on a Mac it makes the device leave and come back as another. fastboot.js and webdfu allow for it.
+  Isochronous transfers aren't there.
+- `TUFF_USB_TEST_PHONE=1` (Debug) plugs in `PretendPhone`, a phone in fastboot mode, which GrapheneOS's installer page and fastboot.js work with. Real USB
+  devices are then left alone, as they are in the unit tests: never open or enumerate a developer's own while trying things.
 
 ## Backup & Restore
 

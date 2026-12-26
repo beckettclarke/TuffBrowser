@@ -2,15 +2,17 @@ import AppKit
 import IOKit.hid
 import WebKit
 
-/// Web Serial (`navigator.serial`) and WebHID (`navigator.hid`), which WebKit doesn't have:
-/// flashing a Flipper Zero or an ESP32 from a web page, setting up a keyboard in NuPhyIO or VIA.
+/// Web Serial (`navigator.serial`), WebHID (`navigator.hid`) and WebUSB (`navigator.usb`), which
+/// WebKit doesn't have: flashing a Flipper Zero, an ESP32 or an Android phone from a web page,
+/// setting up a keyboard in NuPhyIO or VIA.
 ///
 /// The page's side is `PageDevicesScript`, in main frames of secure pages. This side holds what
 /// each page (or worker of a page) has open, and answers one message at a time. The script is in
 /// the page's own world, so nothing it says is trusted beyond what the page could ask for anyway:
 /// the origin comes from WebKit, each message is checked against the devices the user picked for
 /// that site (`DevicePermissions`), and HID reports against the device's own descriptor and
-/// WebHID's blocklist (`HIDAccess`).
+/// WebHID's blocklist (`HIDAccess`), and USB transfers against the interfaces the page has claimed
+/// (`USBConnection`).
 ///
 /// Everything a page has open closes when it is left, reloaded, unloaded or crashes.
 @MainActor
@@ -46,6 +48,7 @@ final class PageDevices {
         var devices: [Int: AttachedDevice] = [:]
         var serial: [Int: SerialConnection] = [:]
         var hid: [Int: HIDConnection] = [:]
+        var usb: [Int: USBConnection] = [:]
         /// Being opened now.
         var opening: Set<Int> = []
         var watching: [DeviceKind: Reply] = [:]
@@ -60,7 +63,10 @@ final class PageDevices {
 
         func number(_ device: AttachedDevice) -> Int {
             if let number = numbers[device.id] { return number }
-            let number = numbers.count + 1
+            // Never used twice, so what a page kept from before it was left means nothing to it
+            // when the back button brings it back.
+            PageDevices.lastNumber += 1
+            let number = PageDevices.lastNumber
             numbers[device.id] = number
             devices[number] = device
             return number
@@ -68,6 +74,7 @@ final class PageDevices {
     }
 
     private var contexts: [ObjectIdentifier: [String: Context]] = [:]
+    nonisolated(unsafe) private static var lastNumber = 0
 
     private init() {
         registry.onChange = { device, attached in
@@ -142,30 +149,31 @@ final class PageDevices {
     }
 
     private func perform(_ op: String, _ body: [String: Any], in context: Context, webView: WKWebView, reply: @escaping Reply) {
-        switch op {
-        case "serial.list", "hid.list":
-            let kind: DeviceKind = op == "serial.list" ? .serial : .hid
+        // `serial.open`: which API, and what it wants.
+        let words = op.split(separator: ".").map(String.init)
+        guard words.count == 2, let kind = DeviceKind(rawValue: words[0]) else { return reply(nil, .badRequest) }
+        switch words[1] {
+        case "list":
             reply(registry.attached(kind).filter { permissions.allows(context.site, $0) }.map { describe($0, in: context) }, nil)
-        case "serial.watch", "hid.watch":
-            let kind: DeviceKind = op == "serial.watch" ? .serial : .hid
+        case "watch":
             // Starts macOS telling Tuff about them.
             _ = registry.attached(kind)
             context.watched.insert(kind)
             context.watching.removeValue(forKey: kind)?([Any](), nil)
             context.watching[kind] = reply
             tell(context, kind)
-        case "serial.request", "hid.request":
-            request(op == "serial.request" ? .serial : .hid, body, in: context, webView: webView, reply: reply)
+        case "request":
+            request(kind, body, in: context, webView: webView, reply: reply)
         default:
-            guard let number = body["id"] as? Int, let device = context.devices[number] else { return reply(nil, .badRequest) }
-            if op == "serial.forget" || op == "hid.forget" {
+            guard let number = body["id"] as? Int, let device = context.devices[number], device.kind == kind else { return reply(nil, .badRequest) }
+            if words[1] == "forget" {
                 permissions.revoke(context.site, device)
                 return reply(nil, nil)
             }
-            if device.kind == .serial {
-                performSerial(op, body, number: number, device: device, in: context, reply: reply)
-            } else {
-                performHID(op, body, number: number, device: device, in: context, reply: reply)
+            switch kind {
+            case .serial: performSerial(op, body, number: number, device: device, in: context, reply: reply)
+            case .hid: performHID(op, body, number: number, device: device, in: context, reply: reply)
+            case .usb: performUSB(words[1], body, number: number, device: device, in: context, reply: reply)
             }
         }
     }
@@ -177,6 +185,11 @@ final class PageDevices {
         if let access = device.access {
             info["productName"] = device.name
             info["collections"] = access.collections.map(\.forPage)
+        }
+        if let usb = device.usb {
+            info.merge(usb.forPage) { $1 }
+            info["productName"] = device.name
+            info["serialNumber"] = device.serialNumber
         }
         return info
     }
@@ -220,7 +233,7 @@ final class PageDevices {
             } else if let device = chosen.first {
                 reply(describe(device, in: context), nil)
             } else {
-                reply(nil, Problem(name: "NotFoundError", message: "No port selected by the user."))
+                reply(nil, Problem(name: "NotFoundError", message: kind == .usb ? "No device selected." : "No port selected by the user."))
             }
         }
     }
@@ -365,6 +378,74 @@ final class PageDevices {
         ))
     }
 
+    // MARK: USB
+
+    private func performUSB(_ op: String, _ body: [String: Any], number: Int, device: AttachedDevice, in context: Context, reply: @escaping Reply) {
+        if op == "open" { return openUSB(number: number, device: device, in: context, reply: reply) }
+        guard let connection = context.usb[number] else {
+            return reply(nil, op == "close" ? nil : registry.device(device.id, kind: .usb) == nil ? .disconnected : .usbNotOpen)
+        }
+        let answer = onMain(context, reply)
+        let settle: (Problem?) -> Void = { answer(nil, $0) }
+        let interface = body["interface"] as? Int ?? -1
+        let endpoint = UInt8(clamping: body["endpoint"] as? Int ?? 0)
+        let length = body["length"] as? Int
+        var data = Data()
+        if let text = body["data"] as? String {
+            guard let decoded = Data(base64Encoded: text) else { return reply(nil, .badRequest) }
+            data = decoded
+        }
+        // How it went, then what came in or how much went out.
+        func finish(incoming: Bool) -> (USBOutcome?, Problem?) -> Void {
+            { outcome, problem in
+                answer(outcome.map { ["\($0.status)", incoming ? $0.data.base64EncodedString() : $0.count] as [Any] }, problem)
+            }
+        }
+        switch op {
+        case "configure": connection.configure(body["value"] as? Int ?? -1, reply: settle)
+        case "claim": connection.claim(interface, reply: settle)
+        case "release": connection.release(interface, reply: settle)
+        case "select": connection.select(interface, alternate: body["alternate"] as? Int ?? -1, reply: settle)
+        case "clearHalt": connection.clearHalt(endpoint, reply: settle)
+        case "transfer":
+            connection.transfer(endpoint, data: data, length: length ?? 0, reply: finish(incoming: endpoint & 0x80 != 0))
+        case "control":
+            guard let kind = (body["type"] as? String).flatMap(USBSetup.Kind.init), let recipient = (body["recipient"] as? String).flatMap(USBSetup.Recipient.init),
+                  let request = body["request"] as? Int, let value = body["value"] as? Int, let index = body["index"] as? Int else { return reply(nil, .badRequest) }
+            let setup = USBSetup(
+                kind: kind, recipient: recipient, request: UInt8(clamping: request), value: UInt16(clamping: value), index: UInt16(clamping: index)
+            )
+            connection.control(setup, data: data, length: length, reply: finish(incoming: length != nil))
+        case "close":
+            context.usb[number] = nil
+            connection.close { answer(nil, nil) }
+        default: reply(nil, .badRequest)
+        }
+    }
+
+    private func openUSB(number: Int, device: AttachedDevice, in context: Context, reply: @escaping Reply) {
+        guard let usb = device.usb, registry.device(device.id, kind: .usb) != nil else { return reply(nil, .disconnected) }
+        guard permissions.allows(context.site, device), context.usb[number] == nil, context.opening.insert(number).inserted else {
+            return reply(nil, Problem(name: "SecurityError", message: "Access denied."))
+        }
+        let hardware = device.pretend ?? USBDeviceIO(id: device.id, configurations: usb.configurations)
+        USBConnection.open(hardware, description: usb) { [registry, permissions] result in
+            MainActor.assumeIsolated {
+                context.opening.remove(number)
+                switch result {
+                case .success(let opened):
+                    guard !context.gone, permissions.allows(context.site, device), registry.device(device.id, kind: .usb) != nil else {
+                        opened.connection.close {}
+                        return reply(nil, .disconnected)
+                    }
+                    context.usb[number] = opened.connection
+                    reply(["active": opened.active ?? 0], nil)
+                case .failure(let problem): reply(nil, problem)
+                }
+            }
+        }
+    }
+
     // MARK: Devices coming and going
 
     private func changed(_ device: AttachedDevice, attached: Bool) {
@@ -374,6 +455,7 @@ final class PageDevices {
             if !attached, let number {
                 context.serial[number]?.deviceGone()
                 context.hid.removeValue(forKey: number)?.close()
+                context.usb.removeValue(forKey: number)?.deviceGone()
             }
             if allowed, context.watched.contains(device.kind) {
                 context.changes[device.kind, default: []].append(["attached": attached, "device": describe(device, in: context)])
@@ -410,8 +492,10 @@ final class PageDevices {
         context.gone = true
         context.serial.values.forEach { $0.close {} }
         context.hid.values.forEach { $0.close() }
+        context.usb.values.forEach { $0.close {} }
         context.serial = [:]
         context.hid = [:]
+        context.usb = [:]
         context.watching.values.forEach { $0(nil, .lost) }
         context.watching = [:]
     }
@@ -429,13 +513,18 @@ final class PageDevices {
                 context.hid[number] = nil
                 connection.close()
             }
+            for (number, connection) in context.usb {
+                guard let device = context.devices[number], !permissions.allows(context.site, device) else { continue }
+                context.usb[number] = nil
+                connection.deviceGone()
+            }
         }
     }
 
     /// Whether the page has a device open: unloading its tab could leave one half flashed.
     nonisolated static func isConnected(_ webView: WKWebView) -> Bool {
         MainActor.assumeIsolated {
-            shared.contexts[ObjectIdentifier(webView)]?.values.contains { !$0.serial.isEmpty || !$0.hid.isEmpty } ?? false
+            shared.contexts[ObjectIdentifier(webView)]?.values.contains { !$0.serial.isEmpty || !$0.hid.isEmpty || !$0.usb.isEmpty } ?? false
         }
     }
 }

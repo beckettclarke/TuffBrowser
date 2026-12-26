@@ -9,6 +9,11 @@ struct DeviceFilter {
     var usage: Int?
     /// A Bluetooth serial service, which macOS's serial ports don't say they are.
     var bluetooth = false
+    /// USB: the device's own class, or that of one of its interfaces.
+    var classCode: Int?
+    var subclassCode: Int?
+    var protocolCode: Int?
+    var serialNumber: String?
 
     init(vendorID: Int? = nil, productID: Int? = nil, usagePage: Int? = nil, usage: Int? = nil) {
         (self.vendorID, self.productID, self.usagePage, self.usage) = (vendorID, productID, usagePage, usage)
@@ -20,15 +25,31 @@ struct DeviceFilter {
         usagePage = message["usagePage"] as? Int
         usage = message["usage"] as? Int
         bluetooth = message["bluetooth"] != nil
+        classCode = message["classCode"] as? Int
+        subclassCode = message["subclassCode"] as? Int
+        protocolCode = message["protocolCode"] as? Int
+        serialNumber = message["serialNumber"] as? String
     }
 
     func matches(_ device: AttachedDevice) -> Bool {
         guard !bluetooth, vendorID == nil || vendorID == device.vendorID,
-              productID == nil || productID == device.productID else { return false }
+              productID == nil || productID == device.productID,
+              serialNumber == nil || serialNumber == device.serialNumber, matchesClass(device.usb) else { return false }
         guard usagePage != nil || usage != nil else { return true }
         return device.access?.collections.contains {
             (usagePage == nil || usagePage == $0.usagePage) && (usage == nil || usage == $0.usage)
         } ?? false
+    }
+
+    private func matchesClass(_ usb: USBDescription?) -> Bool {
+        guard classCode != nil else { return true }
+        guard let usb else { return false }
+        func fits(_ code: Int, _ subclass: Int, _ proto: Int) -> Bool {
+            classCode == code && (subclassCode == nil || subclassCode == subclass) && (protocolCode == nil || protocolCode == proto)
+        }
+        return fits(usb.classCode, usb.subclassCode, usb.protocolCode) || usb.configurations.contains {
+            $0.interfaces.contains { $0.alternates.contains { fits($0.classCode, $0.subclassCode, $0.protocolCode) } }
+        }
     }
 }
 
@@ -45,7 +66,7 @@ final class DeviceChooser {
         var filters: [DeviceFilter] = []
         var exclusions: [DeviceFilter] = []
 
-        /// The devices to list, each a serial port or everything that fits of one HID device
+        /// The devices to list, each a serial port, a USB device or everything that fits of one HID device
         /// (a keyboard's interfaces are one thing to the user).
         func options(from devices: [AttachedDevice]) -> [[AttachedDevice]] {
             let fitting = devices.filter { device in
@@ -69,8 +90,8 @@ final class DeviceChooser {
         let site = SitePermissions.displayName(request.site.origin)
         let prompt = Prompt(
             icon: tab.favicon,
-            symbol: request.kind == .serial ? "cable.connector" : "keyboard",
-            title: "\(site) wants to connect to a \(request.kind == .serial ? "serial port" : "device")",
+            symbol: request.kind.symbol,
+            title: "\(site) wants to connect to \(Self.noun(request.kind))",
             message: "The site can control the device you pick, and may change its settings or firmware. Only connect to sites you trust.",
             confirmTitle: "Connect",
             choices: Self.choices(options(for: request)),
@@ -100,19 +121,35 @@ final class DeviceChooser {
         request.options(from: DeviceRegistry.shared.attached(request.kind))
     }
 
+    private static func noun(_ kind: DeviceKind) -> String {
+        switch kind {
+        case .serial: "a serial port"
+        case .hid: "a device"
+        case .usb: "a USB device"
+        }
+    }
+
     private static func id(_ option: [AttachedDevice]) -> String {
         guard let first = option.first else { return "" }
-        return String(first.kind == .serial ? first.id : first.physicalID)
+        return String(first.kind == .hid ? first.physicalID : first.id)
     }
 
     private static func choices(_ options: [[AttachedDevice]]) -> [Prompt.Choice] {
         options.compactMap { option in
             guard let device = option.first else { return nil }
             return Prompt.Choice(
-                id: id(option), symbol: device.kind == .serial ? "cable.connector" : "keyboard", title: device.name,
-                // Two ports of one device have the same name.
-                subtitle: device.kind == .serial ? String(device.path.dropFirst("/dev/".count)) : nil
+                id: id(option), symbol: device.kind.symbol, title: device.name, subtitle: detail(device)
             )
+        }
+    }
+
+    private static func detail(_ device: AttachedDevice) -> String? {
+        switch device.kind {
+        // Two ports of one device have the same name.
+        case .serial: String(device.path.dropFirst("/dev/".count))
+        case .hid: nil
+        // "Android" and the like say little alone.
+        case .usb: device.usb?.manufacturer.flatMap { device.name.localizedCaseInsensitiveContains($0) ? nil : $0 }
         }
     }
 }
