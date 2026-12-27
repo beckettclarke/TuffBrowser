@@ -47,7 +47,13 @@ final class FormTests: XCTestCase {
     private func focus(_ id: String, touched: Bool = true) async throws {
         if touched { (tab.webView as? PageWebView)?.touchedForTests() }
         _ = try await run("document.activeElement.blur(); document.getElementById('\(id)').focus()")
-        try await Task.sleep(for: .milliseconds(300))
+        if touched {
+            for _ in 0..<40 where tab.formSuggestions == nil {
+                try await Task.sleep(for: .milliseconds(50))
+            }
+        } else {
+            try await Task.sleep(for: .milliseconds(300))
+        }
     }
 
     private func value(_ id: String) async throws -> String? { try await run("return document.getElementById('\(id)').value") as? String }

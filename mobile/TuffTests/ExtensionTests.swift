@@ -27,6 +27,12 @@ final class ExtensionTests: XCTestCase {
 
     override func tearDown() async throws {
         for record in manager.records { manager.uninstall(id: record.id) }
+        let old = browser.allTabs
+        for tab in old {
+            tab.loadedWebView?.stopLoading()
+            tab.loadedWebView?.removeFromSuperview()
+        }
+        manager.tabsChanged(from: old, to: [])
         window.isHidden = true
         server.stop()
     }
@@ -458,7 +464,12 @@ final class ExtensionTests: XCTestCase {
         XCTAssertTrue(tab.webView.becomeFirstResponder())
         try await Task.sleep(for: .seconds(1.5))
         var keyboards = 0
-        let watch = NotificationCenter.default.addObserver(forName: Notification.Name("UITextInputResponderDidChangeNotification"), object: nil, queue: nil) { _ in keyboards += 1 }
+        #if targetEnvironment(simulator)
+        let keyboardEvent = UIResponder.keyboardWillShowNotification
+        #else
+        let keyboardEvent = Notification.Name("UITextInputResponderDidChangeNotification")
+        #endif
+        let watch = NotificationCenter.default.addObserver(forName: keyboardEvent, object: nil, queue: nil) { _ in keyboards += 1 }
         try await check("await click(150, 115); return await value('document.activeElement.id')", "who")
         try await Task.sleep(for: .milliseconds(500))
         NotificationCenter.default.removeObserver(watch)
