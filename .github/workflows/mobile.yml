@@ -1,0 +1,78 @@
+name: Mobile
+
+# Builds and tests the iPhone / iPad app (TuffTests) on the iOS Simulator. Publishes nothing.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "mobile/**"
+      - "!mobile/*.md"
+      - "shared/**"
+      - ".github/workflows/mobile.yml"
+  pull_request:
+    paths:
+      - "mobile/**"
+      - "!mobile/*.md"
+      - "shared/**"
+      - ".github/workflows/mobile.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mobile-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: iOS unit tests
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install XcodeGen
+        run: |
+          xcodebuild -version
+          command -v xcodegen >/dev/null || brew install xcodegen
+      - name: Pick iOS simulator
+        id: sim
+        run: |
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import json, subprocess, sys
+          data = json.loads(subprocess.check_output(["xcrun", "simctl", "list", "devices", "available", "-j"]))
+          runtimes = sorted(
+              (k for k in data["devices"] if "SimRuntime.iOS-" in k),
+              key=lambda k: [int(x) for x in k.split("iOS-")[1].split("-") if x.isdigit()],
+              reverse=True,
+          )
+          for rt in runtimes:
+              for dev in data["devices"][rt]:
+                  if dev.get("isAvailable") and "iPhone" in dev.get("name", ""):
+                      print(f"udid={dev['udid']}")
+                      print(f"name={dev['name']} ({rt.split('SimRuntime.')[-1]})")
+                      sys.exit(0)
+          sys.exit("No available iPhone simulator found")
+          PY
+          echo "Using simulator: $(grep '^name=' "$GITHUB_OUTPUT" | cut -d= -f2-)"
+      - name: Run unit tests
+        run: |
+          desktop/scripts/xcbuild.py --root mobile --label "iOS unit tests" --gen --tests -- \
+            xcodebuild -project TuffMobile.xcodeproj -scheme Tuff -derivedDataPath ../build/Mobile \
+            -destination "platform=iOS Simulator,id=${{ steps.sim.outputs.udid }}" \
+            -configuration Debug \
+            TUFF_ID_SUFFIX=.ci \
+            TUFF_ICLOUD=NO \
+            CODE_SIGN_STYLE=Manual \
+            CODE_SIGN_IDENTITY=- \
+            DEVELOPMENT_TEAM= \
+            CODE_SIGN_ENTITLEMENTS= \
+            test
+      - name: Upload build log on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mobile-test-log
+          path: build/*.log
+          if-no-files-found: ignore

@@ -17,9 +17,7 @@ Your pull request is reviewed, then squashed into one commit. Merging doesn't pu
 
 ## Check your change
 
-- **Mac app:** `make test`
-- **iPhone and iPad app:** `make mobile-test`
-- **Shared code:** `make shared-check`
-- **Windows app:** the tests run on every pull request that touches it
-
-The Mac and mobile tests don't run on GitHub, so say in the pull request which ones you ran.
+- **Mac app:** `make build` locally; the unit tests (`make test`) run automatically in CI on every push and pull request that touches `desktop/` or `shared/`
+- **iPhone and iPad app:** `make mobile-build` locally; the unit tests (`TuffTests`) run automatically in CI on every push and pull request that touches `mobile/` or `shared/`
+- **Shared code:** `make shared-check` (also runs in CI)
+- **Windows app:** the tests run in CI on every push and pull request that touches `windows/`, `core/`, or `shared/`

@@ -20,9 +20,11 @@ Before committing or opening a pull request, read [`CONTRIBUTING.md`](CONTRIBUTI
 
 ## iPhone / iPad app (`mobile/`)
 
-- **Never use the iOS Simulator** (or the device tools that boot one): this Mac can't handle it. `make mobile-build`
-  and `make mobile-test` build and run the tests on this Mac itself, as a "Designed for iPad" app; the tests take
-  seconds. `make mobile-device DEVICE="<name from xcrun devicectl list devices>"` installs a Debug build on a
+- **Never use the iOS Simulator locally** (or the device tools that boot one): this Mac can't handle it. `make mobile-build`
+  builds on this Mac as a "Designed for iPad" app. **Don't run `make mobile-test` locally on routine commits** — it
+  launches an iPad window on screen; GitHub CI (`.github/workflows/mobile.yml`) runs `TuffTests` on the iOS Simulator
+  on every push and pull request instead. Only run a targeted test locally if actively debugging a test or asked.
+  `make mobile-device DEVICE="<name from xcrun devicectl list devices>"` installs a Debug build on a
   phone or iPad: always on the user's iPhone once a mobile change is done, on the iPad only when asked. Signing: team QPRA5J4957, automatic (`-allowProvisioningUpdates`).
 - `make mobile-archive` makes the signed Release build for App Store Connect; `make mobile-testflight` also uploads it, only when the user asks. Both need
   Xcode signed in to the Apple account. A new use of an API Apple wants a reason for (file dates, `UserDefaults`, disk space, uptime) goes in `PrivacyInfo.xcprivacy`.
@@ -237,6 +239,11 @@ Every frame of every page pays for what Tuff injects, on top of what WebKit cost
 
 ## Build and test
 
+- **Don't run `make test` or `make mobile-test` locally on every commit.** Both launch `Tuff.app` and pop up windows on
+  the user's screen. Locally, verify changes compile with `make build`, `make mobile-build`, and `make shared-check`
+  (none of which open windows). GitHub Actions runs the full Mac, mobile, and shared checks automatically on push to
+  `main` and on pull requests (`.github/workflows/mac.yml`, `mobile.yml`, `shared.yml`). Only run tests locally
+  (preferably scoped with `-only-testing:...`) when actively debugging a failing test or when the user asks.
 - `make build` regenerates `desktop/TuffBrowser.xcodeproj` from `desktop/project.yml` (XcodeGen) and builds Debug. `make build`,
   `make test` and `make release` run xcodebuild through `desktop/scripts/xcbuild.py`: a progress bar (Swift files
   compiled, ETA from the last full run, kept in `build/.xcbuild-history.json`), warnings and errors at the

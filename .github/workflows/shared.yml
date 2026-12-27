@@ -1,0 +1,34 @@
+name: Shared
+
+# Type-checks shared/TuffKit on its own for iOS and macOS (shared/check.sh). Publishes nothing.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "shared/**"
+      - ".github/workflows/shared.yml"
+  pull_request:
+    paths:
+      - "shared/**"
+      - ".github/workflows/shared.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: shared-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: Type-check shared/TuffKit
+    runs-on: macos-26
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check Xcode version
+        run: xcodebuild -version
+      - name: Type-check for iOS and macOS
+        run: ./shared/check.sh

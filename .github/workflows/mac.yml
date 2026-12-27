@@ -1,0 +1,47 @@
+name: Mac
+
+# Builds and tests the macOS app (TuffBrowserTests). Publishes nothing.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "desktop/**"
+      - "!desktop/*.md"
+      - "shared/**"
+      - ".github/workflows/mac.yml"
+  pull_request:
+    paths:
+      - "desktop/**"
+      - "!desktop/*.md"
+      - "shared/**"
+      - ".github/workflows/mac.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mac-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Unit tests
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install XcodeGen
+        run: |
+          xcodebuild -version
+          command -v xcodegen >/dev/null || brew install xcodegen
+      - name: Run unit tests
+        run: make test
+      - name: Upload build log on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mac-test-log
+          path: build/*.log
+          if-no-files-found: ignore
