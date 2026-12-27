@@ -94,6 +94,11 @@ enum SidebarMenus {
         ) {
             state.closeTabs(targets)
         })
+        if section == .favorites {
+            items.append(TuffMenuItem("Delete \(targets.count) Favourites", symbol: "trash") {
+                state.deleteFavourites(targets)
+            })
+        }
         return items
     }
 
@@ -255,6 +260,9 @@ enum SidebarMenus {
         ) {
             state.close(tab)
         })
+        if section == .favorites {
+            items.append(TuffMenuItem("Delete Favourite", symbol: "trash") { state.deleteFavourites([tab]) })
+        }
         if section == .tabs {
             items.append(TuffMenuItem("Close Tabs Below", symbol: "arrow.down.to.line") {
                 guard let space = state.space(containing: tab),

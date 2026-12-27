@@ -14,7 +14,7 @@ enum CommandBarMode: Equatable {
     case splitTab
 }
 
-/// A regular tab that was closed, kept so ⇧⌘T can bring it back where it was, history and all.
+/// A regular tab that was closed, or a favourite that was deleted, kept so ⇧⌘T can bring it back where it was, history and all.
 /// Saved with the session, so the list outlives a relaunch.
 struct ClosedTab: Codable {
     var url: URL
@@ -35,6 +35,14 @@ struct ClosedTab: Codable {
     var closedAt: Date?
     /// Ownership survives moving or deleting the space.
     var profileID: UUID?
+    /// Set for a deleted favourite, which goes back among its profile's.
+    var favourite: Favourite?
+
+    struct Favourite: Codable {
+        var index: Int
+        var homeURL: URL?
+        var customTitle: String?
+    }
 
     /// An old session may omit the position, or have a damaged index. The
     /// destination can also have fewer tabs than it did when this one closed.
@@ -660,24 +668,25 @@ final class BrowserState {
     /// changes (`beforeunload`); `force` skips that, for closes nobody is watching (idle tabs,
     /// an extension's `tabs.remove`). Pass `recordClosed: false` for automatic idle closes so
     /// ⇧⌘T (Reopen Closed Tab) keeps surfacing tabs closed by hand.
-    func close(_ tab: Tab, force: Bool = false, recordClosed: Bool = true) {
+    /// `deletingFavourite` takes a favourite away for good, where closing one only unloads it.
+    func close(_ tab: Tab, force: Bool = false, recordClosed: Bool = true, deletingFavourite: Bool = false) {
         guard section(of: tab) != nil else { return }
         // A PDF with marks or a form filled in: Save, Don't Save or Cancel first, on the tab itself.
         if !force, tab.pdf?.hasUnsavedChanges == true {
             Task { @MainActor [weak self, weak tab] in
                 guard let self, let tab, await self.keepPDFChanges(in: [tab], before: "close the tab") else { return }
-                self.close(tab, force: force, recordClosed: recordClosed)
+                self.close(tab, force: force, recordClosed: recordClosed, deletingFavourite: deletingFavourite)
             }
             return
         }
         if !force, tab.webView != nil {
             tab.requestClose { [weak self, weak tab] in
                 guard let self, let tab else { return }
-                self.closeNow(tab, recordClosed: recordClosed)
+                self.closeNow(tab, recordClosed: recordClosed, deletingFavourite: deletingFavourite)
             }
             return
         }
-        closeNow(tab, recordClosed: recordClosed)
+        closeNow(tab, recordClosed: recordClosed, deletingFavourite: deletingFavourite)
     }
 
     /// Before `tabs` go (`doing`: "close the window"…): Save, Don't Save or Cancel for each PDF with
@@ -700,10 +709,18 @@ final class BrowserState {
         }
     }
 
-    private func closeNow(_ tab: Tab, recordClosed: Bool = true) {
+    /// Deletes favourites without making them ordinary tabs first. Reopen Closed Tab brings them back.
+    func deleteFavourites(_ tabs: [Tab]) {
+        multiSelectedTabIDs.removeAll()
+        for tab in tabs where section(of: tab) == .favorites { close(tab, deletingFavourite: true) }
+    }
+
+    private func closeNow(_ tab: Tab, recordClosed: Bool = true, deletingFavourite: Bool = false) {
         guard let section = section(of: tab) else { return }
         let wasSelected = selectedTab === tab
-        animate { closeNow(tab, in: section, wasSelected: wasSelected, recordClosed: recordClosed) }
+        animate {
+            closeNow(tab, in: section, wasSelected: wasSelected, recordClosed: recordClosed, deletingFavourite: deletingFavourite)
+        }
         scheduleSave()
     }
 
@@ -729,29 +746,39 @@ final class BrowserState {
         }
     }
 
-    private func closeNow(_ tab: Tab, in section: TabSection, wasSelected: Bool, recordClosed: Bool = true) {
+    private func closeNow(
+        _ tab: Tab, in section: TabSection, wasSelected: Bool, recordClosed: Bool = true, deletingFavourite: Bool = false
+    ) {
         prepareForRemoval(tab)
         switch section {
+        case .favorites where deletingFavourite:
+            guard let profile = profile(containing: tab),
+                  let index = profile.favorites.firstIndex(where: { $0 === tab }) else { break }
+            if recordClosed, let url = tab.url ?? tab.homeURL {
+                let space = currentSpace.profileID == profile.id ? currentSpace : spaces.first { $0.profileID == profile.id }
+                remember(ClosedTab(
+                    url: url, title: tab.title, spaceID: (space ?? currentSpace).id, sessionState: tab.sessionState,
+                    id: UUID(), closedAt: Date(), profileID: profile.id,
+                    favourite: .init(index: index, homeURL: tab.homeURL, customTitle: tab.customTitle)
+                ), of: tab)
+            }
+            ext?.didClose(tab)
+            animate { _ = profile.favorites.remove(at: index) }
+            tab.tearDown()
         case .favorites, .pinned:
             // Pinned tabs never go away; closing one unloads it and sends it home.
             tab.sleep(resetToHome: true)
         case .tabs:
             if recordClosed, let url = tab.url, let space = space(containing: tab) {
-                let closedID = UUID()
                 let folder = space.folder(containing: tab).flatMap { space.isTabFolder($0) ? $0 : nil }
                 let folderIndex = folder?.itemIndex(of: tab.id)
                 let listIndex = folder.flatMap { space.topLevelTabIndex(containing: $0) } ?? space.tabIndex(of: tab.id)
-                closedTabs.append(ClosedTab(
+                remember(ClosedTab(
                     url: url, title: tab.title, spaceID: space.id,
                     index: listIndex, folderID: folder?.id, folderIndex: folderIndex,
                     sessionState: tab.sessionState,
-                    id: closedID, closedAt: Date(), profileID: space.profileID
-                ))
-                if closedTabs.count > Self.closedTabLimit { closedTabs.removeFirst(closedTabs.count - Self.closedTabLimit) }
-                if !isPrivate {
-                    ExtensionSessionValues.shared.tabClosed(tab.id, as: closedID)
-                    ExtensionEventPush.shared.emit("sessions.onChanged", args: [])
-                }
+                    id: UUID(), closedAt: Date(), profileID: space.profileID
+                ), of: tab)
             }
             ext?.didClose(tab)
             animate { spaces.forEach { $0.removeTab(tab) } }
@@ -772,6 +799,15 @@ final class BrowserState {
             updateWindowTitle()
             focusWebView()
         }
+    }
+
+    /// Keeps a tab that is closing for Reopen Closed Tab, and tells extensions.
+    private func remember(_ closed: ClosedTab, of tab: Tab) {
+        closedTabs.append(closed)
+        if closedTabs.count > Self.closedTabLimit { closedTabs.removeFirst(closedTabs.count - Self.closedTabLimit) }
+        guard !isPrivate, let closedID = closed.id else { return }
+        ExtensionSessionValues.shared.tabClosed(tab.id, as: closedID)
+        ExtensionEventPush.shared.emit("sessions.onChanged", args: [])
     }
 
     /// Closes every tab in the space's tab list (not pinned tabs or favourites) except the one the
@@ -1088,10 +1124,16 @@ final class BrowserState {
         let closed = closedTabs.remove(at: index)
         if !isPrivate { ExtensionEventPush.shared.emit("sessions.onChanged", args: []) }
         if space !== currentSpace, let i = spaces.firstIndex(where: { $0 === space }) { switchSpace(to: i) }
-        let tab = Tab(url: closed.url, title: closed.title, sessionState: closed.loadSessionState())
+        let tab = Tab(
+            url: closed.url, title: closed.title, homeURL: closed.favourite?.homeURL, sessionState: closed.loadSessionState()
+        )
+        tab.customTitle = closed.favourite?.customTitle
         tab.browser = self
         if !isPrivate, let closedID = closed.id { ExtensionSessionValues.shared.tabReopened(closedID, as: tab.id) }
-        if let folderID = closed.folderID,
+        if let favourite = closed.favourite {
+            let profile = profile(for: space)
+            animate { profile.favorites.insert(tab, at: min(max(0, favourite.index), profile.favorites.count)) }
+        } else if let folderID = closed.folderID,
            let folder = space.tabFolders.first(where: { $0.id == folderID }) {
             let at = min(max(0, closed.folderIndex ?? folder.items.count), folder.items.count)
             animate { folder.insertItem(.tab(tab), at: at) }
