@@ -1103,6 +1103,21 @@ final class DebuggerBackingWindow: NSWindow {
     override var canBecomeMain: Bool { false }
     override var isKeyWindow: Bool { pretendKey ? true : super.isKeyWindow }
 
+    override func sendEvent(_ event: NSEvent) {
+        if ExtensionDebugger.swallowsReturnedKey(event) { return }
+        super.sendEvent(event)
+    }
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if ExtensionDebugger.swallowsReturnedKey(event) { return true }
+        return super.performKeyEquivalent(with: event)
+    }
+
+    override func keyDown(with event: NSEvent) {
+        if ExtensionDebugger.swallowsReturnedKey(event) { return }
+        super.keyDown(with: event)
+    }
+
     init(size: NSSize) {
         let clamped = NSSize(width: max(1, size.width), height: max(1, size.height))
         super.init(
