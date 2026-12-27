@@ -201,6 +201,7 @@ struct ProfileSettingsRow: View {
 
     /// Deleting signs out of every site on the profile, so it asks first.
     private func confirmDelete() {
+        let profile = self.profile
         guard let target = state.profiles.first(where: { $0 !== profile }) else { return }
         let fallback = target.name
         let spaces = allNormalWindows.flatMap { $0.spaces(in: profile).map(\.name) }
@@ -211,7 +212,6 @@ struct ProfileSettingsRow: View {
                 + (spaces.isEmpty ? "" : " \(spaces.joined(separator: ", ")) will move to \(fallback).")
         }
         message += " Bookmarks and history move to \(fallback). Saved cards and addresses are deleted from this Mac unless you move them too."
-        let profile = profile
         Task { @MainActor in
             let result = await PromptPresenter.ask(Prompt(
                 host: .settings, symbol: "trash.fill", symbolColor: .systemRed,

@@ -1203,7 +1203,7 @@ final class TestServer {
 
     /// As a proxy it's every site, `locked.test` with a password.
     private static func answer(_ connection: NWConnection) {
-            connection.receive(minimumIncompleteLength: 1, maximumLength: 65536) { data, _, _, _ in
+            connection.receive(minimumIncompleteLength: 1, maximumLength: 65536) { (data: Data?, _, _, _) in
                 let request = String(decoding: data ?? Data(), as: UTF8.self)
                 if request.hasPrefix("CONNECT ") {
                     let password = Data("me:open".utf8).base64EncodedString()
@@ -1211,14 +1211,14 @@ final class TestServer {
                         let refusal = "HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm=\"Test\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
                         connection.send(content: Data(refusal.utf8), completion: .contentProcessed { _ in connection.cancel() })
                     } else {
-                        connection.send(content: Data("HTTP/1.1 200 Connected\r\n\r\n".utf8), completion: .contentProcessed { _ in answer(connection) })
+                        connection.send(content: Data("HTTP/1.1 200 Connected\r\n\r\n".utf8), completion: .contentProcessed { _ in Self.answer(connection) })
                     }
                     return
                 }
                 let path = request.split(separator: " ").dropFirst().first.map(String.init) ?? "/"
                 let page = pages[path] ?? "<!doctype html><title>Page</title><meta name=viewport content='width=device-width'><p>Hello</p>"
-                let answer = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: \(page.utf8.count)\r\nConnection: close\r\n\r\n\(page)"
-                connection.send(content: Data(answer.utf8), completion: .contentProcessed { _ in connection.cancel() })
+                let response = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: \(page.utf8.count)\r\nConnection: close\r\n\r\n\(page)"
+                connection.send(content: Data(response.utf8), completion: .contentProcessed { _ in connection.cancel() })
             }
     }
 
