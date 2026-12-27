@@ -89,9 +89,6 @@ final class ExtensionDebugger {
     /// handle back to the app (`NSApp.sendEvent`); those are kept from Tuff's menus and noted here.
     private static var pendingKeys: [NSEvent] = []
     private static var unhandledKeys: [NSEvent] = []
-    #if DEBUG
-    static var lastKeyDebug = ""
-    #endif
     /// The latest mouse-downs Tuff made, to tell its own clicks from the user's.
     private static var recentMouseDowns: [NSEvent] = []
     private static var eventNumber = 1
@@ -659,21 +656,40 @@ final class ExtensionDebugger {
             webView.keyUp(with: event)
             return Self.afterEvents(webView, keys: true, done)
         }
-        Self.pendingKeys.append(event)
-        webView.keyDown(with: event)
         let commands = params["commands"] as? [String] ?? []
-        Self.afterEvents(webView, keys: true) {
-            Self.pendingKeys.removeAll { $0 === event }
-            let unhandled = Self.unhandledKeys.contains { $0 === event }
-            Self.unhandledKeys.removeAll { $0 === event }
-            #if DEBUG
-            Self.lastKeyDebug = "unhandled=\(unhandled) commands=\(commands)"
-            #endif
-            // Chrome runs a key's editing commands (⌘A's selectAll on a Mac) unless the page
-            // handled the key itself.
-            guard unhandled, !commands.isEmpty else { return done() }
-            Self.editCommands(webView, commands.map { $0.prefix(1).uppercased() + $0.dropFirst() }, done)
+        let sendKey = {
+            Self.pendingKeys.append(event)
+            webView.keyDown(with: event)
+            Self.afterEvents(webView, keys: true) {
+                Self.pendingKeys.removeAll { $0 === event }
+                let unhandled = Self.unhandledKeys.contains { $0 === event }
+                Self.unhandledKeys.removeAll { $0 === event }
+                // Chrome runs a key's editing commands (⌘A's selectAll on a Mac) unless the page
+                // handled the key itself.
+                guard !commands.isEmpty else { return done() }
+                let runCommands = {
+                    Self.editCommands(webView, commands.map { $0.prefix(1).uppercased() + $0.dropFirst() }, done)
+                }
+                if unhandled { return runCommands() }
+                // On macOS 26 WebKit doesn't always repost an unhandled ⌘-key from a backing window
+                // back to NSApp.sendEvent; check the DOM event's own defaultPrevented flag instead.
+                webView.evaluateJavaScript(
+                    "(() => { const fn = window.__tuffKeyNotPrevented; delete window.__tuffKeyNotPrevented; return fn ? fn() : false; })()",
+                    in: nil, in: .defaultClient
+                ) { result in
+                    if case .success(let value) = result, (value as? NSNumber)?.boolValue == true {
+                        runCommands()
+                    } else {
+                        done()
+                    }
+                }
+            }
         }
+        guard !commands.isEmpty else { return sendKey() }
+        webView.evaluateJavaScript(
+            "(() => { let ev = null; window.addEventListener('keydown', e => { ev = e; }, { capture: true, once: true }); window.__tuffKeyNotPrevented = () => ev !== null && !ev.defaultPrevented; })()",
+            in: nil, in: .defaultClient
+        ) { _ in sendKey() }
     }
 
     // MARK: Mouse
@@ -1108,21 +1124,6 @@ final class DebuggerBackingWindow: NSWindow {
     override var canBecomeKey: Bool { false }
     override var canBecomeMain: Bool { false }
     override var isKeyWindow: Bool { pretendKey ? true : super.isKeyWindow }
-
-    override func sendEvent(_ event: NSEvent) {
-        if ExtensionDebugger.swallowsReturnedKey(event) { return }
-        super.sendEvent(event)
-    }
-
-    override func performKeyEquivalent(with event: NSEvent) -> Bool {
-        if ExtensionDebugger.swallowsReturnedKey(event) { return true }
-        return super.performKeyEquivalent(with: event)
-    }
-
-    override func keyDown(with event: NSEvent) {
-        if ExtensionDebugger.swallowsReturnedKey(event) { return }
-        super.keyDown(with: event)
-    }
 
     init(size: NSSize) {
         let clamped = NSSize(width: max(1, size.width), height: max(1, size.height))
