@@ -37,7 +37,13 @@ jobs:
           xcodebuild -version
           command -v xcodegen >/dev/null || brew install xcodegen
       - name: Run unit tests
-        run: make test
+        run: |
+          desktop/scripts/xcbuild.py --label "Unit tests" --gen --tests -- \
+            xcodebuild -project TuffBrowser.xcodeproj -scheme TuffBrowser -derivedDataPath ../build \
+            -configuration Debug \
+            -test-timeouts-enabled YES \
+            -default-test-execution-time-allowance 60 \
+            test
       - name: Upload build log on failure
         if: failure()
         uses: actions/upload-artifact@v4
