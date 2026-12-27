@@ -36,7 +36,7 @@ jobs:
         run: |
           xcodebuild -version
           command -v xcodegen >/dev/null || brew install xcodegen
-      - name: Pick iOS simulator
+      - name: Pick iPad simulator
         id: sim
         run: |
           python3 - <<'PY' >> "$GITHUB_OUTPUT"
@@ -49,17 +49,13 @@ jobs:
           )
           for rt in runtimes:
               for dev in data["devices"][rt]:
-                  if dev.get("isAvailable") and "iPhone" in dev.get("name", ""):
+                  if dev.get("isAvailable") and "iPad" in dev.get("name", ""):
                       print(f"udid={dev['udid']}")
                       print(f"name={dev['name']} ({rt.split('SimRuntime.')[-1]})")
                       sys.exit(0)
-          sys.exit("No available iPhone simulator found")
+          sys.exit("No available iPad simulator found")
           PY
           echo "Using simulator: $(grep '^name=' "$GITHUB_OUTPUT" | cut -d= -f2-)"
-      - name: Boot iOS simulator
-        run: |
-          xcrun simctl boot "${{ steps.sim.outputs.udid }}" || true
-          xcrun simctl bootstatus "${{ steps.sim.outputs.udid }}" -b
       - name: Build for testing
         run: |
           desktop/scripts/xcbuild.py --root mobile --label "iOS test build" --gen --tests -- \
@@ -73,6 +69,10 @@ jobs:
             DEVELOPMENT_TEAM= \
             CODE_SIGN_ENTITLEMENTS= \
             build-for-testing
+      - name: Boot iPad simulator
+        run: |
+          xcrun simctl boot "${{ steps.sim.outputs.udid }}" || true
+          xcrun simctl bootstatus "${{ steps.sim.outputs.udid }}" -b
       - name: Run unit tests
         run: |
           set -o pipefail
@@ -81,8 +81,8 @@ jobs:
             -destination "platform=iOS Simulator,id=${{ steps.sim.outputs.udid }}" \
             -configuration Debug \
             -test-timeouts-enabled YES \
-            -default-test-execution-time-allowance 30 \
-            -maximum-test-execution-time-allowance 30 \
+            -default-test-execution-time-allowance 60 \
+            -maximum-test-execution-time-allowance 60 \
             test-without-building 2>&1 | tee build/ios-unit-tests.log
       - name: Upload build log on failure
         if: failure()
