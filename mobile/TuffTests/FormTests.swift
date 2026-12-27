@@ -35,7 +35,7 @@ final class FormTests: XCTestCase {
         tab.webView.loadHTMLString("<!doctype html><meta name=viewport content='width=device-width'><body>\(body)</body>", baseURL: URL(string: site))
         for _ in 0..<100 {
             try await Task.sleep(for: .milliseconds(50))
-            if try await run("return document.readyState === 'complete' && location.href") as? String == site { return }
+            if (try? await run("return document.readyState === 'complete' ? location.href : ''")) as? String == site { return }
         }
         XCTFail("the page didn't load")
     }
@@ -46,7 +46,7 @@ final class FormTests: XCTestCase {
 
     private func focus(_ id: String, touched: Bool = true) async throws {
         if touched { (tab.webView as? PageWebView)?.touchedForTests() }
-        _ = try await run("document.activeElement.blur(); document.getElementById('\(id)').focus()")
+        _ = try await run("document.activeElement.blur(); document.getElementById('\(id)').focus(); return ''")
         if touched {
             for _ in 0..<40 where tab.formSuggestions == nil {
                 try await Task.sleep(for: .milliseconds(50))

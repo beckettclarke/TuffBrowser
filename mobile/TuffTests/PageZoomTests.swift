@@ -42,7 +42,9 @@ final class PageZoomTests: XCTestCase {
     /// The text is `width` wide, and nothing sticks out of the page.
     private func expect(_ width: Int, in view: WKWebView) async throws {
         try await wait(in: view, for: "Math.abs(document.querySelector('p').offsetWidth - \(width)) < 2 && document.documentElement.scrollWidth <= innerWidth + 1")
-        try await Task.sleep(for: .milliseconds(100))
+        for _ in 0..<40 where abs(view.scrollView.contentSize.width - 402) > 2 {
+            try await Task.sleep(for: .milliseconds(50))
+        }
         XCTAssertEqual(view.scrollView.contentSize.width, 402, accuracy: 2)
     }
 

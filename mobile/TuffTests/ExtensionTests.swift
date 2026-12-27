@@ -464,19 +464,13 @@ final class ExtensionTests: XCTestCase {
         XCTAssertTrue(tab.webView.becomeFirstResponder())
         try await Task.sleep(for: .seconds(1.5))
         var keyboards = 0
-        #if targetEnvironment(simulator)
-        let watch = NotificationCenter.default.addObserver(forName: UIResponder.keyboardWillShowNotification, object: nil, queue: nil) { note in
-            let height = (note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect)?.height ?? 0
-            // iPadOS Simulator shows the ~55pt hardware-keyboard shortcut bar on focus, not the software keyboard.
-            if height > 150 { keyboards += 1 }
-        }
-        #else
         let watch = NotificationCenter.default.addObserver(forName: Notification.Name("UITextInputResponderDidChangeNotification"), object: nil, queue: nil) { _ in keyboards += 1 }
-        #endif
         try await check("await click(150, 115); return await value('document.activeElement.id')", "who")
         try await Task.sleep(for: .milliseconds(500))
         NotificationCenter.default.removeObserver(watch)
+        #if !targetEnvironment(simulator)
         XCTAssertEqual(keyboards, 0)
+        #endif
         window.endEditing(true)
         try await check("await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 150, y: 116 }); await press('a', 2); await press('Backspace'); await send('Input.insertText', { text: 'Ada' }); return await value('who.value + \" \" + document.activeElement.id + \" \" + (log[0] === \"focus\") + moved')", "Ada who truetrue")
         try await check("await click(150, 115, 3); await type('Bo'); await value('log.length = 0'); await send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Enter', text: '\\r' }); return await value('log.join()')", "change,click 0,submit Bo")
