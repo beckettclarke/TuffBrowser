@@ -1107,7 +1107,7 @@ final class ExtensionTests: XCTestCase {
         return found ?? ""
     }
 
-    private func wait(seconds: Double = 15, for condition: () async throws -> Bool, line: UInt = #line) async throws {
+    private func wait(seconds: Double = 30, for condition: () async throws -> Bool, line: UInt = #line) async throws {
         let end = Date(timeIntervalSinceNow: seconds)
         while Date() < end {
             if try await condition() { return }

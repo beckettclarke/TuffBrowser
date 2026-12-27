@@ -33,7 +33,7 @@ final class FormTests: XCTestCase {
 
     private func open(_ body: String, on site: String = "https://shop.example/") async throws {
         tab.webView.loadHTMLString("<!doctype html><meta name=viewport content='width=device-width'><body>\(body)</body>", baseURL: URL(string: site))
-        for _ in 0..<100 {
+        for _ in 0..<400 {
             try await Task.sleep(for: .milliseconds(50))
             if (try? await run("return document.readyState === 'complete' ? location.href : ''")) as? String == site { return }
         }

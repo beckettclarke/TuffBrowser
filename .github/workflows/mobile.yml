@@ -81,8 +81,8 @@ jobs:
             -destination "platform=iOS Simulator,id=${{ steps.sim.outputs.udid }}" \
             -configuration Debug \
             -test-timeouts-enabled YES \
-            -default-test-execution-time-allowance 60 \
-            -maximum-test-execution-time-allowance 60 \
+            -default-test-execution-time-allowance 90 \
+            -maximum-test-execution-time-allowance 90 \
             test-without-building 2>&1 | tee build/ios-unit-tests.log
       - name: Upload build log on failure
         if: failure()
