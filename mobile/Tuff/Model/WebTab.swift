@@ -397,7 +397,6 @@ final class WebTab: Identifiable {
             view.observe(\.url) { [weak self] view, _ in
                 MainActor.assumeIsolated {
                     guard let self, let url = view.url else { return }
-                    if url.absoluteString == "about:blank", view.backForwardList.currentItem == nil, self.url != nil { return }
                     self.url = url
                     ExtensionManager.shared.changed(.URL, of: self)
                     self.navigation.changed(view)

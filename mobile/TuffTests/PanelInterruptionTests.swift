@@ -42,8 +42,10 @@ final class PanelInterruptionTests: XCTestCase {
     /// the field, all selected; deleting it leaves what + opens.
     func testTheMenusAddressOpensInTheSearchAllSelected() async throws {
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let server = try await TestServer.start()
+        defer { server.stop() }
         let browser = Browser()
-        let address = "http://127.0.0.1:9/page"
+        let address = server.url("/page").absoluteString
         browser.newTab(url: URL(string: address))
         let window = UIWindow(windowScene: scene)
         window.frame = CGRect(x: 0, y: 0, width: 402, height: 874)

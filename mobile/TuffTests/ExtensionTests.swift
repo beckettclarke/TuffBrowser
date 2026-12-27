@@ -29,8 +29,8 @@ final class ExtensionTests: XCTestCase {
         for record in manager.records { manager.uninstall(id: record.id) }
         let old = browser.allTabs
         for tab in old {
-            tab.loadedWebView?.stopLoading()
             tab.loadedWebView?.removeFromSuperview()
+            tab.unload()
         }
         manager.tabsChanged(in: browser, from: old, to: [])
         window.isHidden = true
@@ -465,11 +465,14 @@ final class ExtensionTests: XCTestCase {
         try await Task.sleep(for: .seconds(1.5))
         var keyboards = 0
         #if targetEnvironment(simulator)
-        let keyboardEvent = UIResponder.keyboardWillShowNotification
+        let watch = NotificationCenter.default.addObserver(forName: UIResponder.keyboardWillShowNotification, object: nil, queue: nil) { note in
+            let height = (note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect)?.height ?? 0
+            // iPadOS Simulator shows the ~55pt hardware-keyboard shortcut bar on focus, not the software keyboard.
+            if height > 150 { keyboards += 1 }
+        }
         #else
-        let keyboardEvent = Notification.Name("UITextInputResponderDidChangeNotification")
+        let watch = NotificationCenter.default.addObserver(forName: Notification.Name("UITextInputResponderDidChangeNotification"), object: nil, queue: nil) { _ in keyboards += 1 }
         #endif
-        let watch = NotificationCenter.default.addObserver(forName: keyboardEvent, object: nil, queue: nil) { _ in keyboards += 1 }
         try await check("await click(150, 115); return await value('document.activeElement.id')", "who")
         try await Task.sleep(for: .milliseconds(500))
         NotificationCenter.default.removeObserver(watch)
@@ -1079,7 +1082,11 @@ final class ExtensionTests: XCTestCase {
         let file = try emptyFolder().appendingPathComponent("test.zip")
         try zip(files).write(to: file)
         try await manager.performInstall(.archive(file), confirm: false)
-        return try XCTUnwrap(manager.records.first?.id)
+        let id = try XCTUnwrap(manager.records.first?.id)
+        if let context = manager.contexts[id], context.webExtension.hasBackgroundContent {
+            try? await context.loadBackgroundContent()
+        }
+        return id
     }
 
     private func show(_ tab: WebTab) {
