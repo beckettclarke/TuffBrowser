@@ -2791,6 +2791,7 @@ final class ExtensionPageConfigurationTests: XCTestCase {
 
         let base = WKWebViewConfiguration()
         base.websiteDataStore = .nonPersistent()
+        base.processPool = foreignConfiguration.processPool
         let fixed = ExtensionManager.extensionPageConfiguration(base)
         base.perform(setRelated, with: foreign)
         XCTAssertNil(relatedView(of: base), "a relation that would make WKWebView throw is ignored")

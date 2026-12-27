@@ -872,8 +872,10 @@ final class PageDevicesTests: XCTestCase {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("device-extension-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         for (name, text) in files { try text.write(to: folder.appendingPathComponent(name), atomically: true, encoding: .utf8) }
+        let store = WKWebsiteDataStore.nonPersistent()
         let configuration = WKWebExtensionController.Configuration.nonPersistent()
-        configuration.defaultWebsiteDataStore = .nonPersistent()
+        configuration.defaultWebsiteDataStore = store
+        configuration.webViewConfiguration.websiteDataStore = store
         let controller = WKWebExtensionController(configuration: configuration)
         let context = WKWebExtensionContext(for: try await WKWebExtension(resourceBaseURL: folder))
         context.uniqueIdentifier = "devices"
@@ -932,8 +934,10 @@ final class PageDevicesTests: XCTestCase {
             .write(to: folder.appendingPathComponent("worker.js"), atomically: true, encoding: .utf8)
         ExtensionCompat.patch(extensionAt: folder)
         ExtensionCompat.refresh(extensionAt: folder)
+        let store = WKWebsiteDataStore.nonPersistent()
         let configuration = WKWebExtensionController.Configuration.nonPersistent()
-        configuration.defaultWebsiteDataStore = .nonPersistent()
+        configuration.defaultWebsiteDataStore = store
+        configuration.webViewConfiguration.websiteDataStore = store
         let controller = WKWebExtensionController(configuration: configuration)
         let context = WKWebExtensionContext(for: try await WKWebExtension(resourceBaseURL: folder))
         context.baseURL = try XCTUnwrap(URL(string: "webkit-extension://devices/"))
