@@ -32,7 +32,7 @@ final class ExtensionTests: XCTestCase {
             tab.loadedWebView?.stopLoading()
             tab.loadedWebView?.removeFromSuperview()
         }
-        manager.tabsChanged(from: old, to: [])
+        manager.tabsChanged(in: browser, from: old, to: [])
         window.isHidden = true
         server.stop()
     }
