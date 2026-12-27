@@ -64,6 +64,22 @@ final class BrowserImportAppTests: XCTestCase {
     }
 
     @MainActor
+    func testATabGroupsColourDecidesItsFolder() {
+        func group(_ color: String, _ page: String) -> ImportedOpenTabs {
+            ImportedOpenTabs(groups: [ImportedTabGroup(title: "Work", color: color, collapsed: false,
+                                                       tabs: [ImportedTab(title: page, url: URL(string: "https://\(page).example/")!)])])
+        }
+        let space = Space(name: "Test", icon: "star.fill", colorHex: "#111827", profileID: UUID())
+        space.pinnedItems = [.folder(Folder(name: "Work", isOpen: true))]
+        let make = { (t: ImportedTab, pinned: Bool) in Tab(url: t.url, title: t.title, homeURL: pinned ? t.url : nil) }
+        for (color, page) in [("blue", "a"), ("red", "b"), ("blue", "c")] {
+            _ = BrowserImporter.addOpenTabs(group(color, page), to: space, newTabsAtTop: false, make: make)
+        }
+        XCTAssertEqual(space.folders.map(\.color), ["blue", "red"], "a folder with no colour takes the group's; another colour is another folder")
+        XCTAssertEqual(space.folders.map { $0.tabs.map(\.title) }, [["a", "c"], ["b"]])
+    }
+
+    @MainActor
     func testAnImportStaysWithTheProfileItStartedIn() {
         let window = BrowserState.makeWindow(from: .shared)
         defer { window.tearDownAll() }

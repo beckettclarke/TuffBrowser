@@ -388,6 +388,21 @@ final class BrowserImportTests: XCTestCase {
         XCTAssertNotNil(ChromiumSession.parse(sessionFile().prefix(200)), "a file cut off mid-command keeps what came before")
     }
 
+    func testEveryTabGroupColourIsAFolderColour() throws {
+        // Chromium's TabGroupColorId, 0 to 8.
+        let chrome = ["grey", "blue", "red", "yellow", "green", "pink", "purple", "cyan", "orange"]
+        var commands: [(UInt8, [UInt8])] = []
+        for i in chrome.indices {
+            let id = Int32(i + 1), token = UInt64(i + 1)
+            commands += [(0, le(1, id)), (2, le(id, Int32(i))), navigation(tab: id, index: 0, url: "https://site\(i).example/", title: "\(i)"),
+                         group(tab: id, high: token, low: token),
+                         groupMetadata(high: token, low: token, title: "", color: UInt32(i), collapsed: false)]
+        }
+        let colors = try XCTUnwrap(ChromiumSession.parse(ChromiumSession.file(commands))).groups.map(\.color)
+        XCTAssertEqual(colors, chrome)
+        XCTAssertEqual(Set(FolderLook.tints.map(\.name)), Set(chrome), "each one is a colour folders have")
+    }
+
     func testChromiumSessionPruning() throws {
         let data = ChromiumSession.file([
             (0, le(1, 1)),

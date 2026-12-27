@@ -177,8 +177,8 @@ extension BrowserImporter {
 
     /// Puts another browser's open tabs in a space: each tab group becomes a folder in the pinned
     /// section, pinned tabs stay pinned, and the rest join the space's tab list. A page already in
-    /// the space isn't added again, and a group whose folder is there already adds to it, so
-    /// importing twice changes nothing. Returns how many tabs and groups were added.
+    /// the space isn't added again, and a group whose folder (its name and colour, or its name
+    /// with no colour yet) is there already adds to it, so importing twice changes nothing. Returns how many tabs and groups were added.
     @MainActor
     static func addOpenTabs(_ open: ImportedOpenTabs, to space: Space, newTabsAtTop: Bool, make: (ImportedTab, Bool) -> Tab) -> (tabs: Int, groups: Int) {
         var present = space.allPinned.compactMap(\.url) + space.tabs.compactMap(\.url)
@@ -198,7 +198,10 @@ extension BrowserImporter {
             guard !fresh.isEmpty else { continue }
             let name = group.title.trimmed.isEmpty ? "Tab Group" : group.title.trimmed
             let made = fresh.map { make($0, true) }
-            if let folder = space.folders.first(where: { $0.name.caseInsensitiveCompare(name) == .orderedSame }) {
+            // Groups are told apart by colour as well as name: a red Work doesn't go into a blue one.
+            let named = space.folders.filter { $0.name.caseInsensitiveCompare(name) == .orderedSame }
+            if let folder = named.first(where: { $0.color == group.color }) ?? named.first(where: { $0.color == nil || group.color == nil }) {
+                if folder.color == nil { folder.color = group.color }
                 folder.tabs.append(contentsOf: made)
             } else {
                 let folder = Folder(name: name, isOpen: !group.collapsed, color: group.color)
