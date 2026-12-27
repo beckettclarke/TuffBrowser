@@ -1082,11 +1082,7 @@ final class ExtensionTests: XCTestCase {
         let file = try emptyFolder().appendingPathComponent("test.zip")
         try zip(files).write(to: file)
         try await manager.performInstall(.archive(file), confirm: false)
-        let id = try XCTUnwrap(manager.records.first?.id)
-        if let context = manager.contexts[id], context.webExtension.hasBackgroundContent {
-            try? await context.loadBackgroundContent()
-        }
-        return id
+        return try XCTUnwrap(manager.records.first?.id)
     }
 
     private func show(_ tab: WebTab) {
@@ -1170,10 +1166,12 @@ final class ExtensionTests: XCTestCase {
         });
         """,
          "content.js": """
-        chrome.runtime.sendMessage({ hello: 1 }, reply => {
+        const ask = () => chrome.runtime.sendMessage({ hello: 1 }, reply => {
+            if (!reply || !reply.answer) return setTimeout(ask, 100);
             document.documentElement.dataset.log = reply.log;
             document.documentElement.dataset.answer = JSON.stringify(reply.answer);
         });
+        ask();
         window.addEventListener('message', event => { if (event.data.open) chrome.runtime.sendMessage(event.data); });
         """,
          "popup.html": "<!doctype html><p>Popup</p>",
