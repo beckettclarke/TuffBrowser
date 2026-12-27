@@ -188,9 +188,19 @@ enum DebugHooks {
             }
         case "import":
             // import <browser id> [history,bookmarks,passwords,cookies,autofill,spaces] — e.g. "import zen spaces";
-            // import file <path> — a Safari export ZIP, passwords CSV, bookmarks HTML or history JSON
+            // import file <path> — a Safari export ZIP, passwords CSV, bookmarks HTML or history JSON;
+            // import all <browser id> [kinds] — every profile the browser has, each into one of its own
             let words = argument.split(separator: " ").map(String.init)
-            if words.first == "file", words.count > 1 {
+            if words.first == "all", words.count > 1, let source = BrowserImporter.known.first(where: { $0.id == words[1] }) {
+                let kinds = words.count > 2
+                    ? Set(words[2].split(separator: ",").compactMap { ImportKind(rawValue: String($0)) })
+                    : Set(source.kinds)
+                let all = BrowserImporter.profiles(for: source)
+                Task { @MainActor in
+                    let outcome = await BrowserImporter.run(source, profiles: all, of: all, kinds: kinds, into: state)
+                    log("import all \(source.id): \(outcome); spaces=\(state.spaces.map { space in "\(space.name)@\(state.profiles.first { $0.id == space.profileID }?.name ?? "?")" })")
+                }
+            } else if words.first == "file", words.count > 1 {
                 let path = words.dropFirst().joined(separator: " ")
                 do {
                     let bundle = try BrowserImporter.readExport(URL(fileURLWithPath: path))

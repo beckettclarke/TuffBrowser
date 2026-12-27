@@ -241,10 +241,82 @@ extension BrowserImporter {
     static func run(_ source: BrowserSource, profile: BrowserProfile, kinds: Set<ImportKind>, into state: BrowserState,
                     target chosenTarget: Target? = nil, host: Prompt.Host = .browser) async -> ImportOutcome {
         let target = chosenTarget ?? Target(state)
-        var bundle = await Task.detached(priority: .userInitiated) { read(source, profile: profile, kinds: kinds) }.value
+        let bundle = await readUnlocking(source, profile: profile, kinds: kinds, state: state, host: host)
+        return await finish(bundle, source: source, chosen: kinds, into: state, target: target)
+    }
+
+    /// Imports several of a browser's profiles at once, each into a Tuff profile of its own (so their
+    /// sign-ins stay apart) with a space of its own. A Tuff profile that already has the name is used,
+    /// so importing again adds to it. `all` is every profile the browser has, `chosen` those to import;
+    /// `progress` hears each one's name and number as its turn comes.
+    @MainActor
+    static func run(_ source: BrowserSource, profiles chosen: [BrowserProfile], of all: [BrowserProfile], kinds: Set<ImportKind>,
+                    into window: BrowserState, host: Prompt.Host = .browser, keys: ChromiumKeyCache = ChromiumKeyCache(),
+                    progress: (String, Int) -> Void = { _, _ in }) async -> ImportOutcome {
+        // Profiles made in an Incognito window would go when it closes.
+        let state = window.isPrivate ? BrowserState.shared : window
+        let wanted = kinds.intersection(source.kinds)
+        let names = destinationNames(for: all)
+        var total = ImportSummary()
+        var imported: [String] = []
+        var reasons: [String] = []
+        var denied = Set<ImportKind>()
+        var needsAccess = false
+        for (index, from) in chosen.enumerated() {
+            let name = names[from.id] ?? from.name
+            progress(name, index + 1)
+            let bundle = await readUnlocking(source, profile: from, kinds: wanted, state: state, host: host, keys: keys, among: name)
+            let problems = problems(in: bundle, source: source, chosen: wanted)
+            reasons += problems.reasons.map { "\(name) · \($0)" }
+            denied.formUnion(problems.denied)
+            needsAccess = needsAccess || bundle.needsAccess
+            // Nothing could be read: don't leave an empty profile behind.
+            guard wanted.contains(where: { bundle.problems[$0] == nil }) else { continue }
+            guard BrowserState.all.contains(where: { $0 === state }) else {
+                reasons.append(destinationGone)
+                break
+            }
+            let profile = state.profiles.first { $0.name.trimmed.caseInsensitiveCompare(name) == .orderedSame }
+                ?? state.addProfile(name: name)
+            // Arc's and Zen's own spaces do when they have any.
+            if !state.spaces.contains(where: { $0.profileID == profile.id }), bundle.layout?.spaces.isEmpty ?? true {
+                state.addSpace(name: name, profileID: profile.id, select: false)
+            }
+            let target = Target(state, profile: profile)
+            guard let added = apply(bundle, to: state, target: target) else {
+                reasons.append("\(name) · \(destinationGone)")
+                continue
+            }
+            total += added
+            imported.append(name)
+            if let cookies = bundle.cookies, !cookies.isEmpty {
+                if let count = await applyCookies(cookies, to: target, in: state) {
+                    total.cookies += count
+                } else {
+                    reasons.append("\(name) · \(destinationGone)")
+                }
+            }
+        }
+        if !denied.isEmpty { reasons.append(deniedReason(denied, source: source)) }
+        guard !imported.isEmpty else {
+            return needsAccess ? .failed(accessHelp(source), needsAccess: true) : .failed(reasons.joined(separator: " "), needsAccess: false)
+        }
+        let places = ListFormatter.localizedString(byJoining: imported.map { "“\($0)”" })
+        let into = imported.count == 1 ? "It’s in the \(places) profile." : "They’re in the \(places) profiles, each with its own space."
+        return .done(([total.text, into] + reasons).joined(separator: " ") + openNote(source))
+    }
+
+    /// Reads a profile off the main thread, asking for a Firefox Primary Password when it has one.
+    /// `among` is the profile's name when it's one of several, for the card to say.
+    @MainActor
+    private static func readUnlocking(_ source: BrowserSource, profile: BrowserProfile, kinds: Set<ImportKind>, state: BrowserState,
+                                      host: Prompt.Host, keys: ChromiumKeyCache = ChromiumKeyCache(), among name: String? = nil) async -> ImportBundle {
+        var bundle = await Task.detached(priority: .userInitiated) {
+            read(source, profile: profile, kinds: kinds, keys: keys, ownSpacesOnly: name != nil)
+        }.value
         var wrong = false
         while case .locked? = bundle.problems[.passwords] {
-            guard let password = await askPrimaryPassword(source, host: host, browser: state, wrong: wrong) else { break }
+            guard let password = await askPrimaryPassword(source, profile: name, host: host, browser: state, wrong: wrong) else { break }
             let again = await Task.detached(priority: .userInitiated) {
                 read(source, profile: profile, kinds: [.passwords], primaryPassword: password)
             }.value
@@ -252,7 +324,7 @@ extension BrowserImporter {
             bundle.problems[.passwords] = again.problems[.passwords]
             wrong = true
         }
-        return await finish(bundle, source: source, chosen: kinds, into: state, target: target)
+        return bundle
     }
 
     /// Imports a file another browser exported (Safari's ZIP, a CSV, HTML or JSON).
@@ -294,12 +366,13 @@ extension BrowserImporter {
     }
 
     @MainActor
-    private static func askPrimaryPassword(_ source: BrowserSource, host: Prompt.Host, browser: BrowserState, wrong: Bool) async -> String? {
+    private static func askPrimaryPassword(_ source: BrowserSource, profile: String?, host: Prompt.Host, browser: BrowserState, wrong: Bool) async -> String? {
+        let owner = profile.map { "\(source.name) profile “\($0)”" } ?? source.name
         var prompt = Prompt(
             host: host,
             icon: source.appURL != nil ? source.icon : nil,
             symbol: "lock.fill",
-            title: wrong ? "That isn’t \(source.name)’s Primary Password" : "\(source.name) has a Primary Password",
+            title: wrong ? "That isn’t \(owner)’s Primary Password" : "\(owner) has a Primary Password",
             message: wrong
                 ? "Try again, or skip passwords: everything else is imported either way."
                 : "Enter it to import your saved passwords. Tuff uses it only to read them, and doesn’t keep it.",
@@ -314,17 +387,27 @@ extension BrowserImporter {
     }
 
     static func outcome(of bundle: ImportBundle, summary: ImportSummary, source: BrowserSource, chosen: Set<ImportKind>) -> ImportOutcome {
-        let failed = chosen.filter { bundle.problems[$0] != nil }
-        if bundle.needsAccess, summary.isEmpty {
-            let how = source.engine == .safari
-                ? "Turn on Tuff in System Settings › Privacy & Security › Full Disk Access, then try again."
-                : "macOS kept Tuff out of \(source.name)’s data. Allow it when asked, or turn on Tuff under Full Disk Access, then try again."
-            return .failed(how, needsAccess: true)
+        if bundle.needsAccess, summary.isEmpty { return .failed(accessHelp(source), needsAccess: true) }
+        var (reasons, denied) = problems(in: bundle, source: source, chosen: chosen)
+        if !denied.isEmpty { reasons.append(deniedReason(denied, source: source)) }
+        if !reasons.isEmpty, summary.isEmpty {
+            return .failed(reasons.joined(separator: " "), needsAccess: false)
         }
-        let ordered = ImportKind.allCases.filter { failed.contains($0) }
+        return .done(([summary.text] + reasons).joined(separator: " ") + openNote(source))
+    }
+
+    private static func accessHelp(_ source: BrowserSource) -> String {
+        source.engine == .safari
+            ? "Turn on Tuff in System Settings › Privacy & Security › Full Disk Access, then try again."
+            : "macOS kept Tuff out of \(source.name)’s data. Allow it when asked, or turn on Tuff under Full Disk Access, then try again."
+    }
+
+    /// Why each chosen kind that couldn't be read wasn't, and those missing only for want of the Keychain key.
+    private static func problems(in bundle: ImportBundle, source: BrowserSource, chosen: Set<ImportKind>) -> (reasons: [String], denied: Set<ImportKind>) {
+        let ordered = ImportKind.allCases.filter { chosen.contains($0) && bundle.problems[$0] != nil }
         // A refused Keychain key is one problem however many kinds needed it.
         let denied = ordered.filter { if case .keychainDenied? = bundle.problems[$0] { true } else { false } }
-        var reasons: [String] = ordered.compactMap { kind -> String? in
+        let reasons: [String] = ordered.compactMap { kind -> String? in
             switch bundle.problems[kind] {
             case .missing: "\(kind.title): \(source.name) hasn’t saved any yet in this profile."
             case .unreadable(let why): "\(kind.title): \(why)"
@@ -333,19 +416,18 @@ extension BrowserImporter {
             case .keychainDenied, nil: nil
             }
         }
-        if !denied.isEmpty {
-            let names = ListFormatter.localizedString(byJoining: denied.map { $0.title.lowercased() })
-            reasons.append("No \(names): macOS didn’t hand over \(source.name)’s key. Import again and choose Allow when macOS asks for your login password.")
-        }
-        if !failed.isEmpty, summary.isEmpty {
-            return .failed(reasons.joined(separator: " "), needsAccess: false)
-        }
-        var text = summary.text
-        if !reasons.isEmpty { text += " " + reasons.joined(separator: " ") }
-        if source.engine == .chromium || source.engine == .firefox, NSRunningApplication.runningApplications(withBundleIdentifier: source.bundleIDs.first ?? "").isEmpty == false {
-            text += " \(source.name) is open, so changes from the last few seconds may be missing."
-        }
-        return .done(text)
+        return (reasons, Set(denied))
+    }
+
+    private static func deniedReason(_ kinds: Set<ImportKind>, source: BrowserSource) -> String {
+        let names = ListFormatter.localizedString(byJoining: ImportKind.allCases.filter(kinds.contains).map { $0.title.lowercased() })
+        return "No \(names): macOS didn’t hand over \(source.name)’s key. Import again and choose Allow when macOS asks for your login password."
+    }
+
+    private static func openNote(_ source: BrowserSource) -> String {
+        guard source.engine != .safari, let id = source.bundleIDs.first,
+              !NSRunningApplication.runningApplications(withBundleIdentifier: id).isEmpty else { return "" }
+        return " \(source.name) is open, so changes from the last few seconds may be missing."
     }
 
     /// System Settings › Privacy & Security › Full Disk Access, which Safari's data needs.

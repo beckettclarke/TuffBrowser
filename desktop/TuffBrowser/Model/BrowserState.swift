@@ -1694,13 +1694,13 @@ final class BrowserState {
     }
 
     @discardableResult
-    func addSpace(select: Bool = true) -> Space {
+    func addSpace(name: String = "New Space", profileID chosenProfile: UUID? = nil, select: Bool = true) -> Space {
         let used = Set(spaces.map(\.colorHex))
         let color = Space.palette.first { !used.contains($0) } ?? Space.palette[spaces.count % Space.palette.count]
         let usedIcons = Set(spaces.map(\.icon))
         let icon = Space.icons.first { !usedIcons.contains($0) } ?? "sparkles"
-        let profileID = spaces.isEmpty ? (profiles.first ?? placeholderProfile).id : currentSpace.profileID
-        let space = Space(name: "New Space", icon: icon, colorHex: color, profileID: profileID)
+        let profileID = chosenProfile ?? (spaces.isEmpty ? (profiles.first ?? placeholderProfile).id : currentSpace.profileID)
+        let space = Space(name: name, icon: icon, colorHex: color, profileID: profileID)
         animate { spaces.append(space) }
         if select {
             switchSpace(to: spaces.count - 1)

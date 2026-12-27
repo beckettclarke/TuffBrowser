@@ -11,7 +11,9 @@ struct ImportPage: View {
     @State private var sources: [BrowserSource] = []
     @State private var selected: BrowserSource?
     @State private var profiles: [BrowserProfile] = []
-    @State private var profile: BrowserProfile?
+    @State private var chosenProfiles: Set<BrowserProfile> = []
+    /// Which of several profiles is being imported now.
+    @State private var progress: String?
     @State private var targetProfileID: UUID?
     @State private var kinds: Set<ImportKind> = Set(ImportKind.allCases)
     @State private var phase: Phase = .idle
@@ -80,13 +82,13 @@ struct ImportPage: View {
 
             if let source = selected {
                 SettingsGroup(title: "From \(source.name)", footer: footer(for: source)) {
-                    if profiles.count > 1, let current = profile {
-                        SettingsRow(title: "Profile", symbol: "person.crop.circle") {
-                            TuffMenu(
-                                selection: Binding(get: { current }, set: { profile = $0; phase = .idle }),
-                                options: profiles
-                            ) { $0.name }
-                        }
+                    if profiles.count > 1 {
+                        ImportProfilePicker(
+                            profiles: profiles,
+                            chosen: Binding(get: { chosenProfiles }, set: { chosenProfiles = $0; phase = .idle }),
+                            destination: targetProfile.name
+                        )
+                        .disabled(phase == .importing)
                     }
                     ForEach(ImportKind.allCases.filter { source.kinds.contains($0) }) { kind in
                         SwitchRow(
@@ -195,14 +197,14 @@ struct ImportPage: View {
         let chosen = kinds.intersection(source.kinds)
         switch phase {
         case .idle:
-            SettingsRow(title: "Ready to import", detail: chosen.isEmpty ? "Turn on something to import." : nil) {
+            SettingsRow(title: "Ready to import", detail: chosenProfiles.isEmpty ? "Choose a profile to import." : chosen.isEmpty ? "Turn on something to import." : nil) {
                 Button("Import") { run(source) }
                     .buttonStyle(TuffButtonStyle(kind: .prominent))
-                    .disabled(chosen.isEmpty || profile == nil)
+                    .disabled(chosen.isEmpty || chosenProfiles.isEmpty)
                     .keyboardShortcut(.defaultAction)
             }
         case .importing:
-            SettingsRow(title: "Importing from \(source.name)…", detail: "Copying and reading its data. Large histories take a few seconds.") {
+            SettingsRow(title: "Importing \(progress ?? "from \(source.name)")…", detail: "Copying and reading its data. Large histories take a few seconds.") {
                 ProgressView().controlSize(.small)
             }
         case .finished(.done(let text)):
@@ -251,20 +253,23 @@ struct ImportPage: View {
                 ? "Saved sign-ins, decrypted on this Mac. If \(source.name) has a Primary Password, Tuff asks for it."
                 : "Saved sign-ins. macOS asks for your Mac’s login password once, to let Tuff unlock them."
         case .cookies:
-            return "Cookies, so you stay signed in to sites, added to “\(targetProfile.name)”."
+            return "Cookies, so you stay signed in to sites, added to \(separate ? "each one’s own profile" : "“\(targetProfile.name)”")."
                 + (source.engine == .safari ? " Needs Full Disk Access, like the rest of Safari’s data." : "")
         case .autofill:
             return source.engine == .firefox
                 ? "Saved addresses. \(source.name) locks its cards to itself, so add those in Settings › Passwords."
                 : "Saved addresses and payment cards. Cards come without their security code: Tuff never keeps one."
         case .tabs:
-            return "The tabs open in \(source.name) now, or when it last closed, in the “\(targetSpace.name)” space: each tab group becomes a folder, pinned tabs stay pinned, and the rest join your tabs. Pages already open aren’t added twice."
+            return "The tabs open in \(source.name) now, or when it last closed, in \(separate ? "each profile’s space" : "the “\(targetSpace.name)” space"): each tab group becomes a folder, pinned tabs stay pinned, and the rest join your tabs. Pages already open aren’t added twice."
         case .spaces:
             return source.id == "arc"
                 ? "Each Arc space becomes a space with its pinned tabs and folders. Favorites join your favorites grid."
                 : "Each workspace becomes a space with its pinned tabs and folders. Essentials join your favorites grid."
         }
     }
+
+    /// Several profiles are chosen, so each goes into one of its own.
+    private var separate: Bool { chosenProfiles.count > 1 }
 
     private func footer(for source: BrowserSource) -> String {
         var lines: [String] = []
@@ -274,7 +279,8 @@ struct ImportPage: View {
         if source.engine == .chromium, source.kinds.contains(where: \.needsChromiumKey) {
             lines.append("\(source.name) encrypts passwords, cookies and cards with a key in your Keychain. When macOS asks for your login password, choose Allow.")
         }
-        lines.append("Tuff reads copies and never changes \(source.name)’s data. Everything goes into the “\(targetProfile.name)” profile.")
+        lines.append("Tuff reads copies and never changes \(source.name)’s data. "
+            + (separate ? "Passwords are shared across all profiles; everything else stays with its own." : "Everything goes into the “\(targetProfile.name)” profile."))
         if settings.privacy.clearHistoryOnQuit {
             lines.append("“Clear history when Tuff quits” is on, so imported history is removed when you quit.")
         }
@@ -298,20 +304,27 @@ struct ImportPage: View {
         withAnimation(Motion.snappy) { selected = source }
         if changed || profiles.isEmpty {
             profiles = BrowserImporter.profiles(for: source)
-            profile = profiles.first
+            chosenProfiles = Set(profiles.prefix(1))
         }
         if resetPhase, phase != .importing { phase = .idle }
     }
 
     private func run(_ source: BrowserSource) {
-        guard let profile, phase != .importing else { return }
+        let from = profiles.filter(chosenProfiles.contains)
+        guard let profile = from.first, phase != .importing else { return }
         let chosen = kinds.intersection(source.kinds)
         guard !chosen.isEmpty else { return }
         let window = targetWindow
         let importTarget = BrowserImporter.Target(window, profile: targetProfile)
         withAnimation(Motion.snappy) { phase = .importing }
+        let all = profiles
+        progress = nil
         Task { @MainActor in
-            let outcome = await BrowserImporter.run(source, profile: profile, kinds: chosen, into: window, target: importTarget, host: .settings)
+            let outcome = from.count == 1
+                ? await BrowserImporter.run(source, profile: profile, kinds: chosen, into: window, target: importTarget, host: .settings)
+                : await BrowserImporter.run(source, profiles: from, of: all, kinds: chosen, into: window, host: .settings) { name, number in
+                    progress = "“\(name)” (\(number) of \(from.count))"
+                }
             withAnimation(Motion.snappy) { phase = .finished(outcome) }
         }
     }

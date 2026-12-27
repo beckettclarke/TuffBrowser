@@ -351,6 +351,9 @@ Examples:
 - `Model/BrowserImport.swift` (sources, history, bookmarks, spaces) + `BrowserImportSecrets.swift` (passwords, cookies,
   addresses, cards, exported files) + `ImportCrypto.swift` (decryption). Settings → Import and the welcome screen share
   `BrowserImporter.run`. Debug: `import <browser id> [kinds]`, `import file <path>`.
+- Several profiles at once (`BrowserImporter.run(_:profiles:of:…)`, `ImportProfilePicker`): each goes into the Tuff profile with its name, made if
+  there is none, with a space of its own; one alone goes into the chosen profile. `destinationNames` takes all of the browser's profiles, so
+  a name shared by two is numbered the same way every time. `ChromiumKeyCache` keeps macOS to one Keychain question. Debug: `import all <browser id> [kinds]`.
 - Chromium browsers: passwords, cookies and cards are AES-128-CBC under a key from their "<Name> Safe Storage" Keychain
   item (`BrowserSource.keychainServices`, else found by name). Reading it makes macOS ask for the login password, once per
   import; Deny is reported, never retried silently. Cookie values from DB version 24 start with the host's SHA-256.

@@ -209,7 +209,14 @@ private struct OnboardingCard: View {
     @ViewBuilder private func page(_ step: Onboarding.Step) -> some View {
         switch step {
         case .welcome: WelcomePage()
-        case .importData: OnboardingPage(step: step) { ImportChoice() }
+        case .importData:
+            OnboardingPage(step: step) {
+                // Many browsers, profiles and a long outcome together are taller than the card.
+                ScrollView { ImportChoice().padding(.top, 8).padding(.bottom, 12) }
+                    .scrollBounceBehavior(.basedOnSize)
+                    .scrollIndicators(.never)
+                    .padding(.top, -8)
+            }
         case .tabs: OnboardingPage(step: step) { TabsChoice() }
         case .spaces: OnboardingPage(step: step) { SpacesChoice() }
         case .appearance: OnboardingPage(step: step) { AppearanceChoice() }
@@ -571,7 +578,7 @@ private struct ImportChoice: View {
     @Environment(BrowserState.self) private var state
     @State private var source: BrowserSource?
     @State private var profiles: [BrowserProfile] = []
-    @State private var profile: BrowserProfile?
+    @State private var chosenProfiles: Set<BrowserProfile> = []
     @State private var kinds: Set<ImportKind> = Set(ImportKind.allCases)
     @State private var importing = false
     /// What happened, per browser, so going back to one shows it again.
@@ -600,10 +607,13 @@ private struct ImportChoice: View {
 
             if let source {
                 SettingsGroup(footer: footer(for: source)) {
-                    if profiles.count > 1, let current = profile {
-                        SettingsRow(title: "Profile", symbol: "person.crop.circle") {
-                            TuffMenu(selection: Binding(get: { current }, set: { profile = $0; outcomes[source.id] = nil }), options: profiles) { $0.name }
-                        }
+                    if profiles.count > 1 {
+                        ImportProfilePicker(
+                            profiles: profiles,
+                            chosen: Binding(get: { chosenProfiles }, set: { chosenProfiles = $0; outcomes[source.id] = nil }),
+                            destination: state.currentProfile.name
+                        )
+                        .disabled(importing)
                     }
                     HStack(spacing: 6) {
                         // Chromium browsers and Zen offer five or six kinds: they wrap.
@@ -648,7 +658,7 @@ private struct ImportChoice: View {
         } else {
             Button("Import") { run(source) }
                 .buttonStyle(TuffButtonStyle(kind: .prominent))
-                .disabled(chosen.isEmpty || profile == nil)
+                .disabled(chosen.isEmpty || chosenProfiles.isEmpty)
         }
     }
 
@@ -707,16 +717,19 @@ private struct ImportChoice: View {
         guard browser != source else { return }
         withAnimation(Motion.snappy) { source = browser }
         profiles = BrowserImporter.profiles(for: browser)
-        profile = profiles.first
+        chosenProfiles = Set(profiles.prefix(1))
     }
 
     private func run(_ source: BrowserSource) {
-        guard let profile, !importing else { return }
+        let from = profiles.filter(chosenProfiles.contains), all = profiles
+        guard let profile = from.first, !importing else { return }
         let chosen = kinds.intersection(source.kinds)
         guard !chosen.isEmpty else { return }
         withAnimation(Motion.snappy) { importing = true }
         Task { @MainActor in
-            let outcome = await BrowserImporter.run(source, profile: profile, kinds: chosen, into: state)
+            let outcome = from.count == 1
+                ? await BrowserImporter.run(source, profile: profile, kinds: chosen, into: state)
+                : await BrowserImporter.run(source, profiles: from, of: all, kinds: chosen, into: state)
             withAnimation(Motion.snappy) {
                 outcomes[source.id] = outcome
                 importing = false
@@ -767,7 +780,7 @@ struct ChipFlow: Layout {
 }
 
 /// One kind of thing to import, switched on and off like a tag.
-private struct KindChip: View {
+struct KindChip: View {
     @Environment(\.accent) private var accent
     let title: String
     let symbol: String

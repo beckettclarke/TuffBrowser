@@ -239,6 +239,20 @@ struct ImportSummary {
             && spaces == 0 && favorites == 0
     }
 
+    static func += (total: inout ImportSummary, more: ImportSummary) {
+        total.pages += more.pages
+        total.bookmarks += more.bookmarks
+        total.passwords += more.passwords
+        total.cookies += more.cookies
+        total.addresses += more.addresses
+        total.cards += more.cards
+        total.openTabs += more.openTabs
+        total.tabGroups += more.tabGroups
+        total.spaces += more.spaces
+        total.pinnedTabs += more.pinnedTabs
+        total.favorites += more.favorites
+    }
+
     var text: String {
         func n(_ count: Int, _ one: String, _ many: String) -> String {
             "\(count.formatted()) \(count == 1 ? one : many)"
@@ -262,6 +276,23 @@ struct ImportSummary {
 }
 
 // MARK: - Importer
+
+/// A Chromium browser's key, asked for at most once and only when something needs it: all of a
+/// browser's profiles share one, and macOS asks the user each time it's read. A refusal is
+/// remembered too. For one import from one browser, whose reads run one after another.
+final class ChromiumKeyCache: @unchecked Sendable {
+    private var result: Result<ChromiumKey?, Error>?
+    private let fetch: (BrowserSource) throws -> ChromiumKey?
+
+    init(fetch: @escaping (BrowserSource) throws -> ChromiumKey? = { try BrowserImporter.chromiumKey($0) }) { self.fetch = fetch }
+
+    func key(for source: BrowserSource) throws -> ChromiumKey? {
+        if let result { return try result.get() }
+        let fetched = Result { try fetch(source) }
+        result = fetched
+        return try fetched.get()
+    }
+}
 
 enum BrowserImporter {
     /// How much history to bring over: the most recent pages, up to what `HistoryStore` keeps.
@@ -375,8 +406,29 @@ enum BrowserImporter {
         return found.sorted { a, b in
             let aDefault = a.dir.lastPathComponent == "Default", bDefault = b.dir.lastPathComponent == "Default"
             if aDefault != bDefault { return aDefault }
-            return a.name.localizedStandardCompare(b.name) == .orderedAscending
+            let order = a.name.localizedStandardCompare(b.name)
+            // Two profiles can have the same name; their folders keep the order the same every time.
+            if order == .orderedSame { return a.id.localizedStandardCompare(b.id) == .orderedAscending }
+            return order == .orderedAscending
         }
+    }
+
+    /// What each of a browser's profiles is called in Tuff when several are imported at once: its own
+    /// name, numbered when two share one. Give it every profile, not only the chosen ones, so a
+    /// profile gets the same name whichever others come along.
+    static func destinationNames(for profiles: [BrowserProfile]) -> [BrowserProfile.ID: String] {
+        var names: [BrowserProfile.ID: String] = [:]
+        var taken = Set<String>()
+        for profile in profiles {
+            let base = profile.name.trimmed.isEmpty ? "Profile" : profile.name.trimmed
+            var name = base, n = 2
+            while !taken.insert(name.lowercased()).inserted {
+                name = "\(base) \(n)"
+                n += 1
+            }
+            names[profile.id] = name
+        }
+        return names
     }
 
     private static func firefoxProfiles(_ source: BrowserSource) -> [BrowserProfile] {
@@ -412,8 +464,11 @@ enum BrowserImporter {
 
     /// Reads the chosen kinds from a profile. Slow (copies databases); call off the main thread.
     /// For Chromium passwords, cookies and cards it asks macOS for the browser's key, which asks
-    /// the user (and waits for them). `primaryPassword` unlocks a Firefox profile's passwords.
-    static func read(_ source: BrowserSource, profile: BrowserProfile, kinds: Set<ImportKind>, primaryPassword: String? = nil) -> ImportBundle {
+    /// the user (and waits for them); reads that share `keys` ask once between them.
+    /// `primaryPassword` unlocks a Firefox profile's passwords. `ownSpacesOnly` leaves out Arc's
+    /// spaces when none are the profile's, rather than taking every profile's.
+    static func read(_ source: BrowserSource, profile: BrowserProfile, kinds: Set<ImportKind>, primaryPassword: String? = nil,
+                     keys: ChromiumKeyCache = ChromiumKeyCache(), ownSpacesOnly: Bool = false) -> ImportBundle {
         var bundle = ImportBundle()
         func attempt<T>(_ kind: ImportKind, _ body: () throws -> T) -> T? {
             do { return try body() } catch {
@@ -421,12 +476,7 @@ enum BrowserImporter {
                 return nil
             }
         }
-        // Asked for at most once, and only when something needs it.
-        var keyResult: Result<ChromiumKey?, Error>?
-        func chromiumKey() throws -> ChromiumKey? {
-            if keyResult == nil { keyResult = Result { try Self.chromiumKey(source) } }
-            return try keyResult!.get()
-        }
+        func chromiumKey() throws -> ChromiumKey? { try keys.key(for: source) }
         let wanted = kinds.intersection(source.kinds)
         if kinds.contains(.history) {
             bundle.history = attempt(.history) {
@@ -479,7 +529,7 @@ enum BrowserImporter {
         if kinds.contains(.spaces), source.kinds.contains(.spaces) {
             bundle.layout = attempt(.spaces) {
                 switch source.id {
-                case "arc": try arcLayout(source, profile: profile)
+                case "arc": try arcLayout(source, profile: profile, ownOnly: ownSpacesOnly)
                 case "zen": try zenLayout(profile.dir)
                 default: ImportedLayout()
                 }
@@ -644,7 +694,7 @@ enum BrowserImporter {
     /// Arc keeps its spaces, pinned tabs and favourites in StorableSidebar.json, beside "User Data".
     /// Ordered collections there are flat arrays that alternate keys and values, so lookups go by
     /// each object's own `id`.
-    private static func arcLayout(_ source: BrowserSource, profile: BrowserProfile) throws -> ImportedLayout {
+    private static func arcLayout(_ source: BrowserSource, profile: BrowserProfile, ownOnly: Bool) throws -> ImportedLayout {
         let file = source.root.deletingLastPathComponent().appending(path: "StorableSidebar.json")
         let data = try Data(contentsOf: file)
         guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
@@ -683,7 +733,7 @@ enum BrowserImporter {
             return folderItems.isEmpty ? nil : ImportedFolder(name: name, items: folderItems)
         }
 
-        // Spaces belong to Arc profiles; take the chosen profile's, or every space if none match.
+        // Spaces belong to Arc profiles; take the chosen profile's, or every space if none match (unless `ownOnly`).
         let chosen = profile.dir.lastPathComponent
         func profileFolder(_ value: Any?) -> String {
             if let dict = value as? [String: Any], dict["default"] != nil { return "Default" }
@@ -692,7 +742,7 @@ enum BrowserImporter {
         let allSpaces = dicts(main["spaces"])
         let mine = allSpaces.filter { profileFolder($0["profile"]) == chosen }
         var layout = ImportedLayout()
-        for space in mine.isEmpty ? allSpaces : mine {
+        for space in mine.isEmpty && !ownOnly ? allSpaces : mine {
             let ids = strings(space["containerIDs"])
             var pinned: [ImportedPinned] = []
             if let i = ids.firstIndex(of: "pinned"), i + 1 < ids.count, let container = items[ids[i + 1]] {
@@ -716,7 +766,7 @@ enum BrowserImporter {
             if let id = value as? String { favoriteContainers.append((lastProfile, id)) } else { lastProfile = profileFolder(value) }
         }
         let ownFavorites = favoriteContainers.filter { $0.profile == chosen }
-        for container in (ownFavorites.isEmpty ? favoriteContainers : ownFavorites) {
+        for container in (ownFavorites.isEmpty && !ownOnly ? favoriteContainers : ownFavorites) {
             if let item = items[container.id] { layout.favorites += children(item).flatMap(tabs(in:)) }
         }
         return layout

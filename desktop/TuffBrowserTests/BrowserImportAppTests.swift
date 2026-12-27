@@ -136,4 +136,80 @@ final class BrowserImportAppTests: XCTestCase {
         XCTAssertEqual(made.count, 1)
         XCTAssertEqual(made.first?.tabs.map(\.title), ["Docs"])
     }
+
+    // MARK: Several profiles at once
+
+    /// A Chrome with two profiles called Work and one, never used, called School; each Work has a tab open.
+    private func fakeChrome(kinds: [ImportKind]) throws -> BrowserSource {
+        let names = ["Default": "Work", "Profile 1": "Work", "Profile 2": "School"]
+        for (index, dir) in names.keys.sorted().enumerated() {
+            let sessions = folder.appending(path: "\(dir)/Sessions")
+            try FileManager.default.createDirectory(at: sessions, withIntermediateDirectories: true)
+            guard dir != "Profile 2" else { continue }
+            func le(_ values: Int32...) -> [UInt8] { values.flatMap { v in (0..<4).map { UInt8(UInt32(bitPattern: v) >> (8 * $0) & 0xFF) } } }
+            var page = ChromiumSession.PickleWriter()
+            page.int32(1); page.int32(0); page.string("https://site\(index).example/"); page.string16("Tab \(index)"); page.string(""); page.int32(0)
+            try ChromiumSession.file([(0, le(1, 1)), (6, page.bytes)]).write(to: sessions.appending(path: "Session_13380000000000000"))
+        }
+        let state = ["profile": ["info_cache": names.mapValues { ["name": $0] }]]
+        try JSONSerialization.data(withJSONObject: state).write(to: folder.appending(path: "Local State"))
+        return BrowserSource(id: "fake", name: "Fake", engine: .chromium, root: folder, bundleIDs: [], kinds: kinds)
+    }
+
+    @MainActor
+    func testSeveralProfilesEachGetTheirOwnProfileAndSpace() async throws {
+        let source = try fakeChrome(kinds: [.bookmarks, .tabs])
+        let all = BrowserImporter.profiles(for: source)
+        XCTAssertEqual(all.map(\.dir.lastPathComponent), ["Default", "Profile 2", "Profile 1"])
+        let window = BrowserState.makeWindow(from: .shared)
+        let before = BrowserState.shared.profiles
+        defer {
+            window.tearDownAll()
+            BrowserState.shared.profiles = before
+        }
+        let home = Profile(name: "Personal", icon: "person")
+        window.profiles = [home]
+        window.currentSpace.profileID = home.id
+
+        var heard: [String] = []
+        let outcome = await BrowserImporter.run(source, profiles: all, of: all, kinds: [.bookmarks, .tabs], into: window) { name, number in
+            heard.append("\(number) \(name)")
+        }
+        guard case .done(let text) = outcome else { return XCTFail("\(outcome)") }
+        XCTAssertTrue(text.contains("2 open tabs"), text)
+        XCTAssertEqual(heard, ["1 Work", "2 School", "3 Work 2"])
+        XCTAssertEqual(window.profiles.map(\.name), ["Personal", "Work", "School", "Work 2"])
+        XCTAssertEqual(Set(window.profiles.map { ObjectIdentifier($0.dataStore) }).count, 4, "each keeps its own sign-ins")
+        XCTAssertTrue(window.currentProfile === home, "the import doesn't move you")
+        XCTAssertTrue(window.currentSpace.tabs.isEmpty)
+        func tabs(_ name: String) -> [[String]] {
+            let id = window.profiles.first { $0.name == name }?.id
+            return window.spaces.filter { $0.profileID == id && $0.name == name }.map { $0.tabs.map(\.title) }
+        }
+        XCTAssertEqual(tabs("Work"), [["Tab 0"]])
+        XCTAssertEqual(tabs("Work 2"), [["Tab 1"]])
+        XCTAssertEqual(tabs("School"), [[]], "one with no tabs still gets a space")
+
+        // Again, without the first: it still goes where it went before, and nothing doubles.
+        _ = await BrowserImporter.run(source, profiles: Array(all.dropFirst()), of: all, kinds: [.bookmarks, .tabs], into: window)
+        XCTAssertEqual(window.profiles.count, 4)
+        XCTAssertEqual(window.spaces.count, 4)
+        XCTAssertEqual(tabs("Work 2"), [["Tab 1"]])
+    }
+
+    @MainActor
+    func testTheKeychainIsAskedOnceForSeveralProfiles() async throws {
+        let source = try fakeChrome(kinds: [.cookies, .passwords])
+        let all = BrowserImporter.profiles(for: source)
+        let window = BrowserState.makeWindow(from: .shared)
+        defer { window.tearDownAll() }
+        let before = window.profiles.count
+        var asked = 0
+        let keys = ChromiumKeyCache { _ in asked += 1; throw ImportProblem.keychainDenied }
+        let outcome = await BrowserImporter.run(source, profiles: all, of: all, kinds: [.cookies, .passwords], into: window, keys: keys)
+        XCTAssertEqual(asked, 1, "and a refusal isn't asked about again")
+        guard case .failed(let text, _) = outcome else { return XCTFail("\(outcome)") }
+        XCTAssertEqual(text.components(separatedBy: "didn’t hand over").count, 2, "said once: \(text)")
+        XCTAssertEqual(window.profiles.count, before, "nothing read, so no empty profiles")
+    }
 }
