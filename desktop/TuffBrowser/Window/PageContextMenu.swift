@@ -662,6 +662,7 @@ final class PageContextMenu {
         case "Open Link in Incognito Window": "eyeglasses"
         case "Open Link in Space": "square.stack"
         case "Copy Clean Link": "sparkles"
+        case "Copy Image Address": "link"
         case "Cut": "scissors"
         case "Substitutions": "quote.opening"
         case "Transformations": "textformat.size"

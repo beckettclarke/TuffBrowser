@@ -100,13 +100,15 @@ final class TuffWebView: WKWebView {
         ExtensionMenus.shared.menuDidClose()
     }
 
-    /// Link URL from the latest WebKit context-menu hit test (`proposedMenu`).
+    /// Link and image URLs from the latest WebKit context-menu hit test (`proposedMenu`).
     private var lastContextLinkURL: URL?
+    private var lastContextImageURL: URL?
 
     /// Tuff's changes to the menu WebKit made for the page: clearer titles, "Save … As…",
     /// extra link actions, and extensions' items. Returns the extensions' items (for `menus.onShown`).
     private func addTuffItems(to menu: NSMenu, element: AnyObject? = nil) -> [(extensionID: String, items: [NSMenuItem])] {
         let linkURL = Self.linkURL(element) ?? lastContextLinkURL ?? tab?.hoveredLink
+        let imageURL = Self.imageURL(element) ?? lastContextImageURL
         // "Open Link" does what clicking the link does, so it is left out.
         menu.items.removeAll { $0.identifier?.rawValue == "WKMenuItemIdentifierOpenLink" }
         addPageItems(to: menu)
@@ -203,6 +205,17 @@ final class TuffWebView: WKWebView {
             saveAs.target = self
             saveAs.representedObject = menu.items[index]
             menu.insertItem(saveAs, at: index + 1)
+        }
+        // WebKit's image menu has Copy Image (the picture itself), not its URL.
+        if let imageURL, !imageURL.absoluteString.isEmpty,
+           let anchor = menu.items.firstIndex(where: { $0.identifier?.rawValue == "WKMenuItemIdentifierCopyImage" })
+               ?? menu.items.firstIndex(where: { $0.title == "Save Image As…" })
+               ?? menu.items.firstIndex(where: { $0.identifier?.rawValue == "WKMenuItemIdentifierDownloadImage" })
+               ?? menu.items.firstIndex(where: { $0.identifier?.rawValue == "WKMenuItemIdentifierOpenImageInNewWindow" }) {
+            let copyAddress = NSMenuItem(title: "Copy Image Address", action: #selector(copyContextImageAddress(_:)), keyEquivalent: "")
+            copyAddress.target = self
+            copyAddress.representedObject = imageURL
+            menu.insertItem(copyAddress, at: anchor + 1)
         }
         guard let tab else { return [] }
         let extensionItems = ExtensionManager.shared.contextMenuItemsByExtension(for: tab)
@@ -335,6 +348,7 @@ final class TuffWebView: WKWebView {
     /// the card back by 100–200 ms. The items keep WebKit's actions, which still work.
     func proposedMenu(_ menu: NSMenu, element: AnyObject?) -> NSMenu? {
         lastContextLinkURL = Self.linkURL(element)
+        lastContextImageURL = Self.imageURL(element)
         guard !AppSettings.shared.behavior.nativeContextMenu, let window, let state = tab?.browser,
               state.window === window else { return menu }
         #if DEBUG
@@ -410,16 +424,11 @@ final class TuffWebView: WKWebView {
     /// The right-clicked image's file extension, from WebKit's hit test: its type if WebKit
     /// knows it, else its address.
     private static func imageFileExtension(_ element: AnyObject?) -> String? {
-        func value(_ object: NSObject?, _ key: String) -> Any? {
-            guard let object, object.responds(to: NSSelectorFromString(key)) else { return nil }
-            return object.value(forKey: key)
-        }
-        let hit = value(element as? NSObject, "hitTestResult") as? NSObject
-        if let mime = value(hit, "imageMIMEType") as? String, let type = UTType(mimeType: mime),
+        if let mime = hitTestValue(element, "imageMIMEType") as? String, let type = UTType(mimeType: mime),
            let ext = type.preferredFilenameExtension {
             return ext == "jpeg" ? "jpg" : ext
         }
-        if let url = value(hit, "absoluteImageURL") as? URL, ["http", "https", "file"].contains(url.scheme ?? ""),
+        if let url = imageURL(element), ["http", "https", "file"].contains(url.scheme ?? ""),
            let type = UTType(filenameExtension: url.pathExtension), type.conforms(to: .image) {
             return url.pathExtension.lowercased()
         }
@@ -444,13 +453,19 @@ final class TuffWebView: WKWebView {
         }
     }
 
+    private static func hitTestValue(_ element: AnyObject?, _ key: String) -> Any? {
+        guard let object = element as? NSObject, object.responds(to: NSSelectorFromString("hitTestResult")),
+              let hit = object.value(forKey: "hitTestResult") as? NSObject,
+              hit.responds(to: NSSelectorFromString(key)) else { return nil }
+        return hit.value(forKey: key)
+    }
+
     private static func linkURL(_ element: AnyObject?) -> URL? {
-        func value(_ object: NSObject?, _ key: String) -> Any? {
-            guard let object, object.responds(to: NSSelectorFromString(key)) else { return nil }
-            return object.value(forKey: key)
-        }
-        let hit = value(element as? NSObject, "hitTestResult") as? NSObject
-        return value(hit, "absoluteLinkURL") as? URL
+        hitTestValue(element, "absoluteLinkURL") as? URL
+    }
+
+    static func imageURL(_ element: AnyObject?) -> URL? {
+        hitTestValue(element, "absoluteImageURL") as? URL
     }
 
     @objc private func openContextLinkInSplit(_ sender: NSMenuItem) {
@@ -496,6 +511,13 @@ final class TuffWebView: WKWebView {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(cleaned.absoluteString, forType: .string)
         tab?.browser?.show(Toast(symbol: "sparkles", text: cleaned == rawURL ? "Copied link" : "Copied clean link"))
+    }
+
+    @objc private func copyContextImageAddress(_ sender: NSMenuItem) {
+        guard let url = sender.representedObject as? URL else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(url.absoluteString, forType: .string)
+        tab?.browser?.show(Toast(symbol: "link", text: "Copied image address"))
     }
 
     /// Runs WebKit's own Download Image / Download Linked File (which handles blob: and data:

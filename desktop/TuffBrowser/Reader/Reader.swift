@@ -153,7 +153,7 @@ extension Reader: WKUIDelegate {
         _ webView: WKWebView, getContextMenuFromProposedMenu menu: NSMenu, forElement element: AnyObject?,
         userInfo: AnyObject?, completionHandler: @escaping (NSMenu?) -> Void
     ) {
-        tidy(menu)
+        tidy(menu, element: element)
         guard !AppSettings.shared.behavior.nativeContextMenu, let state = tab?.browser, state.window === view.window,
               menu.items.contains(where: { !$0.isSeparatorItem && !$0.isHidden }) else {
             completionHandler(menu)
@@ -167,7 +167,7 @@ extension Reader: WKUIDelegate {
     /// Leaves out what doesn't apply to the article (reloading it, opening a link in place,
     /// downloads, which its web view has nowhere to put) and, on the article itself, offers
     /// leaving reader mode, printing and reading aloud.
-    private func tidy(_ menu: NSMenu) {
+    private func tidy(_ menu: NSMenu, element: AnyObject?) {
         let id = { (item: NSMenuItem) in (item.identifier?.rawValue ?? "").replacingOccurrences(of: "WKMenuItemIdentifier", with: "") }
         let onArticle = menu.items.contains { id($0) == "Reload" }
         let dropped: Set<String> = [
@@ -182,6 +182,14 @@ extension Reader: WKUIDelegate {
             case "OpenMediaInNewWindow": item.title = "Open Video in New Tab"
             default: break
             }
+        }
+        if let imageURL = TuffWebView.imageURL(element), !imageURL.absoluteString.isEmpty,
+           let anchor = menu.items.firstIndex(where: { id($0) == "CopyImage" })
+               ?? menu.items.firstIndex(where: { id($0) == "OpenImageInNewWindow" }) {
+            let copyAddress = NSMenuItem(title: "Copy Image Address", action: #selector(copyContextImageAddress(_:)), keyEquivalent: "")
+            copyAddress.target = self
+            copyAddress.representedObject = imageURL
+            menu.insertItem(copyAddress, at: anchor + 1)
         }
         if onArticle {
             let items: [NSMenuItem] = [
@@ -201,6 +209,13 @@ extension Reader: WKUIDelegate {
             if item.isSeparatorItem, previousWasSeparator { menu.removeItem(item) } else { previousWasSeparator = item.isSeparatorItem }
         }
         if menu.items.last?.isSeparatorItem == true { menu.removeItem(at: menu.numberOfItems - 1) }
+    }
+
+    @objc private func copyContextImageAddress(_ sender: NSMenuItem) {
+        guard let url = sender.representedObject as? URL else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(url.absoluteString, forType: .string)
+        tab?.browser?.show(Toast(symbol: "link", text: "Copied image address"))
     }
 }
 

@@ -612,4 +612,63 @@ final class P3Tests: XCTestCase {
         let legacy = try JSONDecoder().decode(BrowserState.FolderSnapshot.self, from: Data(legacyJSON.utf8))
         XCTAssertNil(legacy.icon)
     }
+
+    @MainActor
+    func testCopyImageAddressContextMenu() throws {
+        final class FakeHitTest: NSObject {
+            @objc let absoluteImageURL: URL?
+            init(_ url: URL?) { self.absoluteImageURL = url }
+        }
+        final class FakeElement: NSObject {
+            @objc let hitTestResult: FakeHitTest
+            init(_ url: URL?) { self.hitTestResult = FakeHitTest(url) }
+        }
+
+        let imageURL = try XCTUnwrap(URL(string: "https://images.example/photo.png?w=800"))
+        let element = FakeElement(imageURL)
+        XCTAssertEqual(TuffWebView.imageURL(element), imageURL)
+
+        let webView = TuffWebView(frame: .zero, configuration: WKWebViewConfiguration())
+        let menu = NSMenu()
+        for (title, id) in [
+            ("Open Image in New Window", "WKMenuItemIdentifierOpenImageInNewWindow"),
+            ("Download Image", "WKMenuItemIdentifierDownloadImage"),
+            ("Copy Image", "WKMenuItemIdentifierCopyImage"),
+        ] {
+            let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+            item.identifier = NSUserInterfaceItemIdentifier(id)
+            menu.addItem(item)
+        }
+
+        _ = webView.proposedMenu(menu, element: element)
+        let event = try XCTUnwrap(NSEvent.mouseEvent(
+            with: .rightMouseDown, location: .zero, modifierFlags: [], timestamp: 0,
+            windowNumber: 0, context: nil, eventNumber: 0, clickCount: 1, pressure: 1
+        ))
+        webView.willOpenMenu(menu, with: event)
+        menu.update()
+
+        let titles = menu.items.map(\.title)
+        XCTAssertEqual(titles, [
+            "Open Image in New Tab",
+            "Download Image",
+            "Save Image As…",
+            "Copy Image",
+            "Copy Image Address",
+        ])
+
+        let copyAddress = try XCTUnwrap(menu.items.first { $0.title == "Copy Image Address" })
+        XCTAssertTrue(copyAddress.isEnabled)
+        XCTAssertEqual(copyAddress.representedObject as? URL, imageURL)
+        XCTAssertEqual(PageContextMenu.symbol(for: copyAddress), "link")
+
+        // A menu with no image items doesn't get Copy Image Address, even if hit test was empty.
+        let pageMenu = NSMenu()
+        let reload = NSMenuItem(title: "Reload", action: nil, keyEquivalent: "")
+        reload.identifier = NSUserInterfaceItemIdentifier("WKMenuItemIdentifierReload")
+        pageMenu.addItem(reload)
+        _ = webView.proposedMenu(pageMenu, element: FakeElement(nil))
+        webView.willOpenMenu(pageMenu, with: event)
+        XCTAssertFalse(pageMenu.items.contains { $0.title == "Copy Image Address" })
+    }
 }
