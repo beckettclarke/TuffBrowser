@@ -2,6 +2,7 @@ import AppKit
 
 /// Tuff's application: keys an extension sent to a page through `chrome.debugger` that the page
 /// didn't handle come back here from WebKit, and must not reach Tuff's menus (see `ExtensionDebugger`).
+@objc(TuffApplication)
 final class TuffApplication: NSApplication {
     override func sendEvent(_ event: NSEvent) {
         if ExtensionDebugger.swallowsReturnedKey(event) { return }

@@ -2022,7 +2022,7 @@ final class DebuggerBackgroundTabTests: XCTestCase {
         _ = try await cdp("Input.dispatchKeyEvent", ["type": "keyUp", "key": "a", "code": "KeyA", "modifiers": 4], tabID: tabID, extID: extID)
         _ = try await cdp("Input.insertText", ["text": "done"], tabID: tabID, extID: extID)
         let replacedValue = try await eval("document.getElementById('inp').value", tabID: tabID, extID: extID) as? String
-        XCTAssertEqual(replacedValue, "done")
+        XCTAssertEqual(replacedValue, "done", "NSApp=\(type(of: NSApp)) active=\(NSApp.isActive)")
 
         // Trusted drag & drop onto #drop (CSS 320, 50).
         let dragData: [String: Any] = ["items": [["mimeType": "text/plain", "data": "payload"]], "dragOperationsMask": 1]
