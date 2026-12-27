@@ -89,6 +89,9 @@ final class ExtensionDebugger {
     /// handle back to the app (`NSApp.sendEvent`); those are kept from Tuff's menus and noted here.
     private static var pendingKeys: [NSEvent] = []
     private static var unhandledKeys: [NSEvent] = []
+    #if DEBUG
+    static var lastKeyDebug = ""
+    #endif
     /// The latest mouse-downs Tuff made, to tell its own clicks from the user's.
     private static var recentMouseDowns: [NSEvent] = []
     private static var eventNumber = 1
@@ -663,6 +666,9 @@ final class ExtensionDebugger {
             Self.pendingKeys.removeAll { $0 === event }
             let unhandled = Self.unhandledKeys.contains { $0 === event }
             Self.unhandledKeys.removeAll { $0 === event }
+            #if DEBUG
+            Self.lastKeyDebug = "unhandled=\(unhandled) commands=\(commands)"
+            #endif
             // Chrome runs a key's editing commands (⌘A's selectAll on a Mac) unless the page
             // handled the key itself.
             guard unhandled, !commands.isEmpty else { return done() }
