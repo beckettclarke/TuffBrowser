@@ -13,7 +13,9 @@ import WebKit
 ///
 /// Two parts, neither specific to an extension:
 /// - Pages of an extension are exempt from third-party cookie blocking (WebKit's own per-page switch
-///   for this), and their embedded sites aren't bound by the extension's CSP baseline.
+///   for this), and their embedded sites aren't bound by the extension's CSP baseline. The switch does
+///   nothing for a service worker, so its requests to paired sites are made by a hidden page
+///   (`fetchInPage` in `ExtensionCompat`'s shim).
 /// - Sites an extension names in `externally_connectable` (the sites that are paired with it, and
 ///   may message it) have their `SameSite=Lax`/`Strict` cookies kept as `SameSite=None`, which is
 ///   what lets WebKit send them from an extension page. That loosens CSRF protection for those

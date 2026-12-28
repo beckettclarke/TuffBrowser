@@ -39,7 +39,8 @@ enum ExtensionCompat {
     private static let markerName = "__tuff_compat.level"
     private static let level = "7"
 
-    /// The hidden page that opens WebSockets for an extension's service worker (see the shim).
+    /// The hidden page that opens WebSockets for an extension's service worker, and makes its requests that need
+    /// a website's cookies (see the shim).
     static let socketRelayPage = "__tuff_socket.html"
     /// The hidden page Tuff scripts to push native-API events into an extension (see ExtensionEventPush).
     static let eventRelayPage = "__tuff_events.html"
@@ -47,10 +48,12 @@ enum ExtensionCompat {
     private static let socketRelayHTML = "<!doctype html><meta charset=\"utf-8\"><title>Tuff socket relay</title><script src=\"/__tuff_socket.js\"></script>\n"
     private static let socketRelayScript = """
     // Added by Tuff: opens WebSockets on behalf of this extension's background service worker,
-    // which WebKit freezes if it opens one itself. See the WebSocket stand-in in __tuff_compat.js.
+    // which WebKit freezes if it opens one itself, and makes the worker's requests that need a
+    // website's cookies, which WebKit never gives a worker. See the stand-ins in __tuff_compat.js.
     (() => {
       const channel = new BroadcastChannel('__tuff_socket_relay');
       const sockets = new Map();
+      const requests = new Map();
       let current = null;
       const post = (message) => channel.postMessage(message);
       channel.onmessage = (event) => {
@@ -61,6 +64,9 @@ enum ExtensionCompat {
             // A new worker instance: the old one (and its sockets) is gone.
             for (const [key, socket] of sockets) {
               if (!key.startsWith(m.session + ':')) { try { socket.close(); } catch (e) {} sockets.delete(key); }
+            }
+            for (const [key, controller] of requests) {
+              if (!key.startsWith(m.session + ':')) { controller.abort(); requests.delete(key); }
             }
             current = m.session;
           }
@@ -90,6 +96,32 @@ enum ExtensionCompat {
         } else if (m.op === 'close') {
           const socket = sockets.get(key);
           if (socket) { try { m.code === undefined ? socket.close() : socket.close(m.code, m.reason); } catch (e) { socket.close(); } }
+        } else if (m.op === 'fetch') {
+          const controller = new AbortController();
+          requests.set(key, controller);
+          (async () => {
+            try {
+              const response = await fetch(m.url, Object.assign({ signal: controller.signal }, m.init));
+              const { url, type, redirected, status, statusText } = response;
+              const body = response.body;
+              reply({ op: 'response', hasBody: !!body, response: { url, type, redirected, status, statusText, headers: [...response.headers] } });
+              if (body) {
+                const reader = body.getReader();
+                for (;;) {
+                  const { done, value } = await reader.read();
+                  if (done) break;
+                  reply({ op: 'chunk', data: value });
+                }
+              }
+              reply({ op: 'end' });
+            } catch (e) {
+              reply({ op: 'failed', message: String((e && e.message) || e) });
+            }
+            requests.delete(key);
+          })();
+        } else if (m.op === 'abort') {
+          const controller = requests.get(key);
+          if (controller) controller.abort();
         }
       };
       post({ op: 'ready' });
@@ -5626,6 +5658,112 @@ enum ExtensionCompat {
           }
         });
         add(scope, 'WebSocket', WebSocket);
+
+        // WebKit treats every website as a third party to an extension, and its exemption from
+        // third-party cookie blocking is for pages only: a worker's `credentials: 'include'` request
+        // never carries a cookie. Claude's worker asks claude.ai whether you're signed in, was always
+        // told no, and signed itself out each time it started. Requests to the sites an extension is
+        // paired with (`externally_connectable`, whose cookies ExtensionCookieAccess lets its pages
+        // send) are made by the same hidden page instead.
+        const paired = [];
+        try {
+          for (const pattern of scope.chrome.runtime.getManifest().externally_connectable.matches || []) {
+            const scheme = pattern.split('://')[0], host = (pattern.split('://')[1] || '').split('/')[0].split(':')[0].toLowerCase();
+            const name = host.startsWith('*.') ? host.slice(2) : host;
+            if (['*', 'https'].includes(scheme) && name.includes('.') && !name.includes('*')) paired.push({ name, below: name !== host });
+          }
+        } catch (e) {}
+        const needsCookies = (input, init) => {
+          const isRequest = typeof Request === 'function' && input instanceof Request;
+          const option = (name) => init && init[name] !== undefined ? init[name] : isRequest ? input[name] : undefined;
+          if (option('credentials') !== 'include' || !['cors', undefined].includes(option('mode'))) return false;
+          const { protocol, hostname } = new URL(isRequest ? input.url : String(input), scope.location.href);
+          return protocol === 'https:' && paired.some(({ name, below }) => hostname === name || (below && hostname.endsWith('.' + name)));
+        };
+        const requests = new Map();
+        const settle = (id) => {
+          const request = requests.get(id);
+          requests.delete(id);
+          if (request) request.done();
+          return request;
+        };
+        const fail = (id, reason) => {
+          const request = settle(id);
+          if (!request) return;
+          request.reject(reason);
+          if (request.body) { try { request.body.error(reason); } catch (e) {} }
+        };
+        // A response can't be made with an address, or with status 0 (`redirect: 'manual'`), so those are put on it.
+        const describe = (response, info) => {
+          const values = { url: info.url, type: info.type, redirected: info.redirected, status: info.status, ok: info.status >= 200 && info.status < 300 };
+          values.clone = () => describe(Response.prototype.clone.call(response), info);
+          for (const name of Object.keys(values)) Object.defineProperty(response, name, { value: values[name], configurable: true });
+          return response;
+        };
+        const respond = (id, m) => {
+          const request = requests.get(id), info = m.response;
+          const makeable = info.status >= 200 && info.status <= 599;
+          let body = null;
+          if (m.hasBody && makeable && ![204, 205, 304].includes(info.status)) {
+            body = new ReadableStream({
+              start(controller) { request.body = controller; },
+              cancel() { if (settle(id)) channel.postMessage({ op: 'abort', session, id }); },
+            });
+          }
+          request.resolve(describe(new Response(body, { status: makeable ? info.status : 200, statusText: info.statusText, headers: info.headers }), info));
+        };
+        channel.addEventListener('message', (event) => {
+          const m = event.data;
+          if (!m) return;
+          if (m.op === 'ready' && !m.session) {
+            // The page has started again, without the requests it was making.
+            for (const id of [...requests.keys()]) fail(id, new TypeError('Load failed'));
+          }
+          if (m.session !== session || !requests.has(m.id)) return;
+          if (m.op === 'response') {
+            try { respond(m.id, m); } catch (e) { fail(m.id, new TypeError(String((e && e.message) || e))); }
+          } else if (m.op === 'chunk') {
+            const { body } = requests.get(m.id);
+            if (body) body.enqueue(m.data);
+          } else if (m.op === 'end') {
+            const { body } = settle(m.id);
+            if (body) body.close();
+          } else if (m.op === 'failed') {
+            fail(m.id, new TypeError(m.message));
+          }
+        });
+        const ownFetch = scope.fetch;
+        const fetchInPage = async (input, init) => {
+          const request = new Request(input, init);
+          const signal = (init && init.signal) || request.signal;
+          signal.throwIfAborted();
+          const data = ['GET', 'HEAD'].includes(request.method) ? null : await request.arrayBuffer();
+          const options = { method: request.method, headers: [...request.headers], credentials: 'include', cache: request.cache, redirect: request.redirect,
+            referrerPolicy: request.referrerPolicy, integrity: request.integrity };
+          if (data && data.byteLength) options.body = data;
+          const ready = await new Promise((resolve, reject) => {
+            const timer = setTimeout(() => resolve(false), 4000);
+            const stop = () => { clearTimeout(timer); reject(signal.reason); };
+            signal.addEventListener('abort', stop, { once: true });
+            whenRelayReady().then(() => { clearTimeout(timer); signal.removeEventListener('abort', stop); resolve(true); });
+          });
+          signal.throwIfAborted();
+          if (!ready) return ownFetch.call(scope, request.url, { ...options, signal });
+          return new Promise((resolve, reject) => {
+            const id = nextId++;
+            const stop = () => { channel.postMessage({ op: 'abort', session, id }); fail(id, signal.reason); };
+            signal.addEventListener('abort', stop, { once: true });
+            requests.set(id, { resolve, reject, body: null, done: () => signal.removeEventListener('abort', stop) });
+            channel.postMessage({ op: 'fetch', session, id, url: request.url, init: options });
+          });
+        };
+        if (paired.length) {
+          add(scope, 'fetch', function fetch(input, init) {
+            let relayed = false;
+            try { relayed = needsCookies(input, init); } catch (e) {}
+            return relayed ? fetchInPage(input, init) : ownFetch.call(scope, input, init);
+          });
+        }
       }
       if (privileged && typeof ServiceWorkerGlobalScope !== 'undefined' && scope instanceof ServiceWorkerGlobalScope) {
     \(ExtensionShimHost.workerScript)

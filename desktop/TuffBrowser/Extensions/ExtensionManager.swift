@@ -1373,13 +1373,16 @@ final class ExtensionManager: ExtensionPackages {
 }
 
 extension ExtensionManager {
-    /// Starts (once) the hidden page an extension's service worker uses to open WebSockets and reach devices.
+    /// Starts (once) the hidden page an extension's service worker uses to open WebSockets, reach devices and
+    /// make the requests that need a website's cookies.
     func startSocketRelay(for context: WKWebExtensionContext) {
         let id = context.uniqueIdentifier
         guard socketRelays[id] == nil, contexts[id] === context else { return }
         let url = context.baseURL.appendingPathComponent(ExtensionCompat.socketRelayPage)
         trace("socket relay starting for \(context.webExtension.displayName ?? id)")
-        socketRelays[id] = SocketRelay(configuration: context.webViewConfiguration, url: url)
+        let configuration = context.webViewConfiguration
+        configuration.map(ExtensionCookieAccess.prepareExtensionPages)
+        socketRelays[id] = SocketRelay(configuration: configuration, url: url)
     }
 }
 

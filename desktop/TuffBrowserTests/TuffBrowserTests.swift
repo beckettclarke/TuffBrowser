@@ -2756,6 +2756,87 @@ final class ExtensionCookieAccessTests: XCTestCase {
         XCTAssertTrue(BackupItem.extensions.paths.contains(ExtensionCookieAccess.fileName))
     }
 
+    /// WebKit never gives a service worker a website's cookies, so its requests for them to a paired site go to the
+    /// relay page. Here the test's page stands in for that one, and says what reached it.
+    @MainActor
+    func testWorkerRequestsThatNeedCookiesGoThroughThePage() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("worker-cookies-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try #"{"manifest_version":3,"name":"Cookies","version":"1.0","background":{"service_worker":"worker.js"},"externally_connectable":{"matches":["https://*.paired.invalid/*"]}}"#
+            .write(to: folder.appendingPathComponent("manifest.json"), atomically: true, encoding: .utf8)
+        try "<!doctype html><title>Page</title>".write(to: folder.appendingPathComponent("page.html"), atomically: true, encoding: .utf8)
+        try """
+        const include = { credentials: 'include' }, site = 'https://a.paired.invalid';
+        const attempt = async (input, init) => { try { return await fetch(input, init); } catch (e) { return e.name; } };
+        const work = (async () => {
+          const posted = await attempt(new Request(site + '/post', { method: 'POST', body: 'hello', headers: { 'X-Test': 'yes' }, ...include }));
+          const copy = posted.clone();
+          const moved = await attempt(site + '/moved', { ...include, redirect: 'manual' });
+          return [
+            posted.status, posted.ok, posted.url, await posted.text(), copy.url, await copy.text(),
+            moved.status, moved.type, moved.ok,
+            await attempt(site + '/broken', include),
+            await attempt(site + '/slow', { ...include, signal: AbortSignal.timeout(200) }),
+            await attempt(site + '/without'),
+            await attempt('https://other.invalid/', include),
+            await attempt('https://notpaired.invalid/', include),
+          ].join('|');
+        })();
+        const results = new BroadcastChannel('results');
+        const tell = async () => results.postMessage(await work);
+        results.onmessage = tell;
+        tell();
+        """.write(to: folder.appendingPathComponent("worker.js"), atomically: true, encoding: .utf8)
+        ExtensionCompat.patch(extensionAt: folder)
+        ExtensionCompat.refresh(extensionAt: folder)
+
+        let configuration = WKWebExtensionController.Configuration.nonPersistent()
+        let store = WKWebsiteDataStore.nonPersistent()
+        configuration.defaultWebsiteDataStore = store
+        configuration.webViewConfiguration.websiteDataStore = store
+        let controller = WKWebExtensionController(configuration: configuration)
+        let context = WKWebExtensionContext(for: try await WKWebExtension(resourceBaseURL: folder))
+        try controller.load(context)
+        defer { try? controller.unload(context) }
+        let view = WKWebView(frame: .zero, configuration: ExtensionManager.extensionPageConfiguration(try XCTUnwrap(context.webViewConfiguration)))
+        let loaded = expectation(description: "page loaded")
+        let waiter = PageWaiter(loaded)
+        view.navigationDelegate = waiter
+        view.load(URLRequest(url: context.baseURL.appendingPathComponent("page.html")))
+        await fulfillment(of: [loaded], timeout: 5)
+        _ = try await view.evaluateJavaScript("""
+        window.seen = [];
+        const relay = new BroadcastChannel('__tuff_socket_relay');
+        relay.onmessage = ({ data: m }) => {
+          const reply = (fields) => relay.postMessage({ session: m.session, id: m.id, ...fields });
+          if (m.op === 'ping') return relay.postMessage({ op: 'ready', session: m.session });
+          if (m.op === 'abort') return seen.push('abort');
+          if (m.op !== 'fetch') return;
+          const path = new URL(m.url).pathname, info = { url: m.url, type: 'basic', redirected: false, status: 201, statusText: '', headers: [] };
+          seen.push([m.init.method, path, m.init.credentials, m.init.redirect, new Headers(m.init.headers).get('x-test'), m.init.body ? new TextDecoder().decode(m.init.body) : ''].join(' '));
+          if (path === '/broken') return reply({ op: 'failed', message: 'no' });
+          if (path === '/slow') return;
+          if (path === '/moved') { reply({ op: 'response', hasBody: false, response: { ...info, type: 'opaqueredirect', status: 0 } }); return reply({ op: 'end' }); }
+          reply({ op: 'response', hasBody: true, response: info });
+          for (const part of ['wor', 'ked']) reply({ op: 'chunk', data: new TextEncoder().encode(part) });
+          reply({ op: 'end' });
+        };
+        window.results = new BroadcastChannel('results');
+        window.answer = new Promise((done) => { results.onmessage = (e) => done(e.data); });
+        true;
+        """)
+        try await context.loadBackgroundContent()
+        let answer = try await view.callAsyncJavaScript("""
+        results.postMessage('?');
+        return await Promise.race([answer, new Promise((r) => setTimeout(() => r('nothing'), 8000))]);
+        """, contentWorld: .page) as? String
+        XCTAssertEqual(answer, "201|true|https://a.paired.invalid/post|worked|https://a.paired.invalid/post|worked|0|opaqueredirect|false"
+            + "|TypeError|TimeoutError|TypeError|TypeError|TypeError")
+        let seen = try await view.evaluateJavaScript("seen") as? [String]
+        XCTAssertEqual(seen, ["POST /post include follow yes hello", "GET /moved include manual  ", "GET /broken include follow  ", "GET /slow include follow  ", "abort"])
+    }
+
     func testSameSitePolicyClassificationIgnoresNone() {
         XCTAssertTrue(ExtensionCookieAccess.isRestrictiveSameSite(.sameSiteLax))
         XCTAssertTrue(ExtensionCookieAccess.isRestrictiveSameSite(.sameSiteStrict))
