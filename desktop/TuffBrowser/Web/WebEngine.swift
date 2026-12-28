@@ -26,6 +26,19 @@ final class TuffWebView: WKWebView {
         return contextFormatRequested.flatMap { Date().timeIntervalSince($0.at) < 10 ? $0.format : nil }
     }
 
+    /// While an extension's `rawKeyDown` is being handled: the page gets the key, but it types nothing.
+    var ignoresTypedText = false
+
+    /// WebKit's own method (`NSTextInputClient`), which it hands a key's text to.
+    @objc(insertText:replacementRange:)
+    func typeText(_ string: Any, replacementRange: NSRange) {
+        guard !ignoresTypedText else { return }
+        let selector = #selector(typeText(_:replacementRange:))
+        guard let method = class_getMethodImplementation(WKWebView.self, selector), WKWebView.instancesRespond(to: selector) else { return }
+        typealias Insert = @convention(c) (AnyObject, Selector, Any, NSRange) -> Void
+        unsafeBitCast(method, to: Insert.self)(self, selector, string, replacementRange)
+    }
+
     /// While Tuff's PDF viewer covers the page, the keyboard belongs to it, not to the empty
     /// placeholder page underneath (WebKit takes focus on its own when a page comes back from
     /// the back / forward cache).

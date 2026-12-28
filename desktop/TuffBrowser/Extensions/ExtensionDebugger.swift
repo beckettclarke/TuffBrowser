@@ -48,6 +48,8 @@ final class ExtensionDebugger {
         var pageEvents = false
         var network: NetworkObserver?
         var interceptDrags = false
+        /// Enter was pressed with `rawKeyDown`, which did what Enter does: the `char` that follows is the same press.
+        var enterIsDown = false
         /// Whether `Target.setDiscoverTargets` is enabled.
         var discoverTargets = false
         /// Active `Fetch.enable` script message handler for this session.
@@ -625,7 +627,7 @@ final class ExtensionDebugger {
         let key = params["key"] as? String ?? ""
         let text = (params["text"] as? String).flatMap { $0.isEmpty ? nil : $0 }
         if type == "char" {
-            guard let text else { return done() }
+            guard let text, !(session.enterIsDown && ["\r", "\n"].contains(text)) else { return done() }
             return Self.editCommand(webView, "InsertText", text, done)
         }
         let code = (params["code"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? CDPKeys.code(forKey: key)
@@ -652,15 +654,20 @@ final class ExtensionDebugger {
             isARepeat: params["autoRepeat"] as? Bool ?? false, keyCode: keyCode
         ) else { throw Failure.invalid("key: no key event could be made") }
 
+        if key == "Enter" { session.enterIsDown = type == "rawKeyDown" }
         if type == "keyUp" {
             webView.keyUp(with: event)
             return Self.afterEvents(webView, keys: true, done)
         }
         let commands = params["commands"] as? [String] ?? []
+        // As in Chrome, a `rawKeyDown` without text is the key alone: any text comes in a `char` of its own.
+        let typesNothing = type == "rawKeyDown" && text == nil && key.count == 1
         let sendKey = {
             Self.pendingKeys.append(event)
+            if typesNothing { (webView as? TuffWebView)?.ignoresTypedText = true }
             webView.keyDown(with: event)
             Self.afterEvents(webView, keys: true) {
+                if typesNothing { (webView as? TuffWebView)?.ignoresTypedText = false }
                 Self.pendingKeys.removeAll { $0 === event }
                 let unhandled = Self.unhandledKeys.contains { $0 === event }
                 Self.unhandledKeys.removeAll { $0 === event }
