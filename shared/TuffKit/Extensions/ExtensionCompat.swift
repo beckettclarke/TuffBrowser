@@ -4810,8 +4810,9 @@ enum ExtensionCompat {
                 const ours = (await call('declarativeNetRequest', 'pageRedirects', { dynamic })) || [];
                 if (ours.length) given = true;
                 if (!dynamic) ours.push(...((await call('declarativeNetRequest', 'tabRules', {})) || []));
-                const ids = filter && filter.ruleIds;
-                return list.concat(Array.isArray(ids) ? ours.filter((rule) => ids.includes(rule.id)) : ours);
+                // WebKit gives every rule, whichever were asked for.
+                const all = list.concat(ours), ids = filter && filter.ruleIds;
+                return Array.isArray(ids) ? all.filter((rule) => ids.includes(rule.id)) : all;
               }));
             }
             const enabledRulesets = async () => {

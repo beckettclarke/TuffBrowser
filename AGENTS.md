@@ -87,7 +87,8 @@ Before committing or opening a pull request, read [`CONTRIBUTING.md`](CONTRIBUTI
   - Requests can't be blocked or changed by an extension's code (`webRequestBlocking`), only by `declarativeNetRequest`; the install card says so.
     Rules that send a page elsewhere by an expression WebKit refuses are Tuff's (`ExtensionPageRedirects`, `extension-redirects.json`; desktop too).
     So are a session's block / allow rules with a `regexFilter` that WebKit refuses (`a|b`) or misapplies: it ignores `tabIds`, `excludedTabIds` and, beside a
-    `regexFilter`, `requestDomains` (`ExtensionTabRules`: content rule lists for just those tabs). Claude checks that its own are in before every click.
+    `regexFilter`, `requestDomains` (`ExtensionTabRules`: content rule lists for just those tabs). Claude checks that its own are in before every click:
+    `getSessionRules` has to give just the `ruleIds` asked for, which WebKit ignores too.
   - Settings extensions may change, and their proxy, are in `Extensions/ExtensionSettings.swift` (`extension-settings.json`). Proxy scripts and Firefox's
     `proxy.onRequest` go through a relay on 127.0.0.1 (`ExtensionProxyRelay`, shared), whose port iOS takes away in the background (`checkListening`).
     Only web pages use the proxy: Tuff's own requests (icons, resumed downloads) don't.

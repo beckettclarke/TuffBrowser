@@ -1,3 +1,4 @@
+import JavaScriptCore
 import WebKit
 import XCTest
 @testable import Tuff
@@ -77,6 +78,30 @@ final class ExtensionTabRulesTests: XCTestCase {
         """, arguments: ["all": expected.map(\.0)], contentWorld: .page) as? [Bool]
         for ((address, blocked), result) in zip(expected, try XCTUnwrap(answer)) { XCTAssertEqual(result, blocked, address) }
         XCTAssertEqual(Set(server.asked), Set(expected.filter { !$0.1 }.map(\.0)))
+    }
+
+    /// WebKit answers with all of an extension's rules, whichever were asked for. Claude counts the ones it asked for before every click.
+    func testOnlyTheRulesAskedFor() throws {
+        let js = try XCTUnwrap(JSContext())
+        js.evaluateScript("""
+        var globalThis = this, location = { protocol: 'webkit-extension:', href: 'webkit-extension://ext/bg.html' }, answers = {}, failure;
+        const native = async () => [{ id: 1 }, { id: 100 }];
+        var chrome = {
+          runtime: { id: 'ext', getManifest: () => ({ permissions: ['declarativeNetRequest'] }), getURL: p => 'webkit-extension://ext/' + p },
+          declarativeNetRequest: { getSessionRules: native, getDynamicRules: native, updateSessionRules: async () => {}, updateDynamicRules: async () => {} },
+          tabs: { create: async ({ url }) => { throw Error('__tuff_api__:' + JSON.stringify({ value: url.includes('tabRules') ? [{ id: 1000 }, { id: 1001 }] : [] })); } },
+        };
+        var browser = chrome;
+        """)
+        js.evaluateScript(ExtensionCompat.shim)
+        js.evaluateScript("""
+        (async () => {
+          const ids = async (kind, filter) => (await chrome.declarativeNetRequest['get' + kind + 'Rules'](filter)).map(rule => rule.id).join();
+          answers = { all: await ids('Session'), some: await ids('Session', { ruleIds: [1000, 1001] }), native: await ids('Session', { ruleIds: [100, 1001] }), dynamic: await ids('Dynamic', { ruleIds: [1] }) };
+        })().catch(e => { failure = String(e); });
+        """)
+        XCTAssertTrue(js.evaluateScript("failure === undefined")!.toBool(), js.evaluateScript("failure")!.toString())
+        XCTAssertEqual(js.evaluateScript("answers")!.toDictionary() as? [String: String], ["all": "1,100,1000,1001", "some": "1000,1001", "native": "100,1001", "dynamic": "1"])
     }
 
     private final class Pictures: NSObject, WKURLSchemeHandler {
