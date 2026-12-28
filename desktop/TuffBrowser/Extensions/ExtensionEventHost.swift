@@ -49,6 +49,9 @@ enum ExtensionEventHost {
         return panel.extensionID == extensionID && panel.webView === webView
     }
     static func page(at index: Any?) throws -> ExtensionTargetPage { ExtensionTargetPage(try ExtensionFind.tab(index)) }
+    static var webPages: [ExtensionTargetPage] {
+        BrowserState.shared.allTabs.filter { index(of: $0) != nil && $0.webView != nil && $0.hostExtension == nil }.map { ExtensionTargetPage($0) }
+    }
 
     static var bookmarksProfileID: UUID? { BrowserState.shared.bookmarksProfileID }
     static let notificationSettingsName = "System Settings › Notifications"

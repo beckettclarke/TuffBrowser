@@ -483,6 +483,7 @@ final class Tab: NSObject, Identifiable {
         siteMuted = !SiteSettings.shared.soundAllowed(for: url, incognito: browser?.isPrivate ?? false)
         if isMuted || siteMuted { Self.applyMute(true, to: view) }
         webView = view
+        if hostExtension == nil, browser === BrowserState.shared, browser?.isPrivate == false { ExtensionTabRules.shared.webViewMade(view, for: self) }
         observe(view)
         isAwake = true
         watchFirstPaint(view)

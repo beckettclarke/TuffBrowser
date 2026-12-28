@@ -35,6 +35,13 @@ enum ExtensionEventHost {
         }
     }
 
+    static var webPages: [ExtensionTargetPage] {
+        MainActor.assumeIsolated {
+            ExtensionManager.shared.window.tabs.filter { !$0.isPrivate && $0.loadedWebView != nil && $0.hostExtension == nil }
+                .map { ExtensionTargetPage(webView: $0.loadedWebView, addresses: [], tab: $0.extensionTab) }
+        }
+    }
+
     static var bookmarksProfileID: UUID? { MainActor.assumeIsolated { ExtensionManager.shared.browser?.shownProfileID } }
     static let notificationSettingsName = "Settings › Notifications › Tuff"
     static func answered(_ response: UNNotificationResponse) -> Bool { false }

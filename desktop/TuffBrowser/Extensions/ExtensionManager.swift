@@ -480,6 +480,7 @@ final class ExtensionManager: ExtensionPackages {
         ExtensionEventPush.shared.extensionUnloaded(id)
         ExtensionContentScripts.shared.extensionUnloaded(id)
         ExtensionPageRedirects.shared.extensionUnloaded(id)
+        ExtensionTabRules.shared.extensionUnloaded(id)
         ExtensionExternalMessaging.shared.extensionUnloaded(id)
         if !restarting { ExtensionCookieAccess.shared.extensionUnloaded(id) }
         ExtensionCapture.shared.extensionUnloaded(id)

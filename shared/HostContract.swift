@@ -170,6 +170,8 @@ enum ExtensionEventHost {
     static func isSidePanel(_ webView: WKWebView, of extensionID: String) -> Bool { false }
     /// The tab at one of those places, or the showing one for none.
     static func page(at index: Any?) throws -> ExtensionTargetPage { ExtensionTargetPage(addresses: []) }
+    /// The tabs extensions are told of that have a website in them, not an extension's own page.
+    static var webPages: [ExtensionTargetPage] { [] }
     /// Whose bookmarks and reading list extensions see.
     static var bookmarksProfileID: UUID? { nil }
     static let notificationSettingsName = "Settings"

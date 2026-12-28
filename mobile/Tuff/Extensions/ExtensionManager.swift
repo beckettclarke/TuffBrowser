@@ -292,6 +292,7 @@ extension ExtensionManager {
         ExtensionContentScripts.shared.extensionUnloaded(id)
         ExtensionExternalMessaging.shared.extensionUnloaded(id)
         ExtensionPageRedirects.shared.extensionUnloaded(id)
+        ExtensionTabRules.shared.extensionUnloaded(id)
         ExtensionProxyRelay.shared.extensionUnloaded(id)
         ExtensionPasswordRequests.shared.extensionUnloaded(id)
         ExtensionDebugger.shared.extensionUnloaded(id)

@@ -119,6 +119,7 @@ final class WebTab: Identifiable {
         hostExtension = host
         let own = host?.webViewConfiguration.map { ExtensionManager.extensionPageConfiguration($0) }
         let view = makeWebView(configuration: own ?? WebEngine.makeConfiguration(store: browser?.dataStore(for: self) ?? .default()))
+        if host == nil, !isPrivate { ExtensionTabRules.shared.webViewMade(view, for: extensionTab) }
         if host == nil, let page, ExtensionManager.isExtensionPage(page) {
             awaitsExtension = true
             if ExtensionManager.shared.record(page.host())?.enabled != true {

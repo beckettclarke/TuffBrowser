@@ -447,6 +447,16 @@ class ExtensionAPISupport {
             finish(nil)
         case ("declarativeNetRequest", "pageRedirects"):
             finish(ExtensionPageRedirects.shared.list(extensionID: context.uniqueIdentifier, dynamic: args["dynamic"] as? Bool ?? false))
+        // Rules for some tabs, and others WebKit gets wrong (ExtensionTabRules)
+        case ("declarativeNetRequest", "updateTabRules"):
+            guard context.currentPermissions.contains(.declarativeNetRequest) || context.currentPermissions.contains(.declarativeNetRequestWithHostAccess) else {
+                throw APIError("This extension does not have the declarativeNetRequest permission.")
+            }
+            ExtensionTabRules.shared.update(extensionID: context.uniqueIdentifier, remove: args["remove"] as? [Int] ?? [], add: args["add"] as? [[String: Any]] ?? []) { error in
+                if let error { fail(error) } else { finish(nil) }
+            }
+        case ("declarativeNetRequest", "tabRules"):
+            finish(ExtensionTabRules.shared.list(extensionID: context.uniqueIdentifier))
 
         // Messages between extensions, and from pages an extension names
         case ("__external", "reply"):

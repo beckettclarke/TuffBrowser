@@ -4768,17 +4768,40 @@ enum ExtensionCompat {
                 const found = await Promise.all(ids.map((id) => indexOf(id).catch(() => undefined)));
                 return found.filter((index) => typeof index === 'number');
               };
+              // A session's rules to block or allow that WebKit would refuse, or apply in every tab or on every site,
+              // are Tuff's too (ExtensionTabRules).
+              const keys = known.slice(0, 8).filter((key) => key !== 'requestMethods').concat('excludedResourceTypes');
+              const isForTabs = async (rule) => {
+                const c = rule && rule.condition, a = rule && rule.action;
+                if (dynamic || !c || !a || (a.type !== 'block' && a.type !== 'allow') || typeof c.regexFilter !== 'string') return false;
+                // With no tab at all, who asks makes no difference to what Tuff does with it.
+                const noTab = Array.isArray(c.tabIds) && c.tabIds.every((id) => id === -1);
+                const all = noTab ? keys.concat('initiatorDomains', 'excludedInitiatorDomains') : keys;
+                if (!Object.keys(c).every((key) => all.includes(key)) || (a.type === 'allow' && c.excludedRequestDomains)) return false;
+                if (c.tabIds || c.excludedTabIds || c.requestDomains) return true;
+                try { return !(await dnr.isRegexSupported({ regex: c.regexFilter })).isSupported; } catch (e) { return false; }
+              };
               // Dynamic ones may be there from before.
               let given = dynamic;
               const wrappedUpdate = api(async (options) => {
                 const o = options || {}, rules = Array.isArray(o.addRules) ? o.addRules : [], remove = o.removeRuleIds || [];
-                const ours = rules.filter(isOurs), others = rules.filter((rule) => !isOurs(rule));
+                const ours = rules.filter(isOurs), others = [], forTabs = [];
+                for (const rule of rules) if (!isOurs(rule)) (await isForTabs(rule) ? forTabs : others).push(rule);
+                // Often many rules for the same tabs.
+                const seen = new Map();
+                const placesOnce = (ids) => {
+                  const key = JSON.stringify(ids);
+                  if (!seen.has(key)) seen.set(key, places(ids));
+                  return seen.get(key);
+                };
+                const placed = (list) => Promise.all(list.map(async (rule) =>
+                  ({ rule, tabs: await placesOnce(rule.condition.tabIds), excludedTabs: await placesOnce(rule.condition.excludedTabIds) })));
                 if (ours.length || (given && remove.length)) {
                   given = true;
-                  await call('declarativeNetRequest', 'updatePageRedirects', { dynamic, remove, add: await Promise.all(ours.map(async (rule) =>
-                    ({ rule, tabs: await places(rule.condition.tabIds), excludedTabs: await places(rule.condition.excludedTabIds) }))) });
+                  await call('declarativeNetRequest', 'updatePageRedirects', { dynamic, remove, add: await placed(ours) });
                 }
-                if (others.length || remove.length || !ours.length) await updateRules.call(dnr, { ...o, addRules: others });
+                if (!dynamic && (forTabs.length || remove.length)) await call('declarativeNetRequest', 'updateTabRules', { remove, add: await placed(forTabs) });
+                if (others.length || remove.length || !(ours.length || forTabs.length)) await updateRules.call(dnr, { ...o, addRules: others });
               });
               wrappedUpdate.__tuffRedirects = true;
               add(dnr, 'update' + kind + 'Rules', wrappedUpdate);
@@ -4786,6 +4809,7 @@ enum ExtensionCompat {
                 const list = (await (filter ? getRules.call(dnr, filter) : getRules.call(dnr))) || [];
                 const ours = (await call('declarativeNetRequest', 'pageRedirects', { dynamic })) || [];
                 if (ours.length) given = true;
+                if (!dynamic) ours.push(...((await call('declarativeNetRequest', 'tabRules', {})) || []));
                 const ids = filter && filter.ruleIds;
                 return list.concat(Array.isArray(ids) ? ours.filter((rule) => ids.includes(rule.id)) : ours);
               }));
