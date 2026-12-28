@@ -651,6 +651,7 @@ enum WebEngine {
         }
         if dataStore.isPersistent { ExtensionCookieAccess.shared.watch(dataStore) }
         config.setURLSchemeHandler(InternalPageHandler.shared, forURLScheme: InternalPage.scheme)
+        config.setURLSchemeHandler(VideoStream.shared, forURLScheme: VideoStream.scheme)
         fillUserContent(config.userContentController, dataStore: dataStore)
         return config
     }
@@ -662,6 +663,7 @@ enum WebEngine {
         MediaSessionHook.install(into: controller)
         PageSpeech.install(into: controller)
         PageDevices.install(into: controller)
+        VideoPageHandler.install(into: controller)
         LiveFavicon.install(into: controller)
         WebAppBadge.install(into: controller)
         PopupBlocker.install(into: controller)

@@ -102,7 +102,7 @@ struct URLPill: View {
                 }
             } else if let url, url.isFileURL {
                 HStack(spacing: 6) {
-                    Image(systemName: RenderedFileKind.of(localURL: url)?.symbolName ?? "doc")
+                    Image(systemName: RenderedFileKind.of(localURL: url)?.symbolName ?? (VideoFormat.extensions.contains(url.pathExtension.lowercased()) ? "film" : "doc"))
                         .font(.system(size: 10, weight: .semibold))
                         .foregroundStyle(.primary.opacity(0.45))
                     Text(url.lastPathComponent.isEmpty ? url.path : url.lastPathComponent)

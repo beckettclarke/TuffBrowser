@@ -224,7 +224,7 @@ extension Reader: WKUIDelegate {
 extension Tab {
     /// The page is something reader mode can try (a web page or file, not a PDF or a Tuff page).
     var canUseReader: Bool {
-        guard isAwake, webView != nil, pdf == nil, !showingRenderedFile, !isExtensionPage, let scheme = url?.scheme?.lowercased() else { return false }
+        guard isAwake, webView != nil, pdf == nil, video == nil, !showingRenderedFile, !isExtensionPage, let scheme = url?.scheme?.lowercased() else { return false }
         return scheme == "http" || scheme == "https" || scheme == "file"
     }
 

@@ -441,6 +441,24 @@ Examples:
   `swiftc -O -swift-version 5 -target arm64-apple-macos15.4 TuffBrowser/Downloads/Engine/*.swift ../shared/TuffKit/Downloads/HTTPTransfer.swift main.swift`.
   `TorrentTests` covers encoding, v2 merkle checks, the creator, MSE and the IP filter.
 
+## Video page
+
+- `Video/`: a video opened on its own (a file, or a link that answers `video/*` or an HLS playlist) gets Tuff's page (`VideoPage`: controls over the
+  picture, the filmstrip with frame steps and clips behind a button or E). `Tab+Video` commits it at the video's own address, as `Tab+Markdown` does.
+- **Back / Forward** to one: committing a page then adds a history entry and loses Forward. So the load is left to fail and `refillVideo` gives WebKit the page
+  as it would an error page (`_loadAlternateHTMLString:…`), which keeps the entry.
+- WebKit won't let a page standing in for a file read that file, so local videos play from `tuff-media://<token>/` (`VideoStream`, byte ranges, only to the
+  tab that has the token). Videos on websites play from their own address.
+- **MKV, WebM and FLV:** macOS decodes what's in most of them but can't open the files (WebKit reads a whole WebM into memory: 1.1 GB for a 1.1 GB file).
+  `MatroskaReader` / `FLVReader` find the frames (`MediaIndex`) and `MP4Writer.header` makes an MP4 header pointing into the file's own bytes, which `VideoStream`
+  serves in front of the file: nothing is converted or copied. VP8, and VP9 / AV1 with Vorbis, stay WebM in WebKit's own player. AVI, WMV, MPG and OGV have no
+  decoder on macOS: the page says so and offers another app.
+- **The readers take numbers from files anyone can send, and an overflow stops the whole app.** Limit each as it's read, use `MediaIndex.scaled` for times
+  (a file may count in nanoseconds), and fuzz a change: `VideoTests.testDamagedFiles` is a small start.
+- Clips (`VideoClip`) copy frames, starting exactly where asked by an edit list; a VP8 one starts at the key frame before. A link AVFoundation can't reach
+  (plain http) is downloaded by WebKit first.
+- Window snapshots (`snap`, `snapall`) show the picture black at times; the page has it. A web view in no window (unit tests) never loads a video.
+
 ## Web apps
 
 - `WebApps/`: File → Install Page as App… (also the right-click card and command bar) makes the page an app

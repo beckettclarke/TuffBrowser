@@ -166,6 +166,10 @@ extension Tab: WKNavigationDelegate {
                 httpsUpgradeURL = nil
             }
             pdfNavigationWillStart(to: url, type: navigationAction.navigationType)
+            if let policy = videoActionPolicy(for: navigationAction, in: webView, preferences: preferences) {
+                decisionHandler(policy, preferences)
+                return
+            }
             if let policy = markdownActionPolicy(for: navigationAction, in: webView) {
                 decisionHandler(policy, preferences)
                 return
@@ -251,6 +255,10 @@ extension Tab: WKNavigationDelegate {
             }
             // PDFs open in Tuff's own viewer (see Tab+PDF).
             if let policy = self.pdfPolicy(for: navigationResponse) {
+                return policy
+            }
+            // A link straight to a video plays on Tuff's own page (see Tab+Video).
+            if let policy = self.videoResponsePolicy(for: navigationResponse, in: webView) {
                 return policy
             }
             // Markdown files render as styled HTML (see Tab+Markdown).
@@ -446,6 +454,7 @@ extension Tab: WKNavigationDelegate {
             faviconRequest += 1
             hydrateCachedFavicon(for: u)
             markdownDidCommit(u)
+            videoDidCommit(u)
             pdfDidCommit(u)
         }
         browser?.tabDidNavigate(self)
@@ -480,6 +489,12 @@ extension Tab: WKNavigationDelegate {
             // WebKit hands the keyboard to a page it brings back from the back / forward
             // cache; it belongs to the viewer.
             pdf.focus()
+            browser?.scheduleSave()
+            return
+        }
+        if video != nil, u.isFileURL {
+            favicon = VideoFormat.favicon
+            refreshHeaderColor()
             browser?.scheduleSave()
             return
         }
@@ -607,6 +622,7 @@ extension Tab: WKNavigationDelegate {
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
         // Not `pageDidPaint`: a real failure puts up an error page (which paints), and a load
         // cancelled or turned into a download leaves nothing better than the backdrop to show.
+        if refillVideo(in: webView) { return }
         handleLoadFailure(webView, error: error)
     }
 

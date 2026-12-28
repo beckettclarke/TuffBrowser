@@ -188,6 +188,14 @@ final class Tab: NSObject, Identifiable {
     @ObservationIgnored var committingRenderedFile: (key: String, kind: RenderedFileKind)?
     /// URL keys this tab has rendered as Markdown/JSON/text, so back/forward cache restores recognize them.
     @ObservationIgnored var renderedFileKeys: [String: RenderedFileKind] = [:]
+    /// The video on Tuff's own page, if that is what this tab shows (`Tab+Video`).
+    @ObservationIgnored var video: VideoSource?
+    /// Every video this tab's pages play, by URL key: one in the back / forward list may come back.
+    @ObservationIgnored var videos: [String: VideoSource] = [:]
+    /// URL key of the video page being committed.
+    @ObservationIgnored var committingVideo: String?
+    /// The video whose history entry is waiting for its page (`refillVideo`).
+    @ObservationIgnored var refillingVideo: URL?
     /// In-flight remote rendered text-file download (`Tab+Markdown`).
     @ObservationIgnored var markdownDownload: MarkdownDownload?
     /// Bumped whenever a rendered-file load starts or is cancelled, ignoring stale async completions.
@@ -269,6 +277,7 @@ final class Tab: NSObject, Identifiable {
         if let url {
             favicon = InternalPage.icon(for: url)
                 ?? (url.isFileURL ? RenderedFileKind.of(localURL: url)?.favicon : nil)
+                ?? (VideoFormat.extensions.contains(url.pathExtension.lowercased()) && url.isFileURL ? VideoFormat.favicon : nil)
                 ?? FaviconStore.shared.cachedIcon(for: url)
             faviconHost = FaviconStore.siteKey(for: url)
             if favicon == nil, !deferFaviconHydration { hydrateCachedFavicon(for: url) }
@@ -848,6 +857,7 @@ final class Tab: NSObject, Identifiable {
         cancelPendingMarkdown()
         renderedFileKind = nil
         committingRenderedFile = nil
+        forgetVideos()
         closeReader(focus: false)
         if isFullScreen { FullScreenBanner.shared.hide(for: self) }
         cameraInUse = false
