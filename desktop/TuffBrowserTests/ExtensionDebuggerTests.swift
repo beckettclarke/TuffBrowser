@@ -3,6 +3,42 @@ import WebKit
 import XCTest
 @testable import Tuff
 
+/// What the user picks on the card as an extension is added.
+final class ExtensionInstallChoicesTests: XCTestCase {
+    private func record() -> ExtensionRecord {
+        ExtensionRecord(id: "a", source: .unpacked, storeID: nil, name: "A", version: "1", enabled: true, path: nil, grantedPermissions: [], grantedHosts: [])
+    }
+
+    func testOnlyRelevantExtensionsAreAsked() {
+        XCTAssertNil(ExtensionInstallChoices(manifest: ["permissions": ["tabs"]], existing: nil).card)
+        let agent = ExtensionInstallChoices(manifest: ["permissions": ["debugger"], "side_panel": ["default_path": "p.html"]], existing: nil)
+        XCTAssertEqual(agent.trust, .ask)
+        XCTAssertEqual(agent.keepsWorking, true)
+        let panel = ExtensionInstallChoices(manifest: ["side_panel": ["default_path": "p.html"]], existing: nil)
+        XCTAssertNil(panel.trust)
+        XCTAssertEqual(panel.keepsWorking, true)
+    }
+
+    func testChoicesSurviveAnUpdate() {
+        var old = record()
+        old.trust = .full
+        old.panelKeepsWorking = false
+        let updated = ExtensionManager.preservingState(of: old, into: record())
+        XCTAssertEqual(updated.trust, .full)
+        XCTAssertEqual(updated.panelKeepsWorking, false)
+        // Added again by hand, with the card answered differently.
+        let choices = ExtensionInstallChoices(manifest: ["permissions": ["debugger"], "side_panel": ["default_path": "p.html"]], existing: old)
+        XCTAssertEqual(choices.trust, .full)
+        choices.trust = .limited
+        choices.keepsWorking = true
+        var new = record()
+        choices.apply(to: &new)
+        let again = ExtensionManager.preservingState(of: old, into: new)
+        XCTAssertEqual(again.trust, .limited)
+        XCTAssertEqual(again.panelKeepsWorking, true)
+    }
+}
+
 /// What extensions that drive the browser (`chrome.debugger`) are told, and which tabs they reach.
 final class ExtensionDebuggerTests: XCTestCase {
     /// Two windows and an Incognito one, each with a tab at the same place in its window.

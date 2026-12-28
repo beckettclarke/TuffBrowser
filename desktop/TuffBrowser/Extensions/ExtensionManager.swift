@@ -739,15 +739,18 @@ final class ExtensionManager: ExtensionPackages {
         if case .folder(let folder) = source {
             let manifest = try Self.readManifest(in: folder)
             let id = Self.generatedID(from: folder.path)
-            if confirm, !(await confirmInstall(manifest: manifest, in: folder, origin: "a folder on this Mac")) {
+            let choices = ExtensionInstallChoices(manifest: manifest, existing: records.first { $0.id == id })
+            if confirm, !(await confirmInstall(manifest: manifest, in: folder, origin: "a folder on this Mac", choices: choices)) {
                 throw InstallError.cancelled
             }
             let grants = Self.manifestGrants(from: manifest)
-            try await finishInstall(ExtensionRecord(
+            var record = ExtensionRecord(
                 id: id, source: .unpacked, storeID: nil, name: Self.rawName(manifest),
                 version: manifest["version"] as? String ?? "", enabled: true, path: folder.path,
                 grantedPermissions: grants.permissions, grantedHosts: grants.hosts
-            ))
+            )
+            if confirm { choices.apply(to: &record) }
+            try await finishInstall(record)
             return
         }
 
@@ -809,6 +812,8 @@ final class ExtensionManager: ExtensionPackages {
         // 3. Ask, then move into place.
         status = nil
         let existing = records.first { $0.id == id }
+        let choices = ExtensionInstallChoices(manifest: manifest, existing: existing)
+        var chosen = false
         if let existing {
             let oldManifest = try? Self.readManifest(in: directory(for: existing))
             let added = Self.addedGrants(previous: existing, previousManifest: oldManifest, newManifest: manifest)
@@ -818,18 +823,21 @@ final class ExtensionManager: ExtensionPackages {
                 )
                 guard approved else { throw InstallError.cancelled }
             }
-        } else if confirm, !(await confirmInstall(manifest: manifest, in: root, origin: origin)) {
-            throw InstallError.cancelled
+        } else if confirm {
+            guard await confirmInstall(manifest: manifest, in: root, origin: origin, choices: choices) else { throw InstallError.cancelled }
+            chosen = true
         }
 
         ExtensionCompat.patch(extensionAt: root)
         let grants = Self.manifestGrants(from: manifest)
         let trustedGecko = (recordSource == .firefox && storeID != nil) ? ExtensionManagedStorage.geckoID(from: manifest) : nil
-        try await finishInstall(ExtensionRecord(
+        var record = ExtensionRecord(
             id: id, source: recordSource, storeID: storeID, name: Self.rawName(manifest),
             version: manifest["version"] as? String ?? "", enabled: true, path: nil,
             geckoID: trustedGecko, grantedPermissions: grants.permissions, grantedHosts: grants.hosts
-        ), replacingWith: root)
+        )
+        if chosen { choices.apply(to: &record) }
+        try await finishInstall(record, replacingWith: root)
     }
 
     @MainActor
@@ -1066,7 +1074,7 @@ final class ExtensionManager: ExtensionPackages {
     }
 
     @MainActor
-    private func confirmInstall(manifest: [String: Any], in folder: URL, origin: String) async -> Bool {
+    private func confirmInstall(manifest: [String: Any], in folder: URL, origin: String, choices: ExtensionInstallChoices) async -> Bool {
         var wanted: [String] = []
         for key in ["permissions", "host_permissions"] {
             wanted += (manifest[key] as? [Any] ?? []).compactMap { $0 as? String }
@@ -1088,7 +1096,8 @@ final class ExtensionManager: ExtensionPackages {
             itemsHeading: "It can:",
             items: Self.permissionSummary(manifest),
             note: note,
-            confirmTitle: "Add Extension"
+            confirmTitle: "Add Extension",
+            accessory: choices.card
         ))
     }
 
@@ -1556,7 +1565,30 @@ extension ExtensionManager: WKWebExtensionControllerDelegate {
         completionHandler(nil)
     }
 
+    func trust(_ id: String) -> ExtensionTrust { records.first { $0.id == id }?.trust ?? .ask }
+
+    /// Full access takes back what the user had limited, Incognito aside, which stays a choice of its own.
+    func setTrust(_ trust: ExtensionTrust, id: String) {
+        let limited = records.first { $0.id == id }.map { $0.access != .all || $0.deniedPermissions?.isEmpty == false || $0.fileAccess == false }
+        if trust == .full, limited == true {
+            changeAccess(id: id) {
+                $0.trust = trust
+                $0.siteAccess = nil
+                $0.deniedPermissions = nil
+                $0.fileAccess = nil
+            }
+        } else {
+            update(id) { $0.trust = trust }
+            revision += 1
+        }
+    }
+
     private func ask(_ context: WKWebExtensionContext, _ items: [Prompt.Item], answer: @escaping (Bool) -> Void) {
+        switch trust(context.uniqueIdentifier) {
+        case .limited: return answer(false)
+        case .full: return answer(true)
+        case .ask: break
+        }
         let prompt = Prompt(
             icon: context.webExtension.icon(for: CGSize(width: 64, height: 64)),
             title: "“\(context.webExtension.displayName ?? "An extension")” wants additional access",

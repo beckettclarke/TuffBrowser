@@ -659,6 +659,8 @@ final class SidePanelHost: NSObject, WKNavigationDelegate, WKUIDelegate {
             decide(remembered)
             return
         }
+        // Full access: Tuff doesn't ask (macOS still asks once, for Tuff itself).
+        if ExtensionManager.shared.trust(extensionID) == .full { return decide(true) }
         guard webView.window != nil else { decide(false); return }
         let manager = SidePanelManager.shared
         let name = manager.title(for: extensionID)

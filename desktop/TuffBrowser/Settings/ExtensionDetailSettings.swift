@@ -40,6 +40,27 @@ struct ExtensionDetailPage: View {
                     ))
                 }
 
+                if !record.isStaticTheme {
+                    SettingsGroup {
+                        SettingsRow(title: "Access", detail: (record.trust ?? .ask).detail) {
+                            TuffMenu(
+                                selection: Binding(get: { record.trust ?? .ask }, set: { extensions.setTrust($0, id: id) }),
+                                options: ExtensionTrust.allCases
+                            ) { $0.title }
+                        }
+                        if SidePanelManager.shared.hasPanel(id) {
+                            SwitchRow(
+                                title: "Keep working when closed",
+                                detail: "Its side panel goes on with what it’s doing after you close it.",
+                                isOn: Binding(
+                                    get: { SidePanelManager.shared.keepsWorking(id) },
+                                    set: { SidePanelManager.shared.setKeepsWorking($0, id: id) }
+                                )
+                            )
+                        }
+                    }
+                }
+
                 SettingsGroup(title: "Site access", footer: siteFooter(record, declared)) {
                     SettingsRow(title: "This extension can read and change", detail: declared.hosts.isEmpty ? "It asks for no sites in its manifest." : nil) {
                         TuffMenu(

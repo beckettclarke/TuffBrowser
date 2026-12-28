@@ -392,7 +392,9 @@ class ExtensionPackages: NSObject {
         record.linkedTo = existing.linkedTo
         record.pinned = existing.pinned
         record.sidePanel = existing.sidePanel
-        record.panelKeepsWorking = existing.panelKeepsWorking
+        // Chosen again on the card, if it was installed by hand.
+        record.panelKeepsWorking = new.panelKeepsWorking ?? existing.panelKeepsWorking
+        record.trust = new.trust ?? existing.trust
         record.allowIncognito = existing.allowIncognito
         record.deniedPermissions = existing.deniedPermissions
         record.siteAccess = existing.siteAccess

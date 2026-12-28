@@ -1352,6 +1352,8 @@ for (name, sync) in [("mozilla", sync), ("icloud", SyncManager.icloud)] {
             ExtensionManager.shared.install(.archive(URL(fileURLWithPath: argument)), confirm: false)
         case "installdir":
             ExtensionManager.shared.install(.folder(URL(fileURLWithPath: argument, isDirectory: true)), confirm: false)
+        case "installdirask":
+            ExtensionManager.shared.install(.folder(URL(fileURLWithPath: argument, isDirectory: true)))
         case "offerupdate":
             // offerupdate <version> — offers the first extension an update (runtime.onUpdateAvailable).
             MainActor.assumeIsolated {
