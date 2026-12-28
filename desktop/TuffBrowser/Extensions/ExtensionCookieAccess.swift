@@ -28,7 +28,8 @@ final class ExtensionCookieAccess: NSObject, WKHTTPCookieStoreObserver {
     private var domains: [String: [String]] = [:]
     private var observedStores: [ObjectIdentifier: WKWebsiteDataStore] = [:]
     private var pendingStores: [ObjectIdentifier: WKHTTPCookieStore] = [:]
-    private let debouncer = Debouncer(delay: 0.5)
+    /// A page that keeps setting cookies must not put this off for good.
+    private let debouncer = Debouncer(delay: 0.5, maximumWait: 2)
     private static let saveQueue = DispatchQueue(label: "tuff.extension-cookie-samesite", qos: .utility)
 
     /// A cookie this made `SameSite=None`, and what it was before.
