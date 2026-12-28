@@ -63,6 +63,9 @@ final class ExtensionDebugger {
         var interceptDrags = false
         /// Enter was pressed with `rawKeyDown`, which did what Enter does: the `char` that follows is the same press.
         var enterIsDown = false
+        /// The `rawKeyDown` being handled, which takes a few steps, and the input that came after it, which waits its turn.
+        var rawKey: NSEvent?
+        var inputWaiting: [() -> Void] = []
         /// Whether `Target.setDiscoverTargets` is enabled.
         var discoverTargets = false
         /// Active `Fetch.enable` script message handler for this session.
@@ -566,13 +569,15 @@ final class ExtensionDebugger {
         let done: () -> Void = { finish([String: Any]()) }
         switch method {
         case "Input.dispatchMouseEvent":
-            try dispatchMouse(params, session: session, webView: webView, done: done)
+            try inTurn(session, fail) { try self.dispatchMouse(params, session: session, webView: webView, done: done) }
         case "Input.dispatchKeyEvent":
-            try dispatchKey(params, session: session, webView: webView, done: done)
+            try inTurn(session, fail) { try self.dispatchKey(params, session: session, webView: webView, done: done) }
         case "Input.insertText":
             guard let text = params["text"] as? String else { throw Failure.invalid("text: string value expected") }
-            takeKeyboard(session, webView)
-            Self.editCommand(webView, "InsertText", text, done)
+            try inTurn(session, fail) {
+                self.takeKeyboard(session, webView)
+                Self.editCommand(webView, "InsertText", text, done)
+            }
         case "Input.setInterceptDrags":
             session.interceptDrags = params["enabled"] as? Bool ?? false
             done()
@@ -798,13 +803,56 @@ final class ExtensionDebugger {
         }
         let commands = params["commands"] as? [String] ?? []
         // As in Chrome, a `rawKeyDown` without text is the key alone: any text comes in a `char` of its own.
-        let typesNothing = type == "rawKeyDown" && text == nil && key.count == 1
+        if type == "rawKeyDown", text == nil, key.count == 1 {
+            session.rawKey = event
+            Self.setTyping(false, in: webView) {
+                self.press(event, commands: commands, in: webView) {
+                    Self.setTyping(true, in: webView) {
+                        self.finishRawKey(event, session)
+                        done()
+                    }
+                }
+            }
+            // A page that stops at the key (with an `alert`, say) doesn't hold up the rest for good.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2) { self.finishRawKey(event, session) }
+        } else {
+            press(event, commands: commands, in: webView, done: done)
+        }
+    }
+
+    /// Extensions may send input without waiting for the answers; it still happens in the order it came.
+    private func inTurn(_ session: Session, _ fail: @escaping (Error) -> Void, _ work: @escaping () throws -> Void) throws {
+        guard session.rawKey != nil else { return try work() }
+        session.inputWaiting.append { do { try work() } catch { fail(error) } }
+    }
+
+    private func finishRawKey(_ event: NSEvent, _ session: Session) {
+        guard session.rawKey === event else { return }
+        session.rawKey = nil
+        while session.rawKey == nil, !session.inputWaiting.isEmpty { session.inputWaiting.removeFirst()() }
+    }
+
+    /// Whether keys type in a page. They're stopped in the page, in every frame: WebKit doesn't always ask the web view what a key types
+    /// (not in a field that got the focus a moment ago).
+    private static func setTyping(_ types: Bool, in webView: WKWebView, _ done: @escaping () -> Void) {
+        let script = types
+            ? "if (window.__tuffStopTyping) { removeEventListener('keypress', __tuffStopTyping, true); delete window.__tuffStopTyping; } 0"
+            : "if (!window.__tuffStopTyping) { window.__tuffStopTyping = (e) => { e.preventDefault(); e.stopImmediatePropagation(); }; addEventListener('keypress', __tuffStopTyping, true); } 0"
+        webView.allFrames { frames in
+            let group = DispatchGroup()
+            for frame in frames.map({ $0.map(Optional.some) }) ?? [nil] {
+                group.enter()
+                webView.evaluateJavaScript(script, in: frame, in: .defaultClient) { _ in group.leave() }
+            }
+            group.notify(queue: .main, execute: done)
+        }
+    }
+
+    private func press(_ event: NSEvent, commands: [String], in webView: WKWebView, done: @escaping () -> Void) {
         let sendKey = {
             Self.pendingKeys.append(event)
-            if typesNothing { (webView as? TuffWebView)?.ignoresTypedText = true }
             webView.keyDown(with: event)
             Self.afterEvents(webView, keys: true) {
-                if typesNothing { (webView as? TuffWebView)?.ignoresTypedText = false }
                 Self.pendingKeys.removeAll { $0 === event }
                 let unhandled = Self.unhandledKeys.contains { $0 === event }
                 Self.unhandledKeys.removeAll { $0 === event }

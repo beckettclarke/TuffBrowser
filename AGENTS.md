@@ -558,7 +558,8 @@ Examples:
 ## Extensions that drive pages, and the `tuff` command
 
 - `chrome.debugger` on the Mac is `Extensions/ExtensionDebugger*.swift` over private WebKit. It works on tabs in every window but Incognito's: the shim names the
-  tab as the opener of its `tabs.create` call, so WebKit hands Tuff the tab itself. Pop-ups are reported to extensions as `popup` windows. `rawKeyDown` types nothing; the `char` after it does.
+  tab as the opener of its `tabs.create` call, so WebKit hands Tuff the tab itself. Pop-ups are reported to extensions as `popup` windows. `rawKeyDown` types nothing (its `keypress` is stopped in the page,
+  `setTyping`: WebKit doesn't ask the web view what a key types in a field just focused); the `char` after it does.
 - `ExtensionDebuggerPage.swift` has the page's side. Node, object and context numbers carry their script context (`idSpan`); a context has to hold its
   `WKContentWorld`, which WebKit drops with everything in it once nobody does. **Uploads** (`DOM.setFileInputFiles`) are the page's own file picker, answered by Tuff, so the files and
   events are real; each is asked about unless the extension's "Upload files without asking" is on (`ExtensionRecord.uploadsWithoutAsking`).

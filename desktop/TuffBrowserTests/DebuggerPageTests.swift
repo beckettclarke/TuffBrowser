@@ -207,4 +207,61 @@ final class DebuggerPageTests: XCTestCase {
         let again = try await cdp("Tuff.waitForSettled", ["quiet": 50, "timeout": 3000])
         XCTAssertEqual(again["settled"] as? Bool, true, "It isn’t waited for twice")
     }
+
+    // MARK: Keys
+
+    private static let typingPage = """
+    <input id=i><script>k=[];onkeydown=e=>k.push(e.key);onkeypress=e=>k.push('p')</script>
+    """
+
+    /// `rawKeyDown` types nothing, also in a field that has only just got the focus, and no key is lost when they come one after another.
+    func testRawKeysTypeNothing() async throws {
+        try await open(Self.typingPage)
+        _ = try await cdp("Emulation.setFocusEmulationEnabled", ["enabled": true])
+        for round in 0..<20 {
+            _ = try await value("document.activeElement.blur(); k = []; i.value = ''; i.focus(); 1")
+            for modifiers in [0, 1, 8, 0] {
+                try await cdp("Input.dispatchKeyEvent", ["type": "rawKeyDown", "key": "x", "code": "KeyX", "modifiers": modifiers])
+                try await cdp("Input.dispatchKeyEvent", ["type": "keyUp", "key": "x", "code": "KeyX", "modifiers": modifiers])
+            }
+            try await cdp("Input.dispatchKeyEvent", ["type": "char", "text": "z"])
+            for type in ["keyDown", "keyUp"] { try await cdp("Input.dispatchKeyEvent", ["type": type, "key": "y", "code": "KeyY", "text": "y"]) }
+            let seen = try await value("i.value + ' ' + k.join()") as? String
+            XCTAssertEqual(seen, "zy x,x,x,x,y,p", "round \(round)")
+        }
+    }
+
+    /// Sent without waiting for the answers, as some extensions do.
+    func testKeysKeepTheirOrder() async throws {
+        try await open(Self.typingPage)
+        _ = try await cdp("Emulation.setFocusEmulationEnabled", ["enabled": true])
+        _ = try await value("onkeyup = (e) => k.push('u' + e.key); i.focus(); 1")
+        let answered = expectation(description: "answered")
+        answered.expectedFulfillmentCount = 12
+        for key in ["a", "b", "c"] {
+            for params in [["type": "rawKeyDown", "key": key], ["type": "char", "text": key], ["type": "keyUp", "key": key], ["type": "char", "text": "."]] {
+                try ExtensionDebugger.shared.sendCommandForTesting(
+                    tabID: tabID, extensionID: owner, method: "Input.dispatchKeyEvent", params: params, finish: { _ in answered.fulfill() }, fail: { XCTFail("\($0)") }
+                )
+            }
+        }
+        await fulfillment(of: [answered], timeout: 5)
+        let seen = try await value("i.value + ' ' + k.join()") as? String
+        XCTAssertEqual(seen, "a.b.c. a,ua,b,ub,c,uc")
+    }
+
+    func testRawKeysTypeNothingInAFrame() async throws {
+        let inner = Self.typingPage.replacingOccurrences(of: "\"", with: "&quot;")
+        try await open("<iframe id=f srcdoc=\"\(inner)\"></iframe>")
+        _ = try await cdp("Emulation.setFocusEmulationEnabled", ["enabled": true])
+        for _ in 0..<100 {
+            if try await value("!!f.contentDocument?.getElementById('i')") as? Bool == true { break }
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        _ = try await value("f.contentDocument.getElementById('i').focus(); 1")
+        try await cdp("Input.dispatchKeyEvent", ["type": "rawKeyDown", "key": "x", "code": "KeyX"])
+        try await cdp("Input.dispatchKeyEvent", ["type": "char", "text": "z"])
+        let seen = try await value("f.contentDocument.getElementById('i').value + ' ' + f.contentWindow.k.join()") as? String
+        XCTAssertEqual(seen, "z x")
+    }
 }
