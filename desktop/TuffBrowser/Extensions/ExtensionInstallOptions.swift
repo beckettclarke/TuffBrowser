@@ -5,21 +5,16 @@ import SwiftUI
 final class ExtensionInstallChoices {
     /// For an extension with a side panel, whether that goes on working once closed.
     var keepsWorking: Bool?
-    /// For one that can use the browser for the user, what it may do without asking.
-    var trust: ExtensionTrust?
 
     init(manifest: [String: Any], existing: ExtensionRecord?) {
         if SidePanelManager.declared(by: manifest) != nil { keepsWorking = existing?.panelKeepsWorking ?? true }
-        let wanted = ["permissions", "optional_permissions"].flatMap { (manifest[$0] as? [Any] ?? []).compactMap { $0 as? String } }
-        if wanted.contains("debugger") { trust = existing?.trust ?? .ask }
     }
 
     /// What to show on the card, if there's anything to choose.
-    var card: AnyView? { keepsWorking == nil && trust == nil ? nil : AnyView(ExtensionInstallOptions(choices: self)) }
+    var card: AnyView? { keepsWorking == nil ? nil : AnyView(ExtensionInstallOptions(choices: self)) }
 
     func apply(to record: inout ExtensionRecord) {
         record.panelKeepsWorking = keepsWorking
-        record.trust = trust
     }
 }
 
@@ -29,11 +24,6 @@ struct ExtensionInstallOptions: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            if let trust = choices.trust {
-                row("Access", detail: trust.detail) {
-                    TuffMenu(selection: Binding(get: { trust }, set: { choices.trust = $0 }), options: ExtensionTrust.allCases) { $0.title }
-                }
-            }
             if let keepsWorking = choices.keepsWorking {
                 row("Keep working when closed", detail: "Its side panel goes on with what it’s doing after you close it.") {
                     TuffSwitch(isOn: Binding(get: { keepsWorking }, set: { choices.keepsWorking = $0 }))

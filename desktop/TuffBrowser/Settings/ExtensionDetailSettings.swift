@@ -40,21 +40,27 @@ struct ExtensionDetailPage: View {
                     ))
                 }
 
-                if !record.isStaticTheme {
+                let hasPanel = SidePanelManager.shared.hasPanel(id)
+                let usesBrowser = ((record.grantedPermissions ?? []) + (record.optionalPermissions ?? [])).contains("debugger")
+                if hasPanel || usesBrowser {
                     SettingsGroup {
-                        SettingsRow(title: "Access", detail: (record.trust ?? .ask).detail) {
-                            TuffMenu(
-                                selection: Binding(get: { record.trust ?? .ask }, set: { extensions.setTrust($0, id: id) }),
-                                options: ExtensionTrust.allCases
-                            ) { $0.title }
-                        }
-                        if SidePanelManager.shared.hasPanel(id) {
+                        if hasPanel {
                             SwitchRow(
                                 title: "Keep working when closed",
                                 detail: "Its side panel goes on with what it’s doing after you close it.",
                                 isOn: Binding(
                                     get: { SidePanelManager.shared.keepsWorking(id) },
                                     set: { SidePanelManager.shared.setKeepsWorking($0, id: id) }
+                                )
+                            )
+                        }
+                        if usesBrowser {
+                            SwitchRow(
+                                title: "Upload files without asking",
+                                detail: "It can put any file on your Mac into a website. When off, it asks each time.",
+                                isOn: Binding(
+                                    get: { record.uploadsWithoutAsking == true },
+                                    set: { extensions.setUploadsWithoutAsking($0, id: id) }
                                 )
                             )
                         }

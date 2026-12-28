@@ -22,8 +22,8 @@ struct ExtensionRecord: Codable, Identifiable, Equatable {
     var sidePanel: SidePanelPrefs?
     /// On a Mac, whether its side panel goes on working out of sight once closed (nil: it does).
     var panelKeepsWorking: Bool?
-    /// On a Mac, what it may do without asking (nil: it asks). See `ExtensionTrust`.
-    var trust: ExtensionTrust?
+    /// On a Mac, whether it may put files from the disk into pages without asking each time (nil: it asks).
+    var uploadsWithoutAsking: Bool?
     /// Profiles and spaces (by ID) the extension is limited to. Nil or empty: every space.
     var linkedTo: [UUID]?
     /// Whether its button sits in the sidebar (true) or only in the page menu (false, the
@@ -57,26 +57,6 @@ struct ExtensionRecord: Codable, Identifiable, Equatable {
     var shownVersion: String { versionName ?? version }
     var access: SiteAccess { siteAccess ?? .all }
     var isStaticTheme: Bool { isTheme == true }
-}
-
-/// "Access" in an extension's settings: what happens when it wants more than it was given, such as another
-/// permission or a file on this Mac.
-enum ExtensionTrust: String, Codable, CaseIterable {
-    case limited, ask, full
-    var title: String {
-        switch self {
-        case .limited: "Limited"
-        case .ask: "Ask first"
-        case .full: "Full access"
-        }
-    }
-    var detail: String {
-        switch self {
-        case .limited: "Anything more it asks for is refused, and it can’t take files from your Mac."
-        case .ask: "It asks before it takes a file from your Mac or gets a new permission."
-        case .full: "It never asks. It can use every site, every permission it wants and any file on your Mac."
-        }
-    }
 }
 
 /// Chrome's "Site access" for an extension, plus "No sites". `onClick` ("When clicked") gives

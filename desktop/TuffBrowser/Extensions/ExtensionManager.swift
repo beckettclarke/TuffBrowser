@@ -1565,30 +1565,14 @@ extension ExtensionManager: WKWebExtensionControllerDelegate {
         completionHandler(nil)
     }
 
-    func trust(_ id: String) -> ExtensionTrust { records.first { $0.id == id }?.trust ?? .ask }
+    func uploadsWithoutAsking(_ id: String) -> Bool { records.first { $0.id == id }?.uploadsWithoutAsking == true }
 
-    /// Full access takes back what the user had limited, Incognito aside, which stays a choice of its own.
-    func setTrust(_ trust: ExtensionTrust, id: String) {
-        let limited = records.first { $0.id == id }.map { $0.access != .all || $0.deniedPermissions?.isEmpty == false || $0.fileAccess == false }
-        if trust == .full, limited == true {
-            changeAccess(id: id) {
-                $0.trust = trust
-                $0.siteAccess = nil
-                $0.deniedPermissions = nil
-                $0.fileAccess = nil
-            }
-        } else {
-            update(id) { $0.trust = trust }
-            revision += 1
-        }
+    func setUploadsWithoutAsking(_ allowed: Bool, id: String) {
+        update(id) { $0.uploadsWithoutAsking = allowed ? true : nil }
+        revision += 1
     }
 
     private func ask(_ context: WKWebExtensionContext, _ items: [Prompt.Item], answer: @escaping (Bool) -> Void) {
-        switch trust(context.uniqueIdentifier) {
-        case .limited: return answer(false)
-        case .full: return answer(true)
-        case .ask: break
-        }
         let prompt = Prompt(
             icon: context.webExtension.icon(for: CGSize(width: 64, height: 64)),
             title: "“\(context.webExtension.displayName ?? "An extension")” wants additional access",
