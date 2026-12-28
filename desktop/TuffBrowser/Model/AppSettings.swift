@@ -145,7 +145,7 @@ struct TabSettings: Codable, Equatable {
     /// Which edge of the window holds the vertical sidebar.
     var sidebarSide: SidebarSide = .left
     var newTabPosition: NewTabPosition = .top
-    var afterClose: AfterCloseSelection = .below
+    var afterClose: AfterCloseSelection = .recent
     /// ⌘-click opens links in the foreground (⇧ flips it either way).
     var foregroundLinks = false
     /// Close regular tabs that haven't been looked at for this many hours. 0 = never.
