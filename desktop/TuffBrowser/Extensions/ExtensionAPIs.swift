@@ -925,6 +925,10 @@ final class ExtensionAPIBridge: ExtensionAPISupport {
         case ("debugger", "getTargets"):
             finish(ExtensionDebugger.shared.targets(for: context, in: sessionWindow))
 
+        // How far back a window is, for `windows.getLastFocused` (the shim).
+        case ("windows", "place"):
+            finish(sessionWindow.window.flatMap { NSApp.orderedWindows.firstIndex(of: $0) } ?? Int(Int32.max))
+
         case ("commands", "update"):
             try ExtensionCommands.shared.update(args["detail"] as? [String: Any] ?? [:], context: context, id: context.uniqueIdentifier)
             finish(nil)

@@ -3487,6 +3487,25 @@ enum ExtensionCompat {
             await call('tabs', 'highlight', { tabs: info && info.tabs });
             return root.windows.getLastFocused({ populate: true });
           }));
+          // Asked for the last window of a type (`windowTypes`), WebKit fails when the one in front is of
+          // another; Chrome gives the last one that fits.
+          try {
+            const object = root.windows, native = object && object.getLastFocused;
+            if (typeof native === 'function' && typeof object.getAll === 'function' && !native.__tuff) {
+              const lastFocused = api(async (info) => {
+                try { return await native.call(object, ...(info ? [info] : [])); } catch (error) {
+                  if (!info || !Array.isArray(info.windowTypes)) throw error;
+                  const fitting = ((await object.getAll(info)) || []).filter((w) => !w.incognito);
+                  if (!fitting.length) throw error;
+                  const places = await Promise.all(fitting.map((w) => call('windows', 'place', {}, w.id).catch(() => 1e9)));
+                  return fitting[places.indexOf(Math.min(...places))];
+                }
+              });
+              lastFocused.__tuff = true;
+              add(object, 'getLastFocused', lastFocused);
+              pins.push(object);
+            }
+          } catch (e) {}
           // A phone or tablet has one window, and WebKit leaves opening, changing and closing them out there. The
           // pages of a new one are tabs, which its `remove` closes, and it's gone once they are.
           let windows;

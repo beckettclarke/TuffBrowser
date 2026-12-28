@@ -54,6 +54,31 @@ final class ExtensionDebuggerTests: XCTestCase {
         XCTAssertTrue(js.evaluateScript("!failure && decodeURIComponent(calls.at(-1).url).includes('\"tabId\":20')")!.toBool())
     }
 
+    /// WebKit fails when the window in front is of another type; Chrome gives the last one that fits.
+    func testLastFocusedNormalWindowBehindAPopup() throws {
+        let js = try XCTUnwrap(JSContext())
+        js.evaluateScript("""
+        var globalThis = this, location = { protocol:'webkit-extension:', href:'webkit-extension://ext/bg.html' };
+        var result, failure;
+        var chrome = {
+          runtime: { id:'ext', getManifest:()=>({permissions:[]}), getURL:p=>'webkit-extension://ext/'+p },
+          windows: {
+            getAll:async o=>[{id:5,type:'normal'},{id:9,type:'popup'},{id:7,type:'normal'}].filter(w=>!o||!o.windowTypes||o.windowTypes.includes(w.type)),
+            getLastFocused:async o=>{ if (o && o.windowTypes && !o.windowTypes.includes('popup')) throw Error('Window does not match'); return {id:9,type:'popup'}; }
+          },
+          tabs: { create:async o=>{ throw Error('__tuff_api__:'+JSON.stringify({value:{5:3,7:1}[o.windowId]})); } }
+        };
+        var browser = chrome;
+        """)
+        js.evaluateScript(ExtensionCompat.shim)
+        run("chrome.windows.getLastFocused({windowTypes:['normal']})", in: js)
+        XCTAssertTrue(js.evaluateScript("!failure && result.id===7")!.toBool(), "\(js.evaluateScript("failure")!)")
+        run("chrome.windows.getLastFocused()", in: js)
+        XCTAssertTrue(js.evaluateScript("!failure && result.id===9")!.toBool())
+        run("chrome.windows.getLastFocused({windowTypes:['panel']})", in: js)
+        XCTAssertEqual(js.evaluateScript("failure")?.toString(), "Error: Window does not match")
+    }
+
     @MainActor
     func testTargetInfosHaveOtherWindowsTabs() {
         let other = BrowserState.makeWindow(from: .shared), hidden = BrowserState.makeIncognito()

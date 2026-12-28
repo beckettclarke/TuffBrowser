@@ -85,8 +85,9 @@ final class AppDelegate: NSObject {
     }
 
     @discardableResult
-    func openWindow(urls: [URL] = [], focused: Bool = true) -> BrowserState {
+    func openWindow(urls: [URL] = [], focused: Bool = true, popup: Bool = false) -> BrowserState {
         let state = BrowserState.makeWindow(from: self.state)
+        state.isPopup = popup
         ExtensionManager.shared.registerWindow(state)
         showAdditionalWindow(state, focused: focused)
         var previous: Tab?

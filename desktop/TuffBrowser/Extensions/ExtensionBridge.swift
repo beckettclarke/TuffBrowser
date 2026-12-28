@@ -180,7 +180,7 @@ extension BrowserWindowAdapter: WKWebExtensionWindow {
         return browser.selectedTab
     }
 
-    func windowType(for context: WKWebExtensionContext) -> WKWebExtension.WindowType { .normal }
+    func windowType(for context: WKWebExtensionContext) -> WKWebExtension.WindowType { browser.isPopup ? .popup : .normal }
 
     func windowState(for context: WKWebExtensionContext) -> WKWebExtension.WindowState {
         guard let window = browser.window else { return .normal }

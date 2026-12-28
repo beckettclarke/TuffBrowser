@@ -1463,6 +1463,12 @@ extension ExtensionManager: WKWebExtensionControllerDelegate {
         return windowAdapter
     }
 
+    /// The frontmost normal window, for what doesn't belong in a pop-up.
+    private static func windowBehind(_ popup: BrowserState) -> BrowserState {
+        let windows = BrowserState.normalWindows.filter { !$0.isPopup }
+        return NSApp.orderedWindows.lazy.compactMap { window in windows.first { $0.window === window } }.first ?? .shared
+    }
+
     func webExtensionController(
         _ controller: WKWebExtensionController, openNewTabUsing configuration: WKWebExtension.TabConfiguration,
         for extensionContext: WKWebExtensionContext, completionHandler: @escaping ((any WKWebExtensionTab)?, (any Error)?) -> Void
@@ -1484,7 +1490,9 @@ extension ExtensionManager: WKWebExtensionControllerDelegate {
         let parent = configuration.parentTab as? Tab
         let index = configuration.index == NSNotFound ? nil : configuration.index
         let targetBrowser: BrowserState = {
-            let state = (configuration.window as? BrowserWindowAdapter)?.browser ?? parent?.browser ?? BrowserState.active
+            var state = (configuration.window as? BrowserWindowAdapter)?.browser ?? parent?.browser ?? BrowserState.active
+            // As in Chrome, tabs open in a normal window, not in a pop-up that is in front.
+            if state.isPopup { state = Self.windowBehind(state) }
             if !state.isPrivate || extensionContext.hasAccessToPrivateData { return state }
             return browser
         }()
@@ -1519,7 +1527,9 @@ extension ExtensionManager: WKWebExtensionControllerDelegate {
             ]))
             return
         }
-        guard let state = AppDelegate.shared?.openWindow(urls: configuration.tabURLs, focused: configuration.shouldBeFocused) else {
+        guard let state = AppDelegate.shared?.openWindow(
+            urls: configuration.tabURLs, focused: configuration.shouldBeFocused, popup: configuration.windowType == .popup
+        ) else {
             completionHandler(nil, nil)
             return
         }

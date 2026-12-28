@@ -206,6 +206,10 @@ final class BrowserState {
     /// lives only in memory, and extensions don't see it.
     let isPrivate: Bool
 
+    /// A window an extension opened as a pop-up (`windows.create({ type: 'popup' })`). It looks like any other here,
+    /// but extensions are told what it is.
+    var isPopup = false
+
     /// Normal windows always report tab lifecycle to extensions; Incognito windows only do so
     /// when the user explicitly approved at least one extension for Incognito (`allowIncognito`),
     /// and WebKit delivers those events exclusively to contexts with `hasAccessToPrivateData`.
