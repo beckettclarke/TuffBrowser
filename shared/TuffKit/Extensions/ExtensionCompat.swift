@@ -5519,10 +5519,14 @@ enum ExtensionCompat {
               resolve();
             };
             channel.addEventListener('message', onReady);
-            try {
-              const asked = chrome.runtime.sendNativeMessage('tuff.socketrelay', {});
-              if (asked && asked.then) asked.then(ping, ping);
-            } catch (e) {}
+            // Without the nativeMessaging permission there's no `sendNativeMessage`.
+            const ask = async () => {
+              try { await chrome.runtime.sendNativeMessage('tuff.socketrelay', {}); } catch (e) {
+                try { await chrome.tabs.create({ url: 'tuff-api://devices/start/?d=%7B%7D', active: false }); } catch (e) {}
+              }
+              ping();
+            };
+            ask();
             ping();
             timer = setInterval(ping, 400);
           });
