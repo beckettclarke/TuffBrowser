@@ -188,18 +188,13 @@ extension WKWebView {
     /// The page, the frames around `frame` and `frame` itself, from the outside in (WebKit's private
     /// `_frames:`). Nil when that isn't there or the frame is gone.
     func framePath(to frame: WKFrameInfo, _ completion: @escaping ([FrameStep]?) -> Void) {
-        func number(_ frame: WKFrameInfo) -> UInt64? {
-            guard frame.responds(to: NSSelectorFromString("_handle")), let handle = frame.value(forKey: "_handle") as? NSObject,
-                  handle.responds(to: NSSelectorFromString("frameID")) else { return nil }
-            return (handle.value(forKey: "frameID") as? NSNumber)?.uint64Value
-        }
-        guard let goal = number(frame) else { return completion(nil) }
+        guard let goal = frame.number else { return completion(nil) }
         frameTree { root in
             func path(_ node: AnyObject, _ index: Int) -> [FrameStep]? {
                 guard let info = node.value(forKey: "info") as? WKFrameInfo else { return nil }
                 let children = node.value(forKey: "childFrames") as? [AnyObject] ?? []
                 let step = FrameStep(frame: info, index: index, children: children.count)
-                if number(info) == goal { return [step] }
+                if info.number == goal { return [step] }
                 for (index, child) in children.enumerated() {
                     if let rest = path(child, index) { return [step] + rest }
                 }

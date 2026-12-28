@@ -83,6 +83,8 @@ extension ExtensionDebugger {
             runDOMScript(webView, action: "getNodeForLocation", args: ["x": x, "y": y], finish: finish, fail: fail)
         case "DOM.resolveNode":
             runDOMScript(webView, action: "resolveNode", args: params, finish: finish, fail: fail)
+        case "DOM.setFileInputFiles":
+            try setFileInputFiles(params, session: session, webView: webView, finish: finish, fail: fail)
         case "DOM.requestNode":
             guard let objectId = params["objectId"] as? String else { throw Failure.invalid("objectId is required") }
             runDOMScript(webView, action: "requestNode", args: ["objectId": objectId], finish: finish, fail: fail)
@@ -446,12 +448,27 @@ extension ExtensionDebugger {
             "securityOrigin": url.map(Self.originOf) ?? "", "mimeType": "text/html",
             "secureContextType": "Secure", "crossOriginIsolatedContextType": "NotIsolated", "gatedAPIFeatures": [String](),
         ]
-        webView.evaluateJavaScript(Self.childFramesScript, in: nil, in: .defaultClient) { result in
-            var tree: [String: Any] = ["frame": mainFrame]
-            if case .success(let value) = result, let children = value as? [[String: Any]], !children.isEmpty {
-                tree["childFrames"] = children.map { ["frame": $0] }
+        webView.frameTree { root in
+            func describe(_ node: AnyObject) -> [String: Any]? {
+                guard let info = node.value(forKey: "info") as? WKFrameInfo else { return nil }
+                let children = (node.value(forKey: "childFrames") as? [AnyObject] ?? []).compactMap(describe)
+                var frame = mainFrame
+                if !info.isMainFrame {
+                    let url = info.request.url
+                    frame["id"] = Self.frameID(info)
+                    frame["url"] = url?.absoluteString ?? "about:blank"
+                    frame["securityOrigin"] = url.map(Self.originOf) ?? "null"
+                }
+                return children.isEmpty ? ["frame": frame] : ["frame": frame, "childFrames": children.map { child in
+                    var child = child
+                    if var inner = child["frame"] as? [String: Any], inner["parentId"] == nil {
+                        inner["parentId"] = frame["id"]
+                        child["frame"] = inner
+                    }
+                    return child
+                }]
             }
-            finish(["frameTree": tree])
+            finish(["frameTree": root.flatMap(describe) ?? ["frame": mainFrame]])
         }
     }
 
@@ -909,18 +926,17 @@ extension ExtensionDebugger {
 
     // MARK: DOM / CSS / Runtime script runner
 
-    private func runDOMScript(
+    func runDOMScript(
         _ webView: WKWebView,
         action: String,
         args: [String: Any],
         finish: @escaping (Any?) -> Void,
         fail: @escaping (Error) -> Void
     ) {
-        webView.callAsyncJavaScript(
-            Self.domHelperScript,
-            arguments: ["action": action, "args": args],
-            in: nil,
-            in: .page
+        // A function goes into the script itself: made from a string in the page, its rules (CSP) could stop it.
+        let function = action == "callFunctionOn" ? "const calledFunction = (\n\(args["functionDeclaration"] as? String ?? "")\n);\n" : ""
+        run(
+            function + Self.withPageObjects(Self.domHelperScript), arguments: ["action": action, "args": args], at: args, webView: webView
         ) { result in
             switch result {
             case .success(let value):
@@ -930,38 +946,12 @@ extension ExtensionDebugger {
                     finish(value)
                 }
             case .failure(let error):
-                fail(Failure.server(error.localizedDescription))
+                fail(error is Failure ? error : Failure.server(error.localizedDescription))
             }
         }
     }
 
     // MARK: Scripts
-
-    private static let childFramesScript = #"""
-    (() => {
-      const frames = [];
-      let idx = 1;
-      for (const el of document.querySelectorAll('iframe, frame')) {
-        const src = el.src || 'about:blank';
-        let origin = 'null';
-        try { const u = new URL(src, location.href); origin = u.origin; } catch (e) {}
-        frames.push({
-          id: 'frame-' + (idx++),
-          parentId: 'main',
-          loaderId: '',
-          name: el.name || '',
-          url: src,
-          domainAndRegistry: '',
-          securityOrigin: origin,
-          mimeType: 'text/html',
-          secureContextType: 'Secure',
-          crossOriginIsolatedContextType: 'NotIsolated',
-          gatedAPIFeatures: [],
-        });
-      }
-      return frames;
-    })();
-    """#
 
     private static let installFetchHookScript = #"""
     (() => {
@@ -1050,12 +1040,15 @@ extension ExtensionDebugger {
     })();
     """#
 
-    private static let domHelperScript = #"""
+    /// `script` with what it needs to give out handles to the page's nodes and objects. It needs `base` (`ScriptContext`).
+    static func withPageObjects(_ script: String) -> String { pageObjectsScript + script }
+
+    private static let pageObjectsScript = #"""
     const state = window.__tuffCDPDOM || (window.__tuffCDPDOM = {
-      nextNodeId: 1,
+      nextNodeId: base + 1,
       idToNode: new Map(),
       nodeToId: new WeakMap(),
-      nextObjId: 1,
+      nextObjId: base + 1,
       idToObj: new Map(),
       styleSheets: new Map(),
       nextSheetId: 1,
@@ -1078,6 +1071,40 @@ extension ExtensionDebugger {
       return id;
     };
 
+    const remoteObject = (value) => {
+      const type = typeof value;
+      if (value === undefined) return { type };
+      if (value === null) return { type, subtype: 'null', value };
+      if (type === 'number' && !isFinite(value) || type === 'bigint') return { type, unserializableValue: String(value) + (type === 'bigint' ? 'n' : ''), description: String(value) };
+      if (type === 'number') return { type, value, description: String(value) };
+      if (type === 'string' || type === 'boolean') return { type, value };
+      if (type === 'symbol') return { type, description: String(value) };
+      const out = { type, objectId: objIdFor(value), className: '', description: '' };
+      try { out.className = value.constructor ? value.constructor.name : 'Object'; } catch (e) {}
+      out.description = out.className;
+      if (type === 'function') return out;
+      if (typeof value.nodeType === 'number' && typeof value.nodeName === 'string') {
+        out.subtype = 'node';
+        out.description = value.nodeName.toLowerCase();
+      } else if (Array.isArray(value)) {
+        out.subtype = 'array';
+        out.description = `Array(${value.length})`;
+      } else if (value instanceof Error) {
+        out.subtype = 'error';
+        out.description = value.stack ? `${value.name}: ${value.message}\n${value.stack}` : String(value);
+        return out;
+      }
+      // Plain data comes along, as it always has here.
+      const proto = Object.getPrototypeOf(value);
+      if (out.subtype === 'array' || proto === null || proto === Object.prototype) {
+        try { out.value = JSON.parse(JSON.stringify(value)); } catch (e) {}
+      }
+      return out;
+    };
+
+    """#
+
+    private static let domHelperScript = #"""
     const resolveTargetNode = (a) => {
       if (typeof a.nodeId === 'number') return state.idToNode.get(a.nodeId);
       if (typeof a.backendNodeId === 'number') return state.idToNode.get(a.backendNodeId);
@@ -1318,14 +1345,9 @@ extension ExtensionDebugger {
           if (a && typeof a.objectId === 'string') return state.idToObj.get(a.objectId);
           return a ? a.value : undefined;
         });
-        const fn = eval('(' + args.functionDeclaration + ')');
-        const value = await fn.apply(target, callArgs);
-        if (value === undefined) return { result: { type: 'undefined' } };
-        if (value === null) return { result: { type: 'object', subtype: 'null', value: null } };
-        const t = typeof value;
-        if (t === 'string' || t === 'number' || t === 'boolean') return { result: { type: t, value } };
-        if (args.returnByValue) return { result: { type: 'object', value: JSON.parse(JSON.stringify(value)) } };
-        return { result: { type: 'object', className: value.constructor ? value.constructor.name : 'Object', objectId: objIdFor(value) } };
+        const value = await calledFunction.apply(target, callArgs);
+        if (args.returnByValue && value !== null && typeof value === 'object') return { result: { type: 'object', value: JSON.parse(JSON.stringify(value)) } };
+        return { result: remoteObject(value) };
       }
       case 'getProperties': {
         const obj = state.idToObj.get(args.objectId);
@@ -1342,6 +1364,27 @@ extension ExtensionDebugger {
           return { name, value: remote, enumerable: true, configurable: true, isOwn: Object.prototype.hasOwnProperty.call(obj, name) };
         });
         return { result };
+      }
+      case 'fileInput':
+      case 'clearFiles':
+      case 'pickFiles': {
+        const node = resolveTargetNode(args);
+        if (!node || node.localName !== 'input' || node.type !== 'file') return { __cdpError: 'Node is not a file input element' };
+        if (action === 'fileInput') return { multiple: node.multiple || node.webkitdirectory, host: location.host };
+        if (action === 'clearFiles') {
+          node.value = '';
+          for (const type of ['input', 'change']) node.dispatchEvent(new Event(type, { bubbles: true, composed: type === 'input' }));
+          return {};
+        }
+        if (node.disabled) return { __cdpError: 'The file input is disabled' };
+        // Done when the page has been told; the same file as before is no change.
+        await new Promise((resolve) => {
+          addEventListener('change', (e) => { if (e.composedPath()[0] === node) resolve(); }, { capture: true });
+          node.addEventListener('change', resolve, { once: true });
+          setTimeout(resolve, 1500);
+          node.showPicker();
+        });
+        return {};
       }
       case 'releaseObject':
         state.idToObj.delete(args.objectId);

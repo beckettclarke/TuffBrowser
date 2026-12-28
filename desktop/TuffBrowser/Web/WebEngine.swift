@@ -29,6 +29,16 @@ final class TuffWebView: WKWebView {
     /// While an extension's `rawKeyDown` is being handled: the page gets the key, but it types nothing.
     var ignoresTypedText = false
 
+    var filesToPick: FilesToPick?
+    /// The view is as tall as its page for a picture of it (`ExtensionDebugger.captureBeyondViewport`).
+    var isStretched = false
+    var viewportUnitsPinned = false
+
+    override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        if viewportUnitsPinned, !isStretched { pinViewportUnits(to: newSize) }
+    }
+
     /// WebKit's own method (`NSTextInputClient`), which it hands a key's text to.
     @objc(insertText:replacementRange:)
     func typeText(_ string: Any, replacementRange: NSRange) {

@@ -1024,6 +1024,7 @@ extension Tab: WKUIDelegate {
         _ webView: WKWebView, runOpenPanelWith parameters: WKOpenPanelParameters,
         initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping ([URL]?) -> Void
     ) {
+        if let files = (webView as? TuffWebView)?.takeFilesToPick(for: frame) { return completionHandler(files) }
         let panel = NSOpenPanel()
         panel.allowsMultipleSelection = parameters.allowsMultipleSelection
         panel.canChooseDirectories = parameters.allowsDirectories

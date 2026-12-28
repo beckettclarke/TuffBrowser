@@ -46,7 +46,18 @@ final class ExtensionDebugger {
         let tabID: Int
         weak var tab: Tab?
         var pageEvents = false
+        /// Watches the tab's requests; `networkEvents` says whether they're sent on.
         var network: NetworkObserver?
+        var networkEvents = false
+        var runtimeEvents = false
+        var console: ConsoleWatch?
+        var trace: DebuggerTrace?
+        /// See `ScriptContext`; number 1 is the page's own.
+        var contexts: [Int: ScriptContext] = [:]
+        var nextContext = 2
+        /// Set for a session that isn't an extension's: where its events go, and who says whether a file may be uploaded.
+        var sink: ((String, [String: Any]) -> Void)?
+        var approveUpload: (([URL], String) async -> Bool)?
         var interceptDrags = false
         /// Enter was pressed with `rawKeyDown`, which did what Enter does: the `char` that follows is the same press.
         var enterIsDown = false
@@ -219,7 +230,7 @@ final class ExtensionDebugger {
         return session
     }
 
-    private func session(for webView: WKWebView) -> Session? {
+    func session(for webView: WKWebView) -> Session? {
         sessions.first { $0.tab?.webView === webView }
     }
 
@@ -229,6 +240,9 @@ final class ExtensionDebugger {
         let webView = session.tab?.webView
         if let webView, session.network != nil { TabResourceLoadHub.setDebuggerObserver(nil, on: webView) }
         session.network = nil
+        session.console?.stop()
+        session.console = nil
+        session.trace = nil
         if session.fetchHandler != nil { disableFetchInterception(session: session, webView: webView) }
         if session.jsDebuggerEnabled || session.jsDebuggerOpenedInspector || session.jsDebuggerHandler != nil {
             disableJSDebugger(session: session, webView: webView)
@@ -432,6 +446,7 @@ final class ExtensionDebugger {
             sink(session.tabID, method, params)
             return
         }
+        if let sink = session.sink { return sink(method, params) }
         ExtensionEventPush.shared.emit("debugger.onEvent", args: [["tabId": session.tabID], method, params], to: session.extensionID)
     }
 
@@ -457,6 +472,7 @@ final class ExtensionDebugger {
         if method != "Page.bringToFront" {
             ensureHosted(session, webView: webView)
         }
+        let finish = traced(method, params, session: session, webView: webView, finish)
         let done: () -> Void = { finish([String: Any]()) }
         switch method {
         case "Input.dispatchMouseEvent":
@@ -476,8 +492,17 @@ final class ExtensionDebugger {
             done()
 
         case "Runtime.evaluate":
-            try evaluate(params, webView: webView, finish: finish)
-        case "Runtime.enable", "Runtime.disable", "Runtime.runIfWaitingForDebugger", "Log.enable", "Log.disable",
+            try evaluate(params, webView: webView, finish: finish, fail: fail)
+        case "Runtime.enable":
+            enableRuntime(session, webView: webView, done: done)
+        case "Runtime.disable":
+            session.runtimeEvents = false
+            if session.trace == nil {
+                session.console?.stop()
+                session.console = nil
+            }
+            done()
+        case "Runtime.runIfWaitingForDebugger", "Log.enable", "Log.disable",
              "DOM.enable", "DOM.disable", "Page.setLifecycleEventsEnabled":
             done()
 
@@ -514,7 +539,32 @@ final class ExtensionDebugger {
             (tab.browser ?? BrowserState.shared).select(tab)
             done()
         case "Page.captureScreenshot":
-            captureScreenshot(params, session: session, webView: webView, finish: finish, fail: fail)
+            if params["captureBeyondViewport"] as? Bool == true {
+                Task { @MainActor in
+                    do {
+                        let (image, scale) = try await captureBeyondViewport(params, session: session, webView: webView, scale: Self.backingScaleFactor(for: webView, tab: tab))
+                        let jpeg = ["jpeg", "webp"].contains(params["format"] as? String ?? "png")
+                        guard let data = ExtensionPageCapture.encode(image, scale: scale, jpeg: jpeg, quality: (params["quality"] as? NSNumber)?.doubleValue ?? 80) else {
+                            throw Failure.server("Unable to capture screenshot")
+                        }
+                        finish(["data": data.base64EncodedString()])
+                    } catch { fail(error) }
+                }
+            } else {
+                captureScreenshot(params, session: session, webView: webView, finish: finish, fail: fail)
+            }
+        case "Tuff.waitForSettled":
+            Task { @MainActor in
+                do { finish(try await waitForSettled(params, session: session, webView: webView)) } catch { fail(error) }
+            }
+        case "Tuff.startTrace":
+            startTrace(params, session: session, webView: webView, done: done)
+        case "Tuff.stopTrace":
+            guard let trace = session.trace else { throw Failure.server("No trace was started") }
+            session.trace = nil
+            finish(["events": trace.finished()])
+        case "Page.createIsolatedWorld":
+            createIsolatedWorld(params, session: session, webView: webView, finish: finish, fail: fail)
         case "Page.getLayoutMetrics":
             layoutMetrics(webView, finish: finish, fail: fail)
         case "Page.getFrameTree":
@@ -526,18 +576,15 @@ final class ExtensionDebugger {
             done()
 
         case "Network.enable":
-            if session.network == nil {
-                let observer = NetworkObserver { [weak self, weak session] method, params in
-                    guard let self, let session else { return }
-                    self.send(session, method, params)
-                }
-                session.network = observer
-                TabResourceLoadHub.setDebuggerObserver(observer, on: webView)
-            }
+            session.networkEvents = true
+            watchNetwork(session, webView: webView)
             done()
         case "Network.disable":
-            if session.network != nil { TabResourceLoadHub.setDebuggerObserver(nil, on: webView) }
-            session.network = nil
+            session.networkEvents = false
+            if session.trace == nil {
+                if session.network != nil { TabResourceLoadHub.setDebuggerObserver(nil, on: webView) }
+                session.network = nil
+            }
             done()
 
         case "Browser.getVersion":
@@ -855,7 +902,7 @@ final class ExtensionDebugger {
 
     // MARK: Runtime.evaluate
 
-    private func evaluate(_ params: [String: Any], webView: WKWebView, finish: @escaping (Any?) -> Void) throws {
+    private func evaluate(_ params: [String: Any], webView: WKWebView, finish: @escaping (Any?) -> Void, fail: @escaping (Error) -> Void) throws {
         guard let expression = params["expression"] as? String else { throw Failure.invalid("expression: string value expected") }
         let answer = { (result: Result<Any?, Error>) in
             switch result {
@@ -863,18 +910,18 @@ final class ExtensionDebugger {
             case .failure(let error): finish(["exceptionDetails": Self.exceptionDetails(error)])
             }
         }
+        // Unless only its value is wanted, an object comes with a handle for later commands.
+        let byValue = params["returnByValue"] as? Bool == true
+        let script = byValue ? "return (\n\(expression)\n);" : Self.withPageObjects("return remoteObject(await (\n\(expression)\n));")
         // As an expression first, so a promise it gives is awaited (`awaitPromise`); a script with
         // statements doesn't parse that way and runs as a script instead.
-        webView.callAsyncJavaScript("return (\n\(expression)\n);", arguments: [:], in: nil, in: .page) { result in
+        run(script, arguments: [:], at: params, webView: webView) { [weak self] result in
             switch result {
+            case .success(let value) where !byValue: finish(["result": value ?? ["type": "undefined"]])
             case .success(let value): answer(.success(value))
             case .failure(let error) where Self.exceptionMessage(error).hasPrefix("SyntaxError"):
-                webView.evaluateJavaScript(expression, in: nil, in: .page) { result in
-                    switch result {
-                    case .success(let value): answer(.success(value))
-                    case .failure(let error): answer(.failure(error))
-                    }
-                }
+                self?.runPlainScript(expression, at: params, webView: webView, answer)
+            case .failure(let error as Failure): fail(error)
             case .failure(let error): answer(.failure(error))
             }
         }
@@ -984,6 +1031,8 @@ final class ExtensionDebugger {
                 end(session, reason: "target_closed")
                 continue
             }
+            session.trace?.add("page", url.absoluteString)
+            if let webView = tab.webView { contextsCleared(session, webView: webView) }
             if session.pageEvents {
                 send(session, "Page.frameNavigated", [
                     "frame": [
@@ -999,7 +1048,9 @@ final class ExtensionDebugger {
     /// The page finished loading (`Page.loadEventFired`).
     func pageLoaded(_ tab: Tab) {
         guard !sessions.isEmpty else { return }
-        for session in sessions where session.tab === tab && session.pageEvents {
+        for session in sessions where session.tab === tab {
+            session.trace?.add("loaded", tab.url?.absoluteString ?? "")
+            guard session.pageEvents else { continue }
             send(session, "Page.loadEventFired", ["timestamp": ProcessInfo.processInfo.systemUptime])
         }
     }
@@ -1209,9 +1260,36 @@ final class NetworkObserver: NSObject {
 
     private static var now: Double { ProcessInfo.processInfo.systemUptime }
 
+    struct Request {
+        let id: String
+        let url: String
+        let type: String
+        let start: Double
+        var streams = false
+    }
+
+    private(set) var open: [String: Request] = [:]
+    /// Addresses that took too long to wait for, and until when they're left out.
+    private var slow: [String: Double] = [:]
+
+    /// The requests a page isn't done without. Not one that has been open for longer than any ordinary one, and no stream or beacon.
+    func waitingFor(since: Double) -> [Request] {
+        let now = Self.now
+        return open.values.filter {
+            !$0.streams && $0.start >= since && now - $0.start < 10 && !["Ping", "Media", "CSPViolationReport"].contains($0.type) && (slow[Self.key($0.url)] ?? 0) < now
+        }
+    }
+
+    func leaveOut(_ requests: [Request]) {
+        for request in requests where request.type != "Document" { slow[Self.key(request.url)] = Self.now + 60 }
+    }
+
+    private static func key(_ url: String) -> String { String(url.prefix { $0 != "?" && $0 != "#" }) }
+
     @objc(webView:resourceLoad:didSendRequest:)
     func webView(_ webView: WKWebView, resourceLoad: NSObject, didSendRequest request: NSURLRequest) {
         let load = Self.describe(resourceLoad)
+        open[load.id] = Request(id: load.id, url: request.url?.absoluteString ?? "", type: load.type, start: Self.now)
         send("Network.requestWillBeSent", [
             "requestId": load.id, "loaderId": "", "documentURL": webView.url?.absoluteString ?? "",
             "request": [
@@ -1227,6 +1305,7 @@ final class NetworkObserver: NSObject {
     func webView(_ webView: WKWebView, resourceLoad: NSObject, didReceiveResponse response: URLResponse) {
         let load = Self.describe(resourceLoad)
         let http = response as? HTTPURLResponse
+        if response.mimeType == "text/event-stream" { open[load.id]?.streams = true }
         send("Network.responseReceived", [
             "requestId": load.id, "loaderId": "", "timestamp": Self.now, "type": load.type, "frameId": load.frameID,
             "response": [
@@ -1242,6 +1321,7 @@ final class NetworkObserver: NSObject {
     @objc(webView:resourceLoad:didCompleteWithError:response:)
     func webView(_ webView: WKWebView, resourceLoad: NSObject, didCompleteWithError error: NSError?, response: URLResponse?) {
         let load = Self.describe(resourceLoad)
+        open[load.id] = nil
         if let error {
             send("Network.loadingFailed", [
                 "requestId": load.id, "timestamp": Self.now, "type": load.type, "errorText": error.localizedDescription,
