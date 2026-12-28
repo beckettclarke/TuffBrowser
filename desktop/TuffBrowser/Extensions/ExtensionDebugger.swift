@@ -58,6 +58,8 @@ final class ExtensionDebugger {
         /// Set for a session that isn't an extension's: where its events go, and who says whether a file may be uploaded.
         var sink: ((String, [String: Any]) -> Void)?
         var approveUpload: (([URL], String) async -> Bool)?
+        var lastUse = Date()
+        var waitsForIdle = false
         var interceptDrags = false
         /// Enter was pressed with `rawKeyDown`, which did what Enter does: the `char` that follows is the same press.
         var enterIsDown = false
@@ -290,6 +292,94 @@ final class ExtensionDebugger {
     ) throws {
         let session = try session(tabID: tabID, extensionID: extensionID)
         try executeCommand(method: method, params: params, session: session, finish: finish, fail: fail)
+    }
+
+    // MARK: Programs (`tuff`)
+
+    /// A program's hold on a tab, made as it's first needed. It ends when unused for a while. `limited`: no Incognito, nor Tuff's own pages.
+    @MainActor private func programSession(for tab: Tab, program: ControlProgram, limited: Bool) throws -> Session {
+        let owner = "program " + program.id
+        if limited, tab.browser?.isPrivate == true || InternalPage.isInternal(tab.webView?.url ?? tab.url) { throw Failure("That takes full access.") }
+        let session: Session
+        if let own = sessions.first(where: { $0.tab === tab && $0.extensionID == owner }) {
+            session = own
+        } else {
+            if let other = sessions.first(where: { $0.tab === tab }) {
+                let name = ExtensionManager.shared.records.first { $0.id == other.extensionID }?.name ?? "Something else"
+                throw Failure("\(name) is using that tab.")
+            }
+            let webView = tab.wake()
+            session = Session(extensionID: owner, tabID: -1, tab: tab)
+            session.sink = { _, _ in }
+            // The program's access was asked about already, with the files' names.
+            session.approveUpload = { _, _ in true }
+            sessions.append(session)
+            ensureHosted(session, webView: webView)
+            if !TestCopy.isActive, announced.insert(owner).inserted {
+                tab.browser?.show(Toast(symbol: "terminal", text: "\(program.name) is controlling Tuff"))
+            }
+        }
+        session.lastUse = Date()
+        endWhenIdle(session)
+        return session
+    }
+
+    private func endWhenIdle(_ session: Session) {
+        guard !session.waitsForIdle else { return }
+        session.waitsForIdle = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 60) { [weak self, weak session] in
+            guard let self, let session, self.sessions.contains(where: { $0 === session }) else { return }
+            session.waitsForIdle = false
+            let patience: TimeInterval = session.trace != nil || session.runtimeEvents ? 1800 : 60
+            if Date().timeIntervalSince(session.lastUse) >= patience { self.end(session) } else { self.endWhenIdle(session) }
+        }
+    }
+
+    @MainActor
+    func run(_ method: String, _ params: [String: Any], in tab: Tab, program: ControlProgram, limited: Bool) async throws -> Any? {
+        // A picture of a tab an extension is using doesn't get in its way.
+        let lends = ["Page.captureScreenshot", "Runtime.evaluate", "Tuff.waitForSettled"].contains(method)
+        let other = lends && !limited ? sessions.first { $0.tab === tab && $0.sink == nil } : nil
+        let session = try other ?? programSession(for: tab, program: program, limited: limited)
+        return try await withCheckedThrowingContinuation { continuation in
+            do {
+                try executeCommand(method: method, params: params, session: session, finish: { continuation.resume(returning: $0) }, fail: { continuation.resume(throwing: $0) })
+            } catch { continuation.resume(throwing: error) }
+        }
+    }
+
+    /// Passes on what a page writes to its console, its errors and its failed requests. True if it wasn't already.
+    @MainActor
+    func listen(to tab: Tab, program: ControlProgram, _ hear: @escaping (String, String) -> Void) async throws -> Bool {
+        let session = try programSession(for: tab, program: program, limited: InternalPage.isInternal(tab.url))
+        guard !session.runtimeEvents, let webView = tab.webView else { return false }
+        session.networkEvents = true
+        var addresses: [String: String] = [:]
+        session.sink = { method, params in
+            let id = params["requestId"] as? String ?? ""
+            switch method {
+            case "Runtime.consoleAPICalled":
+                let words = (params["args"] as? [[String: Any]] ?? []).map { ControlCommands.written($0["value"]) }
+                hear(words.joined(separator: " "), params["type"] as? String ?? "log")
+            case "Runtime.exceptionThrown":
+                let details = params["exceptionDetails"] as? [String: Any]
+                hear("\((details?["exception"] as? [String: Any])?["description"] as? String ?? "") at \(details?["url"] as? String ?? "")", "error")
+            case "Network.requestWillBeSent": addresses[id] = (params["request"] as? [String: Any])?["url"] as? String
+            case "Network.responseReceived":
+                let response = params["response"] as? [String: Any]
+                if let status = response?["status"] as? Int, status >= 400 { hear("\(status) \(response?["url"] as? String ?? "")", "request") }
+            case "Network.loadingFinished": addresses[id] = nil
+            case "Network.loadingFailed": hear("\(params["errorText"] as? String ?? "failed") \(addresses.removeValue(forKey: id) ?? "")", "request")
+            default: break
+            }
+        }
+        watchNetwork(session, webView: webView)
+        await withCheckedContinuation { continuation in enableRuntime(session, webView: webView) { continuation.resume() } }
+        return true
+    }
+
+    func endProgramSessions(of id: String? = nil) {
+        for session in sessions where session.sink != nil && (id == nil || session.extensionID == "program " + (id ?? "")) { end(session) }
     }
 
     // MARK: Background tab hosting

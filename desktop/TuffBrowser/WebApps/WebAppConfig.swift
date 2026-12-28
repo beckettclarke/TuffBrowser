@@ -256,8 +256,15 @@ enum WebAppFiles {
             if (try? fm.trashItem(at: bundle, resultingItemURL: nil)) == nil { try? fm.removeItem(at: bundle) }
         }
         try? fm.removeItem(at: app.dataDir)
+        removeLibraryData(of: app.bundleIdentifier)
+    }
+
+    /// What macOS and WebKit keep for a copy of Tuff by its bundle ID.
+    static func removeLibraryData(of id: String) {
+        let fm = FileManager.default
+        // macOS writes settings it still has in memory back to the file.
+        UserDefaults.standard.removePersistentDomain(forName: id)
         let library = fm.urls(for: .libraryDirectory, in: .userDomainMask)[0]
-        let id = app.bundleIdentifier
         for path in ["WebKit/\(id)", "HTTPStorages/\(id)", "HTTPStorages/\(id).binarycookies", "Caches/\(id)",
                      "Saved Application State/\(id).savedState", "Preferences/\(id).plist"] {
             try? fm.removeItem(at: library.appendingPathComponent(path))

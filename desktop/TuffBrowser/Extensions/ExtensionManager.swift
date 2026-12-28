@@ -292,6 +292,9 @@ final class ExtensionManager: ExtensionPackages {
         return record.path == nil ? directory(for: record) : unpackedCopiesDirectory.appendingPathComponent(id, isDirectory: true)
     }
 
+    /// Which state of its files each extension loaded from a folder is running (`tuff ext list`).
+    private(set) var builds: [String: String] = [:]
+
     /// Copies of unpacked extensions, which is what actually gets loaded (see `stageUnpacked`).
     private var unpackedCopiesDirectory: URL { Paths.appSupport.appendingPathComponent("Unpacked", isDirectory: true) }
 
@@ -314,6 +317,19 @@ final class ExtensionManager: ExtensionPackages {
             ExtensionCompat.patch(extensionAt: copy)
             return copy
         }.value
+    }
+
+    /// Tells one state of an extension's files from another.
+    private static func buildName(of folder: URL) -> String {
+        var hash = SHA256()
+        let files = (FileManager.default.enumerator(atPath: folder.path)?.compactMap { $0 as? String } ?? [])
+            .filter { !$0.hasPrefix(".git/") && !$0.hasPrefix("node_modules/") && !$0.hasSuffix(".DS_Store") }.sorted()
+        for file in files {
+            guard let data = try? Data(contentsOf: folder.appendingPathComponent(file), options: .mappedIfSafe) else { continue }
+            hash.update(data: Data(file.utf8))
+            hash.update(data: data)
+        }
+        return hash.finalize().prefix(5).map { String(format: "%02x", $0) }.joined()
     }
 
     private static func runTool(_ path: String, _ arguments: [String]) async throws {
@@ -378,6 +394,13 @@ final class ExtensionManager: ExtensionPackages {
                 }.value
             } else {
                 resources = try await stageUnpacked(record)
+                if TestCopy.isActive || ControlPrograms.shared.mode != .off {
+                    let source = directory(for: record)
+                    builds[record.id] = await Task.detached(priority: .userInitiated) {
+                        ExtensionCompat.forwardConsole(extensionAt: resources)
+                        return Self.buildName(of: source)
+                    }.value
+                }
             }
             let disabledRules = ExtensionDNR.shared.disabledMap(for: record.id)
             if !disabledRules.isEmpty {
@@ -563,18 +586,32 @@ final class ExtensionManager: ExtensionPackages {
     }
 
     func reload(id: String) {
-        guard let record = records.first(where: { $0.id == id }), record.enabled else { return }
+        guard let start = beginReload(id) else { return }
+        Task { @MainActor in _ = await start() }
+    }
+
+    /// Stops an extension, and gives what starts it again.
+    private func beginReload(_ id: String) -> (@MainActor () async -> Error?)? {
+        guard let record = records.first(where: { $0.id == id }), record.enabled else { return nil }
         unload(id, restarting: shouldRun(record))
-        guard shouldRun(record) else { return }
+        guard shouldRun(record) else { return nil }
         iconCache[id] = nil
-        Task { @MainActor in
+        return {
             defer { self.didRestart(id) }
             // Pages of the extension are cached by WebKit under their own address (the HTTP and
             // memory caches), so the old scripts and styles would be served again.
             await self.clearCaches(forExtension: id)
-            guard let current = self.records.first(where: { $0.id == id }), current.enabled, self.shouldRun(current) else { return }
-            await self.load(current, reloaded: true)
+            guard let current = self.records.first(where: { $0.id == id }), current.enabled, self.shouldRun(current) else { return nil }
+            return await self.load(current, reloaded: true)
         }
+    }
+
+    /// Reloads an extension and waits until its background script has run.
+    @MainActor func reloadNow(id: String) async throws {
+        guard let start = beginReload(id) else { throw InstallError.busy }
+        if let error = await start() { throw error }
+        guard let context = contexts[id] else { throw InstallError.busy }
+        if context.webExtension.hasBackgroundContent { try await context.loadBackgroundContent() }
     }
 
     /// Whether an extension is idle enough to recycle its WebContent process without disrupting

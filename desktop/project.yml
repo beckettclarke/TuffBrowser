@@ -33,6 +33,14 @@ targets:
       - path: ../shared/Resources
     dependencies:
       - package: Flint
+      # The `tuff` command, in Contents/Helpers.
+      - target: TuffTool
+        embed: true
+        link: false
+        copy:
+          destination: wrapper
+          subpath: Contents/Helpers
+          codeSign: true
     scheme:
       testTargets:
         - TuffBrowserTests
@@ -138,6 +146,26 @@ targets:
           STRIP_STYLE: all
           STRIP_SWIFT_SYMBOLS: YES
           DEBUG_INFORMATION_FORMAT: dwarf-with-dsym
+
+  # The `tuff` command: passes its words to the Tuff that is running (TuffBrowser/Control).
+  TuffTool:
+    type: tool
+    platform: macOS
+    sources:
+      - path: TuffTool
+      - path: TuffBrowser/Control/ControlAddress.swift
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: ca.beckettclarke.TuffBrowser.tool
+        PRODUCT_NAME: tuff
+        # Not "tuff": beside the app's Tuff, the two are one file on most Macs' disks.
+        PRODUCT_MODULE_NAME: TuffTool
+        SKIP_INSTALL: YES
+        # Xcode adds a permission to be debugged, which notarization refuses in a release.
+        CODE_SIGN_INJECT_BASE_ENTITLEMENTS: NO
+        CODE_SIGN_STYLE: Manual
+        CODE_SIGN_IDENTITY: "-"
+        DEVELOPMENT_TEAM: ""
 
   TuffBrowserTests:
     type: bundle.unit-test

@@ -100,6 +100,8 @@ enum PromptPresenter {
     /// The state whose window shows the card on screen.
     private static var currentState: BrowserState = .shared
 
+    static var showing: Prompt? { current == nil ? nil : currentState.prompt }
+
     /// The prompt on screen now, if any.
     static var currentID: UUID? { current?.id }
 

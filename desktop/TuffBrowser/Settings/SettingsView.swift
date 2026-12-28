@@ -1720,6 +1720,8 @@ struct AdvancedPage: View {
                 SwitchRow(title: "Web Inspector", detail: MenuShortcuts.keys(#selector(AppDelegate.showInspector(_:))).map { "\($0), or right-click › Inspect Element." } ?? "Right-click › Inspect Element.", isOn: $settings.advanced.webInspector)
             }
 
+            ControlSettings()
+
             SettingsGroup(title: "User agent", footer: "Some sites change what they show depending on the browser they think you use. Safari is the best match for Tuff’s engine.") {
                 SettingsRow(title: "Identify as") {
                     TuffSegmented(selection: $settings.advanced.userAgent, options: UserAgentMode.allCases) { $0.label }

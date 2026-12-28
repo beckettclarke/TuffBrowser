@@ -10,7 +10,7 @@ import Security
 enum VaultKeyStorage {
     static let hasStableSigningIdentity: Bool = {
         guard NSClassFromString("XCTestCase") == nil,
-              !WebAppMode.isActive,
+              !WebAppMode.isActive, !TestCopy.isActive,
               Paths.testDataDirectory == nil else {
             return false
         }

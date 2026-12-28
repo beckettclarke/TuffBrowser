@@ -15,6 +15,12 @@ final class ExtensionAPIBridge: ExtensionAPISupport {
         _ url: URL, context: WKWebExtensionContext, sessionWindow: BrowserState? = nil, tab: Tab? = nil, completion: @escaping (Error) -> Void
     ) {
         let (namespace, method, args) = Self.parse(url)
+        // The console of an extension under test (`ExtensionCompat.forwardConsole`).
+        if namespace == "tuff", method == "log" {
+            let page = args["page"] as? String ?? ""
+            ControlLog.shared.add(args["text"] as? String ?? "", level: args["level"] as? String ?? "log", from: page, to: "ext \(context.uniqueIdentifier)")
+            return completion(Self.reply(["value": NSNull()]))
+        }
         extensions.trace("api \(namespace).\(method)")
 
         let finish: (Any?) -> Void = { value in completion(Self.reply(["value": value ?? NSNull()])) }

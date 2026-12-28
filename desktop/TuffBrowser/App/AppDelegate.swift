@@ -71,7 +71,7 @@ final class AppDelegate: NSObject {
         #if DEBUG
         LaunchClock.mark("windowOrdered")
         #endif
-        NSApp.activate(ignoringOtherApps: true)
+        if !TestCopy.isHidden { NSApp.activate(ignoringOtherApps: true) }
     }
 
     /// Opens a new Incognito window, with the command bar up to type where to go.
@@ -125,9 +125,9 @@ final class AppDelegate: NSObject {
         additionalControllers.append(controller)
         if focused {
             controller.show()
-            NSApp.activate(ignoringOtherApps: true)
+            if !TestCopy.isHidden { NSApp.activate(ignoringOtherApps: true) }
         } else {
-            controller.window.orderBack(nil)
+            if TestCopy.isHidden { TestCopy.place(controller.window) } else { controller.window.orderBack(nil) }
             state.updateWindowTitle()
         }
     }
@@ -614,12 +614,19 @@ extension AppDelegate: NSApplicationDelegate {
                                     confirmTitle: "Continue", cancelTitle: "Backup & Restore")
                 if !(await PromptPresenter.present(prompt)) { showSettings(tab: .backup) }
             }
-        } else {
+        } else if !TestCopy.isActive {
             Onboarding.shared.showIfNeeded()
             WhatsNew.shared.showIfNeeded()
             Sync.start()
             AutomaticBackups.shared.start()
         }
+        TestCopy.stayAwake()
+        ControlServer.shared.start()
+        #if DEBUG
+        if TestCopy.isActive { return DebugHooks.runIfRequested() }
+        #else
+        if TestCopy.isActive { return }
+        #endif
         // Web apps made by an older Tuff are made again from this one.
         DispatchQueue.main.asyncAfter(deadline: .now() + 5) {
             WebAppInstaller.refreshAll()
@@ -753,6 +760,7 @@ extension AppDelegate: NSApplicationDelegate {
         // Downloads in progress are worth a card even with "confirm before quitting" off.
         // A web app asks only when downloads would stop.
         let confirm = AppSettings.shared.behavior.confirmQuit && !WebAppMode.isActive
+        if TestCopy.isActive { return pauseDownloadsThenQuit() }
         guard runningCopy == nil, !testing, confirm || downloading > 0, !Self.isSystemQuit,
               !Self.updateInstalled
         else { return pauseDownloadsThenQuit() }

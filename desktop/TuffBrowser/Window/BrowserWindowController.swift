@@ -7,6 +7,9 @@ final class BrowserWindow: NSWindow {
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { true }
 
+    /// The test copy's window, out of sight, passes for the one in front.
+    override var isKeyWindow: Bool { TestCopy.isHidden || super.isKeyWindow }
+
     /// Called after AppKit may have laid out the title bar again (see `layoutTrafficLights`).
     var titlebarChanged: (() -> Void)?
 
@@ -167,7 +170,7 @@ final class BrowserWindowController: NSObject, @unchecked Sendable {
     }
 
     func show() {
-        window.makeKeyAndOrderFront(nil)
+        if TestCopy.isHidden { TestCopy.place(window) } else { window.makeKeyAndOrderFront(nil) }
         layoutTrafficLights()
         state.updateWindowTitle()
         state.focusWebView()

@@ -778,6 +778,55 @@ enum ExtensionCompat {
             options: .regularExpression) != nil
     }
 
+    /// Has an unpacked copy of an extension pass its console and uncaught errors on to Tuff (`tuff ext logs`). After `patch`.
+    static func forwardConsole(extensionAt root: URL) {
+        let shimFile = root.appendingPathComponent(shimName)
+        try? (shim + "\n" + consoleShim).write(to: shimFile, atomically: true, encoding: .utf8)
+        // A module worker without imports has the shim inline.
+        guard let data = try? Data(contentsOf: root.appendingPathComponent("manifest.json")),
+              let manifest = (try? JSONSerialization.jsonObject(with: data, options: [.json5Allowed])) as? [String: Any],
+              let background = manifest["background"] as? [String: Any], background["type"] as? String == "module",
+              let worker = background["service_worker"] as? String, let url = confinedPackageFile(worker, in: root),
+              var source = try? Data(contentsOf: url), source.starts(with: Data(moduleStart.utf8)),
+              let end = source.range(of: Data(moduleEnd.utf8)) else { return }
+        source.insert(contentsOf: Data((consoleShim + "\n").utf8), at: end.upperBound)
+        try? source.write(to: url, options: .atomic)
+    }
+
+    private static let consoleShim = """
+    (() => {
+      const scope = globalThis;
+      if (scope.__tuffConsole || !/-extension:$/.test(scope.location.protocol)) return;
+      // In a frame of a website the browser can't be called.
+      try { if (scope.top && scope.top !== scope && !/-extension:$/.test(scope.top.location.protocol)) return; } catch (e) { return; }
+      scope.__tuffConsole = true;
+      const create = chrome.tabs && chrome.tabs.create && chrome.tabs.create.bind(chrome.tabs);
+      if (!create) return;
+      const page = scope.document ? scope.location.pathname.slice(1) : 'background';
+      const plain = (a) => {
+        if (a instanceof Error) return a.name + ': ' + a.message + '\\n' + String(a.stack || '');
+        if (typeof a === 'string') return a;
+        try { return JSON.stringify(a) ?? String(a); } catch (e) { return String(a); }
+      };
+      let sent = 0;
+      setInterval(() => { sent = 0; }, 1000);
+      const send = (level, args) => {
+        if (++sent > 200) return;
+        try {
+          const text = args.map(plain).join(' ').slice(0, 4000);
+          const asked = create({ url: 'tuff-api://tuff/log/?d=' + encodeURIComponent(JSON.stringify({ level, page, text })), active: false });
+          if (asked && asked.catch) asked.catch(() => {});
+        } catch (e) {}
+      };
+      for (const level of ['log', 'info', 'warn', 'error', 'debug']) {
+        const original = console[level].bind(console);
+        console[level] = (...args) => { send(level, args); return original(...args); };
+      }
+      scope.addEventListener('error', (e) => send('error', [e.error || e.message, e.filename + ':' + e.lineno + ':' + e.colno]));
+      scope.addEventListener('unhandledrejection', (e) => send('error', ['Unhandled rejection:', e.reason]));
+    })();
+    """
+
     #if DEBUG
     /// Test-only: forwards the background script's console output and uncaught errors to the
     /// app (via a fake native-messaging host name) so automated runs can see what went wrong.

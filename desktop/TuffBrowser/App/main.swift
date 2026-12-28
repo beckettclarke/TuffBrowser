@@ -31,7 +31,7 @@ app.delegate = delegate
 #if DEBUG
 LaunchClock.mark("delegate")
 #endif
-app.setActivationPolicy(.regular)
+app.setActivationPolicy(TestCopy.isActive ? .accessory : .regular)
 #if DEBUG
 LaunchClock.mark("policy")
 #endif

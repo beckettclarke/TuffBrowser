@@ -294,6 +294,21 @@ enum WebAppInstaller {
 
     /// Makes the app's bundle beside the destination, signs it, and puts it in place.
     nonisolated static func build(_ config: WebAppConfig, icns: Data, at destination: URL) throws {
+        try copyTuff(to: destination, icon: icns) { info in
+            info["CFBundleIdentifier"] = config.bundleIdentifier
+            info["CFBundleName"] = config.name
+            info["CFBundleDisplayName"] = config.name
+            info["NSCameraUsageDescription"] = "\(config.name) wants to use your camera."
+            info["NSMicrophoneUsageDescription"] = "\(config.name) wants to use your microphone."
+            info["NSLocationUsageDescription"] = "\(config.name) wants to use your location."
+            info["NSBluetoothAlwaysUsageDescription"] = "\(config.name) wants to connect to a Bluetooth device."
+            info["NSContactsUsageDescription"] = "\(config.name) reads your Me card from Contacts to fill in forms."
+            info[WebAppConfig.infoKey] = config.plistValue
+        }
+    }
+
+    /// A copy of this Tuff as an app of its own, with what `describe` puts in its Info.plist. `icon` nil: Tuff's.
+    nonisolated static func copyTuff(to destination: URL, icon: Data?, describe: (inout [String: Any]) -> Void) throws {
         let fm = FileManager.default
         try fm.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
         let scratch = try fm.url(for: .itemReplacementDirectory, in: .userDomainMask, appropriateFor: destination, create: true)
@@ -311,10 +326,10 @@ enum WebAppInstaller {
         try fm.createDirectory(at: resources, withIntermediateDirectories: true)
         let hostResources = host.appendingPathComponent("Resources", isDirectory: true)
         for item in (try? fm.contentsOfDirectory(at: hostResources, includingPropertiesForKeys: nil)) ?? []
-        where item.lastPathComponent != "AppIcon.icns" {
+        where icon == nil || item.lastPathComponent != "AppIcon.icns" {
             try fm.copyItem(at: item, to: resources.appendingPathComponent(item.lastPathComponent))
         }
-        try icns.write(to: resources.appendingPathComponent("WebApp.icns"))
+        try icon?.write(to: resources.appendingPathComponent("WebApp.icns"))
         let pkgInfo = host.appendingPathComponent("PkgInfo")
         if fm.fileExists(atPath: pkgInfo.path) { try fm.copyItem(at: pkgInfo, to: contents.appendingPathComponent("PkgInfo")) }
 
@@ -323,16 +338,8 @@ enum WebAppInstaller {
             throw CocoaError(.propertyListReadCorrupt)
         }
         droppedInfoKeys.forEach { info.removeValue(forKey: $0) }
-        info["CFBundleIdentifier"] = config.bundleIdentifier
-        info["CFBundleName"] = config.name
-        info["CFBundleDisplayName"] = config.name
-        info["CFBundleIconFile"] = "WebApp"
-        info["NSCameraUsageDescription"] = "\(config.name) wants to use your camera."
-        info["NSMicrophoneUsageDescription"] = "\(config.name) wants to use your microphone."
-        info["NSLocationUsageDescription"] = "\(config.name) wants to use your location."
-        info["NSBluetoothAlwaysUsageDescription"] = "\(config.name) wants to connect to a Bluetooth device."
-        info["NSContactsUsageDescription"] = "\(config.name) reads your Me card from Contacts to fill in forms."
-        info[WebAppConfig.infoKey] = config.plistValue
+        info["CFBundleIconFile"] = icon == nil ? "AppIcon" : "WebApp"
+        describe(&info)
         let infoData = try PropertyListSerialization.data(fromPropertyList: info, format: .xml, options: 0)
         try infoData.write(to: contents.appendingPathComponent("Info.plist"))
 
