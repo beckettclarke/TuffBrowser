@@ -158,14 +158,13 @@ final class ExtensionDebugger {
         }
     }
 
-    func attach(_ args: [String: Any], context: WKWebExtensionContext) throws {
+    func attach(_ args: [String: Any], tab: Tab?, context: WKWebExtensionContext) throws {
         let extensionID = context.uniqueIdentifier
         guard let tabID = args["tabId"] as? Int else { throw Failure("A tab id is required.") }
         if let version = args["version"] as? String, version.split(separator: ".").first != "1" {
             throw Failure("Requested protocol version is not supported: \(version).")
         }
-        let tab = try ExtensionFind.tab(args["tabIndex"] ?? -1)
-        guard tab.browser === BrowserState.shared, !(tab.browser?.isPrivate ?? true) else { throw Failure("No tab with given id \(tabID).") }
+        guard let tab, let browser = tab.browser, !browser.isPrivate else { throw Failure("No tab with given id \(tabID).") }
         if sessions.contains(where: { $0.tab === tab }) {
             throw Failure("Another debugger is already attached to the tab with id: \(tabID).")
         }
@@ -182,7 +181,7 @@ final class ExtensionDebugger {
         if let webView = tab.webView { ensureHosted(session, webView: webView) }
         if announced.insert(extensionID).inserted {
             let name = ExtensionManager.shared.records.first { $0.id == extensionID }?.name ?? "An extension"
-            BrowserState.shared.show(Toast(symbol: "cursorarrow.rays", text: "\(name) is controlling this tab"))
+            browser.show(Toast(symbol: "cursorarrow.rays", text: "\(name) is controlling this tab"))
         }
     }
 
@@ -191,10 +190,11 @@ final class ExtensionDebugger {
         end(session)
     }
 
-    /// The tabs, for an extension; one it has hold of itself carries its ID, so it can tell a hold of its own from before
+    /// A window's tabs, for an extension; one it has hold of itself carries its ID, so it can tell a hold of its own from before
     /// (its panel was opened again, say) from another extension's.
-    func targets(for context: WKWebExtensionContext) -> [[String: Any]] {
-        BrowserState.shared.allTabs.enumerated().map { index, tab in
+    func targets(for context: WKWebExtensionContext, in browser: BrowserState) -> [[String: Any]] {
+        guard !browser.isPrivate else { return [] }
+        return browser.allTabs.enumerated().map { index, tab in
             let session = sessions.first { $0.tab === tab }
             var target: [String: Any] = [
                 "type": "page", "id": tab.id.uuidString, "tabIndex": index, "title": tab.title,
@@ -323,11 +323,11 @@ final class ExtensionDebugger {
         }
     }
 
-    /// Keeps background backing windows matched to the main browser window's content area size.
-    func updateViewportSize(_ size: NSSize) {
+    /// Keeps the backing windows of a browser window's background tabs matched to its content area size.
+    func updateViewportSize(_ size: NSSize, of browser: BrowserState) {
         guard size.width > 0, size.height > 0 else { return }
-        lastViewportSize = size
-        for session in sessions {
+        if browser === BrowserState.shared { lastViewportSize = size }
+        for session in sessions where session.tab?.browser === browser {
             guard let backing = session.backingWindow else { continue }
             backing.resize(to: size)
             if let webView = session.tab?.webView, webView.superview === backing.contentView {

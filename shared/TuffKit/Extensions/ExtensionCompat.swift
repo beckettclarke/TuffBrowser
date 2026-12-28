@@ -2112,10 +2112,15 @@ enum ExtensionCompat {
           if (!tabs || typeof tabs.create !== 'function') continue;
           const create = tabs.create;
           const marker = '__tuff_api__:';
-          const call = async (namespace, method, args, windowId) => {
+          // `tab` names the tab a call is about: WebKit hands Tuff the tab itself (as the new one's
+          // opener), whichever window it's in and even if it has moved since.
+          const call = async (namespace, method, args, windowId, tab) => {
             const url = 'tuff-api://' + namespace + '/' + method + '/?d=' + encodeURIComponent(JSON.stringify(args || {}));
+            const properties = { url, active: false };
+            if (windowId !== undefined) properties.windowId = windowId;
+            if (tab) { properties.windowId = tab.windowId; properties.openerTabId = tab.id; }
             try {
-              await create(windowId === undefined ? { url, active: false } : { url, active: false, windowId });
+              await create(properties);
             } catch (error) {
               const text = String((error && error.message) || error);
               const at = text.indexOf(marker);
@@ -3282,38 +3287,47 @@ enum ExtensionCompat {
           // chrome.debugger: Tuff answers the DevTools protocol commands extensions drive pages with
           // (ExtensionDebugger). Tabs only. Tuff keeps sessions by the extension's tab id, which
           // its events carry back.
+          // The tabs of every window but Incognito's, each with the tab's id if it's known.
+          const debugTargets = async () => {
+            const windows = ((await root.windows.getAll()) || []).filter((w) => !w.incognito);
+            const lists = await Promise.all(windows.map(async (w) => {
+              // A window can close in the meantime.
+              try {
+                const list = (await call('debugger', 'getTargets', {}, w.id)) || [];
+                let tabs = [];
+                try { tabs = (await root.tabs.query({ windowId: w.id })) || []; } catch (e) {}
+                return list.map((t) => {
+                  const tab = tabs.find((x) => x.index === t.tabIndex && !x.incognito);
+                  const info = Object.assign({}, t, { tabId: tab ? tab.id : undefined });
+                  delete info.tabIndex;
+                  return info;
+                });
+              } catch (e) { return []; }
+            }));
+            return lists.flat();
+          };
           const debuggee = async (target) => {
             if (!target || typeof target !== 'object') throw new Error('A debuggee target is required.');
             if (typeof target.tabId === 'number') return { tabId: target.tabId };
             if (typeof target.targetId === 'string') {
-              const found = ((await call('debugger', 'getTargets', {})) || []).find((t) => t.id === target.targetId);
+              const found = (await debugTargets()).find((t) => t.id === target.targetId);
               if (!found) throw new Error('No target with given id found');
-              const tab = (await mainTabs(root, (await root.tabs.query({})) || [])).find((t) => t.index === found.tabIndex && !t.incognito);
-              if (tab) return { tabId: tab.id };
+              if (found.tabId !== undefined) return { tabId: found.tabId };
             }
             throw new Error('Tuff can only debug tabs.');
           };
           implement('debugger', {
             attach: api(async (target, requiredVersion) => {
               const t = await debuggee(target);
-              let tabIndex;
-              try { tabIndex = await indexOf(t.tabId); } catch (e) { throw new Error('No tab with given id ' + t.tabId + '.'); }
-              return call('debugger', 'attach', { tabId: t.tabId, tabIndex: tabIndex, version: requiredVersion });
+              let tab;
+              try { tab = await root.tabs.get(t.tabId); } catch (e) {}
+              if (!tab || tab.incognito) throw new Error('No tab with given id ' + t.tabId + '.');
+              return call('debugger', 'attach', { tabId: t.tabId, tabIndex: tab.index, version: requiredVersion }, undefined, tab);
             }),
             detach: api(async (target) => call('debugger', 'detach', await debuggee(target))),
             sendCommand: api(async (target, method, commandParams) =>
               call('debugger', 'sendCommand', Object.assign(await debuggee(target), { method: method, params: commandParams || {} }))),
-            getTargets: api(async () => {
-              const list = (await call('debugger', 'getTargets', {})) || [];
-              let tabs = [];
-              try { tabs = await mainTabs(root, (await root.tabs.query({})) || []); } catch (e) {}
-              return list.map((t) => {
-                const tab = tabs.find((x) => x.index === t.tabIndex);
-                const info = Object.assign({}, t, { tabId: tab ? tab.id : undefined });
-                delete info.tabIndex;
-                return info;
-              });
-            }),
+            getTargets: api(debugTargets),
             onEvent: event('debugger.onEvent'),
             onDetach: event('debugger.onDetach'),
             DetachReason: { CANCELED_BY_USER: 'canceled_by_user', TARGET_CLOSED: 'target_closed' },

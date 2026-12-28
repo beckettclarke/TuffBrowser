@@ -847,9 +847,9 @@ final class WebStackView: NSView {
 
     override func setFrameSize(_ newSize: NSSize) {
         super.setFrameSize(newSize)
-        guard window === BrowserState.shared.window, newSize.width > 0, newSize.height > 0,
-              BrowserState.shared.visibleSplit == nil else { return }
-        ExtensionDebugger.shared.updateViewportSize(newSize)
+        guard let window, newSize.width > 0, newSize.height > 0,
+              let browser = BrowserState.all.first(where: { $0.window === window }), browser.visibleSplit == nil else { return }
+        ExtensionDebugger.shared.updateViewportSize(newSize, of: browser)
     }
 
     override func viewDidMoveToWindow() {

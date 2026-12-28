@@ -10,8 +10,10 @@ final class ExtensionAPIBridge: ExtensionAPISupport {
     override var profileID: UUID { browser.currentProfile.id }
 
     /// Answers one shim call. Always completes with an error whose message carries `{value}` or
-    /// `{error}` as JSON after `replyMarker`; the shim unpacks it.
-    func handle(_ url: URL, context: WKWebExtensionContext, sessionWindow: BrowserState? = nil, completion: @escaping (Error) -> Void) {
+    /// `{error}` as JSON after `replyMarker`; the shim unpacks it. `tab` is the one the call names, if it names one.
+    func handle(
+        _ url: URL, context: WKWebExtensionContext, sessionWindow: BrowserState? = nil, tab: Tab? = nil, completion: @escaping (Error) -> Void
+    ) {
         let (namespace, method, args) = Self.parse(url)
         extensions.trace("api \(namespace).\(method)")
 
@@ -23,7 +25,10 @@ final class ExtensionAPIBridge: ExtensionAPISupport {
                 throw APIError("No normal browser window for this session.")
             }
             if try performShared(namespace: namespace, method: method, args: args, context: context, finish: finish, fail: fail) { return }
-            try perform(namespace: namespace, method: method, args: args, context: context, sessionWindow: sessionWindow ?? browser, finish: finish, fail: fail)
+            try perform(
+                namespace: namespace, method: method, args: args, context: context, sessionWindow: sessionWindow ?? browser, tab: tab,
+                finish: finish, fail: fail
+            )
         } catch {
             fail(error)
         }
@@ -32,7 +37,7 @@ final class ExtensionAPIBridge: ExtensionAPISupport {
     // MARK: Routing
 
     private func perform(
-        namespace: String, method: String, args: [String: Any], context: WKWebExtensionContext, sessionWindow: BrowserState,
+        namespace: String, method: String, args: [String: Any], context: WKWebExtensionContext, sessionWindow: BrowserState, tab: Tab?,
         finish: @escaping (Any?) -> Void, fail: @escaping (Error) -> Void
     ) throws {
         switch (namespace, method) {
@@ -910,7 +915,7 @@ final class ExtensionAPIBridge: ExtensionAPISupport {
             finish(extensions.installWaitingUpdate(id: context.uniqueIdentifier))
         // chrome.debugger (ExtensionDebugger)
         case ("debugger", "attach"):
-            try ExtensionDebugger.shared.attach(args, context: context)
+            try ExtensionDebugger.shared.attach(args, tab: tab, context: context)
             finish(nil)
         case ("debugger", "detach"):
             try ExtensionDebugger.shared.detach(args, context: context)
@@ -918,7 +923,7 @@ final class ExtensionAPIBridge: ExtensionAPISupport {
         case ("debugger", "sendCommand"):
             try ExtensionDebugger.shared.sendCommand(args, context: context, finish: finish, fail: fail)
         case ("debugger", "getTargets"):
-            finish(ExtensionDebugger.shared.targets(for: context))
+            finish(ExtensionDebugger.shared.targets(for: context, in: sessionWindow))
 
         case ("commands", "update"):
             try ExtensionCommands.shared.update(args["detail"] as? [String: Any] ?? [:], context: context, id: context.uniqueIdentifier)

@@ -122,22 +122,22 @@ extension ExtensionDebugger {
         case "Target.createTarget":
             guard let urlStr = params["url"] as? String else { throw Failure.invalid("url is required") }
             let url = URL(string: urlStr)
-            let created = BrowserState.shared.newTab(url: url, select: !(params["background"] as? Bool ?? false))
+            let created = (tab.browser ?? BrowserState.shared).newTab(url: url, select: !(params["background"] as? Bool ?? false))
             finish(["targetId": created.id.uuidString])
         case "Target.closeTarget":
             guard let targetId = params["targetId"] as? String else { throw Failure.invalid("targetId is required") }
-            if let found = BrowserState.shared.allTabs.first(where: { $0.id.uuidString == targetId }) {
-                BrowserState.shared.close(found)
+            if let found = Self.debuggableTabs.first(where: { $0.id.uuidString == targetId }) {
+                found.browser?.close(found)
                 finish(["success": true])
             } else {
                 finish(["success": false])
             }
         case "Target.activateTarget":
             guard let targetId = params["targetId"] as? String,
-                  let found = BrowserState.shared.allTabs.first(where: { $0.id.uuidString == targetId }) else {
+                  let found = Self.debuggableTabs.first(where: { $0.id.uuidString == targetId }) else {
                 throw Failure.server("No target with given id found")
             }
-            BrowserState.shared.select(found)
+            found.browser?.select(found)
             done()
         case "Target.setDiscoverTargets":
             let discover = params["discover"] as? Bool ?? false
@@ -462,8 +462,11 @@ extension ExtensionDebugger {
 
     // MARK: Target helpers
 
+    /// The tabs of every window but Incognito's.
+    static var debuggableTabs: [Tab] { BrowserState.normalWindows.flatMap(\.allTabs) }
+
     func targetInfos() -> [[String: Any]] {
-        BrowserState.shared.allTabs.map { tab in
+        Self.debuggableTabs.map { tab in
             [
                 "targetId": tab.id.uuidString,
                 "type": "page",
