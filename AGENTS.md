@@ -555,6 +555,27 @@ Examples:
   answer covers system exclusive messages, as in Chrome. Message times are CoreMIDI's, turned into the page's `performance.now()` by asking Tuff's clock a few times at the start (`setClock`).
   `MIDIStream` cuts what comes in into whole messages. `TUFF_MIDI_TEST=1` and the tests have a `PretendSynth`; the tests never list a developer's own instruments (`MIDIHub.endpoints`).
 
+## Extensions that drive pages, and the `tuff` command
+
+- `chrome.debugger` on the Mac is `Extensions/ExtensionDebugger*.swift` over private WebKit. It works on tabs in every window but Incognito's: the shim names the
+  tab as the opener of its `tabs.create` call, so WebKit hands Tuff the tab itself. Pop-ups are reported to extensions as `popup` windows. `rawKeyDown` types nothing; the `char` after it does.
+- `ExtensionDebuggerPage.swift` has the page's side. Node, object and context numbers carry their script context (`idSpan`); a context has to hold its
+  `WKContentWorld`, which WebKit drops with everything in it once nobody does. **Uploads** (`DOM.setFileInputFiles`) are the page's own file picker, answered by Tuff, so the files and
+  events are real; each is asked about unless the extension's "Upload files without asking" is on (`ExtensionRecord.uploadsWithoutAsking`).
+- **Full-page pictures** stretch the view to the page's height for a moment, under a picture of itself. `_setViewportSizeForCSSViewportUnits:` keeps `100vh` as it was; it
+  can't be taken back (zero hangs the page), so `TuffWebView.setFrameSize` keeps it at the view's size from then on.
+- Tuff's own commands: `Tuff.waitForSettled` (nothing loading, page quiet), `Tuff.startTrace` / `Tuff.stopTrace`.
+- A closed side panel keeps running unless its extension's "Keep working when closed" is off. Extensions with a panel are asked on the install card (`ExtensionInstallChoices`).
+- **Other programs** (`Control/`; Settings → Advanced, off by default): `tuff` (`desktop/TuffTool`, in `Contents/Helpers`) only passes its words on, over a socket in Tuff's data folder;
+  `ControlCommands` says what they mean and what each needs, and `ControlServer` holds that against the program's access (Look only, Ask first, Full access). A new command that
+  changes anything, or runs a script, is `.change` and has a `summary` for the card. Who is asking comes from the socket's process and its code signature (`ControlCaller`), never from what it says.
+- `control.json` (the setting and the programs let in) is deliberately not in backups: a file from elsewhere mustn't let a program in.
+- **The test copy** (`TestCopy.swift`, `tuff test start`): this Tuff copied under its own bundle ID, as web apps are (`WebAppInstaller.copyTuff`), with its data in `Test Copy/Data`.
+  Its window is see-through and behind everything but passes for the front one, so pages run at full speed; it must never take the focus (`TestCopy.isHidden` before any `activate`).
+  No sync, backups, updater or onboarding. Every program let in has full access there, and `tuff -t card yes|no` answers its cards.
+- Extensions loaded from a folder pass their console and errors on (`ExtensionCompat.forwardConsole`) only in the test copy or while the setting is on.
+- The tool turns off `CODE_SIGN_INJECT_BASE_ENTITLEMENTS`: Xcode's `get-task-allow` would have the release refused by notarization.
+
 ## Backup & Restore
 
 - `Backup/Backup.swift` + Settings → Backup & Restore (`Settings/BackupSettings.swift`): one `.tuffbackup`
