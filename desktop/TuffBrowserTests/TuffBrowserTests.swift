@@ -2025,31 +2025,40 @@ final class DebuggerBackgroundTabTests: XCTestCase {
         XCTAssertEqual(replacedValue, "done")
 
         // `rawKeyDown` is the key alone; what it types comes in a `char`, once.
+        // The keys sent, how long each took and what the page made of it, for when one goes missing (macOS versions differ).
+        var keys: [String] = []
+        func press(_ params: [String: Any]) async throws {
+            let start = Date()
+            _ = try await cdp("Input.dispatchKeyEvent", params, tabID: tabID, extID: extID)
+            let took = Int(Date().timeIntervalSince(start) * 1000)
+            let seen = try await eval("[window.log.length, window.log.at(-1), document.hasFocus(), document.activeElement.id].join()", tabID: tabID, extID: extID) as? String ?? ""
+            keys.append("\(params["type"] ?? "") \(params["key"] ?? params["text"] ?? "") \(params["modifiers"] ?? 0): \(took) ms, \(seen)")
+        }
         for modifiers in [0, 1, 8] {
-            _ = try await cdp("Input.dispatchKeyEvent", ["type": "rawKeyDown", "key": "x", "code": "KeyX", "modifiers": modifiers], tabID: tabID, extID: extID)
-            _ = try await cdp("Input.dispatchKeyEvent", ["type": "keyUp", "key": "x", "code": "KeyX", "modifiers": modifiers], tabID: tabID, extID: extID)
+            try await press(["type": "rawKeyDown", "key": "x", "code": "KeyX", "modifiers": modifiers])
+            try await press(["type": "keyUp", "key": "x", "code": "KeyX", "modifiers": modifiers])
         }
         let untouched = try await eval("document.getElementById('inp').value", tabID: tabID, extID: extID) as? String
         XCTAssertEqual(untouched, "done")
-        _ = try await cdp("Input.dispatchKeyEvent", ["type": "rawKeyDown", "key": "x", "code": "KeyX"], tabID: tabID, extID: extID)
-        _ = try await cdp("Input.dispatchKeyEvent", ["type": "char", "text": "x"], tabID: tabID, extID: extID)
-        _ = try await cdp("Input.dispatchKeyEvent", ["type": "keyUp", "key": "x", "code": "KeyX"], tabID: tabID, extID: extID)
-        _ = try await cdp("Input.dispatchKeyEvent", ["type": "rawKeyDown", "key": "Backspace", "code": "Backspace"], tabID: tabID, extID: extID)
-        _ = try await cdp("Input.dispatchKeyEvent", ["type": "keyUp", "key": "Backspace", "code": "Backspace"], tabID: tabID, extID: extID)
-        _ = try await cdp("Input.dispatchKeyEvent", ["type": "keyDown", "key": "y", "text": "y"], tabID: tabID, extID: extID)
-        _ = try await cdp("Input.dispatchKeyEvent", ["type": "keyUp", "key": "y"], tabID: tabID, extID: extID)
+        try await press(["type": "rawKeyDown", "key": "x", "code": "KeyX"])
+        try await press(["type": "char", "text": "x"])
+        try await press(["type": "keyUp", "key": "x", "code": "KeyX"])
+        try await press(["type": "rawKeyDown", "key": "Backspace", "code": "Backspace"])
+        try await press(["type": "keyUp", "key": "Backspace", "code": "Backspace"])
+        try await press(["type": "keyDown", "key": "y", "text": "y"])
+        try await press(["type": "keyUp", "key": "y"])
         let rawTyped = try await eval("[document.getElementById('inp').value, window.log.filter(e => e === 'kd:true:x').length]", tabID: tabID, extID: extID) as? [Any]
-        XCTAssertEqual(rawTyped?[0] as? String, "doney")
+        XCTAssertEqual(rawTyped?[0] as? String, "doney", keys.joined(separator: "\n"))
         XCTAssertEqual((rawTyped?[1] as? NSNumber)?.intValue, 4)
-        _ = try await cdp("Input.dispatchKeyEvent", ["type": "rawKeyDown", "key": "Backspace", "code": "Backspace"], tabID: tabID, extID: extID)
-        _ = try await cdp("Input.dispatchKeyEvent", ["type": "keyUp", "key": "Backspace", "code": "Backspace"], tabID: tabID, extID: extID)
+        try await press(["type": "rawKeyDown", "key": "Backspace", "code": "Backspace"])
+        try await press(["type": "keyUp", "key": "Backspace", "code": "Backspace"])
         // Enter acts once, whether or not its `char` is sent too.
         _ = try await eval("(() => { const f = document.createElement('form'); window.sent = 0; f.onsubmit = e => { e.preventDefault(); window.sent++; }; const i = document.createElement('input'); f.append(i); document.body.append(f); i.focus(); })()", tabID: tabID, extID: extID)
-        _ = try await cdp("Input.dispatchKeyEvent", ["type": "rawKeyDown", "key": "Enter", "code": "Enter"], tabID: tabID, extID: extID)
-        _ = try await cdp("Input.dispatchKeyEvent", ["type": "char", "text": "\r"], tabID: tabID, extID: extID)
-        _ = try await cdp("Input.dispatchKeyEvent", ["type": "keyUp", "key": "Enter", "code": "Enter"], tabID: tabID, extID: extID)
+        try await press(["type": "rawKeyDown", "key": "Enter", "code": "Enter"])
+        try await press(["type": "char", "text": "\r"])
+        try await press(["type": "keyUp", "key": "Enter", "code": "Enter"])
         let submits = try await eval("window.sent", tabID: tabID, extID: extID) as? NSNumber
-        XCTAssertEqual(submits?.intValue, 1)
+        XCTAssertEqual(submits?.intValue, 1, keys.joined(separator: "\n"))
 
         // Trusted drag & drop onto #drop (CSS 320, 50).
         let dragData: [String: Any] = ["items": [["mimeType": "text/plain", "data": "payload"]], "dragOperationsMask": 1]
