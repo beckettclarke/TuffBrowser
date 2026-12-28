@@ -15,6 +15,8 @@ struct ExtensionActionInfo: Identifiable {
     /// Whether the extension has a side panel, and whether it is the one open now.
     let hasPanel: Bool
     let panelOpen: Bool
+    /// Its panel is closed but goes on using the browser.
+    let panelWorking: Bool
     /// Shown in the sidebar rather than only in the page menu.
     let pinned: Bool
 }
@@ -581,7 +583,7 @@ final class ExtensionManager: ExtensionPackages {
         guard contexts[id] != nil, !loading.contains(id) else { return false }
         if openPopups[id] != nil { return false }
         if SidePanelManager.shared.isShowing, SidePanelManager.shared.openID == id { return false }
-        if ExtensionDebugger.shared.isDebugging(extensionID: id) { return false }
+        if ExtensionDebugger.shared.isDebugging(extensionID: id) || !SidePanelManager.shared.canEndKept(id) { return false }
         if ExtensionCapture.shared.hasActiveCapture(extensionID: id) { return false }
         if ExtensionWebAuthn.shared.hasPendingRequest(extensionID: id) { return false }
         if BrowserState.all.flatMap(\.allTabs).contains(where: {
@@ -631,6 +633,7 @@ final class ExtensionManager: ExtensionPackages {
     }
 
     func checkMemoryPressure(critical: Bool) {
+        SidePanelManager.shared.memoryPressure()
         ExtensionMemoryMonitor.shared.checkNow(underPressure: true)
     }
 
@@ -1202,6 +1205,7 @@ final class ExtensionManager: ExtensionPackages {
                 enabled: action?.isEnabled ?? true,
                 hasPanel: hasPanel,
                 panelOpen: hasPanel && panels.openID == record.id && panels.isShowing,
+                panelWorking: panels.worksOutOfSight(record.id),
                 pinned: record.isPinned
             )
         }
@@ -1231,6 +1235,11 @@ final class ExtensionManager: ExtensionPackages {
         if wasPinned != pinned {
             ExtensionEventPush.shared.emit("action.onUserSettingsChanged", args: [["isOnToolbar": pinned]], to: id)
         }
+    }
+
+    func setPanelKeepsWorking(_ keeps: Bool, id: String) {
+        update(id) { $0.panelKeepsWorking = keeps ? nil : false }
+        revision += 1
     }
 
     func openPopup(for id: String) -> WKWebExtension.Action? {

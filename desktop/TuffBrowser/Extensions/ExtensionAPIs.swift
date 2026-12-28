@@ -1053,7 +1053,7 @@ final class ExtensionAPIBridge: ExtensionAPISupport {
         for (index, tab) in browser.allTabs.enumerated() where tab.url != nil && extensions.context(forPage: tab.url) === context {
             list.append(item("TAB", key: tab.id.uuidString, url: tab.url, tabIndex: index))
         }
-        if let host = SidePanelManager.shared.host, host.extensionID == id {
+        if let host = SidePanelManager.shared.page(of: id) {
             list.append(item("SIDE_PANEL", key: "\(id):side-panel", url: host.requestedURL))
         }
         if let popup = extensions.openPopup(for: id) {

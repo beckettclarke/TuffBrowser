@@ -392,6 +392,7 @@ class ExtensionPackages: NSObject {
         record.linkedTo = existing.linkedTo
         record.pinned = existing.pinned
         record.sidePanel = existing.sidePanel
+        record.panelKeepsWorking = existing.panelKeepsWorking
         record.allowIncognito = existing.allowIncognito
         record.deniedPermissions = existing.deniedPermissions
         record.siteAccess = existing.siteAccess

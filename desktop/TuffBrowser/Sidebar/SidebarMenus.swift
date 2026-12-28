@@ -511,6 +511,9 @@ enum SidebarMenus {
             ) {
                 SidePanelManager.shared.toggle(action.id)
             })
+            if SidePanelManager.shared.page(of: action.id) != nil, SidePanelManager.shared.keepsWorking(action.id) {
+                items.append(TuffMenuItem("Quit Side Panel", symbol: "stop.circle") { SidePanelManager.shared.quit(action.id) })
+            }
             items.append(.separator())
         }
         if extensions.hasOptions(id: action.id) {
@@ -622,6 +625,12 @@ enum SidebarMenus {
             items.append(.separator())
         }
         items.append(TuffMenuItem("Reload Panel", symbol: "arrow.clockwise") { panels.reload() })
+        if panels.keepsWorking(id) {
+            items.append(TuffMenuItem("Quit Panel", symbol: "stop.circle") { panels.quit(id) })
+        }
+        items.append(TuffMenuItem("Keep Working When Closed", symbol: "moon.zzz", checked: panels.keepsWorking(id)) {
+            panels.setKeepsWorking(!panels.keepsWorking(id), id: id)
+        })
         if extensions.hasOptions(id: id) {
             items.append(TuffMenuItem("Extension Options…", symbol: "slider.horizontal.3") {
                 extensions.openOptions(id: id)

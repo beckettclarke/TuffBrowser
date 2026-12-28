@@ -1422,9 +1422,9 @@ for (name, sync) in [("mozilla", sync), ("icloud", SyncManager.icloud)] {
             log("actions: \(actions.map { "\($0.name) badge=\($0.badge) icon=\($0.icon != nil)" })")
             if let i = Int(argument), actions.indices.contains(i) { ExtensionManager.shared.performAction(id: actions[i].id) }
         case "panel":
-            // panel <action index> | close | last — opens / closes an extension side panel.
+            // panel <action index> | close | quit | last — opens / closes an extension side panel.
             let panels = SidePanelManager.shared
-            if argument == "close" { panels.close() } else if argument == "last" { panels.toggleLast() } else {
+            if argument == "close" { panels.close() } else if argument == "quit" { panels.kept.first.map { panels.quit($0.extensionID) } } else if argument == "last" { panels.toggleLast() } else {
                 let actions = ExtensionManager.shared.actions(for: state.selectedTab)
                 if let i = Int(argument), actions.indices.contains(i) { panels.toggle(actions[i].id) }
             }
@@ -1472,6 +1472,7 @@ for (name, sync) in [("mozilla", sync), ("icloud", SyncManager.icloud)] {
                 let relax = class_getInstanceMethod(WKWebViewConfiguration.self, sel).map { unsafeBitCast(method_getImplementation($0), to: GetBool.self)(config, sel) }
                 log("panel relaxThirdPartyCookieBlocking=\(relax.map { "\($0)" } ?? "?") store=\(ObjectIdentifier(config.websiteDataStore)) website=\(ObjectIdentifier(DataStores.website)) profile=\(ObjectIdentifier(BrowserState.shared.currentProfile.dataStore))")
             }
+            log("panel kept=\(panels.kept.map { "\($0.extensionID) visible=\($0.webView.window != nil)" }) working=\(panels.kept.map { panels.worksOutOfSight($0.extensionID) })")
             log("panel open=\(panels.openID ?? "-") showing=\(panels.isShowing) url=\(panels.host?.webView.url?.absoluteString ?? "-") available=\(panels.panelExtensionIDs) width=\(AppSettings.shared.general.sidePanelWidth)")
             for action in ExtensionManager.shared.actions(for: state.selectedTab) {
                 log("panel action \(action.name) hasPanel=\(action.hasPanel) open=\(action.panelOpen)")
@@ -1479,7 +1480,7 @@ for (name, sync) in [("mozilla", sync), ("icloud", SyncManager.icloud)] {
         case "paneljs":
             // paneljs <async function body> — runs in the open side panel's page.
             let rest2 = rest
-            guard let webView = SidePanelManager.shared.host?.webView else { log("paneljs: no panel"); break }
+            guard let webView = (SidePanelManager.shared.host ?? SidePanelManager.shared.kept.first)?.webView else { log("paneljs: no panel"); break }
             webView.callAsyncJavaScript(argument, arguments: [:], in: nil, in: .page) { result in
                 log("paneljs => \(result)")
                 run(rest2)

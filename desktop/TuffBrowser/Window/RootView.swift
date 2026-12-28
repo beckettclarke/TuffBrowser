@@ -179,7 +179,7 @@ private struct PageArea: View {
                 gap: max(inset, 6)
             )
             if let (id, host) = panel {
-                SidePanelCard(id: id, webView: host.webView)
+                SidePanelCard(id: id, host: host)
                     .frame(width: CGFloat(settings.general.sidePanelWidth))
                     .overlay(alignment: .leading) {
                         SidePanelResizeHandle().offset(x: -max(inset, 6) / 2 - 4)

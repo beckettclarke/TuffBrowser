@@ -7,7 +7,7 @@ struct SidePanelCard: View {
     @Environment(AppSettings.self) private var settings
     @Environment(ExtensionManager.self) private var extensions
     let id: String
-    let webView: WKWebView
+    let host: SidePanelHost
     @State private var moreAnchor = MenuAnchorBox()
 
     var body: some View {
@@ -53,7 +53,7 @@ struct SidePanelCard: View {
 
             Divider().opacity(0.6)
 
-            PanelWebView(webView: webView)
+            PanelWebView(host: host)
         }
         .clipShape(shape)
         .overlay(shape.strokeBorder(.primary.opacity(0.08), lineWidth: 0.5).allowsHitTesting(false))
@@ -61,9 +61,19 @@ struct SidePanelCard: View {
     }
 }
 
+/// Under an extension's button while its closed panel goes on using the browser.
+struct PanelWorkingDot: View {
+    @Environment(\.accent) private var accent
+
+    var body: some View {
+        Circle().fill(accent).frame(width: 5, height: 5).offset(y: -1)
+            .help("Still working with its side panel closed")
+    }
+}
+
 /// Hosts the panel's web view.
 private struct PanelWebView: NSViewRepresentable {
-    let webView: WKWebView
+    let host: SidePanelHost
 
     func makeNSView(context: Context) -> NSView {
         let container = NSView()
@@ -72,12 +82,10 @@ private struct PanelWebView: NSViewRepresentable {
     }
 
     func updateNSView(_ container: NSView, context: Context) {
-        guard webView.superview !== container else { return }
+        // A card on its way out may be updated once more, when its page is already elsewhere.
+        guard host.webView.superview !== container, SidePanelManager.shared.host === host else { return }
         container.subviews.forEach { $0.removeFromSuperview() }
-        webView.frame = container.bounds
-        webView.autoresizingMask = [.width, .height]
-        webView.appearance = NSApp.effectiveAppearance
-        container.addSubview(webView)
+        host.show(in: container)
     }
 }
 

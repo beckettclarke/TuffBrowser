@@ -20,6 +20,8 @@ struct ExtensionRecord: Codable, Identifiable, Equatable {
     var lastError: String?
     /// What the extension set through `chrome.sidePanel` that Chrome keeps across restarts.
     var sidePanel: SidePanelPrefs?
+    /// On a Mac, whether its side panel goes on working out of sight once closed (nil: it does).
+    var panelKeepsWorking: Bool?
     /// Profiles and spaces (by ID) the extension is limited to. Nil or empty: every space.
     var linkedTo: [UUID]?
     /// Whether its button sits in the sidebar (true) or only in the page menu (false, the

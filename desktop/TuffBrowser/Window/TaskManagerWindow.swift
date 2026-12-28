@@ -303,7 +303,7 @@ final class TaskManagerModel: @unchecked Sendable {
 
         var sidePanelSnapshot: SidePanelSnapshot?
         var sidePanelIcon: NSImage?
-        if let panelHost = SidePanelManager.shared.host {
+        if let panelHost = SidePanelManager.shared.host ?? SidePanelManager.shared.kept.first {
             let panelPID = ProcessMemory.webContentPID(of: panelHost.webView)
             if networkPID == nil { networkPID = ProcessMemory.networkProcessPID(of: panelHost.webView) }
             if gpuPID == nil { gpuPID = ProcessMemory.gpuProcessPID(of: panelHost.webView) }

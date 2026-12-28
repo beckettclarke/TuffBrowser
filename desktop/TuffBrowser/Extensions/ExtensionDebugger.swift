@@ -1079,7 +1079,7 @@ final class ExtensionDebugger {
     /// Defers WebKit's in-window activity-state transition while reparenting `webView` between the
     /// browser window and its off-screen backing window, so the page never sees a transient hidden
     /// state.
-    private static func deferWindowChange(_ webView: WKWebView, _ body: () -> Void) {
+    static func deferWindowChange(_ webView: WKWebView, _ body: () -> Void) {
         let begin = NSSelectorFromString("_beginDeferringViewInWindowChanges")
         let endSync = NSSelectorFromString("_endDeferringViewInWindowChangesSync")
         let end = NSSelectorFromString("_endDeferringViewInWindowChanges")
@@ -1090,7 +1090,7 @@ final class ExtensionDebugger {
         if canDefer { webView.perform(endSelector) }
     }
 
-    private static func setWindowOcclusionDetectionEnabled(_ enabled: Bool, on webView: WKWebView) {
+    static func setWindowOcclusionDetectionEnabled(_ enabled: Bool, on webView: WKWebView) {
         guard webView.responds(to: NSSelectorFromString("_setWindowOcclusionDetectionEnabled:")) else { return }
         webView.setValue(enabled, forKey: "windowOcclusionDetectionEnabled")
     }

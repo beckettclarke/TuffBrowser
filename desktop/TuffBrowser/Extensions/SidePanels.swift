@@ -15,6 +15,10 @@ import WebKit
 ///
 /// One panel shows at a time, as in Chrome and Firefox. What it shows can differ per tab
 /// (`setOptions({ tabId })`, `setPanel({ tabId })`), so it follows the selected tab.
+///
+/// A panel the user closes, or that the selected tab has none of, goes on out of sight (`kept`), as on
+/// iPhone, unless that is off for its extension: ones that use the browser for you often run in their panel.
+/// Chrome ends it. An extension has one panel page at most, showing or kept.
 @Observable
 final class SidePanelManager {
     static let shared = SidePanelManager()
@@ -28,6 +32,8 @@ final class SidePanelManager {
     private(set) var openID: String?
     /// The web view showing the open panel, while it is visible.
     private(set) var host: SidePanelHost?
+    /// Panels that go on out of sight.
+    private(set) var kept: [SidePanelHost] = []
     /// Bumped when anything shown about a panel (title, availability) changes.
     private(set) var revision = 0
 
@@ -58,6 +64,19 @@ final class SidePanelManager {
     private init() {}
 
     var isShowing: Bool { host != nil }
+
+    /// The page of an extension's panel, showing or not.
+    func page(of id: String) -> SidePanelHost? { host?.extensionID == id ? host : kept.first { $0.extensionID == id } }
+
+    /// Whether an extension uses the browser from a panel that isn't showing.
+    func worksOutOfSight(_ id: String) -> Bool {
+        kept.contains { $0.extensionID == id } && ExtensionDebugger.shared.isDebugging(extensionID: id)
+    }
+
+    /// Whether an extension's panel has been out of sight for long enough, doing nothing Tuff can see, to be ended for memory.
+    func canEndKept(_ id: String) -> Bool {
+        kept.first { $0.extensionID == id }.map { Date().timeIntervalSince($0.hiddenAt ?? .distantPast) > 600 } ?? true
+    }
 
     // MARK: What an extension declares
 
@@ -171,11 +190,47 @@ final class SidePanelManager {
         return true
     }
 
-    func close(_ id: String? = nil) {
+    /// `ending`: it isn't to go on out of sight.
+    func close(_ id: String? = nil, ending: Bool = false) {
         guard let openID, id == nil || id == openID else { return }
-        removeHost()
+        removeHost(ending: ending)
         self.openID = nil
         browser.focusWebView()
+        if worksOutOfSight(openID) {
+            browser.show(Toast(symbol: "sidebar.right", text: "\(title(for: openID)) is still working", action: .init(title: "Stop") { [weak self] in
+                self?.quit(openID)
+                self?.browser.toast = nil
+            }, duration: 5))
+        }
+    }
+
+    /// Closes a panel and ends whatever it was doing.
+    func quit(_ id: String) {
+        close(id, ending: true)
+        endKept { $0.extensionID == id }
+    }
+
+    private func endKept(where matches: (SidePanelHost) -> Bool) {
+        let ending = kept.filter(matches)
+        guard !ending.isEmpty else { return }
+        kept.removeAll { host in ending.contains { $0 === host } }
+        ending.forEach { $0.tearDown() }
+        revision += 1
+    }
+
+    /// The page closed itself, or its process ended out of sight.
+    fileprivate func closed(_ closing: SidePanelHost) {
+        if closing === host { close(ending: true) } else { endKept { $0 === closing } }
+    }
+
+    /// Little memory: panels out of sight that aren't using a tab end.
+    func memoryPressure() { endKept { !ExtensionDebugger.shared.isDebugging(extensionID: $0.extensionID) } }
+
+    func keepsWorking(_ id: String) -> Bool { record(id)?.panelKeepsWorking != false }
+
+    func setKeepsWorking(_ keeps: Bool, id: String) {
+        extensions.setPanelKeepsWorking(keeps, id: id)
+        if !keeps { endKept { $0.extensionID == id } }
     }
 
     func toggle(_ id: String) {
@@ -208,6 +263,7 @@ final class SidePanelManager {
         // uses the cookies the user signed in with. It is rebuilt when that profile changes, unless its
         // extension is at work in the browser (`holdsProfile`).
         let store = browser.selectedTab.map(browser.dataStore(for:)) ?? browser.currentProfile.dataStore
+        if host == nil, let index = kept.firstIndex(where: { $0.extensionID == id }) { host = kept.remove(at: index) }
         if let host, host.extensionID == id {
             if host.webView.configuration.websiteDataStore === store {
                 holdsProfile = false
@@ -219,17 +275,23 @@ final class SidePanelManager {
                 return
             }
         }
-        removeHost()
+        removeHost(ending: true)
         // In another profile's store the page can't share the extension's web process; this also drops
         // a related web view WebKit picked from another store (the panel being replaced, say).
         let pageConfiguration = ExtensionManager.extensionPageConfiguration(configuration, store: store)
         host = SidePanelHost(extensionID: id, configuration: pageConfiguration, url: url)
     }
 
-    private func removeHost() {
-        host?.tearDown()
-        host = nil
-        holdsProfile = false
+    private func removeHost(ending: Bool = false) {
+        defer { holdsProfile = false }
+        guard let host else { return }
+        self.host = nil
+        if !ending, keepsWorking(host.extensionID), extensions.contexts[host.extensionID] != nil {
+            host.goOutOfSight()
+            kept.append(host)
+        } else {
+            host.tearDown()
+        }
     }
 
     // MARK: Browser events
@@ -262,7 +324,7 @@ final class SidePanelManager {
     }
 
     func extensionUnloaded(_ id: String) {
-        close(id)
+        quit(id)
         globalOptions[id] = nil
         tabOptions[id] = nil
         revision += 1
@@ -344,7 +406,7 @@ final class SidePanelManager {
             guard open(id) else { throw BridgeError("No active side panel for this extension.") }
             return nil
         case "close":
-            close(id)
+            quit(id)
             return nil
 
         // chrome.sidePanel
@@ -360,7 +422,7 @@ final class SidePanelManager {
                     if let enabled = args["enabled"] as? Bool { prefs.enabled = enabled }
                 }
             }
-            if openID == id, !resolvedEnabled(id, for: browser.selectedTab), tab == nil { close(id) }
+            if openID == id, !resolvedEnabled(id, for: browser.selectedTab), tab == nil { quit(id) }
             return nil
         case "getOptions":
             var result: [String: Any] = ["enabled": resolvedEnabled(id, for: tab)]
@@ -407,6 +469,9 @@ final class SidePanelHost: NSObject, WKNavigationDelegate, WKUIDelegate {
     let webView: TuffWebView
     /// The panel URL last asked for (the page itself may have moved on since).
     private(set) var requestedURL: URL
+    /// Holds the page while it isn't showing: WebKit slows down, and may stop, a page that is in no window.
+    private var backingWindow: DebuggerBackingWindow?
+    private(set) var hiddenAt: Date?
 
     init(extensionID: String, configuration: WKWebViewConfiguration, url: URL) {
         self.extensionID = extensionID
@@ -426,8 +491,40 @@ final class SidePanelHost: NSObject, WKNavigationDelegate, WKUIDelegate {
 
     func tearDown() {
         webView.removeFromSuperview()
+        backingWindow?.tearDown(detaching: nil)
+        backingWindow = nil
         WebEngine.closeWebView(webView)
     }
+
+    /// The page goes on in a window off screen, at the size it had.
+    func goOutOfSight() {
+        let size = webView.bounds.width > 0 ? webView.bounds.size : NSSize(width: AppSettings.shared.general.sidePanelWidth, height: 800)
+        let window = DebuggerBackingWindow(size: size)
+        ExtensionDebugger.setWindowOcclusionDetectionEnabled(false, on: webView)
+        ExtensionDebugger.deferWindowChange(webView) {
+            webView.frame = NSRect(origin: .zero, size: size)
+            window.contentView?.addSubview(webView)
+        }
+        backingWindow = window
+        hiddenAt = Date()
+    }
+
+    /// Puts the page in the panel on screen, back from out of sight perhaps.
+    func show(in container: NSView) {
+        ExtensionDebugger.deferWindowChange(webView) {
+            webView.frame = container.bounds
+            webView.autoresizingMask = [.width, .height]
+            webView.appearance = NSApp.effectiveAppearance
+            container.addSubview(webView)
+        }
+        hiddenAt = nil
+        guard let window = backingWindow else { return }
+        backingWindow = nil
+        ExtensionDebugger.setWindowOcclusionDetectionEnabled(true, on: webView)
+        window.tearDown(detaching: nil)
+    }
+
+    func webViewDidClose(_ webView: WKWebView) { SidePanelManager.shared.closed(self) }
 
     // Like Chrome, the panel only ever shows the extension's own pages; a link to a website
     // opens in a tab instead (WebKit would refuse the navigation in this web view anyway).
@@ -509,6 +606,8 @@ final class SidePanelHost: NSObject, WKNavigationDelegate, WKUIDelegate {
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        // Out of sight, what it was doing is over, and nobody waits for the page.
+        guard hiddenAt == nil else { return SidePanelManager.shared.closed(self) }
         webView.load(URLRequest(url: requestedURL))
     }
 

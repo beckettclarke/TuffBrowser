@@ -45,8 +45,7 @@ enum ExtensionEventHost {
         return index
     }
     static func isSidePanel(_ webView: WKWebView, of extensionID: String) -> Bool {
-        guard let panel = SidePanelManager.shared.host else { return false }
-        return panel.extensionID == extensionID && panel.webView === webView
+        SidePanelManager.shared.page(of: extensionID)?.webView === webView
     }
     static func page(at index: Any?) throws -> ExtensionTargetPage { ExtensionTargetPage(try ExtensionFind.tab(index)) }
     static var webPages: [ExtensionTargetPage] {

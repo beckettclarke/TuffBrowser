@@ -521,6 +521,7 @@ struct ExtensionActionButton: View {
                     .offset(x: 2, y: 1)
             }
         }
+        .overlay(alignment: .bottom) { if action.panelWorking { PanelWorkingDot() } }
         .background(
             RoundedRectangle(cornerRadius: 8, style: .continuous)
                 .fill(action.panelOpen

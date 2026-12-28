@@ -337,6 +337,7 @@ private struct PageMenuExtensionTile: View {
                     : AnyShapeStyle(.primary.opacity(hovering ? 0.15 : 0.08)))
             )
             .overlay(shape.strokeBorder(.primary.opacity(0.06), lineWidth: 0.5))
+            .overlay(alignment: .bottom) { if action.panelWorking { PanelWorkingDot() } }
             .contentShape(shape)
         }
         .buttonStyle(SquishButtonStyle(scale: 0.94))
@@ -368,6 +369,9 @@ private struct PageMenuExtensionTile: View {
             Button("Pin to Sidebar") { extensions.setPinned(true, id: action.id) }
             if action.hasPanel {
                 Button(action.panelOpen ? "Close Side Panel" : "Open Side Panel") { SidePanelManager.shared.toggle(action.id) }
+                if SidePanelManager.shared.page(of: action.id) != nil, SidePanelManager.shared.keepsWorking(action.id) {
+                    Button("Quit Side Panel") { SidePanelManager.shared.quit(action.id) }
+                }
             }
             if extensions.hasOptions(id: action.id) {
                 Button("Options…") { extensions.openOptions(id: action.id) }
