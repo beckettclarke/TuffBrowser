@@ -462,7 +462,8 @@ final class ExtensionManager: ExtensionPackages {
         reload(id: id)
     }
 
-    private func unload(_ id: String) {
+    /// `restarting`: it's about to be loaded again, so what it changed in the cookies of its sites is left be.
+    private func unload(_ id: String, restarting: Bool = false) {
         if contexts[id] != nil, suspending.remove(id) == nil {
             ExtensionEventPush.shared.emit("runtime.onSuspend", args: [], to: id)
         }
@@ -480,7 +481,7 @@ final class ExtensionManager: ExtensionPackages {
         ExtensionContentScripts.shared.extensionUnloaded(id)
         ExtensionPageRedirects.shared.extensionUnloaded(id)
         ExtensionExternalMessaging.shared.extensionUnloaded(id)
-        ExtensionCookieAccess.shared.extensionUnloaded(id)
+        if !restarting { ExtensionCookieAccess.shared.extensionUnloaded(id) }
         ExtensionCapture.shared.extensionUnloaded(id)
         ExtensionDNR.shared.extensionUnloaded(id)
         ExtensionWebRequestBlocking.shared.extensionUnloaded(id)
@@ -560,10 +561,11 @@ final class ExtensionManager: ExtensionPackages {
 
     func reload(id: String) {
         guard let record = records.first(where: { $0.id == id }), record.enabled else { return }
-        unload(id)
+        unload(id, restarting: shouldRun(record))
         guard shouldRun(record) else { return }
         iconCache[id] = nil
         Task { @MainActor in
+            defer { self.didRestart(id) }
             // Pages of the extension are cached by WebKit under their own address (the HTTP and
             // memory caches), so the old scripts and styles would be served again.
             await self.clearCaches(forExtension: id)
@@ -610,15 +612,21 @@ final class ExtensionManager: ExtensionPackages {
 
     private func restart(_ record: ExtensionRecord) {
         let id = record.id
-        unload(id)
+        unload(id, restarting: shouldRun(record))
         guard shouldRun(record) else { return }
         Task { @MainActor in
+            defer { self.didRestart(id) }
             // Let WebKit finish terminating the old extension WebContent process before loading a fresh one.
             try? await Task.sleep(nanoseconds: 500_000_000)
             guard let current = self.records.first(where: { $0.id == id }),
                   current.enabled, self.shouldRun(current), self.contexts[id] == nil else { return }
             await self.load(current, reloaded: true)
         }
+    }
+
+    /// One that didn't come back after all no longer needs its sites' cookies.
+    private func didRestart(_ id: String) {
+        if contexts[id] == nil { ExtensionCookieAccess.shared.extensionUnloaded(id) }
     }
 
     func checkMemoryPressure(critical: Bool) {
