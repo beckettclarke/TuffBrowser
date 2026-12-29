@@ -78,7 +78,7 @@ public sealed class SessionKeeper
         IsFresh = !File.Exists(_file);
         if (JsonFile.Load(_file, ModelJson.Default.SessionSnapshot) is { } saved)
         {
-            if (!App.Settings.Current.General.RestoreSession) foreach (var space in saved.Spaces) { space.Tabs.Clear(); space.TabItems?.RemoveAll(i => i.Folder is null && i.Tab?.HomeUrl is null); }
+            if (!App.Settings.Current.General.RestoreSession) saved = saved.WithoutOpenTabs();
             Session.Restore(_browser, saved);
             if (App.Settings.Current.General.RestoreSession) Others = saved.Windows ?? [];
             _closed.AddRange(saved.ClosedWindows ?? []);

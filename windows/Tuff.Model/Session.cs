@@ -107,6 +107,23 @@ public sealed record SessionSnapshot
     private IEnumerable<TabSnapshot> AllTabs => Spaces.SelectMany(s => s.Tabs.Concat(s.Pinned)).Concat((Profiles ?? []).SelectMany(p => p.Favorites));
     [System.Text.Json.Serialization.JsonIgnore] public bool HasPages => AllTabs.Any(t => t.Url is not null);
 
+    /// <summary>What there is to start with when tabs aren't reopened: pinned tabs and favourites, each on the page it was pinned with.</summary>
+    public SessionSnapshot WithoutOpenTabs()
+    {
+        static TabSnapshot Home(TabSnapshot tab) => tab with { Url = tab.HomeUrl ?? tab.Url, BackForward = null, Title = tab.HomeUrl is { } home && home != tab.Url ? "" : tab.Title };
+        static FolderSnapshot Folder(FolderSnapshot folder) => folder with { Tabs = [.. folder.Tabs.Select(Home)], Items = folder.Items is { } items ? [.. items.Select(Item)] : null };
+        static PinnedItemSnapshot Item(PinnedItemSnapshot item) => new() { Tab = item.Tab is { } tab ? Home(tab) : null, Folder = item.Folder is { } folder ? Folder(folder) : null };
+        return this with
+        {
+            Windows = null, Profiles = Profiles?.Select(p => p with { Favorites = [.. p.Favorites.Select(Home)] }).ToList(),
+            Spaces = [.. Spaces.Select(s => s with
+            {
+                Tabs = [], Pinned = [.. s.Pinned.Select(Home)], PinnedItems = s.PinnedItems is { } pinned ? [.. pinned.Select(Item)] : null,
+                TabItems = s.TabItems is { } items ? [.. items.Where(i => i.Folder is not null || i.Tab?.HomeUrl is not null).Select(Item)] : null,
+            })],
+        };
+    }
+
     /// <summary>What a menu calls it: the site it showed and how many tabs it had.</summary>
     [System.Text.Json.Serialization.JsonIgnore]
     public string WindowTitle

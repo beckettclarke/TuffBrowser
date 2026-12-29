@@ -125,4 +125,24 @@ public class HistoryTests : IDisposable
         again.SelectedTab!.History.Restore(new() { Index = 4, Pages = [new("https://a.example/", "")] }, "https://b.example/");
         Assert.Empty(again.SelectedTab!.History.Pages);
     }
+
+    [Fact]
+    public void WithoutItsOpenTabsASessionStartsOnThePagesThatWerePinned()
+    {
+        var browser = new Browser(() => new AppSettings());
+        Tab Open(string name) => browser.NewTab($"https://{name}.example/");
+        var (star, pin, folded) = (Open("star"), Open("pin"), Open("folded"));
+        Open("open");
+        browser.Move(star, Section.Favorites);
+        browser.Move(pin, Section.Pinned);
+        browser.Move(folded, Section.Pinned);
+        var folder = browser.AddFolder();
+        browser.Move(folded, Section.Pinned, 0, folder: folder);
+        foreach (var tab in new[] { star, pin, folded }) { tab.Url += "away"; tab.Title = "Away"; tab.History.Update(1, [(1, tab.HomeUrl!, "Home"), (2, tab.Url, "Away")]); }
+        var again = new Browser(() => new AppSettings());
+        Session.Restore(again, Session.Take(browser, keepOpenTabs: true).WithoutOpenTabs());
+        Assert.Equal(["https://folded.example/", "https://pin.example/", "https://star.example/"], again.AllTabs.Select(t => t.Url).Order());
+        Assert.All(again.AllTabs, t => { Assert.Equal(t.HomeUrl, t.Url); Assert.Empty(t.History.Pages); Assert.Equal("", t.Title); });
+        Assert.Equal(folded.Id, Assert.Single(again.CurrentSpace.AllFolders).AllTabs.Single().Id);
+    }
 }
