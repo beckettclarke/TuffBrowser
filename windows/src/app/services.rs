@@ -505,6 +505,17 @@ impl App {
                 );
                 return;
             }
+            "webApps.uninstall" => {
+                let data = self.storage.data.clone();
+                self.worker(
+                    move || shell::service(&data, &method, &p),
+                    move |a, result| match result {
+                        Ok(record) => a.remove_app_profile(tag, id, &record),
+                        Err(e) => a.reply(tag, id, Err(e)),
+                    },
+                );
+                return;
+            }
             "links.list"
             | "links.save"
             | "links.match"
@@ -514,7 +525,6 @@ impl App {
             | "webApps.list"
             | "webApps.open"
             | "webApps.reveal"
-            | "webApps.uninstall"
             | "defaultBrowser"
             | "defaultBrowser.status"
             | "settings.folder"
@@ -537,6 +547,61 @@ impl App {
         };
         self.reply(tag, id, r);
     }
+    fn remove_app_profile(&mut self, tag: Tag, id: Value, record: &Value) {
+        // Only the verified install record can identify the app's dedicated store.
+        // A profile imported from a backup must never be removed by this action.
+        let Ok(uuid) = uuid::Uuid::parse_str(text(&record["deleteProfile"])) else {
+            return self.reply(tag, id, Err("Invalid app profile.".into()));
+        };
+        let profile = uuid.to_string().to_ascii_uppercase();
+        let in_use = self
+            .windows
+            .values()
+            .filter(|w| w.app.is_none())
+            .map(|w| &w.browser)
+            .chain(self.parked.iter())
+            .any(|b| {
+                list(&b.ui()["profiles"])
+                    .iter()
+                    .any(|p| uuid::Uuid::parse_str(text(&p["id"])) == Ok(uuid))
+            });
+        if in_use {
+            return self.reply(
+                tag,
+                id,
+                Err("The app was removed. A browser profile still uses its site data.".into()),
+            );
+        }
+        if let Some((&k, _)) = self
+            .windows
+            .iter()
+            .find(|(_, w)| w.app.as_ref().is_some_and(|app| app["id"] == record["id"]))
+        {
+            self.close_window(k);
+        }
+        self.extensions.forget_app(&profile);
+        let owner = if self.windows.contains_key(&tag.window) {
+            tag.window
+        } else {
+            self.active
+        };
+        self.profile_view(owner, &profile, move |a, result| {
+            let removed = result.and_then(|ctrl| unsafe {
+                let deleted = ctrl
+                    .CoreWebView2()
+                    .and_then(|web| web.cast::<ICoreWebView2_13>())
+                    .and_then(|web| web.Profile())
+                    .and_then(|profile| profile.cast::<ICoreWebView2Profile8>())
+                    .and_then(|profile| profile.Delete());
+                let _ = ctrl.Close();
+                deleted.map(|_| json!(true)).map_err(|e| {
+                    format!("The app was removed, but Windows couldn't remove its site data. {e}")
+                })
+            });
+            a.reply(tag, id, removed);
+        });
+    }
+
     // A settings document uses a separate, empty profile. For site data work
     // get a hidden, unnavigated controller on the user's actual profile.
     fn profile_view(

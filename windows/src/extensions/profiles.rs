@@ -515,6 +515,10 @@ impl Profiles {
         }
     }
 
+    pub fn forget_app(&mut self, id: &str) {
+        self.0.remove(&(id.to_owned(), false));
+    }
+
     pub fn forget_private(&mut self) {
         self.0.retain(|(_, private), _| !*private);
     }

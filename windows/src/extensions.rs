@@ -418,6 +418,11 @@ impl Extensions {
         self.profiles.ready(profile, private)
     }
 
+    #[cfg(windows)]
+    pub fn forget_app(&mut self, profile: &str) {
+        self.profiles.forget_app(profile);
+    }
+
     pub fn forget_private(&mut self) {
         #[cfg(windows)]
         self.profiles.forget_private();

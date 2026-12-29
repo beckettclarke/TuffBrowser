@@ -271,7 +271,7 @@ impl App {
         }
     }
 
-    fn close_window(&mut self, k: usize) {
+    pub(super) fn close_window(&mut self, k: usize) {
         if self.windows.len() == 1 {
             self.exit = true;
             return;
@@ -279,7 +279,6 @@ impl App {
         let Some(mut w) = self.windows.remove(&k) else {
             return;
         };
-        w.save_app_position(&self.storage);
         for (_, answer) in w.prompts.drain(..) {
             answer(self, false, vec![]);
         }
@@ -334,6 +333,11 @@ impl App {
         } else if all {
             self.exit = true;
         } else if window {
+            if self.windows.len() > 1
+                && let Some(w) = self.windows.get(&k)
+            {
+                w.save_app_position(&self.storage);
+            }
             self.close_window(k);
         } else {
             self.model(k, cmd, &json!({"id":id}));

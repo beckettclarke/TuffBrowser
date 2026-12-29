@@ -585,7 +585,7 @@ async function webApps() {
             if (
               await confirmAction(
                 "Uninstall “" + a.name + "”?",
-                "This removes the web app and its shortcuts.",
+                "This closes the app and removes its shortcuts, sign-ins and site data. You can still open the site in Tuff.",
                 "Uninstall",
               )
             )
