@@ -24,11 +24,14 @@ public static partial class Keyboard
     [LibraryImport("user32.dll")] private static partial nint CallNextHookEx(nint hook, int code, nint w, nint l);
     [LibraryImport("kernel32.dll")] private static partial uint GetCurrentThreadId();
     [LibraryImport("user32.dll")] private static partial short GetKeyState(int key);
+    [LibraryImport("user32.dll")] private static partial nint GetActiveWindow();
 
     private static Hook? s_hook;  // Kept, or it'd be collected while Windows still calls it.
     private static (Command Command, MainWindow Window, DateTime At)? s_pending;
     private static DateTime s_middle;
     private static DispatcherTimer? s_wait;
+    /// <summary>Tuff's windows that aren't for browsing, by their handles, and whether keys may close one now.</summary>
+    private static readonly Dictionary<nint, (Window Window, Func<bool>? IsFree)> s_others = [];
 
     public static bool MiddleClickedJustNow => DateTime.UtcNow - s_middle < TimeSpan.FromMilliseconds(700);
 
@@ -41,6 +44,15 @@ public static partial class Keyboard
         if (SetWindowsHookEx(WH_GETMESSAGE, Marshal.GetFunctionPointerForDelegate(s_hook), 0, GetCurrentThreadId()) == 0) Log.Write("Shortcuts: the hook couldn’t be set");
         s_wait = new DispatcherTimer { Interval = PageMayTake };
         s_wait.Tick += (_, _) => PageAnswered(false);
+    }
+
+    /// <summary>Settings, say. While it's in front, its keys aren't the browser window's behind it.</summary>
+    /// <param name="isFree">False while it has a question for the user.</param>
+    public static void Watch(Window other, Func<bool>? isFree = null)
+    {
+        var handle = WinRT.Interop.WindowNative.GetWindowHandle(other);
+        s_others[handle] = (other, isFree);
+        other.Closed += (_, _) => s_others.Remove(handle);
     }
 
     private static unsafe nint Seen(int code, nint w, nint l)
@@ -64,11 +76,19 @@ public static partial class Keyboard
         bool ctrl = Down(0x11), shift = Down(0x10), alt = Down(0x12);
         // AltGr is Ctrl+Alt, and types characters.
         if (ctrl && alt) return false;
-        if (window.Recorder is { } recorder) { recorder((ctrl ? "Ctrl+" : "") + (alt ? "Alt+" : "") + (shift ? "Shift+" : "") + name); return true; }
+        var keys = (ctrl ? "Ctrl+" : "") + (alt ? "Alt+" : "") + (shift ? "Shift+" : "") + name;
+        if (window.Recorder is { } recorder) { recorder(keys); return true; }
+        if (s_others.TryGetValue(GetActiveWindow(), out var other))
+        {
+            if (isRepeat || other.IsFree?.Invoke() == false || App.Shortcuts.Find(keys)?.Id is not { } id) return false;
+            if (id is "closeTab" or "closeWindow") App.OnUi(other.Window.Close);
+            else if (id is "newWindow" or "newIncognito" or "settings" or "extensions" or "shortcuts" or "taskManager" or "quit") App.OnUi(() => window.Run(id));
+            else return false;
+            return true;
+        }
         if (!ctrl && !alt && window.FocusedPage?.Card is { Suggestions: { } list } card) return list.Key(name, card.CloseSuggestions);
         if (name == "Escape" && !ctrl && !alt && !shift && window.Prompts.Current is null && window.Editor is null && window.Browser.ClearMarks()) return true;
         if (!ctrl && !alt && !(name[0] == 'F' && name.Length > 1) && name is not ("Escape" or "BrowserBack" or "BrowserForward")) return false;
-        var keys = (ctrl ? "Ctrl+" : "") + (alt ? "Alt+" : "") + (shift ? "Shift+" : "") + name;
         if (window.Prompts.Current is not null || window.Editor is not null) return false;
         if (window.WebApp is { } app && window.Peeked is null && keys is AppBar.OpenKeys or AppBar.HomeKeys && window.WebApp is not null)
         {

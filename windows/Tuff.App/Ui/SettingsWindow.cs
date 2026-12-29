@@ -79,6 +79,7 @@ public sealed partial class SettingsWindow : Window
         };
         Content = content;
         SetTitleBar(drag);
+        Keyboard.Watch(this, () => _prompts.Current is null);
         App.Settings.Changed += Restyle;
         Closed += (_, _) => { App.Settings.Changed -= Restyle; StopRecording(); _backup?.Discard(); };
         Restyle();

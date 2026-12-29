@@ -94,6 +94,7 @@ public sealed partial class TaskWindow : Window
         };
         Content = root;
         SetTitleBar(drag);
+        Keyboard.Watch(this);
         App.Settings.Changed += Restyle;
         _clock.Tick += (_, _) => Look();
         // Nothing is measured while nobody can see it.

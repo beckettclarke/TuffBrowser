@@ -53,6 +53,7 @@ public sealed partial class UpdateWindow : Window
         {
             if (e.Key == VirtualKey.Escape) { e.Handled = true; if (Updates.Phase == UpdatePhase.Downloading) Updates.CancelDownload(); else Close(); }
         };
+        Keyboard.Watch(this);
         Updates.Changed += Draw;
         Closed += (_, _) => { Updates.Changed -= Draw; s_open = null; Updates.WindowClosed(); };
         Draw();
