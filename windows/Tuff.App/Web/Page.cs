@@ -131,7 +131,8 @@ public sealed class Page
     {
         if (_closed) return;
         _closed = true;
-        PageSpeech.StopAll(Core);
+        try { PageSpeech.StopAll(Core); }
+        catch (System.Runtime.InteropServices.COMException) { }  // The browser has gone.
         _ready.TrySetResult(null);
         Tab.Page = null;
         Tab.IsAwake = Tab.IsLoading = Tab.IsPlaying = Tab.IsFloating = Tab.UsesCamera = Tab.UsesMicrophone = Tab.IsCapturePaused = false;
@@ -547,9 +548,24 @@ public sealed class Page
             });
             return;
         }
-        if (e.ProcessFailedKind != CoreWebView2ProcessFailedKind.RenderProcessExited) return;
+        if (e.ProcessFailedKind == CoreWebView2ProcessFailedKind.RenderProcessExited) Crashed();
+        // Every page went with it. Those out of sight load again when they're next shown.
+        else if (e.ProcessFailedKind == CoreWebView2ProcessFailedKind.BrowserProcessExited) App.OnUi(() =>
+        {
+            if (_closed) return;
+            App.Downloads.Lost(this);
+            Viewer.Unsaved = null;
+            if (Window.Browser.VisibleTabs.Contains(Tab) || Window.Peeked == this) Crashed(); else Window.Sleep(Tab);
+        });
+    }
+
+    private void Crashed()
+    {
+        if (_closed) return;
         Tab.HasCrashed = true;
-        Tab.IsLoading = false;
+        Tab.IsLoading = Tab.IsPlaying = Tab.IsFloating = Tab.UsesCamera = Tab.UsesMicrophone = _records = false;
+        Viewer.Unsaved = null;
+        if (Window.IsFullScreen(this)) Window.PageFullScreen(this, false);
         Card.ShowError("exclamationmark.triangle", "This page crashed", "Reload it to carry on.", "Reload", () => Window.Reopen(Tab));
     }
 
