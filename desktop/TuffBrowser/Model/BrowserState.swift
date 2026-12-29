@@ -3093,8 +3093,17 @@ final class BrowserState {
         }
     }
 
-    private func sessionSnapshot(keepHistory: Bool, snap: (Tab) -> TabSnapshot,
+    private func sessionSnapshot(keepHistory: Bool, snap capture: (Tab) -> TabSnapshot,
                                  historyWrites: inout [UUID: Data], closedHistoryIDs: inout Set<UUID>) -> SessionSnapshot {
+        // The flat lists and nested folders share tabs. Read each page's history just once.
+        var snapshots: [ObjectIdentifier: TabSnapshot] = [:]
+        func snap(_ tab: Tab) -> TabSnapshot {
+            let key = ObjectIdentifier(tab)
+            if let saved = snapshots[key] { return saved }
+            let saved = capture(tab)
+            snapshots[key] = saved
+            return saved
+        }
         if !keepHistory {
             allTabs.forEach { $0.sessionHistoryFilesRemoved() }
             for index in closedTabs.indices { closedTabs[index].historyStored = nil }
@@ -3210,9 +3219,7 @@ final class BrowserState {
         var referencedHistory: Set<UUID> = []
         var tabHistorySaves: [(tab: Tab, state: Tab.SessionStateSave)] = []
         var closedHistoryIDs: Set<UUID> = []
-        var snapshots: [ObjectIdentifier: TabSnapshot] = [:]
         func snap(_ t: Tab) -> TabSnapshot {
-            if let saved = snapshots[ObjectIdentifier(t)] { return saved }
             var history: Tab.SessionStateSave?
             if keepHistory {
                 let state = t.sessionStateForSave()
@@ -3221,9 +3228,7 @@ final class BrowserState {
                 if let data = state.data { historyWrites[t.id] = data }
                 if state.stored { referencedHistory.insert(t.id) }
             }
-            let saved = TabSnapshot(t, stored: history?.stored == true)
-            snapshots[ObjectIdentifier(t)] = saved
-            return saved
+            return TabSnapshot(t, stored: history?.stored == true)
         }
         var snapshot = sessionSnapshot(keepHistory: keepHistory, snap: snap, historyWrites: &closedWrites,
                                        closedHistoryIDs: &closedHistoryIDs)
