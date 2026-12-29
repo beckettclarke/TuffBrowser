@@ -250,7 +250,7 @@ public sealed partial class TaskWindow : Window
     private void Go(TaskEntry entry)
     {
         if (TabOf(entry) is var (window, tab)) { window.Browser.Select(tab); window.BringForward(); }
-        else if (entry.Kind == TaskKind.Extension) SettingsWindow.Open("extensions");
+        else if (entry.Kind == TaskKind.Extension) SettingsWindow.Open(ExtensionOf(entry) is { } record ? "extensions/" + record.Id : "extensions");
     }
 
     /// <summary>Unloads a tab, or starts an extension again.</summary>
