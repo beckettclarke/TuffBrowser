@@ -670,6 +670,12 @@ fn privacy(p: &mut Page) {
         "Google Translate sends the page’s text to Google.",
         "ask:Ask|download:Download it|google:Use Google Translate",
     );
+    p.group("Analytics");
+    p.check(
+        "privacy.shareUsageStats",
+        "Share anonymous usage statistics",
+        "Share launch counts, Tuff version and common settings with Tuff through PostHog. Excludes addresses, searches and browsing history. Turning this off clears the random installation ID.",
+    );
     p.group("Tracking");
     p.check(
         "privacy.globalPrivacyControl",

@@ -88,24 +88,3 @@ fn scrub(value: &mut Value, tabs: bool) {
         _ => {}
     }
 }
-
-pub(super) fn settings(mut current: Value, incoming: Value) -> Result<Value> {
-    if !incoming["theme"].is_object() {
-        return Err("The settings in this backup can’t be read.".into());
-    }
-    let Value::Object(given) = incoming else {
-        return Err(INVALID.into());
-    };
-    let merged = current.as_object_mut().ok_or(INVALID)?;
-    for (name, value) in given {
-        if name != "windowsShortcuts"
-            && let (Some(Value::Object(group)), Value::Object(updates)) =
-                (merged.get_mut(&name), &value)
-        {
-            group.extend(updates.clone());
-        } else {
-            merged.insert(name, value);
-        }
-    }
-    Ok(current)
-}

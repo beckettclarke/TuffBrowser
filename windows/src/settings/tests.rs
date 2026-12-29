@@ -147,3 +147,15 @@ fn every_index_entry_names_a_known_page() {
         assert!(titles.insert((id, entry[1].as_str().unwrap())));
     }
 }
+
+#[test]
+fn backup_and_import_keep_reporting_choice_local() {
+    for sharing in [true, false] {
+        let mut current = defaults();
+        current["privacy"]["shareUsageStats"] = json!(sharing);
+        let incoming = json!({"theme":{},"privacy":{"shareUsageStats":!sharing,"blockAds":false}});
+        let merged = merge(current, incoming).unwrap();
+        assert_eq!(merged["privacy"]["shareUsageStats"], sharing);
+        assert_eq!(merged["privacy"]["blockAds"], false);
+    }
+}

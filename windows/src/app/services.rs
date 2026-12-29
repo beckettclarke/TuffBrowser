@@ -421,21 +421,8 @@ impl App {
                             let parsed: Value =
                                 serde_json::from_slice(&std::fs::read(file).map_err(err)?)
                                     .map_err(err)?;
-                            if !parsed["theme"].is_object() {
-                                return Err("This is not a Tuff settings file.".into());
-                            }
-                            let mut merged = prefs;
-                            for (group, values) in parsed.as_object().unwrap() {
-                                if group != "windowsShortcuts"
-                                    && let (Some(mine), Some(changes)) =
-                                        (merged[group].as_object_mut(), values.as_object())
-                                {
-                                    mine.extend(changes.clone());
-                                } else {
-                                    merged[group] = values.clone();
-                                }
-                            }
-                            Ok(settings::normalize(merged))
+                            settings::merge(prefs, parsed)
+                                .ok_or_else(|| "This is not a Tuff settings file.".into())
                         }
                     },
                     move |a, r| {

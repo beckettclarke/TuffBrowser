@@ -275,8 +275,11 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) 
             }
         }
         WM_ACTIVATE if w.0 & 65535 != 0 => defer(move |app| {
-            if app.windows.contains_key(&key) {
+            if let Some(w) = app.windows.get(&key) {
                 app.active = key;
+                if !w.private && w.app.is_none() {
+                    app.usage.update(&app.storage.data, &app.settings);
+                }
             }
         }),
         WM_CLOSE => {

@@ -49,11 +49,13 @@ Release uses `%LOCALAPPDATA%\Tuff` and Debug uses `%LOCALAPPDATA%\Tuff (Debug)`.
 
 Browser controls and settings use dedicated WebView2 controllers. Regular site controllers have host messaging and host objects disabled. File viewers use a separate controller and an origin specific to the document. A settings request goes through a list of supported operations for the active profile.
 
+Installed builds can send anonymous launch, update and daily usage counts to PostHog. New profiles start with sharing off. The choice in **Settings → Privacy** stays local when importing or restoring settings. Debug builds, portable copies and test profiles never report usage.
+
 ### Current differences
 
 - Use **Fill Saved Details** from the page menu for a focused field in an HTTPS page. The app asks for Windows Hello verification. Automatic password-save offers, suggestions as you type and filling inside payment iframes are unavailable.
 - Extensions use WebView2's Chromium APIs. Compatible Firefox and Manifest V2 packages are converted for review. Persistent background pages and the former custom extension API layer are unsupported. Popups open as tabs and extension panels use split view.
-- The former Whisper speech service, usage reporting and restoration of session-only cookies across restarts are absent. Profiles still use WebView2's persistent cookie store.
+- The former Whisper speech service and restoration of session-only cookies across restarts are absent. Profiles still use WebView2's persistent cookie store.
 - [PLAN.md](PLAN.md) and [MAC-DIFFERENCES.md](MAC-DIFFERENCES.md) describe the earlier implementation.
 
 ## Testing

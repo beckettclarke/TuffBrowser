@@ -16,6 +16,10 @@ mod native;
 mod registration;
 #[cfg(windows)]
 mod updates;
+#[cfg(any(windows, test))]
+mod usage;
+#[cfg(windows)]
+pub use usage::Usage;
 mod webapps;
 
 #[cfg(windows)]

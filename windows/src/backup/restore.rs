@@ -177,11 +177,9 @@ pub(super) fn open(data: &Path, ask: &Ask, p: &Value, path: &Path, restore: bool
         }
     }
     if has("settings") {
-        let merged = session::settings(settings(data, p)?, read(&root.join("settings.json"))?)?;
-        save(
-            &files.join("settings.json"),
-            &crate::settings::normalize(merged),
-        )?;
+        let merged = crate::settings::merge(settings(data, p)?, read(&root.join("settings.json"))?)
+            .ok_or("The settings in this backup can’t be read.")?;
+        save(&files.join("settings.json"), &merged)?;
         plan.include("settings.json");
     }
     if has("spaces") {

@@ -89,7 +89,7 @@
     "adBlockAllowlist": [],
     "regionalFilterLists": [],
     "globalPrivacyControl": false,
-    "shareUsageStats": true
+    "shareUsageStats": false
   },
   "downloads": {
     "folderPath": "",

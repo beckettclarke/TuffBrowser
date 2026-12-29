@@ -331,3 +331,28 @@ start();
         logo = pages::LOGO
     )
 }
+
+/// Import choices while keeping the local usage reporting preference.
+pub fn merge(mut current: Value, incoming: Value) -> Option<Value> {
+    if !incoming["theme"].is_object() {
+        return None;
+    }
+    let Value::Object(given) = incoming else {
+        return None;
+    };
+    let sharing = current["privacy"]["shareUsageStats"] == true;
+    let merged = current.as_object_mut()?;
+    for (name, value) in given {
+        if name != "windowsShortcuts"
+            && let (Some(Value::Object(group)), Value::Object(updates)) =
+                (merged.get_mut(&name), &value)
+        {
+            group.extend(updates.clone());
+        } else {
+            merged.insert(name, value);
+        }
+    }
+    let mut current = normalize(current);
+    current["privacy"]["shareUsageStats"] = json!(sharing);
+    Some(current)
+}

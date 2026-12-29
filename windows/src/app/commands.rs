@@ -163,6 +163,9 @@ impl App {
             self.toast(self.active, &err(e));
             return;
         }
+        if self.settings["privacy"]["shareUsageStats"] != settings["privacy"]["shareUsageStats"] {
+            self.usage.update(&self.storage.data, &settings);
+        }
         self.settings = settings;
         self.prefs.replace(self.settings.clone());
         self.sites.configure(&self.settings);
