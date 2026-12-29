@@ -42,6 +42,7 @@ namespace Tuff;
 ///   data [remove &lt;site&gt;|all]  which sites keep data
 ///   backup &lt;file&gt; [password] [items…]   makes one; restore &lt;file&gt; [password] [items…] puts one back, and Tuff starts again
 ///   openbackup &lt;file&gt;  shows it in settings
+///   import &lt;browser&gt; [kinds…]  from its first profile, as the Import button does
 ///   gc                clears unused memory now, which brings out crashes that would come at random
 ///   quit</summary>
 public static partial class DebugScript
@@ -289,6 +290,11 @@ public static partial class DebugScript
             case "data":
                 if (rest.StartsWith("remove ")) await WebsiteData.Remove(rest[7..]); else if (rest == "all") await WebsiteData.RemoveAll();
                 Say(string.Join(" | ", (await WebsiteData.Sites()).Select(s => $"{s.Name}: {string.Join(", ", s.Kinds)}")));
+                break;
+            case "import":
+                if (rest.Split(' ') is not [var from, .. var kinds] || (await Importer.Sources()).FirstOrDefault(s => s.Id == from) is not { } source) { Say("no such browser"); break; }
+                var outcome = await Importer.Run(source, source.Profiles.FirstOrDefault().Id ?? "", kinds.Length > 0 ? kinds : [.. source.Kinds.Select(k => k.Id)], App.MainBrowser.CurrentProfile, window.Prompts);
+                Say($"{(outcome.Worked ? "imported" : "FAILED")}: {outcome.Text}");
                 break;
             case "gc": for (var i = 0; i < 3; i++) { GC.Collect(); GC.WaitForPendingFinalizers(); await Task.Delay(100); } break;
             case "quit": foreach (var w in App.Windows.ToList()) w.Close(); break;

@@ -318,10 +318,12 @@ public sealed class HiddenView : IAsyncDisposable
         return result?["result"]?["value"];
     }
 
-    public ValueTask DisposeAsync()
+    public async ValueTask DisposeAsync()
     {
-        _window.Backstage.Children.Remove(_view);
+        // What it was last asked, such as for its cookies, may have been answered just now, with this running inside the answer.
+        // WebView2 crashes if the view is closed there (`Engine.Devtools`), so let it finish first.
+        await Task.Yield();
+        try { _window.Backstage.Children.Remove(_view); } catch (Exception e) { Log.Write($"Hidden page: {e.Message}"); }  // Its window closed meanwhile.
         try { _view.Close(); } catch (Exception e) { Log.Write($"Hidden page: {e.Message}"); }
-        return ValueTask.CompletedTask;
     }
 }
