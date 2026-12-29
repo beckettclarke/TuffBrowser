@@ -103,7 +103,7 @@ impl App {
             let url = text(&body["url"]);
             if is_web(url) || launch::internal(url).is_some() || url.starts_with("file:///") {
                 if body["newTab"] == true {
-                    self.open(k, url, body["background"] == true);
+                    self.open(k, url, settings::background_link(&self.settings, &body));
                 } else {
                     self.model(k, "navigate", &json!({"url":url,"id":self.tab_id(tag)}));
                 }

@@ -217,6 +217,15 @@ static BINDINGS: LazyLock<HashMap<String, &'static str>> = LazyLock::new(|| {
         .collect()
 });
 
+/// Ctrl-click opens a link in another tab. Shift reverses the user's choice.
+pub fn background_link(settings: &Value, action: &Value) -> bool {
+    if action["ctrl"] == true {
+        (action["shift"] == true) == (settings["tabs"]["foregroundLinks"] == true)
+    } else {
+        action["background"] == true
+    }
+}
+
 pub fn shortcut(settings: &Value, keys: &str) -> Option<String> {
     let key = normalize_keys(keys)?;
     let changes = &settings["windowsShortcuts"];

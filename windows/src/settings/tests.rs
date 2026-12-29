@@ -168,3 +168,17 @@ fn backup_and_import_keep_reporting_choice_local() {
         assert_eq!(merged["privacy"]["blockAds"], false);
     }
 }
+
+#[test]
+fn ctrl_click_obeys_foreground_preference_and_shift_reverses_it() {
+    for foreground in [false, true] {
+        let prefs = json!({"tabs":{"foregroundLinks":foreground}});
+        assert_eq!(background_link(&prefs, &json!({"ctrl":true})), !foreground);
+        assert_eq!(
+            background_link(&prefs, &json!({"ctrl":true,"shift":true})),
+            foreground
+        );
+        assert!(!background_link(&prefs, &json!({"shift":true})));
+        assert!(background_link(&prefs, &json!({"background":true})));
+    }
+}

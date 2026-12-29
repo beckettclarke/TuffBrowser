@@ -566,12 +566,17 @@ impl App {
             }
             "popup" => {
                 if msg["automatic"] != true || self.sites.automatic_popups(&address, private) {
+                    let background = settings::background_link(&self.settings, &msg);
                     if w.app.is_some() {
                         if let Ok(key) = self.regular() {
-                            self.open(key, text(&msg["url"]), false);
+                            self.open(key, text(&msg["url"]), background);
                         }
                     } else {
-                        self.model(k, "open", &json!({"url":msg["url"],"opener":id}));
+                        self.model(
+                            k,
+                            "open",
+                            &json!({"url":msg["url"],"opener":id,"background":background}),
+                        );
                     }
                 }
                 return;

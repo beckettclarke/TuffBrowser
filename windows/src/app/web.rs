@@ -543,7 +543,14 @@ impl View {
                             args.IsUserInitiated(&mut gesture)?;
                             let url = string(|p| args.Uri(p))?;
                             if is_web(&url) {
-                                tag.emit(json!({"event":"popup","url":url,"automatic":!gesture.as_bool()}));
+                                let down = |key| {
+                                    windows::Win32::UI::Input::KeyboardAndMouse::GetKeyState(key)
+                                        < 0
+                                };
+                                tag.emit(
+                                    json!({"event":"popup","url":url,"automatic":!gesture.as_bool(),
+                                    "ctrl":gesture.as_bool() && down(17),"shift":down(16)}),
+                                );
                             }
                         }
                         Ok(())

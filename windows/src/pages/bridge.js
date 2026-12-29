@@ -32,7 +32,7 @@
     event.preventDefault();
     if (!['http:', 'https:', 'file:', 'ftp:', 'tuff:'].includes(link.protocol)) return;
     const background = event.button === 1 || event.ctrlKey;
-    postMessage({cmd: 'open', url: link.href, newTab: background || event.shiftKey, background});
+    postMessage({cmd: 'open', url: link.href, newTab: background || event.shiftKey, background, ctrl: event.ctrlKey, shift: event.shiftKey});
   }
   document.addEventListener('click', open);
   document.addEventListener('auxclick', open);

@@ -243,7 +243,7 @@ impl App {
             return;
         }
         let cmd = text(&msg["cmd"]).to_owned();
-        let background = msg["background"] == true;
+        let background = settings::background_link(&self.settings, &msg);
         let Some(w) = self.windows.get(&k) else {
             return;
         };

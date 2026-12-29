@@ -569,7 +569,7 @@ document.addEventListener('click', e => {
   const {cmd,id,folder,index,page} = button.dataset;
   const target = id || folder || button.closest('[data-tab]')?.dataset.tab;
   if (cmd.endsWith('Menu')) return openMenu(cmd,target,point(button));
-  if (cmd==='bookmarkOpen') return send('open',{url:state.bookmarks[index].url,background:e.ctrlKey});
+  if (cmd==='bookmarkOpen') return send('open',{url:state.bookmarks[index].url,ctrl:e.ctrlKey,shift:e.shiftKey});
   if (cmd==='select') return send(cmd,{id:target,ctrl:e.ctrlKey,shift:e.shiftKey});
   run(cmd,target ? {id:target} : page ? {page} : {});
 });
