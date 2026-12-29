@@ -375,6 +375,19 @@ final class P3Tests: XCTestCase {
         XCTAssertEqual(browser.visibleSplit?.tabs, [id3, id4, id1])
     }
 
+    func testClosingBackToASleepingSplitWakesEveryPane() {
+        let browser = BrowserState.makeIncognito()
+        defer { browser.tearDownAll() }
+        let left = Tab(url: nil), right = Tab(url: nil), front = Tab(url: nil)
+        let space = browser.currentSpace
+        for tab in [left, right, front] { tab.browser = browser }
+        space.tabs = [left, right, front]
+        space.split = SplitPair(leading: left.id, trailing: right.id)
+        space.selectedTabID = front.id
+        browser.close(front, force: true)
+        XCTAssertTrue(left.isAwake && right.isAwake)
+    }
+
     // MARK: - Sidebar custom menus & multi-tab New Folder
 
     @MainActor

@@ -816,18 +816,12 @@ final class BrowserState {
         }
 
         if wasSelected {
-            if let next = selectedTab {
-                next.wake()
-                next.lastActive = Date()
-                ext?.didActivate(next, previous: nil)
-                next.didBecomeVisible()
-            }
             if findVisible {
                 tab.clearFind()
                 findVisible = false
             }
+            activateSelection(previous: nil)
             updateWindowTitle()
-            focusWebView()
         }
     }
 
@@ -2302,7 +2296,7 @@ final class BrowserState {
             if wasShowing {
                 origin.selectedTabID = (origin.tabs.first ?? origin.allPinned.first)?.id
                 if origin === currentSpace {
-                    selectedTab?.wake()
+                    activateSelection(previous: nil)
                     updateWindowTitle()
                 }
             }
