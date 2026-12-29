@@ -87,7 +87,14 @@ public sealed partial class Sidebar : Grid
         };
         _swipeEnd.Tick += (_, _) => EndSwipe();
         App.Downloads.Changed += ShowDownloads;
-        window.Closed += (_, _) => App.Downloads.Changed -= ShowDownloads;
+        window.Closed += (_, _) =>
+        {
+            App.Downloads.Changed -= ShowDownloads;
+            // The main window's tabs stay when it closes while others are open.
+            foreach (var row in _tabRows.Values) row.Forget();
+            _favorites.Forget();
+            if (_followed is not null) _followed.PropertyChanged -= TabChanged;
+        };
     }
 
     /// <summary>The views of one space: its name and the list of its tabs.</summary>
@@ -668,6 +675,8 @@ public sealed partial class FavoritesGrid : Grid
         }
         foreach (var id in _tiles.Keys.Where(id => tabs.All(t => t.Id != id)).ToList()) { _tiles[id].Forget(); _tiles.Remove(id); }
     }
+
+    public void Forget() { foreach (var tile in _tiles.Values) tile.Forget(); }
 
     /// <summary>The place a tab dropped at a point of the sidebar would take. With no favourites yet, just above the space's name.</summary>
     public bool Place(Point at, Sidebar sidebar, out int index, out Rect? line)

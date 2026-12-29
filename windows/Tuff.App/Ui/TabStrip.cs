@@ -86,7 +86,13 @@ public sealed partial class TabStrip : Grid
         Toolbar = Views.Column(2, tools, _bookmarksBar);
         Toolbar.Margin = new Thickness(2, 0, 2, 6);
         App.Core.Event += CoreSays;
-        window.Closed += (_, _) => App.Core.Event -= CoreSays;
+        window.Closed += (_, _) =>
+        {
+            App.Core.Event -= CoreSays;
+            // The main window's tabs stay when it closes while others are open.
+            foreach (var item in _items.Values) item.Forget();
+            if (_followed is not null) _followed.PropertyChanged -= TabChanged;
+        };
     }
 
     public IEnumerable<FrameworkElement> Interactive => [_space, _add, _fixed, _scroll];

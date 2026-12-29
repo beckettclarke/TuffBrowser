@@ -111,7 +111,7 @@ public sealed partial class MainWindow : Window
         App.ActiveWindow ??= this;
         Browser.Changed += Refresh;
         Browser.SelectionChanged += Selected;
-        Browser.Released += tab => Release(tab);
+        Browser.Released += Release;
         Browser.MayClose = MayClose;
         Activated += (_, e) =>
         {
@@ -588,6 +588,9 @@ public sealed partial class MainWindow : Window
         App.Downloads.Began -= DownloadBegan;
         Browser.Changed -= Refresh;
         Browser.SelectionChanged -= Selected;
+        Browser.Released -= Release;
+        if (Browser.MayClose == MayClose) Browser.MayClose = null;
+        if (_titled is not null) _titled.PropertyChanged -= TitleChanged;
         Peeked?.Close(windowToo: true);
         foreach (var tab in Browser.AllTabs.ToList()) (tab.Page as Page)?.Close(windowToo: true);
         if (App.ActiveWindow == this) App.ActiveWindow = App.Windows.FirstOrDefault();
