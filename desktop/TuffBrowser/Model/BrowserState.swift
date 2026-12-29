@@ -1011,7 +1011,9 @@ final class BrowserState {
         if let space, waitingForPDFs(tabs, from: self, to: space, retry: {
             self.moveTabs(tabs, to: section, in: space, folder: folder, at: index)
         }) { return }
-        var insertAt = index
+        // Regular tabs default to the front. Advance past each one so the group keeps its order.
+        let regular = section == .tabs || (section == .pinned && settings.tabs.unifiedTabArea)
+        var insertAt = index ?? (regular && folder == nil ? 0 : nil)
         for tab in tabs {
             move(tab, to: section, in: space, folder: folder, at: insertAt)
             if let current = insertAt { insertAt = current + 1 }

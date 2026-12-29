@@ -432,6 +432,9 @@ final class P3Tests: XCTestCase {
         XCTAssertEqual(space.tabs.map(\.id), [t3.id])
         XCTAssertTrue(browser.multiSelectedTabIDs.isEmpty)
         XCTAssertEqual(browser.renamingFolderID, folder.id)
+
+        browser.moveTabs(folder.tabs, to: .tabs)
+        XCTAssertEqual(space.tabs.map(\.id), [t1.id, t2.id, t3.id])
     }
 
     @MainActor
