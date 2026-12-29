@@ -2059,6 +2059,22 @@ for (name, sync) in [("mozilla", sync), ("icloud", SyncManager.icloud)] {
             case "speed": (PictureInPicturePanel.shared.model.isHovering, PictureInPicturePanel.shared.model.isChoosingSpeed) = (true, true)
             case let rate where rate.hasPrefix("rate "): PictureInPicturePanel.shared.setPlaybackRate(Double(rate.dropFirst(5)) ?? 1)
             case "mute": PictureInPicturePanel.shared.toggleMute()
+            case let drag where drag.hasPrefix("drag "):
+                // pipctl drag x1 x2 y — drags the mouse across its window, over half a second.
+                let xy = drag.split(separator: " ").compactMap { Double($0) }
+                guard xy.count == 3, let window = PictureInPicturePanel.shared.window else { break }
+                for step in 0...31 {
+                    let type: NSEvent.EventType = step == 0 ? .leftMouseDown : step == 31 ? .leftMouseUp : .leftMouseDragged
+                    let x = xy[0] + (xy[1] - xy[0]) * min(1, Double(step) / 30)
+                    DispatchQueue.main.asyncAfter(deadline: .now() + Double(step) / 60) {
+                        guard let event = NSEvent.mouseEvent(
+                            with: type, location: NSPoint(x: x, y: xy[2]), modifierFlags: [],
+                            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                            context: nil, eventNumber: 0, clickCount: 1, pressure: 1
+                        ) else { return }
+                        window.sendEvent(event)
+                    }
+                }
             case "return": PictureInPicturePanel.shared.returnToTab()
             case "close": PictureInPicturePanel.shared.closePictureInPicture()
             default: break

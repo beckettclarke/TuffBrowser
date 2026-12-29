@@ -37,6 +37,7 @@ final class PictureInPicturePanel {
     let model = PictureInPictureModel()
 
     private var panel: FloatingPiPPanel?
+    var window: NSWindow? { panel }
     private var containerView: PiPContainerView?
     private var overlaySpace = SkyLightOverlaySpace()
     private let originSpring = PiPOriginSpring()
@@ -1880,11 +1881,27 @@ private struct PiPSpeedCard: View {
     let rate: Double
     @Binding var isHeld: Bool
     let onRate: (Double) -> Void
-    /// Where the knob is while it's held: with the pointer, though the speed is always a stop's.
-    @State private var heldAt: Double?
+    /// Where the knob is: with the pointer while it's held, though the speed is always a stop's.
+    @State private var glide: SpeedGlide
+    @State private var isGliding = false
+    @State private var lastMoved = Date.distantPast
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private static let end: CGFloat = 9
     private static let color = Color(red: 0.149, green: 0.149, blue: 0.165)
+
+    init(rate: Double, isHeld: Binding<Bool>, onRate: @escaping (Double) -> Void) {
+        self.rate = rate
+        _isHeld = isHeld
+        self.onRate = onRate
+        _glide = State(initialValue: SpeedGlide(goal: PlaybackSpeed.place(of: rate)))
+    }
+
+    private func send(to place: Double, thrownAt speed: Double = 0) {
+        guard !reduceMotion else { return glide = SpeedGlide(goal: place) }
+        glide.move(to: place, thrownAt: speed)
+        isGliding = true
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -1910,45 +1927,39 @@ private struct PiPSpeedCard: View {
         .background(RoundedRectangle(cornerRadius: 13, style: .continuous).fill(Self.color))
         .overlay(RoundedRectangle(cornerRadius: 13, style: .continuous).strokeBorder(.white.opacity(0.14), lineWidth: 0.5))
         .onDisappear { isHeld = false }
+        .onChange(of: rate) {
+            let place = PlaybackSpeed.place(of: rate)
+            if !isHeld, glide.goal != place { send(to: place) }
+        }
+        .task(id: glide.began) {
+            guard isGliding, (try? await Task.sleep(for: .seconds(SpeedGlide.duration))) != nil else { return }
+            isGliding = false
+        }
     }
 
     private var slider: some View {
         GeometryReader { geo in
-            let width = max(1, geo.size.width - 2 * Self.end), middle = geo.size.height / 2
-            let place = heldAt ?? PlaybackSpeed.place(of: rate)
-            let x = Self.end + width * place
+            let width = max(1, geo.size.width - 2 * Self.end)
 
-            ZStack(alignment: .topLeading) {
-                Capsule().fill(.white.opacity(0.16))
-                    .frame(height: 9)
-                    .offset(y: middle - 4.5)
-                ForEach(PlaybackSpeed.stops, id: \.self) { stop in
-                    let size: CGFloat = PlaybackSpeed.labelled.contains(stop) ? 4 : 2
-                    Circle().fill(.white.opacity(0.45))
-                        .frame(width: size, height: size)
-                        .offset(x: Self.end + width * PlaybackSpeed.place(of: stop) - size / 2, y: middle - size / 2)
-                }
-                Capsule().fill(.white)
-                    .frame(width: x, height: 9)
-                    .offset(y: middle - 4.5)
-                Circle().fill(.white)
-                    .frame(width: 18, height: 18)
-                    .background(Circle().fill(Self.color).padding(-3))
-                    .offset(x: x - 9, y: middle - 9)
+            TimelineView(.animation(paused: !isGliding)) { frame in
+                bar(knob: isGliding ? glide.place(at: frame.date) : glide.goal, width: width, middle: geo.size.height / 2)
             }
-            .animation(heldAt == nil ? .easeOut(duration: 0.16) : .linear(duration: 0.05), value: place)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .contentShape(Rectangle())
             .gesture(
                 DragGesture(minimumDistance: 0)
                     .onChanged { value in
                         let at = min(1, max(0, Double((value.location.x - Self.end) / width)))
-                        isHeld = true
-                        heldAt = at
+                        if isHeld { glide.goal = at } else {
+                            isHeld = true
+                            send(to: at)
+                        }
+                        lastMoved = value.time
                         onRate(PlaybackSpeed.nearest(to: at))
                     }
-                    .onEnded { _ in
-                        heldAt = nil
+                    .onEnded { value in
+                        let isMoving = value.time.timeIntervalSince(lastMoved) < SpeedGlide.pause
+                        send(to: PlaybackSpeed.place(of: PlaybackSpeed.nearest(to: glide.goal)),
+                             thrownAt: isMoving ? Double(value.velocity.width / width) : 0)
                         isHeld = false
                     }
             )
@@ -1957,6 +1968,29 @@ private struct PiPSpeedCard: View {
         .accessibilityLabel("Playback speed")
         .accessibilityValue(PictureInPicturePanel.formatRate(rate))
         .accessibilityAdjustableAction { onRate(PlaybackSpeed.step(from: rate, by: $0 == .increment ? 1 : -1)) }
+    }
+
+    private func bar(knob place: Double, width: CGFloat, middle: CGFloat) -> some View {
+        let x = Self.end + width * place
+        return ZStack(alignment: .topLeading) {
+            Capsule().fill(.white.opacity(0.16))
+                .frame(height: 9)
+                .offset(y: middle - 4.5)
+            ForEach(PlaybackSpeed.stops, id: \.self) { stop in
+                let size: CGFloat = PlaybackSpeed.labelled.contains(stop) ? 4 : 2
+                Circle().fill(.white.opacity(0.45))
+                    .frame(width: size, height: size)
+                    .offset(x: Self.end + width * PlaybackSpeed.place(of: stop) - size / 2, y: middle - size / 2)
+            }
+            Capsule().fill(.white)
+                .frame(width: x, height: 9)
+                .offset(y: middle - 4.5)
+            Circle().fill(.white)
+                .frame(width: 18, height: 18)
+                .background(Circle().fill(Self.color).padding(-3))
+                .offset(x: x - 9, y: middle - 9)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 
     private var names: some View {

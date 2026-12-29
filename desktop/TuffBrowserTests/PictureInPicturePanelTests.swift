@@ -64,6 +64,26 @@ final class PictureInPicturePanelTests: XCTestCase {
         XCTAssertEqual(PlaybackSpeed.step(from: 0.5, by: -1), 0.5)
     }
 
+    func testTheSpeedKnobFollowsThenSettles() {
+        let start = Date(timeIntervalSince1970: 1000)
+        var glide = SpeedGlide(goal: 0.2)
+        XCTAssertEqual(glide.place(at: start), 0.2)
+        // Held, it's where the pointer is, at once.
+        glide.goal = 0.6
+        XCTAssertEqual(glide.place(at: start), 0.6)
+        // Let go, it starts from there, goes on the way it was going, and ends at the stop.
+        glide.move(to: 0.5, thrownAt: 1, now: start)
+        XCTAssertEqual(glide.place(at: start), 0.6, accuracy: 1e-9)
+        XCTAssertGreaterThan(glide.place(at: start + 0.01), 0.6)
+        XCTAssertEqual(glide.place(at: start + SpeedGlide.duration - 0.001), 0.5, accuracy: 0.001)
+        XCTAssertEqual(glide.place(at: start + 5), 0.5)
+        // Sent elsewhere on the way, it doesn't jump; and it never leaves the bar.
+        let before = glide.place(at: start + 0.05)
+        glide.move(to: 1, thrownAt: 50, now: start + 0.05)
+        XCTAssertEqual(glide.place(at: start + 0.05), before, accuracy: 1e-9)
+        for ms in 0..<600 { XCTAssertLessThanOrEqual(glide.place(at: start + 0.05 + Double(ms) / 1000), 1) }
+    }
+
     // MARK: - Aspect ratio & geometry
 
     func testValidAspectRatio() {

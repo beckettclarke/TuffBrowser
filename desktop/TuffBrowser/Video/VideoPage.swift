@@ -156,17 +156,15 @@ enum VideoPage {
     #slide i { position: absolute; }
     #slide .all, #slide .part { left: 0; top: 9px; height: 10px; border-radius: 5px; }
     #slide .all { right: 0; background: rgba(255,255,255,.16); }
-    #slide .part { width: calc(10px + (100% - 20px) * var(--at)); background: #fff; transition: width .16s ease-out; }
+    #slide .part { width: calc(10px + (100% - 20px) * var(--at)); background: #fff; }
     #slide .dot { left: calc(10px + (100% - 20px) * var(--dot)); top: 13px; width: 2px; height: 2px; margin-left: -1px; border-radius: 50%; background: rgba(255,255,255,.4); }
     #slide .dot.named { top: 12px; width: 4px; height: 4px; margin-left: -2px; background: rgba(255,255,255,.5); }
     #slide .grab {
       left: calc((100% - 20px) * var(--at)); top: 4px; width: 20px; height: 20px; border-radius: 50%; background: #fff; box-shadow: 0 0 0 3px #26262a;
-      transition: left .16s ease-out;
     }
     /* It has the focus once the card is open, which only needs showing to someone using keys. */
     #slide:focus-visible { outline: none; }
     #slide.keys:focus-visible .grab { outline: 2px solid var(--mark); outline-offset: 3px; }
-    #slide.held :is(.part, .grab) { transition-duration: .05s; }
     #names { position: relative; height: 18px; margin: 0 10px; font-size: 11px; font-weight: 500; font-variant-numeric: tabular-nums; }
     #names button { position: absolute; left: calc(100% * var(--dot)); transform: translateX(-50%); padding: 1px 6px; color: rgba(255,255,255,.62); }
     #names button:hover, #names button.on { color: #fff; }
@@ -541,7 +539,30 @@ enum VideoPage {
         const last = named.length - 1, i = clamp(named.findIndex((r) => rate <= r) - 1, 0, last - 1);
         return rate >= named[last] ? 1 : clamp((i + (rate - named[i]) / (named[i + 1] - named[i])) / last, 0, 1);
       };
-      const setSpeed = (rate) => { video.playbackRate = video.defaultPlaybackRate = rate; };
+      const setSpeed = (rate) => { if (rate !== video.playbackRate) video.playbackRate = video.defaultPlaybackRate = rate; };
+      // The knob: with the pointer while it's held, else on a spring to its stop (`SpeedGlide`).
+      const glide = { goal: 0, offset: 0, speed: 0, began: -1e9, drawing: false };
+      const away = (t) => {
+        if (t >= \#(SpeedGlide.duration)) return 0;
+        const fade = \#(SpeedGlide.damping * SpeedGlide.frequency), turn = \#(SpeedGlide.frequency * (1 - SpeedGlide.damping * SpeedGlide.damping).squareRoot());
+        return Math.exp(-fade * t) * (glide.offset * Math.cos(turn * t) + (glide.speed + fade * glide.offset) / turn * Math.sin(turn * t));
+      };
+      const glided = () => (performance.now() - glide.began) / 1000;
+      const drawKnob = () => slide.style.setProperty('--at', clamp(glide.goal + away(glided()), 0, 1));
+      const keepGliding = () => {
+        drawKnob();
+        glide.drawing = glided() < \#(SpeedGlide.duration);
+        if (glide.drawing) requestAnimationFrame(keepGliding);
+      };
+      const sendKnob = (goal, thrown = 0) => {
+        const t = glided(), left = away(t), going = (away(t + .001) - left) / .001;
+        const still = speeds.classList.contains('shut') || matchMedia('(prefers-reduced-motion: reduce)').matches;
+        glide.offset = still ? 0 : glide.goal + left - goal;
+        glide.speed = still ? 0 : going + clamp(thrown, -\#(SpeedGlide.topSpeed), \#(SpeedGlide.topSpeed));
+        glide.goal = goal;
+        glide.began = still ? -1e9 : performance.now();
+        if (!glide.drawing) keepGliding();
+      };
       const stepSpeed = (by) => {
         const now = video.playbackRate, all = stops.map((s) => s[0]);
         setSpeed(by > 0 ? all.find((r) => r > now + .01) || all[all.length - 1] : all.findLast((r) => r < now - .01) || all[0]);
@@ -555,7 +576,7 @@ enum VideoPage {
         slide.setAttribute('aria-valuenow', rate);
         slide.setAttribute('aria-valuetext', text);
         // While it's held, the knob is where the finger is.
-        if (!slide.classList.contains('held')) slide.style.setProperty('--at', placeOf(rate));
+        if (!slide.classList.contains('held') && glide.goal !== placeOf(rate)) sendKnob(placeOf(rate));
       };
       const closeSpeeds = () => {
         if (speeds.contains(document.activeElement)) document.activeElement.blur();
@@ -691,14 +712,25 @@ enum VideoPage {
       drag(el('end'), (x) => setEnd(1, x * length()), el('strip'));
       drag(el('volume'), setVolume);
       drag(slide, () => {});
-      const slideTo = (e) => {
-        const r = slide.getBoundingClientRect(), at = clamp((e.clientX - r.left - 10) / (r.width - 20), 0, 1);
-        slide.style.setProperty('--at', at);
+      // Where the pointer has just been, for how fast it was going when it let go.
+      let trail = [];
+      const slideTo = (e, pressed) => {
+        const r = slide.getBoundingClientRect(), at = clamp((e.clientX - r.left - 10) / (r.width - 20), 0, 1), now = performance.now();
+        trail = pressed ? [] : trail.filter((p) => now - p.now < 80);
+        trail.push({ now, at });
+        if (pressed) sendKnob(at);
+        else { glide.goal = at; drawKnob(); }
         setSpeed(stops.reduce((a, b) => Math.abs(b[1] - at) < Math.abs(a[1] - at) ? b : a)[0]);
       };
-      slide.addEventListener('pointerdown', (e) => { if (!e.button) { slide.focus({ preventScroll: true }); slideTo(e); } });
+      slide.addEventListener('pointerdown', (e) => { if (!e.button) { slide.focus({ preventScroll: true }); slideTo(e, true); } });
       slide.addEventListener('pointermove', (e) => { if (slide.classList.contains('held')) slideTo(e); });
-      slide.addEventListener('lostpointercapture', () => { slide.classList.remove('held'); showSpeed(); });
+      slide.addEventListener('lostpointercapture', () => {
+        const first = trail[0], last = trail[trail.length - 1];
+        const moving = last && last.now > first.now && performance.now() - last.now < \#(SpeedGlide.pause * 1000);
+        slide.classList.remove('held');
+        sendKnob(placeOf(video.playbackRate), moving ? (last.at - first.at) / (last.now - first.now) * 1000 : 0);
+        showSpeed();
+      });
 
       addEventListener('pointermove', wake);
       addEventListener('pointerdown', () => slide.classList.remove('keys'), true);
