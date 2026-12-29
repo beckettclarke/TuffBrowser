@@ -751,8 +751,13 @@ impl App {
             "back" | "forward" => {
                 let back = cmd == "back";
                 let entry = w.browser.adjacent_entry(&id, back);
-                if !w.pages.get_mut(&id).is_some_and(|v| v.traverse(back, entry)) {
-                    self.model(k, cmd, &json!({"id":id}));
+                if !w.pages.get_mut(&id).is_some_and(|v| v.traverse(back, entry))
+                    && self.model(k, cmd, &json!({"id":id}))
+                    && let Some(w) = self.windows.get_mut(&k)
+                {
+                    // This entry is outside WebView2's live list. Navigating the
+                    // old view would append it as a new visit and erase Forward.
+                    w.unload(&id, &self.downloads, &mut self.retired);
                 }
             }
             "reload" | "reloadHard" if w.failed.remove(&id).is_some() => w.dirty = true,

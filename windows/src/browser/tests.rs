@@ -946,3 +946,34 @@ fn settings_reuses_only_a_tab_in_the_current_space() {
     action(&mut b, "previousSpace", json!({}));
     assert_eq!(b.settings_tab(), personal);
 }
+
+#[test]
+fn traversing_restored_history_starts_a_fresh_view_without_losing_forward() {
+    let mut b = bottom();
+    let id = open(&mut b, "one");
+    action(&mut b, "navigate", json!({"url":"https://two.example/"}));
+    action(&mut b, "navigate", json!({"url":"https://three.example/"}));
+    let mut b = Browser::restore(b.snapshot(true, true));
+    for (entry, host) in [(1, "three"), (2, "two"), (3, "one")] {
+        if entry > 1 {
+            assert_eq!(b.adjacent_entry(&id, true), None);
+            action(&mut b, "back", json!({}));
+            assert!(!b.tabs[&id].page.playing);
+            assert!(!b.tabs[&id].page.awake);
+            assert!(b.tabs[&id].page.muted);
+        }
+        let url = format!("https://{host}.example/");
+        assert_eq!(b.tabs[&id].address(), url);
+        action(
+            &mut b,
+            "update",
+            json!({"playing":true,"muted":true,"awake":true,
+            "liveHistory":{"currentIndex":0,"entries":[{"id":entry,"url":url}]}}),
+        );
+    }
+    for host in ["two", "three"] {
+        action(&mut b, "forward", json!({}));
+        assert_eq!(b.tabs[&id].address(), format!("https://{host}.example/"));
+    }
+    assert!(!b.action("forward", &json!({})));
+}

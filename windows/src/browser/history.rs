@@ -124,8 +124,11 @@ impl Tab {
         self.favicon = None;
         pages[to]["url"] = json!("");
         h["index"] = json!(to);
-        self.page.history = None;
-        self.page.navigating = false;
+        self.page = Page {
+            muted: self.page.muted,
+            opener: self.page.opener.take(),
+            ..Page::default()
+        };
         true
     }
 
