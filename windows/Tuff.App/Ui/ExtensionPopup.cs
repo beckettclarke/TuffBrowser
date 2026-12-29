@@ -66,6 +66,13 @@ public sealed class ExtensionPopup
         _card = _window.ShowPopup(_view, at, Closed, out _close);
         s_open = this;
         _window.Browser.SelectionChanged += Left;
+        // Nobody would see that there's still a card.
+        try { await Fill(environment, popup); }
+        catch (Exception) { if (!_closed) _close(); throw; }
+    }
+
+    private async Task Fill(CoreWebView2Environment environment, string popup)
+    {
         await _view.EnsureCoreWebView2Async(environment, Engine.Options(environment, _window.Browser.CurrentProfile));
         if (_closed) return;
         var core = _view.CoreWebView2;
@@ -74,7 +81,7 @@ public sealed class ExtensionPopup
         core.WebMessageReceived += (_, e) => Heard(e.WebMessageAsJson);
         core.ProcessFailed += (_, e) => { if (Engine.EndsPage(e)) App.OnUi(() => _close()); };
         await core.AddScriptToExecuteOnDocumentCreatedAsync(Script);
-        if (!_closed && !await Go(core, popup) && !_closed) { _close(); throw new InvalidOperationException("its popup didn’t open"); }
+        if (!_closed && !await Go(core, popup) && !_closed) throw new InvalidOperationException("its popup didn’t open");
         // One that never says how big it is.
         await Task.Delay(600);
         if (!_closed) Show();
