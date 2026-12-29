@@ -221,6 +221,7 @@ public sealed partial class Extensions
     // Pages in the background, for those made for Manifest V2 or Firefox
 
     private readonly Dictionary<(string Profile, string Id), (MainWindow Window, HiddenView View)> _backgrounds = [];
+    private readonly Dictionary<(string Profile, string Id), DateTime> _ended = [];
 
     private async Task OpenBackground(ExtensionRecord record, string profile, MainWindow window)
     {
@@ -231,7 +232,19 @@ public sealed partial class Extensions
         var view = await HiddenView.Open(window, environment, Engine.Options(environment, its));
         if (!_backgrounds.TryAdd(key, (window, view))) { await view.DisposeAsync(); return; }
         view.Core.NewWindowRequested += (_, e) => { e.Handled = true; if (Addresses.IsWebPage(e.Uri)) window.Browser.NewTab(e.Uri); };
-        view.Core.ProcessFailed += (sender, e) => { if (Engine.EndsPage(e)) App.OnUi(() => { if (_backgrounds.TryGetValue(key, out var now) && now.View == view) { CloseBackground(key); _ = OpenBackground(record, profile, window); } }); };
+        view.Core.ProcessFailed += (sender, e) =>
+        {
+            if (Engine.EndsPage(e)) App.OnUi(() =>
+            {
+                if (!_backgrounds.TryGetValue(key, out var now) || now.View != view) return;
+                CloseBackground(key);
+                // One that ends again at once would do so forever.
+                var isAgain = _ended.TryGetValue(key, out var last) && DateTime.UtcNow - last < TimeSpan.FromMinutes(1);
+                _ended[key] = DateTime.UtcNow;
+                if (isAgain) Log.Write($"Extensions: {record.Name}’s background page keeps ending in {profile}");
+                else if (App.Windows.Contains(window)) _ = OpenBackground(record, profile, window);
+            });
+        };
         if (!await view.Go($"chrome-extension://{record.Id}/{page}")) Log.Write($"Extensions: {record.Name}’s background page didn’t open in {profile}");
     }
 

@@ -15,6 +15,7 @@ public sealed class SidePanel
     private WebView2? _view;
     private string _profile = "", _url = "";
     private bool _holds;
+    private DateTime _ended;
     private readonly Border _place = new();
     private readonly Border _icon = new() { Width = 16, Height = 16 };
     private readonly TextBlock _title;
@@ -137,7 +138,17 @@ public sealed class SidePanel
             if (_view != view) return;
             var core = view.CoreWebView2;
             ExtensionPopup.Prepare(_window, core, record);
-            core.ProcessFailed += (_, e) => { if (Engine.EndsPage(e)) App.OnUi(() => { if (_view == view) Restart(); }); };
+            core.ProcessFailed += (_, e) =>
+            {
+                if (Engine.EndsPage(e)) App.OnUi(() =>
+                {
+                    if (_view != view) return;
+                    // One that ends again at once would do so forever.
+                    if (DateTime.UtcNow - _ended < TimeSpan.FromMinutes(1)) { Close(); _window.Toast("exclamationmark.triangle", $"{record.Name}’s panel stopped working"); return; }
+                    _ended = DateTime.UtcNow;
+                    Restart();
+                });
+            };
             core.Navigate(_url);
         }
         catch (Exception e) { Log.Write($"Extensions: {record.Name}’s panel: {e.Message}"); }
