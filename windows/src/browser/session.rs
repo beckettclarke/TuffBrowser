@@ -361,6 +361,21 @@ impl Browser {
 }
 
 impl Browser {
+    /// A parked session outlives its controllers, including their history IDs.
+    pub fn park(&mut self, placement: Option<String>) {
+        if let Some(placement) = placement {
+            self.window
+                .insert("windowPlacement".into(), json!(placement));
+        }
+        for tab in self.tabs.values_mut() {
+            tab.page = Page {
+                muted: tab.page.muted,
+                opener: tab.page.opener.take(),
+                ..Page::default()
+            };
+        }
+    }
+
     /// Open windows recorded beside the main one, in the order they were saved.
     pub fn take_windows(&mut self) -> Vec<Self> {
         let saved = self.window.remove("windows").unwrap_or_default();

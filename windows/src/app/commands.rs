@@ -336,6 +336,9 @@ impl App {
         for (_, answer) in w.prompts.drain(..) {
             answer(self, false, vec![]);
         }
+        if !w.private && w.app.is_none() {
+            w.browser.park(native::placement(w.hwnd));
+        }
         w.chrome = None;
         w.pages.clear();
         unsafe {

@@ -1102,3 +1102,24 @@ fn secondary_windows_keep_local_profiles_and_favourites_on_restore() {
         assert_eq!(window.profiles[1].favorites, std::slice::from_ref(&mail));
     }
 }
+
+#[test]
+fn parking_a_window_forgets_live_players_and_webview_history_ids() {
+    let mut b = bottom();
+    let id = open(&mut b, "two");
+    action(
+        &mut b,
+        "update",
+        json!({"playing":true,"loading":true,"liveHistory":{
+            "currentIndex":1,"entries":[{"id":7,"url":"https://one.example/"},{"id":8,"url":"https://two.example/"}]
+        }}),
+    );
+    assert_eq!(b.adjacent_entry(&id, true), Some(7));
+    b.park(Some("20,40,800,600".into()));
+    assert_eq!(b.adjacent_entry(&id, true), None);
+    assert!(!b.tabs[&id].page.busy());
+    assert!(!b.tabs[&id].page.awake);
+    assert_eq!(b.snapshot(true, true)["windowPlacement"], "20,40,800,600");
+    action(&mut b, "back", json!({}));
+    assert_eq!(urls(&b), ["https://one.example/"]);
+}
