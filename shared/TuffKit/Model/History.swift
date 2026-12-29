@@ -141,38 +141,61 @@ final class HistoryStore {
     private let loadGroup = DispatchGroup()
     private var backgroundLoaded: LoadedHistory?
     private var pendingLegacyProfileID: UUID?
-    private var hostVisits: [String: Int] = [:]
+    private var hostVisits = HostIndex()
     private var topSitesCache: [UUID: [HistoryEntry]] = [:]
 
     private struct LoadedHistory {
         var entries: [String: HistoryEntry]
-        var hostVisits: [String: Int]
+        var hostVisits: HostIndex
     }
 
-    private static func hostKey(_ host: String, profileID: UUID?) -> String {
-        (profileID?.uuidString ?? "legacy") + "|" + host
-    }
+    /// Keep the display host intact. A keystroke only searches hosts in this profile starting
+    /// with the same Character, so canonically equivalent spellings share a bucket.
+    private struct HostIndex {
+        private struct Bucket: Hashable {
+            let profileID: UUID?
+            let initial: Character
+        }
 
-    private func hostKey(_ host: String, profileID: UUID?) -> String {
-        Self.hostKey(host, profileID: profileID)
-    }
+        private var counts: [Bucket: [String: Int]] = [:]
 
-    private func addToHostIndex(_ entry: HistoryEntry, visits: Int? = nil) {
-        hostVisits[hostKey(entry.url.displayHost.lowercased(), profileID: entry.profileID), default: 0] += visits ?? entry.visits
-    }
+        mutating func add(_ entry: HistoryEntry, visits: Int? = nil) {
+            let host = entry.url.displayHost.lowercased()
+            guard let initial = host.first else { return }
+            let bucket = Bucket(profileID: entry.profileID, initial: initial)
+            counts[bucket, default: [:]][host, default: 0] += visits ?? entry.visits
+        }
 
-    private func removeFromHostIndex(_ entry: HistoryEntry, visits: Int? = nil) {
-        let key = hostKey(entry.url.displayHost.lowercased(), profileID: entry.profileID)
-        let remaining = (hostVisits[key] ?? 0) - (visits ?? entry.visits)
-        if remaining > 0 { hostVisits[key] = remaining } else { hostVisits.removeValue(forKey: key) }
+        mutating func remove(_ entry: HistoryEntry, visits: Int? = nil) {
+            let host = entry.url.displayHost.lowercased()
+            guard let initial = host.first else { return }
+            let bucket = Bucket(profileID: entry.profileID, initial: initial)
+            let remaining = (counts[bucket]?[host] ?? 0) - (visits ?? entry.visits)
+            counts[bucket]?[host] = remaining > 0 ? remaining : nil
+            if counts[bucket]?.isEmpty == true { counts[bucket] = nil }
+        }
+
+        func completion(for prefix: String, profileID: UUID) -> String? {
+            guard let initial = prefix.first,
+                  let hosts = counts[Bucket(profileID: profileID, initial: initial)] else { return nil }
+            // A percent-encoded host can start with a combining mark. As with the old
+            // profile separator, it must start a new character after a delimiter.
+            guard initial.isASCII || ".\(initial)".count == 2 else { return nil }
+            var best: (host: String, visits: Int)?
+            for (host, visits) in hosts {
+                if let best, visits < best.visits || (visits == best.visits && host > best.host) { continue }
+                if host.hasPrefix(prefix), host != prefix { best = (host, visits) }
+            }
+            return best?.host
+        }
     }
 
     private func rebuildIndexes() {
-        hostVisits.removeAll(keepingCapacity: true)
+        hostVisits = HostIndex()
         topSitesCache.removeAll()
         for key in entries.keys {
             entries[key]?.capVisitDates()
-            if let entry = entries[key] { addToHostIndex(entry) }
+            if let entry = entries[key] { hostVisits.add(entry) }
         }
     }
 
@@ -209,8 +232,7 @@ final class HistoryStore {
         let list = read(file)
         var map: [String: HistoryEntry] = [:]
         map.reserveCapacity(list.count)
-        var hosts: [String: Int] = [:]
-        hosts.reserveCapacity(min(list.count, 4096))
+        var hosts = HostIndex()
         for old in list {
             let key = old.storageKey
             if var e = map[key] {
@@ -223,7 +245,7 @@ final class HistoryStore {
             } else {
                 map[key] = old
             }
-            hosts[hostKey(old.url.displayHost.lowercased(), profileID: old.profileID), default: 0] += old.visits
+            hosts.add(old)
         }
         return LoadedHistory(entries: map, hostVisits: hosts)
     }
@@ -265,10 +287,10 @@ final class HistoryStore {
                     e.capVisitDates()
                     if !recent.title.isEmpty { e.title = recent.title }
                     entries[key] = e
-                    addToHostIndex(e, visits: recent.visits)
+                    hostVisits.add(e, visits: recent.visits)
                 } else {
                     entries[key] = recent
-                    addToHostIndex(recent)
+                    hostVisits.add(recent)
                 }
             }
         }
@@ -318,11 +340,11 @@ final class HistoryStore {
             e.capVisitDates()
             if !title.isEmpty { e.title = title }
             entries[key] = e
-            addToHostIndex(e, visits: 1)
+            hostVisits.add(e, visits: 1)
         } else {
             let entry = HistoryEntry(url: url, title: title, lastVisit: now, visits: 1, profileID: profileID)
             entries[key] = entry
-            addToHostIndex(entry)
+            hostVisits.add(entry)
         }
         topSitesCache.removeAll()
         saver.schedule { [weak self] in self?.saveNow() }
@@ -348,11 +370,11 @@ final class HistoryStore {
         guard !moving.isEmpty else { return }
         for var old in moving {
             entries.removeValue(forKey: old.storageKey)
-            removeFromHostIndex(old)
+            hostVisits.remove(old)
             old.profileID = newProfileID
             let key = old.storageKey
             if var existing = entries[key] {
-                removeFromHostIndex(existing)
+                hostVisits.remove(existing)
                 existing.visits += old.visits
                 if old.lastVisit > existing.lastVisit {
                     existing.lastVisit = old.lastVisit
@@ -362,10 +384,10 @@ final class HistoryStore {
                 existing.capVisitDates()
                 if existing.title.isEmpty { existing.title = old.title }
                 entries[key] = existing
-                addToHostIndex(existing)
+                hostVisits.add(existing)
             } else {
                 entries[key] = old
-                addToHostIndex(old)
+                hostVisits.add(old)
             }
         }
         topSitesCache.removeValue(forKey: oldProfileID)
@@ -565,7 +587,7 @@ final class HistoryStore {
         let keys = urls.map { HistoryEntry.storageKey(url: $0, profileID: profileID) }.filter { entries[$0] != nil }
         guard !keys.isEmpty else { return }
         for key in keys {
-            if let old = entries.removeValue(forKey: key) { removeFromHostIndex(old) }
+            if let old = entries.removeValue(forKey: key) { hostVisits.remove(old) }
         }
         topSitesCache.removeValue(forKey: profileID)
         deletionSaver.schedule { [weak self] in self?.saveNow() }
@@ -587,14 +609,14 @@ final class HistoryStore {
         entry.visits = max(entry.visitDates.count, entry.visits - 1)
         if entry.visitDates.isEmpty {
             entries.removeValue(forKey: key)
-            removeFromHostIndex(entry, visits: oldVisits)
+            hostVisits.remove(entry, visits: oldVisits)
             HistoryHost.removed([url.absoluteString])
             Self.postRemoved([url], profileID: profileID)
         } else {
             entry.lastVisit = entry.visitDates.max() ?? entry.lastVisit
             entries[key] = entry
             let dropped = oldVisits - entry.visits
-            if dropped > 0 { removeFromHostIndex(entry, visits: dropped) }
+            if dropped > 0 { hostVisits.remove(entry, visits: dropped) }
             Self.postTrimmed([url], profileID: profileID)
         }
         topSitesCache.removeValue(forKey: profileID)
@@ -614,13 +636,7 @@ final class HistoryStore {
         ensureLoaded()
         let prefix = typed.lowercased()
         guard !prefix.isEmpty, !prefix.contains(" "), !prefix.contains("/"), !prefix.contains(":") else { return nil }
-        let scope = profileID.uuidString + "|"
-        return hostVisits.compactMap { key, visits -> (String, Int)? in
-            guard key.hasPrefix(scope) else { return nil }
-            let host = String(key.dropFirst(scope.count))
-            guard host.count > prefix.count, host.hasPrefix(prefix) else { return nil }
-            return (host, visits)
-        }.max { $0.1 != $1.1 ? $0.1 < $1.1 : $0.0 > $1.0 }?.0
+        return hostVisits.completion(for: prefix, profileID: profileID)
     }
 
     func search(_ query: String, limit: Int = 4, profileID: UUID) -> [HistoryEntry] {
@@ -754,7 +770,7 @@ final class HistoryStore {
                 .sorted { $0.lastVisit < $1.lastVisit }
             for item in ranked.prefix(dropCount) {
                 if let removed = entries.removeValue(forKey: item.key) {
-                    removeFromHostIndex(removed)
+                    hostVisits.remove(removed)
                 }
             }
             topSitesCache.removeAll()
@@ -843,7 +859,7 @@ final class HistoryStore {
     func deleteUrl(_ url: URL, profileID: UUID) {
         ensureLoaded()
         if let old = entries.removeValue(forKey: HistoryEntry.storageKey(url: url, profileID: profileID)) {
-            removeFromHostIndex(old)
+            hostVisits.remove(old)
             topSitesCache.removeValue(forKey: profileID)
         }
         deletionSaver.schedule { [weak self] in self?.saveNow() }
@@ -870,7 +886,7 @@ final class HistoryStore {
             let oldVisits = entry.visits
             if remaining.isEmpty {
                 entries.removeValue(forKey: key)
-                removeFromHostIndex(entry, visits: oldVisits)
+                hostVisits.remove(entry, visits: oldVisits)
                 removed.append(entry.url.absoluteString)
                 if let owner = entry.profileID { gone[owner, default: []].append(entry.url) }
             } else {
@@ -880,7 +896,7 @@ final class HistoryStore {
                 entry.lastVisit = remaining.max() ?? entry.lastVisit
                 entries[key] = entry
                 let dropped = oldVisits - entry.visits
-                if dropped > 0 { removeFromHostIndex(entry, visits: dropped) }
+                if dropped > 0 { hostVisits.remove(entry, visits: dropped) }
             }
         }
         guard changed else { return }
