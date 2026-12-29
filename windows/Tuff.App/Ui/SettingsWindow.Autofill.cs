@@ -12,12 +12,13 @@ public sealed partial class SettingsWindow
 
     private async void AddressesAndCards()
     {
+        var drawn = _drawn;
         var profiles = App.MainBrowser.Profiles;
         var profile = profiles.FirstOrDefault(p => p.Id == _autofillProfile) ?? App.MainBrowser.CurrentProfile;
         JsonObject Ask() => new() { ["profile"] = profile.Id.ToString() };
         var addresses = await App.Core.Try("contacts.list", Ask()) as JsonArray ?? [];
         var cards = await App.Core.Try("cards.list", Ask()) as JsonArray ?? [];
-        if (_section != "autofill" || _page.Children.Count > 1) return;
+        if (_drawn != drawn) return;
 
         Group(null,
             Switch("Autofill contact details", "Under name, email, phone and address fields. Tuff fills a form only when you choose an address.", Now.Privacy.ContactAutofill, (s, on) => s.Privacy.ContactAutofill = on),

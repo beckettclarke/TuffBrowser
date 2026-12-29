@@ -91,7 +91,7 @@ public sealed partial class SettingsWindow
 
     private async void BangRows()
     {
-        var section = _section;
+        var (section, drawn) = (_section, _drawn);
         App.Core.Tell("search.prepare");
         async Task<JsonObject?> Find(string trigger) => await App.Core.Try("bangs.find", new() { ["trigger"] = trigger }) as JsonObject;
         List<FrameworkElement> examples = [];
@@ -100,7 +100,7 @@ public sealed partial class SettingsWindow
                 examples.Add(Views.Row(7, Views.KeyHint("!" + trigger, _theme.Ink(0.85), _theme.Ink(0.1)), new Icon("arrow.right", 9, _theme.Ink(0.35)), Views.Text(Said(bang, "name"), 12.5, _theme.Ink(0.85), bold: true)));
         var status = await App.Core.Try("bangs.status") as JsonObject;
         var custom = (await App.Core.Try("bangs.custom") as JsonArray)?.OfType<JsonObject>().ToList() ?? [];
-        if (_section != section || _page.Children.Count > 4) return;
+        if (_drawn != drawn) return;
 
         var field = Fields.Box(_theme, "!imdb", 13);
         field.FontFamily = Views.Mono;

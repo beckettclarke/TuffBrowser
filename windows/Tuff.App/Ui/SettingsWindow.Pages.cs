@@ -147,9 +147,10 @@ public sealed partial class SettingsWindow
 
     private async void Spaces()
     {
+        var drawn = _drawn;
         Subtitle("Separate sets of tabs, each with its own colour, and who they’re signed in as.");
         var isShared = await App.Core.Try("bookmarks.isShared") is JsonValue known && known.TryGetValue<bool>(out var value) && value;
-        if (_section != "spaces" || _page.Children.Count > 2) return;
+        if (_drawn != drawn) return;
         var browser = App.MainBrowser;
         Group("Spaces", [.. browser.Spaces.Select((space, index) => SpaceRow(browser, space, index))]);
         Footer($"Switch spaces with {App.Shortcuts.Keys("space1") ?? "the row under the sidebar"}" + (App.Shortcuts.Keys("space1") is null ? "." : " and the numbers after it, or swipe sideways on the sidebar."));
@@ -252,11 +253,12 @@ public sealed partial class SettingsWindow
 
     private async void Search()
     {
+        var drawn = _drawn;
         Subtitle("What happens when you type something that isn’t an address.");
         var engines = await App.Core.Try("search.engines") as JsonArray;
         var template = Now.Search.CustomTemplate;
         var isValid = await App.Core.Try("search.validTemplate", new() { ["template"] = template }) is JsonValue answer && answer.TryGetValue<bool>(out var ok) && ok;
-        if (_section != "search" || _page.Children.Count > 2) return;
+        if (_drawn != drawn) return;
         var options = (engines ?? []).OfType<JsonObject>().Select(e => (Label: Said(e, "label"), Id: Said(e, "id"), Suggests: e["suggests"]?.GetValue<bool>() != false)).ToArray();
         var engine = options.FirstOrDefault(o => o.Id == Now.General.SearchEngine, (Label: "your search engine", Id: "", Suggests: true));
         var custom = Fields.Box(_theme, "https://example.com/search?q=%s", 12.5, template);

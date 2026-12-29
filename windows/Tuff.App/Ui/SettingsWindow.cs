@@ -103,10 +103,14 @@ public sealed partial class SettingsWindow : Window
         foreach (var window in App.Windows) window.Recorder = null;
     }
 
+    /// <summary>How often a page was drawn. One that had to wait goes on only if it's still the last.</summary>
+    private int _drawn;
+
     private void Show(string section)
     {
         StopRecording();
         _section = section;
+        _drawn++;
         Side();
         _page.Children.Clear();
         _footed = null;

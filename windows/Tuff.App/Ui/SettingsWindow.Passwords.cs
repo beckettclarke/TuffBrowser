@@ -14,8 +14,9 @@ public sealed partial class SettingsWindow
 
     private async void Passwords()
     {
+        var drawn = _drawn;
         var found = await App.Core.Try("passwords.list") as JsonObject;
-        if (_section != "passwords") return;
+        if (_drawn != drawn) return;
         Group(null, Switch("Save and fill passwords", "They’re kept on this PC, encrypted, and shared by all your profiles.", Now.Privacy.Passwords, (s, on) => s.Privacy.Passwords = on));
         if (found is null || found["unavailable"]?.GetValue<bool>() == true)
         {
@@ -24,7 +25,7 @@ public sealed partial class SettingsWindow
         }
         var logins = found["logins"]!.AsArray().OfType<JsonObject>().OrderBy(l => Said(l, "host"), StringComparer.OrdinalIgnoreCase).ToList();
         var health = await App.Core.Try("passwords.health") as JsonObject;
-        if (_section != "passwords") return;
+        if (_drawn != drawn) return;
         var issues = health?["issues"] as JsonObject ?? [];
         // Looked at on this PC only.
         if (logins.Count > 0 && health is not null)
