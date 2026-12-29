@@ -431,16 +431,19 @@ impl App {
                     requests.push((k, id.to_owned(), name, local || w.private));
                 }
             }
-            if let Some(tab) = tabs.iter().find(|t| t["id"] == selected) {
-                let title = tab["customTitle"].as_str().unwrap_or(text(&tab["title"]));
-                let label = if title.is_empty() {
-                    "Tuff".to_owned()
-                } else {
-                    format!("{title} — Tuff")
-                };
-                unsafe {
-                    let _ = SetWindowTextW(w.hwnd, &HSTRING::from(label));
-                }
+            let active = tabs.iter().find(|t| t["id"] == selected);
+            let title = active
+                .map(|tab| tab["customTitle"].as_str().unwrap_or(text(&tab["title"])))
+                .unwrap_or_default();
+            let label = if title.is_empty() {
+                "Tuff".to_owned()
+            } else {
+                format!("{title} — Tuff")
+            };
+            unsafe {
+                let _ = SetWindowTextW(w.hwnd, &HSTRING::from(label));
+            }
+            if let Some(tab) = active {
                 state["canGoBack"] =
                     json!(tab["canGoBack"] == true || w.selected().is_some_and(|v| v.can_go(true)));
                 state["canGoForward"] = json!(
