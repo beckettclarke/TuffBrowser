@@ -189,7 +189,9 @@ public static class WebApps
         await using var view = await HiddenView.Open(from.Window, environment, Engine.Options(environment, new Profile { Id = app.Id, Name = app.Name }));
         foreach (var cookie in cookies)
             try { view.Core.CookieManager.AddOrUpdateCookie(view.Core.CookieManager.CopyCookie(cookie)); }
-            catch (ArgumentException e) { Log.Write($"A cookie: {e.Message}"); }  // One the browser itself wouldn't take.
+            catch (Exception e) when (e is ArgumentException or System.Runtime.InteropServices.COMException) { Log.Write($"A cookie: {e.Message}"); }  // One the browser itself wouldn't take.
+        // It answers once it has them all, and only then may the view close.
+        await view.Core.CookieManager.GetCookiesAsync("");
     }
 
     /// <summary>Tuff moved: its apps' shortcuts have to find it.</summary>
