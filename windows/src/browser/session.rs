@@ -384,11 +384,7 @@ impl Browser {
                 .insert("windowPlacement".into(), json!(placement));
         }
         for tab in self.tabs.values_mut() {
-            tab.page = Page {
-                muted: tab.page.muted,
-                opener: tab.page.opener.take(),
-                ..Page::default()
-            };
+            tab.page.detach();
         }
     }
 

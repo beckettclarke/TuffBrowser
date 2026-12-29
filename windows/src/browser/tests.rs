@@ -1177,3 +1177,26 @@ fn damaged_display_fields_do_not_drop_profiles_spaces_or_nested_tabs() {
     );
     assert_eq!(urls(&Browser::restore(b.snapshot(true, true))), urls(&b));
 }
+
+#[test]
+fn a_lost_renderer_cannot_leave_a_busy_tab_or_lend_ids_to_the_next_view() {
+    let mut b = bottom();
+    let id = open(&mut b, "two");
+    action(
+        &mut b,
+        "update",
+        json!({"playing":true,"muted":true,"loading":true,
+        "liveHistory":{"currentIndex":1,"entries":[{"id":1,"url":"https://one/"},{"id":2,"url":"https://two/"}]}}),
+    );
+    action(&mut b, "sleep", json!({}));
+    assert!(!b.tabs[&id].page.busy());
+    assert!(b.tabs[&id].page.muted);
+    assert!(b.adjacent_entry(&id, true).is_none());
+    action(
+        &mut b,
+        "update",
+        json!({"liveHistory":{"currentIndex":0,"entries":[{"id":1,"url":"https://two/"}]}}),
+    );
+    action(&mut b, "back", json!({}));
+    assert_eq!(urls(&b), ["https://one/"]);
+}

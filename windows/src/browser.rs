@@ -69,6 +69,14 @@ struct Page {
 }
 
 impl Page {
+    fn detach(&mut self) {
+        *self = Self {
+            muted: self.muted,
+            opener: self.opener.take(),
+            ..Self::default()
+        };
+    }
+
     fn busy(&self) -> bool {
         self.playing
             || self.loading

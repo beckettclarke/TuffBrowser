@@ -537,10 +537,20 @@ impl App {
                 w.context_menu = None;
                 w.ready = false;
                 w.chrome = None;
-                w.pages.clear();
+                // The UI renderer can fail independently of the documents.
+                // Keep live editors and hide them until the new layout arrives.
+                w.panes.clear();
+                for page in w.pages.values_mut() {
+                    page.move_to(None);
+                }
+                if let Some((card, _)) = w.prompts.front() {
+                    w.initial.push(card.clone());
+                }
                 self.request_view(k, "", "TuffUI", true);
-            } else {
-                w.pages.retain(|_, p| p.tag != tag);
+            } else if let Some((id, _)) = w.pages.iter().find(|(_, p)| p.tag == tag) {
+                let id = id.clone();
+                w.pages.remove(&id);
+                w.browser.action("sleep", &json!({"id":id}));
                 w.dirty = true;
             }
             return;

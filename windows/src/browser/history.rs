@@ -124,11 +124,7 @@ impl Tab {
         self.favicon = None;
         pages[to]["url"] = json!("");
         h["index"] = json!(to);
-        self.page = Page {
-            muted: self.page.muted,
-            opener: self.page.opener.take(),
-            ..Page::default()
-        };
+        self.page.detach();
         true
     }
 
@@ -241,11 +237,7 @@ impl Tab {
             "mute" => self.page.muted = args["muted"].as_bool().unwrap_or(!self.page.muted),
             "setHome" => self.set_home(self.url.clone()),
             "goHome" => self.return_home(),
-            "sleep" => {
-                self.page.awake = false;
-                self.page.history = None;
-                self.page.navigating = false;
-            }
+            "sleep" => self.page.detach(),
             _ => return self.go_to(cmd, args),
         }
         true
