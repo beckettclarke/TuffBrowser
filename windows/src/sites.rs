@@ -84,6 +84,7 @@ impl<T: Default + DeserializeOwned + Serialize> Store<T> {
 struct Policy {
     remember: bool,
     block_location: bool,
+    block_popups: bool,
     autoplay: &'static str,
     fraud_warnings: bool,
     block_trackers: bool,
@@ -94,6 +95,7 @@ impl Policy {
         let p = &settings["privacy"];
         Self {
             remember: p["rememberMediaPermissions"].as_bool().unwrap_or(true),
+            block_popups: p["blockPopups"] != false,
             block_location: p["blockLocationRequests"].as_bool().unwrap_or(false),
             autoplay: match p["autoplay"].as_str() {
                 Some("muted") => "muted",
@@ -186,7 +188,11 @@ impl Sites {
         self.set(url, "zoom", &json!(zoom), private)
     }
 
-    #[cfg(any(windows, test))]
+    pub fn automatic_popups(&self, url: &str, private: bool) -> bool {
+        self.decision(url, "popups", private)
+            .unwrap_or(!self.0.policy.get().block_popups)
+    }
+
     fn decision(&self, url: &str, key: &str, private: bool) -> Option<bool> {
         match self.get(url, key, private).as_deref() {
             Some("allow") => Some(true),

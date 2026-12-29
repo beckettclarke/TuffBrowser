@@ -569,10 +569,7 @@ impl App {
                 return;
             }
             "popup" => {
-                if msg["automatic"] != true
-                    || self.settings["privacy"]["blockPopups"] == false
-                    || self.sites.get(&address, "popups", private).as_deref() == Some("allow")
-                {
+                if msg["automatic"] != true || self.sites.automatic_popups(&address, private) {
                     if w.app.is_some() {
                         if let Ok(key) = self.regular() {
                             self.open(key, text(&msg["url"]), false);

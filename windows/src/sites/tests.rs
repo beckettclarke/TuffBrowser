@@ -195,3 +195,16 @@ fn existing_windows_data_survives_edits_and_private_zoom_is_temporary() {
     assert_eq!(saved[SITE]["extraField"], 1);
     assert_eq!(saved[SITE]["permissions"]["camera"], "allow");
 }
+
+#[test]
+fn site_popup_choices_override_both_global_defaults() {
+    let dir = tempfile::tempdir().unwrap();
+    let sites = Sites::new(dir.path());
+    assert!(!sites.automatic_popups(SITE, false));
+    sites.set(SITE, "popups", &json!("allow"), false).unwrap();
+    assert!(sites.automatic_popups(SITE, false));
+    sites.configure(&json!({"privacy":{"blockPopups":false}}));
+    sites.set(SITE, "popups", &json!("block"), false).unwrap();
+    assert!(!sites.automatic_popups(SITE, false));
+    assert!(sites.automatic_popups("https://other.example", false));
+}
