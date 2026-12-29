@@ -359,14 +359,16 @@ fn custom_folder_is_created_on_demand_and_never_redirected_on_error() {
     wait_for(&mut d, |d| d.running(false) == 0);
     assert_eq!(d.items[0].path, file.join("unknown"));
     assert_eq!(d.items[0].state, State::Failed);
-    assert!(d.items[0].reason.is_some());
+    let reason = d.items[0].reason.as_deref().unwrap();
+    assert!(reason.contains("download folder"));
+    assert!(reason.contains(&file.display().to_string()));
     assert_eq!(fs::read(file).unwrap(), b"unknown length");
     assert!(prepare_folder(Path::new("relative/file")).is_err());
     d.configure(&json!({"downloads":{"folderPath":"relative"}}));
     assert!(
         d.answer(&json!({"cmd":"dl.pending","add":true}))
             .unwrap_err()
-            .contains("absolute")
+            .contains("full path")
     );
     d.configure(&json!({"downloads":{"folderPath":""}}));
     assert_eq!(d.folder, default_folder());

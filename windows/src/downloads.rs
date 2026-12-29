@@ -846,12 +846,25 @@ fn prepare_folder(path: &Path) -> std::io::Result<()> {
 }
 
 fn create_folder(folder: &Path) -> std::io::Result<()> {
+    use std::io::{Error, ErrorKind};
     if !folder.is_absolute() {
-        return Err(std::io::Error::other(
-            "Choose an absolute download folder in Settings",
+        return Err(Error::other(
+            "Choose a download folder with a full path in Settings.",
         ));
     }
-    fs::create_dir_all(folder)
+    fs::create_dir_all(folder).map_err(|error| {
+        let path = folder.display();
+        let reason = match error.kind() {
+            ErrorKind::AlreadyExists | ErrorKind::NotADirectory =>
+                format!("A file blocks the download folder “{path}”. Choose another folder in Settings."),
+            ErrorKind::PermissionDenied =>
+                format!("Tuff can’t write to the download folder “{path}”. Check its permissions or choose another folder in Settings."),
+            ErrorKind::NotFound =>
+                format!("The download folder “{path}” is unavailable. Reconnect the drive or choose another folder in Settings."),
+            _ => format!("Tuff couldn’t create the download folder “{path}”. {error}"),
+        };
+        Error::new(error.kind(), reason)
+    })
 }
 
 fn default_folder() -> PathBuf {
