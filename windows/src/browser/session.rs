@@ -370,38 +370,21 @@ impl Browser {
             .collect()
     }
 
-    fn restore_window(&self, saved: Value) -> Self {
+    fn restore_window(&self, mut saved: Value) -> Self {
+        // A secondary window can create profiles of its own. Only pre-profile
+        // snapshots need to inherit the main window's default identity.
+        if array(&saved["profiles"]).is_empty() {
+            saved["profiles"] = json!([{"id":self.profiles[0].id, "favorites":saved["favorites"]}]);
+        }
         let mut other = Self::restore(saved);
         other.settings.clone_from(&self.settings);
         other.apply_area();
-        let mut profiles = vec![];
-        for p in &self.profiles {
-            if !other.spaces.iter().any(|s| s.profile == p.id) {
-                continue;
-            }
-            let mut local = other
-                .profiles
-                .iter()
-                .find(|old| old.id == p.id)
-                .cloned()
-                .unwrap_or_default();
-            local.id.clone_from(&p.id);
-            local.name.clone_from(&p.name);
-            local.icon.clone_from(&p.icon);
-            profiles.push(local);
-        }
-        if profiles.is_empty() {
-            profiles.push(Profile {
-                favorites: vec![],
-                ..self.profiles[0].clone()
-            });
-        }
-        for space in &mut other.spaces {
-            if !profiles.iter().any(|p| p.id == space.profile) {
-                space.profile.clone_from(&profiles[0].id);
+        for local in &mut other.profiles {
+            if let Some(p) = self.profiles.iter().find(|p| p.id == local.id) {
+                local.name.clone_from(&p.name);
+                local.icon.clone_from(&p.icon);
             }
         }
-        other.profiles = profiles;
         other.settle(false);
         other
     }

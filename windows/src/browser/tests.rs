@@ -1082,3 +1082,23 @@ fn sync_keeps_a_new_local_space_with_its_profile_and_tabs() {
     assert_eq!(b.space().pinned, [pin]);
     assert_eq!(b.selected(), Some(selected));
 }
+
+#[test]
+fn secondary_windows_keep_local_profiles_and_favourites_on_restore() {
+    let mut main = bottom();
+    let mut other = Browser::for_profile(&json!({"id":main.profile()}));
+    action(&mut other, "newProfile", json!({"name":"Work"}));
+    let work = other.profiles[1].id.clone();
+    action(&mut other, "newSpace", json!({"profileId":work}));
+    let mail = open(&mut other, "mail");
+    action(&mut other, "favorite", json!({}));
+    assert!(main.remember_window(&other));
+    let mut saved = main.snapshot(true, true);
+    saved["windows"] = json!([other.snapshot(true, true)]);
+    let mut main = Browser::restore(saved);
+    for window in [main.take_windows().remove(0), main.reopen_window().unwrap()] {
+        assert_eq!(window.profile(), work);
+        assert_eq!(window.selected().as_ref(), Some(&mail));
+        assert_eq!(window.profiles[1].favorites, std::slice::from_ref(&mail));
+    }
+}
