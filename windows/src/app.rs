@@ -264,7 +264,8 @@ impl App {
             debug: crate::debug::DebugScript::new(),
         };
         let only_app = args.first().is_some_and(|s| s == "--app");
-        if only_app {
+        let private_start = launch::starts_private(&args);
+        if only_app || private_start {
             app.parked = Some(browser);
         } else {
             let other = browser.take_windows();
@@ -285,6 +286,9 @@ impl App {
         }
         app.activate(args, sender.as_deref());
         if app.windows.is_empty() {
+            if private_start {
+                return Err("Couldn’t open an Incognito window.".into());
+            }
             app.regular()?;
         }
         app.restore_profiles(pending_restore);

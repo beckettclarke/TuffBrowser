@@ -2,6 +2,11 @@
 use serde_json::{Value, json};
 use url::Url;
 
+pub fn starts_private(words: &[String]) -> bool {
+    matches!(words, [first, ..] if first == "--incognito")
+        || matches!(words, [first, second, ..] if first == "--command" && second == "newIncognito")
+}
+
 pub fn actions(words: &[String]) -> Vec<Value> {
     let mut actions = vec![];
     let external = words.first().is_some_and(|s| s == "--open");
@@ -91,6 +96,20 @@ mod tests {
             [json!({"cmd":"link","url":"https://example.org/"})]
         );
     }
+    #[test]
+    fn incognito_shortcuts_leave_the_regular_session_parked() {
+        assert!(starts_private(
+            &["--incognito", "https://example.org"].map(String::from)
+        ));
+        assert!(starts_private(
+            &["--command", "newIncognito"].map(String::from)
+        ));
+        assert!(!starts_private(
+            &["--open", "--incognito"].map(String::from)
+        ));
+        assert!(!starts_private(&[]));
+    }
+
     #[test]
     fn optional_arguments_stop_at_next_command() {
         let result = actions(&["--new-tab", "--select", "id", "--reload"].map(String::from));

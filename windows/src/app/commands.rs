@@ -54,6 +54,10 @@ impl App {
                 }
                 continue;
             }
+            if cmd == "newIncognito" || (cmd == "command" && action["name"] == "newIncognito") {
+                self.new_window(Browser::new(true), true, &action["url"]);
+                continue;
+            }
             let Ok(mut k) = self.regular() else { continue };
             if cmd == "link" {
                 let url = text(&action["url"]);
@@ -529,6 +533,25 @@ impl App {
         });
     }
 
+    fn new_window(&mut self, browser: Browser, private: bool, url: &Value) {
+        let key = match self.window(browser, private, None) {
+            Ok(key) => key,
+            Err(e) => {
+                self.storage.log(&e);
+                self.toast(self.active, &e);
+                return;
+            }
+        };
+        if !private && self.main == 0 {
+            self.main = key;
+        }
+        if url.is_string() {
+            self.command(key, json!({"cmd":"open","url":url}));
+        } else {
+            self.command(key, json!({"cmd":"newTab"}));
+        }
+    }
+
     pub(super) fn command(&mut self, k: usize, msg: Value) {
         let Some(w) = self.windows.get_mut(&k) else {
             return;
@@ -662,19 +685,7 @@ impl App {
                 } else {
                     Browser::new(false)
                 };
-                match self.window(browser, incognito, None) {
-                    Ok(key) => {
-                        if !incognito && self.main == 0 {
-                            self.main = key;
-                        }
-                        if msg["url"].is_string() {
-                            self.command(key, json!({"cmd":"open","url":msg["url"]}));
-                        } else {
-                            self.command(key, json!({"cmd":"newTab"}));
-                        }
-                    }
-                    Err(e) => self.toast(k, &e),
-                }
+                self.new_window(browser, incognito, &msg["url"]);
             }
             "reopenWindow" => {
                 if self.parked.is_some() {
