@@ -982,12 +982,32 @@ final class BrowserState {
         for tab in tabs { close(tab) }
     }
 
+    /// A change of profile rebuilds the viewer. Ask before detaching anything, so
+    /// cancelling leaves the whole selection in its original window and space.
+    private func waitingForPDFs(_ tabs: [Tab], from source: BrowserState, to space: Space, retry: @escaping () -> Void) -> Bool {
+        let edited = tabs.filter { tab in
+            guard tab.pdf?.hasUnsavedChanges == true, let profile = source.profile(containing: tab) else { return false }
+            return profile.id != space.profileID
+        }
+        guard !edited.isEmpty else { return false }
+        Task { @MainActor in
+            guard await source.keepPDFChanges(in: edited, before: "move to another profile"),
+                  Self.all.contains(where: { $0 === self }), spaces.contains(where: { $0 === space }),
+                  tabs.allSatisfy({ source.section(of: $0) != nil }) else { return }
+            retry()
+        }
+        return true
+    }
+
     func moveTabs(_ tabs: [Tab], to section: TabSection, in space: Space? = nil, folder: Folder? = nil, at index: Int? = nil) {
         guard !tabs.isEmpty else { return }
         if tabs.count == 1 {
             move(tabs[0], to: section, in: space, folder: folder, at: index)
             return
         }
+        if let space, waitingForPDFs(tabs, from: self, to: space, retry: {
+            self.moveTabs(tabs, to: section, in: space, folder: folder, at: index)
+        }) { return }
         var insertAt = index
         for tab in tabs {
             move(tab, to: section, in: space, folder: folder, at: insertAt)
@@ -1235,6 +1255,9 @@ final class BrowserState {
     /// tabs), or with `folder`, a place in that folder. For `.tabs`, `index` is a place in
     /// `tabItems` (or inside a unified folder when `folder` is set).
     func move(_ tab: Tab, to section: TabSection, in space: Space? = nil, folder: Folder? = nil, at index: Int? = nil) {
+        if let space, tab.pdf != nil, waitingForPDFs([tab], from: self, to: space, retry: {
+            self.move(tab, to: section, in: space, folder: folder, at: index)
+        }) { return }
         let effectiveSection: TabSection = (section == .pinned && settings.tabs.unifiedTabArea) ? .tabs : section
         let oldIndex = allTabs.firstIndex { $0 === tab }
         let oldSection = self.section(of: tab)
@@ -1956,6 +1979,15 @@ final class BrowserState {
               folder == nil || space.folders.contains(where: { $0 === folder }),
               source.section(of: tab) != nil else { return false }
         let moving = source.multiSelectedTabs(including: tab)
+        finishTabDrop(moving, from: source, to: section, in: space, folder: folder, at: index, selecting: selectOnDrop ? tab : nil)
+        return true
+    }
+
+    private func finishTabDrop(_ moving: [Tab], from source: BrowserState, to section: TabSection,
+                               in space: Space, folder: Folder?, at index: Int?, selecting tab: Tab?) {
+        if waitingForPDFs(moving, from: source, to: space, retry: {
+            self.finishTabDrop(moving, from: source, to: section, in: space, folder: folder, at: index, selecting: tab)
+        }) { return }
         let previous = source.selectedTab
         for (offset, item) in moving.enumerated() {
             guard let oldIndex = source.allTabs.firstIndex(where: { $0 === item }) else { continue }
@@ -1976,8 +2008,7 @@ final class BrowserState {
         source.scheduleSave()
         commandBar = nil
         window?.makeKeyAndOrderFront(nil)
-        if selectOnDrop { select(tab) }
-        return true
+        if let tab { select(tab) }
     }
 
     func beginSidebarDrag(tab: Tab) {
@@ -2179,6 +2210,9 @@ final class BrowserState {
         guard let origin = space(containing: folder), let originLoc = origin.location(of: folder) else { return }
         let targetSpace = destinationSpace ?? destinationParent.flatMap { space(containing: $0) } ?? origin
         guard spaces.contains(where: { $0 === targetSpace }) else { return }
+        if origin.profileID != targetSpace.profileID, waitingForPDFs(folder.allTabs, from: self, to: targetSpace, retry: {
+            self.move(folder, into: destinationParent, in: targetSpace, section: destinationSection, at: index)
+        }) { return }
         if let destinationParent {
             guard !folder.contains(folder: destinationParent),
                   targetSpace.folders.contains(where: { $0 === destinationParent }) else { return }
