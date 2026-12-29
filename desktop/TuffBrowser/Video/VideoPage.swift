@@ -153,7 +153,8 @@ enum VideoPage {
     .notice b { font-size: 17px; font-weight: 600; }
     .notice span { color: rgba(255,255,255,.72); max-width: 44ch; }
     .notice div { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin-top: 12px; }
-    #problem { background: #000; }
+    /* Solid, as WebKit puts a card of its own in a video that is in picture in picture. */
+    #problem, #away { background: #000; }
     body.broken :is(#middle, #bottom, #film, #pip, #full, #edge, .scrim) { display: none; }
 
     /* The filmstrip */
