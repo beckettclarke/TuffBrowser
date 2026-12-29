@@ -800,17 +800,10 @@ final class BrowserState {
             // Pinned tabs only go away when deleted; closing one unloads it and sends it home.
             tab.sleep(resetToHome: true)
         case .tabs:
-            if recordClosed, let url = tab.url, let space = space(containing: tab) {
+            if recordClosed, let space = space(containing: tab) {
                 let folder = space.folder(containing: tab).flatMap { space.isTabFolder($0) ? $0 : nil }
-                let folderIndex = folder?.itemIndex(of: tab.id)
-                let listIndex = folder.flatMap { space.topLevelTabIndex(containing: $0) } ?? space.tabIndex(of: tab.id)
-                remember(ClosedTab(
-                    url: url, title: tab.title, customTitle: tab.customTitle, spaceID: space.id,
-                    index: listIndex, folderID: folder?.id, folderIndex: folderIndex,
-                    sessionState: tab.sessionState,
-                    id: UUID(), closedAt: Date(), profileID: space.profileID,
-                    pin: tab.homeURL.map { .init(isFavourite: false, homeURL: $0) }
-                ), of: tab)
+                let index = folder.flatMap { space.topLevelTabIndex(containing: $0) } ?? space.tabIndex(of: tab.id)
+                rememberRegularTab(tab, in: space, at: index, folder: folder)
             }
             ext?.didClose(tab)
             animate { spaces.forEach { $0.removeTab(tab) } }
@@ -827,6 +820,17 @@ final class BrowserState {
         }
     }
 
+    private func rememberRegularTab(_ tab: Tab, in space: Space, at index: Int?, folder: Folder? = nil) {
+        guard let url = tab.url else { return }
+        remember(ClosedTab(
+            url: url, title: tab.title, customTitle: tab.customTitle, spaceID: space.id,
+            index: index, folderID: folder?.id, folderIndex: folder?.itemIndex(of: tab.id),
+            sessionState: tab.sessionState,
+            id: UUID(), closedAt: Date(), profileID: space.profileID,
+            pin: tab.homeURL.map { .init(isFavourite: false, homeURL: $0) }
+        ), of: tab)
+    }
+
     /// Keeps a tab that is closing for Reopen Closed Tab, and tells extensions.
     private func remember(_ closed: ClosedTab, of tab: Tab) {
         closedTabs.append(closed)
@@ -840,7 +844,31 @@ final class BrowserState {
     /// space has selected. Each can be brought back with Reopen Closed Tab.
     func clearTabs(in space: Space) {
         let keep = space.selectedTabID
-        space.tabs.filter { $0.id != keep }.forEach { close($0) }
+        let closing = space.tabs.filter { $0.id != keep }
+        // For a flat list of sleeping tabs, check once that no close needs to prompt,
+        // change selection, repair a split or redirect a successor anywhere in the window.
+        let selected = Set(spaces.compactMap(\.selectedTabID))
+        var seen = Set<UUID>()
+        guard closing.count > 1, spaces.contains(where: { $0 === space }),
+              space.tabItems.allSatisfy({ $0.tab != nil }), spaces.allSatisfy({ $0.split == nil }),
+              closing.allSatisfy({ !$0.isAwake && $0.webView == nil && $0.pdf == nil && !selected.contains($0.id) }),
+              allTabs.allSatisfy({ $0.successorTab == nil && seen.insert($0.id).inserted }) else {
+            closing.forEach { close($0) }
+            return
+        }
+
+        animate {
+            for tab in closing {
+                // In close order the only item that can precede this one is the kept tab.
+                // Remove each after its event so extensions still see the right tab list.
+                let index = space.tabItems.first?.id == keep ? 1 : 0
+                rememberRegularTab(tab, in: space, at: index)
+                ext?.didClose(tab)
+                space.tabItems.remove(at: index)
+                tab.tearDown()
+            }
+        }
+        scheduleSave()
     }
 
     // MARK: Duplicate tabs
