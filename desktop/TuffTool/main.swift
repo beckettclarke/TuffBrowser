@@ -30,7 +30,7 @@ if testing { folder = ControlAddress.testData(in: folder) }
 guard let descriptor = ControlAddress.open(ControlAddress.socket(in: folder), { connect($0, $1, $2) }) else {
     fail(testing
         ? "The test copy isn’t running. Start it with: tuff test start"
-        : "Tuff isn’t listening. Open it, and see that Settings → Advanced → Other programs is on.", code: 2)
+        : "Tuff isn’t listening. Open it if it’s closed. If it’s open, programs may not ask to be let in: see Settings → Advanced → Other programs.", code: 2)
 }
 var request: [String: Any] = ["words": words, "folder": FileManager.default.currentDirectoryPath]
 if isatty(STDIN_FILENO) == 0, words.last == "-" {

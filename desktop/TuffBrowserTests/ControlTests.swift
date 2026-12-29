@@ -72,6 +72,35 @@ final class ControlTests: XCTestCase {
         XCTAssertTrue(ControlPrograms(folder: folder).programs.isEmpty)
     }
 
+    func testACardTurnsTheSettingOnForThatProgramAlone() {
+        func program(_ id: String, _ access: ControlAccess?) -> ControlProgram { ControlProgram(id: id, name: id, path: "/\(id)", access: access) }
+        let programs = ControlPrograms(folder: folder)
+        XCTAssertTrue(programs.asks)
+        XCTAssertTrue(programs.needsAsking("a", forTestCopy: true))
+        programs.letIn(program("a", nil))
+        XCTAssertEqual(programs.mode, .test)
+        XCTAssertFalse(programs.needsAsking("a", forTestCopy: true))
+        XCTAssertTrue(programs.needsAsking("a", forTestCopy: false), "The test copy isn't this Tuff")
+        programs.letIn(program("a", .full))
+        XCTAssertEqual(programs.mode, .all)
+        XCTAssertFalse(programs.needsAsking("a", forTestCopy: false))
+        programs.letIn(program("b", nil))
+        XCTAssertEqual(programs.mode, .all, "Asking for less doesn't turn the setting down")
+        XCTAssertEqual(programs.program("a")?.access, .full)
+
+        programs.setMode(.test)
+        XCTAssertTrue(programs.needsAsking("a", forTestCopy: false))
+        programs.letIn(program("b", .look))
+        XCTAssertEqual(programs.program("a"), program("a", nil), "Full access from before doesn't come back with b's card")
+
+        programs.setMode(.off)
+        XCTAssertTrue(programs.needsAsking("a", forTestCopy: true))
+        programs.letIn(program("b", .ask))
+        XCTAssertEqual(programs.programs, [program("b", .ask)])
+        programs.setAsks(false)
+        XCTAssertFalse(ControlPrograms(folder: folder).asks)
+    }
+
     func testAnUnknownAccessLetsNobodyIn() throws {
         try Data(#"{"mode":"all","programs":[{"id":"T/a","name":"A","path":"/a","access":"everything"}]}"#.utf8).write(to: folder.appendingPathComponent("control.json"))
         XCTAssertTrue(ControlPrograms(folder: folder).programs.isEmpty)

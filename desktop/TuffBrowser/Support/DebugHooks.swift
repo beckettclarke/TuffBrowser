@@ -1305,7 +1305,11 @@ for (name, sync) in [("mozilla", sync), ("icloud", SyncManager.icloud)] {
                 }
             }
         case "prompt":
-            // prompt yes|no|alt — answers the card on screen (alt: its second way to say yes).
+            // prompt yes|no|alt|tick — answers the card on screen (alt: its second way to say yes; tick: only ticks its checkbox).
+            if argument == "tick" {
+                MainActor.assumeIsolated { if let id = PromptPresenter.currentID { PromptPresenter.update(id) { $0.checked = true } } }
+                break
+            }
             log("prompt \(state.prompt?.title ?? "-") items=\(state.prompt?.items.map(\.text) ?? []) note=\(state.prompt?.note != nil)")
             MainActor.assumeIsolated {
                 if argument == "alt" { PromptPresenter.resolve(false, alternate: true) } else { PromptPresenter.resolve(argument != "no") }

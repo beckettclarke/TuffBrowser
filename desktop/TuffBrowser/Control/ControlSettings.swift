@@ -14,6 +14,8 @@ struct ControlSettings: View {
             SettingsRow(title: "Let programs control Tuff", detail: detail) {
                 TuffMenu(selection: Binding(get: { programs.mode }, set: { mode in withAnimation(Motion.smooth) { programs.setMode(mode) } }), options: ControlMode.allCases) { $0.title }
             }
+            SwitchRow(title: "Let new programs ask", detail: "A card comes up when one that isn’t let in uses the tuff command. When this is off, it’s turned away.",
+                      isOn: Binding(get: { programs.asks }, set: { programs.setAsks($0) }))
             if programs.mode != .off {
                 SettingsRow(title: "The tuff command", detail: problem ?? installed.map { "Installed in \(($0 as NSString).deletingLastPathComponent)." } ?? "Lets you type tuff in a terminal. Type tuff help for what it does.") {
                     if installed == nil { Button("Install") { install() }.buttonStyle(TuffButtonStyle()) }
@@ -37,7 +39,7 @@ struct ControlSettings: View {
 
     private var detail: String {
         switch programs.mode {
-        case .off: "For testing extensions and websites, from a terminal or an AI agent."
+        case .off: programs.asks ? "None are let in. The first one you allow turns this on." : "For testing extensions and websites, from a terminal or an AI agent."
         case .test: "They get a second Tuff with sign-ins of its own, out of sight. This one stays out of their reach."
         case .all: "They can also use this Tuff, with your tabs and sign-ins, as far as you let each one."
         }

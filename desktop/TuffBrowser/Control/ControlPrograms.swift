@@ -51,6 +51,7 @@ final class ControlPrograms {
     private struct Stored: Codable {
         var mode: ControlMode?
         var programs: [ControlProgram]?
+        var asks: Bool?
     }
 
     private static func file(in folder: URL) -> URL { folder.appendingPathComponent("control.json") }
@@ -58,12 +59,15 @@ final class ControlPrograms {
 
     private(set) var mode: ControlMode
     private(set) var programs: [ControlProgram]
+    /// A program that isn't let in may have a card ask the user, whatever the mode. Else it's turned away.
+    private(set) var asks: Bool
 
     init(folder: URL = TestCopy.current.map { URL(fileURLWithPath: $0.hostDataDir, isDirectory: true) } ?? Paths.appSupport) {
         self.folder = folder
         let stored = DataFile.load(Stored.self, from: Self.file(in: folder)).value ?? Stored()
         mode = stored.mode ?? .off
         programs = stored.programs ?? []
+        asks = stored.asks ?? true
     }
 
     /// The test copy goes by its Tuff's list, which may have changed since.
@@ -74,14 +78,40 @@ final class ControlPrograms {
     }
 
     private func save() {
-        guard !TestCopy.isActive, let data = try? JSONEncoder().encode(Stored(mode: mode, programs: programs)) else { return }
+        guard !TestCopy.isActive, let data = try? JSONEncoder().encode(Stored(mode: mode, programs: programs, asks: asks)) else { return }
         try? data.write(to: Self.file(in: folder), options: .atomic)
     }
 
     func setMode(_ mode: ControlMode) {
         self.mode = mode
         save()
-        ControlServer.shared.modeChanged()
+        if self === Self.shared { ControlServer.shared.modeChanged() }
+    }
+
+    func setAsks(_ asks: Bool) {
+        self.asks = asks
+        save()
+        if self === Self.shared { ControlServer.shared.modeChanged() }
+    }
+
+    /// Whether the user has yet to let a program in for this.
+    func needsAsking(_ id: String, forTestCopy: Bool) -> Bool {
+        guard let known = program(id) else { return true }
+        return switch mode {
+        case .off: true
+        case .test: !forTestCopy
+        case .all: !forTestCopy && known.access == nil
+        }
+    }
+
+    /// The user said yes on a card, which turns on as much of the setting as that takes. It speaks for this program alone: what others were
+    /// let do before the setting was turned down doesn't come back with it.
+    func letIn(_ program: ControlProgram) {
+        let wanted: ControlMode = program.access == nil ? .test : .all
+        if mode == .off { programs = [] }
+        if mode == .test, wanted == .all { for index in programs.indices { programs[index].access = nil } }
+        allow(program)
+        if mode == .off || wanted == .all, mode != wanted { setMode(wanted) }
     }
 
     func program(_ id: String) -> ControlProgram? { programs.first { $0.id == id } }

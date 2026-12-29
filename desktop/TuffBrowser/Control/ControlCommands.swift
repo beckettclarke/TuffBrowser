@@ -15,6 +15,8 @@ enum ControlCommands {
     static let help = """
     Controls the Tuff on this Mac.  tuff [-t] <command>   (-t: the test copy, not this Tuff)
 
+      ask                               asks to be let in, if you aren’t yet (so does any other command)
+
     Test copy: a second Tuff with its own sign-ins, out of sight. It never takes the focus.
       test start | stop | show | hide | reset | status
     Tabs (a tab is the start of its id, or “current”)
@@ -66,6 +68,11 @@ enum ControlCommands {
         switch name {
         case "help", "-h", "--help":
             return ControlCommand(need: .nothing) { _ in ControlReply(text: help) }
+
+        case "ask":
+            return ControlCommand(need: .look) { context in
+                ControlReply(text: TestCopy.isActive ? "You control the test copy." : "You’re let in: \(context.access.title). \(context.access.detail)")
+            }
 
         case "test":
             let action = words.first ?? "status"

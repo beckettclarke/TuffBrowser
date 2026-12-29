@@ -582,9 +582,11 @@ Examples:
   can't be taken back (zero hangs the page), so `TuffWebView.setFrameSize` keeps it at the view's size from then on.
 - Tuff's own commands: `Tuff.waitForSettled` (nothing loading, page quiet), `Tuff.startTrace` / `Tuff.stopTrace`.
 - A closed side panel keeps running unless its extension's "Keep working when closed" is off. Extensions with a panel are asked on the install card (`ExtensionInstallChoices`).
-- **Other programs** (`Control/`; Settings → Advanced, off by default): `tuff` (`desktop/TuffTool`, in `Contents/Helpers`) only passes its words on, over a socket in Tuff's data folder;
+- **Other programs** (`Control/`; Settings → Advanced, off until the user lets one in): `tuff` (`desktop/TuffTool`, in `Contents/Helpers`) only passes its words on, over a socket in Tuff's data folder;
   `ControlCommands` says what they mean and what each needs, and `ControlServer` holds that against the program's access (Look only, Ask first, Full access). A new command that
   changes anything, or runs a script, is `.change` and has a `summary` for the card. Who is asking comes from the socket's process and its code signature (`ControlCaller`), never from what it says.
+- **Being let in:** the socket is there even while the setting is off, unless "Let new programs ask" is off too. A program that isn't let in gets a card, and Allow turns on as
+  much of the setting as it takes, for that program alone (`ControlPrograms.letIn`). The card takes ⌘↩, never ↩: any program can bring it up while the user is typing.
 - `control.json` (the setting and the programs let in) is deliberately not in backups: a file from elsewhere mustn't let a program in.
 - **The test copy** (`TestCopy.swift`, `tuff test start`): this Tuff copied under its own bundle ID, as web apps are (`WebAppInstaller.copyTuff`), with its data in `Test Copy/Data`.
   Its window is see-through and behind everything but passes for the front one, so pages run at full speed; it must never take the focus (`TestCopy.isHidden` before any `activate`).

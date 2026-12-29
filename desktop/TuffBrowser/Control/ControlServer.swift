@@ -1,8 +1,9 @@
 import AppKit
 import SwiftUI
 
-/// Answers the `tuff` command over a socket only this user can open: one line of JSON in, one out. There is no socket while the setting is off.
-/// The user lets in each program that asks, and chooses what it may do (`ControlAccess`).
+/// Answers the `tuff` command over a socket only this user can open: one line of JSON in, one out. The user lets in each
+/// program that asks, on a card, and chooses what it may do (`ControlAccess`). That turns the setting on if it was off. There is no socket while
+/// it's off and programs may not ask.
 final class ControlServer {
     static let shared = ControlServer()
 
@@ -20,7 +21,7 @@ final class ControlServer {
     }
 
     func modeChanged() {
-        if TestCopy.isActive || ControlPrograms.shared.mode != .off { listen() } else { stop() }
+        if TestCopy.isActive || ControlPrograms.shared.mode != .off || ControlPrograms.shared.asks { listen() } else { stop() }
         if ControlPrograms.shared.mode != .all { ExtensionDebugger.shared.endProgramSessions() }
     }
 
@@ -98,9 +99,6 @@ final class ControlServer {
             return try await command.run(ControlContext(program: caller, access: .full))
         }
         let forTestCopy = command.need == .testCopy
-        guard forTestCopy || programs.mode == .all else {
-            throw ControlError("Tuff only lets programs control its test copy. Put -t before the command (tuff -t tabs), or choose “This Tuff too” in Settings → Advanced.")
-        }
         let program = try await letIn(caller, forTestCopy: forTestCopy)
         if forTestCopy { return try await command.run(ControlContext(program: program, access: .full)) }
         let access = program.access ?? .look
@@ -126,30 +124,40 @@ final class ControlServer {
     /// The program as the user let it in, asking them the first time.
     @MainActor
     private func letIn(_ caller: ControlProgram, forTestCopy: Bool) async throws -> ControlProgram {
-        let known = ControlPrograms.shared.program(caller.id)
-        if let known, forTestCopy || known.access != nil { return known }
+        let programs = ControlPrograms.shared
+        if let known = programs.program(caller.id), !programs.needsAsking(caller.id, forTestCopy: forTestCopy) { return known }
+        guard programs.asks else {
+            throw ControlError(programs.mode == .test && !forTestCopy
+                ? "Tuff only lets programs control its test copy. Put -t before the command (tuff -t tabs), or choose “This Tuff too” in Settings → Advanced."
+                : "Tuff doesn’t let \(caller.name) in, and programs may not ask. You can change that in Settings → Advanced.")
+        }
         try checkRefused(caller)
         guard asking.insert(caller.id).inserted else { throw ControlError("Tuff is already asking about \(caller.name).") }
         defer { asking.remove(caller.id) }
         let choice = ControlChoice()
         NSApp.requestUserAttention(.informationalRequest)
-        let confirmed = await PromptPresenter.present(Prompt(
+        // ⌘↩, not ↩: any program can bring this card up while the user is typing.
+        let answer = await PromptPresenter.ask(Prompt(
             icon: NSWorkspace.shared.icon(forFile: caller.path),
             title: "Let \(caller.name) control \(forTestCopy ? "a test copy of Tuff" : "Tuff")?",
             subtitle: (caller.path as NSString).abbreviatingWithTildeInPath,
             message: forTestCopy
                 ? "It runs beside this Tuff, with tabs, sign-ins and extensions of its own. Yours stay out of its reach."
-                : "Anything you run in \(caller.name) can then use the tuff command.",
+                : "Anything you run in \(caller.name) can then use the tuff command. You can change this in Settings → Advanced.",
             confirmTitle: "Allow", cancelTitle: "Don’t Allow",
-            accessory: forTestCopy ? nil : AnyView(ControlAccessPicker(choice: choice))
+            accessory: forTestCopy ? nil : AnyView(ControlAccessPicker(choice: choice)),
+            checkbox: "Never ask again",
+            confirmKey: (KeyboardShortcut(.return, modifiers: .command), "⌘↩")
         ))
-        guard confirmed else {
+        guard answer.confirmed else {
+            if answer.checked { programs.setAsks(false) }
             refused[caller.id] = Date()
             throw ControlError("You didn’t let \(caller.name) in.")
         }
         var program = caller
         program.access = forTestCopy ? nil : choice.access
-        ControlPrograms.shared.allow(program)
+        programs.letIn(program)
+        forget(program.id)
         return program
     }
 
