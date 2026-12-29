@@ -8,7 +8,9 @@ namespace Tuff.Model;
 public sealed class AppleDateConverter : JsonConverter<DateTimeOffset>
 {
     private static readonly DateTimeOffset Reference = new(2001, 1, 1, 0, 0, 0, TimeSpan.Zero);
-    public override DateTimeOffset Read(ref Utf8JsonReader reader, Type type, JsonSerializerOptions options) => Reference.AddSeconds(reader.GetDouble());
+    private static readonly double Earliest = (DateTimeOffset.MinValue - Reference).TotalSeconds, Latest = (DateTimeOffset.MaxValue - Reference).TotalSeconds - 1;
+    /// <summary>Swift's "distant past" is two days before the first date there is here.</summary>
+    public override DateTimeOffset Read(ref Utf8JsonReader reader, Type type, JsonSerializerOptions options) => Reference.AddSeconds(Math.Clamp(reader.GetDouble(), Earliest, Latest));
     /// <summary>To the millisecond, so a date reads back and saves again as the same number.</summary>
     public override void Write(Utf8JsonWriter writer, DateTimeOffset value, JsonSerializerOptions options) =>
         writer.WriteNumberValue(Math.Round((value - Reference).TotalSeconds, 3));

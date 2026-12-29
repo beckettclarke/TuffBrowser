@@ -75,6 +75,15 @@ public class FileTests : IDisposable
         Assert.Equal(BackgroundStyle.Solid, new SettingsStore(_folder).Current.Theme.Style);
     }
 
+    [Theory, InlineData("-63114076800"), InlineData("64092211200"), InlineData("1e300"), InlineData("-1e300")]
+    public void DatesFromFarAwayAreTaken(string seconds)
+    {
+        var session = JsonSerializer.Deserialize(MacSession.Replace("788918400.5", seconds), ModelJson.Default.SessionSnapshot)!;
+        // And go back to disk.
+        var again = JsonSerializer.Deserialize(JsonSerializer.Serialize(session, ModelJson.Default.SessionSnapshot), ModelJson.Default.SessionSnapshot)!;
+        Assert.Equal(session.Spaces[0].Tabs[0].LastActive, again.Spaces[0].Tabs[0].LastActive);
+    }
+
     [Fact]
     public void SettingsThatMakeNoSenseAreRefused()
     {
