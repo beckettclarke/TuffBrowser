@@ -318,6 +318,31 @@ enum VideoPage {
     </section>
     """
 
+    // A cue can outlast the ones after it, and SRT and VTT files can be out of order.
+    // Index the latest end through each cue and the earliest start from it onward.
+    static let captionLookup = #"""
+    const captionLookup = (cues) => {
+      const ends = new Float64Array(cues.length), starts = new Float64Array(cues.length);
+      let end = -Infinity, start = Infinity;
+      for (let i = 0; i < cues.length; i++) ends[i] = end = Math.max(end, cues[i][1]);
+      for (let i = cues.length - 1; i >= 0; i--) starts[i] = start = Math.min(start, cues[i][0]);
+      return (t) => {
+        let low = 0, high = cues.length;
+        while (low < high) {
+          const mid = (low + high) >>> 1;
+          if (ends[mid] <= t) low = mid + 1;
+          else high = mid;
+        }
+        const lines = [];
+        for (let i = low; i < cues.length && starts[i] <= t; i++) {
+          const cue = cues[i];
+          if (cue[0] <= t && t < cue[1]) lines.push(cue[2]);
+        }
+        return lines.join('\n');
+      };
+    };
+    """#
+
     private static let script = #"""
 
     (() => {
@@ -505,12 +530,15 @@ enum VideoPage {
       };
 
       // ——— Captions and sound tracks ———
+      \#(captionLookup)
       // Tuff draws the words itself, above its controls.
       const words = () => {
         const track = tracks[shownTrack], t = video.currentTime;
         let text = '';
-        if (track && track.cues) text = track.cues.filter((c) => c[0] <= t && t < c[1]).map((c) => c[2]).join('\n');
-        else if (track && track.own.activeCues) text = [...track.own.activeCues].map((c) => c.getCueAsHTML ? c.getCueAsHTML().textContent : c.text || '').join('\n');
+        if (track && track.cues) {
+          track.lookup ??= captionLookup(track.cues);
+          text = track.lookup(t);
+        } else if (track && track.own.activeCues) text = [...track.own.activeCues].map((c) => c.getCueAsHTML ? c.getCueAsHTML().textContent : c.text || '').join('\n');
         const box = el('caption');
         if (box.dataset.text === text) return;
         box.dataset.text = text;

@@ -1,4 +1,5 @@
 import AVFoundation
+import JavaScriptCore
 import WebKit
 import XCTest
 @testable import Tuff
@@ -182,6 +183,22 @@ final class VideoTests: XCTestCase {
         XCTAssertEqual(found.map(\.language), ["en", ""])
         XCTAssertEqual(found.first?.cues, [.init(start: 1.5, end: 2, text: "One"), .init(start: 3600, end: 3601, text: "Two")])
         XCTAssertEqual(found.last?.cues, [.init(start: 3, end: 4, text: "Three")])
+    }
+
+    func testCaptionLookupPreservesFileOrderAcrossSeeks() throws {
+        let js = try XCTUnwrap(JSContext())
+        js.evaluateScript(VideoPage.captionLookup)
+        let lines = js.evaluateScript("""
+        const first = captionLookup([[2, 3, 'Two'], [0, 6, 'Long'], [1, 2, 'One'], [2, 4, 'More'], [7, 8, 'Last']]);
+        const other = captionLookup([[2, 3, 'Other']]);
+        [first(0), first(1), first(2), other(2), first(3), first(5), first(6), first(7), first(8),
+         first(2), first(-1), captionLookup([])(0)];
+        """)
+        XCTAssertNil(js.exception)
+        XCTAssertEqual(lines?.toArray() as? [String], [
+            "Long", "Long\nOne", "Two\nLong\nMore", "Other", "Long\nMore", "Long", "", "Last", "",
+            "Two\nLong\nMore", "", "",
+        ])
     }
 
     // MARK: - In a tab
