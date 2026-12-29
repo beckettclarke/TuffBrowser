@@ -352,6 +352,8 @@ public sealed partial class MainWindow : Window
             if (Peeked is { Viewer.Unsaved: not null } && WebApp is null && TakePeek() is { Tab: var kept }) Browser.Insert(kept, previous);
             else DropPeek();
         }
+        // A page leaves full screen with its tab.
+        if (_fullScreen is { } full && !Browser.VisibleTabs.Contains(full.Tab) && full != Peeked) LeaveFullScreen(full);
         if (Browser.SelectedTab is { } tab && tab.Page is null && !tab.IsBlank) Wake(tab);
         if (previous?.Page is Page { Card.IsFinding: true } old && !Browser.VisibleTabs.Contains(previous)) old.Card.CloseFind();
         if (_titled is not null) _titled.PropertyChanged -= TitleChanged;
@@ -505,11 +507,29 @@ public sealed partial class MainWindow : Window
         FrontPage?.View.Focus(FocusState.Programmatic);
     }
 
+    public bool IsFullScreen(Page page) => _fullScreen == page;
+    private bool _wasFullScreen;
+
+    /// <summary>Tells the page as well.</summary>
+    private void LeaveFullScreen(Page page)
+    {
+        _ = page.Run("document.exitFullscreen?.(), 0");
+        PageFullScreen(page, false);
+    }
+
+    /// <summary>The window's own, unless a page has the screen: then it gives that up.</summary>
+    private void ToggleFullScreen()
+    {
+        if (_fullScreen is { } page) { LeaveFullScreen(page); return; }
+        AppWindow.SetPresenter(AppWindow.Presenter.Kind == AppWindowPresenterKind.FullScreen ? AppWindowPresenterKind.Overlapped : AppWindowPresenterKind.FullScreen);
+    }
+
     public void PageFullScreen(Page page, bool on)
     {
-        if (on == (_fullScreen is not null)) return;
+        if (on ? _fullScreen is not null : _fullScreen != page) return;
+        if (on) _wasFullScreen = AppWindow.Presenter.Kind == AppWindowPresenterKind.FullScreen;
         _fullScreen = on ? page : null;
-        AppWindow.SetPresenter(on ? AppWindowPresenterKind.FullScreen : AppWindowPresenterKind.Overlapped);
+        AppWindow.SetPresenter(on || _wasFullScreen ? AppWindowPresenterKind.FullScreen : AppWindowPresenterKind.Overlapped);
         ArrangeChrome();
         ShowPages();
         if (on) Toast("arrow.up.left.and.arrow.down.right", $"{Addresses.DisplayHost(page.Tab.Url ?? "")} is full screen. Press Esc to leave.");

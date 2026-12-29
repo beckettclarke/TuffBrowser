@@ -92,10 +92,7 @@ public sealed partial class MainWindow
             case "zoomReset": page?.ChooseZoom(App.Settings.Current.Advanced.DefaultZoom); break;
             case "zoomIn": page?.ZoomBy(1); break;
             case "zoomOut": page?.ZoomBy(-1); break;
-            case "fullScreen":
-                var isFull = AppWindow.Presenter.Kind == AppWindowPresenterKind.FullScreen;
-                AppWindow.SetPresenter(isFull ? AppWindowPresenterKind.Overlapped : AppWindowPresenterKind.FullScreen);
-                break;
+            case "fullScreen": ToggleFullScreen(); break;
             case "screenshot": case "screenshotVisible": if (page?.Core is not null) await Screenshots.Take(page, isWhole: id == "screenshot"); break;
             case "screenshotArea": if (page?.Core is not null) Screenshots.PickArea(page); break;
             case "translate":
