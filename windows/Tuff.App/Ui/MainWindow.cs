@@ -559,14 +559,26 @@ public sealed partial class MainWindow : Window
     }
 
     /// <summary>Closes this window, or all of them, once the user has agreed to what that stops.</summary>
-    public async Task AskToClose(string why, bool quit = false)
+    /// <param name="ready">Runs once nothing is in the way any more. False keeps Tuff open.</param>
+    public async Task<bool> AskToClose(string why, bool quit = false, Func<bool>? ready = null)
     {
-        if (!await KeepChanges(quit)) return;
-        if (Question(quit || App.Windows.Count == 1) is { } question && (Prompts.Current is not null || !await Prompts.Present(question))) return;
-        if (quit) { App.CloseEverything(why); return; }
-        Log.Write($"Closing a window: {why}");
-        CloseNow();
+        if (_isLeaving) return false;
+        _isLeaving = true;
+        try
+        {
+            if (!await KeepChanges(quit)) return false;
+            if (Question(quit || App.Windows.Count == 1, confirms: ready is null) is { } question && (Prompts.Current is not null || !await Prompts.Present(question))) return false;
+            if (_isClosed || ready?.Invoke() == false) return false;
+            if (quit) { App.CloseEverything(why); return true; }
+            if (_isClosed) return true;
+            Log.Write($"Closing a window: {why}");
+            CloseNow();
+            return true;
+        }
+        finally { _isLeaving = false; }
     }
+
+    private bool _isLeaving;
 
     /// <summary>PDFs with changes nobody saved, here or in every window.</summary>
     private IEnumerable<Page> Unsaved(bool everywhere) => App.Windows.Where(w => everywhere || w == this).SelectMany(w => w.Browser.AllTabs.Select(t => t.Page as Page).Append(w.Peeked)).OfType<Page>().Where(p => p.Viewer.Unsaved is not null);
@@ -594,14 +606,14 @@ public sealed partial class MainWindow : Window
 
     public void CloseNow() { _mayClose = true; Close(); }
 
-    private Prompt? Question(bool isQuitting)
+    private Prompt? Question(bool isQuitting, bool confirms = true)
     {
         // The browser's stop with the window they were started in. Tuff's own go on till it quits.
         string Stops(string does, string what) => isQuitting ? $"Quitting stops {what}. Next time, Resume in the downloads list carries on from there, if the site allows it." : $"{does} stops {what}.";
         var count = App.Downloads.Items.Count(i => i.State == DownloadState.Running && (isQuitting || i.Page?.Window == this));
         var (doing, does) = isQuitting ? ("Quit", "Quitting") : ("Close", "Closing this window");
         if (count > 0) return new Prompt { Symbol = "arrow.down.circle", Title = $"{doing} while downloading?", Message = count == 1 ? $"A download is still going. {Stops(does, "it")}" : $"{count} downloads are still going. {Stops(does, "them")}", Confirm = doing, Destructive = true };
-        if (!isQuitting || WebApp is not null || !App.Settings.Current.Behavior.ConfirmQuit) return null;
+        if (!isQuitting || !confirms || WebApp is not null || !App.Settings.Current.Behavior.ConfirmQuit) return null;
         return new Prompt { Symbol = "power", Title = "Quit Tuff?", Message = App.Settings.Current.General.RestoreSession ? "Your tabs come back next time." : "Your open tabs will close.", Confirm = "Quit" };
     }
 

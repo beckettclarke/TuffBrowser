@@ -177,17 +177,22 @@ public sealed class Updates
         UpdateWindow.Close();
     }
 
-    public void RestartNow()
+    public async void RestartNow()
     {
-        if (Phase != UpdatePhase.Ready || Release is not { } release) return;
-        Set(UpdatePhase.Installing);
-        try
+        if (Phase != UpdatePhase.Ready || Release is not { } release || (App.ActiveWindow ?? App.Windows.FirstOrDefault()) is not { } window) return;
+        // It may ask about downloads and unsaved changes first, over its page.
+        window.BringForward();
+        await window.AskToClose("to install an update", quit: true, ready: () =>
         {
-            Manager.WaitExitThenApplyUpdates(release, silent: false, restart: true);
-            _onQuit = false;
-            App.CloseEverything("to install an update");
-        }
-        catch (Exception e) { Log.Write($"Updates: {e}"); Set(UpdatePhase.Failed, "Update Failed", e.Message); }
+            Set(UpdatePhase.Installing);
+            try
+            {
+                Manager.WaitExitThenApplyUpdates(release, silent: false, restart: true);
+                _onQuit = false;
+                return true;
+            }
+            catch (Exception e) { Log.Write($"Updates: {e}"); Set(UpdatePhase.Failed, "Update Failed", e.Message); return false; }
+        });
     }
 
     public void InstallLater() { _onQuit = true; UpdateWindow.Close(); }
