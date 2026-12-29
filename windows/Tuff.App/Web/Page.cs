@@ -644,11 +644,9 @@ public sealed class Page
 
     public static readonly double[] ZoomSteps = [0.25, 0.33, 0.5, 0.67, 0.75, 0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2, 2.5, 3, 4, 5];
 
-    public void ZoomBy(int steps)
-    {
-        var at = Array.FindIndex(ZoomSteps, s => s >= Tab.Zoom - 0.001);
-        ChooseZoom(ZoomSteps[Math.Clamp((at < 0 ? ZoomSteps.Length - 1 : at) + steps, 0, ZoomSteps.Length - 1)]);
-    }
+    /// <summary>The next step up (1) or down (-1). It may be between two now.</summary>
+    public void ZoomBy(int way) =>
+        ChooseZoom(way > 0 ? ZoomSteps.FirstOrDefault(s => s > Tab.Zoom + 0.001, ZoomSteps[^1]) : ZoomSteps.LastOrDefault(s => s < Tab.Zoom - 0.001, ZoomSteps[0]));
 
     public void ChooseZoom(double zoom)
     {
