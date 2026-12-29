@@ -43,8 +43,8 @@ public static class BookmarkActions
         if (await App.Core.Try("bookmarks.find", new() { ["profile"] = profile, ["url"] = address }) is JsonObject known) { await Edit(window, known); return; }
         var result = await window.Prompts.Ask(new Prompt { Symbol = "star", SymbolColor = new(242, 194, 56), IconUrl = tab.FaviconUrl, Title = "Bookmark this page", Subtitle = Addresses.DisplayHost(address!), Confirm = "Add", Fields = [new("Name", tab.DisplayTitle)] });
         if (!result.Confirmed) return;
-        await App.Core.Try("bookmarks.add", new() { ["profile"] = profile, ["url"] = address, ["title"] = result.Fields[0] });
-        window.Toast("star", "Bookmarked");
+        if (await App.Core.Try("bookmarks.add", new() { ["profile"] = profile, ["url"] = address, ["title"] = result.Fields[0] }) is null) window.Toast("exclamationmark.triangle", "Couldn’t save the bookmark");
+        else window.Toast("star", "Bookmarked");
     }
 
     public static async Task Edit(MainWindow window, JsonObject item)
