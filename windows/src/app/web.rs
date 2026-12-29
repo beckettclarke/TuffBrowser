@@ -113,6 +113,7 @@ pub struct View {
     searching: Option<String>,
     pub navigating: bool,
     pub navigation_id: Option<u64>,
+    pub history_request: u64,
     pub muted: bool,
 }
 
@@ -380,6 +381,7 @@ impl View {
             searching: None,
             navigating: false,
             navigation_id: None,
+            history_request: 0,
             muted: false,
         };
         unsafe {
@@ -564,6 +566,13 @@ impl View {
                 return Ok(());
             }
             if kind == Kind::Site {
+                web.add_HistoryChanged(
+                    &HistoryChangedEventHandler::create(Box::new(move |_, _| {
+                        tag.emit(json!({"event":"historyChanged"}));
+                        Ok(())
+                    })),
+                    &mut token,
+                )?;
                 web.add_SourceChanged(
                     &SourceChangedEventHandler::create(Box::new(move |sender, args| {
                         if let Some(web) = sender {

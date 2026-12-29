@@ -635,6 +635,7 @@ impl App {
                     .get_mut(&id)
                     .unwrap();
                 page.navigation_id = msg["navigation"].as_u64();
+                page.navigating = true;
                 update["loading"] = json!(true);
             }
             "audio" => update["playing"] = msg["playing"].clone(),
@@ -651,7 +652,6 @@ impl App {
                         let _ = page.controller.SetZoomFactor(zoom);
                     }
                 }
-                let new_page = !page.navigating && page.address != url;
                 if page.address != url && window.media_tab.as_ref() == Some(&id) {
                     window.media_tab = None;
                     // Clear a paused player when its page is replaced.
@@ -659,9 +659,6 @@ impl App {
                 }
                 page.address = url.into();
                 update["url"] = json!(url);
-                if new_page {
-                    self.model(k, "navigate", &update);
-                }
                 if let Some((tab, sign_in)) = &self.sign_in
                     && *tab == id
                 {
@@ -681,14 +678,21 @@ impl App {
                 }
             }
             "title" => update["title"] = msg["title"].clone(),
-            "loaded" => {
-                // WebView2 completes canceled navigations too, sometimes
-                // after their replacement has started in the very same view.
-                let navigation = msg["navigation"].as_u64();
-                if kind == Kind::Site && v.navigation_id != navigation {
-                    return;
+            "loaded" | "historyChanged" => {
+                // pushState, replaceState and same-document Back can change
+                // history without a load. Only the live list tells them apart.
+                let navigation = v.navigation_id;
+                if event == "historyChanged" {
+                    if v.navigating && navigation.is_some() {
+                        return; // A document load will read the list at completion.
+                    }
+                } else {
+                    // Canceled navigations can finish after their replacement starts.
+                    if kind == Kind::Site && navigation != msg["navigation"].as_u64() {
+                        return;
+                    }
+                    update["loading"] = json!(false);
                 }
-                update["loading"] = json!(false);
                 let v = self
                     .windows
                     .get_mut(&k)
@@ -698,6 +702,8 @@ impl App {
                     .unwrap();
                 v.navigating = false;
                 if kind == Kind::Site {
+                    v.history_request += 1;
+                    let request = v.history_request;
                     unsafe {
                         let _ = v.web.CallDevToolsProtocolMethod(
                             windows::core::w!("Page.getNavigationHistory"),
@@ -710,7 +716,7 @@ impl App {
                                         defer(move |a| {
                                             a.page_event(
                                                 tag,
-                                                json!({"event":"history","history":history,"navigation":navigation}),
+                                                json!({"event":"history","history":history,"navigation":navigation,"request":request}),
                                             )
                                         });
                                     }
@@ -728,7 +734,11 @@ impl App {
                 self.toast(k, "This history entry is no longer available.");
                 return;
             }
-            "history" if v.navigation_id == msg["navigation"].as_u64() => {
+            "history"
+                if !v.navigating
+                    && v.navigation_id == msg["navigation"].as_u64()
+                    && Some(v.history_request) == msg["request"].as_u64() =>
+            {
                 update["liveHistory"] = msg["history"].clone();
             }
             _ => return,

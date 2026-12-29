@@ -1239,3 +1239,32 @@ fn layout_changes_keep_edited_files_in_their_original_profile() {
         .unwrap();
     assert!(!b.tabs.contains_key(&edited));
 }
+
+#[test]
+fn same_document_replacement_and_traversal_preserve_restored_history() {
+    let mut b = bottom();
+    let id = open(&mut b, "previous");
+    action(&mut b, "navigate", json!({"url":"https://app/"}));
+    let mut b = Browser::restore(b.snapshot(true, true));
+    let mut change = |at: usize, entries: Value| {
+        action(&mut b, "update", json!({"url":entries[at]["url"]}));
+        action(
+            &mut b,
+            "update",
+            json!({"liveHistory":{"currentIndex":at,"entries":entries}}),
+        );
+    };
+    change(0, json!([{"id":1,"url":"https://app/"}]));
+    change(0, json!([{"id":1,"url":"https://app/replace"}]));
+    let entries = json!([{"id":1,"url":"https://app/replace"},{"id":2,"url":"https://app/push"}]);
+    change(1, entries.clone());
+    change(0, entries);
+    assert_eq!(b.adjacent_entry(&id, false), Some(2));
+    let mut b = Browser::restore(b.snapshot(true, true));
+    action(&mut b, "back", json!({}));
+    assert_eq!(b.tabs[&id].address(), "https://previous.example/");
+    action(&mut b, "forward", json!({}));
+    assert_eq!(b.tabs[&id].address(), "https://app/replace");
+    action(&mut b, "forward", json!({}));
+    assert_eq!(b.tabs[&id].address(), "https://app/push");
+}
