@@ -58,7 +58,13 @@ impl App {
             if cmd == "link" {
                 let url = text(&action["url"]);
                 if let Some(space) = shell::destination(&self.storage.data, url, sender) {
-                    k = self.main;
+                    match self.main_window() {
+                        Ok(main) => k = main,
+                        Err(e) => {
+                            self.toast(k, &e);
+                            continue;
+                        }
+                    }
                     self.model(k, "space", &json!({"id":space}));
                 }
                 self.open(k, url, false);
@@ -590,7 +596,7 @@ impl App {
                 let incognito = cmd == "newIncognito";
                 let state = w.browser.ui();
                 if !incognito && self.parked.is_some() {
-                    match self.regular() {
+                    match self.main_window() {
                         Ok(key) if msg["url"].is_string() => self.command(key, json!({"cmd":"open","url":msg["url"]})),
                         Ok(_) => {}
                         Err(e) => self.toast(k, &e),
@@ -620,7 +626,9 @@ impl App {
             }
             "reopenWindow" => {
                 if self.parked.is_some() {
-                    let _ = self.regular();
+                    if let Err(e) = self.main_window() {
+                        self.toast(k, &e);
+                    }
                 } else if let Some(browser) = self.windows.get_mut(&self.main).and_then(|m| m.browser.reopen_window()) {
                     let _ = self.window(browser, false, None);
                 }

@@ -156,12 +156,18 @@ impl App {
         {
             return Ok(self.active);
         }
+        self.main_window()
+    }
+
+    // A secondary window can be active while the main session is parked.
+    pub(super) fn main_window(&mut self) -> Result<usize, String> {
         if self.windows.contains_key(&self.main) {
             return Ok(self.main);
         }
-        let mut browser = self.parked.take().unwrap_or_else(|| Browser::new(false));
+        let mut browser = self.parked.clone().unwrap_or_else(|| Browser::new(false));
         let others = browser.take_windows();
         self.main = self.window(browser, false, None)?;
+        self.parked = None;
         for other in others {
             self.window(other, false, None)?;
         }
