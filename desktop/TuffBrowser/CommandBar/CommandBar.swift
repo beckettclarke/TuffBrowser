@@ -393,8 +393,6 @@ struct CommandBarView: View {
     /// Keyword mode: the typed text as the first row (with the extension's default
     /// suggestion), then what the extension suggests for it, when it answers.
     private func refreshKeyword(_ keyword: ExtensionOmnibox.Keyword, input: String) {
-        selection = 0
-        fetchTask?.cancel()
         completedText = nil
         let omnibox = ExtensionOmnibox.shared
         let fallback = omnibox.defaultSuggestion(for: keyword.extensionID)
@@ -445,14 +443,16 @@ struct CommandBarView: View {
     }
 
     private func refresh(for input: String) {
+        selection = 0
+        fetchTask?.cancel()
+        // The next request may fail or never answer. Only offer results for this input.
+        remote = []
         if let keyword {
             refreshKeyword(keyword, input: input)
             return
         }
         let bang = bangMatch(for: input)
         let query = (bang?.query ?? input).trimmed
-        selection = 0
-        fetchTask?.cancel()
         // Inline completion: only while typing forwards, and not over a bang or a search.
         let grew = input.count > lastLength
         lastLength = input.count
@@ -464,7 +464,6 @@ struct CommandBarView: View {
         }
         guard bang != nil || (!query.isEmpty && input != initialText) else {
             local = query.isEmpty && mode == .newTab ? zeroStateSuggestions() : []
-            remote = []
             return
         }
         let engine = settings.general.searchEngine
@@ -485,7 +484,6 @@ struct CommandBarView: View {
             if query.isEmpty, let home = bang.bang.homeURL {
                 // Just the chip: ↩ opens the site.
                 local = [Suggestion(id: "go:" + home.absoluteString, kind: .go(home), title: bang.bang.name, subtitle: bang.bang.domain, symbol: "arrow.up.right", icon: icon)]
-                remote = []
                 return
             }
             items.append(Suggestion(id: "bang:" + query, kind: .search(query), title: query, subtitle: "Search \(bang.bang.name)", symbol: "magnifyingglass", icon: icon))
@@ -594,10 +592,7 @@ struct CommandBarView: View {
         // Search engine suggestions, debounced. Never for an address (it may carry tokens or
         // private hosts) and never from an Incognito window.
         guard settings.general.searchSuggestions, !state.isPrivate, SearchSuggestions.mayAsk(for: query),
-              let url = engine.suggestURL(for: query) else {
-            remote = []
-            return
-        }
+              let url = engine.suggestURL(for: query) else { return }
         fetchTask = Task {
             try? await Task.sleep(nanoseconds: 140_000_000)
             guard !Task.isCancelled else { return }
