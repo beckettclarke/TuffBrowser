@@ -519,6 +519,7 @@ async function about() {
             : state.phase === "ready"
               ? button(state.onQuit ? "Install scheduled" : "Install on Quit", update("later"))
               : state.phase !== "checking" && button("Check Now", update("check")),
+        state.phase === "ready" && button("Restart and Install", () => call("updates.restart"), "primary"),
       ),
       state.release &&
         row(

@@ -235,7 +235,14 @@ async function backupPage() {
                 }
                 if (!result?.staged) return notice("The backup could not be scheduled for restore.");
                 restore.replaceChildren(
-                  group("Restore", row("Ready to restore", "Restart Tuff to finish restoring your data.")),
+                  group(
+                    "Restore",
+                    row(
+                      "Ready to restore",
+                      "Restart Tuff to finish restoring your data.",
+                      button("Restart Now", () => call("backup.restart"), "primary"),
+                    ),
+                  ),
                 );
               },
               "danger",

@@ -99,6 +99,31 @@ pub fn startup() {
     }
 }
 
+/// Start exactly one replacement after the normal close prompts have passed.
+/// A pending installer has to relaunch Tuff itself, after replacing the files.
+#[cfg(windows)]
+pub fn restart(data: &Path, update: bool) -> Result<(), String> {
+    if update || updates::service(data, "updates.status", &Value::Null)?["onQuit"] == true {
+        updates::service(data, "updates.restart", &Value::Null)?;
+        return Ok(());
+    }
+    let mut next = std::process::Command::new(std::env::current_exe().map_err(error)?);
+    next.arg("--after").arg(std::process::id().to_string());
+    #[cfg(debug_assertions)]
+    {
+        next.env(
+            "TUFF_DEBUG_SCRIPT",
+            std::env::var_os("TUFF_DEBUG_SCRIPT_AFTER").unwrap_or_default(),
+        );
+        next.env_remove("TUFF_DEBUG_SCRIPT_AFTER");
+        if let Some(mut log) = std::env::var_os("TUFF_DEBUG_LOG").filter(|s| !s.is_empty()) {
+            log.push(".after");
+            next.env("TUFF_DEBUG_LOG", log);
+        }
+    }
+    next.spawn().map(|_| ()).map_err(error)
+}
+
 /// Called once after launch. File and COM work stays off the UI thread.
 pub fn refresh(data: &Path, settings: &Value) {
     #[cfg(windows)]

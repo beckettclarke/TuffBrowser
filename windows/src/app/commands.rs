@@ -307,8 +307,9 @@ impl App {
         }
         self.save_soon();
     }
-    fn close_request(&mut self, k: usize, cmd: &str, id: &str, confirmed: bool) {
-        let all = cmd == "quit";
+    pub(super) fn close_request(&mut self, k: usize, cmd: &str, id: &str, confirmed: bool) {
+        let restart = matches!(cmd, "backup.restart" | "updates.restart");
+        let all = restart || cmd == "quit";
         let window = cmd == "closeWindow" || all;
         let quitting = all || window && self.windows.len() == 1;
         let dirty = self.windows.iter().any(|(key, w)| {
@@ -323,7 +324,7 @@ impl App {
         {
             let card = json!({"title":if dirty{"Discard unsaved changes?"}else if busy{"Quit during downloads?"}else{"Quit Tuff?"},
             "message":if dirty{"Changes in the editor will be lost."}else if busy{"Active downloads will be interrupted."}else{"All Tuff windows will close."},
-            "confirm":if quitting{"Quit"}else{"Discard"},"destructive":dirty||busy});
+            "confirm":if restart{"Restart"}else if quitting{"Quit"}else{"Discard"},"destructive":dirty||busy});
             let (cmd, id) = (cmd.to_owned(), id.to_owned());
             self.prompt(k, card, move |a, ok, _| {
                 if ok {
@@ -331,6 +332,11 @@ impl App {
                 }
             });
         } else if all {
+            if restart && let Err(e) = shell::restart(&self.storage.data, cmd == "updates.restart")
+            {
+                self.toast(k, &format!("Couldn’t restart Tuff. {e}"));
+                return;
+            }
             self.exit = true;
         } else if window {
             if self.windows.len() > 1

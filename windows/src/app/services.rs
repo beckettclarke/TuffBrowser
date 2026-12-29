@@ -449,6 +449,10 @@ impl App {
                 );
                 return;
             }
+            "backup.restart" | "updates.restart" => {
+                self.close_request(k, &method, "", false);
+                Ok(Value::Null)
+            }
             "backup.create" | "backup.open" | "backup.restore" | "backup.status"
             | "backup.schedule" | "import.sources" | "import.summary" | "import.run"
             | "import.pick" => {
