@@ -9,19 +9,20 @@ Written 24 December 2026 from reading both apps' code, and since then the runnin
 
 ## 0. Found in the second comparison
 
-From comparing both apps' code again on 24 December 2026, after sections 1 to 5 were closed. Nothing was run on Windows. The first four can lose
-people's work or sign them out, so they come first.
+From comparing both apps' code again on 24 December 2026, after sections 1 to 5 were closed. The first four, which could lose people's work or sign
+them out, were closed on 29 December 2026 on a Mac: they compile and the model's tests pass, but **none of it has run on Windows yet** (see
+"Couldn't be tested here").
 
 ### Can lose work or sign-ins
 
-- [ ] **Typed text:** the Mac keeps a tab loaded while a form in it has text typed in (`checkUnsavedInput`). `Housekeeping.Idle` doesn't look, so a tab is
-  unloaded after 30 minutes and the text is lost. Close Duplicate Tabs (`DuplicatesToClose`) and closing idle tabs (`ArchiveIdleTabs`) don't look either.
-- [ ] **Back and Forward after unloading or a restart:** the Mac keeps each tab's list (`interactionState`). `MainWindow.Sleep` and the session keep only the address.
-- [ ] **Session cookies:** the Mac saves cookies with no expiry date and puts them back at launch (`Web/SessionCookies.swift`). Nothing here does, so quitting
-  probably signs you out of sites that use them (Schoology, some banks). † Check on a PC first.
-- [ ] **Startup recovery and damaged files:** the Mac has a recovery mode after repeated failed launches (`App/StartupRecovery.swift`) and says when a file was
-  damaged or couldn't be saved. `JsonFile` sets a damaged session or settings file aside without a word, and a failed save of one goes unmentioned.
-  Only the core's data has a message (`data.saveFailed`).
+- [x] **Typed text:** a tab with text typed in it that nobody sent is left alone when Tuff unloads or archives idle tabs, by "Unload Background Tabs"
+  and by Close Duplicate Tabs. One with only a changed text editor (Google Docs always has one) may be unloaded after two hours, as on the Mac.
+- [x] **Back and Forward after unloading or a restart:** `TabHistory` keeps each tab's list, in the session too. WebView2 can't be given a list, so going
+  back to a page from before loads its address again: its scroll position and what was in its forms are gone.
+- [x] **Session cookies:** kept with "Reopen tabs" on, locked with the user's Windows account (`Services/SessionCookies.cs`), and put back before a
+  profile's first page loads. Web apps' too.
+- [x] **Startup recovery and damaged files:** after two starts that ended early, tabs wait and extensions stay off; after three, the session is left alone.
+  Tuff says when a file was damaged or couldn't be saved, and never saves over one that it couldn't read.
 
 ### Smaller
 
@@ -32,6 +33,7 @@ people's work or sign them out, so they come first.
 - [ ] Show Certificate on the certificate warning.
 - [ ] Syncing extensions' settings (`storage.sync`): the core's list of what syncs leaves them out.
 - [ ] Copy One-Time Code in Settings → Passwords. Filling codes on pages works.
+- [ ] A site that has only http, opened with "Upgrade to HTTPS" on, leaves the failed https address behind it in Back.
 
 ### macOS only
 
@@ -275,6 +277,9 @@ the screen was locked, so nobody has seen them drawn. Still to do by hand: a rea
 
 ## Couldn't be tested here
 
+- Everything from 29 December 2026, which was written on a Mac. Worth trying first: signing in to a site with a session cookie and restarting Tuff; Back
+  past a restart, and from the list on a held Back button; ending Tuff in Task Manager twice while it starts; a tab whose page crashes; closing a
+  window with an unsaved PDF; typing in a form and leaving the tab for longer than tabs stay loaded; restoring a backup; Ctrl+W, Ctrl+F and recording or removing a shortcut with Settings in front.
 - Dragging tabs with a real mouse, between two windows and from Explorer (the tests call the same code with made-up points); stopping the camera and microphone from the tab menu.
 - Switching spaces with two fingers on a real touchpad (tested with made-up wheel steps), and clicking the items of the taskbar’s list (the list itself was written and read back).
 - Peek: opening it with a real Shift+click on a link (the card, its keys and buttons were tried).
@@ -302,6 +307,6 @@ the screen was locked, so nobody has seen them drawn. Still to do by hand: a rea
 
 ## Suggested order
 
-1. **Typed text, Back and Forward, session cookies and startup recovery** (section 0), which can lose people's work or sign them out.
+1. **A run on a real PC** of what's first in "Couldn't be tested here".
 2. **The first release:** signing, the download on the website, and the checks by hand above.
 3. **The smaller gaps in section 0**, starting with unloading when memory runs low and the tab preview cards.
