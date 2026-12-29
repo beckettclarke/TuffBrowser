@@ -186,7 +186,11 @@ public sealed partial class SettingsWindow
         var profile = new ComboBox { FontSize = 13, CornerRadius = new CornerRadius(8), MinWidth = 100 };
         foreach (var one in browser.Profiles) profile.Items.Add(one.Name);
         profile.SelectedIndex = browser.Profiles.IndexOf(browser.ProfileOf(space));
-        profile.SelectionChanged += (_, _) => { if (profile.SelectedIndex >= 0) browser.SetProfile(space, browser.Profiles[profile.SelectedIndex]); };
+        profile.SelectionChanged += async (_, _) =>
+        {
+            if (profile.SelectedIndex < 0 || browser.Profiles[profile.SelectedIndex] is var chosen && chosen.Id == space.ProfileId) return;
+            if (await KeepChanges(browser, space.AllTabs, Menus.OtherProfile)) browser.SetProfile(space, chosen); else Again();
+        };
         Views.Help(profile, "Profile");
         PlainButton Move(string symbol, string help, bool enabled, Action run)
         {
@@ -198,7 +202,7 @@ public sealed partial class SettingsWindow
             Move("chevron.up", "Move Up", index > 0, () => { browser.MoveSpace(index, index - 1); Again(); }), Move("chevron.down", "Move Down", index < browser.Spaces.Count - 1, () => { browser.MoveSpace(index, index + 1); Again(); }),
             Move("trash", "Delete Space and Its Tabs", browser.Spaces.Count > 1, async () =>
             {
-                if (!await _prompts.Present(Menus.DeletingSpace(space))) return;
+                if (!await _prompts.Present(Menus.DeletingSpace(space)) || !await KeepChanges(browser, space.AllTabs, "delete the space")) return;
                 browser.Delete(space);
                 Again();
             })));
@@ -206,6 +210,10 @@ public sealed partial class SettingsWindow
         (row.Padding, row.Tag) = (new Thickness(12, 8, 12, 8), space.Name);
         return row;
     }
+
+    /// <summary>The question is asked in the browser's window, where the PDF is.</summary>
+    private static async Task<bool> KeepChanges(Browser browser, IEnumerable<Tab> tabs, string doing) =>
+        App.Windows.FirstOrDefault(w => w.Browser == browser) is not { } window || await window.KeepChanges(tabs, doing);
 
     private Grid ProfileRow(Browser browser, Profile profile)
     {
@@ -221,6 +229,7 @@ public sealed partial class SettingsWindow
         {
             if (App.Windows.FirstOrDefault(w => w.Browser == browser) is not { } window) return;
             if (!await _prompts.Present(new Prompt { Symbol = "person", Title = $"Delete “{profile.Name}”?", Message = "Its sign-ins, history and favourites are deleted. Its spaces move to your first profile.", Confirm = "Delete", Destructive = true })) return;
+            if (!await KeepChanges(browser, browser.AllTabs.Where(t => browser.ProfileOf(t) == profile), "delete the profile")) return;
             await App.Core.Try("history.clear", new() { ["profile"] = profile.Id.ToString() });
             App.Core.Tell("sidebar.profileDeleted", new() { ["id"] = profile.Id.ToString() });
             await window.DeleteProfileData(profile);

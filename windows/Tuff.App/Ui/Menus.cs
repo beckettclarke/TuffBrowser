@@ -37,7 +37,7 @@ public static class Menus
         if (section != Section.Favorites && browser.SpaceOf(tab) is { } space)
         {
             if (browser.Spaces.Count > 1)
-                menu.Sub($"Move {count} to Space", "square.stack.3d.up", sub => { foreach (var other in browser.Spaces.Where(s => s != space)) sub.Item(other.Name, other.Icon, () => browser.Move(tabs, section!.Value, 0, other)); });
+                menu.Sub($"Move {count} to Space", "square.stack.3d.up", sub => { foreach (var other in browser.Spaces.Where(s => s != space)) sub.Item(other.Name, other.Icon, () => window.MoveToSpace(tabs, other, () => browser.Move(tabs, section!.Value, 0, other))); });
             menu.Sub($"Add {count} to Folder", "folder", sub => Folders(sub, space, space.AllFolders.Where(f => tabs.Any(t => !f.Items.Contains(t))), folder => browser.Move(tabs, Section.Pinned, folder: folder))
                 .Line().Item("New Folder", "folder.badge.plus", () => window.NameNew(browser.AddFolder(space, tabs: tabs))));
         }
@@ -69,7 +69,7 @@ public static class Menus
                 .Line().Item("New Folder", "folder.badge.plus", () => window.NameNew(browser.AddFolder(space, tabs: [tab]))));
             if (current is not null) menu.Item("Remove from Folder", "folder.badge.minus", () => browser.TakeOut(tab));
             if (browser.Spaces.Count > 1)
-                menu.Sub("Move to Space", "square.stack.3d.up", sub => { foreach (var other in browser.Spaces.Where(s => s != space)) sub.Item(other.Name, other.Icon, () => browser.Move(tab, section ?? Section.Tabs, 0, other)); });
+                menu.Sub("Move to Space", "square.stack.3d.up", sub => { foreach (var other in browser.Spaces.Where(s => s != space)) sub.Item(other.Name, other.Icon, () => window.MoveToSpace([tab], other, () => browser.Move(tab, section ?? Section.Tabs, 0, other))); });
         }
         if (section != Section.Tabs && tab.HasLeftHome)
             menu.Item("Back to Pinned Page", "arrow.uturn.backward", () => window.Navigate(tab, tab.HomeUrl!)).Item("Pin Current Page Instead", "pin.fill", () => browser.SetHome(tab));
@@ -125,13 +125,13 @@ public static class Menus
             .Sub("Move to Folder", "folder", sub => Folders(sub, space, space.AllFolders.Where(f => f != folder && f != parent && !folder.AllFolders.Contains(f)), into => browser.Move(folder, int.MaxValue, into: into)));
         if (parent is not null) menu.Item("Remove from Folder", "folder.badge.minus", () => browser.TakeOut(folder));
         if (browser.Spaces.Count > 1)
-            menu.Sub("Move to Space", "square.stack.3d.up", sub => { foreach (var other in browser.Spaces.Where(s => s != space)) sub.Item(other.Name, other.Icon, () => browser.Move(folder, int.MaxValue, other)); });
+            menu.Sub("Move to Space", "square.stack.3d.up", sub => { foreach (var other in browser.Spaces.Where(s => s != space)) sub.Item(other.Name, other.Icon, () => window.MoveToSpace([.. folder.AllTabs], other, () => browser.Move(folder, int.MaxValue, other))); });
         menu.Line().Item("New Subfolder", "folder.badge.plus", () => window.NameNew(browser.AddFolder(space, folder)));
         if (isInTabs && folder.AllTabs.Any()) menu.Item("Close Tabs in Folder", "xmark.square", () => browser.CloseTabs(folder), color: Theme.Red);
         return menu.Item("Ungroup Folder", "rectangle.stack.badge.minus", () => browser.Ungroup(folder)).Item("Delete Folder…", "trash", async () =>
         {
             var count = folder.AllTabs.Count();
-            if (count == 0 || await window.Prompts.Present(new Prompt { Symbol = "folder", Title = $"Delete “{folder.Name}”?", Message = count == 1 ? "The tab in it is deleted too." : $"The {count} tabs in it are deleted too.", Confirm = "Delete", Destructive = true }))
+            if (count == 0 || await window.Prompts.Present(new Prompt { Symbol = "folder", Title = $"Delete “{folder.Name}”?", Message = count == 1 ? "The tab in it is deleted too." : $"The {count} tabs in it are deleted too.", Confirm = "Delete", Destructive = true }) && await window.KeepChanges(folder.AllTabs, "delete the folder"))
                 browser.Delete(folder);
         }, color: Theme.Red);
     }
@@ -145,11 +145,11 @@ public static class Menus
             .Item("Edit Space…", "paintpalette", () => SpaceEditor.Show(window, space))
             .Sub("Profile", "person", sub =>
             {
-                foreach (var profile in browser.Profiles) sub.Item(profile.Name, profile.Icon, () => browser.SetProfile(space, profile), ticked: space.ProfileId == profile.Id);
+                foreach (var profile in browser.Profiles) sub.Item(profile.Name, profile.Icon, async () => { if (space.ProfileId != profile.Id && await window.KeepChanges(space.AllTabs, OtherProfile)) browser.SetProfile(space, profile); }, ticked: space.ProfileId == profile.Id);
                 sub.Line().Item("New Profile…", "person.badge.plus", async () =>
                 {
                     var result = await window.Prompts.Ask(new Prompt { Symbol = "person", Title = "New profile", Message = "A profile has its own sign-ins, history and favourites. This space will use it.", Confirm = "Create", Fields = [new("Name", "Work")] });
-                    if (result.Confirmed) browser.SetProfile(space, browser.AddProfile(result.Fields[0].Trim() is { Length: > 0 } name ? name : "New Profile"));
+                    if (result.Confirmed && await window.KeepChanges(space.AllTabs, OtherProfile)) browser.SetProfile(space, browser.AddProfile(result.Fields[0].Trim() is { Length: > 0 } name ? name : "New Profile"));
                 });
             })
             .Item("New Folder", "folder.badge.plus", () => window.NameNew(browser.AddFolder(space)), App.Shortcuts.Keys("newFolder"))
@@ -159,10 +159,13 @@ public static class Menus
             .Line().Command("newSpace")
             .Item("Delete Space…", "trash", async () =>
             {
-                if (await window.Prompts.Present(DeletingSpace(space))) browser.Delete(space);
+                if (await window.Prompts.Present(DeletingSpace(space)) && await window.KeepChanges(space.AllTabs, "delete the space")) browser.Delete(space);
             }, enabled: browser.Spaces.Count > 1, color: Theme.Red);
         return menu;
     }
+
+    /// <summary>What's done to a space's tabs, for `MainWindow.KeepChanges`.</summary>
+    public const string OtherProfile = "move the space to another profile";
 
     public static Prompt DeletingSpace(Space space)
     {

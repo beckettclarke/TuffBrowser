@@ -606,6 +606,25 @@ public sealed partial class MainWindow : Window
         return true;
     }
 
+    /// <summary>Before `tabs` lose their pages (`doing`: "delete the folder"…): asks about each PDF with changes nobody saved. True when they may go.</summary>
+    public async Task<bool> KeepChanges(IEnumerable<Tab> tabs, string doing)
+    {
+        foreach (var tab in tabs.ToList())
+        {
+            if (tab.Page is not Page { Viewer.Unsaved: not null } page) continue;
+            BringForward();
+            if (!Browser.VisibleTabs.Contains(tab)) Browser.Select(tab);
+            if (!await page.Viewer.MayGo(doing) || _isClosed) return false;
+        }
+        return true;
+    }
+
+    /// <summary>In a space of another profile pages load again, with its cookies.</summary>
+    public async void MoveToSpace(IReadOnlyList<Tab> tabs, Space space, Action move)
+    {
+        if (tabs.All(t => Browser.ProfileOf(t).Id == space.ProfileId) || await KeepChanges(tabs, "move it to another profile")) move();
+    }
+
     /// <summary>Tabs whose pages are being asked whether they may close, and what's then done.</summary>
     private readonly HashSet<Tab> _asked = [];
     private readonly List<(Tab Tab, Page Page, Action GoOn)> _toAsk = [];
