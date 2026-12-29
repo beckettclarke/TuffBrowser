@@ -1234,7 +1234,7 @@ final class Torrent {
                 if !(peer.have?[piece] ?? false) && !(superSeeding && isComplete) { peer.sendHave(piece) }
                 if peer.amInterested { updateInterest(peer) }
             }
-            for f in filesTouching(piece) { finishFileIfDone(f) }
+            info.forEachFile(touching: piece) { finishFileIfDone($0) }
         } else {
             wasted += Int64(info.pieceSize(piece))
             let contributors = Set(progress.from.values)
@@ -1253,12 +1253,6 @@ final class Torrent {
         guard !ip.hasPrefix("web:"), banned.insert(ip).inserted else { return }
         for peer in peers where peer.addr.ip == ip { peer.close("sent bad data") }
         session.log("banned \(ip) for sending bad data", self)
-    }
-
-    private func filesTouching(_ piece: Int) -> [Int] {
-        guard let info else { return [] }
-        let start = Int64(piece) * Int64(info.pieceLength), end = start + Int64(info.pieceSize(piece))
-        return info.files.indices.filter { info.files[$0].length > 0 && info.files[$0].offset < end && info.files[$0].offset + info.files[$0].length > start }
     }
 
     private func finishFileIfDone(_ i: Int) {

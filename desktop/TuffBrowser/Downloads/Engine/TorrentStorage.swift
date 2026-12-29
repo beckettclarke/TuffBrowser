@@ -130,27 +130,6 @@ final class TorrentStorage {
         return TorrentError.invalid("Couldn’t \(what): \(why)")
     }
 
-    /// Calls `body(file, offsetInFile, length, offsetInBuffer)` for each file a byte range touches.
-    private func spans(_ offset: Int64, _ length: Int, _ body: (Int, Int64, Int, Int) throws -> Void) rethrows {
-        var lo = 0, hi = info.files.count - 1
-        while lo < hi {
-            let mid = (lo + hi + 1) / 2
-            if info.files[mid].offset <= offset { lo = mid } else { hi = mid - 1 }
-        }
-        var done = 0
-        var i = lo
-        while done < length, i < info.files.count {
-            let f = info.files[i]
-            let at = offset + Int64(done)
-            if f.length > 0, at < f.offset + f.length {
-                let n = Int(min(Int64(length - done), f.offset + f.length - at))
-                try body(i, at - f.offset, n, done)
-                done += n
-            }
-            i += 1
-        }
-    }
-
     /// Where a span of file `i` lives: the file itself, or the parts file for deselected files.
     private func target(_ i: Int, _ at: Int64, write: Bool) throws -> (Int32, Int64)? {
         if info.files[i].isPad || info.files[i].symlink != nil { return nil }
@@ -164,7 +143,7 @@ final class TorrentStorage {
         lock.lock()
         defer { lock.unlock() }
         try data.withUnsafeBytes { (buf: UnsafeRawBufferPointer) in
-            try spans(offset, data.count) { file, at, n, from in
+            try info.spans(offset, data.count) { file, at, n, from in
                 guard let (fd, pos) = try target(file, at, write: true) else { return }
                 var written = 0
                 while written < n {
@@ -182,7 +161,7 @@ final class TorrentStorage {
         lock.lock()
         defer { lock.unlock() }
         try out.withUnsafeMutableBytes { (buf: UnsafeMutableRawBufferPointer) in
-            try spans(offset, length) { file, at, n, into in
+            try info.spans(offset, length) { file, at, n, into in
                 guard let (fd, pos) = try target(file, at, write: false) else { return }
                 var got = 0
                 while got < n {

@@ -237,10 +237,42 @@ final class TorrentInfo {
         return Int(f.offset / Int64(pieceLength))...Int((f.offset + f.length - 1) / Int64(pieceLength))
     }
 
+    /// Files are contiguous. At a shared offset the last entry skips any empty files.
+    private func fileIndex(at offset: Int64) -> Int {
+        var lo = 0, hi = files.count - 1
+        while lo < hi {
+            let mid = (lo + hi + 1) / 2
+            if files[mid].offset <= offset { lo = mid } else { hi = mid - 1 }
+        }
+        return lo
+    }
+
+    /// Calls `body(file, offsetInFile, length, offsetInBuffer)` for each file a byte range touches.
+    func spans(_ offset: Int64, _ length: Int, _ body: (Int, Int64, Int, Int) throws -> Void) rethrows {
+        var i = fileIndex(at: offset)
+        var done = 0
+        while done < length, i < files.count {
+            let f = files[i]
+            let at = offset + Int64(done)
+            if f.length > 0, at < f.offset + f.length {
+                let n = Int(min(Int64(length - done), f.offset + f.length - at))
+                try body(i, at - f.offset, n, done)
+                done += n
+            }
+            i += 1
+        }
+    }
+
+    /// Visit nonempty files in order, including any padding in the piece.
+    func forEachFile(touching piece: Int, _ body: (Int) -> Void) {
+        spans(Int64(piece) * Int64(pieceLength), pieceSize(piece)) { file, _, _, _ in body(file) }
+    }
+
     /// The real file a piece starts in (v2 pieces never span files).
     func file(atPiece piece: Int) -> Int? {
-        let at = Int64(piece) * Int64(pieceLength)
-        return files.indices.first { !files[$0].isPad && files[$0].offset <= at && at < files[$0].offset + files[$0].length }
+        guard piece >= 0, piece < pieceCount else { return nil }
+        let i = fileIndex(at: Int64(piece) * Int64(pieceLength))
+        return files[i].isPad ? nil : i
     }
 
     /// Files whose piece layer we still need (v2 files bigger than one piece).

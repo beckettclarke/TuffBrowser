@@ -454,6 +454,25 @@ final class TorrentTests: XCTestCase {
         }
     }
 
+    func testFilesTouchingPieceBoundaries() throws {
+        // Empty entries can share the start of a piece or fall inside it.
+        let lengths: [Int64] = [0, 1024, 0, 0, 256, 0, 128, 1664, 5, 0]
+        let files = lengths.enumerated().map { i, length in
+            BValue.d(["length": .int(length), "path": .list([.s("f\(i)")]), "attr": .s(i == 4 ? "p" : "")])
+        }
+        let info = try TorrentInfo(raw: BValue.d([
+            "name": .s("boundaries"), "piece length": .int(1024),
+            "pieces": .bytes(Data(count: 4 * 20)), "files": .list(files),
+        ]).encoded)
+        let starts: [Int?] = [1, nil, 7, 8]
+        for (piece, expected) in [[1], [4, 6, 7], [7], [8]].enumerated() {
+            var touched = [Int]()
+            info.forEachFile(touching: piece) { touched.append($0) }
+            XCTAssertEqual(touched, expected)
+            XCTAssertEqual(info.file(atPiece: piece), starts[piece])
+        }
+    }
+
     func testProgressWhenSkippingAnInFlightPiece() throws {
         let pieces = [Data(count: 16_384), Data(count: 16_384), Data(count: 4_096)]
         let info = try TorrentInfo(raw: BValue.d([
