@@ -313,6 +313,10 @@ impl App {
                 );
                 return;
             }
+            "runtime.status" => {
+                let version = web::string(|p| unsafe { self.env.BrowserVersionString(p) }).ok();
+                Ok(json!({"core": self.core_ready, "webview":version}))
+            }
             "profiles.list" => Ok(self.windows[&k].browser.ui()),
             "profiles.add" | "profiles.rename" | "profiles.remove" | "spaces.add"
             | "spaces.update" | "spaces.remove" | "spaces.switch" => {
@@ -520,6 +524,7 @@ impl App {
             | "defaultBrowser.status"
             | "settings.folder"
             | "settings.log"
+            | "crashes.list"
             | "updates.status"
             | "updates.set"
             | "updates.check"

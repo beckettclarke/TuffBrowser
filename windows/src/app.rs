@@ -106,6 +106,7 @@ struct Window {
 
 struct App {
     core: Process,
+    core_ready: bool,
     usage: shell::Usage,
     speech: menu::Speech,
     torrents: Process,
@@ -229,6 +230,7 @@ impl App {
             settings,
             prefs,
             core,
+            core_ready: false,
             torrents,
             env,
             downloads,
@@ -393,9 +395,15 @@ impl App {
     fn core_event(&mut self, event: Value) {
         let data = &event["data"];
         match text(&event["event"]) {
-            "ready" => self.replay(),
+            "ready" => {
+                self.core_ready = true;
+                self.replay();
+            }
             "log" => self.storage.log(text(&event["message"])),
-            "stopped" => self.storage.log("tuff-core stopped"),
+            "stopped" => {
+                self.core_ready = false;
+                self.storage.log("tuff-core stopped");
+            }
             "toast" => self.toast(self.active, text(&data["text"])),
             "data.damaged" | "data.saveFailed" => self.toast(
                 self.active,

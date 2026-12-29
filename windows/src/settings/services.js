@@ -500,7 +500,20 @@ async function bangs() {
 
 async function about() {
   const version = generation;
-  const state = await call("updates.status");
+  const [state, runtime, crashes] = await Promise.all([
+    call("updates.status"),
+    call("runtime.status"),
+    call("crashes.list").catch(() => null),
+  ]);
+  const review = async (report) => {
+    const body = [report.summary, report.time, "Windows " + report.arch].join("\n");
+    if (await ask("Tuff quit unexpectedly", body + "\n\nOpen a draft on GitHub with these details? You can edit it before posting.", "Open Draft")) {
+      const draft = new URL("https://github.com/beckettclarke/TuffBrowser/issues/new");
+      draft.searchParams.set("title", "Crash in " + report.summary);
+      draft.searchParams.set("body", body);
+      send({ cmd: "open", url: draft.href });
+    }
+  };
   if (["checking", "downloading"].includes(state.phase))
     setTimeout(() => {
       if (version === generation) load("about", about);
@@ -546,6 +559,14 @@ async function about() {
         toggle("Check automatically", state.automatic, (automatic) => change("updates.set", { automatic })),
       ),
       row("Tuff for Windows", "Version " + state.version),
+      row("WebView2", runtime.webview || "Unknown version"),
+      row("tuff-core", runtime.core ? "Running" : "Not running. History, bookmarks and sync need the core."),
+    ),
+    group(
+      "Crash reports",
+      ...(crashes?.length
+        ? crashes.map((report) => row(report.time, report.summary, button("View…", () => review(report))))
+        : [row(crashes ? "No crashes recorded" : "Couldn’t read the Windows application log", "")]),
     ),
   ];
 }

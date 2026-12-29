@@ -32,6 +32,7 @@ rfd = "0.17"
 velopack = "=1.2.161"
 webview2-com = "0.39.1"
 windows-core = "0.62"
+windows-sys = { version = "0.61", features = ["Win32_System_EventLog"] }
 windows-future = "0.3"
 winreg = "0.55"
 windows = { version = "0.62", features = [

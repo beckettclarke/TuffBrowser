@@ -6,6 +6,8 @@ use url::Url;
 use uuid::Uuid;
 
 #[cfg(any(windows, test))]
+mod crashes;
+#[cfg(any(windows, test))]
 mod icons;
 #[cfg(any(windows, test))]
 mod jump;
@@ -156,6 +158,8 @@ pub fn service(data: &Path, method: &str, params: &Value) -> Answer {
         | "webApps.open" | "webApps.reveal" | "webApps.uninstall" | "webApps.window" => {
             webapps::service(data, method, params)
         }
+        #[cfg(windows)]
+        "crashes.list" => crashes::load(),
         #[cfg(windows)]
         "defaultBrowser.status" => Ok(json!(registration::is_default())),
         #[cfg(windows)]

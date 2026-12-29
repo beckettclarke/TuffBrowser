@@ -123,7 +123,7 @@ impl Drop for View {
     }
 }
 
-fn string(read: impl FnOnce(*mut PWSTR) -> WinResult<()>) -> WinResult<String> {
+pub(super) fn string(read: impl FnOnce(*mut PWSTR) -> WinResult<()>) -> WinResult<String> {
     let mut ptr = PWSTR::null();
     read(&mut ptr)?;
     Ok(take_pwstr(ptr))
