@@ -12,7 +12,8 @@ public sealed class Engine
     /// <summary>The browser process went away, and every page with it.</summary>
     public event Action? Lost;
 
-    public Task<CoreWebView2Environment> Environment => _environment ??= Create();
+    /// <summary>One that couldn't be made is tried again: the last Tuff's browser may still have had the folder, or WebView2 has been installed since.</summary>
+    public Task<CoreWebView2Environment> Environment => _environment is { IsFaulted: false, IsCanceled: false } made ? made : _environment = Create();
 
     public static string? InstalledVersion
     {
