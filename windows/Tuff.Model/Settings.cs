@@ -263,6 +263,7 @@ public sealed class SettingsStore
                 else merged[name] = value?.DeepClone();
             return merged.Deserialize(ModelJson.Default.AppSettings);
         }
-        catch (JsonException) { return null; }
+        // The last two: a group or a setting given twice, or of another kind than it is.
+        catch (Exception e) when (e is JsonException or ArgumentException or InvalidOperationException) { return null; }
     }
 }

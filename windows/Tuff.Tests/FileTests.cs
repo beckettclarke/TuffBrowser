@@ -76,6 +76,15 @@ public class FileTests : IDisposable
     }
 
     [Fact]
+    public void SettingsThatMakeNoSenseAreRefused()
+    {
+        var store = new SettingsStore(_folder);
+        Assert.False(store.Import("""{"theme":{"grain":1},"theme":{"grain":0}}"""));
+        Assert.False(store.Import("""{"theme":{"grain":"a lot"}}"""));
+        Assert.True(store.Import("""{"theme":{"grain":0.5}}"""));
+    }
+
+    [Fact]
     public void SettingsFromTheMacAreTaken()
     {
         var store = new SettingsStore(_folder);
