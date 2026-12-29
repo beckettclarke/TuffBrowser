@@ -488,8 +488,9 @@ public sealed class HttpTransfer
     /// <summary>Without what Windows doesn't allow in a name, or anything that could lead to another folder.</summary>
     public static string CleanName(string name)
     {
-        var bad = Path.GetInvalidFileNameChars();
-        name = new string([.. name.Select(c => bad.Contains(c) || c is '/' or '\\' ? '_' : c)]).Trim().TrimStart('.').TrimEnd('.', ' ');
+        name = new string([.. name.Select(c => c < ' ' || "<>:\"/\\|?*".Contains(c) ? '_' : c)]).Trim().TrimStart('.').TrimEnd('.', ' ');
+        // The names of devices, whatever comes after the first dot.
+        if (name.Split('.')[0].TrimEnd().ToUpperInvariant() is "CON" or "PRN" or "AUX" or "NUL" or ['C', 'O', 'M', >= '0' and <= '9'] or ['L', 'P', 'T', >= '0' and <= '9']) name = "_" + name;
         if (name.Length > 200) name = name[..(200 - Math.Min(20, Path.GetExtension(name).Length))] + (Path.GetExtension(name) is { Length: <= 20 } type ? type : "");
         return name.Length == 0 ? "Download" : name;
     }

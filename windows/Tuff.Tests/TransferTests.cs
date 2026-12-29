@@ -129,7 +129,7 @@ public sealed class TransferTests : IDisposable
     }
 
     [Theory]
-    [InlineData("../../evil.exe", "_.._evil.exe"), InlineData("CON?.txt", "CON_.txt"), InlineData("  ..", "Download"), InlineData("ok.pdf", "ok.pdf")]
+    [InlineData("../../evil.exe", "_.._evil.exe"), InlineData("CON?.txt", "CON_.txt"), InlineData("  ..", "Download"), InlineData("ok.pdf", "ok.pdf"), InlineData("con.txt", "_con.txt"), InlineData("COM1", "_COM1"), InlineData("Computer.txt", "Computer.txt"), InlineData("a\nb:c", "a_b_c")]
     public void NamesAreSafe(string given, string expected) => Assert.Equal(expected, HttpTransfer.CleanName(given));
 
     [Fact]
