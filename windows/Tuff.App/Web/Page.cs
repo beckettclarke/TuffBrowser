@@ -541,10 +541,17 @@ public sealed class Page
         Log.Write($"Process failed: {e.ProcessFailedKind} {e.Reason}");
         if (e.ProcessFailedKind == CoreWebView2ProcessFailedKind.RenderProcessUnresponsive)
         {
+            // The browser says so again every few seconds.
+            if (_isAskingToWait) return;
+            _isAskingToWait = true;
             App.OnUi(async () =>
             {
-                if (await Window.Prompts.Present(new Prompt { Symbol = "clock", Title = "This page isn’t responding", Message = $"{Tab.DisplayTitle} has stopped answering. You can reload it or keep waiting.", Confirm = "Reload", Cancel = "Wait" }))
-                    Window.Reopen(Tab);
+                try
+                {
+                    if (!_closed && await Window.Prompts.Present(new Prompt { Symbol = "clock", Title = "This page isn’t responding", Message = $"{Tab.DisplayTitle} has stopped answering. You can reload it or keep waiting.", Confirm = "Reload", Cancel = "Wait" }) && !_closed)
+                        Window.Reopen(Tab);
+                }
+                finally { _isAskingToWait = false; }
             });
             return;
         }
@@ -558,6 +565,8 @@ public sealed class Page
             if (Window.Browser.VisibleTabs.Contains(Tab) || Window.Peeked == this) Crashed(); else Window.Sleep(Tab);
         });
     }
+
+    private bool _isAskingToWait;
 
     private void Crashed()
     {
