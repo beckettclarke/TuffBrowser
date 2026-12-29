@@ -45,6 +45,8 @@ public static class SyncBridge
     /// new one when it next loads. Returns the revision to answer with.</summary>
     public static int Apply(Browser browser, JsonObject plan)
     {
+        var revision = plan["revision"]?.GetValue<int>() ?? 0;
+        if (!Objects(plan["profiles"]).Any() || !Objects(plan["spaces"]).Any()) return revision;  // Never an empty sidebar.
         var tabs = browser.AllTabs.ToDictionary(t => t.Id);
         var folders = browser.Spaces.SelectMany(s => s.AllFolders).ToDictionary(f => f.Id);
         var includesTabs = plan["includesTabs"]?.GetValue<bool>() ?? false;
@@ -125,7 +127,6 @@ public static class SyncBridge
                 }
                 return space;
             }).ToList();
-            if (newProfiles.Count == 0 || newSpaces.Count == 0) return;  // Never an empty sidebar.
             // A profile sync doesn't know has something of the user's in it, so it stays.
             browser.Profiles.RemoveAll(p => newProfiles.Contains(p));
             browser.Profiles.InsertRange(0, newProfiles);
@@ -137,7 +138,7 @@ public static class SyncBridge
             browser.Edited();
         });
         browser.Settle(homes, selected);
-        return plan["revision"]?.GetValue<int>() ?? 0;
+        return revision;
     }
 
     private static IEnumerable<JsonObject> Objects(JsonNode? node) => (node as JsonArray ?? []).OfType<JsonObject>();

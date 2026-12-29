@@ -107,4 +107,18 @@ public class SyncBridgeTests
         Assert.Equal([open], browser.CurrentSpace.Tabs);
         Assert.Null(browser.SelectedTab);
     }
+
+    [Fact]
+    public void APlanWithNoSpacesChangesNothing()
+    {
+        var browser = new Browser(() => new AppSettings());
+        browser.Move(browser.NewTab("https://a.example/"), Section.Favorites);
+        browser.Move(browser.NewTab("https://b.example/"), Section.Pinned);
+        var before = SyncBridge.Describe(browser, 0).ToJsonString();
+        var plan = SyncBridge.Describe(browser, 0);
+        (plan["spaces"], plan["revision"]) = (new JsonArray(), 7);
+        plan["profiles"]![0]!["favorites"] = new JsonArray();
+        Assert.Equal(7, SyncBridge.Apply(browser, plan));
+        Assert.Equal(before, SyncBridge.Describe(browser, 0).ToJsonString());
+    }
 }
