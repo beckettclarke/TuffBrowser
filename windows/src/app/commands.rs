@@ -359,6 +359,10 @@ impl App {
             if let Some(w) = app.windows.get_mut(&k)
                 && w.browser.close_tabs(&group, remove, true)
             {
+                // A pin or favourite keeps its ID even when its page is unloaded.
+                for id in &group {
+                    w.unload(id, &app.downloads, &mut app.retired);
+                }
                 w.dirty = true;
                 if !w.private {
                     app.save_soon();

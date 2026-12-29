@@ -28,6 +28,17 @@ impl Window {
             storage.log(&format!("Saving the app window: {e}"));
         }
     }
+    pub(super) fn unload(&mut self, id: &str, downloads: &Downloads, retired: &mut Vec<View>) {
+        self.pending.remove(id);
+        self.failed.remove(id);
+        if let Some(mut v) = self.pages.remove(id)
+            && downloads.needs(&v.web)
+        {
+            v.move_to(None);
+            retired.push(v);
+        }
+    }
+
     pub(super) fn resize(&mut self) {
         let rect = native::client(self.hwnd);
         native::place_chrome(self.chrome_host, rect);
@@ -375,11 +386,7 @@ impl App {
                 .map(|(id, _)| id.clone())
                 .collect();
             for id in stale {
-                let mut v = w.pages.remove(&id).unwrap();
-                if self.downloads.needs(&v.web) {
-                    v.move_to(None);
-                    self.retired.push(v);
-                }
+                w.unload(&id, &self.downloads, &mut self.retired);
             }
             w.pending
                 .retain(|id, _| id.is_empty() || tabs.iter().any(|t| t["id"] == *id));
