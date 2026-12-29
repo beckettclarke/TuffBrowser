@@ -604,3 +604,30 @@ fn address_bar_routes_magnets_and_local_torrent_files_to_downloads() {
     ));
     assert!(!Downloads::is_torrent_url("magnetic fields"));
 }
+
+#[test]
+fn resume_without_a_validator_does_not_mix_same_size_files() {
+    let server = Server::new();
+    server.changed.store(true, Ordering::SeqCst);
+    let dir = tempdir().unwrap();
+    let mut d = manager(&dir);
+    let path = dir.path().join("file.bin");
+    let part = dir.path().join("file.bin.tuffpart");
+    fs::write(&part, bytes(0, 1024, false)).unwrap();
+    let mut transfer = Transfer::new(&server.url("real"));
+    transfer.destination = Some(path.clone());
+    transfer.part_path = Some(part);
+    transfer.accepts_ranges = true;
+    transfer.total = SIZE as i64;
+    transfer.segments = vec![transfer::Segment {
+        start: 0,
+        pos: 1024,
+        end: SIZE as i64,
+    }];
+    let mut item = Item::new(&transfer.url, path.clone(), false, None);
+    item.transfer = Some(transfer);
+    d.insert(item);
+    d.run_queue();
+    wait_for(&mut d, |d| d.items[0].state == State::Finished);
+    assert!(fs::read(path).unwrap() == bytes(0, SIZE, true));
+}

@@ -92,6 +92,13 @@ impl Transfer {
         self.segments = vec![Segment::new(0, OPEN)];
     }
 
+    fn validator(&self) -> Option<&str> {
+        self.tag
+            .as_deref()
+            .filter(|s| !s.is_empty() && !s.starts_with("W/"))
+            .or(self.last_modified.as_deref().filter(|s| !s.is_empty()))
+    }
+
     fn reconcile(&mut self, len: i64) {
         if self.segments.is_empty() {
             self.segments.push(Segment::new(0, OPEN));
@@ -108,8 +115,11 @@ impl Transfer {
             s.pos = s.pos.min(len).max(s.start);
             end = s.end;
         }
+        // A matching size alone cannot identify the file after a pause.
+        // A complete part only needs its final rename, even without If-Range.
+        let incomplete = self.segments.iter().any(|s| s.pos < s.end);
         if end != (if self.total < 0 { OPEN } else { self.total })
-            || (len == 0 || !self.accepts_ranges) && end > 0
+            || incomplete && (len == 0 || !self.accepts_ranges || self.validator().is_none())
         {
             self.restart();
         }
@@ -552,12 +562,7 @@ impl Run {
             if let Some(from) = &referer {
                 req = req.header("Referer", from);
             }
-            if let Some(tag) = t
-                .tag
-                .as_ref()
-                .filter(|s| !s.starts_with("W/"))
-                .or(t.last_modified.as_ref())
-            {
+            if let Some(tag) = t.validator() {
                 req = req.header("If-Range", tag);
             }
             if self.cookies {
