@@ -237,16 +237,12 @@ extension BrowserState {
                 if pinned {
                     if let url, tab.homeURL.map({ !Tab.samePage($0, url) }) ?? true {
                         tab.homeURL = url
-                        if !tab.isAwake {
-                            tab.url = url
-                            tab.title = s.title
-                        }
+                        tab.applySyncedPage(url, title: s.title)
                     }
                 } else {
                     tab.homeURL = nil
                     if let url, !tab.isAwake, tab.url.map({ !Tab.samePage($0, url) }) ?? true {
-                        tab.url = url
-                        tab.title = s.title
+                        tab.applySyncedPage(url, title: s.title)
                     }
                 }
                 tab.customTitle = s.customTitle

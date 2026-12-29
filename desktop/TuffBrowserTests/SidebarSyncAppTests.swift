@@ -8,6 +8,25 @@ final class SidebarSyncAppTests: XCTestCase {
     private var options: SidebarSync.Options { .init(syncProfile: personal, includeTabs: false) }
 
     @MainActor
+    func testSyncedNavigationReplacesSleepingTabsSavedPage() {
+        let window = BrowserState.makeWindow(from: .shared)
+        defer { window.tearDownAll() }
+        let old = URL(string: "https://example.org/old")!
+        let changed = Tab(url: old, sessionState: Data([1]))
+        let unchanged = Tab(url: old, sessionState: Data([2]))
+        window.currentSpace.tabs = [changed, unchanged]
+        let pendingSave = changed.sessionStateForSave()
+        var plan = window.sidebarSnapshot()
+        plan.spaces[0].tabs[0].url = "https://example.org/new"
+        window.applySidebar(plan, includeTabs: true, icons: [:])
+        changed.didPersistSessionState(pendingSave)
+        XCTAssertEqual(changed.url?.path, "/new")
+        XCTAssertFalse(changed.isAwake)
+        XCTAssertFalse(changed.sessionStateForSave().stored)
+        XCTAssertEqual(unchanged.sessionState, Data([2]))
+    }
+
+    @MainActor
     func testMultiWindowProjectionAndIncomingChangesKeepLocalOwnership() throws {
         let first = BrowserState.makeWindow(from: .shared)
         first.profiles = [Profile(id: personal, name: "Personal", icon: "person")]

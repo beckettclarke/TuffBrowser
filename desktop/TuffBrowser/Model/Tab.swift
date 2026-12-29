@@ -315,12 +315,14 @@ final class Tab: NSObject, Identifiable {
         guard !isAwake, sessionStateOnDisk, savedInteractionState == nil, !sessionStatePreloading else { return }
         sessionStatePreloading = true
         let tabID = id
+        let version = sessionStateVersion
         Self.sessionPreloadQueue.async { [weak self] in
             let data = SessionHistory.read(tabID)
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.sessionStatePreloading = false
-                guard !self.isAwake, self.savedInteractionState == nil else { return }
+                guard !self.isAwake, self.savedInteractionState == nil,
+                      self.sessionStateOnDisk, self.sessionStateVersion == version else { return }
                 if let data {
                     self.savedInteractionState = data
                     self.cachedSessionState = data
@@ -408,6 +410,19 @@ final class Tab: NSObject, Identifiable {
         savedInteractionState = nil
         cachedSessionState = nil
         sessionStateOnDisk = false
+    }
+
+    /// A saved WebKit session would reopen the old page in place of the synced one.
+    func applySyncedPage(_ url: URL, title: String) {
+        guard !isAwake else { return }
+        if self.url != url {
+            clearSavedInteractionState()
+            historyBeforeMove = nil
+            sessionStateDirty = true
+            previewImage = nil
+            self.url = url
+        }
+        self.title = title
     }
 
     func markSessionStateDirty() { sessionStateDirty = true }
