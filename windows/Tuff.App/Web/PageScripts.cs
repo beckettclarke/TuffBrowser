@@ -7,16 +7,20 @@ namespace Tuff;
 /// mustn't: what needs that goes in Tuff Shield.</summary>
 public static class PageScripts
 {
-    /// <summary>Says whether the page used a key that's also one of Tuff's shortcuts (`Keyboard`). It listens last, so the page
-    /// has had its turn.</summary>
+    /// <summary>Says whether the page used a key that's also one of Tuff's shortcuts (`Keyboard`): stopped it, or edited text with
+    /// it, as Ctrl+B does in an editor. It hears the key first, as a page may keep it from everybody else, and looks once the page has had its turn.</summary>
     public const string Keys = """
         (() => {
           const post = window.chrome?.webview?.postMessage?.bind(window.chrome.webview);
           if (!post) return;
-          addEventListener('keydown', e => {
+          const later = window.setTimeout.bind(window), listen = window.addEventListener.bind(window), unlisten = window.removeEventListener.bind(window);
+          listen('keydown', e => {
             if (!e.isTrusted || !(e.ctrlKey || e.altKey || /^(F\d+|Escape)$/.test(e.key))) return;
-            post({ tuff: 'key', taken: e.defaultPrevented });
-          });
+            let edited = false;
+            const edit = () => { edited = true; };
+            listen('beforeinput', edit, true);
+            later(() => { unlisten('beforeinput', edit, true); post({ tuff: 'key', taken: e.defaultPrevented || edited }); });
+          }, true);
         })();
         """;
 
