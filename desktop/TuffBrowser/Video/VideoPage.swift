@@ -173,7 +173,6 @@ enum VideoPage {
     #row { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; gap: 12px; padding: 13px 20px 0; }
     #row > div { display: flex; align-items: center; gap: 2px; }
     #now { font-size: 20px; font-weight: 600; letter-spacing: -.01em; }
-    #now small { margin-left: 8px; font-size: 12px; font-weight: 500; letter-spacing: 0; color: rgba(255,255,255,.62); }
     #row #acts { justify-content: flex-end; gap: 8px; }
     .pill {
       height: 30px; padding: 0 12px; border-radius: 8px; display: inline-flex; align-items: center; gap: 7px; white-space: nowrap;
@@ -187,7 +186,6 @@ enum VideoPage {
     @media (max-width: 620px) {
       #title span, .wide { display: none; }
       #middle { gap: 14px; }
-      #now small { display: none; }
       #strip { margin-inline: 24px; }
       #row { padding-inline: 12px; }
     }
@@ -299,6 +297,11 @@ enum VideoPage {
         const two = (n) => String(n).padStart(2, '0');
         return s >= 3600 ? `${Math.floor(s / 3600)}:${two(Math.floor(s / 60) % 60)}:${two(s % 60)}` : `${Math.floor(s / 60)}:${two(s % 60)}`;
       };
+      // To the hundredth of a second, or finer where frames are closer together than that.
+      const exact = (s) => {
+        const digits = fps > 100 ? 3 : 2, unit = 10 ** digits, whole = Math.floor(Math.max(0, s) * unit + 1e-3);
+        return `${clock(whole / unit)}.${String(whole % unit).padStart(digits, '0')}`;
+      };
       let hudTimer;
       const say = (text, stay) => {
         clearTimeout(hudTimer);
@@ -321,7 +324,8 @@ enum VideoPage {
         document.querySelector('#scrub .fill').style.width = document.querySelector('#scrub .knob').style.left = el('edge').style.width = share;
         el('head').style.left = share;
         // The rest is text, which only changes now and then.
-        const frame = fps ? Math.floor((at + 1e-4) * fps) : 0, text = body.classList.contains('film') ? `f${frame}` : clock(at);
+        // The filmstrip's time is when the frame that shows begins, so it moves a frame at a time.
+        const filming = body.classList.contains('film'), text = filming ? exact(fps ? Math.floor((at + 1e-4) * fps) / fps : at) : clock(at);
         if (text === drawn) return;
         drawn = text;
         el('elapsed').textContent = clock(at);
@@ -329,12 +333,7 @@ enum VideoPage {
         el('scrub').setAttribute('aria-valuemax', Math.round(total));
         el('scrub').setAttribute('aria-valuenow', Math.round(at));
         el('scrub').setAttribute('aria-valuetext', clock(at));
-        el('now').textContent = clock(at);
-        if (fps) {
-          const small = document.createElement('small');
-          small.textContent = `frame ${Math.floor(frame - Math.floor(Math.floor(at + 1e-4) * fps)) + 1}`;
-          el('now').append(small);
-        }
+        if (filming) el('now').textContent = text;
       };
       const follow = () => { place(); if (!video.paused && !document.hidden) requestAnimationFrame(follow); };
       const loaded = () => {
