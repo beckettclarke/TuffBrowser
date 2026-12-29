@@ -285,7 +285,8 @@ public sealed class HiddenView : IAsyncDisposable
     {
         var hidden = new HiddenView(window);
         window.Backstage.Children.Add(hidden._view);
-        await hidden._view.EnsureCoreWebView2Async(environment, options);
+        try { await hidden._view.EnsureCoreWebView2Async(environment, options); }
+        catch (Exception) { await hidden.DisposeAsync(); throw; }
         return hidden;
     }
 
@@ -293,11 +294,12 @@ public sealed class HiddenView : IAsyncDisposable
     {
         // Asynchronously, or what comes next would run inside the event, and may close the view.
         var done = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-        void Completed(CoreWebView2 core, CoreWebView2NavigationCompletedEventArgs e) => done.TrySetResult(e.IsSuccess);
-        Core.NavigationCompleted += Completed;
-        Core.Navigate(url);
+        void Completed(CoreWebView2 sender, CoreWebView2NavigationCompletedEventArgs e) => done.TrySetResult(e.IsSuccess);
+        var core = Core;
+        core.NavigationCompleted += Completed;
+        core.Navigate(url);
         await Task.WhenAny(done.Task, Task.Delay(10_000));
-        Core.NavigationCompleted -= Completed;
+        try { core.NavigationCompleted -= Completed; } catch (Exception e) when (e is InvalidOperationException or System.Runtime.InteropServices.COMException) { }  // It closed meanwhile.
         return done.Task is { IsCompletedSuccessfully: true, Result: true };
     }
 
