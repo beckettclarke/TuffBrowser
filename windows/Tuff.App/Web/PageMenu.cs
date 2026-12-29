@@ -32,6 +32,14 @@ public static class PageMenu
         if (App.Settings.Current.Behavior.NativeContextMenu) return;
         e.Handled = true;
         var deferral = e.GetDeferral();
+        // Without it, the page would wait for this menu and never ask for another.
+        try { await Choose(page, e); }
+        catch (Exception error) { Log.Write($"The page’s menu: {error}"); }
+        finally { deferral.Complete(); }
+    }
+
+    private static async Task Choose(Page page, CoreWebView2ContextMenuRequestedEventArgs e)
+    {
         var window = page.Window;
         var target = e.ContextMenuTarget;
         var browser = window.Browser;
@@ -109,7 +117,6 @@ public static class PageMenu
         menu.Show(page.View, new(e.Location.X, e.Location.Y));
         await closed.Task;
         if (chosen >= 0) e.SelectedCommandId = chosen;
-        deferral.Complete();
     }
 
     /// <summary>Windows menus mark the underlined letter with "&".</summary>
