@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json.Nodes;
 using Microsoft.Web.WebView2.Core;
@@ -13,6 +14,8 @@ public sealed class Viewer(Page page)
     private static readonly string[] s_endings = [".md", ".markdown", ".mdown", ".mkd", ".mkdn", ".mdwn", ".json", ".geojson", ".webmanifest", ".txt", ".text", ".log", ".pdf"];
     private static readonly string[] s_pictures = [".png", ".apng", ".jpg", ".jpeg", ".jpe", ".jfif", ".gif", ".webp", ".avif", ".bmp", ".ico"];
     private string? _answer, _showing;
+    /// <summary>What the viewer's page signs its messages with. The website's own page at the same address could send some as well, but doesn't know it.</summary>
+    private string? _key;
     private bool _isListening;
 
     /// <summary>What the page showing was made by (markdown, json, text, image or pdf), or null.</summary>
@@ -97,8 +100,11 @@ public sealed class Viewer(Page page)
         {
             if (type.StartsWith("image/", StringComparison.Ordinal) || type == "application/pdf")
             {
+                // The browser's own viewer has to do.
+                if (!CanBeAlone(url)) return;
                 var viewer = type == "application/pdf" ? "pdf" : "image";
-                if (await ViewerPages.Html(page, viewer, url, type) is not { } picture || core.Source != url || page.Core is null) return;
+                _key = Convert.ToHexString(RandomNumberGenerator.GetBytes(16));
+                if (await ViewerPages.Html(page, viewer, url, type, _key) is not { } picture || core.Source != url || page.Core is null) return;
                 await Serve(core, url, viewer, picture);
                 return;
             }
@@ -112,6 +118,10 @@ public sealed class Viewer(Page page)
             if (_answer is null) { IsHidingText = false; page.Painted(); }
         }
     }
+
+    /// <summary>Whether a viewer at this address can be kept out of the website's reach. It has the website's address, so a page of the site that opened
+    /// it could do as it likes in there, and through it with the app. `Cross-Origin-Opener-Policy` parts the two, but not over plain http.</summary>
+    private static bool CanBeAlone(string url) => Uri.TryCreate(url, UriKind.Absolute, out var uri) && (uri.IsFile || uri.Scheme == Uri.UriSchemeHttps || uri.IsLoopback || uri.Host.EndsWith(".localhost", StringComparison.OrdinalIgnoreCase));
 
     private async Task Serve(CoreWebView2 core, string url, string kind, string html)
     {
@@ -152,7 +162,7 @@ public sealed class Viewer(Page page)
 
     public async Task Hear(JsonObject message)
     {
-        if (Kind is not ("image" or "pdf")) return;
+        if (Kind is not ("image" or "pdf") || _key is null || message["key"] is not JsonValue key || !key.TryGetValue<string>(out var said) || said != _key) return;
         try { await ViewerPages.Answer(page, message); }
         catch (Exception e) { Log.Write($"The viewer: {e}"); page.Window.Toast("exclamationmark.triangle", "That didn’t work"); }
     }
@@ -167,9 +177,12 @@ public sealed class Viewer(Page page)
         else await page.Devtools("Fetch.fulfillRequest", new JsonObject
         {
             ["requestId"] = id, ["responseCode"] = 200, ["body"] = Convert.ToBase64String(Encoding.UTF8.GetBytes(html)),
-            ["responseHeaders"] = new JsonArray(new JsonObject { ["name"] = "Content-Type", ["value"] = "text/html; charset=utf-8" }),
+            // Neither a page that opened this one nor one with it in a frame may reach into it.
+            ["responseHeaders"] = new JsonArray(Header("Content-Type", "text/html; charset=utf-8"), Header("Cross-Origin-Opener-Policy", "same-origin"), Header("Content-Security-Policy", "frame-ancestors 'none'")),
         }.ToJsonString());
         await page.Devtools("Fetch.disable");
+
+        static JsonObject Header(string name, string value) => new() { ["name"] = name, ["value"] = value };
     }
 
     private Task<JsonNode?> Make(string url, string type, JsonNode text, bool update = false) =>

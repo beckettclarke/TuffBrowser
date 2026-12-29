@@ -23,7 +23,8 @@ public static partial class ViewerPages
     private static partial Regex Icons();
 
     /// <summary>The viewer for the file at `url`. A file of this PC goes in the page: it couldn't read it itself.</summary>
-    public static async Task<string?> Html(Page page, string viewer, string url, string type)
+    /// <param name="key">What it signs its messages with (`Viewer.Hear`).</param>
+    public static async Task<string?> Html(Page page, string viewer, string url, string type, string key)
     {
         if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) || viewer == "pdf" && !File.Exists(Part("pdf.min.mjs"))) return null;
         byte[]? data = null;
@@ -41,12 +42,11 @@ public static partial class ViewerPages
         if (!Path.HasExtension(name)) name += "." + type.Split('/')[^1].Replace("jpeg", "jpg").Replace("vnd.microsoft.icon", "ico").Replace("x-", "");
         var (html, css, js) = (Read(viewer + ".html"), Read("viewer.css"), Read("viewer.js"));
         var icons = Shapes(Icons().Matches(html + js).Select(m => m.Groups[1].Value));
-        var file = new JsonObject { ["name"] = name, ["type"] = type, ["data"] = data is null ? null : Convert.ToBase64String(data), ["path"] = uri.IsFile ? uri.LocalPath : null, ["private"] = page.Window.Browser.IsPrivate };
+        var file = new JsonObject { ["name"] = name, ["type"] = type, ["data"] = data is null ? null : Convert.ToBase64String(data), ["path"] = uri.IsFile ? uri.LocalPath : null, ["private"] = page.Window.Browser.IsPrivate, ["key"] = key };
         var kept = App.Settings.Current.Viewers;
         var remembered = new JsonObject { ["info"] = kept.ImageInfo, ["grid"] = kept.TransparencyGrid };
         if (viewer == "pdf")
         {
-            file["signature"] = await Signature() is { } png ? Convert.ToBase64String(png) : null;
             var (style, color) = (kept.MarkupStyle is "Underline" or "StrikeOut" ? kept.MarkupStyle : "Highlight", kept.MarkupColor is "green" or "blue" or "pink" or "purple" ? kept.MarkupColor : "yellow");
             remembered = new JsonObject { ["sidebar"] = kept.PdfSidebar, ["style"] = style, ["color"] = color };
             html = html.Replace("{{pdfjs}}", Read("pdfjs/pdf.min.mjs")).Replace("{{pdfviewer}}", Read("pdfjs/pdf_viewer.mjs")).Replace("{{pdfcss}}", Read("pdfjs/pdf_viewer.css"));
@@ -96,7 +96,7 @@ public static partial class ViewerPages
             """;
     }
 
-    /// <summary>What a viewer asks for. Only one that Tuff made is listened to (`Page.Message`), and it only ever acts on its own file.</summary>
+    /// <summary>What a viewer asks for. Only one that Tuff made is listened to (`Viewer.Hear`), and it only ever acts on its own file.</summary>
     public static async Task Answer(Page page, JsonObject message)
     {
         string Text(string key) => message[key] is JsonValue value && value.TryGetValue<string>(out var text) ? text : "";
@@ -130,6 +130,8 @@ public static partial class ViewerPages
             case "saved": page.Viewer.Saved(message["ok"]?.GetValue<bool>() == true); break;
             case "plain": page.Viewer.LeaveAlone(); break;
             case "print": page.Core?.ShowPrintUI(Microsoft.Web.WebView2.Core.CoreWebView2PrintDialogKind.Browser); break;
+            // Only once its menu opens, so it isn't in every PDF's page.
+            case "signed": Reply(new() { ["png"] = await Signature() is { } kept ? Convert.ToBase64String(kept) : null }); break;
             case "signature": await KeepSignature(Text("png") is { Length: > 0 } drawn ? Convert.FromBase64String(drawn) : null); break;
             case "copyOut": Reply(new() { ["ok"] = await Try(window, Text("name"), () => SaveCopy(page, Convert.FromBase64String(Text("data")), Text("name"))) }); break;
             case "write":

@@ -670,10 +670,11 @@ $('#zoom').onclick = e => { const v = viewer.currentScaleValue, custom = !['auto
 $('#markMenu').onpointerdown = e => e.preventDefault();  // The selection stays.
 $('#markMenu').onclick = e => openMenu(e.currentTarget, [{ title: 'Mark Up Text', symbol: 'highlighter', on: tool === 'markup', run: () => setTool(tool === 'markup' ? 'select' : 'markup') }, styleRow(), colourRow(), null,
   { title: `${STYLES[KEPT.style][1]} Selected Text`, symbol: 'text.cursor', off: !selected(), run: () => markSelection() }, { title: isFile ? 'Save Changes' : 'Save a Copy with Changes', symbol: 'square.and.arrow.down', off: !isDirty(), run: saveChanges }], 252);
-$('#sign').onclick = e => {
+$('#sign').onclick = async e => {
+  const opener = e.currentTarget; if (FILE.signature === undefined) FILE.signature = (await request('signed')).png ?? null;
   const saved = FILE.signature, look = document.createElement('button'), about = document.createElement('p'); about.textContent = 'A picture of your handwriting, not a certified digital signature. A saved one stays on this PC, encrypted, and isn’t put in backups.';
   if (saved) { const i = new Image(); i.src = 'data:image/png;base64,' + saved; look.className = 'kept'; look.title = 'Place Signature'; look.append(i); look.onclick = () => { closeMenu(); placeSignature(saved); }; }
-  openMenu(e.currentTarget, [...(saved ? [look, { title: 'Place Signature', symbol: 'signature', run: () => placeSignature(saved) }] : []), { title: saved ? 'Draw a New Signature…' : 'Draw Signature…', symbol: 'scribble', run: drawSignature }, { title: 'Use a Picture…', symbol: 'photo', run: pictureSignature },
+  openMenu(opener, [...(saved ? [look, { title: 'Place Signature', symbol: 'signature', run: () => placeSignature(saved) }] : []), { title: saved ? 'Draw a New Signature…' : 'Draw Signature…', symbol: 'scribble', run: drawSignature }, { title: 'Use a Picture…', symbol: 'photo', run: pictureSignature },
     ...(saved ? [{ title: 'Delete Saved Signature…', symbol: 'trash', run: forgetSignature }] : []), null, about], 252);
 };
 $('#more').onclick = e => openMenu(e.currentTarget, [

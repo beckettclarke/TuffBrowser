@@ -1,6 +1,6 @@
-// What the image and PDF viewers share. The app puts in ICONS and FILE ({ name, url, type, data }) before this.
+// What the image and PDF viewers share. The app puts in ICONS and FILE ({ name, url, type, data, key }) before this.
 const $ = (s, of = document) => of.querySelector(s), $$ = (s, of = document) => [...of.querySelectorAll(s)];
-const web = window.chrome?.webview, tell = (does, more = {}) => web?.postMessage({ tuff: 'viewer', do: does, ...more });
+const web = window.chrome?.webview, tell = (does, more = {}) => web?.postMessage({ ...more, tuff: 'viewer', do: does, key: typeof FILE === 'undefined' ? null : FILE.key });
 const heard = {};
 web?.addEventListener('message', e => heard[e.data?.viewer]?.(e.data));
 const toast = (symbol, text) => tell('toast', { symbol, text });
