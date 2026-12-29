@@ -651,6 +651,17 @@ impl<'a> Window<'a> {
     }
 }
 
+/// The bar, menu and local suggestions only use top-level titles and URLs.
+/// Keep folders and separators in place because bar clicks use array indices.
+pub fn bookmarks(mut items: Vec<Value>) -> Value {
+    for item in &mut items {
+        if let Some(fields) = item.as_object_mut() {
+            fields.retain(|key, _| matches!(key.as_str(), "title" | "url"));
+        }
+    }
+    Value::Array(items)
+}
+
 pub fn render(state: &Value) -> String {
     let window = Window::new(state);
     let (class, style) = window.theme();
@@ -696,6 +707,26 @@ mod tests {
         assert!(page.contains("default-src 'none'"));
         assert!(page.contains("window.tuffRender"));
         assert!(!page.contains("@icons"));
+    }
+
+    #[test]
+    fn bookmark_bar_keeps_positions_without_sending_folder_contents() {
+        let items = bookmarks(vec![
+            json!({"id":"f","title":"Work & Play","children":[
+                {"title":"Nested","url":"https://nested.test/"}
+            ]}),
+            json!({"id":"s","title":"","separator":true}),
+            json!({"id":"b","title":"Home","url":"https://home.test/"}),
+        ]);
+        assert_eq!(
+            items,
+            json!([{"title":"Work & Play"},{"title":""},{"title":"Home","url":"https://home.test/"}])
+        );
+        let state = json!({"bookmarks":items,"settings":{"tabs":{"showBookmarksBar":true}}});
+        let tools = Window::new(&state).tools();
+        assert!(tools.contains("Work &amp; Play"));
+        assert!(tools.contains(r#"data-index="2" title="https://home.test/""#));
+        assert!(!render(&state).contains("nested.test"));
     }
 
     #[test]

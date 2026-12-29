@@ -461,7 +461,7 @@ impl App {
             state["settings"] = self.settings.clone();
             state["commands"] = settings::commands(&self.settings);
             state["extensions"] = self.extensions.running(&profile, w.private);
-            state["bookmarks"] = json!(w.bookmarks);
+            state["bookmarks"] = Value::Array(w.bookmarks.clone());
             if let Some(chrome) = &w.chrome {
                 chrome.js(&chrome::render(&state));
                 for msg in std::mem::take(&mut w.initial) {
@@ -477,7 +477,7 @@ impl App {
             let core = self.core.client.clone();
             let p = profile.clone();
             self.worker(
-                move || pages::bookmarks(&core, &p).map(Value::Array),
+                move || pages::bookmarks(&core, &p).map(chrome::bookmarks),
                 move |a, r| {
                     if let Some(w) = a.windows.get_mut(&k)
                         && w.bookmark_profile == profile
