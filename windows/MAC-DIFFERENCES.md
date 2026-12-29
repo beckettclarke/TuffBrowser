@@ -299,8 +299,6 @@ the screen was locked, so nobody has seen them drawn. Still to do by hand: a rea
 - The installer is 119 MB; the target is 60 MB (PLAN.md).
 - Not gone through yet: signing in to Google, Netflix, the 20 most used extensions, accessibility, touch, high contrast and several monitors.
 - Speed and memory haven't been measured against Edge.
-- `scripts/bergamot.ps1` downloads from Mozilla's repository on each CI run, without trying again: the ARM64 build of 25 December 2026 (UTC) failed on a
-  503 from there.
 
 ## Suggested order
 

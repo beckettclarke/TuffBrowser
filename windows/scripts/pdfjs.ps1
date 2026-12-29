@@ -16,6 +16,13 @@ $made = Join-Path $to "made-from.txt"
 if ((Test-Path $made) -and (Get-Content $made -Raw).Trim().Replace("`r", "") -eq $names) { return }
 
 $ProgressPreference = "SilentlyContinue"
+# One download that fails says little: servers have bad moments.
+function Get-File($url, $to) {
+    for ($try = 1; ; $try++) {
+        try { Invoke-WebRequest $url -OutFile $to -UseBasicParsing; return }
+        catch { if ($try -ge 4) { throw }; Write-Host "That failed ($($_.Exception.Message)). Trying again..."; Start-Sleep -Seconds (5 * $try) }
+    }
+}
 $work = Join-Path ([IO.Path]::GetTempPath()) "tuff-pdfjs-$PID"
 try {
     Remove-Item $to -Recurse -Force -ErrorAction SilentlyContinue
@@ -24,7 +31,7 @@ try {
         $folder = Join-Path $work ([guid]::NewGuid())
         New-Item -ItemType Directory -Force $folder | Out-Null
         Write-Host "Getting $($package.Url)..."
-        Invoke-WebRequest $package.Url -OutFile "$folder\package.tgz" -UseBasicParsing
+        Get-File $package.Url "$folder\package.tgz"
         $sha = [Security.Cryptography.SHA512]::Create()
         $bytes = [IO.File]::ReadAllBytes("$folder\package.tgz")
         if ([Convert]::ToBase64String($sha.ComputeHash($bytes)) -ne $package.Sha512) { throw "$($package.Url) isn't the file it was." }
