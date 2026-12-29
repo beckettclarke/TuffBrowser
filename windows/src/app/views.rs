@@ -593,7 +593,17 @@ impl App {
                 self.offer(k, text(&msg["url"]));
                 return;
             }
-            "starting" => update["loading"] = json!(true),
+            "starting" => {
+                let page = self
+                    .windows
+                    .get_mut(&k)
+                    .unwrap()
+                    .pages
+                    .get_mut(&id)
+                    .unwrap();
+                page.navigation_id = msg["navigation"].as_u64();
+                update["loading"] = json!(true);
+            }
             "audio" => update["playing"] = msg["playing"].clone(),
             "source" => {
                 let url = text(&msg["url"]);
@@ -639,6 +649,12 @@ impl App {
             }
             "title" => update["title"] = msg["title"].clone(),
             "loaded" => {
+                // WebView2 completes canceled navigations too, sometimes
+                // after their replacement has started in the very same view.
+                let navigation = msg["navigation"].as_u64();
+                if kind == Kind::Site && v.navigation_id != navigation {
+                    return;
+                }
                 update["loading"] = json!(false);
                 let v = self
                     .windows
@@ -661,7 +677,7 @@ impl App {
                                         defer(move |a| {
                                             a.page_event(
                                                 tag,
-                                                json!({"event":"history","history":history}),
+                                                json!({"event":"history","history":history,"navigation":navigation}),
                                             )
                                         });
                                     }
@@ -679,7 +695,9 @@ impl App {
                 self.toast(k, "This history entry is no longer available.");
                 return;
             }
-            "history" => update["liveHistory"] = msg["history"].clone(),
+            "history" if v.navigation_id == msg["navigation"].as_u64() => {
+                update["liveHistory"] = msg["history"].clone();
+            }
             _ => return,
         }
         if !private

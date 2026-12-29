@@ -112,6 +112,7 @@ pub struct View {
     pub bounds: Option<RECT>,
     searching: Option<String>,
     pub navigating: bool,
+    pub navigation_id: Option<u64>,
     pub muted: bool,
 }
 
@@ -295,7 +296,7 @@ fn navigation(
                     state.upgrade = None;
                 }
                 drop(state);
-                tag.emit(json!({"event":"starting"}));
+                tag.emit(json!({"event":"starting","navigation":id}));
                 apply_site(&web, &prefs, &sites, &url, private)
             })),
             &mut token,
@@ -378,6 +379,7 @@ impl View {
             bounds: None,
             searching: None,
             navigating: false,
+            navigation_id: None,
             muted: false,
         };
         unsafe {
@@ -607,7 +609,9 @@ impl View {
                     if let Some(args) = args {
                         let mut ok = BOOL::default();
                         args.IsSuccess(&mut ok)?;
-                        tag.emit(json!({"event":"loaded","success":ok.as_bool()}));
+                        let mut id = 0;
+                        args.NavigationId(&mut id)?;
+                        tag.emit(json!({"event":"loaded","success":ok.as_bool(),"navigation":id}));
                     }
                     Ok(())
                 })),
@@ -665,8 +669,12 @@ impl View {
     }
     pub fn navigate(&mut self) -> WinResult<()> {
         self.start = None;
+        unsafe {
+            self.web.Navigate(&HSTRING::from(&self.address))?;
+        }
+        self.navigation_id = None;
         self.navigating = true;
-        unsafe { self.web.Navigate(&HSTRING::from(&self.address)) }
+        Ok(())
     }
     pub fn traverse(&mut self, back: bool, entry: Option<i64>) -> bool {
         if self.kind != Kind::Site {
@@ -698,8 +706,11 @@ impl View {
                 return false;
             }
         };
-        self.navigating = result.is_ok();
-        self.navigating
+        if result.is_ok() {
+            self.navigation_id = None;
+            self.navigating = true;
+        }
+        result.is_ok()
     }
     pub fn can_go(&self, back: bool) -> bool {
         let mut enabled = BOOL::default();
