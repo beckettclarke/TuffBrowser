@@ -383,7 +383,7 @@ final class BrowserState {
             items.flatMap { item -> [Tab] in
                 switch item {
                 case .tab(let tab):
-                    (!activeOnly || tab.id == space.selectedTabID) ? [tab] : []
+                    (!tab.isHidden && (!activeOnly || tab.id == space.selectedTabID)) ? [tab] : []
                 case .folder(let folder):
                     visible(in: folder.items, activeOnly: activeOnly || !folder.isOpen)
                 }

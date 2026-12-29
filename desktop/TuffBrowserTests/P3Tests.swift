@@ -390,6 +390,21 @@ final class P3Tests: XCTestCase {
 
     // MARK: - Sidebar custom menus & multi-tab New Folder
 
+    func testRangeSelectionSkipsTabsHiddenByAnExtension() {
+        let browser = BrowserState.makeIncognito()
+        defer { browser.tearDownAll() }
+        let first = Tab(url: nil), hidden = Tab(url: nil), last = Tab(url: nil)
+        for tab in [first, hidden, last] { tab.browser = browser }
+        hidden.isHidden = true
+        browser.currentSpace.tabs = [first, hidden, last]
+        browser.currentSpace.selectedTabID = first.id
+        browser.handleTabClick(last, modifiers: .shift)
+        XCTAssertEqual(browser.multiSelectedTabIDs, [first.id, last.id])
+        browser.selectAdjacentTab(offset: 1)
+        XCTAssertTrue(browser.selectedTab === last)
+        XCTAssertTrue(hidden.isHidden)
+    }
+
     @MainActor
     func testBulkTabMenuOffersNewFolderAndMovesAllSelectedTabs() {
         let browser = BrowserState.makeIncognito()
