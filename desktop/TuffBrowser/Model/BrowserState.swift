@@ -37,7 +37,7 @@ struct ClosedTab: Codable {
     var closedAt: Date?
     /// Ownership survives moving or deleting the space.
     var profileID: UUID?
-    /// Set for a deleted pinned tab or favourite, which goes back as one.
+    /// Also remembers pins closed while the tab area was unified.
     var pin: Pin?
 
     struct Pin: Codable {
@@ -808,7 +808,8 @@ final class BrowserState {
                     url: url, title: tab.title, customTitle: tab.customTitle, spaceID: space.id,
                     index: listIndex, folderID: folder?.id, folderIndex: folderIndex,
                     sessionState: tab.sessionState,
-                    id: UUID(), closedAt: Date(), profileID: space.profileID
+                    id: UUID(), closedAt: Date(), profileID: space.profileID,
+                    pin: tab.homeURL.map { .init(isFavourite: false, homeURL: $0) }
                 ), of: tab)
             }
             ext?.didClose(tab)

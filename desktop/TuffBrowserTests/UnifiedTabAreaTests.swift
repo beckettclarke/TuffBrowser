@@ -64,6 +64,24 @@ final class UnifiedTabAreaTests: XCTestCase {
         XCTAssertEqual(browser.section(of: regularA), .tabs)
     }
 
+    func testReopeningAPinClosedInUnifiedModeKeepsItsHomePage() {
+        let savedTabs = AppSettings.shared.tabs
+        defer { AppSettings.shared.tabs = savedTabs }
+        AppSettings.shared.tabs.unifiedTabArea = true
+        let browser = BrowserState.makeIncognito()
+        defer { browser.tearDownAll() }
+        let home = URL(string: "https://mail.example/")
+        let tab = Tab(url: URL(string: "https://mail.example/inbox"), homeURL: home)
+        tab.browser = browser
+        browser.currentSpace.tabs = [tab]
+        browser.close(tab, force: true)
+
+        AppSettings.shared.tabs.unifiedTabArea = false
+        browser.reopenClosedTab()
+        XCTAssertEqual(browser.currentSpace.allPinned.first?.homeURL, home)
+        XCTAssertEqual(browser.currentSpace.allPinned.first?.url, tab.url)
+    }
+
     func testUnifiedModeInterleavesFoldersAndTabsAndReordersFreely() {
         let savedTabs = AppSettings.shared.tabs
         defer { AppSettings.shared.tabs = savedTabs }
