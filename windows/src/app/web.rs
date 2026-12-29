@@ -657,6 +657,39 @@ impl View {
         self.navigating = true;
         unsafe { self.web.Navigate(&HSTRING::from(&self.address)) }
     }
+    pub fn traverse(&mut self, back: bool, entry: Option<i64>) -> bool {
+        if self.kind != Kind::Site {
+            return false;
+        }
+        let result = unsafe {
+            if self.can_go(back) {
+                if back {
+                    self.web.GoBack()
+                } else {
+                    self.web.GoForward()
+                }
+            } else if let Some(entry) = entry {
+                // Reopening this URL with Navigate would discard Forward.
+                let tag = self.tag;
+                self.web.CallDevToolsProtocolMethod(
+                    windows::core::w!("Page.navigateToHistoryEntry"),
+                    &HSTRING::from(json!({"entryId":entry}).to_string()),
+                    &CallDevToolsProtocolMethodCompletedHandler::create(Box::new(
+                        move |status, _| {
+                            if status.is_err() {
+                                tag.emit(json!({"event":"historyFailed"}));
+                            }
+                            Ok(())
+                        },
+                    )),
+                )
+            } else {
+                return false;
+            }
+        };
+        self.navigating = result.is_ok();
+        self.navigating
+    }
     pub fn can_go(&self, back: bool) -> bool {
         let mut enabled = BOOL::default();
         unsafe {

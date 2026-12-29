@@ -716,14 +716,9 @@ impl App {
                 }
             },
             "back" | "forward" => {
-                if let Some(v) = w.pages.get_mut(&id)
-                    && v.can_go(cmd == "back")
-                {
-                    v.navigating = true;
-                    unsafe {
-                        let _ = if cmd == "back" { v.web.GoBack() } else { v.web.GoForward() };
-                    }
-                } else {
+                let back = cmd == "back";
+                let entry = w.browser.adjacent_entry(&id, back);
+                if !w.pages.get_mut(&id).is_some_and(|v| v.traverse(back, entry)) {
                     self.model(k, cmd, &json!({"id":id}));
                 }
             }

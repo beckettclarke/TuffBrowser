@@ -781,7 +781,10 @@ fn a_recreated_view_keeps_both_sides_until_a_new_link_is_opened() {
     let mut b = bottom();
     let id = open(&mut b, "start");
     update(&mut b, 1, &[(1, "a"), (2, "b"), (3, "c")]);
+    assert_eq!(b.adjacent_entry(&id, true), Some(1));
+    assert_eq!(b.adjacent_entry(&id, false), Some(3));
     action(&mut b, "sleep", json!({}));
+    assert_eq!(b.adjacent_entry(&id, true), None);
     update(&mut b, 0, &[(1, "about:blank")]);
     assert_eq!(b.tabs[&id].address(), "b");
     update(&mut b, 0, &[(7, "b")]);
@@ -790,6 +793,8 @@ fn a_recreated_view_keeps_both_sides_until_a_new_link_is_opened() {
     update(&mut b, 1, &[(8, "redirect"), (9, "d")]);
     assert_eq!(b.tabs[&id].directions(), (true, false));
     update(&mut b, 0, &[(8, "redirect"), (9, "d")]);
+    assert_eq!(b.adjacent_entry(&id, true), None);
+    assert_eq!(b.adjacent_entry(&id, false), Some(9));
     let saved = b.snapshot(true, true);
     let history = &saved["spaces"][0]["tabs"][0]["backForward"];
     assert_eq!(history["index"], 1);

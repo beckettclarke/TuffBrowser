@@ -250,6 +250,18 @@ impl Tab {
 }
 
 impl Browser {
+    /// Chromium can omit script-initiated navigations from its Back button
+    /// even while the document's history still has an adjacent entry.
+    pub fn adjacent_entry(&self, id: &str, back: bool) -> Option<i64> {
+        let history = self.tabs.get(id)?.page.history.as_ref()?;
+        let index = if back {
+            history.index.checked_sub(1)?
+        } else {
+            history.index + 1
+        };
+        history.ids.get(index).copied()
+    }
+
     pub(super) fn record(&mut self, tab: &Tab, space: usize, index: usize, archive: bool) {
         if blank(tab.address()) {
             return;

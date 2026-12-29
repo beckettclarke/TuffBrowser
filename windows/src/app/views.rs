@@ -654,6 +654,13 @@ impl App {
                     }
                 }
             }
+            "historyFailed" => {
+                if let Some(page) = self.windows.get_mut(&k).and_then(|w| w.pages.get_mut(&id)) {
+                    page.navigating = false;
+                }
+                self.toast(k, "This history entry is no longer available.");
+                return;
+            }
             "history" => update["liveHistory"] = msg["history"].clone(),
             _ => return,
         }
