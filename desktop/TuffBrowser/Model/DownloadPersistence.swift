@@ -79,7 +79,8 @@ extension DownloadManager {
                         item.state = exists ? .finished : .failed("Moved or deleted")
                         item.fraction = exists ? 1 : 0
                     } else {
-                        item.state = .failed(entry.reason ?? "Failed")
+                        // A saved queue has no active transfer left to advance it.
+                        item.state = .failed(entry.reason == DownloadItem.queuedReason ? "Paused when Tuff quit" : entry.reason ?? "Failed")
                     }
                     return item
                 }
@@ -148,9 +149,9 @@ extension DownloadManager {
     /// carry on from where it was next time (Retry in the list). Calls back once all have
     /// stopped, or after a few seconds whatever happens.
     func pauseAllForQuit(then done: @escaping () -> Void) {
-        // The engine's downloads stop at once, keeping their ranges.
-        for item in items where item.transfer != nil || item.startPending {
-            pause(item)
+        // Freeing a slot must not start another download on the way out.
+        for item in items where item.transfer != nil || item.startPending || item.isQueued {
+            pause(item, startNext: false)
             item.state = .failed("Paused when Tuff quit")
         }
         let running = items.filter { $0.state == .running && $0.download != nil }

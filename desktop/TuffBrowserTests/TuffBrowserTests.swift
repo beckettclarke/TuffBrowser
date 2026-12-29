@@ -425,6 +425,23 @@ final class ExtensionResourceTests: XCTestCase {
         XCTAssertEqual(DownloadManager.persistenceFields(url: web, retryable: true).url, web)
     }
 
+    @MainActor
+    func testQuittingDoesNotStartQueuedDownloads() {
+        let manager = DownloadManager.shared
+        let saved = manager.items
+        defer { manager.items = saved }
+        let queued = DownloadItem(filename: "next")
+        queued.state = .failed(DownloadItem.queuedReason)
+        queued.transferState = HTTPTransfer.State(url: URL(string: "https://example.invalid/next")!)
+        let active = DownloadItem(filename: "first")
+        active.transfer = HTTPTransfer(state: .init(url: URL(string: "https://example.invalid/first")!), connections: 1, limiter: nil)
+        manager.items = [queued, active]
+        manager.pauseAllForQuit {}
+        XCTAssertTrue(manager.items.allSatisfy(\.isPaused))
+        XCTAssertNil(queued.transfer)
+        XCTAssertNotNil(queued.transferState)
+    }
+
     /// "Clear Finished" leaves downloads that are only waiting (and their part files) alone.
     func testOnlyFinishedAndFailedDownloadsAreCleared() {
         func item(_ state: DownloadItem.State) -> DownloadItem {

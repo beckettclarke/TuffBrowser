@@ -323,7 +323,7 @@ extension DownloadManager {
 
     // MARK: Pause / resume
 
-    func pause(_ item: DownloadItem) {
+    func pause(_ item: DownloadItem, startNext: Bool = true) {
         releaseHandoff(item)
         if item.startPending {
             cancelPendingStart(item)
@@ -339,7 +339,7 @@ extension DownloadManager {
             item.bytesPerSecond = nil
             ExtensionDownloads.shared.changed(item)
             scheduleSave()
-            runQueue()
+            if startNext { runQueue() }
         } else if item.state == .running, let download = item.download {
             item.download = nil
             item.observation = nil
@@ -361,6 +361,7 @@ extension DownloadManager {
         } else if item.isQueued {
             item.state = .failed(DownloadItem.pausedReason)
             ExtensionDownloads.shared.changed(item)
+            scheduleSave()
         }
     }
 
@@ -382,7 +383,10 @@ extension DownloadManager {
     }
 
     func pauseAll(isPrivate: Bool) {
-        for item in items where item.isPrivate == isPrivate && (item.state == .running || item.isQueued) { pause(item) }
+        for item in items where item.isPrivate == isPrivate && (item.state == .running || item.isQueued) {
+            pause(item, startNext: false)
+        }
+        runQueue()
     }
 
     func resumeAll(isPrivate: Bool) {
