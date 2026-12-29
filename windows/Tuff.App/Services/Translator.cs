@@ -21,7 +21,7 @@ public static class Translator
     private static TranslationModels? s_models;
     private static HiddenView? s_view;
     private static MainWindow? s_window;
-    private static readonly SemaphoreSlim s_turn = new(1, 1);
+    private static readonly SemaphoreSlim s_turn = new(1, 1), s_getting = new(1, 1);
     private static readonly Microsoft.UI.Xaml.DispatcherTimer s_idle = new() { Interval = TimeSpan.FromMinutes(3) };
 
     static Translator()
@@ -66,6 +66,14 @@ public static class Translator
     /// <summary>Gets what isn't here yet. Each file must be exactly the one Mozilla's list names.</summary>
     public static async Task Download(TranslationModels.Pack[] packs, CancellationToken stop)
     {
+        // Two pages in one language want the same files.
+        await s_getting.WaitAsync(stop);
+        try { await Get(packs, stop); }
+        finally { s_getting.Release(); }
+    }
+
+    private static async Task Get(TranslationModels.Pack[] packs, CancellationToken stop)
+    {
         foreach (var pack in packs.Where(p => !IsHere(p)))
         {
             var to = Path.Combine(Folder, pack.Name);
@@ -79,7 +87,7 @@ public static class Translator
             }));
             // The ones before it.
             foreach (var old in Directory.GetDirectories(Folder, $"{pack.From}-{pack.To}-*").Where(d => Path.GetFileName(d) != pack.Name))
-                try { Directory.Delete(old, recursive: true); } catch (IOException) { }
+                try { Directory.Delete(old, recursive: true); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
         }
     }
 
