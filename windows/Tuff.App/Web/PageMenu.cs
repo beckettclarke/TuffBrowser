@@ -71,8 +71,8 @@ public static class PageMenu
             else menu.Item("Open Link in New Tab", "plus", () => browser.NewTab(link, select: App.Settings.Current.Tabs.ForegroundLinks, opener: page.Tab))
                 .Item("Open Link in Split View", "rectangle.split.2x1", () => window.OpenBeside(link))
                 .Item("Open Link in Peek", "eye", () => window.Peek(link), enabled: window.Peeked != page && Addresses.IsWebPage(link))
-                .Item("Open Link in New Window", "macwindow.badge.plus", () => App.NewWindow(browser.IsPrivate).Open(link))
-                .Item("Open Link in Incognito Window", "eyeglasses", () => App.NewWindow(isPrivate: true).Open(link));
+                .Item("Open Link in New Window", "macwindow.badge.plus", () => App.NewWindow(browser.IsPrivate, isEmpty: true).Open(link))
+                .Item("Open Link in Incognito Window", "eyeglasses", () => App.NewWindow(isPrivate: true, isEmpty: true).Open(link));
             if (window.WebApp is null && !browser.IsPrivate && browser.Spaces.Count > 1)
                 menu.Sub("Open Link in Space", "square.on.square", sub => { foreach (var space in browser.Spaces) sub.Item(space.Name, space.Icon, () => browser.NewTab(link, select: false, space: space)); });
             menu.Line()
