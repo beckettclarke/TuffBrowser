@@ -138,6 +138,7 @@ public sealed class Page
         Tab.Status = null;
         Card.CloseReader();
         Card.Inspector?.Close();
+        Card.Leave();
         if (!windowToo && App.Downloads.Needs(this)) FinishDownloads(); else End();
     }
 

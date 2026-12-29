@@ -56,6 +56,13 @@ public sealed partial class PageCard : Grid
         page.View.GotFocus += (_, _) => { if (page.Window.Browser.SelectedTab != page.Tab && page.Window.Browser.VisibleTabs.Contains(page.Tab)) page.Window.Browser.Select(page.Tab); };
     }
 
+    /// <summary>Its page is gone. The tab stays, and gets another.</summary>
+    public void Leave()
+    {
+        _page.Tab.PropertyChanged -= TabChanged;
+        _bubbleTimer.Stop();
+    }
+
     // Loading (Settings → Animations)
 
     private LoadingBackdropView? _backdrop;
