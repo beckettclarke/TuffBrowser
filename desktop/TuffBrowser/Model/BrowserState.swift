@@ -868,7 +868,9 @@ final class BrowserState {
         let space = space ?? currentSpace
         var groups: [String: [Tab]] = [:]
         var order: [String] = []
-        for tab in space.tabs + space.allPinned + favorites(in: space) {
+        let regular = space.tabs
+        lazy var regularIDs = Set(regular.map(ObjectIdentifier.init))
+        for tab in regular + space.allPinned + favorites(in: space) {
             guard let url = tab.url else { continue }
             let key = Self.duplicateKey(url)
             if groups[key] == nil { order.append(key) }
@@ -878,7 +880,7 @@ final class BrowserState {
         for key in order {
             guard let group = groups[key], group.count > 1 else { continue }
             let keep = group.first { $0.id == space.selectedTabID } ?? group.max { $0.lastActive < $1.lastActive }
-            for tab in group where tab !== keep && space.tabs.contains(where: { $0 === tab })
+            for tab in group where tab !== keep && regularIDs.contains(ObjectIdentifier(tab))
                 && !tab.isPlayingAudio && !tab.isInPictureInPicture && !isOnScreen(tab) {
                 closing.append(tab)
             }
