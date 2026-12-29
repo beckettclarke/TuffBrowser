@@ -190,6 +190,21 @@ public class BrowserTests
     }
 
     [Fact]
+    public void AMovedFavouriteLeavesNoSpaceShowingIt()
+    {
+        var a = Open("a"); var b = Open("b");
+        _browser.Move(a, Section.Favorites);
+        _browser.Select(a);
+        var second = _browser.AddSpace();
+        _browser.Select(a);
+        Assert.Equal(a, _browser.SelectedTab);
+        b.IsAwake = true;
+        _browser.Move(a, Section.Tabs, 0, second);
+        Assert.Equal(b.Id, _browser.Spaces[0].SelectedId);
+        Assert.Equal(a, _browser.SelectedTab);
+    }
+
+    [Fact]
     public void SwitchingSpacesKeepsEachOnesTab()
     {
         var a = Open("a");

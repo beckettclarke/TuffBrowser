@@ -304,13 +304,16 @@ public sealed class Browser
         var destination = ProfileOf(space);
         // Another profile has other cookies, so the page has to load again there.
         if (destination.Id != wasProfile.Id) Released?.Invoke(tab);
-        if (from is not null && from != space && from.SelectedId == tab.Id && section != Section.Favorites)
+        // It may have been showing in a space it isn't in any more: its own, or for a favourite any on its profile.
+        var wasShown = false;
+        foreach (var other in Spaces.Where(s => s.SelectedId == tab.Id && !TabsOf(s).Contains(tab)).ToList())
         {
-            from.SelectedId = Neighbour(tab, from)?.Id;
-            if (from == CurrentSpace) { Notify(); SelectionChanged?.Invoke(null); return; }
+            other.SelectedId = Neighbour(tab, other)?.Id;
+            wasShown |= other == CurrentSpace;
         }
         PruneSplits();
         Notify();
+        if (wasShown) SelectionChanged?.Invoke(null);
     }
 
     public void Move(Folder folder, int index, Space? space = null, Folder? into = null)
