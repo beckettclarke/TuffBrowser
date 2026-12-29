@@ -37,12 +37,13 @@ public static class BookmarkActions
     /// <summary>Bookmarks the page showing, or edits its bookmark.</summary>
     public static async Task BookmarkPage(MainWindow window)
     {
-        if (window.Browser.SelectedTab is not { } tab || !Addresses.IsWebPage(tab.Url)) return;
+        // The page may go somewhere else while its card is open.
+        if (window.Browser.SelectedTab is not { Url: var address } tab || !Addresses.IsWebPage(address)) return;
         var profile = ProfileId(window);
-        if (await App.Core.Try("bookmarks.find", new() { ["profile"] = profile, ["url"] = tab.Url }) is JsonObject known) { await Edit(window, known); return; }
-        var result = await window.Prompts.Ask(new Prompt { Symbol = "star", SymbolColor = new(242, 194, 56), IconUrl = tab.FaviconUrl, Title = "Bookmark this page", Subtitle = Addresses.DisplayHost(tab.Url!), Confirm = "Add", Fields = [new("Name", tab.DisplayTitle)] });
+        if (await App.Core.Try("bookmarks.find", new() { ["profile"] = profile, ["url"] = address }) is JsonObject known) { await Edit(window, known); return; }
+        var result = await window.Prompts.Ask(new Prompt { Symbol = "star", SymbolColor = new(242, 194, 56), IconUrl = tab.FaviconUrl, Title = "Bookmark this page", Subtitle = Addresses.DisplayHost(address!), Confirm = "Add", Fields = [new("Name", tab.DisplayTitle)] });
         if (!result.Confirmed) return;
-        await App.Core.Try("bookmarks.add", new() { ["profile"] = profile, ["url"] = tab.Url, ["title"] = result.Fields[0] });
+        await App.Core.Try("bookmarks.add", new() { ["profile"] = profile, ["url"] = address, ["title"] = result.Fields[0] });
         window.Toast("star", "Bookmarked");
     }
 
