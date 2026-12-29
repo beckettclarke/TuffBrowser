@@ -149,29 +149,54 @@ public static class Housekeeping
 
     public static void Start()
     {
-        s_clock.Tick += (_, _) => Tick(DateTimeOffset.UtcNow);
+        s_clock.Tick += async (_, _) => await Tick(DateTimeOffset.UtcNow);
         s_clock.Start();
         _ = Devices.Refresh();
     }
 
-    public static void Tick(DateTimeOffset now)
+    private static bool s_isTicking;
+
+    public static async Task Tick(DateTimeOffset now)
     {
-        App.MainBrowser.ArchiveIdleTabs(now);
-        _ = App.Extensions.Refresh();
-        _ = Devices.Refresh();
-        var minutes = App.Settings.Current.General.SleepAfterMinutes;
-        if (minutes <= 0) return;
-        foreach (var window in App.Windows)
+        // Asking pages what's typed in them can take a while.
+        if (s_isTicking) return;
+        s_isTicking = true;
+        try
         {
-            foreach (var tab in Idle(window))
-                if (tab.Page is Page { IsInternal: false } && !App.Sites.Allows(tab.Url, "neverSleep", window.Browser.IsPrivate) && now - tab.LastActive > TimeSpan.FromMinutes(minutes)) window.Sleep(tab);
+            _ = App.Extensions.Refresh();
+            _ = Devices.Refresh();
+            var browser = App.MainBrowser;
+            List<Tab> untouched = [];
+            foreach (var tab in browser.TabsToArchive(now)) if (await Typed(tab) == Page.Typed.Nothing) untouched.Add(tab);
+            // Something may have started in one, or the user gone to it, while they were asked.
+            var still = browser.TabsToArchive(now);
+            browser.Archive([.. untouched.Where(still.Contains)], now);
+            foreach (var window in App.Windows.ToList())
+                foreach (var tab in window.Browser.TabsToUnload(now))
+                {
+                    if (tab.Page is not Page { IsInternal: false } page || App.Sites.Allows(tab.Url, "neverSleep", window.Browser.IsPrivate)) continue;
+                    var typed = await Typed(tab);
+                    if (typed == Page.Typed.Fields || typed == Page.Typed.Editor && !window.Browser.IsLongIdle(tab, now)) continue;
+                    if (tab.Page == page && window.Browser.TabsToUnload(now).Contains(tab)) window.Sleep(tab);
+                }
         }
+        finally { s_isTicking = false; }
+    }
+
+    private static async Task<Page.Typed> Typed(Tab tab) => tab.Page is Page page ? await page.LookForTyped() : Page.Typed.Nothing;
+
+    /// <summary>Unloads every tab out of sight that has nothing in it to lose.</summary>
+    public static async Task SleepAll()
+    {
+        foreach (var window in App.Windows.ToList())
+            foreach (var tab in Idle(window))
+                if (await Typed(tab) == Page.Typed.Nothing && Idle(window).Contains(tab)) window.Sleep(tab);
     }
 
     /// <summary>The tabs out of sight whose pages are doing nothing that unloading them would cut short.</summary>
     public static List<Tab> Idle(MainWindow window)
     {
         var showing = window.Browser.VisibleTabs;
-        return [.. window.Browser.AllTabs.Where(tab => tab.Page is Page page && !showing.Contains(tab) && !tab.IsPlaying && !tab.IsLoading && !tab.IsFloating && page.Viewer.Unsaved is null)];
+        return [.. window.Browser.AllTabs.Where(tab => tab.Page is Page page && !showing.Contains(tab) && !tab.IsBusy && page.Viewer.Unsaved is null)];
     }
 }

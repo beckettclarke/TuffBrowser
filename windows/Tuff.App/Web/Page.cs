@@ -67,7 +67,7 @@ public sealed class Page
             Listen(core);
             var made = clock.ElapsedMilliseconds;
             if (IsInternal) InternalView.Attach(this, core);
-            else await Task.WhenAll(core.AddScriptToExecuteOnDocumentCreatedAsync(PageScripts.Keys).AsTask(), core.AddScriptToExecuteOnDocumentCreatedAsync(PageScripts.Capture).AsTask(), core.AddScriptToExecuteOnDocumentCreatedAsync(PageScripts.Paint).AsTask(),
+            else await Task.WhenAll(core.AddScriptToExecuteOnDocumentCreatedAsync(PageScripts.Keys).AsTask(), core.AddScriptToExecuteOnDocumentCreatedAsync(PageScripts.Capture).AsTask(), core.AddScriptToExecuteOnDocumentCreatedAsync(PageScripts.Paint).AsTask(), core.AddScriptToExecuteOnDocumentCreatedAsync(PageScripts.Typing).AsTask(),
                 PageSpeech.Prepare(core, Window, changed: SayMicrophone), App.Settings.Current.Mods.MediaPlayer ? core.AddScriptToExecuteOnDocumentCreatedAsync(NowPlaying.Hook).AsTask() : Task.CompletedTask, SetAutoplay());
             if (!IsInternal) await Task.WhenAll(App.Blocker.Prepare(this), App.Shield.Prepare(this), Window.WebApp is { } app ? core.AddScriptToExecuteOnDocumentCreatedAsync(WebApps.PageScript(app)).AsTask() : App.Extensions.Prepare(this));
             if (_closed) return;
@@ -645,6 +645,29 @@ public sealed class Page
         Viewer.Unsaved = null;
         if (Window.IsFullScreen(this)) Window.PageFullScreen(this, false);
         Card.ShowError("exclamationmark.triangle", "This page crashed", "Reload it to carry on.", "Reload", () => Window.Reopen(Tab));
+    }
+
+    // What the user typed
+
+    public enum Typed { Nothing, Editor, Fields }
+
+    /// <summary>What's typed in it, in any frame, that nobody sent, and would be lost if the page went. A page that doesn't answer counts as having some.</summary>
+    public async Task<Typed> LookForTyped()
+    {
+        if (Viewer.Unsaved is not null) return Typed.Fields;
+        if (_closed || IsInternal || Tab.HasCrashed || Failed is not null || Core is not { } core) return Typed.Nothing;
+        async Task<int> Look(Func<Task<string>> run)
+        {
+            try { return JsonNode.Parse(await run()) is JsonValue value && value.TryGetValue<int>(out var found) ? found : 0; }
+            // A frame that went meanwhile.
+            catch (Exception e) when (e is JsonException or System.Runtime.InteropServices.COMException or InvalidOperationException or ArgumentException) { return 0; }
+        }
+        var looks = Frames.Select(f => Look(() => f.ExecuteScriptAsync(PageScripts.Typed).AsTask())).Append(Look(() => core.ExecuteScriptAsync(PageScripts.Typed).AsTask())).ToList();
+        var all = Task.WhenAll(looks);
+        if (await Task.WhenAny(all, Task.Delay(2000)) != all) return Typed.Fields;
+        // The page may be closed next, which it can't be from inside its own answer (`Engine.Devtools`).
+        await Task.Yield();
+        return (await all).Max() switch { >= 2 => Typed.Fields, 1 => Typed.Editor, _ => Typed.Nothing };
     }
 
     // What it looks like

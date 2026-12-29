@@ -131,11 +131,7 @@ public sealed partial class MainWindow
             case "duplicate": if (tab is { IsBlank: false }) browser.Duplicate(tab); break;
             case "mute": page?.SetMuted(!page.Tab.IsMuted); break;
             case "rename": if (tab is not null) Rename(tab); break;
-            case "closeDuplicates":
-                var extra = browser.DuplicatesToClose();
-                browser.Batch(() => { foreach (var one in extra) browser.Close(one); });
-                Toast("square.on.square", extra.Count == 0 ? "No duplicate tabs" : extra.Count == 1 ? "Closed 1 duplicate tab" : $"Closed {extra.Count} duplicate tabs");
-                break;
+            case "closeDuplicates": await CloseDuplicates(); break;
             case "nextSpace": browser.SwitchSpaceBy(1); break;
             case "previousSpace": browser.SwitchSpaceBy(-1); break;
 
@@ -147,6 +143,19 @@ public sealed partial class MainWindow
             case "quit": await AskToClose(id, quit: true); break;
             default: Toast("info.circle", $"{Commands.Get(id).Title.TrimEnd('…')} isn’t in Tuff for Windows yet"); break;
         }
+    }
+
+    private async Task CloseDuplicates()
+    {
+        var extra = Browser.DuplicatesToClose();
+        if (extra.Count == 0) { Toast("square.on.square", "No duplicate tabs"); return; }
+        var typed = await Task.WhenAll(extra.Select(async tab => (Tab: tab, Has: tab.Page is Page page && await page.LookForTyped() != Page.Typed.Nothing)));
+        // The user may have gone to one, or closed it, in the meantime.
+        var still = Browser.DuplicatesToClose();
+        var (closing, kept) = (typed.Where(t => !t.Has && still.Contains(t.Tab)).Select(t => t.Tab).ToList(), typed.Count(t => t.Has));
+        Browser.Batch(() => { foreach (var tab in closing) Browser.Close(tab); });
+        if (closing.Count > 0) Toast("square.on.square", (closing.Count == 1 ? "Closed 1 duplicate tab" : $"Closed {closing.Count} duplicate tabs") + (kept > 0 ? $" · {kept} with typed text kept" : ""));
+        else if (kept > 0) Toast("square.on.square", kept == 1 ? "The duplicate tab has typed text, so it stays open" : "The duplicate tabs have typed text, so they stay open");
     }
 
     private static TabLayout Other(TabLayout layout) => layout == TabLayout.Vertical ? TabLayout.Horizontal : TabLayout.Vertical;

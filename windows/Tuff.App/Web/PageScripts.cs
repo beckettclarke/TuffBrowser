@@ -89,6 +89,51 @@ public static class PageScripts
         })();
         """;
 
+    /// <summary>Remembers which text editors the user has changed, for `Typed`. The Mac's `contentEditableTrackingSource` (Model/Tab.swift): nothing here
+    /// may ask how the page is laid out while the user types.</summary>
+    public const string Typing = """
+        (() => {
+          const initial = new WeakMap(), dirty = new WeakSet();
+          const clean = text => (text || '').replace(/[\u200B-\u200D\uFEFF]/g, '').trim();
+          const editor = target => {
+            if (!(target instanceof Element) || target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement) return null;
+            if (document.designMode === 'on') return document.body;
+            if (!target.closest('[contenteditable]')) return null;
+            let el = target;
+            while (el && !el.isContentEditable) el = el.parentElement;
+            return el;
+          };
+          const remember = e => { const el = editor(e.target); if (el && !initial.has(el)) initial.set(el, clean(el.textContent)); };
+          document.addEventListener('focusin', remember, true);
+          document.addEventListener('beforeinput', remember, true);
+          document.addEventListener('input', e => { const el = editor(e.target); if (el) dirty.add(el); }, true);
+          // One that was emptied (a message that was sent) has nothing to lose, whatever markup it's left with.
+          Object.defineProperty(window, '__tuffChanged', { value: el => {
+            if (!dirty.has(el)) return false;
+            const now = clean(el.textContent);
+            return now.length > 0 && !(initial.has(el) && now === initial.get(el)) && clean(el.innerText || el.textContent).length > 0;
+          } });
+        })();
+        """;
+
+    /// <summary>Whether a frame has something typed in it that nobody sent: 2 in a field, 1 in a text editor, 0 for nothing. The Mac's `unsavedInputScript`.</summary>
+    public const string Typed = """
+        (() => {
+          const skip = new Set(['hidden', 'submit', 'button', 'reset', 'image', 'file', 'checkbox', 'radio', 'range', 'color', 'search']);
+          for (const el of document.querySelectorAll('textarea, input')) {
+            if (skip.has((el.type || '').toLowerCase()) || el.disabled || el.readOnly) continue;
+            const role = (el.getAttribute('role') || '').toLowerCase();
+            if (role === 'searchbox' || role === 'combobox' || el.closest('[role="search"]')) continue;
+            if (el.value && el.value.trim().length > 0 && el.value !== el.defaultValue) return 2;
+          }
+          const changed = window.__tuffChanged;
+          if (!changed) return 0;
+          for (const el of document.querySelectorAll('[contenteditable]')) if (el.isContentEditable && changed(el)) return 1;
+          // A frame in design mode (older editors) is one editor.
+          return document.designMode === 'on' && document.body && changed(document.body) ? 1 : 0;
+        })()
+        """;
+
     /// <summary>Holds back video and sound that start by themselves. `sites` have their own choice, by origin. Nothing at all where every
     /// site may. The browser's own rule can't be changed once it runs, nor for one site.</summary>
     public static string Autoplay(AutoplayPolicy policy, IReadOnlyDictionary<string, string> sites) => policy == AutoplayPolicy.Allow && sites.Count == 0 ? "" : $$"""

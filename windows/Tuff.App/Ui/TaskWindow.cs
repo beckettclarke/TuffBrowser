@@ -263,9 +263,9 @@ public sealed partial class TaskWindow : Window
 
     private void CloseTab(TaskEntry entry) { if (TabOf(entry) is var (window, tab)) { window.Browser.Close(tab); Soon(); } }
 
-    private void SleepAll()
+    private async void SleepAll()
     {
-        foreach (var window in App.Windows) foreach (var tab in Housekeeping.Idle(window)) window.Sleep(tab);
+        await Housekeeping.SleepAll();
         Soon();
     }
 

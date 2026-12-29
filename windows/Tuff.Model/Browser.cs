@@ -778,33 +778,44 @@ public sealed class Browser
 
     // MARK: Idle tabs
 
-    /// <summary>Background tabs whose web view can go: not looked at for a while, and not doing anything.</summary>
-    public IReadOnlyList<Tab> IdleTabs(DateTimeOffset now)
+    /// <summary>Background tabs whose web view can go: not looked at for as long as Settings says, and not doing anything.</summary>
+    public IReadOnlyList<Tab> TabsToUnload(DateTimeOffset now)
     {
         var minutes = _settings().General.SleepAfterMinutes;
         if (minutes <= 0) return [];
         var visible = VisibleTabs;
-        return [.. AllTabs.Where(t => t.IsAwake && !visible.Contains(t) && !t.IsPlaying && !t.IsLoading && now - t.LastActive > TimeSpan.FromMinutes(minutes))];
+        return [.. AllTabs.Where(t => t.IsAwake && !visible.Contains(t) && !t.IsBusy && now - t.LastActive > TimeSpan.FromMinutes(minutes))];
     }
 
-    /// <summary>Moves open tabs left unviewed for as long as Settings says into the archive, and drops what's been there 30 days.</summary>
-    public int ArchiveIdleTabs(DateTimeOffset now)
+    /// <summary>Whether a tab with a changed text editor in it may be unloaded all the same. Web apps like Google Docs keep theirs changed for ever, and save
+    /// it themselves.</summary>
+    public bool IsLongIdle(Tab tab, DateTimeOffset now) => now - tab.LastActive > TimeSpan.FromMinutes(Math.Max(_settings().General.SleepAfterMinutes * 2, 120));
+
+    /// <summary>Open tabs left unviewed for as long as Settings says, which aren't doing anything or part of a split.</summary>
+    public IReadOnlyList<Tab> TabsToArchive(DateTimeOffset now)
+    {
+        var hours = _settings().Tabs.CloseIdleAfterHours;
+        if (hours <= 0 || IsPrivate) return [];
+        var visible = VisibleTabs;
+        var split = Spaces.SelectMany(s => s.Split?.Tabs ?? []).ToHashSet();
+        return [.. Spaces.SelectMany(s => s.Tabs).Where(t => !visible.Contains(t) && !split.Contains(t.Id) && !t.IsBusy && now - t.LastActive > TimeSpan.FromHours(hours))];
+    }
+
+    /// <summary>Closes tabs and puts them in the archive, and drops what's been there 30 days.</summary>
+    public void Archive(IReadOnlyList<Tab> tabs, DateTimeOffset now)
     {
         ArchivedTabs.RemoveAll(t => now - t.ClosedAt > ArchiveKeptFor);
-        var hours = _settings().Tabs.CloseIdleAfterHours;
-        if (hours <= 0 || IsPrivate) return 0;
-        var visible = VisibleTabs;
-        var idle = Spaces.SelectMany(s => s.Tabs.Select(t => (Space: s, Tab: t)))
-            .Where(e => !visible.Contains(e.Tab) && !e.Tab.IsPlaying && now - e.Tab.LastActive > TimeSpan.FromHours(hours)).ToList();
         Batch(() =>
         {
-            foreach (var (space, tab) in idle)
+            foreach (var tab in tabs)
             {
-                if (!tab.IsBlank) ArchivedTabs.Add(new ClosedTab { Url = tab.Url, Title = tab.DisplayTitle, SpaceId = space.Id, ProfileId = space.ProfileId, ClosedAt = now, History = tab.History.Take() });
+                if (SpaceOf(tab) is not { } space) continue;
+                var archived = new ClosedTab { Url = tab.Url, Title = tab.DisplayTitle, SpaceId = space.Id, ProfileId = space.ProfileId, ClosedAt = now, History = tab.History.Take() };
                 Close(tab, record: false);
+                // Not when something in it kept it open.
+                if (SectionOf(tab) is null && !tab.IsBlank) ArchivedTabs.Add(archived);
             }
         });
         if (ArchivedTabs.Count > ArchiveLimit) ArchivedTabs.RemoveRange(0, ArchivedTabs.Count - ArchiveLimit);
-        return idle.Count;
     }
 }

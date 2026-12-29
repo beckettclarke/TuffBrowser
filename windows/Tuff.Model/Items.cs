@@ -57,6 +57,8 @@ public sealed class Tab : PinnedItem
     public bool UsesMicrophone { get => _usesMicrophone; set => Set(ref _usesMicrophone, value); }
     /// <summary>The user paused the camera and microphone.</summary>
     public bool IsCapturePaused { get => _isCapturePaused; set => Set(ref _isCapturePaused, value); }
+    /// <summary>Doing something that unloading or closing it out of sight would cut short.</summary>
+    public bool IsBusy => IsPlaying || IsLoading || IsFloating || UsesCamera || UsesMicrophone;
     /// <summary>What it records with, for buttons and menus.</summary>
     public string? CapturesWith => (UsesCamera, UsesMicrophone) switch { (true, true) => "Camera and Microphone", (true, _) => "Camera", (_, true) => "Microphone", _ => null };
     public bool HasCrashed { get => _hasCrashed; set => Set(ref _hasCrashed, value); }

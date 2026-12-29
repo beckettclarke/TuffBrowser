@@ -180,13 +180,49 @@ public class BrowserTests
     {
         var a = Open("a"); var b = Open("b");
         _settings.Tabs.CloseIdleAfterHours = 12;
-        Assert.Equal(0, _browser.ArchiveIdleTabs(DateTimeOffset.UtcNow));
-        Assert.Equal(1, _browser.ArchiveIdleTabs(DateTimeOffset.UtcNow.AddHours(13)));
+        var later = DateTimeOffset.UtcNow.AddHours(13);
+        Assert.Empty(_browser.TabsToArchive(DateTimeOffset.UtcNow));
+        a.UsesMicrophone = true;
+        Assert.Empty(_browser.TabsToArchive(later));
+        a.UsesMicrophone = false;
+        Assert.Equal([a], _browser.TabsToArchive(later));
+        // One that won't close isn't in two places.
+        _browser.MayClose = _ => false;
+        _browser.Archive([a], later);
+        Assert.Empty(_browser.ArchivedTabs);
+        Assert.Equal([a, b], _browser.CurrentSpace.Tabs);
+        _browser.MayClose = null;
+        _browser.Archive([a], later);
         Assert.Equal([b], _browser.CurrentSpace.Tabs);
         Assert.Empty(_browser.ClosedTabs);
         _browser.ReopenArchived(_browser.ArchivedTabs[0]);
         Assert.Equal(a.Url, _browser.SelectedTab!.Url);
         Assert.Empty(_browser.ArchivedTabs);
+    }
+
+    [Fact]
+    public void TabsBesideAnotherAreNotIdle()
+    {
+        var a = Open("a"); var b = Open("b"); Open("c");
+        _settings.Tabs.CloseIdleAfterHours = 12;
+        _browser.Pair(a, b);
+        _browser.AddSpace();
+        Assert.Equal(["https://c.example/"], _browser.TabsToArchive(DateTimeOffset.UtcNow.AddHours(13)).Select(t => t.Url));
+    }
+
+    [Fact]
+    public void UnloadingWaitsLongerForAChangedEditor()
+    {
+        var a = Open("a"); Open("b");
+        a.IsAwake = true;
+        var now = a.LastActive;
+        _settings.General.SleepAfterMinutes = 30;
+        Assert.Empty(_browser.TabsToUnload(now.AddMinutes(29)));
+        Assert.Equal([a], _browser.TabsToUnload(now.AddMinutes(31)));
+        Assert.False(_browser.IsLongIdle(a, now.AddMinutes(119)));
+        Assert.True(_browser.IsLongIdle(a, now.AddMinutes(121)));
+        a.IsPlaying = true;
+        Assert.Empty(_browser.TabsToUnload(now.AddMinutes(31)));
     }
 
     [Fact]
