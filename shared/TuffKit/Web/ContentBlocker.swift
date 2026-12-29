@@ -986,15 +986,12 @@ extension ContentBlocker {
                 let prefix = "tuff.user.\(source.prefix(12))."
                 var compiled = await Self.compileAll(result.lists, prefix: prefix, in: store)
                 if compiled == nil {
-                    // WebKit refused the list: find the lines it refuses, each on its own, and leave them out.
-                    for (index, line) in lines.enumerated() where !line.trimmed.isEmpty && !line.trimmed.hasPrefix("!") {
-                        let alone = FilterListParser.parse([line], scriptedGenericHiding: false) { Set($0) }
-                        guard !alone.lists.isEmpty else { continue }
-                        if await Self.compileAll(alone.lists, prefix: "tuff.user.check.", in: store, keep: false) == nil {
-                            problems.append(.init(line: index + 1, text: line.trimmed, reason: "WebKit couldn’t compile this rule"))
-                            lines[index] = ""
-                        }
+                    let trialPrefix = "tuff.user.check.\(UUID().uuidString)."
+                    let rejected = await Self.rejectedUserFilters(lines) { sources in
+                        await Self.compileAll(sources, prefix: trialPrefix, in: store, keep: false) != nil
                     }
+                    problems += rejected
+                    for problem in rejected { lines[problem.line - 1] = "" }
                     result = FilterListParser.parse([lines.joined(separator: "\n")], scriptedGenericHiding: false) { Set($0) }
                     compiled = await Self.compileAll(result.lists, prefix: prefix, in: store)
                 }
@@ -1015,6 +1012,46 @@ extension ContentBlocker {
                 }
             }
         }
+    }
+
+    /// Parse each line on its own so exceptions and $badfilter can't hide another line from
+    /// the check. Batch the resulting JSON arrays for WebKit, splitting only failed batches.
+    /// A failure of the combination alone is left to the final compile of the reparsed list.
+    static func rejectedUserFilters(_ lines: [String], compiles: ([String]) async -> Bool) async -> [FilterListParser.Problem] {
+        typealias Trial = (index: Int, lists: [String])
+        var rejected: [FilterListParser.Problem] = []
+        func check(_ batch: ArraySlice<Trial>) async {
+            guard let first = batch.first else { return }
+            if batch.count == 1 {
+                if await compiles(first.lists) { return }
+                rejected.append(.init(line: first.index + 1, text: lines[first.index].trimmed, reason: "WebKit couldn’t compile this rule"))
+                return
+            }
+            let rules = batch.flatMap(\.lists).map { $0.dropFirst().dropLast() }
+            if await compiles(["[" + rules.joined(separator: ",") + "]"]) { return }
+            let half = batch.count / 2
+            await check(batch.prefix(half))
+            await check(batch.dropFirst(half))
+        }
+
+        // Bound the amount of JSON retained and recompiled. A line can expand into many rules.
+        var batch: [Trial] = []
+        var ruleCount = 0
+        for (index, line) in lines.enumerated() {
+            let text = line.trimmed
+            guard !text.isEmpty, !text.hasPrefix("!") else { continue }
+            let alone = FilterListParser.parse([line], scriptedGenericHiding: false) { Set($0) }
+            guard !alone.lists.isEmpty else { continue }
+            if ruleCount + alone.webkitRules > 512 {
+                await check(batch[...])
+                batch.removeAll(keepingCapacity: true)
+                ruleCount = 0
+            }
+            batch.append((index, alone.lists))
+            ruleCount += alone.webkitRules
+        }
+        await check(batch[...])
+        return rejected
     }
 
     private func finishUserFilters(
