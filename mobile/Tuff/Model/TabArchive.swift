@@ -23,8 +23,9 @@ extension Browser {
         let shared = Sync.sharesOpenTabs
         guard settings.archiveAfterHours > 0, hasOwnTabs || !shared else { return }
         let cutoff = now.addingTimeInterval(-Double(settings.archiveAfterHours) * 3600)
+        let keptID = sessionSelectedID
         let idle = allTabs.filter {
-            $0.lastActive < cutoff && $0.savedID == nil && !$0.isPrivate && $0.id != selectedID && $0.id != sessionFile.selected
+            $0.lastActive < cutoff && $0.savedID == nil && !$0.isPrivate && $0.id != selectedID && $0.id != keptID
                 && !isShowing($0) && !$0.video.isFloating && $0.debugger == nil && !(shared && $0.spaceID != Self.ownID)
         }
         guard !idle.isEmpty else { return }

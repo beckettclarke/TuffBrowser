@@ -257,6 +257,26 @@ final class SpacesTests: XCTestCase {
         XCTAssertEqual(next.siteOptions.wantsDesktop(secret.url), SiteOptions.desktopByDefault)
     }
 
+    func testArchivingInIncognitoKeepsTheTabToReturnTo() {
+        for hasOwnTabs in [false, true] {
+            let settings = AppSettings(defaults: UserDefaults(suiteName: "tuff.tests.\(UUID().uuidString)")!)
+            settings.archiveAfterHours = 24
+            let browser = Browser(settings: settings, hasOwnTabs: hasOwnTabs)
+            let idle = browser.newTab(url: URL(string: "https://idle.example"))
+            let home = browser.newTab(url: URL(string: "https://home.example"))
+            browser.setIncognito(true)
+            let secret = browser.newTab(url: URL(string: "https://secret.example"))
+
+            browser.archiveIdleTabs(now: Date().addingTimeInterval(25 * 3600))
+
+            XCTAssertEqual(browser.archivedTabs.map(\.url), [idle.url!])
+            XCTAssertEqual(browser.selectedID, secret.id)
+            XCTAssertEqual(browser.sessionFile.selected, home.id)
+            browser.setIncognito(false)
+            XCTAssertEqual(browser.selectedID, home.id)
+        }
+    }
+
     func testIdleTabsAreArchivedAndComeBack() {
         let browser = makeBrowser()
         let old = Date().addingTimeInterval(-25 * 3600)

@@ -287,6 +287,12 @@ final class Browser {
         for tab in tabs.sorted(by: { $0.lastActive > $1.lastActive }).prefix(4) { tab.loadPicture() }
     }
 
+    /// While private tabs are showing, keep the ordinary tab we'll return to.
+    var sessionSelectedID: UUID? {
+        guard isIncognito else { return selectedID }
+        return homeID == Self.incognitoID ? nil : selections[homeID]
+    }
+
     var sessionFile: SessionFile {
         // Nothing of the private tabs, not even that there were any.
         var left = selections
@@ -294,7 +300,7 @@ final class Browser {
         return SessionFile(tabs: keptTabs.map { .init(id: $0.id, url: $0.url, title: $0.title, lastActive: $0.lastActive,
                                               topColor: $0.topColor.map(PageColor.hex), space: $0.spaceID, saved: $0.savedID, landing: $0.savedLanding,
                                               profile: $0.ownProfileID) },
-                    selected: isIncognito ? left[homeID] : selectedID, space: spaceID, selections: left,
+                    selected: sessionSelectedID, space: spaceID, selections: left,
                     splits: splits.filter { split in self.split(of: split.leading) == split && !allTabs.contains { $0.isPrivate && split.contains($0.id) } },
                     hasOwnTabs: hasOwnTabs ? true : nil)
     }
