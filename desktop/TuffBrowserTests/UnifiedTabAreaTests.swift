@@ -129,14 +129,17 @@ final class UnifiedTabAreaTests: XCTestCase {
         space.selectedTabID = a.id
 
         // Closing a tab inside a unified folder actually closes it (doesn't merely unload it).
+        browser.rename(a, to: "Reference")
         browser.close(a, force: true, recordClosed: true)
         XCTAssertEqual(folder.tabs.map(\.id), [b.id])
         XCTAssertTrue(browser.hasClosedTabs)
+        XCTAssertEqual(browser.recentlyClosedForMenu(limit: 1).first?.title, "Reference")
 
         // Reopening restores it back into the same folder at its original slot.
         browser.reopenClosedTab()
         XCTAssertEqual(folder.tabs.count, 2)
         XCTAssertEqual(folder.tabs[0].url?.absoluteString, "https://a.example/")
+        XCTAssertEqual(folder.tabs[0].customTitle, "Reference")
         XCTAssertEqual(folder.tabs[1].id, b.id)
 
         // Closing all tabs in the folder removes both its tabs and the folder itself.

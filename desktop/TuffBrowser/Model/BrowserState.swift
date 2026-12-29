@@ -20,6 +20,7 @@ enum CommandBarMode: Equatable {
 struct ClosedTab: Codable {
     var url: URL
     var title: String
+    var customTitle: String?
     var spaceID: UUID
     /// Where it sat in its space's tab list.
     var index: Int?
@@ -804,7 +805,7 @@ final class BrowserState {
                 let folderIndex = folder?.itemIndex(of: tab.id)
                 let listIndex = folder.flatMap { space.topLevelTabIndex(containing: $0) } ?? space.tabIndex(of: tab.id)
                 remember(ClosedTab(
-                    url: url, title: tab.title, spaceID: space.id,
+                    url: url, title: tab.title, customTitle: tab.customTitle, spaceID: space.id,
                     index: listIndex, folderID: folder?.id, folderIndex: folderIndex,
                     sessionState: tab.sessionState,
                     id: UUID(), closedAt: Date(), profileID: space.profileID
@@ -1156,7 +1157,7 @@ final class BrowserState {
     func recentlyClosedForMenu(limit: Int) -> [(id: String, title: String, url: URL)] {
         ensureClosedTabIDs()
         return closedTabs.reversed().prefix(limit).compactMap { closed in
-            closed.id.map { ($0.uuidString, closed.title, closed.url) }
+            closed.id.map { ($0.uuidString, closed.pin?.customTitle ?? closed.customTitle ?? closed.title, closed.url) }
         }
     }
 
@@ -1173,7 +1174,7 @@ final class BrowserState {
         let tab = Tab(
             url: closed.url, title: closed.title, homeURL: closed.pin?.homeURL, sessionState: closed.loadSessionState()
         )
-        tab.customTitle = closed.pin?.customTitle
+        tab.customTitle = closed.pin?.customTitle ?? closed.customTitle
         tab.browser = self
         if !isPrivate, let closedID = closed.id { ExtensionSessionValues.shared.tabReopened(closedID, as: tab.id) }
         if let pin = closed.pin, pin.isFavourite {
