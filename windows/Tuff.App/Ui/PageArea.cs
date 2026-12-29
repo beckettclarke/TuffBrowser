@@ -354,7 +354,9 @@ public sealed partial class PageArea : Panel
         var width = ActualWidth - Gap * (_shown.Count - 1);
         var before = split.Weights.Take(index).Sum() * width + Gap * index;
         var both = split.Weights[index] + split.Weights[index + 1];
-        var share = Math.Clamp((x - before) / width, 0.15, both - 0.15);
+        var least = Math.Min(0.15, both / 2);
+        if (width <= 0) return;
+        var share = Math.Clamp((x - before) / width, least, both - least);
         (split.Weights[index], split.Weights[index + 1]) = (share, both - share);
         _weights = [.. split.Weights];
         InvalidateArrange();
