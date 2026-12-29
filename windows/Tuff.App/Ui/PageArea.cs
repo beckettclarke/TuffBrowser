@@ -226,6 +226,7 @@ public sealed partial class PageCard : Grid
     public void CloseFind()
     {
         if (_find is null) return;
+        _find.Stop();
         Children.Remove(_find);
         _find = null;
         _page.View.Focus(FocusState.Programmatic);
@@ -504,9 +505,12 @@ public sealed partial class FindBar : Grid
         if (by > 0) _core?.Find.FindNext(); else _core?.Find.FindPrevious();
     }
 
-    private void Close()
+    /// <summary>What it found isn't marked any more.</summary>
+    public void Stop()
     {
-        _core?.Find.Stop();
-        _page.Card.CloseFind();
+        try { _core?.Find.Stop(); }
+        catch (System.Runtime.InteropServices.COMException) { }  // The page is gone.
     }
+
+    private void Close() => _page.Card.CloseFind();
 }
