@@ -26,6 +26,7 @@ final class PasswordStoreAppTests: XCTestCase {
     private func runPasswordScript(
         url: String,
         body: String,
+        includeContacts: Bool = false,
         setup: String? = nil,
         action: String
     ) -> [[String: Any]] {
@@ -36,6 +37,12 @@ final class PasswordStoreAppTests: XCTestCase {
         ))
         let spy = ScriptSpy()
         config.userContentController.add(spy, contentWorld: WebEngine.scriptWorld, name: PasswordAutofill.handlerName)
+        if includeContacts {
+            config.userContentController.addUserScript(WKUserScript(
+                source: AutofillForms.script, injectionTime: .atDocumentEnd, forMainFrameOnly: false, in: WebEngine.scriptWorld
+            ))
+            config.userContentController.add(spy, contentWorld: WebEngine.scriptWorld, name: AutofillForms.handlerName)
+        }
         let view = WKWebView(frame: NSRect(x: 0, y: 0, width: 800, height: 600), configuration: config)
         let window = NSWindow(contentRect: NSRect(x: 40, y: 40, width: 800, height: 600), styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
@@ -110,6 +117,44 @@ final class PasswordStoreAppTests: XCTestCase {
         )
         let fields = messages.filter { ($0["type"] as? String) == "focus" }.compactMap { $0["field"] as? String }
         XCTAssertEqual(fields, ["username"], "mousedown on already-focused input should trigger focus suggestion")
+    }
+
+    func testScrollDismissesEachAnnouncementOnceAndStillReportsFocusLoss() {
+        let messages = runPasswordScript(
+            url: "https://shop.example/",
+            body: """
+            <form><input type="password"><input autocomplete="name"><input autocomplete="cc-name"></form>
+            """,
+            includeContacts: true,
+            action: """
+            const [password, contact, card] = document.querySelectorAll('input');
+            function scrollTwice(target) {
+              target.dispatchEvent(new Event('scroll'));
+              target.dispatchEvent(new Event('scroll'));
+            }
+            password.focus();
+            scrollTwice(password.form);
+            password.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+            scrollTwice(window);
+            password.blur();
+            scrollTwice(window);
+            for (const field of [password, contact, card]) {
+              field.focus();
+              field.blur();
+              scrollTwice(window);
+              field.focus();
+              scrollTwice(field.form);
+              field.blur();
+              scrollTwice(window);
+            }
+            """
+        )
+        XCTAssertEqual(messages.compactMap { $0["type"] as? String }, [
+            "focus", "blur", "focus", "blur", "blur", // Click reopens suggestions without moving focus.
+            "focus", "blur", "focus", "blur", "blur", // Password
+            "focus", "blur", "focus", "blur", "blur", // Contact
+            "card", "blur", "card", "blur", "blur",
+        ])
     }
 
     func testShadowDOMSignInFieldTriggersSuggestions() {

@@ -206,7 +206,7 @@ enum PasswordForms {
         return isSignInContext(scope) ? 'username' : null;
       }
 
-      // The listeners for every click, key press and scroll are added only once a sign-in
+      // The listeners for every click and key press are added only once a sign-in
       // field has had the keyboard or been typed in (or filled by a password manager). Most
       // pages never have one, and on them a click costs nothing: the click handler searches the
       // document for inputs, which doubled the time of Speedometer's TodoMVC steps that click
@@ -220,7 +220,6 @@ enum PasswordForms {
         document.addEventListener('keydown', onKeyDown, true);
         document.addEventListener('mousedown', onMouseDown, true);
         document.addEventListener('click', onClick, true);
-        window.addEventListener('scroll', onScroll, true);
       }
       function armOnInput(e) { if (isSignInField(targetOf(e))) arm(); }
       document.addEventListener('input', armOnInput, true);
@@ -234,6 +233,7 @@ enum PasswordForms {
         return Number(s.opacity) >= 0.5;
       }
       var focused = null, filling = false;
+      function dismiss() { post({ type: 'blur' }); }
       function notifyFocus(el) {
         if (filling || !isSignInField(el)) return;
         arm();
@@ -241,6 +241,8 @@ enum PasswordForms {
         var kind = fieldKind(el);
         if (!kind) return;
         focused = el;
+        // Only the first scroll dismisses this announcement. Keep the field for a pending fill.
+        window.addEventListener('scroll', dismiss, { capture: true, once: true });
         var r = el.getBoundingClientRect();
         post({ type: 'focus', field: kind, rect: [r.left, r.top, r.width, r.height] });
       }
@@ -251,8 +253,12 @@ enum PasswordForms {
         var el = targetOf(e);
         if (isSignInField(el) && activeElementDeep() === el) notifyFocus(el);
       }
-      document.addEventListener('focusout', function (e) { if (targetOf(e) === focused) post({ type: 'blur' }); }, true);
-      function onScroll() { if (focused) post({ type: 'blur' }); }
+      document.addEventListener('focusout', function (e) {
+        if (targetOf(e) !== focused) return;
+        window.removeEventListener('scroll', dismiss, true);
+        // Mobile keeps suggestions through a scroll while the field still has the keyboard.
+        dismiss();
+      }, true);
       // A field that took the keyboard before this script ran (autofocus).
       if (isSignInField(activeElementDeep())) arm();
 
