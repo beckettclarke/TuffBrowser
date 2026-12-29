@@ -169,7 +169,7 @@ public sealed class SessionKeeper
         var (tab, id) = (SignInTab, SignInId);
         if (tab is null || (await App.Core.Try("sync.redirect", new() { ["url"] = url, ["tab"] = id }))?.GetValue<bool>() != true) return;
         SignInTab = null;
-        browser.Close(tab, record: false);
+        browser.Close(tab, record: false, CloseReason.Unattended);
         SettingsWindow.Open("sync");
     }
 

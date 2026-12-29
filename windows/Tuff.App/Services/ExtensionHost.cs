@@ -312,7 +312,7 @@ public sealed partial class ExtensionHost
                 if (Bool(o["active"]) == true) window.Panel.Hold(() => window.Browser.Select(tab));
                 return null;
             }
-            case "remove": foreach (var id in call.Numbers(0)) { var (window, tab) = TabOf(call, id); window.Browser.Close(tab); } return null;
+            case "remove": foreach (var id in call.Numbers(0)) { var (window, tab) = TabOf(call, id); window.Browser.Close(tab, how: CloseReason.Unattended); } return null;
             case "move":
             {
                 var (index, to) = (Int(call.Object(1)["index"]) ?? -1, Int(call.Object(1)["windowId"]));
@@ -452,7 +452,7 @@ public sealed partial class ExtensionHost
             }
             case "remove":
             {
-                if (Popup(call.Number(0)) is { } popup) { popup.Window.Browser.Close(popup.Tab, record: false); return null; }
+                if (Popup(call.Number(0)) is { } popup) { popup.Window.Browser.Close(popup.Tab, record: false, CloseReason.Unattended); return null; }
                 (Windows(call.Profile).FirstOrDefault(w => IdOf(w) == call.Number(0)) ?? throw new ExtensionException($"No window with id: {call.Number(0)}.")).Close();
                 return null;
             }
@@ -591,7 +591,7 @@ public sealed partial class ExtensionHost
         if (at < 0) return false;
         var done = _signIns[at].Done;
         _signIns.RemoveAt(at);
-        App.OnUi(() => { page.Window.Browser.Close(page.Tab, record: false); done.TrySetResult(url); });
+        App.OnUi(() => { page.Window.Browser.Close(page.Tab, record: false, CloseReason.Unattended); done.TrySetResult(url); });
         return true;
     }
 

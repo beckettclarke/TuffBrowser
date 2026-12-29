@@ -86,7 +86,7 @@ public sealed partial class MainWindow
     /// <summary>Closes a page's tab, or the card it's in.</summary>
     public void Close(Page page, bool record = true)
     {
-        if (page == Peeked) ClosePeek(); else Browser.Close(page.Tab, record);
+        if (page == Peeked) ClosePeek(); else Browser.Close(page.Tab, record, record ? CloseReason.ByUser : CloseReason.Unattended);
     }
 
     /// <summary>Its keys while it's open. Null when `keys` aren't.</summary>

@@ -93,6 +93,18 @@ public static class PageScripts
         })();
         """;
 
+    /// <summary>Whether the page would ask before it's left (`beforeunload`). The browser only asks a page that goes elsewhere, not one that's closed. As
+    /// in the browser itself, a page the user has done nothing in has no say.</summary>
+    public const string Leaving = """
+        (() => {
+          if (!navigator.userActivation?.hasBeenActive) return false;
+          const e = document.createEvent('BeforeUnloadEvent');
+          e.initEvent('beforeunload', false, true);
+          EventTarget.prototype.dispatchEvent.call(window, e);
+          return e.defaultPrevented || e.returnValue !== '';
+        })()
+        """;
+
     /// <summary>Remembers which text editors the user has changed, for `Typed`. The Mac's `contentEditableTrackingSource` (Model/Tab.swift): nothing here
     /// may ask how the page is laid out while the user types.</summary>
     public const string Typing = """

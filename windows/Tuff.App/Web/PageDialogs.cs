@@ -16,7 +16,7 @@ public static class PageDialogs
             var message = e.Message.Length > 3000 ? e.Message[..3000] + "…" : e.Message;
             if (e.Kind == CoreWebView2ScriptDialogKind.Beforeunload)
             {
-                if (await window.Prompts.Present(new Prompt { Symbol = "exclamationmark.triangle", Title = "Leave this page?", Message = "Changes you made may not be saved.", Confirm = "Leave", Cancel = "Stay", Destructive = true })) e.Accept();
+                if (await window.Prompts.Present(Leave(icon, who))) e.Accept();
                 return;
             }
             var result = await window.Prompts.Ask(new Prompt
@@ -31,6 +31,14 @@ public static class PageDialogs
         }
         finally { deferral.Complete(); }
     }
+
+    private static Prompt Leave(string? icon, string who) => new()
+    {
+        Symbol = "exclamationmark.triangle", IconUrl = icon, Title = "Leave this page?", Subtitle = who, Message = "Changes you made may not be saved.", Confirm = "Leave", Cancel = "Stay", Destructive = true,
+    };
+
+    /// <summary>For a page that's about to be closed.</summary>
+    public static Task<bool> MayLeave(Page page) => page.Window.Prompts.Present(Leave(page.Tab.FaviconUrl, Addresses.DisplayHost(page.Tab.Url ?? "")));
 
     private static (string Key, string Symbol, string Wants)? Describe(CoreWebView2PermissionKind kind) => kind switch
     {

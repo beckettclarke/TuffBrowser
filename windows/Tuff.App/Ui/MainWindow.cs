@@ -606,21 +606,40 @@ public sealed partial class MainWindow : Window
         return true;
     }
 
-    /// <summary>`Browser` asks before it closes a tab.</summary>
+    /// <summary>Tabs whose pages are being asked whether they may close, and what's then done.</summary>
+    private readonly HashSet<Tab> _asked = [];
+    private readonly List<(Tab Tab, Page Page, Action GoOn)> _toAsk = [];
+
+    /// <summary>`Browser` asks before it closes a tab. A PDF's changes are always asked about; the page itself (`beforeunload`) only when it's the user closing it.</summary>
     private bool MayClose(Tab tab, CloseReason how, Action goOn)
     {
-        if (tab.Page is not Page { Viewer.Unsaved: not null } page) return true;
-        if (how != CloseReason.Idle) _ = Ask();
+        if (tab.Page is not Page page || page.Viewer.Unsaved is null && (how != CloseReason.ByUser || !page.HasSay)) return true;
+        if (how == CloseReason.Idle || !_asked.Add(tab)) return false;
+        _toAsk.Add((tab, page, goOn));
+        if (_toAsk.Count == 1) _ = AskToCloseTabs();
         return false;
-        async Task Ask()
+    }
+
+    private async Task AskToCloseTabs()
+    {
+        // All that are closing together are asked together.
+        await Task.Yield();
+        var tabs = _toAsk.ToList();
+        _toAsk.Clear();
+        bool IsStill(Tab tab, Page page) => !_isClosed && tab.Page == page;
+        try
         {
-            // After any others that are closing with it.
-            await Task.Yield();
-            if (_isClosed || tab.Page != page) return;
-            // The question is about what the user sees.
-            if (!Browser.VisibleTabs.Contains(tab)) Browser.Select(tab);
-            if (await page.Viewer.MayGo("close the tab") && tab.Page == page && !_isClosed) goOn();
+            var minds = await Task.WhenAll(tabs.Select(async t => t.Page.Viewer.Unsaved is not null || await t.Page.Minds()));
+            Browser.Batch(() => { foreach (var (t, asks) in tabs.Zip(minds)) if (!asks && IsStill(t.Tab, t.Page)) t.GoOn(); });
+            foreach (var ((tab, page, goOn), asks) in tabs.Zip(minds))
+            {
+                if (!asks || !IsStill(tab, page)) continue;
+                // The question is about what the user sees.
+                if (!Browser.VisibleTabs.Contains(tab)) Browser.Select(tab);
+                if (await (page.Viewer.Unsaved is not null ? page.Viewer.MayGo("close the tab") : PageDialogs.MayLeave(page)) && IsStill(tab, page)) goOn();
+            }
         }
+        finally { foreach (var (tab, _, _) in tabs) _asked.Remove(tab); }
     }
 
     public void CloseNow() { _mayClose = true; Close(); }

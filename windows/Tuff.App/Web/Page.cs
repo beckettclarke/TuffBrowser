@@ -670,6 +670,26 @@ public sealed class Page
         return (await all).Max() switch { >= 2 => Typed.Fields, 1 => Typed.Editor, _ => Typed.Nothing };
     }
 
+    /// <summary>Whether there's a page in it that could want to ask before it goes.</summary>
+    public bool HasSay => !_closed && !IsInternal && !Tab.HasCrashed && Failed is null && Core is not null;
+
+    /// <summary>Whether the page, or a frame in it, would ask before it's left. One that doesn't answer has no say.</summary>
+    public async Task<bool> Minds()
+    {
+        if (!HasSay || Core is not { } core) return false;
+        async Task<bool> Ask(Func<Task<string>> run)
+        {
+            try { return JsonNode.Parse(await run()) is JsonValue value && value.TryGetValue<bool>(out var minds) && minds; }
+            // A frame that went meanwhile.
+            catch (Exception e) when (e is JsonException or System.Runtime.InteropServices.COMException or InvalidOperationException or ArgumentException) { return false; }
+        }
+        var asked = Frames.Select(f => Ask(() => f.ExecuteScriptAsync(PageScripts.Leaving).AsTask())).Append(Ask(() => core.ExecuteScriptAsync(PageScripts.Leaving).AsTask())).ToList();
+        await Task.WhenAny(Task.WhenAll(asked), Task.Delay(600));
+        // The page may be closed next, which it can't be from inside its own answer (`Engine.Devtools`).
+        await Task.Yield();
+        return !_closed && asked.Any(a => a.IsCompletedSuccessfully && a.Result);
+    }
+
     // What it looks like
 
     /// <summary>The page has drawn something. White behind it from now on, which pages without a colour of their own count on; ones that
