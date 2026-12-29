@@ -318,10 +318,16 @@ impl Browser {
         let name = text(&args["name"]);
         let icon = text(&args["icon"]);
         let color = text(&args["color"]).or_else(|| text(&args["colorHex"]));
-        let profile = args["profileId"]
-            .as_str()
-            .or_else(|| args["profile"].as_str())
-            .map(key);
+        // Settings adds the requesting page's profile to every call. Only the
+        // explicit picker value may reassign an existing space.
+        let profile = match cmd {
+            "spaces.update" => args["profileId"].as_str(),
+            "newSpace" | "spaces.add" => args["profileId"]
+                .as_str()
+                .or_else(|| args["profile"].as_str()),
+            _ => None,
+        }
+        .map(key);
         if profile
             .as_ref()
             .is_some_and(|id| !self.profiles.iter().any(|p| &p.id == id))

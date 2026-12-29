@@ -903,3 +903,31 @@ fn unified_pins_survive_idle_and_duplicate_cleanup() {
     action(&mut b, "archiveIdle", json!({}));
     assert!(b.tabs.contains_key(&pin) && b.tabs.contains_key(&nested));
 }
+
+#[test]
+fn moving_a_space_from_settings_keeps_its_own_profile() {
+    let mut b = bottom();
+    let home = b.space().id.clone();
+    let personal = b.profile();
+    action(&mut b, "profiles.add", json!({"name":"Work"}));
+    let work = b.profiles[1].id.clone();
+    action(&mut b, "spaces.add", json!({"profileId":work}));
+    let docs = b.space().id.clone();
+    let tab = open(&mut b, "docs");
+    action(&mut b, "space", json!({"id":home}));
+    action(
+        &mut b,
+        "spaces.update",
+        json!({"id":docs,"index":0,"profile":personal}),
+    );
+    assert_eq!(b.spaces[0].profile, work);
+    assert!(b.tabs[&tab].page.awake);
+    assert_eq!(b.space().id, home);
+    action(
+        &mut b,
+        "spaces.update",
+        json!({"id":docs,"profileId":personal,"profile":personal}),
+    );
+    assert_eq!(b.spaces[0].profile, personal);
+    assert!(!b.tabs[&tab].page.awake);
+}
