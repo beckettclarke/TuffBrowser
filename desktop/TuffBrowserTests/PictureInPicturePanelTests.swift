@@ -49,18 +49,20 @@ final class PictureInPicturePanelTests: XCTestCase {
     }
 
     func testSpeedsAndTheirPlaces() {
-        XCTAssertEqual(PlaybackSpeed.stops.map(PictureInPicturePanel.formatRate), ["0.5×", "0.75×", "1×", "1.25×", "1.5×", "1.75×", "2×", "2.5×", "3×"])
+        XCTAssertEqual(PlaybackSpeed.stops.map(PictureInPicturePanel.formatRate), ["0.5×", "0.75×", "1×", "1.25×", "1.5×", "1.75×", "2×"])
         // The labelled ones are evenly spaced, and the rest between them.
-        for (i, rate) in PlaybackSpeed.labelled.enumerated() { XCTAssertEqual(PlaybackSpeed.place(of: rate), Double(i) / 3, accuracy: 1e-9) }
-        XCTAssertEqual(PlaybackSpeed.place(of: 0.75), 1.0 / 6, accuracy: 1e-9)
-        XCTAssertEqual(PlaybackSpeed.place(of: 1.5), 0.5, accuracy: 1e-9)
+        for (i, rate) in PlaybackSpeed.labelled.enumerated() { XCTAssertEqual(PlaybackSpeed.place(of: rate), Double(i) / 2, accuracy: 1e-9) }
+        XCTAssertEqual(PlaybackSpeed.place(of: 0.75), 0.25, accuracy: 1e-9)
+        XCTAssertEqual(PlaybackSpeed.place(of: 1.5), 0.75, accuracy: 1e-9)
         for rate in PlaybackSpeed.stops { XCTAssertEqual(PlaybackSpeed.nearest(to: PlaybackSpeed.place(of: rate)), rate) }
         // What a site may have set by itself.
         XCTAssertEqual(PlaybackSpeed.place(of: 0.25), 0)
         XCTAssertEqual(PlaybackSpeed.place(of: 4), 1)
         XCTAssertEqual(PlaybackSpeed.step(from: 1, by: 1), 1.25)
         XCTAssertEqual(PlaybackSpeed.step(from: 1.1, by: -1), 1)
+        XCTAssertEqual(PlaybackSpeed.step(from: 2, by: 1), 2)
         XCTAssertEqual(PlaybackSpeed.step(from: 3, by: 1), 3)
+        XCTAssertEqual(PlaybackSpeed.step(from: 3, by: -1), 2)
         XCTAssertEqual(PlaybackSpeed.step(from: 0.5, by: -1), 0.5)
     }
 

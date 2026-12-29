@@ -579,7 +579,7 @@ enum VideoPage {
       };
       const stepSpeed = (by) => {
         const now = video.playbackRate, all = stops.map((s) => s[0]);
-        setSpeed(by > 0 ? all.find((r) => r > now + .01) || all[all.length - 1] : all.findLast((r) => r < now - .01) || all[0]);
+        setSpeed(by > 0 ? all.find((r) => r > now + .01) || Math.max(now, all[all.length - 1]) : all.findLast((r) => r < now - .01) || Math.min(now, all[0]));
       };
       const showSpeed = () => {
         const rate = chosen ?? video.playbackRate, text = speedText(rate);

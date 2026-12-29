@@ -3,9 +3,12 @@ import Foundation
 /// The speeds a video can play at, and where each is on the slider that chooses one (the video
 /// page's and picture in picture's). The labelled speeds are evenly spaced; what's between two of
 /// them is spread evenly there.
+///
+/// 2× is the fastest: above it WebKit shows only the key frames of a video it plays from a file
+/// (0–1 new pictures a second at 2.05–3×, where 2× has 60). Streams a page feeds it don't have that.
 enum PlaybackSpeed {
-    static let labelled: [Double] = [0.5, 1, 2, 3]
-    static let stops: [Double] = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 2.5, 3]
+    static let labelled: [Double] = [0.5, 1, 2]
+    static let stops: [Double] = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2]
 
     /// Each change stops the video for up to 0.4 s in WebKit, so a slider that is being dragged waits
     /// until it's let go or has been on one stop for this long, in seconds.
@@ -25,7 +28,7 @@ enum PlaybackSpeed {
 
     /// The next stop up or down from any speed, for the arrow keys.
     static func step(from rate: Double, by direction: Int) -> Double {
-        direction > 0 ? stops.first { $0 > rate + 0.01 } ?? stops[stops.count - 1] : stops.last { $0 < rate - 0.01 } ?? stops[0]
+        direction > 0 ? stops.first { $0 > rate + 0.01 } ?? max(rate, stops[stops.count - 1]) : stops.last { $0 < rate - 0.01 } ?? min(rate, stops[0])
     }
 }
 
