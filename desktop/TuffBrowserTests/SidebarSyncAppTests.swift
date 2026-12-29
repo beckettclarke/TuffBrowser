@@ -8,6 +8,24 @@ final class SidebarSyncAppTests: XCTestCase {
     private var options: SidebarSync.Options { .init(syncProfile: personal, includeTabs: false) }
 
     @MainActor
+    func testSyncMovingATabBetweenExistingProfilesDropsItsOldHistory() {
+        let window = BrowserState.makeWindow(from: .shared)
+        defer { window.tearDownAll() }
+        window.profiles = [Profile(id: personal, name: "Home", icon: "house"), Profile(id: school, name: "School", icon: "star")]
+        window.currentSpace.profileID = personal
+        let other = window.addSpace(profileID: school, select: false)
+        let tab = Tab(url: URL(string: "https://example.org"), sessionState: Data([1]))
+        tab.browser = window
+        window.currentSpace.tabs = [tab]
+        var plan = window.sidebarSnapshot()
+        let moved = plan.spaces[0].tabs.removeFirst()
+        plan.spaces[1].tabs.append(moved)
+        window.applySidebar(plan, includeTabs: true, icons: [:])
+        XCTAssertTrue(other.tabs.first === tab)
+        XCTAssertNil(tab.sessionState)
+    }
+
+    @MainActor
     func testSyncedNavigationReplacesSleepingTabsSavedPage() {
         let window = BrowserState.makeWindow(from: .shared)
         defer { window.tearDownAll() }

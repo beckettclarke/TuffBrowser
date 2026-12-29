@@ -210,9 +210,16 @@ extension BrowserState {
         guard !plan.spaces.isEmpty else { return }
         let previous = selectedTab
         let shownSpace = currentSpace.id
-        let before = allTabs
-        var pool: [UUID: Tab] = [:]
-        for tab in before { pool[tab.id] = tab }
+        func visitTabs(_ visit: (Tab, UUID) -> Void) {
+            for profile in profiles { for tab in profile.favorites { visit(tab, profile.id) } }
+            for space in spaces { space.forEachTab { visit($0, space.profileID) } }
+        }
+        var before: [Tab] = []
+        var pool: [UUID: (tab: Tab, profile: UUID?)] = [:]
+        visitTabs { tab, owner in
+            before.append(tab)
+            pool[tab.id] = (tab, owner)
+        }
         // Everything the plan places. Zen syncs pages Tuff doesn't send (about: addresses, say), so a tab
         // can be in the plan and also look like one sync can't carry: it must not be put back too.
         var kept = Set<UUID>()
@@ -233,7 +240,7 @@ extension BrowserState {
 
         func make(_ s: SidebarSnapshot.Tab, pinned: Bool) -> Tab {
             let url = URL(string: s.url)
-            if let tab = pool[s.id] {
+            if let tab = pool[s.id]?.tab {
                 if pinned {
                     if let url, tab.homeURL.map({ !Tab.samePage($0, url) }) ?? true {
                         tab.homeURL = url
@@ -251,7 +258,7 @@ extension BrowserState {
             let tab = Tab(id: s.id, url: url, title: s.title, homeURL: pinned ? url : nil)
             tab.customTitle = s.customTitle
             if tab.favicon == nil, let icon = icons[s.id], let image = Self.image(fromDataURL: icon) { tab.favicon = image }
-            pool[s.id] = tab
+            pool[s.id] = (tab, nil)
             created.append(tab)
             return tab
         }
@@ -293,7 +300,6 @@ extension BrowserState {
             space.name = s.name
             space.icon = s.icon
             space.colorHex = s.colorHex
-            let movedProfile = space.profileID != s.profile
             space.profileID = s.profile
             let current = syncSections(of: space)
 
@@ -326,9 +332,6 @@ extension BrowserState {
                 space.tabs = current.tabs
             }
             space.applyUnifiedTabArea(AppSettings.shared.tabs.unifiedTabArea)
-            if movedProfile, let profile = profileByID[s.profile] {
-                for tab in space.allPinned + space.tabs { tab.moveToDataStore(profile.dataStore) }
-            }
             next.append(space)
         }
 
@@ -343,6 +346,13 @@ extension BrowserState {
             }
         }
         spaces = next
+        // A tab can switch profiles without either space changing. A rebuilt view
+        // looks up its store through the new layout, so install that layout first.
+        visitTabs { tab, owner in
+            if let old = pool[tab.id]?.profile, old != owner, let profile = profileByID[owner] {
+                tab.moveToDataStore(profile.dataStore)
+            }
+        }
         pruneSplits()
         currentSpaceIndex = spaces.firstIndex { $0.id == shownSpace } ?? min(currentSpaceIndex, spaces.count - 1)
         pagerPosition = Double(currentSpaceIndex)
