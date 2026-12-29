@@ -507,7 +507,7 @@ impl Browser {
             return false;
         };
         let ordinary = matches!(p.section, Section::Tabs(_));
-        if archive && (!ordinary || self.private || tab.page.busy()) {
+        if archive && (!ordinary || tab.home.is_some() || self.private || tab.page.busy()) {
             return false;
         }
         let space = self.owner(p.section).unwrap_or(self.current);
@@ -574,7 +574,11 @@ impl Browser {
 
     pub fn duplicate_tabs(&self) -> List {
         let visible = self.visible();
-        let open: HashSet<_> = self.flat(&self.space().tabs).into_iter().collect();
+        let open: HashSet<_> = self
+            .flat(&self.space().tabs)
+            .into_iter()
+            .filter(|id| !self.is_pin(id))
+            .collect();
         let mut groups: HashMap<String, List> = HashMap::new();
         for id in self.order(self.current) {
             let url = self.tabs[&id].address();

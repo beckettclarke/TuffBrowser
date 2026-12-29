@@ -879,3 +879,27 @@ fn closing_uses_only_the_tabs_checked_before_confirmation() {
     assert!(b.close_tabs(&checked, false, true));
     assert_eq!(b.space().tabs, [active]);
 }
+
+#[test]
+fn unified_pins_survive_idle_and_duplicate_cleanup() {
+    let mut b = bottom();
+    let pin = open(&mut b, "same");
+    let nested = open(&mut b, "same");
+    action(&mut b, "pin", json!({"id":pin}));
+    action(&mut b, "newFolder", json!({"tabs":[nested]}));
+    action(
+        &mut b,
+        "configure",
+        json!({"tabs":{"unifiedTabArea":true,"closeIdleAfterHours":12}}),
+    );
+    let ordinary = open(&mut b, "other");
+    open(&mut b, "same");
+    for t in b.tabs.values_mut() {
+        t.last_active = now() - 86400.;
+    }
+    assert_eq!(b.tabs_to_archive(), [ordinary]);
+    assert!(!b.action("archive", &json!({"id":pin})));
+    assert!(b.duplicate_tabs().is_empty());
+    action(&mut b, "archiveIdle", json!({}));
+    assert!(b.tabs.contains_key(&pin) && b.tabs.contains_key(&nested));
+}

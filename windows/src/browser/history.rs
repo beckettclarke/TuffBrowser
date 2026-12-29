@@ -381,7 +381,7 @@ impl Browser {
             .flat_map(|s| self.flat(&s.tabs))
             .filter(|id| {
                 let t = &self.tabs[id];
-                !except.contains(id) && !t.page.busy() && t.last_active < cutoff
+                t.home.is_none() && !except.contains(id) && !t.page.busy() && t.last_active < cutoff
             })
             .collect()
     }
