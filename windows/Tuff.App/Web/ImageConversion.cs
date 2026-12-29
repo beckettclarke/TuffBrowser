@@ -71,11 +71,14 @@ public static class ImageConversion
         foreach (var frame in Frames(tree))
         {
             if (!(frame["resources"]?.AsArray().Any(r => r?["url"]?.GetValue<string>() == url) ?? false)) continue;
-            var got = JsonNode.Parse(await Engine.Devtools(core, "Page.getResourceContent", new JsonObject { ["frameId"] = frame["frame"]!["id"]!.GetValue<string>(), ["url"] = url }.ToJsonString()));
-            var content = got?["content"]?.GetValue<string>() ?? "";
-            return got?["base64Encoded"]?.GetValue<bool>() == true ? System.Convert.FromBase64String(content) : System.Text.Encoding.UTF8.GetBytes(content);
+            JsonNode? got = null;
+            try { got = JsonNode.Parse(await Engine.Devtools(core, "Page.getResourceContent", new JsonObject { ["frameId"] = frame["frame"]!["id"]!.GetValue<string>(), ["url"] = url }.ToJsonString())); }
+            catch (Exception e) when (e is System.Runtime.InteropServices.COMException or ArgumentException) { Log.Write($"Image conversion: {e.Message}"); }
+            // Nothing when the browser has let go of it to save memory.
+            if (got?["content"]?.GetValue<string>() is not { Length: > 0 } content) break;
+            return got["base64Encoded"]?.GetValue<bool>() == true ? System.Convert.FromBase64String(content) : System.Text.Encoding.UTF8.GetBytes(content);
         }
-        // One in a frame of another site, or a blob: the page fetches it again, from its cache.
+        // One in a frame of another site, a blob, or one that's gone: the page fetches it again, from its cache.
         return await Run(core, $"const r = await fetch({JsonValue.Create(url)!.ToJsonString()}, {{ cache: 'force-cache' }}); if (!r.ok) return null; return to(await r.blob());") is { } fetched ? System.Convert.FromBase64String(fetched) : null;
     }
 
