@@ -299,7 +299,7 @@ public sealed class Downloads
 
     private void StateChanged(DownloadItem item)
     {
-        if (item.Operation is not { } operation) return;
+        if (item.Operation is not { } operation || item.Page is null) return;
         item.Received = operation.BytesReceived;
         switch (operation.State)
         {
@@ -315,6 +315,20 @@ public sealed class Downloads
                 if (!operation.CanResume) item.Operation = null;
                 break;
             default: (item.State, item.Reason) = (DownloadState.Running, null); _clock.Start(); break;
+        }
+        Save();
+        Changed?.Invoke();
+    }
+
+    /// <summary>A page's web view is gone, and with it what the browser was fetching there.</summary>
+    public void Lost(Page page)
+    {
+        var lost = Items.Where(i => i.Page == page).ToList();
+        if (lost.Count == 0) return;
+        foreach (var item in lost)
+        {
+            if (item.State is DownloadState.Running or DownloadState.Paused) (item.State, item.Reason) = (DownloadState.Failed, App.Windows.Count == 0 ? "Tuff was closed" : "Its window was closed");
+            (item.Operation, item.Page, item.Speed) = (null, null, 0);
         }
         Save();
         Changed?.Invoke();

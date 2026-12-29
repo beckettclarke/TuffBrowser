@@ -144,6 +144,7 @@ public sealed class Page
 
     private void End()
     {
+        App.Downloads.Lost(this);
         try { View.Close(); }
         catch (Exception e) { Log.Write($"Closing a web view: {e.Message}"); }
     }
