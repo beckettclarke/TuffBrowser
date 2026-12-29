@@ -277,7 +277,7 @@ public static partial class ViewerPages
         await picture.WriteAsync(png.AsBuffer());
         var data = new DataPackage();
         data.SetBitmap(RandomAccessStreamReference.CreateFromStream(picture));
-        Clipboard.SetContent(data);
+        PageMenu.Put(() => Clipboard.SetContent(data));
     }
 
     /// <summary>A file made here, in the downloads folder and list.</summary>

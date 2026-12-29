@@ -193,8 +193,7 @@ public sealed partial class MainWindow
 
     public async Task PasteAndGo(bool inNewTab = false)
     {
-        var data = Clipboard.GetContent();
-        if (!data.Contains(StandardDataFormats.Text) || (await data.GetTextAsync()).Trim() is not { Length: > 0 } text) return;
+        if (PageMenu.Pasted() is not { } data || !data.Contains(StandardDataFormats.Text) || (await data.GetTextAsync()).Trim() is not { Length: > 0 } text) return;
         var url = await Resolve(text);
         if (!inNewTab && Browser.SelectedTab is { } tab) Navigate(tab, url); else Open(url);
     }

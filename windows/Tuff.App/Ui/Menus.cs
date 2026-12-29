@@ -193,7 +193,7 @@ public static class Menus
 
     public static Menu Address(MainWindow window)
     {
-        var canPaste = Windows.ApplicationModel.DataTransfer.Clipboard.GetContent().Contains(Windows.ApplicationModel.DataTransfer.StandardDataFormats.Text);
+        var canPaste = PageMenu.Pasted()?.Contains(Windows.ApplicationModel.DataTransfer.StandardDataFormats.Text) == true;
         var isPage = Addresses.IsWebPage(window.Browser.SelectedTab?.Url);
         return new Menu(window).Command("pasteAndGo", enabled: canPaste).Item("Paste and Go in New Tab", "plus.square.on.square", () => _ = window.PasteAndGo(inNewTab: true), enabled: canPaste).Line()
             .Command("copyLink", enabled: isPage).Command("copyMarkdown", enabled: isPage).Command("openLocation", "Edit Address").Line().Command("bookmark", enabled: isPage);

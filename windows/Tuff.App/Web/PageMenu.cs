@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using Microsoft.Web.WebView2.Core;
 using Tuff.Model;
 using Windows.ApplicationModel.DataTransfer;
@@ -130,6 +131,25 @@ public static class PageMenu
     {
         var data = new DataPackage();
         data.SetText(text);
-        Clipboard.SetContentWithOptions(data, new ClipboardContentOptions { IsAllowedInHistory = !isSecret, IsRoamable = !isSecret });
+        Put(() => Clipboard.SetContentWithOptions(data, new ClipboardContentOptions { IsAllowedInHistory = !isSecret, IsRoamable = !isSecret }), stays: !isSecret);
+    }
+
+    /// <summary>Only one program can have the clipboard at a time, and another may just have it.</summary>
+    /// <param name="stays">Also once Tuff has quit.</param>
+    public static void Put(Action copy, bool stays = true)
+    {
+        for (var tries = 0; ; tries++)
+            try { copy(); break; }
+            catch (COMException) when (tries < 5) { Thread.Sleep(20); }
+            // What comes after a copy says that it worked.
+            catch (COMException) { App.ActiveWindow?.Toast("exclamationmark.triangle", "Couldn’t copy: another app is using the clipboard"); throw; }
+        if (stays) try { Clipboard.Flush(); } catch (Exception e) { Log.Write($"The clipboard: {e.Message}"); }
+    }
+
+    /// <summary>What's there to paste, unless another program has the clipboard.</summary>
+    public static DataPackageView? Pasted()
+    {
+        try { return Clipboard.GetContent(); }
+        catch (Exception e) when (e is COMException or UnauthorizedAccessException) { Log.Write($"The clipboard: {e.Message}"); return null; }
     }
 }
