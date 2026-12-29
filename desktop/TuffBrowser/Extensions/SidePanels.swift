@@ -632,6 +632,19 @@ final class SidePanelHost: NSObject, WKNavigationDelegate, WKUIDelegate {
         Task { @MainActor in completionHandler(await PromptPresenter.present(prompt)) }
     }
 
+    func webView(
+        _ webView: WKWebView, runOpenPanelWith parameters: WKOpenPanelParameters,
+        initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping ([URL]?) -> Void
+    ) {
+        if let files = (webView as? TuffWebView)?.takeFilesToPick(for: frame) { return completionHandler(files) }
+        guard hiddenAt == nil, let window = webView.window else { completionHandler(nil); return }
+        let panel = NSOpenPanel()
+        panel.allowsMultipleSelection = parameters.allowsMultipleSelection
+        panel.canChooseDirectories = parameters.allowsDirectories
+        panel.canChooseFiles = true
+        panel.beginSheetModal(for: window) { completionHandler($0 == .OK ? panel.urls : nil) }
+    }
+
     // Microphone and speech recognition (`webkitSpeechRecognition`). Without these WebKit
     // falls back to a native alert, or refuses. A side panel has no tab to show the site card
     // over, so it asks with a `Prompt` and keeps the answer under the extension's origin, where

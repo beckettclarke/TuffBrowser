@@ -2217,6 +2217,56 @@ final class SidePanelDownloadTests: XCTestCase {
         let panelText = try await host.webView.evaluateJavaScript("document.getElementById('panel')?.textContent") as? String
         XCTAssertEqual(panelText, "sidebar")
     }
+
+    @MainActor
+    func testFileInputInSidePanelRunsOpenPanel() async throws {
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("tuff-sidepanel-upload-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        let sample = tempDir.appendingPathComponent("wallpaper.png")
+        try Data("png-bytes".utf8).write(to: sample)
+
+        let host = SidePanelHost(extensionID: "test-panel", configuration: WKWebViewConfiguration(), url: URL(string: "about:blank")!)
+        defer {
+            host.webView.filesToPick = nil
+            host.tearDown()
+            try? FileManager.default.removeItem(at: tempDir)
+        }
+
+        host.webView.loadHTMLString("""
+            <!doctype html><html><body>
+              <button id='pick' type='button'>Upload</button>
+              <input id='file' type='file' accept='image/*' hidden>
+              <script>
+                window.picked = '';
+                document.getElementById('pick').onclick = () => document.getElementById('file').click();
+                document.getElementById('file').onchange = (e) => {
+                  window.picked = Array.from(e.target.files).map((f) => f.name).join(',');
+                };
+              </script>
+            </body></html>
+        """, baseURL: nil)
+        let loadDeadline = Date().addingTimeInterval(5)
+        while Date() < loadDeadline {
+            let ready = try? await host.webView.evaluateJavaScript("Boolean(document.getElementById('pick'))") as? Bool
+            if ready == true { break }
+            try await Task.sleep(nanoseconds: 25_000_000)
+        }
+
+        let picked = TuffWebView.FilesToPick(files: [sample], frame: nil)
+        host.webView.filesToPick = picked
+        _ = try await host.webView.evaluateJavaScript("document.getElementById('pick').click(); true")
+
+        let pickDeadline = Date().addingTimeInterval(5)
+        var result = ""
+        while Date() < pickDeadline {
+            result = (try? await host.webView.evaluateJavaScript("window.picked") as? String) ?? ""
+            if !result.isEmpty { break }
+            try await Task.sleep(nanoseconds: 25_000_000)
+        }
+
+        XCTAssertTrue(picked.taken, "Expected SidePanelHost to handle runOpenPanelWith for <input type=\"file\">")
+        XCTAssertEqual(result, "wallpaper.png")
+    }
 }
 
 final class ExtensionStartupShimTests: XCTestCase {
