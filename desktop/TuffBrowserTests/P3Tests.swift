@@ -390,6 +390,25 @@ final class P3Tests: XCTestCase {
 
     // MARK: - Sidebar custom menus & multi-tab New Folder
 
+    func testClosingPrefersAVisibleNeighbourOnTheOtherSide() {
+        let saved = AppSettings.shared.tabs.afterClose
+        defer { AppSettings.shared.tabs.afterClose = saved }
+        AppSettings.shared.tabs.afterClose = .below
+        let browser = BrowserState.makeIncognito()
+        defer { browser.tearDownAll() }
+        let above = Tab(url: nil), current = Tab(url: nil), below = Tab(url: nil)
+        for tab in [above, current, below] { tab.browser = browser }
+        below.isHidden = true
+        browser.currentSpace.tabs = [above, current, below]
+        browser.currentSpace.selectedTabID = current.id
+        browser.close(current, force: true)
+        XCTAssertTrue(browser.selectedTab === above)
+        XCTAssertTrue(below.isHidden)
+        browser.close(above, force: true)
+        XCTAssertTrue(browser.selectedTab === below)
+        XCTAssertFalse(below.isHidden)
+    }
+
     func testRangeSelectionSkipsTabsHiddenByAnExtension() {
         let browser = BrowserState.makeIncognito()
         defer { browser.tearDownAll() }

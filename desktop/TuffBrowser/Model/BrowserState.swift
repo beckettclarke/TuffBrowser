@@ -924,7 +924,8 @@ final class BrowserState {
     }
 
     private func neighbour(of tab: Tab, in space: Space) -> Tab? {
-        let spaceTabs = space.tabs + space.allPinned + favorites(in: space)
+        let regular = space.tabs
+        lazy var spaceTabs = regular + space.allPinned + favorites(in: space)
         if let successor = tab.successorTab, successor !== tab, spaceTabs.contains(where: { $0 === successor }) {
             return successor
         }
@@ -933,10 +934,13 @@ final class BrowserState {
             return candidates.filter { !$0.isHidden }.max { $0.lastActive < $1.lastActive }
                 ?? candidates.max { $0.lastActive < $1.lastActive }
         }
-        if let i = space.tabs.firstIndex(where: { $0 === tab }) {
-            let below = space.tabs[(i + 1)...].first { !$0.isHidden } ?? (i + 1 < space.tabs.count ? space.tabs[i + 1] : nil)
-            let above = space.tabs[..<i].last { !$0.isHidden } ?? (i > 0 ? space.tabs[i - 1] : nil)
-            return settings.tabs.afterClose == .above ? (above ?? below) : (below ?? above)
+        if let i = regular.firstIndex(where: { $0 === tab }) {
+            let below = regular[(i + 1)...]
+            let above = regular[..<i]
+            if settings.tabs.afterClose == .above {
+                return above.last { !$0.isHidden } ?? below.first { !$0.isHidden } ?? above.last ?? below.first
+            }
+            return below.first { !$0.isHidden } ?? above.last { !$0.isHidden } ?? below.first ?? above.last
         }
         // A pinned / favourite tab was closed: fall back to the most recently used awake tab.
         return spaceTabs
@@ -1782,6 +1786,7 @@ final class BrowserState {
 
     private func activateSelection(previous: Tab?) {
         if let tab = selectedTab {
+            if tab.isHidden { ExtensionTabs.shared.unhide(tab) }
             tab.wake()
             tab.lastActive = Date()
             if previous !== tab { ext?.didActivate(tab, previous: previous) }
