@@ -1983,20 +1983,22 @@ final class BrowserState {
 
     // Share the drag only. Hovering or cancelling in a different window must leave ownership intact.
     func receiveTabDrop(to section: TabSection, in space: Space, folder: Folder? = nil,
-                        at index: Int? = nil, selectOnDrop: Bool = true) -> Bool {
+                        at index: Int? = nil, selectOnDrop: Bool = true, paneIndex: Int? = nil) -> Bool {
         guard let tab = incomingTab, let source = tab.browser, !isPrivate, !source.isPrivate,
               source.draggingTab === tab, spaces.contains(where: { $0 === space }),
               folder == nil || space.folders.contains(where: { $0 === folder }),
               source.section(of: tab) != nil else { return false }
         let moving = source.multiSelectedTabs(including: tab)
-        finishTabDrop(moving, from: source, to: section, in: space, folder: folder, at: index, selecting: selectOnDrop ? tab : nil)
+        finishTabDrop(moving, from: source, to: section, in: space, folder: folder, at: index,
+                      selecting: selectOnDrop ? tab : nil, paneIndex: paneIndex)
         return true
     }
 
     private func finishTabDrop(_ moving: [Tab], from source: BrowserState, to section: TabSection,
-                               in space: Space, folder: Folder?, at index: Int?, selecting tab: Tab?) {
+                               in space: Space, folder: Folder?, at index: Int?, selecting tab: Tab?, paneIndex: Int?) {
         if waitingForPDFs(moving, from: source, to: space, retry: {
-            self.finishTabDrop(moving, from: source, to: section, in: space, folder: folder, at: index, selecting: tab)
+            self.finishTabDrop(moving, from: source, to: section, in: space, folder: folder, at: index,
+                               selecting: tab, paneIndex: paneIndex)
         }) { return }
         let previous = source.selectedTab
         for (offset, item) in moving.enumerated() {
@@ -2018,7 +2020,9 @@ final class BrowserState {
         source.scheduleSave()
         commandBar = nil
         window?.makeKeyAndOrderFront(nil)
-        if let tab { select(tab) }
+        if let tab {
+            if let paneIndex, canPlace(tab) { place(tab, paneIndex: paneIndex) } else { select(tab) }
+        }
     }
 
     func beginSidebarDrag(tab: Tab) {

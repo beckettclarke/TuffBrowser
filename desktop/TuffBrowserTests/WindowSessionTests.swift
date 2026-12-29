@@ -42,6 +42,13 @@ final class WindowSessionTests: XCTestCase {
         XCTAssertFalse(source.hasClosedTabs)
         XCTAssertTrue(destination.currentSpace.allPinned.first === tab)
         XCTAssertTrue(tab.browser === destination)
+
+        let page = source.newTab(url: nil)
+        let dropped = destination.newTab(url: nil, select: false)
+        destination.beginSidebarDrag(tab: dropped)
+        XCTAssertTrue(source.receiveTabDrop(to: .tabs, in: source.currentSpace, paneIndex: 0))
+        endSidebarDrag(source)
+        XCTAssertEqual(source.visibleSplit?.tabs, [dropped.id, page.id])
     }
 
     func testReopenWindowOnceWithItsOwnSpaces() throws {

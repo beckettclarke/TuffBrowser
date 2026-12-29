@@ -343,10 +343,8 @@ private struct PageDropCatcher: NSViewRepresentable {
             hovered.wrappedValue = nil
             defer { endSidebarDrag(state) }
             if state.incomingTab != nil {
-                let empty = state.selectedTab == nil
-                guard state.receiveTabDrop(to: .tabs, in: state.currentSpace, at: state.currentSpace.tabs.count,
-                                           selectOnDrop: empty) else { return false }
-                if empty { return true }
+                return state.receiveTabDrop(to: .tabs, in: state.currentSpace, at: state.currentSpace.tabItems.count,
+                                            paneIndex: paneIndex(point))
             }
             guard let tab = state.draggingTab, state.canPlace(tab) else { return false }
             state.place(tab, paneIndex: paneIndex(point))
