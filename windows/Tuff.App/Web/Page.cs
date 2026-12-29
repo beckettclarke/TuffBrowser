@@ -694,7 +694,9 @@ public sealed class Page
             var behind = (Views.IsCtrlDown || Keyboard.MiddleClickedJustNow) != App.Settings.Current.Tabs.ForegroundLinks
                 ? !Views.IsShiftDown && !e.WindowFeatures.HasSize && (Views.IsCtrlDown || Keyboard.MiddleClickedJustNow) : false;
             var address = e.Uri is "about:blank" or "" ? null : e.Uri;
-            var page = Window.WebApp is not null ? Window.PeekPopup(address) : Window.Wake(Window.Browser.NewTab(address, select: !behind, opener: Tab), navigate: false);
+            // It gets its web view before it's shown, or that would load the address by itself, and the page that opened it would lose touch with it.
+            var page = Window.WebApp is not null ? Window.PeekPopup(address) : Window.Wake(Window.Browser.NewTab(address, select: false, opener: Tab), navigate: false);
+            if (Window.WebApp is null && !behind) Window.Browser.Select(page.Tab);
             if (await page.Ready is { } core) e.NewWindow = core;
             if (e.Uri is "about:blank" or "") page.Painted();
             e.Handled = true;
