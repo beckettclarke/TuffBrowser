@@ -216,7 +216,7 @@ public sealed partial class SettingsWindow
             await Backups.Stage(backup, _restore, mapping);
             _backup = null;
             backup.Discard();
-            Backups.Relaunch("to restore a backup");
+            await Backups.Relaunch("to restore a backup");
         }
         catch (Exception e)
         {

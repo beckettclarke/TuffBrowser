@@ -198,7 +198,7 @@ public static partial class DebugScript
                 if (missing is not null) Say($"moves {missing.DataNames}: {string.Join(", ", missing.Map.Select(m => $"{m.Key} to {m.Value}"))}");
                 await Backups.Stage(held, chosen, missing);
                 held.Discard();
-                Backups.Relaunch("a debug script restores a backup");
+                await Backups.Relaunch("a debug script restores a backup");
                 break;
             case "media":  // over, out, play, next, previous, dismiss or open: the card in the sidebar.
                 window.TryMedia(rest);

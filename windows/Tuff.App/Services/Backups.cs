@@ -175,7 +175,12 @@ public static class Backups
     }
 
     /// <summary>Quits Tuff, then opens it again, which applies what's staged.</summary>
-    public static void Relaunch(string why)
+    public static async Task Relaunch(string why)
+    {
+        if ((App.ActiveWindow ?? App.Windows.FirstOrDefault()) is { } window && !await window.AskToClose(why, quit: true, ready: StartAgain)) window.Toast("arrow.counterclockwise", "The backup is restored when Tuff next starts");
+    }
+
+    private static bool StartAgain()
     {
         ProcessStartInfo start = new(Environment.ProcessPath!) { UseShellExecute = false };
         start.ArgumentList.Add("--after");
@@ -186,7 +191,7 @@ public static class Backups
         start.Environment["TUFF_DEBUG_LOG"] = Environment.GetEnvironmentVariable("TUFF_DEBUG_LOG") + ".after";
 #endif
         Process.Start(start);
-        App.CloseEverything(why);
+        return true;
     }
 
     // As Tuff starts
