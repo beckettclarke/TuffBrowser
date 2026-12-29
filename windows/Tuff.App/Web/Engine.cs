@@ -37,6 +37,7 @@ public sealed class Engine
         {
             Log.Write($"The browser process left: {e.BrowserProcessExitKind}");
             _environment = null;
+            SessionCookies.Reset();
             if (e.BrowserProcessExitKind == CoreWebView2BrowserProcessExitKind.Failed) Lost?.Invoke();
         };
         Log.Write($"WebView2 {environment.BrowserVersionString}");

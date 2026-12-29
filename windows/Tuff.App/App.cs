@@ -93,6 +93,7 @@ public sealed partial class App : Application, IXamlMetadataProvider
         Core.Restarted += TellCore;
         if (Core.Start()) { Backups.MoveProfiles(); TellCore(); }
         LoadLinks();
+        SessionCookies.Start();
 
         Blocker.Start();
         Extensions.Start();

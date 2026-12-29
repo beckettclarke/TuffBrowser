@@ -561,7 +561,9 @@ public sealed partial class MainWindow : Window
     /// <summary>The window's own close button. `Close()` doesn't come by here, so the commands use `AskToClose`.</summary>
     private void Closing(AppWindow sender, AppWindowClosingEventArgs e)
     {
-        if (_mayClose || Question(App.Windows.Count == 1) is null && !HasUnsaved(false)) return;
+        if (_mayClose) return;
+        // The last one to close takes the browser with it, which has something to be kept first.
+        if (App.Windows.Count > 1 && Question(false) is null && !HasUnsaved(false)) return;
         e.Cancel = true;
         _ = AskToClose("its close button");
     }
@@ -577,6 +579,7 @@ public sealed partial class MainWindow : Window
             if (!await KeepChanges(quit)) return false;
             if (Question(quit || App.Windows.Count == 1, confirms: ready is null) is { } question && (Prompts.Current is not null || !await Prompts.Present(question))) return false;
             if (_isClosed || ready?.Invoke() == false) return false;
+            if (quit || App.Windows.Count == 1) await SessionCookies.Save();
             if (quit) { App.CloseEverything(why); return true; }
             if (_isClosed) return true;
             Log.Write($"Closing a window: {why}");

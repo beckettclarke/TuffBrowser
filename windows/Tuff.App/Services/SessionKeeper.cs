@@ -165,6 +165,7 @@ public static class Housekeeping
         {
             _ = App.Extensions.Refresh();
             _ = Devices.Refresh();
+            _ = SessionCookies.Save();
             var browser = App.MainBrowser;
             List<Tab> untouched = [];
             foreach (var tab in browser.TabsToArchive(now)) if (await Typed(tab) == Page.Typed.Nothing) untouched.Add(tab);

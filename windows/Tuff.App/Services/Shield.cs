@@ -54,6 +54,9 @@ public sealed class Shield
         await Task.WhenAny(Open(core, page.Window), Task.Delay(3000));
     }
 
+    /// <summary>A web view of a profile's that's always there while one of its pages is.</summary>
+    public CoreWebView2? CoreOf(Tuff.Model.Profile profile) => _profiles.GetValueOrDefault(profile.Id.ToString("N") + (profile.IsPrivate ? " private" : ""))?.View?.Core;
+
     public Page? PageOf(string target) => _targets.TryGetValue(target, out var reference) && reference.TryGetTarget(out var page) && page.Core is not null ? page : null;
 
     private Task<bool> Open(CoreWebView2 core, MainWindow window)

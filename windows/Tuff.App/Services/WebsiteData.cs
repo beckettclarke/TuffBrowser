@@ -31,10 +31,14 @@ public static partial class WebsiteData
             try
             {
                 await using var view = await HiddenView.Open(window, environment, Engine.Options(environment, profile));
+                // What it's signed in with may still be waiting for its first page.
+                await SessionCookies.Restore(view.Core, profile);
                 await work(view.Core, profile);
+                await SessionCookies.Keep(view.Core, profile);
             }
             catch (Exception e) { Log.Write($"Website data: {e.Message}"); }
         }
+        await SessionCookies.Save();
     }
 
     public static Task RemoveAll() => Each(core => core.Profile.ClearBrowsingDataAsync(Everything).AsTask());

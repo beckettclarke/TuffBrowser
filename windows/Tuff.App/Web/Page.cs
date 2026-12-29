@@ -69,7 +69,7 @@ public sealed class Page
             if (IsInternal) InternalView.Attach(this, core);
             else await Task.WhenAll(core.AddScriptToExecuteOnDocumentCreatedAsync(PageScripts.Keys).AsTask(), core.AddScriptToExecuteOnDocumentCreatedAsync(PageScripts.Capture).AsTask(), core.AddScriptToExecuteOnDocumentCreatedAsync(PageScripts.Paint).AsTask(), core.AddScriptToExecuteOnDocumentCreatedAsync(PageScripts.Typing).AsTask(),
                 PageSpeech.Prepare(core, Window, changed: SayMicrophone), App.Settings.Current.Mods.MediaPlayer ? core.AddScriptToExecuteOnDocumentCreatedAsync(NowPlaying.Hook).AsTask() : Task.CompletedTask, SetAutoplay());
-            if (!IsInternal) await Task.WhenAll(App.Blocker.Prepare(this), App.Shield.Prepare(this), Window.WebApp is { } app ? core.AddScriptToExecuteOnDocumentCreatedAsync(WebApps.PageScript(app)).AsTask() : App.Extensions.Prepare(this));
+            if (!IsInternal) await Task.WhenAll(SessionCookies.Restore(core, _profile), App.Blocker.Prepare(this), App.Shield.Prepare(this), Window.WebApp is { } app ? core.AddScriptToExecuteOnDocumentCreatedAsync(WebApps.PageScript(app)).AsTask() : App.Extensions.Prepare(this));
             if (_closed) return;
             core.IsMuted = Tab.IsMuted;
             Log.Write($"A web view took {made} ms, and what goes in it {clock.ElapsedMilliseconds - made} ms");
