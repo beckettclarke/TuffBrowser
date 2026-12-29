@@ -2056,7 +2056,8 @@ for (name, sync) in [("mozilla", sync), ("icloud", SyncManager.icloud)] {
             case "hover": PictureInPicturePanel.shared.model.isHovering = true
             case "play": PictureInPicturePanel.shared.togglePlayPause()
             case "skip": PictureInPicturePanel.shared.skip(by: 10)
-            case "rate": PictureInPicturePanel.shared.cyclePlaybackRate()
+            case "speed": (PictureInPicturePanel.shared.model.isHovering, PictureInPicturePanel.shared.model.isChoosingSpeed) = (true, true)
+            case let rate where rate.hasPrefix("rate "): PictureInPicturePanel.shared.setPlaybackRate(Double(rate.dropFirst(5)) ?? 1)
             case "mute": PictureInPicturePanel.shared.toggleMute()
             case "return": PictureInPicturePanel.shared.returnToTab()
             case "close": PictureInPicturePanel.shared.closePictureInPicture()

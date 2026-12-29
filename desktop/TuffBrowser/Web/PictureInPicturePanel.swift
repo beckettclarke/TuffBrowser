@@ -31,7 +31,6 @@ final class PictureInPicturePanel {
     static let screenMargin: CGFloat = 16
     static let snapThreshold: CGFloat = 52
     static let tuckPeekWidth: CGFloat = 28
-    static let playbackRates: [Double] = [1, 1.25, 1.5, 2]
 
     private static let savedFrameKey = "TuffPiPPanelFrame"
 
@@ -289,11 +288,10 @@ final class PictureInPicturePanel {
         runControl(.volume, value: next)
     }
 
-    func cyclePlaybackRate() {
-        let next = Self.nextPlaybackRate(after: model.playbackRate)
-        model.playbackRate = next
-        model.showHUD("\(Self.formatRate(next)) speed")
-        runControl(.rate, value: next)
+    func setPlaybackRate(_ rate: Double) {
+        guard rate != model.playbackRate else { return }
+        model.playbackRate = rate
+        runControl(.rate, value: rate)
     }
 
     /// Close button (`×`): pauses playback and dismisses PiP without pulling the tab to front.
@@ -482,7 +480,8 @@ final class PictureInPicturePanel {
         model.isPlaying = !snapshot.paused
         model.isMuted = snapshot.muted
         model.volume = snapshot.volume
-        model.playbackRate = snapshot.playbackRate
+        // An answer from before the last move of the slider would pull it back.
+        if !model.isHoldingSpeed { model.playbackRate = snapshot.playbackRate }
     }
 
     // MARK: - Panel construction & geometry
@@ -663,13 +662,6 @@ final class PictureInPicturePanel {
         }
         let s = String(format: "%.3g", rate)
         return "\(s)×"
-    }
-
-    static func nextPlaybackRate(after current: Double) -> Double {
-        for rate in playbackRates where rate > current + 0.05 {
-            return rate
-        }
-        return playbackRates[0]
     }
 
     static func clampedFrame(_ frame: CGRect, in visibleFrame: CGRect, margin: CGFloat) -> CGRect {
@@ -865,7 +857,13 @@ final class PictureInPictureModel {
     var duration: Double = 0
     var isLive: Bool = false
     var playbackRate: Double = 1
-    var isHovering: Bool = false
+    var isHovering: Bool = false {
+        // The speed card goes with the other controls.
+        didSet { if !isHovering { isChoosingSpeed = false } }
+    }
+    /// The speed card is open, and its knob is held.
+    var isChoosingSpeed: Bool = false
+    var isHoldingSpeed: Bool = false
     var isScrubbing: Bool = false
     var scrubTime: Double = 0
     var hudText: String?
@@ -890,6 +888,7 @@ final class PictureInPictureModel {
         self.isLive = false
         self.playbackRate = 1
         self.isHovering = false
+        self.isHoldingSpeed = false
         self.isScrubbing = false
         self.scrubTime = 0
         self.hudText = nil
@@ -1174,7 +1173,7 @@ private final class PiPContainerView: NSView {
                 onSkipForward: { [weak controller] in controller?.skip(by: 10) },
                 onSeek: { [weak controller] t in controller?.seek(to: t) },
                 onMute: { [weak controller] in controller?.toggleMute() },
-                onCycleRate: { [weak controller] in controller?.cyclePlaybackRate() },
+                onRate: { [weak controller] rate in controller?.setPlaybackRate(rate) },
                 onReturnToTab: { [weak controller] in controller?.returnToTab() },
                 onClose: { [weak controller] in controller?.closePictureInPicture() },
                 onUntuck: { [weak controller] in controller?.untuck() },
@@ -1286,7 +1285,7 @@ private final class PiPContainerView: NSView {
         idleHideWork = nil
         NSCursor.arrow.set()
         guard controller?.isAnimatingMovement != true,
-              controller?.model.isScrubbing != true else { return }
+              controller?.model.isScrubbing != true, controller?.model.isHoldingSpeed != true else { return }
         withAnimation(.easeOut(duration: 0.2)) {
             controller?.model.isHovering = false
         }
@@ -1493,7 +1492,8 @@ private final class PiPContainerView: NSView {
     private func scheduleIdleHide() {
         idleHideWork?.cancel()
         let work = DispatchWorkItem { [weak self] in
-            guard let self, self.controller?.model.isScrubbing != true, self.activeResizeCorner == nil else { return }
+            guard let self, self.controller?.model.isScrubbing != true,
+                  self.controller?.model.isHoldingSpeed != true, self.activeResizeCorner == nil else { return }
             withAnimation(.easeOut(duration: 0.25)) {
                 self.controller?.model.isHovering = false
             }
@@ -1540,7 +1540,7 @@ private struct PictureInPictureOverlayView: View {
     let onSkipForward: () -> Void
     let onSeek: (Double) -> Void
     let onMute: () -> Void
-    let onCycleRate: () -> Void
+    let onRate: (Double) -> Void
     let onReturnToTab: () -> Void
     let onClose: () -> Void
     let onUntuck: () -> Void
@@ -1552,7 +1552,7 @@ private struct PictureInPictureOverlayView: View {
     @State private var dragStartMouse: CGPoint?
 
     private var controlsVisible: Bool {
-        model.tuckedEdge == nil && (model.isHovering || model.isScrubbing)
+        model.tuckedEdge == nil && (model.isHovering || model.isScrubbing || model.isHoldingSpeed)
     }
 
     var body: some View {
@@ -1588,12 +1588,26 @@ private struct PictureInPictureOverlayView: View {
                     topBar
                     Spacer(minLength: 0)
                     centerControls
+                        .opacity(model.isChoosingSpeed ? 0 : 1)
                     Spacer(minLength: 0)
                     bottomBar
                 }
                 .opacity(controlsVisible ? 1 : 0)
                 .allowsHitTesting(controlsVisible)
                 .animation(.easeOut(duration: 0.18), value: controlsVisible)
+
+                if model.isChoosingSpeed && controlsVisible && !model.isCompact && !model.isLive {
+                    // A click anywhere else closes it.
+                    Color.clear
+                        .contentShape(Rectangle())
+                        .onTapGesture { withAnimation(Motion.quick) { model.isChoosingSpeed = false } }
+                    PiPSpeedCard(rate: model.playbackRate, isHeld: $model.isHoldingSpeed, onRate: onRate)
+                        .frame(maxWidth: 268)
+                        .padding(.horizontal, 10)
+                        .padding(.bottom, 36)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+                        .transition(.opacity.combined(with: .offset(y: 4)))
+                }
 
                 // Transient HUD pill (-10s, +10s, Volume 70%, 1.5×), positioned out of the way of
                 // the center play/pause cluster (above the scrubber on normal sizes, or in the
@@ -1754,7 +1768,9 @@ private struct PictureInPictureOverlayView: View {
             )
 
             if !model.isCompact && !model.isLive {
-                PiPSpeedButton(rate: model.playbackRate, action: onCycleRate)
+                PiPSpeedButton(rate: model.playbackRate, isOpen: model.isChoosingSpeed) {
+                    withAnimation(Motion.quick) { model.isChoosingSpeed = true }
+                }
             }
         }
         .padding(.horizontal, 10)
@@ -1839,6 +1855,7 @@ private struct PiPIconButton: View {
 
 private struct PiPSpeedButton: View {
     let rate: Double
+    let isOpen: Bool
     let action: () -> Void
     @State private var hovering = false
 
@@ -1849,11 +1866,125 @@ private struct PiPSpeedButton: View {
                 .foregroundStyle(.white.opacity(hovering ? 1 : 0.9))
                 .padding(.horizontal, 6)
                 .frame(height: 22)
-                .background(Capsule().fill(.white.opacity(hovering ? 0.18 : 0)))
+                .background(Capsule().fill(.white.opacity(isOpen ? 0.24 : hovering ? 0.18 : 0)))
                 .contentShape(Capsule())
         }
         .buttonStyle(.plain)
         .help("Playback speed")
+        .onHover { hovering = $0 }
+    }
+}
+
+/// Chooses the speed, as the card on the video page does (`VideoPage`).
+private struct PiPSpeedCard: View {
+    let rate: Double
+    @Binding var isHeld: Bool
+    let onRate: (Double) -> Void
+    /// Where the knob is while it's held: with the pointer, though the speed is always a stop's.
+    @State private var heldAt: Double?
+
+    private static let end: CGFloat = 9
+    private static let color = Color(red: 0.149, green: 0.149, blue: 0.165)
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(alignment: .firstTextBaseline) {
+                Text(PictureInPicturePanel.formatRate(rate))
+                    .font(.system(size: 17, weight: .semibold).monospacedDigit())
+                    .foregroundStyle(.white)
+                Spacer(minLength: 0)
+                PiPSpeedLabel(text: "Reset", isOn: false) { onRate(1) }
+                    .opacity(rate == 1 ? 0 : 1)
+                    .disabled(rate == 1)
+            }
+            slider
+                .frame(height: 24)
+                .padding(.top, 3)
+            names
+                .frame(height: 15)
+                .padding(.horizontal, Self.end)
+        }
+        .padding(.horizontal, 13)
+        .padding(.top, 8)
+        .padding(.bottom, 8)
+        .background(RoundedRectangle(cornerRadius: 13, style: .continuous).fill(Self.color))
+        .overlay(RoundedRectangle(cornerRadius: 13, style: .continuous).strokeBorder(.white.opacity(0.14), lineWidth: 0.5))
+        .onDisappear { isHeld = false }
+    }
+
+    private var slider: some View {
+        GeometryReader { geo in
+            let width = max(1, geo.size.width - 2 * Self.end), middle = geo.size.height / 2
+            let place = heldAt ?? PlaybackSpeed.place(of: rate)
+            let x = Self.end + width * place
+
+            ZStack(alignment: .topLeading) {
+                Capsule().fill(.white.opacity(0.16))
+                    .frame(height: 9)
+                    .offset(y: middle - 4.5)
+                ForEach(PlaybackSpeed.stops, id: \.self) { stop in
+                    let size: CGFloat = PlaybackSpeed.labelled.contains(stop) ? 4 : 2
+                    Circle().fill(.white.opacity(0.45))
+                        .frame(width: size, height: size)
+                        .offset(x: Self.end + width * PlaybackSpeed.place(of: stop) - size / 2, y: middle - size / 2)
+                }
+                Capsule().fill(.white)
+                    .frame(width: x, height: 9)
+                    .offset(y: middle - 4.5)
+                Circle().fill(.white)
+                    .frame(width: 18, height: 18)
+                    .background(Circle().fill(Self.color).padding(-3))
+                    .offset(x: x - 9, y: middle - 9)
+            }
+            .animation(heldAt == nil ? .easeOut(duration: 0.16) : .linear(duration: 0.05), value: place)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { value in
+                        let at = min(1, max(0, Double((value.location.x - Self.end) / width)))
+                        isHeld = true
+                        heldAt = at
+                        onRate(PlaybackSpeed.nearest(to: at))
+                    }
+                    .onEnded { _ in
+                        heldAt = nil
+                        isHeld = false
+                    }
+            )
+        }
+        .accessibilityElement()
+        .accessibilityLabel("Playback speed")
+        .accessibilityValue(PictureInPicturePanel.formatRate(rate))
+        .accessibilityAdjustableAction { onRate(PlaybackSpeed.step(from: rate, by: $0 == .increment ? 1 : -1)) }
+    }
+
+    private var names: some View {
+        GeometryReader { geo in
+            ForEach(PlaybackSpeed.labelled, id: \.self) { stop in
+                PiPSpeedLabel(text: PictureInPicturePanel.formatRate(stop), isOn: stop == rate) { onRate(stop) }
+                    .fixedSize()
+                    .position(x: geo.size.width * PlaybackSpeed.place(of: stop), y: geo.size.height / 2)
+            }
+        }
+    }
+}
+
+private struct PiPSpeedLabel: View {
+    let text: String
+    let isOn: Bool
+    let action: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            Text(text)
+                .font(.system(size: 10, weight: isOn ? .semibold : .medium).monospacedDigit())
+                .foregroundStyle(.white.opacity(isOn || hovering ? 1 : 0.66))
+                .padding(.horizontal, 5)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
         .onHover { hovering = $0 }
     }
 }

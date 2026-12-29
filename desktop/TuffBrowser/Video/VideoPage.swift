@@ -75,6 +75,7 @@ enum VideoPage {
       transition: background .12s, transform .12s;
     }
     .icon:hover, .speed:hover { background: rgba(255,255,255,.18); }
+    .speed[aria-expanded=true] { background: rgba(255,255,255,.24); }
     .icon:active, #play:active { transform: scale(.94); }
     .icon[aria-pressed=true] { background: rgba(255,255,255,.24); }
     #middle {
@@ -138,6 +139,38 @@ enum VideoPage {
     #menu button:hover, #menu button:focus-visible { background: rgba(255,255,255,.1); }
     #menu button::before { content: ""; width: 6px; height: 6px; border-radius: 50%; flex: none; }
     #menu button[aria-checked=true]::before { background: var(--mark); }
+
+    #speeds {
+      position: absolute; bottom: 54px; width: 268px; max-width: calc(100% - 28px); padding: 11px 15px 10px; border-radius: 14px;
+      background: #26262a; box-shadow: 0 10px 30px rgba(0,0,0,.45), 0 0 0 .5px rgba(255,255,255,.14); transition: opacity .14s, transform .14s;
+    }
+    #speeds.shut { opacity: 0; transform: translateY(4px); pointer-events: none; visibility: hidden; transition: opacity .14s, transform .14s, visibility 0s .14s; }
+    body.film #speeds { bottom: 12px; }
+    #speeds header { display: flex; align-items: baseline; justify-content: space-between; }
+    #speeds header b { font-size: 20px; font-weight: 600; letter-spacing: -.01em; line-height: 1.4; font-variant-numeric: tabular-nums; }
+    #speeds header button { font-size: 12px; font-weight: 500; color: rgba(255,255,255,.7); transition: opacity .14s; }
+    #speeds header button:hover { color: #fff; }
+    #speeds header button:disabled { opacity: 0; }
+    /* Everything on the slider is placed between the middles of its round ends. */
+    #slide { position: relative; height: 28px; margin-top: 6px; padding: 0 10px; border-radius: 8px; touch-action: none; }
+    #slide i { position: absolute; }
+    #slide .all, #slide .part { left: 0; top: 9px; height: 10px; border-radius: 5px; }
+    #slide .all { right: 0; background: rgba(255,255,255,.16); }
+    #slide .part { width: calc(10px + (100% - 20px) * var(--at)); background: #fff; transition: width .16s ease-out; }
+    #slide .dot { left: calc(10px + (100% - 20px) * var(--dot)); top: 13px; width: 2px; height: 2px; margin-left: -1px; border-radius: 50%; background: rgba(255,255,255,.4); }
+    #slide .dot.named { top: 12px; width: 4px; height: 4px; margin-left: -2px; background: rgba(255,255,255,.5); }
+    #slide .grab {
+      left: calc((100% - 20px) * var(--at)); top: 4px; width: 20px; height: 20px; border-radius: 50%; background: #fff; box-shadow: 0 0 0 3px #26262a;
+      transition: left .16s ease-out;
+    }
+    /* It has the focus once the card is open, which only needs showing to someone using keys. */
+    #slide:focus-visible { outline: none; }
+    #slide.keys:focus-visible .grab { outline: 2px solid var(--mark); outline-offset: 3px; }
+    #slide.held :is(.part, .grab) { transition-duration: .05s; }
+    #names { position: relative; height: 18px; margin: 0 10px; font-size: 11px; font-weight: 500; font-variant-numeric: tabular-nums; }
+    #names button { position: absolute; left: calc(100% * var(--dot)); transform: translateX(-50%); padding: 1px 6px; color: rgba(255,255,255,.62); }
+    #names button:hover, #names button.on { color: #fff; }
+    #names button.on { font-weight: 650; }
 
     body.idle #stage { cursor: none; }
     body.idle .over, body.idle .scrim { opacity: 0; pointer-events: none; }
@@ -251,11 +284,16 @@ enum VideoPage {
             <div id="volume" role="slider" tabindex="0" aria-label="Volume" aria-valuemin="0" aria-valuemax="100"><div class="rail"></div><div class="fill"></div></div>
           </div>
           <button class="icon" id="captions" data-do="captions" aria-pressed="false" title="Captions (C)" aria-label="Captions" hidden>\(stroke("<rect x=\"2.500\" y=\"5\" width=\"19\" height=\"14\" rx=\"3\"/><path d=\"M10.500 10.500a2 2 0 1 0 0 3M17 10.500a2 2 0 1 0 0 3\"/>"))</button>
-          <button class="speed" data-do="rate" title="Playback speed" aria-label="Playback speed">1×</button>
+          <button class="speed" data-do="rate" title="Playback speed" aria-label="Playback speed" aria-expanded="false">1×</button>
         </div>
       </div>
       <div id="edge"></div>
       <div id="menu" role="menu" hidden></div>
+      <div id="speeds" class="shut" role="group" aria-label="Playback speed">
+        <header><b></b><button id="normal" disabled>Reset</button></header>
+        <div id="slide" role="slider" tabindex="0" aria-label="Playback speed" aria-valuemin="\(PlaybackSpeed.stops[0])" aria-valuemax="\(PlaybackSpeed.stops[PlaybackSpeed.stops.count - 1])"><i class="all"></i><i class="part"></i><i class="grab"></i></div>
+        <div id="names"></div>
+      </div>
       <div id="hud" role="status"></div>
     </main>
     <section id="panel" aria-label="Filmstrip" inert>
@@ -271,7 +309,7 @@ enum VideoPage {
           <button class="icon" data-do="play" title="Play or pause (Space)" aria-label="Play or pause">\(playing(20))</button>
           <button class="icon" data-do="next" title="Next frame (.)" aria-label="Next frame">\(stroke("<path d=\"M8.500 5.500 15 12l-6.500 6.500M18.500 6v12\"/>"))</button>
           <button class="icon wide" data-do="mute" title="Mute (M)" aria-label="Mute">\(sound)</button>
-          <button class="speed wide" data-do="rate" title="Playback speed" aria-label="Playback speed">1×</button>
+          <button class="speed wide" data-do="rate" title="Playback speed" aria-label="Playback speed" aria-expanded="false">1×</button>
         </div>
         <div class="time" id="now"></div>
         <div id="acts">
@@ -285,10 +323,11 @@ enum VideoPage {
     private static let script = #"""
 
     (() => {
-      const el = (id) => document.getElementById(id), body = document.body, video = el('video');
+      const el = (id) => document.getElementById(id), body = document.body, video = el('video'), speeds = el('speeds');
       const app = (type, more) => window.webkit.messageHandlers.tuffVideo.postMessage({ token: setup.token, type, ...more });
       const clamp = (v, low, high) => Math.min(high, Math.max(low, v));
-      const rates = [1, 1.25, 1.5, 2];
+      // Each speed and its place on the slider.
+      const stops = \#(PlaybackSpeed.stops.map { [$0, PlaybackSpeed.place(of: $0)] }), named = \#(PlaybackSpeed.labelled);
       let info = {}, fps = 0, range = [0, 0], tracks = [], shownTrack = -1, holding = false, drawn = '';
 
       const length = () => isFinite(video.duration) && video.duration > 0 ? video.duration : info.duration || 0;
@@ -349,7 +388,7 @@ enum VideoPage {
         clearTimeout(idleTimer);
         if (!video.paused) idleTimer = setTimeout(rest, 2200);
       };
-      const rest = () => { if (!video.paused && !holding && el('menu').hidden && !body.classList.contains('away')) body.classList.add('idle'); };
+      const rest = () => { if (!video.paused && !holding && el('menu').hidden && speeds.classList.contains('shut') && !body.classList.contains('away')) body.classList.add('idle'); };
 
       // ——— Playing ———
       const play = () => video.play().catch(() => wake());
@@ -462,6 +501,7 @@ enum VideoPage {
         el('film').setAttribute('aria-pressed', on);
         drawn = '';
         place();
+        closeSpeeds();
         if (on) { closeMenu(); showRange(); drawStrip(); } else stripRun++;
         wake();
       };
@@ -494,6 +534,60 @@ enum VideoPage {
         el('captions').hidden = !tracks.length && sounds().length < 2;
       };
       const closeMenu = () => { el('menu').hidden = true; };
+
+      // ——— Speed ———
+      const slide = el('slide'), speedText = (r) => +r.toFixed(2) + '×';
+      const placeOf = (rate) => {
+        const last = named.length - 1, i = clamp(named.findIndex((r) => rate <= r) - 1, 0, last - 1);
+        return rate >= named[last] ? 1 : clamp((i + (rate - named[i]) / (named[i + 1] - named[i])) / last, 0, 1);
+      };
+      const setSpeed = (rate) => { video.playbackRate = video.defaultPlaybackRate = rate; };
+      const stepSpeed = (by) => {
+        const now = video.playbackRate, all = stops.map((s) => s[0]);
+        setSpeed(by > 0 ? all.find((r) => r > now + .01) || all[all.length - 1] : all.findLast((r) => r < now - .01) || all[0]);
+      };
+      const showSpeed = () => {
+        const rate = video.playbackRate, text = speedText(rate);
+        document.querySelectorAll('.speed').forEach((b) => { b.textContent = text; });
+        speeds.querySelector('b').textContent = text;
+        el('normal').disabled = rate === 1;
+        for (const b of el('names').children) b.classList.toggle('on', +b.dataset.rate === rate);
+        slide.setAttribute('aria-valuenow', rate);
+        slide.setAttribute('aria-valuetext', text);
+        // While it's held, the knob is where the finger is.
+        if (!slide.classList.contains('held')) slide.style.setProperty('--at', placeOf(rate));
+      };
+      const closeSpeeds = () => {
+        if (speeds.contains(document.activeElement)) document.activeElement.blur();
+        speeds.classList.add('shut');
+        document.querySelectorAll('.speed').forEach((b) => b.setAttribute('aria-expanded', false));
+        wake();
+      };
+      const openSpeeds = () => {
+        closeMenu();
+        // Over the button that was used: there is one under the picture and one beside the filmstrip.
+        const button = [...document.querySelectorAll('.speed')].find((b) => b.getClientRects().length && !b.closest('[inert]') && !!b.closest('#panel') === body.classList.contains('film'));
+        if (!button) return;
+        const stage = el('stage').clientWidth, r = button.getBoundingClientRect(), wide = speeds.offsetWidth;
+        speeds.style.left = clamp(r.left + r.width / 2 - wide / 2, 14, Math.max(14, stage - wide - 14)) + 'px';
+        speeds.classList.remove('shut');
+        button.setAttribute('aria-expanded', true);
+        slide.focus({ preventScroll: true });
+      };
+      for (const [rate, place] of stops) {
+        const dot = document.createElement('i'), name = named.includes(rate);
+        dot.className = name ? 'dot named' : 'dot';
+        dot.style.setProperty('--dot', place);
+        slide.insertBefore(dot, slide.querySelector('.part'));
+        if (!name) continue;
+        const b = document.createElement('button');
+        b.textContent = speedText(rate); b.dataset.rate = rate; b.tabIndex = -1;
+        b.style.setProperty('--dot', place);
+        b.onclick = () => setSpeed(rate);
+        el('names').append(b);
+      }
+      el('normal').onclick = () => { setSpeed(1); slide.focus({ preventScroll: true }); };
+      showSpeed();
       const captions = () => {
         if (!el('menu').hidden) return closeMenu();
         if (tracks.length === 1 && sounds().length < 2) return showTrack(shownTrack === 0 ? -1 : 0);
@@ -526,7 +620,7 @@ enum VideoPage {
         previous: () => step(-1), next: () => step(1),
         mute: () => { if (video.muted && video.volume === 0) video.volume = .5; video.muted = !video.muted; say(video.muted ? 'Muted' : 'Sound on'); },
         captions, film: () => film(!body.classList.contains('film')),
-        rate: () => { video.playbackRate = video.defaultPlaybackRate = rates[(rates.indexOf(video.playbackRate) + 1) % rates.length]; },
+        rate: () => speeds.classList.contains('shut') ? openSpeeds() : closeSpeeds(),
         pip: async () => {
           try { if (inPiP()) await document.exitPictureInPicture(); else await video.requestPictureInPicture(); } catch { say('Picture in picture isn’t available'); }
         },
@@ -557,11 +651,15 @@ enum VideoPage {
           if (!button.disabled) actions[button.dataset.do]();
           // Space should go on playing and pausing after a click elsewhere.
           if (e.detail) button.blur();
-        } else if (!el('menu').hidden) closeMenu();
+          if (button.dataset.do !== 'rate' && !speeds.classList.contains('shut')) closeSpeeds();
+        } else if (e.target.closest('#speeds')) {
+          // Its own buttons have done what they do.
+        } else if (!speeds.classList.contains('shut')) closeSpeeds();
+        else if (!el('menu').hidden) closeMenu();
         else if (e.target.closest('#stage') && !e.target.closest('#scrub, #volume, .notice') && !body.classList.contains('broken')) actions.play();
         wake();
       });
-      el('stage').addEventListener('dblclick', (e) => { if (!e.target.closest('button, #scrub, #volume, #menu, .notice')) actions.full(); });
+      el('stage').addEventListener('dblclick', (e) => { if (!e.target.closest('button, #scrub, #volume, #menu, #speeds, .notice')) actions.full(); });
 
       const drag = (target, move, box = target) => {
         const at = (e) => { const r = box.getBoundingClientRect(); return clamp((e.clientX - r.left) / r.width, 0, 1); };
@@ -592,22 +690,34 @@ enum VideoPage {
       drag(el('start'), (x) => setEnd(0, x * length()), el('strip'));
       drag(el('end'), (x) => setEnd(1, x * length()), el('strip'));
       drag(el('volume'), setVolume);
+      drag(slide, () => {});
+      const slideTo = (e) => {
+        const r = slide.getBoundingClientRect(), at = clamp((e.clientX - r.left - 10) / (r.width - 20), 0, 1);
+        slide.style.setProperty('--at', at);
+        setSpeed(stops.reduce((a, b) => Math.abs(b[1] - at) < Math.abs(a[1] - at) ? b : a)[0]);
+      };
+      slide.addEventListener('pointerdown', (e) => { if (!e.button) { slide.focus({ preventScroll: true }); slideTo(e); } });
+      slide.addEventListener('pointermove', (e) => { if (slide.classList.contains('held')) slideTo(e); });
+      slide.addEventListener('lostpointercapture', () => { slide.classList.remove('held'); showSpeed(); });
 
       addEventListener('pointermove', wake);
+      addEventListener('pointerdown', () => slide.classList.remove('keys'), true);
       document.documentElement.addEventListener('pointerleave', () => { if (!holding) rest(); });
       addEventListener('focusin', wake);
       addEventListener('keydown', (e) => {
         if (e.metaKey || e.ctrlKey || e.altKey || body.classList.contains('broken')) return;
+        slide.classList.add('keys');
         const on = document.activeElement, by = e.key === 'ArrowLeft' ? -1 : e.key === 'ArrowRight' ? 1 : 0;
         const filming = body.classList.contains('film');
         if (e.key === ' ' && on.closest('button')) return;
         if (by && (on === el('start') || on === el('end'))) {
           const which = on === el('start') ? 0 : 1;
           setEnd(which, range[which] + by * (e.shiftKey ? 1 : 1 / (fps || 30)));
-        } else if (by && on === el('volume')) setVolume(video.volume + by * .1);
+        } else if (on === slide && (by || e.key === 'ArrowUp' || e.key === 'ArrowDown')) stepSpeed(by || (e.key === 'ArrowUp' ? 1 : -1));
+        else if (by && on === el('volume')) setVolume(video.volume + by * .1);
         else if (by) actions[by < 0 ? 'back' : 'forward']();
         else if (e.key === 'ArrowUp' || e.key === 'ArrowDown') { setVolume(video.volume + (e.key === 'ArrowUp' ? .1 : -.1)); say(`Volume ${Math.round(video.volume * 100)}%`); }
-        else if (e.key === 'Escape') { if (!el('menu').hidden) closeMenu(); else if (filming) film(false); else return; }
+        else if (e.key === 'Escape') { if (!el('menu').hidden) closeMenu(); else if (!speeds.classList.contains('shut')) closeSpeeds(); else if (filming) film(false); else return; }
         else {
           const key = e.key.toLowerCase();
           if (filming && (key === 'i' || key === 'o')) setEnd(key === 'i' ? 0 : 1, video.currentTime);
@@ -637,7 +747,7 @@ enum VideoPage {
         document.querySelector('#volume .fill').style.width = v * 100 + '%';
         el('volume').setAttribute('aria-valuenow', Math.round(v * 100));
       });
-      on('ratechange', () => document.querySelectorAll('.speed').forEach((b) => { b.textContent = +video.playbackRate.toFixed(2) + '×'; }));
+      on('ratechange', showSpeed);
       // A stream says how big its picture is after the rest (`resize`).
       on('loadedmetadata durationchange resize', () => {
         const live = !length() && video.duration === Infinity;
