@@ -145,4 +145,21 @@ public class HistoryTests : IDisposable
         Assert.All(again.AllTabs, t => { Assert.Equal(t.HomeUrl, t.Url); Assert.Empty(t.History.Pages); Assert.Equal("", t.Title); });
         Assert.Equal(folded.Id, Assert.Single(again.CurrentSpace.AllFolders).AllTabs.Single().Id);
     }
+
+    [Fact]
+    public void AStartThatNeverEndedCountsUntilOneDoes()
+    {
+        List<(bool, bool)> seen = [];
+        for (var i = 0; i < 5; i++)
+        {
+            var start = new StartupRecovery(_folder);
+            start.Begin();
+            seen.Add((start.ShouldRecover, start.BypassesSession));
+        }
+        Assert.Equal([(false, false), (false, false), (true, false), (true, true), (true, true)], seen);
+        new StartupRecovery(_folder).Finish();
+        var last = new StartupRecovery(_folder);
+        last.Begin();
+        Assert.Equal(0, last.Interruptions);
+    }
 }

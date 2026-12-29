@@ -48,6 +48,9 @@ public sealed partial class App : Application, IXamlMetadataProvider
 
     private static DispatcherQueue s_queue = null!;
     private static SessionKeeper s_session = null!;
+    private static readonly StartupRecovery s_startup = new(Paths.Data);
+    /// <summary>The last starts didn't end well, so extensions and sync wait for one that does.</summary>
+    public static bool IsPaused => s_session?.IsPaused == true;
 
     public static void OnUi(Action action) => s_queue.TryEnqueue(() => Do(action));
     /// <summary>After everything that's waiting to be drawn.</summary>
@@ -77,6 +80,9 @@ public sealed partial class App : Application, IXamlMetadataProvider
     private void Launch()
     {
         Log.Write($"Tuff {typeof(App).Assembly.GetName().Version?.ToString(3)} on Windows {Environment.OSVersion.Version}");
+        var app = WebApps.Asked(Program.Opened);
+        if (app is null) s_startup.Begin();
+        if (s_startup.ShouldRecover) Log.Write($"The last {s_startup.Interruptions} starts didn’t end well");
         s_queue = DispatcherQueue.GetForCurrentThread();
         Resources.MergedDictionaries.Add(new XamlControlsResources());
         // Web views fill themselves with this until a page draws, which has to let what's behind the window through (`PageCard.Wait`).
@@ -105,25 +111,26 @@ public sealed partial class App : Application, IXamlMetadataProvider
         Torrents.Start();
         MainBrowser = new Browser(() => Settings.Current);
         s_session = new SessionKeeper(MainBrowser);
-        s_session.Restore();
+        s_session.Restore(app is null ? s_startup : null);
         Settings.Changed += SettingsChanged;
         Sites.Changed += () => { foreach (var page in Pages) page.FollowSettings(); };
         Keyboard.Start();
-        var app = WebApps.Asked(Program.Opened);
         MainWindow window;
         if (app is var (asked, page)) window = WebApps.Open(asked, page);
         else
         {
             window = new MainWindow(MainBrowser);
             window.Activate();
-            if (s_session.Others.Count > 0) OpenOthers(window);
+            if (s_session.Others.Count > 0 && s_session.Recovery is null) OpenOthers(window);
         }
         var isGreeting = app is null && Setup.Greet(window, s_session.IsFresh);
         if (app is null && !CommandLine.Run(window, Program.Opened, LinkRoutes.Sender()) && !isGreeting && MainBrowser.AllTabs.All(t => t.IsBlank)) window.Run("newTab");
         Housekeeping.Start();
         DefaultBrowser.Refresh();
         Updates.Start();
-        AutomaticBackups.Start();
+        if (!IsPaused) AutomaticBackups.Start();
+        if (s_session.Recovery is { } why) TellRecovery(window, why);
+        FinishStarting();
         WebApps.Refresh();
         Backups.Finish(window);
         UsageStats.Start();
@@ -131,6 +138,19 @@ public sealed partial class App : Application, IXamlMetadataProvider
 #if DEBUG
         DebugScript.Start(window);
 #endif
+    }
+
+    /// <summary>Half a minute in, whatever is going to stop Tuff as it starts has had its chance.</summary>
+    private static async void FinishStarting() { await Task.Delay(30_000); if (!s_isQuitting) s_startup.Finish(); }
+
+    private static async void TellRecovery(MainWindow window, string why)
+    {
+        var result = await window.Prompts.Ask(new Prompt
+        {
+            Symbol = "arrow.counterclockwise", SymbolColor = Theme.Orange, Title = "Recovery Mode", Message = why + (IsPaused ? " Extensions and sync are paused until you restart Tuff." : ""),
+            Note = IsPaused ? "You can review extensions in Settings or restore a backup." : null, Confirm = "Continue", Cancel = null, Alternate = "Backup & Restore",
+        });
+        if (result.Alternate) SettingsWindow.Open("backup");
     }
 
     /// <param name="isEmpty">Something is about to open in it.</param>
@@ -225,7 +245,8 @@ public sealed partial class App : Application, IXamlMetadataProvider
     {
         Log.Write("Quitting: the last window closed");
         s_isQuitting = true;
-        s_session.Save();
+        s_startup.Finish();
+        s_session.Quitting();
         Downloads.Quitting();
         if (Settings.Current.Privacy.ClearHistoryOnQuit) { Core.Tell("history.clear", new() { ["now"] = true }); Downloads.Forget(); }
         Core.Tell("host.save");
@@ -256,7 +277,7 @@ public sealed partial class App : Application, IXamlMetadataProvider
     {
         Core.Tell("host.settings", new() { ["savesHistory"] = Settings.Current.Privacy.SaveHistory });
         Core.Tell("search.prepare");
-        if (MainBrowser is not null) s_session.TellSync();
+        s_session?.TellSync();
     }
 
     private static void CoreSays(string name, JsonObject data)

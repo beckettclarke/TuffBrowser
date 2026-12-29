@@ -24,7 +24,7 @@ public sealed partial class Extensions
     /// <summary>Whether it's on in a profile now. One linked to a space is while a window shows that.</summary>
     private static bool Runs(ExtensionRecord record, string profile)
     {
-        if (!record.Enabled) return false;
+        if (!record.Enabled || App.IsPaused) return false;
         if (profile.EndsWith(" private", StringComparison.Ordinal)) return record.AllowIncognito == true;
         var links = Links(record);
         return links.Count == 0 || links.Any(l => l.ToString("N") == profile) || App.Windows.Any(w => !w.Browser.IsPrivate && ExtensionHost.ProfileName(w.Browser) == profile && links.Contains(w.Browser.CurrentSpace.Id));

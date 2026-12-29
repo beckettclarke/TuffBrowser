@@ -9,6 +9,8 @@ public sealed class SessionKeeper
 {
     private readonly Browser _browser;
     private readonly string _file = Path.Combine(Paths.Data, "session.json");
+    /// <summary>The session as it was when it last read fine, for when that file is damaged.</summary>
+    private readonly string _copy = Path.Combine(Paths.Data, "session-backup.json");
     private readonly DispatcherTimer _wait = new() { Interval = TimeSpan.FromSeconds(1) };
     private int _applied;
     private string _toldSync = "";
@@ -67,16 +69,40 @@ public sealed class SessionKeeper
     public void Forget(Guid profile, Guid? spacesTo)
     {
         for (var i = _closed.Count - 1; i >= 0; i--) if (_closed[i].Without(profile, spacesTo) is { } left) _closed[i] = left; else _closed.RemoveAt(i);
-        Changed();
+        // The copy from when Tuff started still has it all.
+        Save();
+        Copy();
+    }
+
+    private void Copy()
+    {
+        try { if (File.Exists(_file)) File.Copy(_file, _copy, overwrite: true); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { Log.Write($"The session’s copy: {e.Message}"); }
     }
 
     /// <summary>Nothing was kept from before.</summary>
     public bool IsFresh { get; private set; }
 
-    public void Restore()
+    /// <summary>Why no tab was opened by itself, for the user.</summary>
+    public string? Recovery { get; private set; }
+    /// <summary>The last starts didn't end well. Extensions and sync wait for one that does.</summary>
+    public bool IsPaused { get; private set; }
+
+    public void Restore(StartupRecovery? startup = null)
     {
         IsFresh = !File.Exists(_file);
-        if (JsonFile.Load(_file, ModelJson.Default.SessionSnapshot) is { } saved)
+        IsPaused = startup?.ShouldRecover == true;
+        if (startup?.BypassesSession == true)
+        {
+            Recovery = "Tuff couldn’t start with your session. Changes to tabs and spaces in this temporary window won’t be saved.";
+            _browser.EnsureSpace();
+            return;
+        }
+        if (IsPaused) Recovery = "Tuff paused startup after an interrupted launch or restore. Select a tab to load it.";
+        var saved = JsonFile.Load(_file, ModelJson.Default.SessionSnapshot);
+        if (saved is { Spaces.Count: > 0 }) { if (!IsPaused) Copy(); }
+        else if (!IsFresh && JsonFile.Load(_copy, ModelJson.Default.SessionSnapshot) is { Spaces.Count: > 0 } copy) (saved, Recovery) = (copy, "Tuff recovered an earlier copy of your session. Select a tab to load it.");
+        if (saved is not null)
         {
             // A backup brings its open tabs with it, whatever the setting says.
             if (App.Settings.Current.General.RestoreSession || Backups.HasRestored(BackupItem.Tabs)) Others = saved.Windows ?? []; else saved = saved.WithoutOpenTabs();
@@ -84,6 +110,7 @@ public sealed class SessionKeeper
             _closed.AddRange(saved.ClosedWindows ?? []);
         }
         _browser.EnsureSpace();
+        if (Recovery is not null) foreach (var space in _browser.Spaces) space.SelectedId = null;
         _restored = true;
         TellSync();
     }
@@ -106,9 +133,16 @@ public sealed class SessionKeeper
         TellSync();
     }
 
+    public void Quitting()
+    {
+        Save();
+        // Nor may the copy say where the user has been.
+        if (App.Settings.Current.Privacy.ClearHistoryOnQuit) Copy();
+    }
+
     public void TellSync()
     {
-        if (!_restored) return;
+        if (!_restored || IsPaused) return;
         var sidebar = SyncBridge.Describe(_browser, _applied);
         var text = sidebar.ToJsonString();
         sidebar["changed"] = text != _toldSync;
@@ -118,6 +152,7 @@ public sealed class SessionKeeper
 
     public void Apply(JsonObject plan)
     {
+        if (!_restored || IsPaused) return;
         _applied = SyncBridge.Apply(_browser, plan);
         Save();
     }
