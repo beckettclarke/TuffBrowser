@@ -614,8 +614,14 @@ final class TaskManagerModel: @unchecked Sendable {
     func unloadAllBackgroundTabs() {
         let states = AppDelegate.shared?.allBrowserStates ?? [BrowserState.shared]
         for browser in states {
-            for tab in browser.allTabs where tab.isAwake && !browser.isOnScreen(tab) && !tab.isBusy && tab.pdf?.hasUnsavedChanges != true {
-                tab.sleep()
+            for tab in browser.allTabs where tab.isAwake && !browser.isOnScreen(tab) && !tab.isBusy {
+                // WebKit's saved page state loses text typed into forms.
+                tab.checkUnsavedInput { [weak browser, weak tab, weak view = tab.webView] unsaved in
+                    guard unsaved == .none, let browser, let tab, let view, tab.webView === view,
+                          tab.browser === browser, !browser.isOnScreen(tab), !tab.isBusy,
+                          tab.pdf?.hasUnsavedChanges != true else { return }
+                    tab.sleep()
+                }
             }
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in self?.refresh() }
@@ -735,7 +741,7 @@ private struct TaskManagerView: View {
                 Label("Unload Background Tabs", systemImage: "moon.zzz")
             }
             .buttonStyle(TuffButtonStyle())
-            .help("Put every tab you can't see to sleep. They reload when you open them.")
+            .help("Unload idle background tabs without unsaved input. They reload when you open them.")
 
             Spacer(minLength: 8)
 
