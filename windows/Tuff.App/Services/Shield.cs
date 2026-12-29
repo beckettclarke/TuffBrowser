@@ -31,6 +31,7 @@ public sealed class Shield
     private readonly Dictionary<string, Profile> _profiles = [];
     private readonly Dictionary<string, WeakReference<Page>> _targets = [];
     private int _last;
+    private DateTime _reopened;
 
     public Shield() => App.Settings.Changed += () => { foreach (var profile in _profiles.Values.ToList()) _ = SetRules(profile); };
 
@@ -45,6 +46,7 @@ public sealed class Shield
             if (page.Target is null && JsonNode.Parse(await page.Devtools("Target.getTargetInfo") ?? "null")?["targetInfo"]?["targetId"]?.GetValue<string>() is { } target)
             {
                 page.Target = target;
+                foreach (var gone in _targets.Where(t => !t.Value.TryGetTarget(out var old) || old.Tab.Page != old).Select(t => t.Key).ToList()) _targets.Remove(gone);
                 _targets[target] = new(page);
             }
         }
@@ -81,7 +83,20 @@ public sealed class Shield
             (options.ProfileName, options.IsInPrivateModeEnabled) = (core.Profile.ProfileName, core.Profile.IsInPrivateModeEnabled);
             var view = profile.View = await HiddenView.Open(profile.Window, core.Environment, options);
             view.Core.WebMessageReceived += (_, e) => Heard(profile, e.WebMessageAsJson);
-            view.Core.ProcessFailed += (_, _) => App.OnUi(() => Lost(name));
+            view.Core.ProcessFailed += (sender, e) =>
+            {
+                if (e.ProcessFailedKind is not (CoreWebView2ProcessFailedKind.RenderProcessExited or CoreWebView2ProcessFailedKind.BrowserProcessExited)) return;
+                Log.Write($"Shield: its page went in {name}: {e.ProcessFailedKind}");
+                App.OnUi(() =>
+                {
+                    if (_profiles.GetValueOrDefault(name) != profile) return;
+                    Lost(name);
+                    // The pages that are open still need it, unless it keeps going.
+                    if (e.ProcessFailedKind != CoreWebView2ProcessFailedKind.RenderProcessExited || DateTime.UtcNow - _reopened < TimeSpan.FromMinutes(1)) return;
+                    _reopened = DateTime.UtcNow;
+                    if (App.Pages.FirstOrDefault(p => p.Core is { } core && !p.Tab.HasCrashed && Name(core) == name) is { } page) _ = Prepare(page);
+                });
+            };
             if (!await view.Go($"chrome-extension://{Id}/app.html")) { Log.Write($"Shield: its page didn’t open in {name}"); return false; }
             await SetRules(profile);
             Log.Write($"Shield: on in {name}");
