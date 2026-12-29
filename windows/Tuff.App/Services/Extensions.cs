@@ -196,6 +196,16 @@ public sealed partial class Extensions
         finally { _one.Release(); _adding.Remove(id); }
     }
 
+    /// <summary>Closing the window it's asked in is a no: nobody would ever answer.</summary>
+    private static async Task<bool> Agreed(MainWindow window, Prompt prompt)
+    {
+        var closed = new TaskCompletionSource<bool>();
+        void Closed(object sender, Microsoft.UI.Xaml.WindowEventArgs e) => closed.TrySetResult(false);
+        window.Closed += Closed;
+        try { return await await Task.WhenAny(window.Prompts.Present(prompt), closed.Task); }
+        finally { window.Closed -= Closed; }
+    }
+
     /// <summary>The ones from a Mac's backup that aren't here, from their stores.</summary>
     public async Task AddAgain(IEnumerable<ExtensionRecord> wanted, MainWindow window)
     {
@@ -281,7 +291,7 @@ public sealed partial class Extensions
             var permissions = manifest.Permissions();
             if (record is null || permissions.Any(p => record.Granted?.Contains(p.Text) != true))
             {
-                if (!await window.Prompts.Present(new Prompt
+                if (!await Agreed(window, new Prompt
                 {
                     Symbol = "puzzlepiece.extension", Title = $"Add “{manifest.Name}” to Tuff?", Items = [.. permissions], Confirm = "Add Extension",
                     Message = permissions.Count == 0 ? "It doesn’t ask for any special access." : "It will be able to:", Note = ExtensionConversion.Blocks(manifest) ? "It’s made to hold up what pages load, which it can’t do in Tuff. Some of it may not work." : source == ExtensionSource.Unpacked ? "It isn’t from a store, so nobody has checked it." : null,
