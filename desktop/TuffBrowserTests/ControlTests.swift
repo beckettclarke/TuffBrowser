@@ -110,6 +110,46 @@ final class ControlTests: XCTestCase {
         XCTAssertFalse(BackupItem.allCases.flatMap(\.paths).contains { "\($0)".contains("control.json") || "\($0)".contains("Test Copy") })
     }
 
+    // MARK: The command in the terminal's folders
+
+    func testTheCommandInstallsItselfButTakesNothingOver() throws {
+        let fm = FileManager.default
+        let old = (ControlTool.tool, ControlTool.folders, ControlTool.ownFolder, ControlTool.isWanted)
+        defer { (ControlTool.tool, ControlTool.folders, ControlTool.ownFolder, ControlTool.isWanted) = old }
+        func app(_ name: String) throws -> URL {
+            let helpers = folder.appendingPathComponent("\(name).app/Contents/Helpers", isDirectory: true)
+            try fm.createDirectory(at: helpers, withIntermediateDirectories: true)
+            try Data("tool".utf8).write(to: helpers.appendingPathComponent("tuff"))
+            return helpers.appendingPathComponent("tuff")
+        }
+        let own = folder.appendingPathComponent("home/bin").path, link = own + "/tuff"
+        ControlTool.tool = try app("Tuff")
+        ControlTool.ownFolder = own
+        ControlTool.folders = [folder.appendingPathComponent("missing").path, own]
+        ControlTool.isWanted = false
+        ControlTool.installIfWanted()
+        XCTAssertNil(ControlTool.link, "The user turned it off")
+        ControlTool.isWanted = true
+        ControlTool.installIfWanted()
+        XCTAssertEqual(ControlTool.link, link, "The folder is made if there is none")
+        XCTAssertNil(ControlTool.remove())
+        XCTAssertFalse(fm.fileExists(atPath: link))
+
+        let other = try app("Other Tuff")
+        try fm.createSymbolicLink(atPath: link, withDestinationPath: other.path)
+        ControlTool.installIfWanted()
+        XCTAssertNil(ControlTool.link, "Another Tuff's command that works stays")
+        try fm.removeItem(at: other)
+        ControlTool.installIfWanted()
+        XCTAssertEqual(ControlTool.link, link, "One whose Tuff is gone doesn't")
+
+        try fm.removeItem(atPath: link)
+        try Data("mine".utf8).write(to: URL(fileURLWithPath: link))
+        ControlTool.installIfWanted()
+        XCTAssertNotNil(ControlTool.install())
+        XCTAssertEqual(try String(contentsOfFile: link, encoding: .utf8), "mine", "Never another program of that name")
+    }
+
     // MARK: The way there
 
     func testALineGoesThereAndBack() throws {

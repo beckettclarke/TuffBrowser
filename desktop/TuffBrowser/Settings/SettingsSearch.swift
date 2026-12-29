@@ -356,6 +356,7 @@ enum SettingsSearch {
         // Advanced
         .row("Web Inspector", .advanced, in: "Developer", "developer tools devtools inspect element console"),
         .row("Let new programs ask", .advanced, in: "Other programs", "tuff command permission card popup allow agent"),
+        .row("The tuff command", .advanced, in: "Other programs", "terminal cli install path shell"),
         .row("Let programs control Tuff", .advanced, in: "Other programs", "tuff command terminal cli automation agent ai access script test copy remote control"),
         .row("Identify as", .advanced, in: "User agent", named: "User agent", "safari chrome firefox browser identify custom"),
         .row("Back up or move your settings", .advanced, in: "Backup & reset", named: "Export or import settings",

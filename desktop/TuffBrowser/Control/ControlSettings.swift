@@ -16,10 +16,9 @@ struct ControlSettings: View {
             }
             SwitchRow(title: "Let new programs ask", detail: "A card comes up when one that isn’t let in uses the tuff command. When this is off, it’s turned away.",
                       isOn: Binding(get: { programs.asks }, set: { programs.setAsks($0) }))
+            SwitchRow(title: "The tuff command", detail: problem ?? installed.map(ControlTool.whereItIs) ?? "Lets you type tuff in a terminal. Type tuff help for what it does.",
+                      isOn: Binding(get: { installed != nil }, set: setInstalled))
             if programs.mode != .off {
-                SettingsRow(title: "The tuff command", detail: problem ?? installed.map { "Installed in \(($0 as NSString).deletingLastPathComponent)." } ?? "Lets you type tuff in a terminal. Type tuff help for what it does.") {
-                    if installed == nil { Button("Install") { install() }.buttonStyle(TuffButtonStyle()) }
-                }
                 ForEach(programs.programs) { program in
                     SettingsRow(title: program.name, detail: detail(program)) {
                         if programs.mode == .all, program.access != nil {
@@ -50,28 +49,59 @@ struct ControlSettings: View {
         return access.detail
     }
 
-    private func install() {
-        problem = ControlTool.install()
+    private func setInstalled(_ on: Bool) {
+        ControlTool.isWanted = on
+        problem = on ? ControlTool.install() : ControlTool.remove()
         installed = ControlTool.link
     }
 }
 
-/// The command in the app, and a link to it where terminals look.
+/// The command in the app, and a link to it where terminals look, there from the first launch unless the user turns it off.
 enum ControlTool {
-    private static var tool: URL { Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/tuff") }
-    private static var folders: [String] { ["/opt/homebrew/bin", "/usr/local/bin", (("~/.local/bin") as NSString).expandingTildeInPath] }
+    private static let wantedKey = "controlToolInstalled"
+    static var isWanted: Bool {
+        get { UserDefaults.standard.object(forKey: wantedKey) as? Bool ?? true }
+        set { UserDefaults.standard.set(newValue, forKey: wantedKey) }
+    }
+
+    static var tool = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/tuff")
+    static var ownFolder = ("~/.local/bin" as NSString).expandingTildeInPath
+    static var folders = ["/opt/homebrew/bin", "/usr/local/bin", ownFolder]
 
     static var link: String? {
         folders.map { $0 + "/tuff" }.first { (try? FileManager.default.destinationOfSymbolicLink(atPath: $0)) == tool.path }
+    }
+
+    static func whereItIs(_ link: String) -> String {
+        let folder = (link as NSString).deletingLastPathComponent
+        let place = "Installed in \((folder as NSString).abbreviatingWithTildeInPath)."
+        return folder == ownFolder ? place + " If your terminal can’t find tuff, add that folder to its PATH." : place
+    }
+
+    /// At launch. Another Tuff's command that still works is left alone, and so is one that isn't Tuff's.
+    static func installIfWanted() {
+        let path = Bundle.main.bundlePath
+        // Run from the disk image, or from the hidden place macOS runs a new download in, it won't be there for long.
+        guard isWanted, link == nil, !path.hasPrefix("/Volumes/"), !path.contains("/AppTranslocation/"),
+              !folders.contains(where: { FileManager.default.fileExists(atPath: $0 + "/tuff") }) else { return }
+        if let problem = install() { NSLog("Tuff: the tuff command isn't installed: \(problem)") }
+    }
+
+    static func remove() -> String? {
+        guard let link else { return nil }
+        do {
+            try FileManager.default.removeItem(atPath: link)
+            return nil
+        } catch { return error.localizedDescription }
     }
 
     /// What went wrong, or nil.
     static func install() -> String? {
         let fm = FileManager.default
         guard fm.fileExists(atPath: tool.path) else { return "This copy of Tuff came without the command." }
-        guard let folder = folders.first(where: { fm.isWritableFile(atPath: $0) }) else {
-            return "There’s no folder to put it in. It’s at \(tool.path)."
-        }
+        var folder = folders.first { fm.isWritableFile(atPath: $0) }
+        if folder == nil, (try? fm.createDirectory(atPath: ownFolder, withIntermediateDirectories: true)) != nil { folder = ownFolder }
+        guard let folder else { return "There’s no folder to put it in. It’s at \(tool.path)." }
         let link = folder + "/tuff"
         // Only a link to some Tuff's command is replaced, never another program of that name.
         if let old = try? fm.destinationOfSymbolicLink(atPath: link) {

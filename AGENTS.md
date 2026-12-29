@@ -587,6 +587,7 @@ Examples:
   changes anything, or runs a script, is `.change` and has a `summary` for the card. Who is asking comes from the socket's process and its code signature (`ControlCaller`), never from what it says.
 - **Being let in:** the socket is there even while the setting is off, unless "Let new programs ask" is off too. A program that isn't let in gets a card, and Allow turns on as
   much of the setting as it takes, for that program alone (`ControlPrograms.letIn`). The card takes ⌘↩, never ↩: any program can bring it up while the user is typing.
+- Tuff links `tuff` into the first terminal folder it may write to at launch (`ControlTool.installIfWanted`, not in Debug builds) and never takes over a link that works or another program's.
 - `control.json` (the setting and the programs let in) is deliberately not in backups: a file from elsewhere mustn't let a program in.
 - **The test copy** (`TestCopy.swift`, `tuff test start`): this Tuff copied under its own bundle ID, as web apps are (`WebAppInstaller.copyTuff`), with its data in `Test Copy/Data`.
   Its window is see-through and behind everything but passes for the front one, so pages run at full speed; it must never take the focus (`TestCopy.isHidden` before any `activate`).

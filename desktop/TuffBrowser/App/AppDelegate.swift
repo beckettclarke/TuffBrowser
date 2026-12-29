@@ -630,6 +630,9 @@ extension AppDelegate: NSApplicationDelegate {
         // Web apps made by an older Tuff are made again from this one.
         DispatchQueue.main.asyncAfter(deadline: .now() + 5) {
             WebAppInstaller.refreshAll()
+            #if !DEBUG
+            ControlTool.installIfWanted()
+            #endif
             // Passwords saved in web apps since Tuff last ran, and from now on as they come.
             WebAppPasswords.start()
             // After a crash, say so once (and offer the report). Reads files off the main thread.
