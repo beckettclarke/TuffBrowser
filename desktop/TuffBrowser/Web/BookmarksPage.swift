@@ -629,19 +629,22 @@ enum BookmarksPage {
         return childrenOf(place);
       }
 
+      // Keep the rows in display order so a key press only touches the old and new selection.
+      let rows = [];
       function render() {
         if (!loaded) return;
         renderSidebar();
         const shown = shownItems();
         renderHeader(shown);
         content.textContent = '';
+        const ordered = !query && place !== RECENT;
+        rows = shown.map((b) => row(b, ordered));
         sel = Math.min(sel, shown.length - 1);
         if (!shown.length) { empty(); return; }
         const list = el('div', 'list');
-        const ordered = !query && place !== RECENT;
-        shown.forEach((b) => list.append(row(b, ordered)));
+        rows.forEach((r) => list.append(r));
         content.append(list);
-        select(sel, false);
+        rows[sel]?.classList.add('sel');
       }
 
       function empty() {
@@ -665,6 +668,7 @@ enum BookmarksPage {
       }
 
       function failed(error) {
+        rows = [];
         content.textContent = '';
         const box = el('div', 'empty');
         box.append(el('h3', null, 'Couldn’t load your bookmarks'), el('p', null, String(error && error.message || error)));
@@ -732,12 +736,22 @@ enum BookmarksPage {
       });
 
       // Keyboard: / to search, ↑ ↓ to move, ↩ to open, ← to go up a folder, ⌫ to delete.
-      const rows = () => Array.from(content.querySelectorAll('.row'));
-      function select(i, scroll = true) {
-        const all = rows();
-        all.forEach((r) => r.classList.remove('sel'));
-        sel = Math.max(-1, Math.min(i, all.length - 1));
-        if (sel >= 0) { all[sel].classList.add('sel'); if (scroll) all[sel].scrollIntoView({ block: 'nearest' }); }
+      function select(i) {
+        const next = Math.max(-1, Math.min(i, rows.length - 1));
+        const target = rows[next];
+        // The highlight doesn't change the row's size. Check visibility before changing
+        // styles so WebKit needn't lay out the list just to scroll an already visible row.
+        if (target) {
+          const box = target.getBoundingClientRect();
+          if (box.top < 0 || box.bottom > innerHeight || box.left < 0 || box.right > innerWidth) {
+            target.scrollIntoView({ block: 'nearest' });
+          }
+        }
+        if (next !== sel) {
+          rows[sel]?.classList.remove('sel');
+          sel = next;
+          target?.classList.add('sel');
+        }
       }
       document.addEventListener('keydown', (e) => {
         const inField = document.activeElement === q;
@@ -747,12 +761,12 @@ enum BookmarksPage {
         if (e.key === 'ArrowUp') { e.preventDefault(); if (sel <= 0) { select(-1); q.focus(); } else select(sel - 1); return; }
         if (inField) return;
         if (e.key === 'ArrowLeft' && place && place !== RECENT) { e.preventDefault(); go(parentOf.get(place) || null); return; }
-        const all = rows();
-        if (sel < 0 || !all[sel]) return;
-        const item = all[sel]._item;
+        const selected = rows[sel];
+        if (!selected) return;
+        const item = selected._item;
         if (e.key === 'Enter') {
           e.preventDefault();
-          if (item.folder) go(item.id); else if (!item.sep) all[sel].click();
+          if (item.folder) go(item.id); else if (!item.sep) selected.click();
         }
         if (e.key === 'ArrowRight' && item.folder) { e.preventDefault(); go(item.id); }
         if (e.key === 'Backspace' || e.key === 'Delete') { e.preventDefault(); remove(item); }
