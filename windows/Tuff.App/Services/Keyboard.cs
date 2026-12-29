@@ -71,11 +71,13 @@ public static partial class Keyboard
     /// <summary>True when the key was a shortcut and must go no further.</summary>
     private static bool Pressed(int key, bool isRepeat)
     {
-        if (App.ActiveWindow is not { } window || Name(key) is not { } name) return false;
+        if (App.ActiveWindow is not { } window) return false;
         bool Down(int k) => (GetKeyState(k) & 0x8000) != 0;
         bool ctrl = Down(0x11), shift = Down(0x10), alt = Down(0x12);
         // AltGr is Ctrl+Alt, and types characters.
         if (ctrl && alt) return false;
+        // Backspace is only for recording a shortcut, where it takes away the one there is.
+        if ((key == 0x08 && !ctrl && !alt && window.Recorder is not null ? "Back" : Name(key)) is not { } name) return false;
         var keys = (ctrl ? "Ctrl+" : "") + (alt ? "Alt+" : "") + (shift ? "Shift+" : "") + name;
         if (window.Recorder is { } recorder) { recorder(keys); return true; }
         if (s_others.TryGetValue(GetActiveWindow(), out var other))
