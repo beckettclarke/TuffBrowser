@@ -33,35 +33,46 @@ impl Profile<'_> {
         params["profile"] = json!(self.id);
         (self.ask)(method, params)
     }
+}
 
-    fn answer(&self, settings: &Value, archived: &[Value], message: &Value) -> Reply {
+/// Capture only the window state this command needs before handing it to a worker.
+pub struct Request {
+    profile: String,
+    body: Value,
+    history: history::Snapshot,
+}
+
+impl Request {
+    pub fn new(profile: String, settings: &Value, archived: &[Value], mut message: Value) -> Self {
         let body = if message.get("cmd").is_some() {
             message
         } else {
-            &message["body"]
+            message.get_mut("body").map(Value::take).unwrap_or_default()
         };
-        let cmd = text(&body["cmd"]);
-        if cmd.starts_with("bm.") {
-            self.bookmark_command(cmd, body)
-        } else {
-            self.history_command(settings, archived, cmd, body)
+        let history = history::Snapshot::new(text(&body["cmd"]), &profile, settings, archived);
+        Self {
+            profile,
+            body,
+            history,
         }
     }
-}
 
-/// Return the unwrapped result for the host to pair with the original message ID.
-pub fn answer(
-    core: &Core,
-    profile: &str,
-    settings: &Value,
-    archived: &[Value],
-    body: &Value,
-) -> Reply {
-    Profile {
-        id: profile,
-        ask: &|method, params| core.ask(method, params),
+    pub fn answer(self, core: &Core) -> Reply {
+        self.run(&|method, params| core.ask(method, params))
     }
-    .answer(settings, archived, body)
+
+    fn run(self, ask: &dyn Fn(&str, Value) -> Reply) -> Reply {
+        let profile = Profile {
+            id: &self.profile,
+            ask,
+        };
+        let cmd = text(&self.body["cmd"]);
+        if cmd.starts_with("bm.") {
+            profile.bookmark_command(cmd, &self.body)
+        } else {
+            profile.history_command(self.history, cmd, &self.body)
+        }
+    }
 }
 
 fn text(value: &Value) -> &str {

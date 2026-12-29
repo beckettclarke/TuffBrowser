@@ -224,10 +224,10 @@ impl App {
             }
             _ => {
                 let core = self.core.client.clone();
-                let prefs = self.settings.clone();
-                let archived = w.browser.archived().to_vec();
+                let request =
+                    pages::Request::new(profile, &self.settings, w.browser.archived(), body);
                 self.worker(
-                    move || pages::answer(&core, &profile, &prefs, &archived, &body),
+                    move || request.answer(&core),
                     move |a, result| {
                         if matches!(
                             cmd.as_str(),

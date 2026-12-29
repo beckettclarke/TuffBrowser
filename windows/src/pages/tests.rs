@@ -3,6 +3,12 @@ use std::cell::RefCell;
 
 const ID: &str = "FD53BB86-85BC-4786-A09B-988B1B221AA1";
 
+impl Profile<'_> {
+    fn answer(&self, settings: &Value, archived: &[Value], message: &Value) -> Reply {
+        Request::new(self.id.into(), settings, archived, message.clone()).run(self.ask)
+    }
+}
+
 #[test]
 fn trusted_pages_are_self_contained_and_nonce_bound() {
     let prefs = json!({"theme":{"tintHex":"</style><script>bad()"},"windowsShortcuts":{"bookmark":"Ctrl+Shift+B"}});
@@ -279,7 +285,11 @@ fn swift_page_round_trip() {
     );
     let core = &process.client;
     let prefs = json!({"general":{"searchSuggestions":false}});
-    let page = |body: Value| answer(core, ID, &prefs, &[], &body).unwrap();
+    let page = |body: Value| {
+        Request::new(ID.into(), &prefs, &[], body)
+            .answer(core)
+            .unwrap()
+    };
     let url = "https://www.example.org/reading";
     core.ask(
         "history.record",

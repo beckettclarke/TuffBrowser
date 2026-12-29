@@ -16,22 +16,54 @@ fn archived_time(tab: &Value) -> Value {
     }
 }
 
-impl Profile<'_> {
-    pub(super) fn history_command(
-        &self,
-        settings: &Value,
-        archived: &[Value],
-        cmd: &str,
-        body: &Value,
-    ) -> Reply {
-        let saving = settings["privacy"]["saveHistory"].as_bool().unwrap_or(true);
-        let query = text(&body["query"]);
-        let host = text(&body["host"]).trim().to_lowercase();
+struct ArchivedTab {
+    id: Value,
+    url: String,
+    title: String,
+    time: Value,
+}
+
+#[derive(Default)]
+pub(super) struct Snapshot {
+    saving: bool,
+    count: usize,
+    tabs: Vec<ArchivedTab>,
+}
+
+impl Snapshot {
+    pub(super) fn new(cmd: &str, profile: &str, settings: &Value, archived: &[Value]) -> Self {
+        // Keep navigation stacks on the UI thread. Search and URL parsing stay on the worker.
         let archive = archived.iter().rev().filter(|entry| {
-            !self.id.is_empty()
-                && text(&entry["profileID"]).eq_ignore_ascii_case(self.id)
+            !profile.is_empty()
+                && text(&entry["profileID"]).eq_ignore_ascii_case(profile)
                 && !text(&entry["url"]).is_empty()
         });
+        let mut snapshot = Self::default();
+        if matches!(cmd, "history.list" | "history.overview") {
+            snapshot.saving = settings["privacy"]["saveHistory"].as_bool().unwrap_or(true);
+        }
+        match cmd {
+            "history.overview" => snapshot.count = archive.count(),
+            "history.archived" => {
+                snapshot.tabs = archive
+                    .map(|entry| ArchivedTab {
+                        id: entry["id"].clone(),
+                        url: text(&entry["url"]).to_owned(),
+                        title: text(&entry["title"]).to_owned(),
+                        time: archived_time(entry),
+                    })
+                    .collect();
+            }
+            _ => {}
+        }
+        snapshot
+    }
+}
+
+impl Profile<'_> {
+    pub(super) fn history_command(&self, snapshot: Snapshot, cmd: &str, body: &Value) -> Reply {
+        let query = text(&body["query"]);
+        let host = text(&body["host"]).trim().to_lowercase();
 
         // Swift takes an absent/invalid UUID to mean every profile for these two calls.
         if matches!(cmd, "history.clear" | "history.deleteRange")
@@ -61,7 +93,7 @@ impl Profile<'_> {
                     item["time"] = json!(item["time"].as_f64().map(|t| t * 1000.0));
                     item["iconHost"] = json!(icon_host(text(&item["url"])));
                 }
-                page["saving"] = json!(saving);
+                page["saving"] = json!(snapshot.saving);
                 Ok(page)
             }
             "history.overview" => {
@@ -81,27 +113,34 @@ impl Profile<'_> {
                 if !overview.is_object() {
                     return Err("Missing history overview".into());
                 }
-                overview["archived"] = json!(archive.count());
-                overview["saving"] = json!(saving);
+                overview["archived"] = json!(snapshot.count);
+                overview["saving"] = json!(snapshot.saving);
                 Ok(overview)
             }
             "history.archived" => {
                 let query = query.to_lowercase();
-                let items: Vec<_> = archive
+                let items: Vec<_> = snapshot
+                    .tabs
+                    .into_iter()
                     .filter(|entry| {
                         query.is_empty()
-                            || text(&entry["title"]).to_lowercase().contains(&query)
-                            || text(&entry["url"]).to_lowercase().contains(&query)
+                            || entry.title.to_lowercase().contains(&query)
+                            || entry.url.to_lowercase().contains(&query)
                     })
                     .map(|entry| {
-                        let url = text(&entry["url"]);
-                        json!({
-                            "id": entry["id"], "url": url, "title": text(&entry["title"]),
-                            "time": archived_time(entry), "host": display_host(url), "iconHost": icon_host(url),
-                        })
+                        let mut item = json!({
+                            "host": display_host(&entry.url), "iconHost": icon_host(&entry.url)
+                        });
+                        item["id"] = entry.id;
+                        item["url"] = Value::String(entry.url);
+                        item["title"] = Value::String(entry.title);
+                        item["time"] = entry.time;
+                        item
                     })
                     .collect();
-                Ok(json!({"total":items.len(), "items":items, "saving":true}))
+                let mut result = json!({"total":items.len(), "saving":true});
+                result["items"] = Value::Array(items);
+                Ok(result)
             }
             "history.delete" => {
                 let urls = array(&body["urls"]);
@@ -148,4 +187,29 @@ impl Profile<'_> {
             _ => Err("Unknown history command".into()),
         }
     }
+}
+
+#[test]
+fn only_archive_requests_capture_tab_details() {
+    let archived = [
+        json!({"profileID":"work","url":"https://example.org","closedAt":1.5,
+            "backForward":{"index":1,"pages":[{"url":"https://previous.org"},{"url":""}]}}),
+        json!({"profileID":"work","url":"https://recent.org","time":123}),
+        json!({"profileID":"work","url":""}),
+        json!({"profileID":"other","url":"https://other.org"}),
+    ];
+    let snapshot = |cmd| Snapshot::new(cmd, "WORK", &Value::Null, &archived);
+    for cmd in ["bm.tree", "history.list", "history.delete"] {
+        let data = snapshot(cmd);
+        assert!(data.tabs.is_empty());
+        assert_eq!(data.count, 0);
+    }
+    let overview = snapshot("history.overview");
+    assert_eq!(overview.count, 2);
+    assert!(overview.tabs.is_empty());
+
+    let tabs = snapshot("history.archived").tabs;
+    assert_eq!(tabs.len(), 2);
+    assert_eq!(tabs[0].time, 123);
+    assert_eq!(tabs[1].time, 978307201500_i64);
 }
