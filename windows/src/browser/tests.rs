@@ -874,7 +874,10 @@ fn closing_uses_only_the_tabs_checked_before_confirmation() {
     let checked = b.close_targets("closeTab", None);
     assert_eq!(checked, [first.clone(), second.clone()]);
     assert_eq!(b.close_targets("remove", Some(&second)), checked);
-    assert_eq!(b.close_targets("close", Some(&active)), [active.clone()]);
+    assert_eq!(
+        b.close_targets("close", Some(&active)),
+        std::slice::from_ref(&active)
+    );
     action(&mut b, "select", json!({"id":active,"ctrl":true}));
     assert!(b.close_tabs(&checked, false, true));
     assert_eq!(b.space().tabs, [active]);
