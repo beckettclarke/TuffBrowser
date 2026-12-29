@@ -314,6 +314,14 @@ impl Browser {
         self.space().profile.clone()
     }
 
+    /// Settings services use the tab's profile. Reusing a tab in another
+    /// space would switch the user away from the space they want to edit.
+    pub fn settings_tab(&self) -> Option<String> {
+        self.order(self.current)
+            .into_iter()
+            .find(|id| crate::launch::internal(self.tabs[id].address()) == Some("settings"))
+    }
+
     pub fn archived(&self) -> &[Value] {
         &self.archived
     }

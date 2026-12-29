@@ -931,3 +931,18 @@ fn moving_a_space_from_settings_keeps_its_own_profile() {
     assert_eq!(b.spaces[0].profile, personal);
     assert!(!b.tabs[&tab].page.awake);
 }
+
+#[test]
+fn settings_reuses_only_a_tab_in_the_current_space() {
+    let mut b = bottom();
+    action(&mut b, "open", json!({"url":"tuff://settings#privacy"}));
+    let personal = b.selected();
+    action(&mut b, "profiles.add", json!({"name":"Work"}));
+    let work = b.profiles[1].id.clone();
+    action(&mut b, "spaces.add", json!({"profileId":work}));
+    assert!(b.settings_tab().is_none());
+    action(&mut b, "open", json!({"url":"tuff://settings#spaces"}));
+    assert_eq!(b.settings_tab(), b.selected());
+    action(&mut b, "previousSpace", json!({}));
+    assert_eq!(b.settings_tab(), personal);
+}

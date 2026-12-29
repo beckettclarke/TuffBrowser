@@ -37,6 +37,7 @@ function call(method, params = {}) {
 bridge?.addEventListener("message", (event) => {
   const data = event.data,
     task = pending.get(data?.id);
+  if (data?.cmd === "show") return go(data.page);
   if (!task) return;
   pending.delete(data.id);
   clearTimeout(task.timer);

@@ -642,10 +642,13 @@ impl App {
                     _ => cmd,
                 };
                 let url = format!("tuff://settings#{page}");
-                if let Some(tab) = w.browser.all_tabs().iter().find(|t| launch::internal(text(&t["url"])) == Some("settings")) {
-                    w.browser.action("select", tab);
-                    w.browser.action("navigate", &json!({"id":tab["id"],"url":url}));
-                    w.dirty = true;
+                if let Some(id) = w.browser.settings_tab() {
+                    if let Some(view) = w.pages.get(&id).filter(|v| v.address == url) {
+                        // The Settings sidebar can change sections without changing the URL.
+                        view.post(json!({"cmd":"show","page":page}));
+                    }
+                    self.model(k, "select", &json!({"id":id}));
+                    self.model(k, "navigate", &json!({"id":id,"url":url}));
                 } else {
                     self.open(k, &url, false);
                 }
