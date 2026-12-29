@@ -61,6 +61,16 @@ final class BrowserImportAppTests: XCTestCase {
         let again = BrowserImporter.addOpenTabs(open, to: space, newTabsAtTop: false, make: make)
         XCTAssertEqual(again.tabs, 0, "importing twice adds nothing")
         XCTAssertEqual(space.folders.count, 1)
+
+        let research = try XCTUnwrap(space.folders.first)
+        let nested = Folder(name: "Notes")
+        nested.tabs = [make(tab("Draft"), true)]
+        research.items.insert(.folder(nested), at: 1)
+        var more = open
+        more.groups[0].tabs.append(tab("Doc 3"))
+        _ = BrowserImporter.addOpenTabs(more, to: space, newTabsAtTop: false, make: make)
+        XCTAssertEqual(research.allTabs.map(\.title), ["Doc 1", "Draft", "Doc 2", "Doc 3"])
+        XCTAssertTrue(research.items[1].folder === nested)
     }
 
     @MainActor

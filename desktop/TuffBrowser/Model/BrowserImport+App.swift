@@ -202,7 +202,7 @@ extension BrowserImporter {
             let named = space.folders.filter { $0.name.caseInsensitiveCompare(name) == .orderedSame }
             if let folder = named.first(where: { $0.color == group.color }) ?? named.first(where: { $0.color == nil || group.color == nil }) {
                 if folder.color == nil { folder.color = group.color }
-                folder.tabs.append(contentsOf: made)
+                folder.items.append(contentsOf: made.map(PinnedItem.tab))
             } else {
                 let folder = Folder(name: name, isOpen: !group.collapsed, color: group.color)
                 folder.tabs = made
