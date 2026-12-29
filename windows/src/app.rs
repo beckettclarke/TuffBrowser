@@ -82,6 +82,7 @@ fn profile_name(profile: &str) -> String {
 
 struct Window {
     hwnd: HWND,
+    chrome_host: HWND,
     browser: Browser,
     private: bool,
     app: Option<Value>,
@@ -523,7 +524,17 @@ impl App {
                 .debug
                 .tick(w.hwnd, w.selected().map(|p| &p.web), &w.state)
             {
-                if action["cmd"] == "promptResult" {
+                if action["cmd"] == "checkPanes" {
+                    let visible = !views.is_empty()
+                        && views
+                            .iter()
+                            .all(|(_, rect)| native::pane_in_front(w.hwnd, w.chrome_host, *rect));
+                    self.debug.say(if visible {
+                        "TUFF_PANES_OK"
+                    } else {
+                        "FAILED: page is hidden or covered by browser controls"
+                    });
+                } else if action["cmd"] == "promptResult" {
                     if w.prompts.is_empty()
                         && let Some(view) = w
                             .selected()

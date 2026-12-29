@@ -41,6 +41,9 @@ if (-not $After -and (-not (Test-Path $log) -or -not (Select-String -Path $log -
 if ($CheckSettings -and -not (Select-String -Path $log -Pattern '^"TUFF_SETTINGS_OK"$' -Quiet)) {
     throw "Tuff did not display the requested Settings page."
 }
+if ($CheckSettings -and -not (Select-String -Path $log -Pattern '^TUFF_PANES_OK$' -Quiet)) {
+    throw "The browser covered the Settings page or no page could receive clicks."
+}
 if ($After -and (-not (Test-Path "$log.after") -or -not (Select-String -Path "$log.after" -Pattern "^done$" -Quiet))) {
     throw "The restarted browser did not finish the second debug script."
 }

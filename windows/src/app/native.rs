@@ -150,6 +150,54 @@ pub fn create(placement: &str) -> Result<HWND> {
     }
 }
 
+/// WebView2 inserts new controllers behind existing siblings. Give the
+/// full-window chrome its own parent so we can keep it behind every page
+/// without relying on the runtime's private window classes or handles.
+pub fn chrome_host(window: HWND) -> Result<HWND> {
+    let r = client(window);
+    unsafe {
+        CreateWindowExW(
+            Default::default(),
+            w!("STATIC"),
+            PCWSTR::null(),
+            WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN | WS_CLIPSIBLINGS,
+            0,
+            0,
+            r.right,
+            r.bottom,
+            Some(window),
+            None,
+            Some(HINSTANCE(GetModuleHandleW(None)?.0)),
+            None,
+        )
+    }
+}
+
+pub fn place_chrome(host: HWND, client: RECT) {
+    unsafe {
+        let _ = SetWindowPos(
+            host,
+            Some(HWND_BOTTOM),
+            0,
+            0,
+            client.right,
+            client.bottom,
+            SWP_NOACTIVATE | SWP_NOMOVE,
+        );
+    }
+}
+
+#[cfg(debug_assertions)]
+pub fn pane_in_front(window: HWND, chrome: HWND, r: RECT) -> bool {
+    let center = windows::Win32::Foundation::POINT {
+        x: r.left.midpoint(r.right),
+        y: r.top.midpoint(r.bottom),
+    };
+    let hit =
+        unsafe { ChildWindowFromPointEx(window, center, CWP_SKIPINVISIBLE | CWP_SKIPDISABLED) };
+    !hit.is_invalid() && hit != window && hit != chrome
+}
+
 pub fn placement(hwnd: HWND) -> Option<String> {
     let mut p = WINDOWPLACEMENT {
         length: std::mem::size_of::<WINDOWPLACEMENT>() as u32,

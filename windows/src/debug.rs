@@ -8,7 +8,7 @@
 //! `menu`, `openmenu`, `pagemenu`, `click <button>`, `pick <item>`, `addspace`,
 //! `mark <title>`, `folder <index> open|color|icon [value]`, `settings <page>`,
 //! `scrollsettings <y>`, `set <JSON>`, `extension add|list|click|page [id] [path]`,
-//! `snap|snapmenu|snapsettings|frames <file>`, `dump`, `state`, `quit`.
+//! `snap|snapmenu|snapsettings|frames <file>`, `checkPanes`, `dump`, `state`, `quit`.
 //! Set TUFF_SNAP=drawn to use WebView previews on a sleeping display.
 #![cfg(any(windows, test))]
 
@@ -94,7 +94,7 @@ impl DebugScript {
         }
     }
 
-    fn say(&mut self, message: &str) {
+    pub(crate) fn say(&mut self, message: &str) {
         // A multi-line page title or script result mustn't end try.ps1 early.
         let line = message.replace('\r', "\\r").replace('\n', "\\n");
         eprintln!("script: {line}");
@@ -219,7 +219,7 @@ impl DebugScript {
                     button.click();
                 }})()"#))));
             }
-            "quit" => json!({"cmd":"quit"}),
+            "checkPanes" | "quit" => json!({"cmd":command}),
             "pagemenu" => json!({"cmd":"pageMenu"}),
             "addspace" => json!({"cmd":"newSpace"}),
             "settings" => json!({"cmd":"settings","page":rest}),

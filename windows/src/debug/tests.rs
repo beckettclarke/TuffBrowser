@@ -80,6 +80,7 @@ fn tour_completes_in_order() {
         2
     );
     assert!(actions.contains(&json!({"cmd":"menu"})));
+    assert!(actions.contains(&json!({"cmd":"checkPanes"})));
     assert!(actions.contains(&json!({"cmd":"promptResult","accepted":false,"values":[]})));
     assert!(actions.contains(&json!({"cmd":"promptResult","accepted":true,"values":[]})));
     let id = &state["extensions"][0]["id"];

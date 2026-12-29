@@ -30,6 +30,7 @@ impl Window {
     }
     pub(super) fn resize(&mut self) {
         let rect = native::client(self.hwnd);
+        native::place_chrome(self.chrome_host, rect);
         if let Some(chrome) = &mut self.chrome {
             chrome.move_to(Some(rect));
         }
@@ -55,6 +56,7 @@ impl Window {
         for (id, page) in &mut self.pages {
             page.move_to(self.panes.get(id).copied());
         }
+        native::place_chrome(self.chrome_host, native::client(self.hwnd));
     }
     pub(super) fn show(&mut self, data: Value) {
         if let Some(chrome) = self.chrome.as_ref().filter(|_| self.ready) {
@@ -90,6 +92,12 @@ impl App {
             .as_ref()
             .map_or(&position["windowPlacement"], |a| &a["window"]);
         let hwnd = native::create(text(placement)).map_err(err)?;
+        let chrome_host = native::chrome_host(hwnd).map_err(|e| {
+            unsafe {
+                let _ = DestroyWindow(hwnd);
+            }
+            err(e)
+        })?;
         let key = hwnd.0 as usize;
         if let Some(info) = &app {
             shell::identify(hwnd, &self.storage.data, info);
@@ -98,6 +106,7 @@ impl App {
             !private && app.is_none() && (self.storage.recovery >= 2 || self.storage.restored);
         let mut w = Window {
             hwnd,
+            chrome_host,
             browser,
             private,
             app,
@@ -177,7 +186,12 @@ impl App {
             return;
         };
         w.pending.insert(id.to_owned(), (tag, kind, owner));
-        if let Err(error) = web::create(&self.env, w.hwnd, profile, private, tag) {
+        let parent = if kind == Kind::Chrome {
+            w.chrome_host
+        } else {
+            w.hwnd
+        };
+        if let Err(error) = web::create(&self.env, parent, profile, private, tag) {
             self.created(tag, Err(error), None);
         }
     }
@@ -321,6 +335,7 @@ impl App {
         }
         let w = self.windows.get_mut(&k).unwrap();
         view.move_to(w.panes.get(id).copied());
+        native::place_chrome(w.chrome_host, native::client(w.hwnd));
         w.pages.insert(id.to_owned(), view);
         w.browser
             .action("update", &json!({"id":id,"awake":true,"loading":true}));
