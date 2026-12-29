@@ -676,13 +676,14 @@ final class BrowserState {
     /// an extension's `tabs.remove`). Pass `recordClosed: false` for automatic idle closes so
     /// ⇧⌘T (Reopen Closed Tab) keeps surfacing tabs closed by hand.
     /// `deletingPin` takes a pinned tab or favourite away for good, where closing one only unloads it.
-    func close(_ tab: Tab, force: Bool = false, recordClosed: Bool = true, deletingPin: Bool = false) {
+    func close(_ tab: Tab, force: Bool = false, recordClosed: Bool = true, deletingPin: Bool = false,
+               onClose: (() -> Void)? = nil) {
         guard section(of: tab) != nil else { return }
         // A PDF with marks or a form filled in: Save, Don't Save or Cancel first, on the tab itself.
         if !force, tab.pdf?.hasUnsavedChanges == true {
             Task { @MainActor [weak self, weak tab] in
                 guard let self, let tab, await self.keepPDFChanges(in: [tab], before: "close the tab") else { return }
-                self.close(tab, force: force, recordClosed: recordClosed, deletingPin: deletingPin)
+                self.close(tab, force: force, recordClosed: recordClosed, deletingPin: deletingPin, onClose: onClose)
             }
             return
         }
@@ -690,10 +691,12 @@ final class BrowserState {
             tab.requestClose { [weak self, weak tab] in
                 guard let self, let tab else { return }
                 self.closeNow(tab, recordClosed: recordClosed, deletingPin: deletingPin)
+                onClose?()
             }
             return
         }
         closeNow(tab, recordClosed: recordClosed, deletingPin: deletingPin)
+        onClose?()
     }
 
     /// Before `tabs` go (`doing`: "close the window"…): Save, Don't Save or Cancel for each PDF with
@@ -2163,9 +2166,20 @@ final class BrowserState {
     func closeTabs(in folder: Folder) {
         guard let space = space(containing: folder), space.isTabFolder(folder) else { return }
         let tabs = folder.allTabs
-        let descendants = folder.allSubfolders
-        for tab in tabs { close(tab) }
-        if folder.allTabs.isEmpty {
+        guard !tabs.isEmpty else { return removeEmptyFolder(folder) }
+        // WebKit and edited PDFs can ask before closing. A cancelled close keeps the folder.
+        var remaining = tabs.count
+        for tab in tabs {
+            close(tab) { [weak self, weak folder] in
+                remaining -= 1
+                if remaining == 0, let folder { self?.removeEmptyFolder(folder) }
+            }
+        }
+    }
+
+    private func removeEmptyFolder(_ folder: Folder) {
+        if let space = space(containing: folder), space.isTabFolder(folder), folder.allTabs.isEmpty {
+            let descendants = folder.allSubfolders
             animate { _ = space.removeFolder(folder) }
             if let renaming = renamingFolderID, renaming == folder.id || descendants.contains(where: { $0.id == renaming }) {
                 renamingFolderID = nil

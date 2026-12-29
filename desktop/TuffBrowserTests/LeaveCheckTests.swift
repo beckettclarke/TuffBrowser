@@ -157,6 +157,19 @@ final class LeaveCheckTests: XCTestCase {
         XCTAssertNil(tab.pendingClose)
     }
 
+    func testFolderWaitsForTheLastPageToAgreeToClose() async throws {
+        let folder = Folder(name: "Work")
+        folder.tabs = [tab]
+        browser.currentSpace.tabItems = [.folder(folder)]
+        browser.closeTabs(in: folder)
+        try await wait("Stay") { self.dialogs == 1 && self.tab.pendingClose == nil }
+        XCTAssertTrue(browser.currentSpace.isTabFolder(folder))
+        leaves = true
+        browser.closeTabs(in: folder)
+        try await wait("Leave") { !self.browser.currentSpace.isTabFolder(folder) }
+        XCTAssertTrue(browser.currentSpace.tabItems.isEmpty)
+    }
+
     func testWhatCountsAsAFile() throws {
         func isFile(_ type: String, _ headers: [String: String] = [:], path: String = "/x") throws -> Bool {
             let url = try XCTUnwrap(URL(string: "https://example.com\(path)"))
