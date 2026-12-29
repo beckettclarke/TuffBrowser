@@ -339,6 +339,40 @@ fn wait_for(d: &mut Downloads, predicate: impl Fn(&Downloads) -> bool) {
 }
 
 #[test]
+fn custom_folder_is_created_on_demand_and_never_redirected_on_error() {
+    let server = Server::new();
+    let dir = tempdir().unwrap();
+    let mut d = manager(&dir);
+    let folder = dir.path().join("new").join("files");
+    d.configure(&json!({"downloads":{"folderPath":folder}}));
+    assert_eq!(d.folder, folder);
+    assert!(!folder.exists());
+    let add = json!({"cmd":"dl.add","text":server.url("unknown")});
+    d.answer(&add).unwrap();
+    wait_for(&mut d, |d| d.running(false) == 0);
+    let file = folder.join("unknown");
+    assert_eq!(fs::read(&file).unwrap(), b"unknown length");
+
+    d.configure(&json!({"downloads":{"folderPath":file}}));
+    assert_eq!(d.folder, file);
+    d.answer(&add).unwrap();
+    wait_for(&mut d, |d| d.running(false) == 0);
+    assert_eq!(d.items[0].path, file.join("unknown"));
+    assert_eq!(d.items[0].state, State::Failed);
+    assert!(d.items[0].reason.is_some());
+    assert_eq!(fs::read(file).unwrap(), b"unknown length");
+    assert!(prepare_folder(Path::new("relative/file")).is_err());
+    d.configure(&json!({"downloads":{"folderPath":"relative"}}));
+    assert!(
+        d.answer(&json!({"cmd":"dl.pending","add":true}))
+            .unwrap_err()
+            .contains("absolute")
+    );
+    d.configure(&json!({"downloads":{"folderPath":""}}));
+    assert_eq!(d.folder, default_folder());
+}
+
+#[test]
 fn several_connections_follow_redirects_then_queue_a_single_connection_download() {
     let server = Server::new();
     let dir = tempdir().unwrap();

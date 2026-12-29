@@ -166,20 +166,24 @@ impl Downloads {
         let Some(path) = self.choose(&name, None) else {
             return Ok(());
         };
-        fs::create_dir_all(path.parent().ok_or("Invalid download path")?)
-            .map_err(|e| e.to_string())?;
-        let op = unsafe {
-            request
-                .args
-                .SetResultFilePath(&HSTRING::from(path.as_os_str()))
-                .map_err(|e| e.to_string())?;
-            request
-                .args
-                .DownloadOperation()
-                .map_err(|e| e.to_string())?
-        };
+        let op = unsafe { request.args.DownloadOperation() }.map_err(|e| e.to_string())?;
         let url = string(|s| unsafe { op.Uri(s) });
         let mut item = Item::new(&url, path, request.private, request.profile.clone());
+        let destination = prepare_folder(&item.path)
+            .map_err(|e| e.to_string())
+            .and_then(|()| unsafe {
+                request
+                    .args
+                    .SetResultFilePath(&HSTRING::from(item.path.as_os_str()))
+                    .map_err(|e| e.to_string())
+            });
+        if let Err(reason) = destination {
+            // Dropping the pending request cancels WebView2's default save.
+            item.state = State::Failed;
+            item.reason = Some(reason);
+            self.insert(item);
+            return Ok(());
+        }
         let mut total = 0;
         let _ = unsafe { op.TotalBytesToReceive(&mut total) };
         item.total = total.max(0);

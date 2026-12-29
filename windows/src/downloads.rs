@@ -452,11 +452,9 @@ impl Downloads {
             let _ = fs::remove_file(self.data.join("downloads.json"));
         }
         self.keep = keep;
-        let chosen = PathBuf::from(text(&downloads["folderPath"]));
-        self.folder = if chosen.is_dir() {
-            chosen
-        } else {
-            default_folder()
+        self.folder = match text(&downloads["folderPath"]).trim() {
+            "" => default_folder(),
+            chosen => PathBuf::from(chosen),
         };
         self.torrents.configure(&self.folder);
     }
@@ -836,6 +834,24 @@ impl Drop for Downloads {
         }
         self.save();
     }
+}
+
+// The selected drive may be disconnected or the folder may not exist yet.
+// Create it when saving, and report any failure at the requested location.
+fn prepare_folder(path: &Path) -> std::io::Result<()> {
+    create_folder(
+        path.parent()
+            .ok_or_else(|| std::io::Error::other("Missing download folder"))?,
+    )
+}
+
+fn create_folder(folder: &Path) -> std::io::Result<()> {
+    if !folder.is_absolute() {
+        return Err(std::io::Error::other(
+            "Choose an absolute download folder in Settings",
+        ));
+    }
+    fs::create_dir_all(folder)
 }
 
 fn default_folder() -> PathBuf {

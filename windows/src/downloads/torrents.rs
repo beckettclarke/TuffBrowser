@@ -326,19 +326,24 @@ impl Downloads {
                 Some(Box::new(move || core.ask("torrents.create", params)))
             }
             "dl.pending" => {
-                let path = Path::new(text(&body["path"]));
-                if body["add"] == true
-                    && !path.as_os_str().is_empty()
-                    && path != folder
-                    && !self.picked.contains(path)
-                {
+                let path = match text(&body["path"]) {
+                    "" => folder.clone(),
+                    chosen => PathBuf::from(chosen),
+                };
+                if body["add"] == true && path != folder && !self.picked.contains(&path) {
                     return Some(Box::new(|| {
                         Err("Choose a folder with the folder picker".into())
                     }));
                 }
                 self.torrents.start();
-                let params = body.clone();
-                Some(Box::new(move || core.ask("torrents.answer", params)))
+                let mut params = body.clone();
+                Some(Box::new(move || {
+                    if params["add"] == true {
+                        create_folder(&path).map_err(|e| e.to_string())?;
+                        params["path"] = json!(path);
+                    }
+                    core.ask("torrents.answer", params)
+                }))
             }
             "dl.torrent" => {
                 self.torrents.start();

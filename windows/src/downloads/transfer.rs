@@ -318,9 +318,7 @@ impl Progress {
             if path.extension().is_none_or(|s| s != "tuffpart") || t.destination.is_none() {
                 return Err(std::io::Error::other("Invalid partial download"));
             }
-            if let Some(parent) = path.parent() {
-                fs::create_dir_all(parent)?;
-            }
+            super::prepare_folder(path)?;
             let f = OpenOptions::new()
                 .write(true)
                 .create(true)
@@ -334,9 +332,7 @@ impl Progress {
     }
 
     fn place(&mut self, path: PathBuf) -> std::io::Result<()> {
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent)?;
-        }
+        super::prepare_folder(&path)?;
         for n in 1.. {
             let mut part = path.as_os_str().to_owned();
             if n > 1 {
