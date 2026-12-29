@@ -129,6 +129,7 @@ public sealed partial class App : Application, IXamlMetadataProvider
         DefaultBrowser.Refresh();
         Updates.Start();
         if (!IsPaused) AutomaticBackups.Start();
+        JsonFile.Report((trouble, path) => OnUi(() => Told(trouble, Path.GetFileName(path))));
         if (s_session.Recovery is { } why) TellRecovery(window, why);
         FinishStarting();
         WebApps.Refresh();
@@ -151,6 +152,23 @@ public sealed partial class App : Application, IXamlMetadataProvider
             Note = IsPaused ? "You can review extensions in Settings or restore a backup." : null, Confirm = "Continue", Cancel = null, Alternate = "Backup & Restore",
         });
         if (result.Alternate) SettingsWindow.Open("backup");
+    }
+
+    /// <summary>Something is wrong with one of Tuff's files.</summary>
+    private static void Told(FileTrouble trouble, string file)
+    {
+        Log.Write($"{file}: {trouble}");
+        if ((ActiveWindow ?? Windows.FirstOrDefault()) is not { } window) return;
+        var what = file switch { "session.json" => "your tabs and spaces", "settings.json" => "your settings", "sites.json" => "your choices for websites", "extensions.json" => "your extensions", "downloads.json" => "your downloads list", _ => null };
+        if (trouble == FileTrouble.SavedAgain) window.Toast("checkmark.circle", "Your browser data is saving again");
+        else if (trouble == FileTrouble.NotSaved) window.Toast("exclamationmark.triangle", $"Couldn’t save {what ?? "some of Tuff’s data"}. Check that the disk isn’t full.");
+        else if (file is "settings.json" || file is "session.json" && s_session.Recovery is null)
+            _ = window.Prompts.Present(new Prompt
+            {
+                Symbol = "exclamationmark.triangle", SymbolColor = Theme.Orange, Title = $"Tuff couldn’t read {what}", Confirm = "OK", Cancel = null,
+                Message = $"The file is damaged, so Tuff started without it. It’s kept in Tuff’s data folder, marked “unreadable”. If you have a backup, you can restore it in Settings.",
+            });
+        else if (file is not "session.json") window.Toast("exclamationmark.triangle", $"Part of {what ?? "Tuff’s data"} couldn’t be read. The old file was kept.");
     }
 
     /// <param name="isEmpty">Something is about to open in it.</param>

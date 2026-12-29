@@ -75,6 +75,30 @@ public class FileTests : IDisposable
         Assert.Equal(BackgroundStyle.Solid, new SettingsStore(_folder).Current.Theme.Style);
     }
 
+    [Fact]
+    public void AFileThatCantBeOpenedIsNeverSavedOver()
+    {
+        // A folder in its place can't be read or, with something in it, replaced: the same as a file another program won't let go of.
+        var file = Path.Combine(_folder, "sites.json");
+        File.WriteAllText(file, "[1, 2");
+        List<(FileTrouble, string)> heard = [];
+        JsonFile.Report((trouble, path) => { if (path == file) heard.Add((trouble, path)); });
+        try
+        {
+            Assert.Null(JsonFile.Load(file, ModelJson.Default.DictionaryStringSiteOptions));
+            Assert.True(JsonFile.SaveText(file, "{}"));
+            Assert.Equal("[1, 2", File.ReadAllText(Assert.Single(Directory.GetFiles(_folder, "sites-unreadable-*.json"))));
+            File.Delete(file);
+            Directory.CreateDirectory(Path.Combine(file, "inside"));
+            Assert.False(JsonFile.SaveText(file, "{}"));
+            Assert.False(JsonFile.SaveText(file, "{}"));
+            Directory.Delete(file, true);
+            Assert.True(JsonFile.SaveText(file, "{}"));
+            Assert.Equal([FileTrouble.Damaged, FileTrouble.NotSaved, FileTrouble.SavedAgain], heard.Select(h => h.Item1));
+        }
+        finally { JsonFile.Report(null); }
+    }
+
     [Theory, InlineData("-63114076800"), InlineData("64092211200"), InlineData("1e300"), InlineData("-1e300")]
     public void DatesFromFarAwayAreTaken(string seconds)
     {

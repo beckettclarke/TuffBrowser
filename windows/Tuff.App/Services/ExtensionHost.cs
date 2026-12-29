@@ -53,8 +53,7 @@ public sealed partial class ExtensionHost
 
     public ExtensionHost()
     {
-        try { _kept = File.Exists(File_) ? JsonSerializer.Deserialize(File.ReadAllText(File_), TuffJson.Default.DictionaryStringKept) ?? [] : []; }
-        catch (Exception e) when (e is IOException or JsonException or UnauthorizedAccessException) { _kept = []; }
+        _kept = JsonFile.Load(File_, TuffJson.Default.DictionaryStringKept) ?? [];
     }
 
     public State Of(string profile, string id)
@@ -76,8 +75,7 @@ public sealed partial class ExtensionHost
         App.WhenIdle(() =>
         {
             _saving = false;
-            try { File.WriteAllText(File_, JsonSerializer.Serialize(_kept, TuffJson.Default.DictionaryStringKept)); }
-            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { Log.Write($"Extensions: {e.Message}"); }
+            JsonFile.Save(File_, _kept, TuffJson.Default.DictionaryStringKept);
         });
     }
 

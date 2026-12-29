@@ -217,9 +217,15 @@ public sealed class SettingsStore
         _file = Path.Combine(folder, "settings.json");
         Current = JsonFile.Load(_file, ModelJson.Default.AppSettings) ?? new AppSettings();
         // This was what websites are told, before it was the window's text as on the Mac.
-        if (Current.Theme.Appearance != AppearanceMode.Auto && !File.ReadAllText(_file).Contains("\"pageAppearance\"")) (Current.Theme.PageAppearance, Current.Theme.Appearance) = (Current.Theme.Appearance, AppearanceMode.Auto);
+        if (Current.Theme.Appearance != AppearanceMode.Auto && !Mentions("pageAppearance")) (Current.Theme.PageAppearance, Current.Theme.Appearance) = (Current.Theme.Appearance, AppearanceMode.Auto);
         // Before there was a choice of user agents, typing one was enough.
-        if (Current.Advanced is { UserAgent: UserAgentMode.Safari, CustomUserAgent.Length: > 0 } && !File.ReadAllText(_file).Contains("\"userAgent\"")) Current.Advanced.UserAgent = UserAgentMode.Custom;
+        if (Current.Advanced is { UserAgent: UserAgentMode.Safari, CustomUserAgent.Length: > 0 } && !Mentions("userAgent")) Current.Advanced.UserAgent = UserAgentMode.Custom;
+    }
+
+    private bool Mentions(string name)
+    {
+        try { return File.ReadAllText(_file).Contains($"\"{name}\""); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return true; }
     }
 
     public void Update(Action<AppSettings> change)
