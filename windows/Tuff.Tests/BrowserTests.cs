@@ -205,6 +205,19 @@ public class BrowserTests
     }
 
     [Fact]
+    public void ATabThatMayNotCloseStaysInItsWindow()
+    {
+        var a = Open("a"); var b = Open("b");
+        _browser.Move(a, Section.Pinned);
+        _browser.MayClose = tab => tab != a;
+        var other = new Browser(() => _settings);
+        other.Receive([a, b], _browser, Section.Tabs, 0);
+        Assert.Equal(Section.Pinned, _browser.SectionOf(a));
+        Assert.DoesNotContain(a, other.AllTabs);
+        Assert.Contains(b, other.AllTabs);
+    }
+
+    [Fact]
     public void SwitchingSpacesKeepsEachOnesTab()
     {
         var a = Open("a");

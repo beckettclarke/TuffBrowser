@@ -408,6 +408,9 @@ public sealed class Browser
         if (from == this || IsPrivate || from.IsPrivate) return;
         from.Batch(() => { foreach (var tab in tabs) from.Remove(tab, record: false); });
         from._marked.Clear();
+        // One with changes nobody saved stays where it is until the user has answered for them.
+        tabs = [.. tabs.Where(t => from.SectionOf(t) is null)];
+        if (tabs.Count == 0) return;
         Batch(() =>
         {
             foreach (var tab in tabs) (tab.HomeUrl, tab.Opener) = (null, null);
@@ -476,7 +479,7 @@ public sealed class Browser
     /// <summary>Unpins and closes a tab wherever it is.</summary>
     public void Remove(Tab tab, bool record = true)
     {
-        if (SectionOf(tab) is null) return;
+        if (SectionOf(tab) is null || MayClose?.Invoke(tab) == false) return;
         if (SectionOf(tab) != Section.Tabs)
         {
             var space = SpaceOf(tab) ?? CurrentSpace;
