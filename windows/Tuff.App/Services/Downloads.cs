@@ -483,7 +483,7 @@ public sealed class Downloads
     public static string Free(string path, DownloadItem? but = null)
     {
         // Those on their way hold their names too.
-        bool Taken(string name) => File.Exists(name) || App.Downloads.Items.Any(i => i != but && i.State != DownloadState.Finished && i.Transfer is not null && name.Equals(i.Path, StringComparison.OrdinalIgnoreCase));
+        bool Taken(string name) => File.Exists(name) || App.Downloads.Items.Any(i => i != but && (i.State is DownloadState.Running or DownloadState.Paused or DownloadState.Queued || i.State == DownloadState.Failed && i.Transfer is not null) && name.Equals(i.Path, StringComparison.OrdinalIgnoreCase));
         if (!Taken(path)) return path;
         var (folder, name, type) = (Path.GetDirectoryName(path)!, Path.GetFileNameWithoutExtension(path), Path.GetExtension(path));
         for (var n = 1; ; n++)
