@@ -252,21 +252,10 @@ impl Browser {
             if let Some(icon) = text(&v["icon"]) {
                 s.icon = icon;
             }
-            let mut pins: List = array(&v["pinned"])
+            s.pinned = array(&v["pinned"])
                 .iter()
                 .map(|v| self.sync_item(v, true, true, icons, &mut seen))
                 .collect::<Option<_>>()?;
-            let previous: List = s
-                .pinned
-                .iter()
-                .chain(s.tabs.iter().filter(|t| old.is_pin(t)))
-                .cloned()
-                .collect();
-            for t in old.flat(&previous).into_iter().filter(|t| new_pin(t)) {
-                kept_pins.insert(t.clone());
-                pins.push(t);
-            }
-            s.pinned = pins;
             // Blank tabs and internal pages never went to sync. Neither did a
             // tab opened after the core took the snapshot in plan.before.
             s.tabs.retain(|id| {
@@ -277,6 +266,39 @@ impl Browser {
                         || (!old.tabs[id].web() && !planned.open.contains(id)))
             });
             spaces.push(s);
+        }
+        // Walk parents first after all remote folders have been rebuilt.
+        // A new folder can contain both local additions and tabs already
+        // placed by sync. Only append the former, once, in sidebar order.
+        if before.is_some() {
+            for space in &mut spaces {
+                let Some(previous) = old.spaces.iter().find(|s| s.id == space.id) else {
+                    continue;
+                };
+                let roots: List = previous
+                    .pinned
+                    .iter()
+                    .chain(previous.tabs.iter().filter(|t| old.is_pin(t)))
+                    .cloned()
+                    .collect();
+                old.walk(&roots, None, &mut |id, parent| {
+                    if !new_pin(id) {
+                        return;
+                    }
+                    if let Some(folder) = self.folders.get_mut(id) {
+                        folder.items.clear();
+                    }
+                    if let Some(folder) = parent
+                        .filter(|p| planned.pinned.contains(*p) || kept_pins.contains(*p))
+                        .and_then(|p| self.folders.get_mut(p))
+                    {
+                        folder.items.push(id.to_owned());
+                    } else {
+                        space.pinned.push(id.to_owned());
+                    }
+                    kept_pins.insert(id.to_owned());
+                });
+            }
         }
         if with_tabs {
             for (space, v) in spaces.iter_mut().zip(array(&plan["spaces"])) {

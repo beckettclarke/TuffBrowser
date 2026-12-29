@@ -1027,3 +1027,27 @@ fn expired_archive_entries_are_pruned_even_if_idle_closing_is_off() {
     assert!(b.expire_archive());
     assert!(b.archived.is_empty());
 }
+
+#[test]
+fn sync_keeps_folders_created_after_the_snapshot() {
+    let mut b = bottom();
+    action(&mut b, "newFolder", json!({"name":"Reading"}));
+    let parent = b.space().pinned[0].clone();
+    let promoted = open(&mut b, "article");
+    let mut plan = b.sidebar(0);
+    plan["before"] = plan.clone();
+    plan["includesTabs"] = json!(true);
+    plan["spaces"][0]["name"] = json!("Renamed elsewhere");
+    action(
+        &mut b,
+        "newFolder",
+        json!({"name":"Today","parent":parent,"tabs":[promoted]}),
+    );
+    action(&mut b, "newFolder", json!({"name":"Later"}));
+    let pins = b.sidebar(0)["spaces"][0]["pinned"].clone();
+    b.apply_sync(&plan);
+    assert_eq!(b.space().name, "Renamed elsewhere");
+    assert_eq!(b.sidebar(0)["spaces"][0]["pinned"], pins);
+    assert_eq!(b.all_tabs().len(), 1);
+    assert_eq!(b.selected(), Some(promoted));
+}

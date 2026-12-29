@@ -196,7 +196,7 @@ impl Browser {
         tabs
     }
 
-    fn walk(
+    pub(super) fn walk(
         &self,
         list: &[String],
         parent: Option<&str>,
