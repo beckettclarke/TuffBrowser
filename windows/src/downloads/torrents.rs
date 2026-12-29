@@ -153,6 +153,22 @@ impl Downloads {
         }
     }
 
+    pub fn is_torrent_url(address: &str) -> bool {
+        if address
+            .get(..7)
+            .is_some_and(|s| s.eq_ignore_ascii_case("magnet:"))
+        {
+            return true;
+        }
+        address
+            .get(..8)
+            .is_some_and(|s| s.eq_ignore_ascii_case("file:///"))
+            && Url::parse(address)
+                .ok()
+                .and_then(|url| url.to_file_path().ok())
+                .is_some_and(|file| extension(&file) == "torrent")
+    }
+
     pub fn offer_confirmation(&self, body: &Value) -> Option<Value> {
         if private(body) || self.torrents.enabled() {
             return None;

@@ -586,3 +586,17 @@ fn stopping_or_forgetting_private_downloads_discards_the_parts() {
         assert!(!part.exists());
     }
 }
+
+#[test]
+fn address_bar_routes_magnets_and_local_torrent_files_to_downloads() {
+    let tmp = tempdir().unwrap();
+    let path = tmp.path().join("my file.TORRENT");
+    fs::write(&path, []).unwrap();
+    let url = Url::from_file_path(path).unwrap();
+    assert!(Downloads::is_torrent_url(url.as_str()));
+    assert!(Downloads::is_torrent_url("MAGNET:?xt=urn:btih:test"));
+    assert!(!Downloads::is_torrent_url(
+        "https://example.org/file.torrent"
+    ));
+    assert!(!Downloads::is_torrent_url("magnetic fields"));
+}

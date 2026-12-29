@@ -220,18 +220,8 @@ impl App {
     }
 
     pub(super) fn open(&mut self, k: usize, url: &str, background: bool) {
-        if url.starts_with("magnet:") {
+        if Downloads::is_torrent_url(url) {
             self.offer(k, url);
-            return;
-        }
-        if let Ok(file) = url::Url::parse(url).and_then(|u| {
-            u.to_file_path()
-                .map_err(|_| url::ParseError::RelativeUrlWithoutBase)
-        }) && file
-            .extension()
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("torrent"))
-        {
-            self.offer(k, &file.to_string_lossy());
             return;
         }
         if !allowed(url) {
@@ -256,7 +246,11 @@ impl App {
             let Ok(Value::String(url)) = answer else {
                 return;
             };
-            if !allowed(&url) && !url.starts_with("magnet:") {
+            if Downloads::is_torrent_url(&url) {
+                app.offer(k, &url);
+                return;
+            }
+            if !allowed(&url) {
                 app.toast(k, "Tuff can’t open this address.");
                 return;
             }
@@ -268,7 +262,7 @@ impl App {
                 app.open(k, &url, background);
             }
         };
-        if allowed(&input) || input.starts_with("magnet:") {
+        if allowed(&input) || Downloads::is_torrent_url(&input) {
             go(self, Ok(json!(input)));
         } else {
             let core = self.core.client.clone();
