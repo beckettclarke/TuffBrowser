@@ -70,7 +70,7 @@ enum ImageConversion {
 
     static func encode(_ source: CGImageSource?, data: Data?, as format: ImageFormat) -> Data? {
         // ImageIO reads what browsers show bar SVG, which NSImage draws.
-        let frames = source.map(frames(of:)) ?? []
+        let frames = source.map { frames(of: $0, animated: format == .gif) } ?? []
         guard let first = frames.first?.image ?? data.flatMap(NSImage.init(data:)).flatMap(rasterize) else { return nil }
         switch format {
         case .webp:
@@ -89,14 +89,16 @@ enum ImageConversion {
         }
     }
 
-    private static func frames(of source: CGImageSource) -> [(image: CGImage, delay: Double?)] {
-        (0..<CGImageSourceGetCount(source)).compactMap { index in
-            guard let stored = CGImageSourceCreateImageAtIndex(source, index, nil) else { return nil }
+    private static func frames(of source: CGImageSource, animated: Bool) -> [(image: CGImage, delay: Double?)] {
+        var frames: [(CGImage, Double?)] = []
+        for index in 0..<CGImageSourceGetCount(source) {
+            guard let stored = CGImageSourceCreateImageAtIndex(source, index, nil) else { continue }
             let properties = CGImageSourceCopyPropertiesAtIndex(source, index, nil) as? [CFString: Any]
             // The pixels as stored, turned the way the photo's EXIF orientation says (most
             // portrait phone photos are stored sideways); the file written carries no orientation.
             let orientation = (properties?[kCGImagePropertyOrientation] as? NSNumber)?.intValue ?? 1
-            guard let image = oriented(stored, orientation) else { return nil }
+            guard let image = oriented(stored, orientation) else { continue }
+            if !animated { return [(image, nil)] }
             let delay = [kCGImagePropertyGIFDictionary, kCGImagePropertyWebPDictionary, kCGImagePropertyPNGDictionary,
                          kCGImagePropertyHEICSDictionary]
                 .lazy.compactMap { properties?[$0] as? [CFString: Any] }
@@ -105,8 +107,9 @@ enum ImageConversion {
                     ?? $0[kCGImagePropertyAPNGUnclampedDelayTime] ?? $0[kCGImagePropertyAPNGDelayTime]
                     ?? $0[kCGImagePropertyHEICSUnclampedDelayTime] ?? $0[kCGImagePropertyHEICSDelayTime]) as? Double }
                 .first
-            return (image, delay)
+            frames.append((image, delay))
         }
+        return frames
     }
 
     /// `image` drawn upright for an EXIF orientation (1–8, mirrored ones too), at full size, in
