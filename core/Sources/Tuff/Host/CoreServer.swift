@@ -78,6 +78,23 @@ enum CoreEvents {
     }
 }
 
+/// Look for newlines only in the latest read. A large request can span hundreds of reads.
+struct RequestLines {
+    private static let newline = Data([0x0A])
+    private var partial = Data()
+
+    mutating func append(_ chunk: Data, emit: (Data) -> Void) {
+        var start = chunk.startIndex
+        while let end = chunk.range(of: Self.newline, in: start..<chunk.endIndex) {
+            partial.append(chunk[start..<end.lowerBound])
+            emit(partial)
+            partial = Data()
+            start = end.upperBound
+        }
+        if start < chunk.endIndex { partial.append(chunk[start...]) }
+    }
+}
+
 @MainActor
 public enum CoreServer {
     typealias Handler = @MainActor (Params) async throws -> Any?
@@ -110,19 +127,14 @@ public enum CoreServer {
         // The app may already be gone. That mustn’t stop the core here, before it has saved.
         CoreEvents.write = { try? output.write(contentsOf: $0) }
         let reader = Thread {
-            var pending = Data()
+            var lines = RequestLines()
             let input = FileHandle.standardInput
             while true {
                 let chunk = input.availableData
                 if chunk.isEmpty { break }
-                pending.append(chunk)
-                var start = pending.startIndex
-                while let end = pending[start...].firstIndex(of: 0x0A) {
-                    let line = Data(pending[start..<end])
-                    start = pending.index(after: end)
+                lines.append(chunk) { line in
                     DispatchQueue.main.async { MainActor.assumeIsolated { receive(line) } }
                 }
-                pending = Data(pending[start...])
             }
             // The app is gone, or is quitting and has said all it had to.
             DispatchQueue.main.async { MainActor.assumeIsolated { save(); exit(0) } }

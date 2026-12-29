@@ -15,6 +15,22 @@ final class ProtocolTests: XCTestCase {
         return answer["result"]!
     }
 
+    func testRequestLinesAcrossPipeReads() {
+        let first = #"{"method":"search.resolve","params":{"text":"café 🦊"}}"#
+        let last = #"{"method":"reader.script"}"#
+        let input = Data("\(first)\n\n\(last)\r\nunfinished".utf8)
+        let expected = [Data(first.utf8), Data(), Data("\(last)\r".utf8)]
+        // From splitting every UTF-8 sequence to a single read with several lines and a partial final one.
+        for size in 1...input.count {
+            var lines = RequestLines()
+            var received: [Data] = []
+            for start in stride(from: 0, to: input.count, by: size) {
+                lines.append(input[start..<min(start + size, input.count)]) { received.append($0) }
+            }
+            XCTAssertEqual(received, expected, "Read size \(size)")
+        }
+    }
+
     func testUnknownMethodsAndMissingParametersAreErrors() async {
         let unknown = await CoreServer.answer("no.such", Params(values: [:]))
         XCTAssertNotNil(unknown["error"])
