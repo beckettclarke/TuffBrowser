@@ -302,6 +302,7 @@ public sealed partial class MainWindow
                 else if (await e.DataView.GetWebLinkAsync() is { Scheme: "http" or "https" } link) urls.Add(link.AbsoluteUri);
                 OpenAt(spot, urls);
             }
+            catch (Exception error) { Log.Write($"A drop: {error.Message}"); Toast("exclamationmark.triangle", "Tuff can’t open what was dropped"); }
             finally { wait.Complete(); }
         };
     }
