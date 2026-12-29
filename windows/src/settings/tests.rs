@@ -139,12 +139,21 @@ fn every_index_entry_names_a_known_page() {
     let doc = html(&defaults(), "general");
     assert_eq!(doc.matches("<article ").count(), 20);
     let index: Vec<Value> = serde_json::from_str(include_str!("search.json")).unwrap();
+    // The index itself is embedded in the document. Exclude it so stale
+    // results can't satisfy the check with their own displayed label.
+    let content = doc
+        .replace(include_str!("search.json"), "")
+        .replace("&amp;", "&");
     let mut titles = HashSet::new();
     for entry in &index {
         let id = entry[0].as_str().unwrap();
         let root = id.split('/').next().unwrap();
         assert!(doc.contains(&format!("id='page-{root}'")));
         assert!(titles.insert((id, entry[1].as_str().unwrap())));
+        if let Some(target) = entry[3].as_str() {
+            let title = target.strip_prefix("group:").unwrap_or(target);
+            assert!(content.contains(title), "Missing settings target: {target}");
+        }
     }
 }
 
