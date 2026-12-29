@@ -126,7 +126,19 @@ final class HistoryWriter {
 final class HistoryStore {
     static let shared = HistoryStore()
 
-    private var entries: [String: HistoryEntry] = [:]
+    private var entries: [String: HistoryEntry] = [:] {
+        didSet { lastSearch = nil }
+    }
+
+    /// A longer query can promote any match, even one outside the result limit. Keep
+    /// them in dictionary order for ties and reuse only the time-independent path cost.
+    private struct SearchMatches {
+        let profileID: UUID
+        let query: String
+        var pages: [(entry: HistoryEntry, pathPenalty: Double)] = []
+    }
+    private var lastSearch: SearchMatches?
+
     private let file: URL
     /// New visits and titles: the whole file is rewritten (24 ms for 2,000 pages, 225 ms for
     /// 20,000), so at most once every 30 s however often pages change their titles, and a crash
@@ -642,29 +654,56 @@ final class HistoryStore {
     func search(_ query: String, limit: Int = 4, profileID: UUID) -> [HistoryEntry] {
         ensureLoaded()
         let q = query.lowercased().trimmed
-        guard !q.isEmpty, limit > 0 else { return [] }
+        guard !q.isEmpty, limit > 0 else {
+            lastSearch = nil
+            return []
+        }
         let now = Date()
         let needle = ByteNeedle(q)
         var best: [(Double, HistoryEntry)] = []
         best.reserveCapacity(limit + 1)
-        for e in entries.values where e.profileID == profileID {
+        var cutoff = -Double.infinity
+
+        // ByteNeedle switches to Unicode lowercasing for non-ASCII queries, which can
+        // introduce matches even when the new text starts with the old query.
+        var matches = q.utf8.count <= 256 && q.utf8.allSatisfy { $0 < 128 }
+            ? SearchMatches(profileID: profileID, query: q) : nil
+
+        func consider(_ e: HistoryEntry, penalty: Double? = nil) {
             var score = 0.0
             let hostMatch = needle.matchDisplayHost(of: e.url)
             if hostMatch.isPrefix { score += 60 } else if hostMatch.isIn { score += 30 }
             if needle.isPrefixCaseInsensitive(of: e.title) { score += 25 } else if needle.isInCaseInsensitive(e.title) { score += 14 }
             if score == 0, needle.isInCaseInsensitive(e.url.absoluteString) { score += 8 }
-            guard score > 0 else { continue }
+            guard score > 0 else { return }
+            let pathPenalty = penalty ?? min(12, Double(e.url.path.count) / 6)
+            // Drop broad searches entirely. A partial list could miss the next winner.
+            if matches?.pages.count == 4096 { matches = nil }
+            matches?.pages.append((e, pathPenalty))
+
             score += min(20, Double(e.visits) * 2)
             let days = now.timeIntervalSince(e.lastVisit) / 86400
             score += max(0, 10 - days)
-            score -= min(12, Double(e.url.path.count) / 6)
+            score -= pathPenalty
+
+            // Every result left in best scored at least as high as the last one removed.
+            // A tie still matters because the earliest entry with that score drops out.
+            if score < cutoff { return }
             best.append((score, e))
             if best.count > limit {
                 var lowest = 0
                 for index in 1..<best.count where best[index].0 < best[lowest].0 { lowest = index }
-                best.remove(at: lowest)
+                cutoff = best.remove(at: lowest).0
             }
         }
+
+        if matches != nil, let previous = lastSearch, previous.profileID == profileID,
+           q.utf8.starts(with: previous.query.utf8) {
+            for page in previous.pages { consider(page.entry, penalty: page.pathPenalty) }
+        } else {
+            for entry in entries.values where entry.profileID == profileID { consider(entry) }
+        }
+        lastSearch = matches
         return best.sorted { $0.0 > $1.0 }.map(\.1)
     }
 
