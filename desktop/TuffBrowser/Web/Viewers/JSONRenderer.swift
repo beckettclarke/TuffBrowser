@@ -59,13 +59,7 @@ enum JSONRenderer {
         return types
     }
 
-    static let favicon: NSImage = {
-        let color = NSColor.systemOrange
-        let config = NSImage.SymbolConfiguration(pointSize: 13, weight: .semibold)
-            .applying(.init(paletteColors: [color]))
-        return NSImage(systemSymbolName: "curlybraces", accessibilityDescription: "JSON")?
-            .withSymbolConfiguration(config) ?? NSImage()
-    }()
+    static let favicon = NSImage.fileIcon("curlybraces", label: "JSON", color: .systemOrange)
     #endif
 
     static func isJSONURL(_ url: URL) -> Bool {

@@ -45,10 +45,7 @@ enum VideoFormat {
         ["application/vnd.apple.mpegurl", "application/x-mpegurl", "audio/mpegurl", "audio/x-mpegurl"].contains(type)
     }
 
-    static let favicon: NSImage = {
-        let config = NSImage.SymbolConfiguration(pointSize: 13, weight: .semibold).applying(.init(paletteColors: [.systemPink]))
-        return NSImage(systemSymbolName: "film", accessibilityDescription: "Video")?.withSymbolConfiguration(config) ?? NSImage()
-    }()
+    static let favicon = NSImage.fileIcon("film", label: "Video", color: .systemPink)
 }
 
 /// The video a tab shows on Tuff's page: a file on this Mac, or one on a website.

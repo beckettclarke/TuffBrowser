@@ -142,6 +142,15 @@ final class TextAndJSONTests: XCTestCase {
         XCTAssertNil(RenderedFileKind.of(response: blobJSON))
     }
 
+    /// Tabs draw their icons into a square, which stretched the ones that weren't.
+    func testFileIconsAreSquare() {
+        let icons = [RenderedFileKind.markdown, .json, .text, .mail].map(\.favicon) + [VideoFormat.favicon]
+        for icon in icons {
+            XCTAssertGreaterThan(icon.size.width, 0)
+            XCTAssertEqual(icon.size.width, icon.size.height)
+        }
+    }
+
     // MARK: - TextRenderer Unit Tests
 
     func testTextRendererStatsLinkificationAndEscaping() {

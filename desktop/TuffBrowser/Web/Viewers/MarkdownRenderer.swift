@@ -48,13 +48,7 @@ enum MarkdownRenderer {
     }
 
     /// Tab icon used for local `.md` files (and remote ones that have no site favicon).
-    static let favicon: NSImage = {
-        let color = NSColor.systemIndigo
-        let config = NSImage.SymbolConfiguration(pointSize: 13, weight: .semibold)
-            .applying(.init(paletteColors: [color]))
-        return NSImage(systemSymbolName: "doc.text.fill", accessibilityDescription: "Markdown")?
-            .withSymbolConfiguration(config) ?? NSImage()
-    }()
+    static let favicon = NSImage.fileIcon("doc.text.fill", label: "Markdown", color: .systemIndigo)
     #endif
 
     static func isMarkdownURL(_ url: URL) -> Bool {

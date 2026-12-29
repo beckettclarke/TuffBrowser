@@ -33,13 +33,7 @@ enum TextRenderer {
         return types
     }
 
-    static let favicon: NSImage = {
-        let color = NSColor.systemTeal
-        let config = NSImage.SymbolConfiguration(pointSize: 13, weight: .semibold)
-            .applying(.init(paletteColors: [color]))
-        return NSImage(systemSymbolName: "doc.plaintext.fill", accessibilityDescription: "Plain Text")?
-            .withSymbolConfiguration(config) ?? NSImage()
-    }()
+    static let favicon = NSImage.fileIcon("doc.plaintext.fill", label: "Plain Text", color: .systemTeal)
     #endif
 
     static func isTextURL(_ url: URL) -> Bool {

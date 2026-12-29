@@ -29,12 +29,7 @@ enum MailRenderer {
     #if canImport(AppKit)
     static var contentTypes: [UTType] { [UTType("com.apple.mail.email") ?? UTType(filenameExtension: "eml")].compactMap { $0 } }
 
-    static let favicon: NSImage = {
-        let config = NSImage.SymbolConfiguration(pointSize: 13, weight: .semibold)
-            .applying(.init(paletteColors: [.systemBlue]))
-        return NSImage(systemSymbolName: "envelope.fill", accessibilityDescription: "Email")?
-            .withSymbolConfiguration(config) ?? NSImage()
-    }()
+    static let favicon = NSImage.fileIcon("envelope.fill", label: "Email", color: .systemBlue)
     #endif
 
     static func isMailURL(_ url: URL) -> Bool { extensions.contains(url.pathExtension.lowercased()) }
