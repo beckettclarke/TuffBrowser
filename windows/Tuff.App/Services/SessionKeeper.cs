@@ -164,7 +164,7 @@ public static class Housekeeping
         foreach (var window in App.Windows)
         {
             foreach (var tab in Idle(window))
-                if (tab.Page is Page { IsInternal: false } && !App.Sites.Allows(tab.Url, "neverSleep") && now - tab.LastActive > TimeSpan.FromMinutes(minutes)) window.Sleep(tab);
+                if (tab.Page is Page { IsInternal: false } && !App.Sites.Allows(tab.Url, "neverSleep", window.Browser.IsPrivate) && now - tab.LastActive > TimeSpan.FromMinutes(minutes)) window.Sleep(tab);
         }
     }
 

@@ -591,7 +591,7 @@ public sealed partial class MainWindow : Window
         Peeked?.Close(windowToo: true);
         foreach (var tab in Browser.AllTabs.ToList()) (tab.Page as Page)?.Close(windowToo: true);
         if (App.ActiveWindow == this) App.ActiveWindow = App.Windows.FirstOrDefault();
-        if (Browser.IsPrivate && !App.Windows.Any(w => w.Browser.IsPrivate)) App.Downloads.ForgetPrivate();
+        if (Browser.IsPrivate && !App.Windows.Any(w => w.Browser.IsPrivate)) { App.Downloads.ForgetPrivate(); App.Sites.ForgetPrivate(); }
         if (App.Windows.Count == 0) App.Quit();
     }
 

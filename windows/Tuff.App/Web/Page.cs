@@ -445,7 +445,7 @@ public sealed class Page
         }
         _upgraded = null;
         if (e.IsSuccess) { Record(core); Translation.Loaded(); }
-        SetZoom(App.Sites.ZoomFor(core.Source));
+        SetZoom(App.Sites.ZoomFor(core.Source, IsPrivate));
         // A page with no icon of its own keeps the last site's otherwise.
         if (string.IsNullOrEmpty(core.FaviconUri)) Tab.FaviconUrl = null;
     }
@@ -580,7 +580,7 @@ public sealed class Page
     {
         if (_closed || IsInternal) return;
         _ = SetAutoplay();
-        if (!Tab.IsLoading) SetZoom(App.Sites.ZoomFor(Tab.Url));
+        if (!Tab.IsLoading) SetZoom(App.Sites.ZoomFor(Tab.Url, IsPrivate));
     }
 
     private string? _autoplayScript, _ownAgent;
@@ -590,7 +590,7 @@ public sealed class Page
     public async Task SetAutoplay()
     {
         if (IsInternal || _closed || Core is not { } core) return;
-        var script = PageScripts.Autoplay(App.Settings.Current.Privacy.Autoplay, App.Sites.All.Where(s => s.Value.Permissions.ContainsKey("autoplay")).ToDictionary(s => s.Key, s => s.Value.Permissions["autoplay"]));
+        var script = PageScripts.Autoplay(App.Settings.Current.Privacy.Autoplay, App.Sites.Choices("autoplay", IsPrivate));
         if (script == _autoplay) return;
         _autoplay = script;
         var old = _autoplayScript;
@@ -603,9 +603,9 @@ public sealed class Page
     {
         if (IsInternal || Core is not { } core) return;
         var settings = App.Settings.Current;
-        core.Settings.IsScriptEnabled = App.Sites.Get(url, "javascript") is { } javascript ? javascript == "allow" : settings.Privacy.JavaScript;
+        core.Settings.IsScriptEnabled = App.Sites.Get(url, "javascript", IsPrivate) is { } javascript ? javascript == "allow" : settings.Privacy.JavaScript;
         _ownAgent ??= Engine.OwnUserAgent ?? core.Settings.UserAgent;
-        var (mode, custom) = App.Sites.Get(url, "userAgent") is { } chosen && Enum.TryParse<UserAgentMode>(chosen, true, out var own) ? (own, App.Sites.Get(url, "customUserAgent") ?? "") : (settings.Advanced.UserAgent, settings.Advanced.CustomUserAgent);
+        var (mode, custom) = App.Sites.Get(url, "userAgent", IsPrivate) is { } chosen && Enum.TryParse<UserAgentMode>(chosen, true, out var own) ? (own, App.Sites.Get(url, "customUserAgent", IsPrivate) ?? "") : (settings.Advanced.UserAgent, settings.Advanced.CustomUserAgent);
         var agent = BrowserVersions.UserAgent(mode, custom, DateTime.Now) ?? _ownAgent;
         if (core.Settings.UserAgent != agent) core.Settings.UserAgent = agent;
     }
@@ -651,8 +651,8 @@ public sealed class Page
 
     public void ChooseZoom(double zoom)
     {
-        App.Sites.SetZoom(Tab.Url, zoom);
-        foreach (var page in App.Pages.Where(p => Addresses.Origin(p.Tab.Url) == Addresses.Origin(Tab.Url))) page.SetZoom(zoom);
+        App.Sites.SetZoom(Tab.Url, zoom, IsPrivate);
+        foreach (var page in App.Pages.Where(p => p.IsPrivate == IsPrivate && Addresses.Origin(p.Tab.Url) == Addresses.Origin(Tab.Url))) page.SetZoom(zoom);
         Card.ShowBubble($"{Math.Round(zoom * 100)}%");
     }
 
@@ -674,10 +674,10 @@ public sealed class Page
 
     private async void NewWindow(CoreWebView2NewWindowRequestedEventArgs e)
     {
-        if (!e.IsUserInitiated && App.Settings.Current.Privacy.BlockPopups && !App.Sites.Allows(Tab.Url, "popups"))
+        if (!e.IsUserInitiated && App.Settings.Current.Privacy.BlockPopups && !App.Sites.Allows(Tab.Url, "popups", IsPrivate))
         {
             e.Handled = true;
-            Window.Toast("macwindow", "Pop-up blocked", "Allow", () => { App.Sites.Set(Tab.Url, "popups", "allow"); if (Addresses.IsWebPage(e.Uri)) Window.Browser.NewTab(e.Uri, opener: Tab); });
+            Window.Toast("macwindow", "Pop-up blocked", "Allow", () => { App.Sites.Set(Tab.Url, "popups", "allow", IsPrivate); if (Addresses.IsWebPage(e.Uri)) Window.Browser.NewTab(e.Uri, opener: Tab); });
             return;
         }
         // Shift+click: the link in a card over the page. Not for a jump within this page, nor from the card itself.

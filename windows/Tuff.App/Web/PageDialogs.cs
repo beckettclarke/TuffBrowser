@@ -55,7 +55,7 @@ public static class PageDialogs
         e.Handled = true;
         if (Describe(e.PermissionKind) is not { } wanted) { e.State = CoreWebView2PermissionState.Default; return; }
         var (key, symbol, wants) = wanted;
-        if (App.Sites.Get(e.Uri, key) is { } known) { e.State = known == "allow" ? CoreWebView2PermissionState.Allow : CoreWebView2PermissionState.Deny; return; }
+        if (App.Sites.Get(e.Uri, key, page.IsPrivate) is { } known) { e.State = known == "allow" ? CoreWebView2PermissionState.Allow : CoreWebView2PermissionState.Deny; return; }
         if (key == "geolocation" && App.Settings.Current.Privacy.BlockLocationRequests) { e.State = CoreWebView2PermissionState.Deny; return; }
         var deferral = e.GetDeferral();
         try
@@ -63,7 +63,7 @@ public static class PageDialogs
             var result = await Ask(page.Window, Addresses.DisplayHost(e.Uri), symbol, wants);
             e.State = result.Confirmed ? CoreWebView2PermissionState.Allow : CoreWebView2PermissionState.Deny;
             // Sites ask for notifications once and then not again, so that answer is always kept.
-            if ((result.Checked || key == "notifications") && !page.Window.Browser.IsPrivate) App.Sites.Set(e.Uri, key, result.Confirmed ? "allow" : "block");
+            if (result.Checked || key == "notifications") App.Sites.Set(e.Uri, key, result.Confirmed ? "allow" : "block", page.IsPrivate);
         }
         finally { deferral.Complete(); }
     }
@@ -73,16 +73,16 @@ public static class PageDialogs
     public static async Task<bool> MayUseMicrophone(MainWindow window, string url, string? who)
     {
         var (key, symbol, wants) = Describe(CoreWebView2PermissionKind.Microphone)!.Value;
-        if (App.Sites.Get(url, key) is { } known) return known == "allow";
+        if (App.Sites.Get(url, key, window.Browser.IsPrivate) is { } known) return known == "allow";
         var result = await Ask(window, who ?? Addresses.DisplayHost(url), symbol, wants);
-        if (result.Checked && !window.Browser.IsPrivate) App.Sites.Set(url, key, result.Confirmed ? "allow" : "block");
+        if (result.Checked) App.Sites.Set(url, key, result.Confirmed ? "allow" : "block", window.Browser.IsPrivate);
         return result.Confirmed;
     }
 
     private static Task<PromptResult> Ask(MainWindow window, string who, string symbol, string wants) => window.Prompts.Ask(new Prompt
     {
         Symbol = symbol, SymbolColor = new(64, 143, 250), Title = $"{who} wants to {wants}", Confirm = "Allow", Cancel = "Don’t Allow",
-        Checkbox = "Remember for this site", IsChecked = App.Settings.Current.Privacy.RememberMediaPermissions,
+        Checkbox = window.Browser.IsPrivate ? "Remember while Incognito is open" : "Remember for this site", IsChecked = App.Settings.Current.Privacy.RememberMediaPermissions,
     });
 
     public static async Task SignIn(Page page, CoreWebView2BasicAuthenticationRequestedEventArgs e)
@@ -109,15 +109,15 @@ public static class PageDialogs
         if (Torrents.Open(page.Window, e.Uri)) return;
         var origin = string.IsNullOrEmpty(e.InitiatingOrigin) ? page.Tab.Url : e.InitiatingOrigin;
         var app = await Windows.System.Launcher.FindUriSchemeHandlersAsync(uri.Scheme) is { Count: > 0 } found ? found[0].DisplayInfo.DisplayName : null;
-        if (!App.Sites.Allows(origin, "app:" + uri.Scheme))
+        if (!App.Sites.Allows(origin, "app:" + uri.Scheme, page.IsPrivate))
         {
             var result = await page.Window.Prompts.Ask(new Prompt
             {
                 Symbol = "arrow.up.forward.app", Title = $"Open {app ?? "another app"}?", Message = $"{Addresses.DisplayHost(origin ?? "")} wants to open a “{uri.Scheme}” link.",
-                Confirm = "Open", Checkbox = "Always for this site",
+                Confirm = "Open", Checkbox = page.IsPrivate ? "Always, while Incognito is open" : "Always for this site",
             });
             if (!result.Confirmed) return;
-            if (result.Checked && !page.Window.Browser.IsPrivate) App.Sites.Set(origin, "app:" + uri.Scheme, "allow");
+            if (result.Checked) App.Sites.Set(origin, "app:" + uri.Scheme, "allow", page.IsPrivate);
         }
         await Windows.System.Launcher.LaunchUriAsync(uri);
     }

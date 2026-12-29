@@ -216,7 +216,7 @@ public sealed class SiteMenu
 
     private StackPanel Site()
     {
-        var url = _tab?.Url;
+        var (url, isPrivate) = (_tab?.Url, _window.Browser.IsPrivate);
         var column = Views.Column(4);
         foreach (var (key, symbol, title) in s_permissions)
         {
@@ -232,12 +232,12 @@ public sealed class SiteMenu
                 "neverSleep" => [(null, "Default"), ("allow", "Never")],
                 _ => [(null, "Ask"), ("allow", "Allow"), ("block", "Block")],
             };
-            void Say() => choice.Content = Views.Row(4, Views.Text(options.FirstOrDefault(o => o.Value == App.Sites.Get(url, key), options[0]).Label, 12, _theme.Ink(0.85), bold: true), new Icon("chevron.down", 10, _theme.Ink(0.5))).At(9, 0, 7);
+            void Say() => choice.Content = Views.Row(4, Views.Text(options.FirstOrDefault(o => o.Value == App.Sites.Get(url, key, isPrivate), options[0]).Label, 12, _theme.Ink(0.85), bold: true), new Icon("chevron.down", 10, _theme.Ink(0.5))).At(9, 0, 7);
             Say();
             choice.Click += (_, _) =>
             {
                 var menu = new Menu(_window);
-                foreach (var (value, label) in options) menu.Item(label, null, () => { App.Sites.Set(url, key, value); Say(); }, ticked: App.Sites.Get(url, key) == value);
+                foreach (var (value, label) in options) menu.Item(label, null, () => { App.Sites.Set(url, key, value, isPrivate); Say(); }, ticked: App.Sites.Get(url, key, isPrivate) == value);
                 menu.Show(choice);
             };
             Views.Help(choice, title);
