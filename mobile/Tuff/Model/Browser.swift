@@ -262,8 +262,7 @@ final class Browser {
             return record.space.flatMap { id in spaces.contains { $0.id == id } ? id : nil } ?? spaces[0].id
         }
         allTabs = session.tabs.map { record in
-            let tab = WebTab(id: record.id, url: record.url, title: record.title,
-                             restoring: SessionHistory.read(record.id), lastActive: record.lastActive)
+            let tab = WebTab(restoring: record)
             tab.topColor = record.topColor.flatMap { PageColor.color(hex: $0) }
             tab.browser = self
             tab.spaceID = space(of: record)
@@ -318,11 +317,18 @@ final class Browser {
         sessionFile.save()
         if launched { Sync.sessionSaved(sidebarChanged: true) }
         guard withHistories else { return }
+        // Keep Undo working before old files are swept or their IDs reused by sync.
+        for index in closedTabs.indices {
+            if case .file(let id) = closedTabs[index].history {
+                closedTabs[index].history = SessionHistory.read(id).map(WebTab.History.memory)
+            }
+        }
         let kept = keptTabs
         for tab in kept where tab.isLoaded {
             if let state = tab.interactionState { try? SessionHistory.write(state, for: tab.id) }
         }
-        SessionHistory.sweep(keeping: Set(kept.map(\.id)))
+        // Navigating an unopened tab discards its old back / forward list.
+        SessionHistory.sweep(keeping: Set(kept.compactMap { $0.isLoaded || $0.history != nil ? $0.id : nil }))
         TabPictures.sweep(keeping: Set(kept.map(\.id)))
     }
 
@@ -567,7 +573,7 @@ final class Browser {
     struct ClosedTab {
         var url: URL
         var title: String
-        var history: Data?
+        var history: WebTab.History?
         var spaceID: UUID
         var savedID: UUID?
         var ownProfileID: UUID?
@@ -580,7 +586,7 @@ final class Browser {
     private func remember(_ tabs: [WebTab]) {
         for tab in tabs where !tab.isPrivate {
             guard let url = tab.url else { continue }
-            closedTabs.append(ClosedTab(url: url, title: tab.title, history: tab.interactionState, spaceID: tab.spaceID, savedID: tab.savedID, ownProfileID: tab.ownProfileID))
+            closedTabs.append(ClosedTab(url: url, title: tab.title, history: tab.history, spaceID: tab.spaceID, savedID: tab.savedID, ownProfileID: tab.ownProfileID))
         }
         closedTabs = closedTabs.suffix(25)
         ExtensionSessions.changed()
@@ -605,7 +611,7 @@ final class Browser {
     private func takeBackClosedTab() -> WebTab? {
         guard let closed = closedTabs.popLast() else { return nil }
         ExtensionSessions.changed()
-        let tab = WebTab(url: closed.url, title: closed.title, restoring: closed.history)
+        let tab = WebTab(url: closed.url, title: closed.title, restoring: closed.history?.data)
         // Unless its pinned tab has gone, or has been opened again.
         if let id = closed.savedID, place(of: id) != nil, !allTabs.contains(where: { $0.savedID == id }) { tab.savedID = id }
         takeBack(tab, space: closed.spaceID, profile: closed.ownProfileID)

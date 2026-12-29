@@ -50,7 +50,7 @@ final class WebTab: Identifiable {
     var isPreview = false
 
     @ObservationIgnored weak var browser: Browser?
-    @ObservationIgnored private var pendingState: Data?
+    @ObservationIgnored private var pendingState: History?
     @ObservationIgnored private var pendingURL: URL?
     @ObservationIgnored private(set) var loadedWebView: WKWebView?
     /// Counts how often the web view was let go of, so that whatever shows it gets the new one.
@@ -98,7 +98,13 @@ final class WebTab: Identifiable {
         self.title = title
         self.lastActive = lastActive
         pendingURL = url
-        pendingState = state
+        pendingState = state.map(History.memory)
+    }
+
+    /// The file may not exist. Only look for it if we need the back / forward list.
+    convenience init(restoring record: SessionFile.TabRecord) {
+        self.init(id: record.id, url: record.url, title: record.title, lastActive: record.lastActive)
+        pendingState = .file(record.id)
     }
 
     /// A tab WebKit asked for (a link to a new window, `window.open`). Its web view has to be made
@@ -127,9 +133,10 @@ final class WebTab: Identifiable {
             }
             return view
         }
-        awaitingFirstPaint = pendingState != nil || pendingURL != nil
-        if let pendingState, host == nil {
-            view.interactionState = pendingState
+        let state = host == nil ? pendingState?.data : nil
+        awaitingFirstPaint = state != nil || pendingURL != nil
+        if let state {
+            view.interactionState = state
         } else if let pendingURL {
             view.load(URLRequest(url: pendingURL))
         }
@@ -175,7 +182,7 @@ final class WebTab: Identifiable {
         stopStayingBehind(view)
         video = TabVideo()
         closeReader()
-        pendingState = awaitsExtension || hostExtension != nil ? nil : view.interactionState as? Data
+        pendingState = awaitsExtension || hostExtension != nil ? nil : history
         pendingURL = url
         awaitsExtension = false
         hostExtension = nil
@@ -195,10 +202,25 @@ final class WebTab: Identifiable {
     }
 
     /// The back / forward list, to bring the tab back next launch (`SessionHistory`).
-    var interactionState: Data? {
-        if let loadedWebView { return loadedWebView.interactionState as? Data }
+    enum History {
+        case file(UUID)
+        case memory(Data)
+
+        var data: Data? {
+            switch self {
+            case .file(let id): SessionHistory.read(id)
+            case .memory(let data): data
+            }
+        }
+    }
+
+    /// Closing an unopened tab can pass the file along to Undo without reading it.
+    var history: History? {
+        if let loadedWebView { return (loadedWebView.interactionState as? Data).map(History.memory) }
         return pendingState
     }
+
+    var interactionState: Data? { history?.data }
 
     var displayTitle: String {
         if !title.isEmpty { return title }
