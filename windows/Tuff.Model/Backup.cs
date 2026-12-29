@@ -228,7 +228,7 @@ public sealed record OpenedBackup(BackupManifest Manifest, string Folder)
 /// <summary>The tabs in a backup: only what was asked for goes in, and only that comes out.</summary>
 public static class BackupSession
 {
-    private static readonly string[] s_history = ["closedWindows", "closedTabs", "archivedTabs", "history", "historyStored", "sessionState", "homeLanding"];
+    private static readonly string[] s_history = ["closedWindows", "closedTabs", "archivedTabs", "history", "historyStored", "sessionState", "homeLanding", "backForward"];
 
     public static byte[] Filter(byte[] session, bool keepTabs, bool keepHistory)
     {

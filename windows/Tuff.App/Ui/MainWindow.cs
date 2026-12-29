@@ -448,11 +448,19 @@ public sealed partial class MainWindow : Window
         ShowPages();
     }
 
+    /// <summary>Goes Back or Forward to a page that needs another web view than the one there is.</summary>
+    public void Jump(Tab tab, int index)
+    {
+        if (tab.History.GoTo(index) is not { } page) return;
+        (tab.Url, tab.Title, tab.FaviconUrl) = (page.Url, page.Title, null);
+        Reopen(tab);
+    }
+
     public void Navigate(Tab tab, string url)
     {
         var page = tab.Page as Page;
         if (page is not null && page.Core is not null && page.IsInternal == InternalPages.Name(url) is not null) { page.Navigate(url); }
-        else { tab.Url = url; tab.Title = ""; tab.FaviconUrl = null; Reopen(tab); }
+        else { tab.History.Leave(); tab.Url = url; tab.Title = ""; tab.FaviconUrl = null; Reopen(tab); }
         if (Browser.VisibleTabs.Contains(tab)) (tab.Page as Page)?.View.Focus(FocusState.Programmatic);
     }
 

@@ -13,6 +13,8 @@ public sealed record TabSnapshot
     public string? CustomTitle { get; set; }
     /// <summary>Windows only: the icon last seen, to show before the page is awake.</summary>
     public string? Favicon { get; set; }
+    /// <summary>Windows only: the pages Back and Forward go to. The Mac's are in a form only its browser reads.</summary>
+    public HistorySnapshot? BackForward { get; set; }
 }
 
 public sealed record FolderSnapshot
@@ -72,6 +74,7 @@ public sealed record ClosedTabSnapshot
     public Guid? Id { get; set; }
     public DateTimeOffset? ClosedAt { get; set; }
     [System.Text.Json.Serialization.JsonPropertyName("profileID")] public Guid? ProfileId { get; set; }
+    public HistorySnapshot? BackForward { get; set; }
 }
 
 public sealed record ArchivedTabSnapshot
@@ -82,6 +85,7 @@ public sealed record ArchivedTabSnapshot
     [System.Text.Json.Serialization.JsonPropertyName("spaceID")] public Guid SpaceId { get; set; }
     public DateTimeOffset ArchivedAt { get; set; }
     [System.Text.Json.Serialization.JsonPropertyName("profileID")] public Guid? ProfileId { get; set; }
+    public HistorySnapshot? BackForward { get; set; }
 }
 
 public sealed record SessionSnapshot
@@ -135,51 +139,52 @@ public sealed record SessionSnapshot
 
 public static class Session
 {
-    /// <param name="keepClosed">Off with "Clear history when Tuff quits": closed and archived tabs stay off the disk.</param>
-    public static SessionSnapshot Take(Browser browser, bool keepOpenTabs, bool keepClosed = true) => new()
+    /// <param name="keepHistory">Off with "Clear history when Tuff quits": closed and archived tabs, and where Back and Forward go, stay off the disk.</param>
+    public static SessionSnapshot Take(Browser browser, bool keepOpenTabs, bool keepHistory = true)
     {
-        Spaces = [.. browser.Spaces.Select(space => new SpaceSnapshot
+        TabSnapshot Take(Tab tab) => new()
         {
-            Id = space.Id, Name = space.Name, Icon = space.Icon, ColorHex = space.Color, Profile = space.ProfileId,
-            Pinned = [.. space.PinnedTabs.Select(Take)],
-            PinnedItems = [.. space.Pinned.Select(Take)],
-            Tabs = [.. OpenItems(space, keepOpenTabs).SelectMany(PinnedItems.Tabs).Select(Take)],
-            TabItems = space.TabItems.Any(i => i is Folder or Tab { HomeUrl: not null }) ? [.. OpenItems(space, keepOpenTabs).Select(Take)] : null,
-            Selected = space.SelectedId,
-            Split = space.Split is { } split ? new SplitSnapshot { Tabs = [.. split.Tabs], Weights = [.. split.Weights] } : null,
-        })],
-        Profiles = [.. browser.Profiles.Select(p => new ProfileSnapshot { Id = p.Id, Name = p.Name, Icon = p.Icon, Favorites = [.. p.Favorites.Select(Take)] })],
-        CurrentSpace = browser.CurrentIndex,
-        SidebarVisible = browser.SidebarVisible,
-        WindowId = browser.WindowId, WindowPlacement = browser.WindowPlacement,
-        ClosedTabs = [.. browser.ClosedTabs.Where(t => keepClosed && t.Url != null).Select(t => new ClosedTabSnapshot
+            Id = tab.Id, Url = tab.Url, Title = tab.Title, HomeUrl = tab.HomeUrl, LastActive = tab.LastActive, CustomTitle = tab.CustomTitle,
+            Favicon = tab.FaviconUrl, BackForward = keepHistory ? tab.History.Take() : null,
+        };
+        PinnedItemSnapshot TakeItem(PinnedItem item) => item switch
         {
-            Url = t.Url, Title = t.Title, CustomTitle = t.CustomTitle, SpaceId = t.SpaceId, Index = t.Index, Id = t.Id, ClosedAt = t.ClosedAt, ProfileId = t.ProfileId,
-        })],
-        ArchivedTabs = [.. browser.ArchivedTabs.Where(t => keepClosed && t.Url != null).Select(t => new ArchivedTabSnapshot
+            Folder folder => new() { Folder = new FolderSnapshot
+            {
+                Id = folder.Id, Name = folder.Name, Open = folder.IsOpen, Color = folder.Color, Icon = folder.Icon,
+                Tabs = [.. folder.AllTabs.Select(Take)], Items = [.. folder.Items.Select(TakeItem)],
+            } },
+            _ => new() { Tab = Take((Tab)item) },
+        };
+        return new()
         {
-            Id = t.Id, Url = t.Url!, Title = t.Title, SpaceId = t.SpaceId, ArchivedAt = t.ClosedAt, ProfileId = t.ProfileId,
-        })],
-    };
+            Spaces = [.. browser.Spaces.Select(space => new SpaceSnapshot
+            {
+                Id = space.Id, Name = space.Name, Icon = space.Icon, ColorHex = space.Color, Profile = space.ProfileId,
+                Pinned = [.. space.PinnedTabs.Select(Take)],
+                PinnedItems = [.. space.Pinned.Select(TakeItem)],
+                Tabs = [.. OpenItems(space, keepOpenTabs).SelectMany(PinnedItems.Tabs).Select(Take)],
+                TabItems = space.TabItems.Any(i => i is Folder or Tab { HomeUrl: not null }) ? [.. OpenItems(space, keepOpenTabs).Select(TakeItem)] : null,
+                Selected = space.SelectedId,
+                Split = space.Split is { } split ? new SplitSnapshot { Tabs = [.. split.Tabs], Weights = [.. split.Weights] } : null,
+            })],
+            Profiles = [.. browser.Profiles.Select(p => new ProfileSnapshot { Id = p.Id, Name = p.Name, Icon = p.Icon, Favorites = [.. p.Favorites.Select(Take)] })],
+            CurrentSpace = browser.CurrentIndex,
+            SidebarVisible = browser.SidebarVisible,
+            WindowId = browser.WindowId, WindowPlacement = browser.WindowPlacement,
+            ClosedTabs = [.. browser.ClosedTabs.Where(t => keepHistory && t.Url != null).Select(t => new ClosedTabSnapshot
+            {
+                Url = t.Url, Title = t.Title, CustomTitle = t.CustomTitle, SpaceId = t.SpaceId, Index = t.Index, Id = t.Id, ClosedAt = t.ClosedAt, ProfileId = t.ProfileId, BackForward = t.History,
+            })],
+            ArchivedTabs = [.. browser.ArchivedTabs.Where(t => keepHistory && t.Url != null).Select(t => new ArchivedTabSnapshot
+            {
+                Id = t.Id, Url = t.Url!, Title = t.Title, SpaceId = t.SpaceId, ArchivedAt = t.ClosedAt, ProfileId = t.ProfileId, BackForward = t.History,
+            })],
+        };
+    }
 
     /// <summary>Folders and tabs with a home stay even when open tabs don't.</summary>
     private static IEnumerable<PinnedItem> OpenItems(Space space, bool keepOpenTabs) => space.TabItems.Where(i => i is Folder || i is Tab tab && !tab.IsBlank && (keepOpenTabs || tab.HomeUrl is not null));
-
-    private static TabSnapshot Take(Tab tab) => new()
-    {
-        Id = tab.Id, Url = tab.Url, Title = tab.Title, HomeUrl = tab.HomeUrl, LastActive = tab.LastActive, CustomTitle = tab.CustomTitle,
-        Favicon = tab.FaviconUrl,
-    };
-
-    private static PinnedItemSnapshot Take(PinnedItem item) => item switch
-    {
-        Folder folder => new() { Folder = new FolderSnapshot
-        {
-            Id = folder.Id, Name = folder.Name, Open = folder.IsOpen, Color = folder.Color, Icon = folder.Icon,
-            Tabs = [.. folder.AllTabs.Select(Take)], Items = [.. folder.Items.Select(Take)],
-        } },
-        _ => new() { Tab = Take((Tab)item) },
-    };
 
     /// <summary>Puts a saved session into an empty browser. Repeated IDs are dropped: two rows with one ID would share a page.</summary>
     public static void Restore(Browser browser, SessionSnapshot saved)
@@ -217,21 +222,26 @@ public static class Session
         browser.ClosedTabs.AddRange((saved.ClosedTabs ?? []).Select(t => new ClosedTab
         {
             Id = t.Id ?? Guid.NewGuid(), Url = t.Url, Title = t.Title, CustomTitle = t.CustomTitle, SpaceId = t.SpaceId, ProfileId = t.ProfileId,
-            Index = t.Index ?? 0, ClosedAt = t.ClosedAt ?? DateTimeOffset.UtcNow,
+            Index = t.Index ?? 0, ClosedAt = t.ClosedAt ?? DateTimeOffset.UtcNow, History = t.BackForward,
         }));
         browser.ArchivedTabs.Clear();
         browser.ArchivedTabs.AddRange((saved.ArchivedTabs ?? []).Select(t => new ClosedTab
         {
-            Id = t.Id, Url = t.Url, Title = t.Title, SpaceId = t.SpaceId, ProfileId = t.ProfileId, ClosedAt = t.ArchivedAt,
+            Id = t.Id, Url = t.Url, Title = t.Title, SpaceId = t.SpaceId, ProfileId = t.ProfileId, ClosedAt = t.ArchivedAt, History = t.BackForward,
         }));
         browser.SetCurrentIndex(Math.Clamp(saved.CurrentSpace, 0, browser.Spaces.Count - 1));
     }
 
-    private static Tab Make(TabSnapshot t, bool pinned) => new()
+    private static Tab Make(TabSnapshot t, bool pinned)
     {
-        Id = t.Id, Url = t.Url, Title = t.Title, HomeUrl = pinned ? t.HomeUrl ?? t.Url : t.HomeUrl,
-        CustomTitle = t.CustomTitle, LastActive = t.LastActive ?? DateTimeOffset.UtcNow, FaviconUrl = t.Favicon,
-    };
+        var tab = new Tab
+        {
+            Id = t.Id, Url = t.Url, Title = t.Title, HomeUrl = pinned ? t.HomeUrl ?? t.Url : t.HomeUrl,
+            CustomTitle = t.CustomTitle, LastActive = t.LastActive ?? DateTimeOffset.UtcNow, FaviconUrl = t.Favicon,
+        };
+        tab.History.Restore(t.BackForward, t.Url);
+        return tab;
+    }
 
     private static IEnumerable<PinnedItem> Make(List<PinnedItemSnapshot> items, HashSet<Guid> seen, bool pinned = true)
     {

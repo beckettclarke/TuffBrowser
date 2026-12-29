@@ -1,4 +1,3 @@
-using System.Text.Json.Nodes;
 using Microsoft.UI.Xaml;
 using Tuff.Model;
 
@@ -22,15 +21,22 @@ public static class BackList
 
     public static async Task Show(MainWindow window, FrameworkElement at, int way)
     {
-        if (window.SelectedPage is not { } page || JsonNode.Parse(await page.Devtools("Page.getNavigationHistory") ?? "null") is not JsonObject history) return;
-        var (now, entries) = (history["currentIndex"]!.GetValue<int>(), history["entries"]!.AsArray().OfType<JsonObject>().ToList());
-        var listed = way < 0 ? entries.Take(now).Reverse() : entries.Skip(now + 1);
+        if (window.SelectedPage is not { } page) return;
+        await page.ReadHistory();
+        if (window.SelectedPage != page) return;
+        var (pages, now) = (page.Tab.History.Pages, page.Tab.History.Index);
+        var listed = way < 0 ? Enumerable.Range(0, now).Reverse() : Enumerable.Range(now + 1, Math.Max(0, pages.Count - now - 1));
         var menu = new Menu(window);
-        foreach (var entry in listed.Take(Limit))
+        foreach (var index in listed.Take(Limit))
         {
-            var (id, url) = (entry["id"]!.GetValue<int>(), entry["url"]?.GetValue<string>() ?? "");
-            var title = entry["title"]?.GetValue<string>() is { Length: > 0 } text ? text : Addresses.DisplayHost(url);
-            menu.Page(title, url, () => { if (Views.IsCtrlDown) window.Browser.NewTab(url, select: false, opener: page.Tab); else _ = page.Devtools("Page.navigateToHistoryEntry", $$"""{"entryId":{{id}}}"""); });
+            var (url, title) = (pages[index].Url, pages[index].Title);
+            menu.Page(title.Length > 0 ? title : Addresses.DisplayHost(url), url, () =>
+            {
+                if (Views.IsCtrlDown) window.Browser.NewTab(url, select: false, opener: page.Tab);
+                // The page may have moved on by itself while the list was open.
+                else if (page.Tab.History.Pages.ElementAtOrDefault(index)?.Url == url) page.GoTo(index);
+                else page.Navigate(url);
+            });
         }
         if (menu.IsEmpty) return;
         menu.Line().Command("history").Show(at);

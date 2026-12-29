@@ -68,12 +68,13 @@ public sealed class BackupTests : IDisposable
     public void ASessionWithoutTabsKeepsWhatWasPinned()
     {
         var session = """
-        {"closedWindows":[1],"spaces":[{"selected":"A","split":{},"archivedTabs":[1],"pinned":[{"url":"https://a.example/deep","homeURL":"https://a.example/","title":"Deep","sessionState":"x"}],
+        {"closedWindows":[1],"spaces":[{"selected":"A","split":{},"archivedTabs":[1],"pinned":[{"url":"https://a.example/deep","homeURL":"https://a.example/","title":"Deep","sessionState":"x","backForward":{"index":0,"pages":[]}}],
          "tabs":[{"url":"https://open.example/"}],"tabItems":[{"tab":{"url":"https://open.example/"}},{"folder":{"name":"F","items":[{"tab":{"url":"https://p.example/2","homeURL":"https://p.example/"}},{"tab":{"url":"https://o.example/"}}],"tabs":[]}}]}]}
         """;
         var space = JsonNode.Parse(BackupSession.Filter(Encoding.UTF8.GetBytes(session), false, false))!["spaces"]![0]!;
         Assert.Equal("https://a.example/", space["pinned"]![0]!["url"]!.GetValue<string>());
         Assert.Null(space["pinned"]![0]!["sessionState"]);
+        Assert.Null(space["pinned"]![0]!["backForward"]);
         Assert.Null(space["selected"]);
         Assert.Equal("https://p.example/", Assert.Single(space["tabs"]!.AsArray())!["url"]!.GetValue<string>());
         Assert.Single(Assert.Single(space["tabItems"]!.AsArray())!["folder"]!["items"]!.AsArray());

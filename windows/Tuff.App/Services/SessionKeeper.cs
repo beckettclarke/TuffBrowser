@@ -33,7 +33,7 @@ public sealed class SessionKeeper
         browser.SelectionChanged += _ => Changed();
     }
 
-    private static SessionSnapshot Take(Browser browser) => Session.Take(browser, keepOpenTabs: true, keepClosed: !App.Settings.Current.Privacy.ClearHistoryOnQuit);
+    private static SessionSnapshot Take(Browser browser) => Session.Take(browser, keepOpenTabs: true, keepHistory: !App.Settings.Current.Privacy.ClearHistoryOnQuit);
 
     /// <summary>A window is closing. The last one, and all of them when Tuff quits, open again next time; one that's closed while others stay can be
     /// reopened from the History menu.</summary>
@@ -98,7 +98,7 @@ public sealed class SessionKeeper
     public void Save()
     {
         if (!_restored) return;
-        var session = Session.Take(_browser, App.Settings.Current.General.RestoreSession, keepClosed: !App.Settings.Current.Privacy.ClearHistoryOnQuit);
+        var session = Session.Take(_browser, App.Settings.Current.General.RestoreSession, keepHistory: !App.Settings.Current.Privacy.ClearHistoryOnQuit);
         if (App.Settings.Current.General.RestoreSession) session.Windows = [.. Others, .. _leaving, .. App.BrowserWindows.Select(w => w.Browser).Where(b => b != _browser && !b.IsPrivate).Select(Take).Where(s => s.HasPages)];
         if (!App.Settings.Current.Privacy.ClearHistoryOnQuit) session.ClosedWindows = _closed;
         JsonFile.Save(_file, session, ModelJson.Default.SessionSnapshot);

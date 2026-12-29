@@ -49,6 +49,7 @@ public sealed class Page
         tab.IsAwake = true;
         tab.HasCrashed = false;
         tab.Title = tab.Title;
+        SayWays();
     }
 
     /// <summary>Makes the web view, and opens `url` in it unless something else will (a page's `window.open`).</summary>
@@ -86,7 +87,14 @@ public sealed class Page
 
     public void Navigate(string url)
     {
+        (_jump, _jumpBy) = (null, null);
+        Load(url);
+    }
+
+    private void Load(string url)
+    {
         if (Core is not { } core) return;
+        _jumpBy = null;
         Failed = null;
         Card.HideError();
         try { core.Navigate(url); }
@@ -108,8 +116,8 @@ public sealed class Page
     }
 
     public void Stop() => Core?.Stop();
-    public void Back() { if (Core?.CanGoBack == true) Core.GoBack(); }
-    public void Forward() { if (Core?.CanGoForward == true) Core.GoForward(); }
+    public void Back() => Go(-1);
+    public void Forward() => Go(1);
     public void SetMuted(bool muted) { Tab.IsMuted = muted; if (Core is { } core) core.IsMuted = muted; }
 
     public async Task<string?> Devtools(string method, string parameters = "{}")
@@ -135,6 +143,8 @@ public sealed class Page
         catch (System.Runtime.InteropServices.COMException) { }  // The browser has gone.
         _ready.TrySetResult(null);
         Tab.Page = null;
+        Tab.History.Rest(Tab.Title);
+        SayWays();
         Tab.IsAwake = Tab.IsLoading = Tab.IsPlaying = Tab.IsFloating = Tab.UsesCamera = Tab.UsesMicrophone = Tab.IsCapturePaused = false;
         Tab.Status = null;
         Card.CloseReader();
@@ -171,13 +181,70 @@ public sealed class Page
         }
     }
 
+    // Back and Forward
+
+    /// <summary>The page of `Tab.History` that's loading, from its address, and the navigation that does it.</summary>
+    private int? _jump, _landed;
+    private ulong? _jumpBy;
+    private bool _isReading, _readsAgain;
+
+    /// <summary>Whether the web view can go there itself. It stays off pages that only send the user on.</summary>
+    private bool HasOwn(int way) => Core is { } core && (way < 0 ? core.CanGoBack && !Tab.History.IsAtOwnStart : core.CanGoForward && !Tab.History.IsAtOwnEnd);
+    private void SayWays() => (Tab.CanGoBack, Tab.CanGoForward) = (!_closed && HasOwn(-1) || Tab.History.HasBefore, !_closed && HasOwn(1) || Tab.History.HasAfter);
+
+    private void Go(int way)
+    {
+        if (HasOwn(way)) { if (way < 0) Core!.GoBack(); else Core!.GoForward(); }
+        else if (way < 0 ? Tab.History.HasBefore : Tab.History.HasAfter) GoTo(way < 0 ? Tab.History.Before - 1 : Tab.History.Pages.Count - Tab.History.After);
+    }
+
+    /// <summary>Goes to a page of `Tab.History`. One from before this web view is loaded anew, and then takes its old place in there.</summary>
+    public void GoTo(int index)
+    {
+        if (Tab.History.Pages.ElementAtOrDefault(index) is not { } page || index == Tab.History.Index) return;
+        if (Tab.History.IdAt(index) is { } id) { _ = Devtools("Page.navigateToHistoryEntry", $$"""{"entryId":{{id}}}"""); return; }
+        if (Core is null || InternalPages.Name(page.Url) is not null != IsInternal) { Window.Jump(Tab, index); return; }
+        (_jump, _jumpBy) = (index, null);
+        Load(page.Url);
+    }
+
+    /// <summary>Asks the browser where it is, one time after another.</summary>
+    public async Task ReadHistory()
+    {
+        if (_isReading) { _readsAgain = true; return; }
+        _isReading = true;
+        try { do { _readsAgain = false; await ReadOnce(); } while (_readsAgain && !_closed); }
+        finally { _isReading = false; }
+    }
+
+    private void HistoryMoved() => _ = ReadHistory();
+
+    private async Task ReadOnce()
+    {
+        // Asked after the page came, the answer has it.
+        var landed = _landed;
+        if (JsonNode.Parse(await Devtools("Page.getNavigationHistory") ?? "null") is not JsonObject list || _closed) return;
+        var now = list["currentIndex"]!.GetValue<int>();
+        var own = list["entries"]!.AsArray().Select(e => (Id: e!["id"]!.GetValue<int>(), Url: e["url"]?.GetValue<string>() ?? "", Title: e["title"]?.GetValue<string>() ?? "")).ToList();
+        if (landed is { } index && now >= 0 && now < own.Count)
+        {
+            _landed = null;
+            Tab.History.Land(index, own[now].Id, own[now].Url, own[now].Title);
+            await Devtools("Page.resetNavigationHistory");
+            if (_closed) return;
+            _readsAgain = true;
+        }
+        else Tab.History.Update(now, own);
+        SayWays();
+    }
+
     // What the page does
 
     private void Listen(CoreWebView2 core)
     {
         core.NavigationStarting += (_, e) => Starting(e);
         core.SourceChanged += (_, e) => SourceChanged(core, e.IsNewDocument);
-        core.ContentLoading += (_, e) => { if (e.IsErrorPage) _errorPage = e.NavigationId; else Recovered(core); Translation.Moved(); Mod(isStart: true); if (!e.IsErrorPage) _upgraded = null; Card.Progress(0.45); };
+        core.ContentLoading += (_, e) => { if (_jump is not null && e.NavigationId == _jumpBy) { (_landed, _jump, _jumpBy) = (_jump, null, null); HistoryMoved(); } if (e.IsErrorPage) _errorPage = e.NavigationId; else Recovered(core); Translation.Moved(); Mod(isStart: true); if (!e.IsErrorPage) _upgraded = null; Card.Progress(0.45); };
         core.DOMContentLoaded += (_, _) =>
         {
             Card.Progress(0.8);
@@ -188,7 +255,7 @@ public sealed class Page
             ReadHeader();
         };
         core.NavigationCompleted += (_, e) => Completed(core, e);
-        core.HistoryChanged += (_, _) => { if (_closed) return; Tab.CanGoBack = core.CanGoBack; Tab.CanGoForward = core.CanGoForward; };
+        core.HistoryChanged += (_, _) => { if (_closed) return; SayWays(); HistoryMoved(); };
         core.DocumentTitleChanged += (_, _) =>
         {
             if (_closed || Failed is not null) return;
@@ -345,7 +412,7 @@ public sealed class Page
             {
                 _store ??= StorePage.Open(this, core);
                 await Task.WhenAny(_store, Task.Delay(3000));
-                if (!_closed) Navigate(url);
+                if (!_closed) Load(url);
             }
             App.OnUi(OpenStore);
             return;
@@ -354,7 +421,7 @@ public sealed class Page
         {
             e.Cancel = true;
             _sentTo = better;
-            App.OnUi(() => Navigate(better));
+            App.OnUi(() => { if (!_closed) Load(better); });
             return;
         }
         if (_upgraded is { } upgraded && !e.IsRedirected)
@@ -362,6 +429,7 @@ public sealed class Page
             if (e.Uri == upgraded.To) FallBackSoon(upgraded); else _upgraded = null;
         }
         Failed = null;
+        if (_jump is not null && !e.IsRedirected) { if (_jumpBy is null) _jumpBy = e.NavigationId; else if (_jumpBy != e.NavigationId) (_jump, _jumpBy) = (null, null); }
         FollowSite(e.Uri);
         if (!IsInternal && Viewer.Starting(e.Uri, e.NavigationKind == CoreWebView2NavigationKind.Reload) && !Card.IsWaiting) Card.Wait();
         Card.HideError();
@@ -409,7 +477,7 @@ public sealed class Page
     {
         _upgraded = null;
         App.SecureLinks.HasNone(url);
-        Navigate(url);
+        Load(url);
     }
 
     /// <summary>An https address tried in place of an http one didn't work. Says whether that's dealt with.</summary>
@@ -423,7 +491,7 @@ public sealed class Page
         var host = Addresses.DisplayHost(upgraded.From);
         (Failed, Tab.Url, Tab.Title) = (upgraded.From, upgraded.From, "");
         Card.ShowError("lock.open", $"{host} doesn’t support a secure connection", "Tuff tried to open it over HTTPS and couldn’t. If you continue, anyone on your network could see or change what you send to it, such as passwords or card numbers.",
-            "Go Back", () => { if (Core?.CanGoBack == true) Back(); else Window.Close(this); }, "Continue to Site", () => { App.SecureLinks.Allow(upgraded.From); Navigate(upgraded.From); });
+            "Go Back", () => { if (Tab.CanGoBack) Back(); else Window.Close(this); }, "Continue to Site", () => { App.SecureLinks.Allow(upgraded.From); Navigate(upgraded.From); });
         return true;
     }
 
@@ -443,6 +511,7 @@ public sealed class Page
     private void Completed(CoreWebView2 core, CoreWebView2NavigationCompletedEventArgs e)
     {
         if (_closed) return;
+        if (e.NavigationId == _jumpBy) (_jump, _jumpBy) = (null, null);
         // One that was given up for another, which is still on its way, or that Tuff sent elsewhere.
         if (e.NavigationId != _navigation && (Tab.IsLoading || e.WebErrorStatus == CoreWebView2WebErrorStatus.OperationCanceled)) return;
         Tab.IsLoading = false;
@@ -522,7 +591,7 @@ public sealed class Page
             _ => ("exclamationmark.triangle", "This page couldn’t load", $"Something went wrong opening {host}."),
         };
         if (symbol == "lock.open" && uri is not null)
-            Card.ShowError(symbol, title, text, "Go Back", () => { if (Core?.CanGoBack == true) Back(); else Window.Close(this); }, "Visit Anyway", () => { App.TrustedHosts.Add(uri.Authority); Navigate(url); });
+            Card.ShowError(symbol, title, text, "Go Back", () => { if (Tab.CanGoBack) Back(); else Window.Close(this); }, "Visit Anyway", () => { App.TrustedHosts.Add(uri.Authority); Navigate(url); });
         else Card.ShowError(symbol, title, text, "Try Again", () => Navigate(url));
     }
 

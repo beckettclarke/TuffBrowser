@@ -64,6 +64,8 @@ public sealed class Tab : PinnedItem
     /// <summary>The link under the pointer.</summary>
     public string? Status { get => _status; set => Set(ref _status, value); }
 
+    /// <summary>Its Back and Forward list, which outlasts its web views.</summary>
+    public TabHistory History { get; } = new();
     /// <summary>The app's web view for it (`Tuff.Page`).</summary>
     public object? Page { get; set; }
     /// <summary>The tab a link in it was opened from, to go back to when it closes.</summary>
@@ -202,6 +204,7 @@ public sealed record ClosedTab
     public Guid? ProfileId { get; set; }
     public int Index { get; set; }
     public DateTimeOffset ClosedAt { get; set; } = DateTimeOffset.UtcNow;
+    public HistorySnapshot? History { get; set; }
 }
 
 /// <summary>What the user chose for one site (Settings → Websites).</summary>

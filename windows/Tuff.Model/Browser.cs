@@ -161,7 +161,7 @@ public sealed class Browser
             if (folder is not null) index = space.TabItems.FindIndex(i => i is Folder f && (f == folder || f.AllFolders.Contains(folder))) + 1;
             if (record && !tab.IsBlank)
             {
-                ClosedTabs.Add(new ClosedTab { Url = tab.Url, Title = tab.Title, CustomTitle = tab.CustomTitle, SpaceId = space.Id, ProfileId = space.ProfileId, Index = index });
+                ClosedTabs.Add(new ClosedTab { Url = tab.Url, Title = tab.Title, CustomTitle = tab.CustomTitle, SpaceId = space.Id, ProfileId = space.ProfileId, Index = index, History = tab.History.Take() });
                 if (ClosedTabs.Count > ClosedTabLimit) ClosedTabs.RemoveRange(0, ClosedTabs.Count - ClosedTabLimit);
             }
             list.Remove(tab);
@@ -170,6 +170,7 @@ public sealed class Browser
         else
         {
             tab.Url = tab.HomeUrl ?? tab.Url;
+            tab.History.Clear();
         }
         Released?.Invoke(tab);
         Notify();
@@ -226,6 +227,7 @@ public sealed class Browser
         // Its own space, or one on the profile it was signed in to.
         var space = Spaces.FirstOrDefault(s => s.Id == closed.SpaceId) ?? Spaces.FirstOrDefault(s => s.ProfileId == closed.ProfileId) ?? CurrentSpace;
         var tab = new Tab { Url = closed.Url, Title = closed.Title, CustomTitle = closed.CustomTitle };
+        tab.History.Restore(closed.History, closed.Url);
         space.TabItems.Insert(Math.Clamp(closed.Index, 0, space.TabItems.Count), tab);
         Notify();
         Select(tab);
@@ -237,6 +239,7 @@ public sealed class Browser
     {
         var space = SpaceOf(tab) ?? CurrentSpace;
         var copy = new Tab { Url = tab.Url, Title = tab.Title, CustomTitle = tab.CustomTitle, FaviconUrl = tab.FaviconUrl };
+        copy.History.Restore(tab.History.Take(), tab.Url);
         if (SectionOf(tab) == Section.Tabs && space.Find(tab) is var (list, at, _)) list.Insert(at + 1, copy);
         else space.TabItems.Insert(0, copy);
         Notify();
@@ -797,7 +800,7 @@ public sealed class Browser
         {
             foreach (var (space, tab) in idle)
             {
-                if (!tab.IsBlank) ArchivedTabs.Add(new ClosedTab { Url = tab.Url, Title = tab.DisplayTitle, SpaceId = space.Id, ProfileId = space.ProfileId, ClosedAt = now });
+                if (!tab.IsBlank) ArchivedTabs.Add(new ClosedTab { Url = tab.Url, Title = tab.DisplayTitle, SpaceId = space.Id, ProfileId = space.ProfileId, ClosedAt = now, History = tab.History.Take() });
                 Close(tab, record: false);
             }
         });
