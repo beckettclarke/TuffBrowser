@@ -702,7 +702,11 @@ final class Tab: NSObject, Identifiable {
         // A PDF form filled in or marked up here is kept like text typed into a page's fields.
         if pdf?.hasUnsavedChanges == true { completion(.fields); return }
         guard let webView, !awaitingExtension else { completion(.none); return }
-        Self.checkUnsavedInput(in: webView, completion)
+        Self.checkUnsavedInput(in: webView) { [weak self, weak webView, weak browser] result in
+            // An old window's idle check must never unload a page now showing in another window.
+            guard let self, let webView, self.webView === webView, self.browser === browser else { return }
+            completion(result)
+        }
     }
 
     static func checkUnsavedInput(in webView: WKWebView, _ completion: @escaping (UnsavedInput) -> Void) {
