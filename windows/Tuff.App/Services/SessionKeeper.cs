@@ -198,6 +198,7 @@ public static class Housekeeping
         s_isTicking = true;
         try
         {
+            App.Blocker.TryAgain();
             _ = App.Extensions.Refresh();
             _ = Devices.Refresh();
             _ = SessionCookies.Save();

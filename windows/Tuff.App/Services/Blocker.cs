@@ -28,6 +28,7 @@ public sealed partial class Blocker
     private readonly string _versionsFile = Path.Combine(Paths.Data, "blocker.json");
     private string _applied = "";
     private bool _fetching;
+    private DateTime _tried;
 
     public bool IsReady { get; private set; }
     public string? Version { get; private set; }
@@ -108,12 +109,16 @@ public sealed partial class Blocker
         IsReady = Version is not null;
     }
 
+    /// <summary>The first download failed, as when the PC wasn't online yet, and nothing is blocked till there is one.</summary>
+    public void TryAgain() { if (!IsReady && DateTime.UtcNow - _tried > TimeSpan.FromMinutes(5)) _ = Refresh(); }
+
     /// <summary>Gets a newer release if there is one. The first ever goes to work at once; later ones wait for the next start.</summary>
     public async Task Refresh(bool force = false)
     {
         if (_fetching || !App.Settings.Current.Privacy.BlockAds) return;
         if (!force && IsReady && DateTime.UtcNow - Directory.GetLastWriteTimeUtc(Folder) < s_refresh) return;
         _fetching = true;
+        _tried = DateTime.UtcNow;
         try
         {
             var release = JsonNode.Parse(await _http.GetStringAsync(Latest));
