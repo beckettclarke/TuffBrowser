@@ -670,6 +670,17 @@ public sealed class Page
         return (await all).Max() switch { >= 2 => Typed.Fields, 1 => Typed.Editor, _ => Typed.Nothing };
     }
 
+    /// <summary>Waits till the user can see the page, for a question of its own: over another tab it would seem to be that one's. False when it's gone.</summary>
+    public async Task<bool> Shown()
+    {
+        while (!_closed)
+        {
+            if (Window.Browser.VisibleTabs.Contains(Tab) || Window.Peeked == this) return true;
+            await Task.Delay(150);
+        }
+        return false;
+    }
+
     /// <summary>Whether there's a page in it that could want to ask before it goes.</summary>
     public bool HasSay => !_closed && !IsInternal && !Tab.HasCrashed && Failed is null && Core is not null;
 

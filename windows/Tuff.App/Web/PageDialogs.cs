@@ -6,30 +6,55 @@ namespace Tuff;
 /// <summary>What pages ask the user: `alert` and its kind, sign-ins, permissions, opening other apps. All on Tuff's card.</summary>
 public static class PageDialogs
 {
-    public static Task Script(Page page, CoreWebView2ScriptDialogOpeningEventArgs e) => Script(page.Window, Addresses.DisplayHost(e.Uri), page.Tab.FaviconUrl, e);
-
-    public static async Task Script(MainWindow window, string who, string? icon, CoreWebView2ScriptDialogOpeningEventArgs e)
+    /// <summary>One from a tab out of sight waits till the user goes there. Only leaving the page brings it to the front, as that's something the user just did.</summary>
+    public static async Task Script(Page page, CoreWebView2ScriptDialogOpeningEventArgs e)
     {
         var deferral = e.GetDeferral();
         try
         {
-            var message = e.Message.Length > 3000 ? e.Message[..3000] + "…" : e.Message;
-            if (e.Kind == CoreWebView2ScriptDialogKind.Beforeunload)
-            {
-                if (await window.Prompts.Present(Leave(icon, who))) e.Accept();
-                return;
-            }
-            var result = await window.Prompts.Ask(new Prompt
-            {
-                Symbol = "bubble.left", IconUrl = icon, Title = $"{who} says", Message = message, Confirm = "OK",
-                Cancel = e.Kind == CoreWebView2ScriptDialogKind.Alert ? null : "Cancel",
-                Fields = e.Kind == CoreWebView2ScriptDialogKind.Prompt ? [new("", e.DefaultText)] : [],
-            });
-            if (!result.Confirmed) return;
-            if (result.Fields.Length > 0) e.ResultText = result.Fields[0];
-            e.Accept();
+            if (e.Kind == CoreWebView2ScriptDialogKind.Beforeunload) { if (page.Window.Peeked != page && !page.Window.Browser.VisibleTabs.Contains(page.Tab)) page.Window.Browser.Select(page.Tab); }
+            else if (!await page.Shown()) return;
+            await Ask(page.Window, Addresses.DisplayHost(e.Uri), page.Tab.FaviconUrl, e);
         }
-        finally { deferral.Complete(); }
+        catch (Exception x) when (IsGone(x)) { }
+        finally { Finish(deferral); }
+    }
+
+    /// <summary>For a page that isn't a tab's.</summary>
+    public static async Task Script(MainWindow window, string who, string? icon, CoreWebView2ScriptDialogOpeningEventArgs e)
+    {
+        var deferral = e.GetDeferral();
+        try { await Ask(window, who, icon, e); }
+        catch (Exception x) when (IsGone(x)) { }
+        finally { Finish(deferral); }
+    }
+
+    /// <summary>The page may have closed while its question waited.</summary>
+    private static void Finish(Windows.Foundation.Deferral deferral)
+    {
+        try { deferral.Complete(); }
+        catch (Exception e) when (IsGone(e)) { }
+    }
+
+    private static bool IsGone(Exception e) => e is System.Runtime.InteropServices.COMException or InvalidOperationException;
+
+    private static async Task Ask(MainWindow window, string who, string? icon, CoreWebView2ScriptDialogOpeningEventArgs e)
+    {
+        var message = e.Message.Length > 3000 ? e.Message[..3000] + "…" : e.Message;
+        if (e.Kind == CoreWebView2ScriptDialogKind.Beforeunload)
+        {
+            if (await window.Prompts.Present(Leave(icon, who))) e.Accept();
+            return;
+        }
+        var result = await window.Prompts.Ask(new Prompt
+        {
+            Symbol = "bubble.left", IconUrl = icon, Title = $"{who} says", Message = message, Confirm = "OK",
+            Cancel = e.Kind == CoreWebView2ScriptDialogKind.Alert ? null : "Cancel",
+            Fields = e.Kind == CoreWebView2ScriptDialogKind.Prompt ? [new("", e.DefaultText)] : [],
+        });
+        if (!result.Confirmed) return;
+        if (result.Fields.Length > 0) e.ResultText = result.Fields[0];
+        e.Accept();
     }
 
     private static Prompt Leave(string? icon, string who) => new()
@@ -68,12 +93,13 @@ public static class PageDialogs
         var deferral = e.GetDeferral();
         try
         {
+            if (!await page.Shown()) return;
             var result = await Ask(page.Window, Addresses.DisplayHost(e.Uri), symbol, wants);
             e.State = result.Confirmed ? CoreWebView2PermissionState.Allow : CoreWebView2PermissionState.Deny;
             // Sites ask for notifications once and then not again, so that answer is always kept.
             if (result.Checked || key == "notifications") App.Sites.Set(e.Uri, key, result.Confirmed ? "allow" : "block", page.IsPrivate);
         }
-        finally { deferral.Complete(); }
+        finally { Finish(deferral); }
     }
 
     /// <summary>The same question and answers, for `PageSpeech`.</summary>
@@ -98,6 +124,7 @@ public static class PageDialogs
         var deferral = e.GetDeferral();
         try
         {
+            if (!await page.Shown()) { e.Cancel = true; return; }
             var result = await page.Window.Prompts.Ask(new Prompt
             {
                 Symbol = "key", Title = $"Sign in to {Addresses.DisplayHost(e.Uri)}", Confirm = "Sign In", Fields = [new("User name"), new("Password", Secure: true)],
@@ -106,7 +133,7 @@ public static class PageDialogs
             if (result.Confirmed) (e.Response.UserName, e.Response.Password) = (result.Fields[0], result.Fields[1]);
             else e.Cancel = true;
         }
-        finally { deferral.Complete(); }
+        finally { Finish(deferral); }
     }
 
     public static async Task OpenApp(Page page, CoreWebView2LaunchingExternalUriSchemeEventArgs e)
@@ -119,6 +146,7 @@ public static class PageDialogs
         var app = await Windows.System.Launcher.FindUriSchemeHandlersAsync(uri.Scheme) is { Count: > 0 } found ? found[0].DisplayInfo.DisplayName : null;
         if (!App.Sites.Allows(origin, "app:" + uri.Scheme, page.IsPrivate))
         {
+            if (!await page.Shown()) return;
             var result = await page.Window.Prompts.Ask(new Prompt
             {
                 Symbol = "arrow.up.forward.app", Title = $"Open {app ?? "another app"}?", Message = $"{Addresses.DisplayHost(origin ?? "")} wants to open a “{uri.Scheme}” link.",
