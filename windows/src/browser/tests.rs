@@ -861,3 +861,21 @@ fn closed_and_archived_lists_have_separate_limits_and_retention() {
     assert_eq!(b.archived()[0]["url"], "https://new.example/");
     assert_eq!(b.closed().len(), 50);
 }
+
+#[test]
+fn closing_uses_only_the_tabs_checked_before_confirmation() {
+    let mut b = bottom();
+    let first = open(&mut b, "first");
+    let second = open(&mut b, "second");
+    let active = open(&mut b, "active");
+    for id in [&first, &second, &active] {
+        action(&mut b, "select", json!({"id":id,"ctrl":true}));
+    }
+    let checked = b.close_targets("closeTab", None);
+    assert_eq!(checked, [first.clone(), second.clone()]);
+    assert_eq!(b.close_targets("remove", Some(&second)), checked);
+    assert_eq!(b.close_targets("close", Some(&active)), [active.clone()]);
+    action(&mut b, "select", json!({"id":active,"ctrl":true}));
+    assert!(b.close_tabs(&checked, false, true));
+    assert_eq!(b.space().tabs, [active]);
+}

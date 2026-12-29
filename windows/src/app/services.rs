@@ -441,7 +441,7 @@ impl App {
                 return;
             }
             "backup.restart" | "updates.restart" => {
-                self.close_request(k, &method, "", false);
+                self.close_request(k, &method, false);
                 Ok(Value::Null)
             }
             "backup.create" | "backup.open" | "backup.restore" | "backup.status"

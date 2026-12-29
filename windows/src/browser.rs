@@ -549,6 +549,29 @@ impl Browser {
         true
     }
 
+    // Resolve the selection once, before checking editors or prompting.
+    pub(crate) fn close_targets(&self, cmd: &str, target: Option<&str>) -> List {
+        if cmd == "closeTab" && target.is_none() && self.marked.len() > 1 {
+            self.order(self.current)
+                .into_iter()
+                .filter(|t| self.marked.contains(t))
+                .collect()
+        } else {
+            target
+                .or(self.space().selected.as_deref())
+                .map(|id| self.together(&key(id)))
+                .unwrap_or_default()
+        }
+    }
+
+    pub(crate) fn close_tabs(&mut self, group: &[String], remove: bool, record: bool) -> bool {
+        let mut changed = false;
+        for id in group {
+            changed |= self.close(id, remove, record, false);
+        }
+        changed
+    }
+
     pub fn duplicate_tabs(&self) -> List {
         let visible = self.visible();
         let open: HashSet<_> = self.flat(&self.space().tabs).into_iter().collect();
@@ -735,18 +758,8 @@ impl Browser {
             "split" if target.is_none() && text(&args["url"]).is_some() => self.open(args, true),
             "select" => self.click(id, args),
             "closeTab" | "close" | "remove" => {
-                let group = if cmd == "closeTab" && target.is_none() && self.marked.len() > 1 {
-                    self.order(self.current)
-                        .into_iter()
-                        .filter(|t| self.marked.contains(t))
-                        .collect()
-                } else {
-                    self.together(id)
-                };
-                for t in &group {
-                    self.close(t, cmd == "remove", args["record"] != false, false);
-                }
-                !group.is_empty()
+                let group = self.close_targets(cmd, target.as_deref());
+                self.close_tabs(&group, cmd == "remove", args["record"] != false)
             }
             "clearTabs" => {
                 let tabs = self.flat(&self.space().tabs);

@@ -310,17 +310,14 @@ impl App {
         }
         self.save_soon();
     }
-    pub(super) fn close_request(&mut self, k: usize, cmd: &str, id: &str, confirmed: bool) {
+    pub(super) fn close_request(&mut self, k: usize, cmd: &str, confirmed: bool) {
         let restart = matches!(cmd, "backup.restart" | "updates.restart");
         let all = restart || cmd == "quit";
-        let window = cmd == "closeWindow" || all;
-        let quitting = all || window && self.windows.len() == 1;
-        let dirty = self.windows.iter().any(|(key, w)| {
-            (*key == k || all)
-                && w.pages
-                    .iter()
-                    .any(|(tab, p)| (window || tab == id) && p.viewer.dirty())
-        });
+        let quitting = all || self.windows.len() == 1;
+        let dirty = self
+            .windows
+            .iter()
+            .any(|(key, w)| (*key == k || all) && w.pages.values().any(|p| p.viewer.dirty()));
         let busy = quitting && self.downloads.running(false) + self.downloads.running(true) > 0;
         if !confirmed
             && (dirty || busy || quitting && self.settings["behavior"]["confirmQuit"] == true)
@@ -328,10 +325,10 @@ impl App {
             let card = json!({"title":if dirty{"Discard unsaved changes?"}else if busy{"Quit during downloads?"}else{"Quit Tuff?"},
             "message":if dirty{"Changes in the editor will be lost."}else if busy{"Active downloads will be interrupted."}else{"All Tuff windows will close."},
             "confirm":if restart{"Restart"}else if quitting{"Quit"}else{"Discard"},"destructive":dirty||busy});
-            let (cmd, id) = (cmd.to_owned(), id.to_owned());
+            let cmd = cmd.to_owned();
             self.prompt(k, card, move |a, ok, _| {
                 if ok {
-                    a.close_request(k, &cmd, &id, true);
+                    a.close_request(k, &cmd, true);
                 }
             });
         } else if all {
@@ -341,15 +338,42 @@ impl App {
                 return;
             }
             self.exit = true;
-        } else if window {
+        } else {
             if self.windows.len() > 1
                 && let Some(w) = self.windows.get(&k)
             {
                 w.save_app_position(&self.storage);
             }
             self.close_window(k);
+        }
+    }
+
+    fn close_tabs(&mut self, k: usize, cmd: &str, target: Option<&str>) {
+        let w = &self.windows[&k];
+        let group = w.browser.close_targets(cmd, target);
+        let dirty = group
+            .iter()
+            .any(|id| w.pages.get(id).is_some_and(|v| v.viewer.dirty()));
+        let remove = cmd == "remove";
+        let close = move |app: &mut App| {
+            if let Some(w) = app.windows.get_mut(&k)
+                && w.browser.close_tabs(&group, remove, true)
+            {
+                w.dirty = true;
+                if !w.private {
+                    app.save_soon();
+                }
+            }
+        };
+        if dirty {
+            let card = json!({"title":"Discard unsaved changes?", "message":"Unsaved edits in the tabs you close will be lost.", "confirm":"Discard", "destructive":true});
+            self.prompt(k, card, move |app, ok, _| {
+                if ok {
+                    close(app);
+                }
+            });
         } else {
-            self.model(k, cmd, &json!({"id":id}));
+            close(self);
         }
     }
 
@@ -454,7 +478,7 @@ impl App {
         let cmd = text(&msg["cmd"]);
         if w.app.is_some() {
             match cmd {
-                "close" | "closeTab" => return self.close_request(k, "closeWindow", "", false),
+                "close" | "closeTab" => return self.close_request(k, "closeWindow", false),
                 "newTab" | "openLocation" | "open" | "go" | "settings" | "bookmarks"
                 | "history" | "downloads" | "extensions" | "toggleSidePanel" => {
                     if let Ok(key) = self.regular() {
@@ -598,7 +622,8 @@ impl App {
                 }
             }
             "closeDuplicates" => self.close_duplicates(k),
-            "close" | "closeTab" | "remove" | "closeWindow" | "quit" => self.close_request(k, cmd, &id, false),
+            "close" | "closeTab" | "remove" if msg["id"].is_null() || msg["id"].is_string() => self.close_tabs(k, cmd, msg["id"].as_str()),
+            "closeWindow" | "quit" => self.close_request(k, cmd, false),
             "allToFront" => {
                 for w in self.windows.values() {
                     native::show(w.hwnd, "activate");
