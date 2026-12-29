@@ -607,12 +607,20 @@ public sealed partial class MainWindow : Window
     }
 
     /// <summary>`Browser` asks before it closes a tab.</summary>
-    private bool MayClose(Tab tab)
+    private bool MayClose(Tab tab, CloseReason how, Action goOn)
     {
         if (tab.Page is not Page { Viewer.Unsaved: not null } page) return true;
-        _ = Ask();
+        if (how != CloseReason.Idle) _ = Ask();
         return false;
-        async Task Ask() { if (await page.Viewer.MayGo("close the tab")) Browser.Close(tab); }
+        async Task Ask()
+        {
+            // After any others that are closing with it.
+            await Task.Yield();
+            if (_isClosed || tab.Page != page) return;
+            // The question is about what the user sees.
+            if (!Browser.VisibleTabs.Contains(tab)) Browser.Select(tab);
+            if (await page.Viewer.MayGo("close the tab") && tab.Page == page && !_isClosed) goOn();
+        }
     }
 
     public void CloseNow() { _mayClose = true; Close(); }

@@ -2,6 +2,9 @@ namespace Tuff.Model;
 
 public enum Section { Favorites, Pinned, Tabs }
 
+/// <summary>Who wants a tab closed: the user, something that acts for them (an extension, a move to another window), or nobody, as it's idle.</summary>
+public enum CloseReason { ByUser, Unattended, Idle }
+
 /// <summary>What a window shows: profiles, spaces, tabs and which of them is on screen. The app draws it and keeps the web
 /// views; everything here runs on its UI thread.</summary>
 public sealed class Browser
@@ -141,14 +144,19 @@ public sealed class Browser
         SelectionChanged?.Invoke(previous);
     }
 
-    /// <summary>Says whether a tab may close now. When it says no, it closes the tab itself once the user has agreed.</summary>
-    public Func<Tab, bool>? MayClose { get; set; }
+    /// <summary>Says whether a tab may close now. When it says no, it runs the action once the user has agreed (never for an idle one).</summary>
+    public Func<Tab, CloseReason, Action, bool>? MayClose { get; set; }
 
     /// <summary>Closes a tab. A pinned tab or favourite stays, asleep, back at its home page; closing one that's already
     /// asleep does nothing.</summary>
-    public void Close(Tab tab, bool record = true)
+    public void Close(Tab tab, bool record = true, CloseReason how = CloseReason.ByUser)
     {
-        if (SectionOf(tab) is not { } section || MayClose?.Invoke(tab) == false) return;
+        if (SectionOf(tab) is not null && MayClose?.Invoke(tab, how, () => CloseNow(tab, record)) != false) CloseNow(tab, record);
+    }
+
+    private void CloseNow(Tab tab, bool record)
+    {
+        if (SectionOf(tab) is not { } section) return;
         var wasSelected = SelectedTab == tab;
         _marked.Remove(tab);
         foreach (var space in Spaces.Where(s => s.SelectedId == tab.Id))
@@ -409,11 +417,18 @@ public sealed class Browser
     public void Receive(IReadOnlyList<Tab> tabs, Browser from, Section section, int index = int.MaxValue, Folder? folder = null)
     {
         if (from == this || IsPrivate || from.IsPrivate) return;
-        from.Batch(() => { foreach (var tab in tabs) from.Remove(tab, record: false); });
+        // One with changes nobody saved stays where it is until the user has answered for them, and comes then.
+        tabs = [.. tabs.Where(t => from.SectionOf(t) is not null && from.MayClose?.Invoke(t, CloseReason.Unattended, () => Take([t], from, section, index, folder)) != false)];
         from._marked.Clear();
-        // One with changes nobody saved stays where it is until the user has answered for them.
-        tabs = [.. tabs.Where(t => from.SectionOf(t) is null)];
+        Take(tabs, from, section, index, folder);
+    }
+
+    private void Take(IReadOnlyList<Tab> tabs, Browser from, Section section, int index, Folder? folder)
+    {
+        tabs = [.. tabs.Where(t => from.SectionOf(t) is not null)];
         if (tabs.Count == 0) return;
+        from.Batch(() => { foreach (var tab in tabs) from.RemoveNow(tab, record: false); });
+        if (folder is not null && SpaceOf(folder) is null) folder = null;
         Batch(() =>
         {
             foreach (var tab in tabs) (tab.HomeUrl, tab.Opener) = (null, null);
@@ -482,14 +497,19 @@ public sealed class Browser
     /// <summary>Unpins and closes a tab wherever it is.</summary>
     public void Remove(Tab tab, bool record = true)
     {
-        if (SectionOf(tab) is null || MayClose?.Invoke(tab) == false) return;
+        if (SectionOf(tab) is not null && MayClose?.Invoke(tab, CloseReason.ByUser, () => RemoveNow(tab, record)) != false) RemoveNow(tab, record);
+    }
+
+    private void RemoveNow(Tab tab, bool record)
+    {
+        if (SectionOf(tab) is null) return;
         if (SectionOf(tab) != Section.Tabs)
         {
             var space = SpaceOf(tab) ?? CurrentSpace;
             Detach(tab);
             space.TabItems.Insert(0, tab);
         }
-        Close(tab, record);
+        CloseNow(tab, record);
     }
 
     // MARK: Folders
@@ -811,7 +831,7 @@ public sealed class Browser
             {
                 if (SpaceOf(tab) is not { } space) continue;
                 var archived = new ClosedTab { Url = tab.Url, Title = tab.DisplayTitle, SpaceId = space.Id, ProfileId = space.ProfileId, ClosedAt = now, History = tab.History.Take() };
-                Close(tab, record: false);
+                Close(tab, record: false, CloseReason.Idle);
                 // Not when something in it kept it open.
                 if (SectionOf(tab) is null && !tab.IsBlank) ArchivedTabs.Add(archived);
             }

@@ -187,7 +187,7 @@ public class BrowserTests
         a.UsesMicrophone = false;
         Assert.Equal([a], _browser.TabsToArchive(later));
         // One that won't close isn't in two places.
-        _browser.MayClose = _ => false;
+        _browser.MayClose = (_, how, _) => how != CloseReason.Idle;
         _browser.Archive([a], later);
         Assert.Empty(_browser.ArchivedTabs);
         Assert.Equal([a, b], _browser.CurrentSpace.Tabs);
@@ -245,12 +245,35 @@ public class BrowserTests
     {
         var a = Open("a"); var b = Open("b");
         _browser.Move(a, Section.Pinned);
-        _browser.MayClose = tab => tab != a;
+        Action? goOn = null;
+        _browser.MayClose = (tab, _, then) => { if (tab != a) return true; goOn = then; return false; };
         var other = new Browser(() => _settings);
         other.Receive([a, b], _browser, Section.Tabs, 0);
         Assert.Equal(Section.Pinned, _browser.SectionOf(a));
         Assert.DoesNotContain(a, other.AllTabs);
         Assert.Contains(b, other.AllTabs);
+        // It moves once the user has answered, and only once.
+        goOn!();
+        goOn();
+        Assert.Null(_browser.SectionOf(a));
+        Assert.Equal([a, b], other.CurrentSpace.Tabs);
+    }
+
+    [Fact]
+    public void WhatWasAskedForHappensOnceTheUserHasAgreed()
+    {
+        var a = Open("a"); var b = Open("b"); var c = Open("c");
+        _browser.Move(a, Section.Pinned);
+        var goOn = new List<Action>();
+        _browser.MayClose = (_, _, then) => { goOn.Add(then); return false; };
+        _browser.Remove(a);
+        _browser.Close(b, record: false);
+        _browser.Close(c);
+        Assert.Equal([a, b, c], _browser.CurrentSpace.AllTabs);
+        foreach (var then in goOn) then();
+        // Deleted, not only put to sleep, and one that wasn't to be recorded isn't.
+        Assert.Empty(_browser.CurrentSpace.AllTabs);
+        Assert.Equal([a.Url, c.Url], _browser.ClosedTabs.Select(t => t.Url));
     }
 
     [Fact]
