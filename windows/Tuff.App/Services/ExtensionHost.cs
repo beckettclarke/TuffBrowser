@@ -453,7 +453,8 @@ public sealed partial class ExtensionHost
             case "remove":
             {
                 if (Popup(call.Number(0)) is { } popup) { popup.Window.Browser.Close(popup.Tab, record: false, CloseReason.Unattended); return null; }
-                (Windows(call.Profile).FirstOrDefault(w => IdOf(w) == call.Number(0)) ?? throw new ExtensionException($"No window with id: {call.Number(0)}.")).Close();
+                var window = Windows(call.Profile).FirstOrDefault(w => IdOf(w) == call.Number(0)) ?? throw new ExtensionException($"No window with id: {call.Number(0)}.");
+                _ = window.AskToClose("an extension");
                 return null;
             }
             default: throw new ExtensionException($"Tuff has no windows.{name}.");
