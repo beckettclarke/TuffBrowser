@@ -362,6 +362,9 @@ final class P3Tests: XCTestCase {
         XCTAssertEqual(browser.visibleSplit?.tabs, [id1, id2, id3, id4])
         XCTAssertTrue(browser.isOnScreen(t1) && browser.isOnScreen(t2) && browser.isOnScreen(t3) && browser.isOnScreen(t4))
         XCTAssertFalse(browser.isOnScreen(t5))
+        browser.unload(t1)
+        browser.unload(t4)
+        XCTAssertTrue(t1.isAwake && t4.isAwake)
 
         // Leaving a 4-pane split leaves 3 panes intact
         browser.leaveSplit(t2)

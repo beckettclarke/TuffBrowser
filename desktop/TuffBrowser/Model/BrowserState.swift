@@ -710,9 +710,13 @@ final class BrowserState {
 
     /// Unloads a tab because the user asked to; a PDF with changes asks to keep them first.
     func unload(_ tab: Tab) {
-        guard tab.pdf?.hasUnsavedChanges == true else { tab.sleep(); return }
+        guard !isOnScreen(tab) else { return }
+        guard let pdf = tab.pdf, pdf.hasUnsavedChanges else { tab.sleep(); return }
         Task { @MainActor in
-            if await keepPDFChanges(in: [tab], before: "unload the tab") { tab.sleep() }
+            // Keep the current page selected. A sleeping tab has no view to show.
+            guard await pdf.askToKeepChanges("unload the tab"), tab.pdf === pdf,
+                  tab.browser === self, !pdf.hasUnsavedChanges, !isOnScreen(tab) else { return }
+            tab.sleep()
         }
     }
 

@@ -585,10 +585,16 @@ final class TaskManagerModel: @unchecked Sendable {
         }
     }
 
+    func canUnload(_ entry: TaskEntry) -> Bool {
+        guard case .tab(let id, _) = entry.kind, let pair = liveTabs[id],
+              pair.tab.browser === pair.browser, pair.tab.isAwake else { return false }
+        return !pair.browser.isOnScreen(pair.tab)
+    }
+
     func unloadOrRestart(_ entry: TaskEntry) {
         switch entry.kind {
         case .tab(let tabID, _):
-            guard let pair = liveTabs[tabID] else { return }
+            guard canUnload(entry), let pair = liveTabs[tabID] else { return }
             pair.browser.unload(pair.tab)
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in self?.refresh() }
         case .extensionProcess(let extID):
@@ -742,6 +748,7 @@ private struct TaskManagerView: View {
                         .buttonStyle(TuffButtonStyle())
                     Button("Unload Tab") { model.unloadOrRestart(entry) }
                         .buttonStyle(TuffButtonStyle(kind: .prominent))
+                        .disabled(!model.canUnload(entry))
                 case .extensionProcess:
                     Button("Manage…") { model.activate(entry) }
                         .buttonStyle(TuffButtonStyle())
@@ -1001,6 +1008,7 @@ private struct TaskList: View {
                             entry: entry,
                             share: largest > 0 ? Double(entry.memoryBytes) / Double(largest) : 0,
                             selected: model.selectedID == entry.id,
+                            canUnload: model.canUnload(entry),
                             onSelect: { model.selectedID = entry.id },
                             onActivate: { model.activate(entry) },
                             onUnloadOrRestart: { model.unloadOrRestart(entry) },
@@ -1021,6 +1029,7 @@ private struct TaskRowView: View {
     /// This row's memory against the largest row's, for the bar under the number.
     let share: Double
     let selected: Bool
+    let canUnload: Bool
     let onSelect: () -> Void
     let onActivate: () -> Void
     let onUnloadOrRestart: () -> Void
@@ -1102,6 +1111,7 @@ private struct TaskRowView: View {
             case .tab:
                 Button("Switch to Tab") { onActivate() }
                 Button("Unload to Save Memory") { onUnloadOrRestart() }
+                    .disabled(!canUnload)
                 Divider()
                 Button("Close Tab") { onClose() }
             case .extensionProcess:
@@ -1141,7 +1151,9 @@ private struct TaskRowView: View {
         HStack(spacing: 4) {
             switch entry.kind {
             case .tab:
-                RowAction(symbol: "moon.zzz", help: "Unload tab to save memory", action: onUnloadOrRestart)
+                if canUnload {
+                    RowAction(symbol: "moon.zzz", help: "Unload tab to save memory", action: onUnloadOrRestart)
+                }
                 RowAction(symbol: "xmark", help: "Close tab", action: onClose)
             case .extensionProcess:
                 RowAction(symbol: "arrow.clockwise", help: "Restart extension", action: onUnloadOrRestart)
