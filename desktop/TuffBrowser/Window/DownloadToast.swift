@@ -82,11 +82,11 @@ private struct DownloadToastCard: View {
                     .font(.system(size: 12.5, weight: .medium))
                     .lineLimit(1)
                     .truncationMode(.middle)
-                // The full line, or a shorter one when it doesn't fit.
+                // The full line, or the shorter one when it doesn't fit. Not a ForEach over the lines: both
+                // are the same when the server doesn't say the file's size, and ViewThatFits stops the app
+                // over two children with one ID.
                 ViewThatFits(in: .horizontal) {
-                    ForEach(subtitles, id: \.self) { line in
-                        Text(line).fixedSize()
-                    }
+                    Text(subtitles.first ?? "").fixedSize()
                     Text(subtitles.last ?? "").lineLimit(1)
                 }
                 .font(.system(size: 11).monospacedDigit())
@@ -172,7 +172,7 @@ private struct DownloadToastCard: View {
         return running.isEmpty ? "\(items.count) downloads" : "Downloading \(items.count) files"
     }
 
-    /// What goes under the title, longest first: the card shows the first that fits.
+    /// What goes under the title, the full line first and, if there is one, a shorter one after it.
     private var subtitles: [String] {
         if items.count == 1, let item = items.first {
             switch item.state {
