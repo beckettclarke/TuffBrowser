@@ -290,10 +290,19 @@ public sealed class Page
 
     private void Starting(CoreWebView2NavigationStartingEventArgs e)
     {
+        var last = _navigation;
+        _navigation = e.NavigationId;
         // The browser tries a page that failed again by itself, a few times and ever later. What went wrong stays up meanwhile: a try
         // that fails as well ends without a word.
         if (Failed is not null && e.NavigationKind == CoreWebView2NavigationKind.Reload && !e.IsUserInitiated) return;
         if (_closed) return;
+        Accept(e);
+        // One that goes no further here leaves the one before it, which may still be loading, to end by itself.
+        if (e.Cancel && !e.IsRedirected) _navigation = last;
+    }
+
+    private void Accept(CoreWebView2NavigationStartingEventArgs e)
+    {
         var isInternal = InternalPages.Name(e.Uri) is not null;
         if (isInternal != IsInternal && e.Uri != "about:blank")
         {
@@ -425,12 +434,14 @@ public sealed class Page
         Window.Browser.Edited();
     }
 
-    /// <summary>The last navigation that ended in the browser's error page.</summary>
-    private ulong? _errorPage;
+    /// <summary>The last navigation that ended in the browser's error page, and the last that started.</summary>
+    private ulong? _errorPage, _navigation;
 
     private void Completed(CoreWebView2 core, CoreWebView2NavigationCompletedEventArgs e)
     {
         if (_closed) return;
+        // One that was given up for another, which is still on its way, or that Tuff sent elsewhere.
+        if (e.NavigationId != _navigation && (Tab.IsLoading || e.WebErrorStatus == CoreWebView2WebErrorStatus.OperationCanceled)) return;
         Tab.IsLoading = false;
         if (!IsInternal) Viewer.Finished();
         Painted();
