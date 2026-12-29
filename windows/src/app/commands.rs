@@ -128,15 +128,21 @@ impl App {
         }
     }
     fn accept(&mut self, k: usize, msg: &Value) {
-        let Some((_, answer)) = self.windows.get_mut(&k).and_then(|w| w.prompts.pop_front()) else {
+        let Some(w) = self.windows.get_mut(&k) else {
             return;
         };
+        let Some((_, answer)) = w.prompts.pop_front() else {
+            return;
+        };
+        // A callback that starts a new queue shows its own first prompt.
+        let queued = !w.prompts.is_empty();
         let values = list(&msg["values"])
             .iter()
             .map(|v| text(v).into())
             .collect();
         answer(self, msg["accepted"] == true, values);
-        if let Some(w) = self.windows.get_mut(&k)
+        if queued
+            && let Some(w) = self.windows.get_mut(&k)
             && let Some((data, _)) = w.prompts.front()
         {
             w.show(data.clone());
