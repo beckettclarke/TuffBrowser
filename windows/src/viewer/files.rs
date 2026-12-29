@@ -562,8 +562,5 @@ pub(super) fn remember(data: &Path, msg: &Value) -> Result<()> {
             prefs[name] = value.clone();
         }
     }
-    save(
-        &data.join("viewer-preferences.json"),
-        prefs.to_string().as_bytes(),
-    )
+    crate::storage::save(&data.join("viewer-preferences.json"), &prefs).map_err(error)
 }
