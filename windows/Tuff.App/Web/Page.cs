@@ -464,6 +464,7 @@ public sealed class Page
         if (_closed) return;
         var url = core.FaviconUri;
         if (string.IsNullOrEmpty(url)) { Tab.FaviconUrl = null; return; }
+        Favicons.Seen(url, IsPrivate);
         try
         {
             using var stream = await core.GetFaviconAsync(CoreWebView2FaviconImageFormat.Png);

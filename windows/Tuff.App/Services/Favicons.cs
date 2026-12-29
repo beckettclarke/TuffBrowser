@@ -51,11 +51,22 @@ public static class Favicons
         return null;
     }
 
+    /// <summary>Icons only Incognito's pages had, which stay off the disk.</summary>
+    private static readonly HashSet<string> s_private = [];
+
+    /// <summary>A page has this icon. Before anything keeps it.</summary>
+    public static void Seen(string url, bool isPrivate)
+    {
+        if (!isPrivate) s_private.Remove(url);
+        else if (!s_data.ContainsKey(url) && !File.Exists(FileFor(url))) s_private.Add(url);
+    }
+
     /// <summary>What the browser drew for a page's icon, as a PNG.</summary>
     public static void Keep(string url, byte[] png)
     {
         if (png.Length == 0) return;
         s_data[url] = (Task.FromResult<byte[]?>(png), DateTime.UtcNow);
+        if (s_private.Contains(url)) return;
         _ = Task.Run(() =>
         {
             try { Directory.CreateDirectory(Path.GetDirectoryName(FileFor(url))!); File.WriteAllBytes(FileFor(url), png); }
@@ -65,7 +76,11 @@ public static class Favicons
 
     public static async Task<ImageSource?> Load(string url, int size)
     {
-        if (!s_data.TryGetValue(url, out var known) || known.Data is { IsCompleted: true, Result: null } && DateTime.UtcNow - known.At > s_again) s_data[url] = known = (Task.Run(() => Fetch(url)), DateTime.UtcNow);
+        if (!s_data.TryGetValue(url, out var known) || known.Data is { IsCompleted: true, Result: null } && DateTime.UtcNow - known.At > s_again)
+        {
+            var isPrivate = s_private.Contains(url);
+            s_data[url] = known = (Task.Run(() => Fetch(url, keeps: !isPrivate)), DateTime.UtcNow);
+        }
         if (await known.Data is not { Length: > 0 } bytes) return null;
         try
         {
@@ -86,7 +101,7 @@ public static class Favicons
 
     private static bool LooksLikeSvg(byte[] bytes) => Encoding.UTF8.GetString(bytes, 0, Math.Min(bytes.Length, 400)).Contains("<svg", StringComparison.OrdinalIgnoreCase);
 
-    private static async Task<byte[]?> Fetch(string url)
+    private static async Task<byte[]?> Fetch(string url, bool keeps)
     {
         try
         {
@@ -101,7 +116,7 @@ public static class Favicons
             if (File.Exists(file) && await File.ReadAllBytesAsync(file) is { Length: > 0 } kept) return kept;
             if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) || uri.Scheme is not ("http" or "https")) return null;
             var bytes = await s_http.GetByteArrayAsync(uri);
-            try { Directory.CreateDirectory(Path.GetDirectoryName(file)!); await File.WriteAllBytesAsync(file, bytes); }
+            if (keeps) try { Directory.CreateDirectory(Path.GetDirectoryName(file)!); await File.WriteAllBytesAsync(file, bytes); }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }  // It's fetched again next time.
             return bytes;
         }
