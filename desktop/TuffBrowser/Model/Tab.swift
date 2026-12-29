@@ -617,9 +617,15 @@ final class Tab: NSObject, Identifiable {
     /// After the tab moved to a profile with other cookies: a web page showing now is
     /// reloaded under that profile's store (back / forward history does not carry over).
     func moveToDataStore(_ store: WKWebsiteDataStore) {
-        guard let view = webView, hostExtension == nil, view.configuration.websiteDataStore !== store else { return }
+        if let view = webView, hostExtension != nil || view.configuration.websiteDataStore === store { return }
         clearSavedInteractionState()
         historyBeforeMove = nil
+        // A sleeping tab must start fresh too, even if a save or preload is still pending.
+        guard webView != nil else {
+            sessionStateDirty = true
+            previewImage = nil
+            return
+        }
         tearDownWebView()
         wake()
         emitTabReplaced()

@@ -2,6 +2,27 @@ import XCTest
 @testable import Tuff
 
 final class SessionHistoryTests: XCTestCase {
+    @MainActor
+    func testSleepingTabKeepsHistoryOnlyWithinItsProfile() {
+        let window = BrowserState.makeWindow(from: .shared)
+        defer { window.tearDownAll() }
+        let home = Profile(name: "Home", icon: "house"), work = Profile(name: "Work", icon: "star")
+        window.profiles = [home, work]
+        window.currentSpace.profileID = home.id
+        let tab = Tab(url: URL(string: "https://example.org"), sessionState: Data([1]))
+        tab.browser = window
+        window.currentSpace.tabs = [tab]
+        let other = window.addSpace(profileID: home.id, select: false)
+        window.move(tab, to: .tabs, in: other)
+        XCTAssertEqual(tab.sessionState, Data([1]))
+        let pending = tab.sessionStateForSave()
+        window.move(tab, to: .tabs, in: window.addSpace(profileID: work.id, select: false))
+        tab.didPersistSessionState(pending)
+        XCTAssertFalse(tab.isAwake)
+        XCTAssertFalse(tab.sessionStateForSave().stored)
+        XCTAssertNil(tab.sessionState)
+    }
+
     func testFilesRoundTripAndSweepOrphans() throws {
         let id = UUID(), orphan = UUID()
         let data = Data("history".utf8)

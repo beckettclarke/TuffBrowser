@@ -1267,15 +1267,17 @@ final class BrowserState {
     /// For `.pinned`, `index` is a place in the space's `pinnedItems` (among folders and pinned
     /// tabs), or with `folder`, a place in that folder. For `.tabs`, `index` is a place in
     /// `tabItems` (or inside a unified folder when `folder` is set).
-    func move(_ tab: Tab, to section: TabSection, in space: Space? = nil, folder: Folder? = nil, at index: Int? = nil) {
+    func move(_ tab: Tab, to section: TabSection, in space: Space? = nil, folder: Folder? = nil, at index: Int? = nil,
+              fromProfile: UUID? = nil) {
         if let space, tab.pdf != nil, waitingForPDFs([tab], from: self, to: space, retry: {
-            self.move(tab, to: section, in: space, folder: folder, at: index)
+            self.move(tab, to: section, in: space, folder: folder, at: index, fromProfile: fromProfile)
         }) { return }
         let effectiveSection: TabSection = (section == .pinned && settings.tabs.unifiedTabArea) ? .tabs : section
         let oldIndex = allTabs.firstIndex { $0 === tab }
         let oldSection = self.section(of: tab)
         let oldPinned = oldSection.map { $0 != .tabs } ?? false
         let destination = space ?? self.space(containing: tab) ?? currentSpace
+        let oldProfile = fromProfile ?? profile(containing: tab)?.id
         let previousSelected = selectedTab
         var fallbacks: [UUID: Tab] = [:]
         for s in spaces where s.selectedTabID == tab.id {
@@ -1314,7 +1316,9 @@ final class BrowserState {
             tab.homeURL = tab.url
         }
         // Moved to a profile with other cookies.
-        tab.moveToDataStore(dataStore(for: tab))
+        if tab.isAwake || (oldProfile != nil && oldProfile != destination.profileID) {
+            tab.moveToDataStore(profile(for: destination).dataStore)
+        }
 
         pruneSplits()
         // Any space that had `tab` selected and no longer holds it (e.g. "Move to Space" or
@@ -2008,12 +2012,13 @@ final class BrowserState {
         let previous = source.selectedTab
         for (offset, item) in moving.enumerated() {
             guard let oldIndex = source.allTabs.firstIndex(where: { $0 === item }) else { continue }
+            let oldProfile = source.profile(containing: item)?.id
             source.prepareForRemoval(item)
             source.profiles.forEach { $0.favorites.removeAll { $0 === item } }
             source.spaces.forEach { $0.removePinned(item); $0.removeTab(item) }
             item.successorTab = nil
             item.browser = self
-            move(item, to: section, in: space, folder: folder, at: index.map { $0 + offset })
+            move(item, to: section, in: space, folder: folder, at: index.map { $0 + offset }, fromProfile: oldProfile)
             ext?.didMove(item, fromIndex: oldIndex, from: source)
         }
         source.multiSelectedTabIDs.removeAll()
@@ -2302,7 +2307,10 @@ final class BrowserState {
             for tab in folder.allTabs where tab.homeURL == nil { tab.homeURL = tab.url }
         }
         if crossSpace {
-            folder.allTabs.forEach { $0.moveToDataStore(dataStore(for: $0)) }
+            if origin.profileID != targetSpace.profileID {
+                let store = profile(for: targetSpace).dataStore
+                folder.allTabs.forEach { $0.moveToDataStore(store) }
+            }
             pruneSplits()
             if wasShowing {
                 origin.selectedTabID = (origin.tabs.first ?? origin.allPinned.first)?.id
@@ -2443,14 +2451,15 @@ final class BrowserState {
         closedWindows = closedWindows.compactMap { $0.removing(profile.id, spacesTo: fallback.id) }
         closedTabs.removeAll { $0.profileID == profile.id }
         archivedTabs.removeAll { $0.profileID == profile.id }
-        for space in spaces(in: profile) { space.profileID = fallback.id }
+        let moved = spaces(in: profile)
+        for space in moved { space.profileID = fallback.id }
         for tab in profile.favorites {
             for space in spaces where space.selectedTabID == tab.id { space.selectedTabID = space.tabs.first?.id }
             ext?.didClose(tab)
             tab.tearDown()
         }
         // Its spaces' open pages move to the other profile's cookies.
-        for space in spaces where space.profileID == fallback.id {
+        for space in moved {
             for tab in space.allPinned + space.tabs { tab.moveToDataStore(fallback.dataStore) }
         }
         animate { profiles.removeAll { $0 === profile } }
