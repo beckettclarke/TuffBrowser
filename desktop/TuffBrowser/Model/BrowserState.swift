@@ -1337,7 +1337,10 @@ final class BrowserState {
 
     /// The selected tab, or any other pane of its split: its page is on screen.
     func isOnScreen(_ tab: Tab) -> Bool {
-        tab === selectedTab || splitPartners.contains { $0 === tab }
+        // Idle and memory-pressure checks ask about every tab. Only look up the
+        // actual tab objects for the few IDs that could be visible.
+        guard !spaces.isEmpty, isShowing(tab, in: currentSpace) else { return false }
+        return tab === selectedTab || splitPartners.contains { $0 === tab }
     }
 
     /// Whether a space shows this tab when it is the current one (selected, or another pane of its split).
