@@ -4,21 +4,84 @@ use super::*;
 use webview2_com::{ContextMenuRequestedEventHandler, take_pwstr};
 use windows::{
     Win32::Foundation::POINT,
+    Win32::Media::Speech::{
+        ISpVoice, SPF_ASYNC, SPF_IS_NOT_XML, SPF_PURGEBEFORESPEAK, SPRS_IS_SPEAKING, SPVOICESTATUS,
+        SpVoice,
+    },
     core::{BOOL, PWSTR, Result},
 };
+
+const SPEAK: i32 = i32::MIN;
+
+#[derive(Default)]
+pub(super) struct Speech(Option<ISpVoice>);
+
+impl Speech {
+    fn speaking(&self) -> bool {
+        let mut status = SPVOICESTATUS::default();
+        self.0.as_ref().is_some_and(|voice| unsafe {
+            voice.GetStatus(&mut status, std::ptr::null_mut()).is_ok()
+                && status.dwRunningState == SPRS_IS_SPEAKING.0 as u32
+        })
+    }
+
+    fn read(&mut self, text: &str) -> Result<()> {
+        unsafe {
+            if let Some(voice) = self.0.take() {
+                voice.Speak(
+                    windows::core::PCWSTR::null(),
+                    SPF_PURGEBEFORESPEAK.0 as u32,
+                    None,
+                )?;
+            }
+            if !text.is_empty() {
+                // A page selection is always plain text, even if it looks like speech markup.
+                let voice: ISpVoice = CoCreateInstance(&SpVoice, None, CLSCTX_INPROC_SERVER)?;
+                voice.Speak(
+                    &HSTRING::from(text),
+                    (SPF_ASYNC.0 | SPF_IS_NOT_XML.0) as u32,
+                    None,
+                )?;
+                self.0 = Some(voice);
+            }
+        }
+        Ok(())
+    }
+}
+
+fn selection(request: &ICoreWebView2ContextMenuRequestedEventArgs) -> Result<String> {
+    unsafe {
+        let target = request.ContextMenuTarget()?;
+        let mut selected = BOOL::default();
+        target.HasSelection(&mut selected)?;
+        if !selected.as_bool() {
+            return Ok(String::new());
+        }
+        let mut s = PWSTR::null();
+        target.SelectionText(&mut s)?;
+        Ok(take_pwstr(s))
+    }
+}
 
 pub(super) struct Menu {
     request: ICoreWebView2ContextMenuRequestedEventArgs,
     deferral: ICoreWebView2Deferral,
     commands: Vec<i32>,
+    speech: Option<String>,
 }
 impl Menu {
-    pub fn select(self, command: Option<i32>) {
+    pub fn select(self, command: Option<i32>, speech: &mut Speech) -> Result<()> {
+        if command == Some(SPEAK)
+            && let Some(text) = &self.speech
+        {
+            return speech.read(text);
+        }
         if let Some(id) = command.filter(|id| self.commands.contains(id)) {
             unsafe {
                 let _ = self.request.SetSelectedCommandId(id);
             }
         }
+        Ok(())
     }
 }
 impl Drop for Menu {
@@ -94,14 +157,14 @@ pub(super) fn attach(web: &ICoreWebView2, tag: Tag, prefs: Rc<RefCell<Value>>) -
                     return Ok(());
                 }
                 let mut commands = vec![];
-                let Ok(rows) = items(&request.MenuItems()?, &mut commands, 0) else { return Ok(()) };
+                let Ok(mut rows) = items(&request.MenuItems()?, &mut commands, 0) else { return Ok(()) };
                 if rows.is_empty() {
                     return Ok(());
                 }
                 let mut pos = POINT::default();
                 request.Location(&mut pos)?;
                 let deferral = request.GetDeferral()?;
-                let menu = Menu { request, deferral, commands };
+                let mut menu = Menu { request, deferral, commands, speech: None };
                 menu.request.SetHandled(true)?;
                 defer(move |a| {
                     let Some(w) = a.windows.get_mut(&tag.window) else { return };
@@ -109,6 +172,15 @@ pub(super) fn attach(web: &ICoreWebView2, tag: Tag, prefs: Rc<RefCell<Value>>) -
                         return;
                     }
                     let Some(bounds) = w.find(tag).and_then(|v| v.bounds) else { return };
+                    if !menu.commands.contains(&SPEAK) {
+                        let speaking = a.speech.speaking();
+                        let text = if speaking { String::new() } else { selection(&menu.request).unwrap_or_default() };
+                        if speaking || !text.trim().is_empty() {
+                            menu.speech = Some(text);
+                            rows.push(Value::Null);
+                            rows.push(json!({"title":if speaking {"Stop Speaking"} else {"Start Speaking"}, "command":SPEAK}));
+                        }
+                    }
                     w.context_menu = Some(menu);
                     w.show(json!({"cmd":"pageContext","items":rows,"x":bounds.left+pos.x,"y":bounds.top+pos.y}));
                 });

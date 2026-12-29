@@ -107,6 +107,7 @@ struct Window {
 struct App {
     core: Process,
     usage: shell::Usage,
+    speech: menu::Speech,
     torrents: Process,
     settings: Value,
     prefs: Rc<RefCell<Value>>,
@@ -248,6 +249,7 @@ impl App {
             startup_deadline: Some(now + Duration::from_secs(30)),
             last_housekeeping: now,
             usage: shell::Usage::default(),
+            speech: menu::Speech::default(),
             next_backup: now + Duration::from_secs(45),
             tick_count: 0,
             restoring_cookies: false,

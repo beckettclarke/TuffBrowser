@@ -505,7 +505,10 @@ impl App {
             "promptResult" => self.accept(k, &msg),
             "pageContextResult" => {
                 if let Some(menu) = w.context_menu.take() {
-                    menu.select(msg["command"].as_i64().and_then(|n| i32::try_from(n).ok()));
+                    let command = msg["command"].as_i64().and_then(|n| i32::try_from(n).ok());
+                    if let Err(e) = menu.select(command, &mut self.speech) {
+                        w.show(json!({"cmd":"toast","message":format!("Couldn't read the selection. {e}")}));
+                    }
                     if let Some(p) = w.selected() {
                         p.focus();
                     }
