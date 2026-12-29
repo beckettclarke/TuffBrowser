@@ -32,7 +32,10 @@ fn read(path: &Path, session: bool) -> io::Result<Option<Value>> {
     if let Ok(v) =
         serde_json::from_slice::<Value>(bytes.strip_prefix(&[239, 187, 191]).unwrap_or(&bytes))
         && v.is_object()
-        && (!session || v["spaces"].as_array().is_some_and(|a| !a.is_empty()))
+        && (!session
+            || v["spaces"]
+                .as_array()
+                .is_some_and(|a| a.iter().any(Value::is_object)))
     {
         return Ok(Some(v));
     }
@@ -196,6 +199,22 @@ mod tests {
         store.load().unwrap();
         assert_eq!(store.recovery, 0);
     }
+    #[test]
+    fn a_session_without_readable_spaces_cannot_replace_the_backup() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path();
+        let mut store = Storage::lock(path.into(), path.join("cache"), &[], None)
+            .unwrap()
+            .unwrap();
+        let good = json!({"spaces":[{"name":"Home","tabs":[{"url":"https://example.org"}]}]});
+        let backup = path.join("session-backup.json");
+        save(&backup, &good).unwrap();
+        save(&path.join("session.json"), &json!({"spaces":[null,42]})).unwrap();
+        assert_eq!(store.load().unwrap().1.as_ref(), Some(&good));
+        assert!(store.restored);
+        assert_eq!(read(&backup, true).unwrap(), Some(good));
+    }
+
     #[test]
     fn launching_twice_forwards_exact_arguments_once() {
         let tmp = tempfile::tempdir().unwrap();
