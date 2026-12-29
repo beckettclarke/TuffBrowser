@@ -559,6 +559,15 @@ impl<'a> Window<'a> {
             if showing.len() > 1 && *id == state["selected"] {
                 class.push_str(" focused");
             }
+            if matches!(text(&tab["url"]), "" | "about:blank") {
+                let _ = write!(
+                    slots,
+                    r#"<div class="{class}" style="flex-grow:{weight}"><span class=logo></span><button class=search data-cmd="searchPane" data-id="{}">{}<span>Search or enter address…</span></button></div>"#,
+                    esc(text(id)),
+                    icon("magnifyingglass")
+                );
+                continue;
+            }
             if tab["loading"] == true {
                 class.push_str(" loading");
             }
@@ -754,6 +763,19 @@ mod tests {
         let (class, style) = Window::new(&state).theme();
         assert!(class.contains("right") && class.contains("collapsed") && class.contains("light"));
         assert!(style.contains("--width:317px"));
+    }
+
+    #[test]
+    fn empty_split_panes_can_search_without_covering_their_button_with_a_webview() {
+        let state = json!({"tabs":[{"id":"a","url":"https://example.org/"},{"id":"b"},{"id":"c","url":"about:blank"}],
+            "selected":"a","split":["a","b","c"],"weights":[0.4,0.3,0.3]});
+        let panes = Window::new(&state).panes();
+        assert_eq!(panes.matches("data-pane=").count(), 1);
+        assert!(panes.contains(r#"data-pane="a""#));
+        for id in ["b", "c"] {
+            assert!(panes.contains(&format!(r#"data-cmd="searchPane" data-id="{id}""#)));
+        }
+        assert_eq!(panes.matches("flex-grow:0.3").count(), 2);
     }
 
     #[test]

@@ -146,6 +146,7 @@ main { display: flex; flex-direction: column; flex: 1; padding: var(--inset); }
 .pane { color: var(--muted); font-size: 14px; }
 .pane .logo { width: 36px; height: 34px; opacity: .35; }
 .pane span { max-width: 80%; }
+.pane .search { width: min(82%, 540px); }
 .pane.focused { outline: 2px solid var(--accent); }
 .pane.loading::after { content: ""; position: absolute; top: 0; height: 2px; width: 35%; background: var(--accent); animation: load 1.25s ease-in-out infinite; }
 .spin-only .pane::after { display: none; }

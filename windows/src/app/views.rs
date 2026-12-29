@@ -241,7 +241,9 @@ impl App {
         if kind != Kind::Chrome
             && !w.tab(&id).is_some_and(|tab| {
                 let url = text(&tab["url"]);
-                !url.is_empty() && Kind::of(url) == kind && tab["profile"] == profile
+                !matches!(url, "" | "about:blank")
+                    && Kind::of(url) == kind
+                    && tab["profile"] == profile
             })
         {
             if let Some(ctrl) = ctrl {
@@ -377,7 +379,7 @@ impl App {
                     let url = text(&t["url"]);
                     t["id"] == id
                         && t["profile"] == v.profile
-                        && !url.is_empty()
+                        && !matches!(url, "" | "about:blank")
                         && (url == v.address || v.kind == Kind::Site && Kind::of(url) == Kind::Site)
                 })
             };
@@ -417,7 +419,7 @@ impl App {
                     }
                 } else if !w.paused
                     && !self.restoring_cookies
-                    && !url.is_empty()
+                    && !matches!(url, "" | "about:blank")
                     && shown.contains(&tab["id"])
                     && !w.pending.contains_key(id)
                     && !w.failed.get(id).is_some_and(|s| s == url)

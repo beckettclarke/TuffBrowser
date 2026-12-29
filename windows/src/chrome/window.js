@@ -552,6 +552,9 @@ function run(cmd, args = {}) {
     case 'rename': case 'renameFolder': case 'newSpace': case 'newProfile': case 'newFolder': return naming(cmd,args);
     case 'findNext': case 'findPrevious': return find(cmd==='findPrevious');
     case 'endFind': return endFind(true);
+    case 'searchPane':
+      send('select', {id:args.id});
+      return palette('openLocation','');
     case 'confirm': case 'cancel': return answer(cmd==='confirm');
     case 'vertical': case 'horizontal':
       if ((cmd==='horizontal')!==state.horizontal) send('toggleLayout');
