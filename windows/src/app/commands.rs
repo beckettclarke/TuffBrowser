@@ -279,6 +279,7 @@ impl App {
         let Some(mut w) = self.windows.remove(&k) else {
             return;
         };
+        w.save_app_position(&self.storage);
         for (_, answer) in w.prompts.drain(..) {
             answer(self, false, vec![]);
         }

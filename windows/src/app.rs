@@ -305,6 +305,9 @@ impl App {
         }
         app.core.client.tell("host.save", json!({}));
         app.storage.finish();
+        for window in app.windows.values() {
+            window.save_app_position(&app.storage);
+        }
         app.windows.clear();
         shell::quitting();
         Ok(())

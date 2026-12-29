@@ -15,6 +15,19 @@ impl Window {
         }
         saved
     }
+    pub(super) fn save_app_position(&self, storage: &Storage) {
+        if let Some(app) = &self.app
+            && let Some(position) = native::placement(self.hwnd)
+            && app["window"] != position
+            && let Err(e) = shell::service(
+                &storage.data,
+                "webApps.window",
+                &json!({"id":app["id"],"window":position}),
+            )
+        {
+            storage.log(&format!("Saving the app window: {e}"));
+        }
+    }
     pub(super) fn resize(&mut self) {
         let rect = native::client(self.hwnd);
         if let Some(chrome) = &mut self.chrome {
@@ -73,7 +86,10 @@ impl App {
     ) -> Result<usize, String> {
         browser.action("configure", &self.settings);
         let position = browser.snapshot(true, true);
-        let hwnd = native::create(text(&position["windowPlacement"])).map_err(err)?;
+        let placement = app
+            .as_ref()
+            .map_or(&position["windowPlacement"], |a| &a["window"]);
+        let hwnd = native::create(text(placement)).map_err(err)?;
         let key = hwnd.0 as usize;
         if let Some(info) = &app {
             shell::identify(hwnd, &self.storage.data, info);
