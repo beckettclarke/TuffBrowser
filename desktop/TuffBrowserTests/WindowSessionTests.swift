@@ -3,6 +3,20 @@ import XCTest
 
 @MainActor
 final class WindowSessionTests: XCTestCase {
+    func testFocusingPeekKeepsThePageBehindItSelected() {
+        let browser = BrowserState.makeIncognito()
+        defer { browser.tearDownAll() }
+        let page = Tab(url: nil), peek = Tab(url: nil)
+        browser.currentSpace.tabs = [page]
+        browser.currentSpace.selectedTabID = page.id
+        browser.peekTab = peek
+        XCTAssertTrue(browser.isOnScreen(peek))
+        browser.select(peek)
+        XCTAssertTrue(browser.selectedTab === page)
+        browser.peekTab = nil
+        XCTAssertFalse(browser.isOnScreen(peek))
+    }
+
     func testDragAcrossWindows() {
         let source = BrowserState.makeWindow(from: .shared)
         let destination = BrowserState.makeWindow(from: source)

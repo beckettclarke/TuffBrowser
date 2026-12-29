@@ -621,6 +621,8 @@ final class BrowserState {
     }
 
     func select(_ tab: Tab) {
+        // Peek can take focus for a page dialog, but it has no place in the space's tab list.
+        if peekTab === tab { focusWebView(); return }
         if !multiSelectedTabIDs.isEmpty { multiSelectedTabIDs.removeAll() }
         multiSelectionAnchorID = tab.id
         let previous = pendingSpaceActivation?.from ?? selectedTab
@@ -1358,8 +1360,9 @@ final class BrowserState {
         return tab(withID: id, in: currentSpace)
     }
 
-    /// The selected tab, or any other pane of its split: its page is on screen.
+    /// The selected tab, any other pane of its split, or the open Peek card.
     func isOnScreen(_ tab: Tab) -> Bool {
+        if peekTab === tab { return true }
         // Idle and memory-pressure checks ask about every tab. Only look up the
         // actual tab objects for the few IDs that could be visible.
         guard !spaces.isEmpty, isShowing(tab, in: currentSpace) else { return false }
