@@ -166,7 +166,7 @@ final class SettingsWindowController: NSObject, @unchecked Sendable {
         }
         if let tab { router.go(tab, anchor: anchor, site: site, profileID: profileID, mod: mod) }
         let wasVisible = window.isVisible
-        window.makeKeyAndOrderFront(nil)
+        if TestCopy.isHidden { TestCopy.place(window) } else { window.makeKeyAndOrderFront(nil) }
         applyTheme()
         // SwiftUI focuses the search field on open; leave it unfocused until clicked.
         if !wasVisible { DispatchQueue.main.async { self.window.makeFirstResponder(nil) } }

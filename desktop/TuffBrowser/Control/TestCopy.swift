@@ -24,18 +24,37 @@ struct TestCopy: Codable {
 
     // MARK: In the test copy
 
-    private(set) static var isHidden = isActive
+    /// A Debug build run by a script (`TUFF_DEBUG_SCRIPT`) stays out of sight the same way, or every run would take the user from what they're
+    /// doing, to another desktop if need be. `TUFF_DEBUG_SHOW=1` shows it.
+    static let isUnseenRun: Bool = {
+        #if DEBUG
+        let environment = ProcessInfo.processInfo.environment
+        return environment["TUFF_DEBUG_SCRIPT"] != nil && environment["TUFF_DEBUG_SHOW"] != "1"
+        #else
+        return false
+        #endif
+    }()
+
+    /// Works without being seen: the test copy (even while it's shown) or a script's run.
+    static var isInBackground: Bool { isActive || isUnseenRun }
+
+    private(set) static var isHidden = isInBackground
     private static var activity: NSObjectProtocol?
 
     /// macOS slows down an app nobody sees.
     static func stayAwake() {
-        guard isActive, activity == nil else { return }
+        guard isInBackground, activity == nil else { return }
         activity = ProcessInfo.processInfo.beginActivity(options: [.userInitiatedAllowingIdleSystemSleep, .latencyCritical], reason: "Running tests")
     }
 
     /// Puts a new window behind everything, unseen; its pages take it for an ordinary one in front.
     static func place(_ window: NSWindow) {
-        window.alphaValue = 0
+        if isUnseenRun {
+            // Under the wallpaper, not see-through: `snap` would come out blank. Popovers follow their window's level.
+            window.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.desktopWindow)) - 1)
+        } else {
+            window.alphaValue = 0
+        }
         window.ignoresMouseEvents = true
         window.collectionBehavior = [.ignoresCycle, .stationary, .transient]
         window.orderBack(nil)

@@ -730,7 +730,7 @@ enum WebEngine {
         view.allowsMagnification = true
         view.autoresizingMask = [.width, .height]
         applyLiveSettings(to: view)
-        if TestCopy.isActive { ExtensionDebugger.setWindowOcclusionDetectionEnabled(false, on: view) }
+        if TestCopy.isInBackground { ExtensionDebugger.setWindowOcclusionDetectionEnabled(false, on: view) }
         ExtensionDNR.shared.attachIfMonitoring(view, isPrivate: !dataStore.isPersistent)
         return view
     }

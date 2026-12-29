@@ -18,6 +18,7 @@ if os.path.exists(log):
 os.makedirs(profile, exist_ok=True)
 env = dict(os.environ)
 env.update({"TUFF_DATA_DIR": profile, "TUFF_DEBUG_SCRIPT": script, "TUFF_DEBUG_LOG": log,
+            "TUFF_DEBUG_SHOW": "1",  # timings count only for a window on screen
             "TUFF_NO_NATIVE_MESSAGING": "1", "TUFF_NO_EXTENSION_UPDATES": "1"})
 env.update(extra)
 binary = os.path.join(app, "Contents/MacOS/Tuff")

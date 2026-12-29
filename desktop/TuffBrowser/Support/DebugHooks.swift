@@ -10,6 +10,7 @@ import WebKit
 ///     TUFF_DEBUG_SCRIPT="wait 1; open https://example.com; wait 3; snap /tmp/a.png; quit" \
 ///     Tuff.app/Contents/MacOS/Tuff
 ///
+/// Tuff runs out of sight then and never takes the focus (`TestCopy.isUnseenRun`), unless TUFF_DEBUG_SHOW=1.
 /// Commands are separated by ";". Nothing here is compiled into release builds.
 enum DebugHooks {
     private static var logURL: URL? {

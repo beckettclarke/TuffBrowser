@@ -2,6 +2,7 @@
 # Runs the Debug build with a throwaway profile and a DebugHooks script (see Support/DebugHooks.swift).
 #   scripts/debug-run.sh "wait 1; open https://example.com; wait 3; snap /tmp/a.png; quit"
 #   scripts/debug-run.sh path/to/script.txt        # one command per line
+# It runs out of sight and never takes the focus; TUFF_DEBUG_SHOW=1 shows it.
 # Env: TUFF_DATA_DIR (default: a fresh temp dir), TUFF_DEBUG_LOG (default: $TUFF_DATA_DIR/debug.log)
 set -euo pipefail
 SCRIPT="$1"

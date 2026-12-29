@@ -8,6 +8,15 @@ final class TuffApplication: NSApplication {
         if ExtensionDebugger.swallowsReturnedKey(event) { return }
         super.sendEvent(event)
     }
+
+    // Prompts, sign-ins and the like bring Tuff forward: never while it's meant to be out of sight.
+    override func activate(ignoringOtherApps flag: Bool) {
+        if !TestCopy.isHidden { super.activate(ignoringOtherApps: flag) }
+    }
+
+    override func activate() {
+        if !TestCopy.isHidden { super.activate() }
+    }
 }
 
 #if DEBUG
@@ -31,7 +40,7 @@ app.delegate = delegate
 #if DEBUG
 LaunchClock.mark("delegate")
 #endif
-app.setActivationPolicy(TestCopy.isActive ? .accessory : .regular)
+app.setActivationPolicy(TestCopy.isInBackground ? .accessory : .regular)
 #if DEBUG
 LaunchClock.mark("policy")
 #endif

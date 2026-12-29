@@ -266,7 +266,9 @@ Every frame of every page pays for what Tuff injects, on top of what WebKit cost
   xcodebuild passes the test host only variables named that way. A test that puts a window on
   screen (showing a `Prompt` does) closes it before it ends, or it stays `NSApp.keyWindow` for later tests.
 - Debug builds can be scripted with `TUFF_DEBUG_SCRIPT` (see `desktop/TuffBrowser/Support/DebugHooks.swift`),
-  e.g. `snap` / `snapall` for screenshots and `prompt yes|no` to answer an on-screen card.
+  e.g. `snap` / `snapall` for screenshots and `prompt yes|no` to answer an on-screen card. Such a run stays out of sight and never takes the
+  focus (`TestCopy.isUnseenRun`), so it doesn't pull the user to another desktop. `TUFF_DEBUG_SHOW=1` shows it: only for what needs a window
+  really in front (`scripts/perf` and `readme/shoot.sh` set it), and tell the user first.
 
 ## Updates
 

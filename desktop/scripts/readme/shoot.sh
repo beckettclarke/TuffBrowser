@@ -220,7 +220,7 @@ SCRIPT
   echo "Shooting ${theme}…"
   # Park the pointer in the screen's bottom-right corner, so no row is drawn hovered.
   osascript -l JavaScript -e 'ObjC.import("AppKit"); const f = $.NSScreen.mainScreen.frame; $.CGWarpMouseCursorPosition({x: f.size.width - 2, y: f.size.height - 2})' >/dev/null 2>&1 || true
-  TUFF_DATA_DIR="$data" TUFF_DEBUG_LOG="$data/debug.log" TUFF_DEBUG_SCRIPT="$script" "$APP" >/dev/null 2>&1 || true
+  TUFF_DATA_DIR="$data" TUFF_DEBUG_LOG="$data/debug.log" TUFF_DEBUG_SHOW=1 TUFF_DEBUG_SCRIPT="$script" "$APP" >/dev/null 2>&1 || true
   grep -E '^(snap|snapall)|ERR|no window|failed' "$data/debug.log" || true
   rm -rf "$data"
 done
