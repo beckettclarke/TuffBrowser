@@ -15,9 +15,15 @@ struct SyncBookmarkNode: Equatable {
     var parent: String
     var children: [String] = []
 
-    func sameValue(_ other: SyncBookmarkNode) -> Bool {
-        kind == other.kind && title == other.title && url == other.url
+    fileprivate struct Value: Hashable {
+        let kind: Kind
+        let title: String
+        let url: String?
     }
+
+    fileprivate var value: Value { Value(kind: kind, title: title, url: url) }
+
+    func sameValue(_ other: SyncBookmarkNode) -> Bool { value == other.value }
 }
 
 typealias SyncBookmarkTree = [String: SyncBookmarkNode]
@@ -101,15 +107,36 @@ enum BookmarkMerge {
         var visited = Set<String>()
         while let (localFolder, remoteFolder) = pending.popLast() {
             guard visited.insert(localFolder).inserted, let lf = local[localFolder], let rf = remote[remoteFolder] else { continue }
+            var candidates: [SyncBookmarkNode.Value: [String]] = [:]
+            var indexed = false
+            func candidate(_ id: String) -> SyncBookmarkNode? {
+                guard base[id] == nil, local[id] == nil else { return nil }
+                return remote[id]
+            }
+            func firstMatch(_ node: SyncBookmarkNode) -> String? {
+                // A single local item can never reuse the index.
+                if lf.children.count == 1 {
+                    return rf.children.first { !taken.contains($0) && candidate($0)?.sameValue(node) == true }
+                }
+                // Most folders have no new local items. Index only on demand, in reverse
+                // so popping equal items pairs them in the server's order.
+                if !indexed {
+                    for id in rf.children.reversed() {
+                        guard let other = candidate(id), other.kind != .other else { continue }
+                        candidates[other.value, default: []].append(id)
+                    }
+                    indexed = true
+                }
+                while let id = candidates[node.value]?.popLast() {
+                    // A GUID can appear more than once, even in different folders.
+                    if !taken.contains(id) { return id }
+                }
+                return nil
+            }
             for child in lf.children {
                 guard let node = local[child] else { continue }
                 if base[child] == nil, remote[child] == nil {
-                    let match = rf.children.first { candidate in
-                        guard base[candidate] == nil, local[candidate] == nil, !taken.contains(candidate),
-                              let other = remote[candidate], node.kind != .other else { return false }
-                        return other.sameValue(node)
-                    }
-                    if let match {
+                    if node.kind != .other, let match = firstMatch(node) {
                         renames[child] = match
                         taken.insert(match)
                         if node.kind == .folder { pending.append((child, match)) }

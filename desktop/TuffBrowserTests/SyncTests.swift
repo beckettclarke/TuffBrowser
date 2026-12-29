@@ -179,6 +179,50 @@ final class SyncTests: XCTestCase {
         XCTAssertEqual(list[2].children.map(\.title), ["Menu page"])
     }
 
+    func testDuplicateBookmarksPairOnlyNewMatchingValuesInServerOrder() {
+        let page = bookmark("Page", "https://example.org/", parent: "toolbar")
+        let hidden = SyncBookmarkNode(kind: .other, title: "Query", parent: "toolbar")
+        let separator = SyncBookmarkNode(kind: .separator, title: "", parent: "toolbar")
+        let base = ["oldLocal": page, "oldRemote": page]
+        var local = roots(["toolbar": ["oldLocal", "shared", "a", "b", "c", "query", "line"]])
+        for id in ["oldLocal", "shared", "a", "b", "c"] { local[id] = page }
+        local["query"] = hidden
+        local["line"] = separator
+
+        var remote = roots(["toolbar": ["missing", "oldRemote", "shared", "title", "url", "z", "z", "y", "hidden", "sep"]])
+        for id in ["oldRemote", "shared", "title", "url", "z", "y"] { remote[id] = page }
+        remote["title"]!.title = "Other"
+        remote["url"]!.url = "https://example.org/other"
+        remote["hidden"] = hidden
+        remote["sep"] = separator
+
+        XCTAssertEqual(BookmarkMerge.duplicates(base: base, local: local, remote: remote),
+                       ["a": "z", "b": "y", "line": "sep"])
+    }
+
+    func testDuplicateFoldersPairTheirOwnChildrenAndNeverReuseAServerID() {
+        var local = roots(["toolbar": ["top", "shared"]])
+        local["top"] = bookmark("Page", "https://example.org/", parent: "toolbar")
+        local["shared"] = folder("Shared", parent: "toolbar", ["a", "b"])
+        local["a"] = folder("Folder", parent: "shared", ["one", "extra"])
+        local["b"] = folder("Folder", parent: "shared", ["two"])
+        local["one"] = bookmark("Page", "https://example.org/", parent: "a")
+        local["extra"] = local["one"]
+        local["two"] = bookmark("Page", "https://example.org/", parent: "b")
+
+        var remote = roots(["toolbar": ["page", "shared"]])
+        remote["page"] = local["top"]
+        remote["shared"] = folder("Shared", parent: "toolbar", ["x", "y"])
+        // Stale child lists still contain the page already paired on the toolbar.
+        remote["x"] = folder("Folder", parent: "shared", ["page", "first"])
+        remote["y"] = folder("Folder", parent: "shared", ["page", "second"])
+        remote["first"] = bookmark("Page", "https://example.org/", parent: "x")
+        remote["second"] = bookmark("Page", "https://example.org/", parent: "y")
+
+        XCTAssertEqual(BookmarkMerge.duplicates(base: [:], local: local, remote: remote),
+                       ["top": "page", "a": "x", "b": "y", "one": "first", "two": "second"])
+    }
+
     func testChangesFromBothSidesAreKept() {
         var base = roots(["toolbar": ["a", "b"]])
         base["a"] = bookmark("A", "https://a.example/", parent: "toolbar")
