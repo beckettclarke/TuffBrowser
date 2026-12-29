@@ -80,6 +80,8 @@ public sealed partial class SettingsWindow : Window
         Content = content;
         SetTitleBar(drag);
         Keyboard.Watch(this, () => _prompts.Current is null);
+        // Keys pressed in another window aren't for the shortcut that's being recorded here.
+        Activated += (_, e) => { if (e.WindowActivationState == WindowActivationState.Deactivated && _recording is not null) Again(); };
         App.Settings.Changed += Restyle;
         Closed += (_, _) => { App.Settings.Changed -= Restyle; StopRecording(); _backup?.Discard(); };
         Restyle();
