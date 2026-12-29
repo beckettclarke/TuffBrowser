@@ -85,7 +85,7 @@ extension DownloadManager {
                     return item
                 }
                 // A download can start while the old list is being decoded; don't replace it.
-                self.items = restored + self.items
+                self.items.append(contentsOf: restored)
                 restored.forEach { ExtensionDownloads.shared.observed($0) }
                 if droppedInlineURL { self.scheduleSave() }
             }
@@ -102,6 +102,18 @@ extension DownloadManager {
         return (nil, false)
     }
 
+    /// Limit the history, but keep the information needed to finish older downloads.
+    static func itemsToSave(_ items: [DownloadItem]) -> [DownloadItem] {
+        var remaining = saveLimit
+        return items.filter { item in
+            guard !item.isPrivate else { return false }
+            if !item.isClearable || item.resumeData != nil || item.transferState?.partPath != nil { return true }
+            guard remaining > 0 else { return false }
+            remaining -= 1
+            return true
+        }
+    }
+
     /// Writes the list. Snapshots come from the main thread; JSON encoding and disk I/O use a
     /// serial utility queue. At quit the final write waits, after any writes already queued.
     func saveNow(quitting: Bool = false) {
@@ -111,7 +123,7 @@ extension DownloadManager {
             if quitting { Self.persistenceQueue.sync(execute: remove) } else { Self.persistenceQueue.async(execute: remove) }
             return
         }
-        let list: [Saved] = items.filter { !$0.isPrivate }.prefix(Self.saveLimit).compactMap { item in
+        let list: [Saved] = Self.itemsToSave(items).compactMap { item in
             let fields = Self.persistenceFields(url: item.url, retryable: item.retryable)
             let retryable = fields.retryable ? nil : false
             switch item.state {

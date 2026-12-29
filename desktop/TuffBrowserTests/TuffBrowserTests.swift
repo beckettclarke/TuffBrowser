@@ -442,6 +442,23 @@ final class ExtensionResourceTests: XCTestCase {
         XCTAssertNotNil(queued.transferState)
     }
 
+    func testLongDownloadHistoryKeepsUnfinishedFiles() {
+        let history = (0..<110).map { i in
+            let item = DownloadItem(filename: String(i))
+            item.state = .finished
+            return item
+        }
+        let paused = DownloadItem(filename: "paused")
+        paused.state = .failed(DownloadItem.pausedReason)
+        let interrupted = DownloadItem(filename: "interrupted")
+        interrupted.state = .failed("Disconnected")
+        interrupted.resumeData = Data([1])
+        let hidden = DownloadItem(filename: "private")
+        hidden.isPrivate = true
+        let saved = DownloadManager.itemsToSave(history + [paused, hidden, interrupted])
+        XCTAssertEqual(saved.map(\.id), history.prefix(100).map(\.id) + [paused.id, interrupted.id])
+    }
+
     /// "Clear Finished" leaves downloads that are only waiting (and their part files) alone.
     func testOnlyFinishedAndFailedDownloadsAreCleared() {
         func item(_ state: DownloadItem.State) -> DownloadItem {
