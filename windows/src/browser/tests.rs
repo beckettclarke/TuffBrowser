@@ -1051,3 +1051,31 @@ fn sync_keeps_folders_created_after_the_snapshot() {
     assert_eq!(b.all_tabs().len(), 1);
     assert_eq!(b.selected(), Some(promoted));
 }
+
+#[test]
+fn sync_keeps_a_new_local_space_with_its_profile_and_tabs() {
+    let mut b = bottom();
+    let first = open(&mut b, "first");
+    action(&mut b, "newSpace", json!({}));
+    let last = open(&mut b, "last");
+    action(&mut b, "previousSpace", json!({}));
+    let mut plan = b.sidebar(0);
+    plan["before"] = plan.clone();
+    plan["spaces"][0]["name"] = json!("Synced");
+    plan["includesTabs"] = json!(true);
+    action(&mut b, "newProfile", json!({"name":"Work"}));
+    let work = b.profiles[1].id.clone();
+    action(&mut b, "newSpace", json!({"name":"Docs","profileId":work}));
+    let pin = open(&mut b, "pin");
+    action(&mut b, "pin", json!({}));
+    let selected = open(&mut b, "selected");
+    b.apply_sync(&plan);
+    assert_eq!(b.spaces[0].name, "Synced");
+    assert_eq!(b.spaces[0].tabs, [first]);
+    assert_eq!(b.spaces[2].tabs, [last]);
+    assert_eq!(b.current, 1);
+    assert_eq!(b.space().name, "Docs");
+    assert_eq!(b.profile(), work);
+    assert_eq!(b.space().pinned, [pin]);
+    assert_eq!(b.selected(), Some(selected));
+}

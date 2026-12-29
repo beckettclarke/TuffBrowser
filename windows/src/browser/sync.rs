@@ -3,6 +3,7 @@ use super::*;
 
 #[derive(Default)]
 struct Membership {
+    spaces: HashSet<String>,
     pinned: HashSet<String>,
     open: HashSet<String>,
 }
@@ -22,6 +23,9 @@ impl Membership {
             collect(&profile["favorites"], &mut out.pinned);
         }
         for space in array(&state["spaces"]) {
+            if let Some(id) = space["id"].as_str() {
+                out.spaces.insert(key(id));
+            }
             collect(&space["pinned"], &mut out.pinned);
             collect(&space["tabs"], &mut out.open);
         }
@@ -267,6 +271,23 @@ impl Browser {
             });
             spaces.push(s);
         }
+        // A space created locally since the core's snapshot was never
+        // considered for deletion. Keep its position and profile.
+        if let Some(before) = &before {
+            for (at, s) in old.spaces.iter().enumerate() {
+                if before.spaces.contains(&s.id) || planned.spaces.contains(&s.id) {
+                    continue;
+                }
+                let mut local = s.clone();
+                local.pinned.clear();
+                local.tabs.retain(|id| {
+                    !old.is_pin(id)
+                        && !planned.pinned.contains(id)
+                        && !(with_tabs && planned.open.contains(id))
+                });
+                spaces.insert(at.min(spaces.len()), local);
+            }
+        }
         // Walk parents first after all remote folders have been rebuilt.
         // A new folder can contain both local additions and tabs already
         // placed by sync. Only append the former, once, in sidebar order.
@@ -301,7 +322,9 @@ impl Browser {
             }
         }
         if with_tabs {
-            for (space, v) in spaces.iter_mut().zip(array(&plan["spaces"])) {
+            for v in array(&plan["spaces"]) {
+                let id = key(v["id"].as_str()?);
+                let space = spaces.iter_mut().find(|s| s.id == id)?;
                 for t in array(&v["tabs"]) {
                     if kept_pins.contains(&key(t["id"].as_str()?)) {
                         continue;
