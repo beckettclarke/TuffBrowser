@@ -106,7 +106,8 @@
     const placed = (tab, place) => ({ ...tab, windowId: place.windowId, index: place.index, active: place.active, highlighted: place.active, selected: place.active, pinned: place.pinned, groupId: place.groupId });
     /** A tab that's asleep: Tuff has it, the browser doesn't. */
     const asleep = place => placed({ id: place.id, incognito: place.incognito, discarded: true, autoDiscardable: true, frozen: false, audible: false, status: 'unloaded', mutedInfo: { muted: false }, ...place.about }, place);
-    const matches = (pattern, url) => url !== undefined && (pattern === '<all_urls>' || new RegExp('^' + pattern.replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/^\*:/, 'https?:').replaceAll('*', '.*') + '$').test(url));
+    // `*.` before a host stands for the host itself as well.
+    const matches = (pattern, url) => url !== undefined && (pattern === '<all_urls>' || new RegExp('^' + pattern.replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/^\*:/, 'https?:').replace(/:\/\/\*\\\./, '://(?:[^/]+\\.)?').replaceAll('*', '.*') + '$').test(url));
     const query = async (q = {}) => {
       const theirs = {};
       for (const key in q) if (!OURS.includes(key) && q[key] !== undefined) theirs[key] = q[key];
