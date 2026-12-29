@@ -208,3 +208,21 @@ fn site_popup_choices_override_both_global_defaults() {
     assert!(!sites.automatic_popups(SITE, false));
     assert!(sites.automatic_popups("https://other.example", false));
 }
+
+#[test]
+fn zoom_uses_the_destination_site_and_defaults_after_a_private_reset() {
+    let dir = tempfile::tempdir().unwrap();
+    let sites = Sites::new(dir.path());
+    let settings = json!({"advanced":{"defaultZoom":1.25}});
+    sites.set_zoom(SITE, Some(1.5), false).unwrap();
+    assert_eq!(sites.page_zoom(&settings, SITE, true), 1.5);
+    assert_eq!(
+        sites.page_zoom(&settings, "https://other.example/", true),
+        1.25
+    );
+    sites.set_zoom(SITE, None, true).unwrap();
+    assert_eq!(sites.page_zoom(&settings, SITE, true), 1.25);
+    assert_eq!(sites.page_zoom(&settings, SITE, false), 1.5);
+    sites.forget_private();
+    assert_eq!(sites.page_zoom(&settings, SITE, true), 1.5);
+}

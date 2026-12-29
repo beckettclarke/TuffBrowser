@@ -328,13 +328,9 @@ impl App {
                 {
                     self.storage.log(&err(e));
                 }
-                let zoom = self
-                    .sites
-                    .zoom(url, private)
-                    .or(self.settings["advanced"]["defaultZoom"].as_f64())
-                    .unwrap_or(1.);
+                let zoom = self.sites.page_zoom(&self.settings, url, private);
                 unsafe {
-                    let _ = view.controller.SetZoomFactor(zoom.clamp(0.25, 5.));
+                    let _ = view.controller.SetZoomFactor(zoom);
                     if self.settings["mods"]["mediaPlayer"] != false
                         && let Ok(script) = viewer::media_script()
                     {
@@ -601,6 +597,12 @@ impl App {
                 }
                 let window = self.windows.get_mut(&k).unwrap();
                 let page = window.pages.get_mut(&id).unwrap();
+                if msg["newDocument"] == true {
+                    let zoom = self.sites.page_zoom(&self.settings, url, private);
+                    unsafe {
+                        let _ = page.controller.SetZoomFactor(zoom);
+                    }
+                }
                 let new_page = !page.navigating && page.address != url;
                 if page.address != url && window.media_tab.as_ref() == Some(&id) {
                     window.media_tab = None;

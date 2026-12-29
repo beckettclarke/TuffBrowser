@@ -556,10 +556,14 @@ impl View {
             }
             if kind == Kind::Site {
                 web.add_SourceChanged(
-                    &SourceChangedEventHandler::create(Box::new(move |sender, _| {
+                    &SourceChangedEventHandler::create(Box::new(move |sender, args| {
                         if let Some(web) = sender {
                             let url = string(|p| web.Source(p))?;
-                            tag.emit(json!({"event":"source","url":url}));
+                            let mut new_document = BOOL::default();
+                            if let Some(args) = args {
+                                args.IsNewDocument(&mut new_document)?;
+                            }
+                            tag.emit(json!({"event":"source","url":url,"newDocument":new_document.as_bool()}));
                         }
                         Ok(())
                     })),

@@ -834,6 +834,7 @@ impl App {
                                 let next = match cmd {
                                     "zoomIn" => current + 0.1,
                                     "zoomOut" => current - 0.1,
+                                    _ if v.kind == Kind::Site => self.settings["advanced"]["defaultZoom"].as_f64().unwrap_or(1.0),
                                     _ => 1.0,
                                 }
                                 .clamp(0.25, 5.);

@@ -22,6 +22,8 @@ mod web;
 struct Options {
     #[serde(skip_serializing_if = "Option::is_none")]
     zoom: Option<f64>,
+    #[serde(skip)]
+    zoom_reset: bool,
     permissions: BTreeMap<String, String>,
     #[serde(flatten)]
     extra: BTreeMap<String, Value>,
@@ -175,10 +177,20 @@ impl Sites {
 
     pub fn zoom(&self, url: &str, private: bool) -> Option<f64> {
         let site = origin(url)?;
-        if private && let Some(value) = self.0.private.borrow().get(&site).and_then(|o| o.zoom) {
-            return Some(value);
+        if private
+            && let Some(options) = self.0.private.borrow().get(&site)
+            && (options.zoom_reset || options.zoom.is_some())
+        {
+            return options.zoom;
         }
         self.0.saved.data.borrow().get(&site)?.zoom
+    }
+
+    pub fn page_zoom(&self, settings: &Value, url: &str, private: bool) -> f64 {
+        self.zoom(url, private)
+            .or_else(|| settings["advanced"]["defaultZoom"].as_f64())
+            .unwrap_or(1.0)
+            .clamp(0.25, 5.0)
     }
 
     pub fn set_zoom(&self, url: &str, zoom: Option<f64>, private: bool) -> Result<(), String> {
@@ -212,6 +224,7 @@ impl Sites {
         }
         .unwrap_or_default();
         if key == "zoom" {
+            options.zoom_reset = private && reset;
             options.zoom = if reset {
                 None
             } else {
