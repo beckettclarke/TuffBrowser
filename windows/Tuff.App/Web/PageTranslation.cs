@@ -25,7 +25,8 @@ public sealed class PageTranslation(Page page)
     private Following? _following;
     private CancellationTokenSource? _run;
     private int _page;
-    private bool _isStarting;
+    /// <summary>The page it's starting on. One that waits for an answer mustn't keep the next page from it.</summary>
+    private int? _starting;
 
     /// <summary>The page is, or is about to be, in the user's language.</summary>
     public bool IsOn => _run is not null;
@@ -49,12 +50,12 @@ public sealed class PageTranslation(Page page)
 
     private async Task Start(bool isFollowing = false)
     {
-        if (_isStarting || page.Core is null) return;
-        _isStarting = true;
+        if (_starting == _page || page.Core is null) return;
+        var now = _page;
+        _starting = now;
         try
         {
             // Any of these waits can outlast the page, and one the user didn't ask about is never translated, or sent to Google.
-            var now = _page;
             bool IsStillHere() => _page == now && !IsOn && page.Core is not null;
             var target = Target;
             var source = await Language();
@@ -81,7 +82,7 @@ public sealed class PageTranslation(Page page)
             _ = Translate(source, target, isGoogle ? null : packs, !isFollowing, _run);
         }
         catch (Exception e) { Log.Write($"Translation: {e.Message}"); }
-        finally { _isStarting = false; }
+        finally { if (_starting == now) _starting = null; }
     }
 
     /// <summary>What its text reads as, else what the page says it's in.</summary>
