@@ -306,24 +306,34 @@ impl Browser {
         } else {
             &mut self.closed
         };
-        let index = match id {
-            Some(id) => from.iter().position(|t| t["id"] == id),
-            None => from.len().checked_sub(1),
-        };
-        let Some(at) = index else {
+        let Some((at, owner)) = from
+            .iter()
+            .enumerate()
+            .rev()
+            .filter(|(_, t)| id.is_none_or(|id| t["id"] == id))
+            .find_map(|(at, t)| {
+                self.profiles
+                    .iter()
+                    .position(|p| t["profileID"] == p.id)
+                    .map(|p| (at, p))
+            })
+        else {
             return false;
         };
         let saved = from.remove(at);
+        let profile = &self.profiles[owner].id;
         let space = self
             .spaces
             .iter()
-            .position(|s| saved["spaceID"] == s.id)
-            .or_else(|| {
-                self.spaces
-                    .iter()
-                    .position(|s| saved["profileID"] == s.profile)
-            })
-            .unwrap_or(self.current);
+            .position(|s| saved["spaceID"] == s.id && &s.profile == profile)
+            .or_else(|| (&self.space().profile == profile).then_some(self.current))
+            .or_else(|| self.spaces.iter().position(|s| &s.profile == profile))
+            .unwrap_or_else(|| {
+                let p = &self.profiles[owner];
+                let space = self.fresh_space(p.name.clone(), p.id.clone());
+                self.spaces.push(space);
+                self.spaces.len() - 1
+            });
         let mut tab = Tab::new(text(&saved["url"]));
         tab.title = text(&saved["title"]).unwrap_or_default();
         tab.custom_title = text(&saved["customTitle"]);

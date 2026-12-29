@@ -140,6 +140,14 @@ impl Browser {
         // Keep the saved order until the host supplies its actual preferences.
         b.settings = json!({"tabs":{"unifiedTabArea":unified}});
         b.ensure_space();
+        // Resolve legacy ownership before a space can be reassigned or deleted.
+        for entry in b.closed.iter_mut().chain(&mut b.archived) {
+            if entry["profileID"].is_null()
+                && let Some(space) = b.spaces.iter().find(|s| entry["spaceID"] == s.id)
+            {
+                entry["profileID"] = json!(space.profile);
+            }
+        }
         for i in 0..b.spaces.len() {
             if b.spaces[i].split.is_some() {
                 let here: HashSet<_> = b.order(i).into_iter().collect();

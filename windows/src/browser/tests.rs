@@ -977,3 +977,37 @@ fn traversing_restored_history_starts_a_fresh_view_without_losing_forward() {
     }
     assert!(!b.action("forward", &json!({})));
 }
+
+#[test]
+fn closed_and_archived_tabs_reopen_with_their_original_profile() {
+    let mut b = bottom();
+    let personal = b.profile();
+    let home = b.space().id.clone();
+    open(&mut b, "one");
+    action(&mut b, "navigate", json!({"url":"https://two.example/"}));
+    action(&mut b, "close", json!({}));
+    open(&mut b, "three");
+    action(&mut b, "archive", json!({}));
+    let mut saved = b.snapshot(true, true);
+    // Legacy sessions only identify the space.
+    saved["archivedTabs"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("profileID");
+    let mut b = Browser::restore(saved);
+    assert_eq!(b.archived()[0]["profileID"], personal);
+    action(&mut b, "profiles.add", json!({"name":"Work"}));
+    let work = b.profiles[1].id.clone();
+    action(&mut b, "setProfile", json!({"id":work}));
+    action(&mut b, "reopenTab", json!({}));
+    assert_eq!(b.profile(), personal);
+    assert_ne!(b.space().id, home);
+    assert_eq!(b.space().name, "Personal");
+    action(&mut b, "back", json!({}));
+    assert_eq!(urls(&b), ["https://one.example/"]);
+    action(&mut b, "space", json!({"id":home}));
+    action(&mut b, "reopenArchived", json!({}));
+    assert_eq!(b.profile(), personal);
+    assert_eq!(b.spaces.len(), 2);
+    assert!(b.spaces[0].tabs.is_empty());
+}
