@@ -39,7 +39,7 @@ public static class InternalView
         core.WebMessageReceived += async (_, e) =>
         {
             // The page asking is what counts, not what the view shows by now.
-            if (InternalPages.Name(e.Source) is null || JsonNode.Parse(e.WebMessageAsJson) is not JsonObject message) return;
+            if (InternalPages.Name(e.Source) is not { } name || JsonNode.Parse(e.WebMessageAsJson) is not JsonObject message) return;
             if (message["dropped"] is not null)
             {
                 var opened = e.AdditionalObjects.OfType<CoreWebView2File>().Select(f => f.Path).ToList().Count(path => Torrents.Open(page.Window, path));
@@ -49,7 +49,12 @@ public static class InternalView
             if (message["body"] is not JsonObject body) return;
             var answer = new JsonObject { ["id"] = message["id"]?.DeepClone() };
             try { answer["result"] = (await Answer(page, body["cmd"]?.GetValue<string>() ?? "", body))?.DeepClone(); }
-            catch (Exception error) when (error is CoreException or InvalidOperationException or IOException or FormatException) { answer["error"] = error.Message; }
+            catch (Exception error)
+            {
+                // Whatever it is, the page waits for an answer.
+                if (error is not CoreException) Log.Write($"{name}: {error}");
+                answer["error"] = error.Message;
+            }
             try { core.PostWebMessageAsJson(answer.ToJsonString()); }
             catch (Exception) { }  // The tab closed while it waited.
         };
