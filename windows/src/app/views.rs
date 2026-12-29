@@ -503,6 +503,26 @@ impl App {
         }
     }
 
+    pub(super) fn change_layout(
+        &mut self,
+        k: usize,
+        cmd: &str,
+        data: &Value,
+    ) -> Result<(), String> {
+        let w = self.windows.get_mut(&k).ok_or("The window closed.")?;
+        let edited = w
+            .pages
+            .iter()
+            .filter(|(_, v)| v.viewer.dirty())
+            .map(|(id, _)| id.as_str());
+        w.browser.change_layout(cmd, data, edited)?;
+        w.dirty = true;
+        if !w.private && w.app.is_none() {
+            self.save_soon();
+        }
+        Ok(())
+    }
+
     pub(super) fn model(&mut self, k: usize, cmd: &str, data: &Value) -> bool {
         if let Some(w) = self.windows.get_mut(&k)
             && w.browser.action(cmd, data)

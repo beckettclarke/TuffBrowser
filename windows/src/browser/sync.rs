@@ -364,7 +364,7 @@ impl Browser {
         Some(())
     }
 
-    fn owners(&self) -> HashMap<String, String> {
+    pub(super) fn owners(&self) -> HashMap<String, String> {
         let mut owners = HashMap::new();
         for p in &self.profiles {
             for t in &p.favorites {

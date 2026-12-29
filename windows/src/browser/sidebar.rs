@@ -290,6 +290,35 @@ impl Browser {
         self.marked.retain(|id| live.contains(id));
     }
 
+    // A layout change can remove a whole subtree or require a fresh controller
+    // for another profile. Only stage the change when there are live edits.
+    pub fn change_layout<'a>(
+        &mut self,
+        cmd: &str,
+        args: &Value,
+        edited: impl Iterator<Item = &'a str>,
+    ) -> Result<(), String> {
+        let mut edited = edited.peekable();
+        let mut staged = edited.peek().is_some().then(|| self.clone());
+        if !staged.as_mut().unwrap_or(self).action(cmd, args) {
+            return Err("This change couldn’t be made.".into());
+        }
+        if let Some(next) = staged {
+            let before = self.owners();
+            let after = next.owners();
+            if edited.any(|id| {
+                before.get(id) != after.get(id)
+                    || self.tabs.get(id).map(Tab::address) != next.tabs.get(id).map(Tab::address)
+            }) {
+                return Err(
+                    "Save or close the files with unsaved edits before making this change.".into(),
+                );
+            }
+            *self = next;
+        }
+        Ok(())
+    }
+
     fn set_profile(&mut self, space: usize, profile: &str) {
         if self.spaces[space].profile == profile {
             return;

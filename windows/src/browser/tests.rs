@@ -1200,3 +1200,42 @@ fn a_lost_renderer_cannot_leave_a_busy_tab_or_lend_ids_to_the_next_view() {
     action(&mut b, "back", json!({}));
     assert_eq!(urls(&b), ["https://one/"]);
 }
+
+#[test]
+fn layout_changes_keep_edited_files_in_their_original_profile() {
+    let mut b = bottom();
+    let edited = open(&mut b, "draft");
+    let original = b.space().id.clone();
+    action(&mut b, "newProfile", json!({}));
+    let work = b.profiles[1].id.clone();
+    action(&mut b, "newSpace", json!({"profileId":work}));
+    let other = b.space().id.clone();
+    let dirty = || std::iter::once(edited.as_str());
+    for (cmd, args) in [
+        ("spaces.remove", json!({"id":original})),
+        ("spaces.update", json!({"id":original,"profileId":work})),
+        ("move", json!({"id":edited,"space":other})),
+    ] {
+        assert!(b.change_layout(cmd, &args, dirty()).is_err());
+        assert_eq!(b.spaces.len(), 2);
+        assert_eq!(b.all_tabs()[0]["space"], original);
+        assert_ne!(b.all_tabs()[0]["profile"], work);
+    }
+    b.change_layout("spaces.remove", &json!({"id":other}), dirty())
+        .unwrap();
+    assert!(
+        b.change_layout("setProfile", &json!({"id":work}), dirty())
+            .is_err()
+    );
+    b.change_layout("newFolder", &json!({"tabs":[edited]}), dirty())
+        .unwrap();
+    let folder = b.ui()["folders"][0]["id"].clone();
+    assert!(
+        b.change_layout("deleteFolder", &json!({"id":folder}), dirty())
+            .is_err()
+    );
+    assert!(b.tabs.contains_key(&edited));
+    b.change_layout("deleteFolder", &json!({"id":folder}), std::iter::empty())
+        .unwrap();
+    assert!(!b.tabs.contains_key(&edited));
+}

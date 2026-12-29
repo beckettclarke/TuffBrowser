@@ -697,6 +697,13 @@ impl App {
                 }
             }
             "closeDuplicates" => self.close_duplicates(k),
+            "setProfile" | "deleteProfile" | "deleteSpace" | "spaces.update" | "spaces.remove"
+            | "profiles.remove" | "clearTabs" | "deleteFolder" | "newFolder" | "move"
+            | "favorite" | "pin" | "goHome" => {
+                if let Err(e) = self.change_layout(k, cmd, &msg) {
+                    self.toast(k, &e);
+                }
+            }
             "close" | "closeTab" | "remove" if msg["id"].is_null() || msg["id"].is_string() => self.close_tabs(k, cmd, msg["id"].as_str()),
             "closeWindow" | "quit" => self.close_request(k, cmd, false),
             "allToFront" => {

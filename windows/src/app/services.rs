@@ -321,13 +321,9 @@ impl App {
             }
             "profiles.list" => Ok(self.windows[&k].browser.ui()),
             "profiles.add" | "profiles.rename" | "profiles.remove" | "spaces.add"
-            | "spaces.update" | "spaces.remove" | "spaces.switch" => {
-                if self.model(k, &method, &p) {
-                    Ok(self.windows[&k].browser.ui())
-                } else {
-                    Err("This change couldn’t be made.".into())
-                }
-            }
+            | "spaces.update" | "spaces.remove" | "spaces.switch" => self
+                .change_layout(k, &method, &p)
+                .map(|()| self.windows[&k].browser.ui()),
             "extensions.restoreList" => Ok(json!(self.restore_extensions)),
             "extensions.dismissRestore" => {
                 if self.ack_restore("extensions") {
