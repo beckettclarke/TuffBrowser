@@ -193,7 +193,7 @@ final class TabSwitcherTests: XCTestCase {
         let scroller = try XCTUnwrap(switcher.view.subviews.first?.subviews.compactMap { $0 as? UIScrollView }.first)
         let step = (scroller.contentSize.width - 402) / 39
         XCTAssertEqual(scroller.contentOffset.x, 38 * step, accuracy: 1)
-        XCTAssertLessThan(switcher.cards.filter { !$0.isHidden }.count, 8)
+        XCTAssertEqual(switcher.cards.indices.filter { !switcher.cards[$0].isHidden }, Array(35...39))
 
         // A short flick back, let go part of the way to the card before.
         scroller.contentOffset.x -= 40
@@ -202,7 +202,8 @@ final class TabSwitcherTests: XCTestCase {
         XCTAssertEqual(target, scroller.contentOffset, "the scroll view leaves it to the spring")
         try await Task.sleep(for: .seconds(0.45))
         XCTAssertEqual(scroller.contentOffset.x, 37 * step, accuracy: 2)
-        XCTAssertEqual(switcher.cards.firstIndex(where: \.isFront), 37)
+        XCTAssertEqual(switcher.cards.indices.filter { switcher.cards[$0].isFront }, [37])
+        XCTAssertEqual(switcher.cards.indices.filter { !switcher.cards[$0].isHidden }, Array(34...39))
         browser.closeAll()
     }
 }

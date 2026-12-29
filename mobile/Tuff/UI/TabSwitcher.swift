@@ -209,32 +209,53 @@ final class TabSwitcherController: UIViewController {
     private var cardsTop: CGFloat { statusBarHeight }
     private var cardsBottom: CGFloat { controlsTop - (showsPins ? OwnPinsRow.height : 0) }
 
-    /// How big a page is as a card: 0.69 of its size, or what fits (on its side, say).
-    private var cardScale: CGFloat {
-        let room = cardsBottom - cardsTop - TabCard.headerHeight - 24
-        return max(0.1, min(0.694, room / pageSize.height))
+    /// Read the view geometry, pins and scroll position once for the whole row on each frame.
+    private var cardLayout: CardLayout {
+        CardLayout(pageSize: pageSize, top: cardsTop, bottom: cardsBottom, count: cards.count, offset: scroller.contentOffset.x)
     }
 
-    private var cardSize: CGSize { CGSize(width: pageSize.width * cardScale, height: pageSize.height * cardScale) }
+    @MainActor
+    private struct CardLayout {
+        let pageSize: CGSize
+        let count: Int
+        let scale, width, step, progress: CGFloat
+        let front, middle, rightLimit: CGFloat
 
-    /// How far apart the cards to the right are, and how far a swipe goes per card.
-    private var step: CGFloat { cardSize.width * 0.806 }
+        init(pageSize: CGSize, top: CGFloat, bottom: CGFloat, count: Int, offset: CGFloat) {
+            self.pageSize = pageSize
+            self.count = count
+            let room = bottom - top - TabCard.headerHeight - 24
+            scale = max(0.1, min(0.694, room / pageSize.height))
+            width = pageSize.width * scale
+            step = width * 0.806
+            progress = step > 0 ? offset / step : 0
+            front = (pageSize.width - width) * (count > 1 && pageSize.width < 600 ? 0.68 : 0.5)
+            middle = (top + bottom + TabCard.headerHeight) / 2
+            rightLimit = max(2.5, pageSize.width / max(1, step) + 1)
+        }
 
-    /// Which card is in front, counting between them while scrolling.
-    private var progress: CGFloat { step > 0 ? scroller.contentOffset.x / step : 0 }
+        /// Hide cards past the right edge or bunched up behind three others. Returns whether to draw the card.
+        @discardableResult
+        func updateVisibility(of card: TabCard, at index: Int) -> Bool {
+            let distance = CGFloat(index) - progress
+            let isFront = abs(distance) < 0.5
+            if card.isFront != isFront { card.isFront = isFront }
+            let hidden = !(distance > -3.6 && distance < rightLimit)
+            if card.isHidden != hidden { card.isHidden = hidden }
+            return !hidden
+        }
 
-    /// Where the card at `index` rests. The one in front sits right of the middle; the ones after it lie
-    /// over it, each a step on; the ones before it bunch up to the left, smaller and darker.
-    private func resting(_ index: Int) -> TabCard.Placement {
-        let size = view.bounds.size, card = cardSize, distance = CGFloat(index) - progress
-        let front = (size.width - card.width) * (cards.count > 1 && size.width < 600 ? 0.68 : 0.5)
-        let behind = max(0, -distance)
-        let x = front + (distance >= 0 ? distance * step : -card.width * 0.366 * (1 - pow(0.3, behind)))
-        let shrink = 1 - 0.022 * min(behind, 3)
-        let middle = (cardsTop + cardsBottom + TabCard.headerHeight) / 2
-        return TabCard.Placement(center: CGPoint(x: x + card.width * shrink / 2, y: middle), size: pageSize,
-                                 scale: cardScale * shrink, radius: 22 / cardScale, dim: min(0.6, 0.22 * behind),
-                                 covered: index < cards.count - 1)
+        /// The cards after the front one lie over it, each a step on. The ones before it bunch up
+        /// to the left, smaller and darker.
+        func resting(_ index: Int) -> TabCard.Placement {
+            let distance = CGFloat(index) - progress
+            let behind = max(0, -distance)
+            let x = front + (distance >= 0 ? distance * step : -width * 0.366 * (1 - pow(0.3, behind)))
+            let shrink = 1 - 0.022 * min(behind, 3)
+            return TabCard.Placement(center: CGPoint(x: x + width * shrink / 2, y: middle), size: pageSize,
+                                     scale: scale * shrink, radius: 22 / scale, dim: min(0.6, 0.22 * behind),
+                                     covered: index < count - 1)
+        }
     }
 
     /// The page, filling the screen, with the strip of its colour under the status bar.
@@ -245,7 +266,7 @@ final class TabSwitcherController: UIViewController {
 
     /// Out of sight under the bottom edge, where the shelf is.
     private var shelved: TabCard.Placement {
-        let scale = cardScale * 0.6
+        let scale = cardLayout.scale * 0.6
         return TabCard.Placement(center: CGPoint(x: view.bounds.midX, y: view.bounds.height + pageSize.height * scale / 2 + TabCard.headerHeight),
                                  size: pageSize, scale: scale, radius: 22 / scale, header: 0)
     }
@@ -264,7 +285,7 @@ final class TabSwitcherController: UIViewController {
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         guard laidOutSize != view.bounds.size else { return }
-        let front = progress.rounded()
+        let front = cardLayout.progress.rounded()
         laidOutSize = view.bounds.size
         placeFixed()
         guard isOpen else { return }
@@ -301,28 +322,21 @@ final class TabSwitcherController: UIViewController {
 
     private func sizeScroller(front: CGFloat) {
         let last = CGFloat(max(0, cards.count - 1))
+        let step = cardLayout.step
         scroller.contentSize = CGSize(width: view.bounds.width + last * step, height: view.bounds.height)
         scroller.contentOffset = CGPoint(x: min(max(0, front), last) * step, y: 0)
     }
 
     private func placeCards() {
+        let layout = cardLayout
         for (index, card) in cards.enumerated() where card !== pulledCard {
-            card.isFront = abs(CGFloat(index) - progress) < 0.5
-            card.isHidden = !isDrawn(index)
-            if !card.isHidden { card.place(resting(index)) }
+            if layout.updateVisibility(of: card, at: index) { card.place(layout.resting(index)) }
         }
-        managePictures()
+        managePictures(around: layout.progress)
     }
 
-    /// Whether the card at `index` is worth drawing: not one past the right edge, or bunched up behind three
-    /// others. With many tabs those cost more to draw than all that shows.
-    private func isDrawn(_ index: Int) -> Bool {
-        let distance = CGFloat(index) - progress
-        return distance > -3.6 && distance < max(2.5, view.bounds.width / max(1, step) + 1)
-    }
-
-    /// Pictures are in memory only for the cards near the front one.
-    private func managePictures() {
+    /// Check even distant cards on every pass: a picture may have finished loading or saving since the last one.
+    private func managePictures(around progress: CGFloat) {
         for (index, card) in cards.enumerated() {
             let distance = abs(CGFloat(index) - progress)
             if distance < 5 { card.tab.loadPicture() } else if distance > 8 { card.tab.releasePicture() }
@@ -403,10 +417,10 @@ final class TabSwitcherController: UIViewController {
             }
             UIView.animate(withDuration: 0.2) { self.stage.alpha = 1 }
         } else {
-            let resting = cards.indices.map { self.resting($0) }
+            let layout = cardLayout
+            let resting = cards.indices.map { layout.resting($0) }
             for (index, card) in cards.enumerated() {
-                card.isHidden = !isDrawn(index)
-                card.isFront = abs(CGFloat(index) - progress) < 0.5
+                layout.updateVisibility(of: card, at: index)
                 animate(card.tab === selected ? SwitcherMotion.shrink : SwitcherMotion.fan) { card.place(resting[index]) }
             }
             if let strayCard {
@@ -422,7 +436,7 @@ final class TabSwitcherController: UIViewController {
                 self.showPins()
             }
         }
-        managePictures()
+        managePictures(around: cardLayout.progress)
         // With only those there, they're what it was opened for.
         if cards.isEmpty, !showsPins, !browser.pinned.isEmpty || !browser.favourites.isEmpty || !browser.openTabs(in: browser.sidebarID).isEmpty { setShelf(up: true) }
         // The page goes over the cards before it, where it belongs, once it's clear of them all.
@@ -490,7 +504,7 @@ final class TabSwitcherController: UIViewController {
             stackCards()
             if cards[chosen].isHidden {
                 cards[chosen].isHidden = false
-                cards[chosen].place(resting(chosen))
+                cards[chosen].place(cardLayout.resting(chosen))
             }
             deck.bringSubviewToFront(glass)
             deck.bringSubviewToFront(barSurface)
@@ -498,8 +512,9 @@ final class TabSwitcherController: UIViewController {
             pictures.alpha = searching ? 0 : 1
         }
         animate(SwitcherMotion.grow) {
+            let layout = self.cardLayout
             for (index, card) in self.cards.enumerated() {
-                var place = index == chosen ? self.filling : self.resting(index)
+                var place = index == chosen ? self.filling : layout.resting(index)
                 if index != chosen {
                     place.center.x += index < chosen ? -self.view.bounds.width : self.view.bounds.width
                     place.header = 0
@@ -576,7 +591,7 @@ final class TabSwitcherController: UIViewController {
         guard isOpen else { return }
         let tabs = browser.openTabs
         settling.stop()
-        var front = progress.rounded()
+        var front = cardLayout.progress.rounded()
         for (index, card) in cards.enumerated().reversed() where !tabs.contains(where: { $0 === card.tab }) {
             cards.remove(at: index)
             if pulledCard === card { pulledCard = nil }
@@ -590,7 +605,7 @@ final class TabSwitcherController: UIViewController {
             let card = makeCard(tab)
             cards.append(card)
             deck.addSubview(card)
-            UIView.performWithoutAnimation { card.place(resting(cards.count - 1)) }
+            UIView.performWithoutAnimation { card.place(cardLayout.resting(cards.count - 1)) }
         }
         guard !browser.hasNoTabsToShow else {
             close()
@@ -686,8 +701,9 @@ final class TabSwitcherController: UIViewController {
         UIView.performWithoutAnimation {
             cards = orderedTabs.map { makeCard($0) }
             sizeScroller(front: CGFloat(cards.count - 1))
+            let layout = cardLayout
             for (index, card) in cards.enumerated() {
-                var place = resting(index)
+                var place = layout.resting(index)
                 place.center.x += width
                 card.place(place)
                 deck.addSubview(card)
@@ -746,7 +762,7 @@ final class TabSwitcherController: UIViewController {
         case .changed:
             guard let card = pulledCard, let index = cards.firstIndex(where: { $0 === card }) else { return }
             let distance = closePull.translation(in: stage).y
-            var place = resting(index)
+            var place = cardLayout.resting(index)
             place.center.y += distance < 0 ? distance : distance * 0.15
             place.alpha = 1 - 0.5 * min(1, max(0, -distance) / 400)
             card.place(place)
@@ -786,9 +802,10 @@ extension TabSwitcherController: UIScrollViewDelegate, UIGestureRecognizerDelega
     /// flick at least the next one.
     func scrollViewWillEndDragging(_ scrollView: UIScrollView, withVelocity velocity: CGPoint,
                                    targetContentOffset target: UnsafeMutablePointer<CGPoint>) {
+        let layout = cardLayout, step = layout.step
         guard step > 0 else { return }
         let last = CGFloat(max(0, cards.count - 1))
-        let from = progress
+        let from = layout.progress
         var card = (target.pointee.x / step).rounded()
         if velocity.x > 0.2 { card = max(card, from.rounded(.up)) }
         if velocity.x < -0.2 { card = min(card, from.rounded(.down)) }
