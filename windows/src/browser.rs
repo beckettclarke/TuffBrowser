@@ -766,6 +766,24 @@ impl Browser {
                 self.apply_area();
                 true
             }
+            "prepareNewTab" => {
+                let prefs = &self.settings["tabs"];
+                let layout = if self.private {
+                    "incognitoLayout"
+                } else {
+                    "layout"
+                };
+                let option = if prefs[layout] == "horizontal" {
+                    "newTabPageHorizontal"
+                } else {
+                    "newTabPageVertical"
+                };
+                prefs[option] == true
+                    && !selected
+                        .as_ref()
+                        .is_some_and(|id| blank(self.tabs[id].address()))
+                    && self.open(&Value::Null, false)
+            }
             "open" | "newTab" => self.open(args, false),
             "split" if target.is_none() && text(&args["url"]).is_some() => self.open(args, true),
             "select" => self.click(id, args),

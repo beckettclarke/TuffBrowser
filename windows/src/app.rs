@@ -279,7 +279,7 @@ impl App {
                 if app.storage.fresh {
                     app.overlay(main, json!({"cmd":"welcome"}));
                 } else if app.windows[&main].browser.selected().is_none() {
-                    app.overlay(main, json!({"cmd":"newTab"}));
+                    app.command(main, json!({"cmd":"newTab"}));
                 }
             }
         }

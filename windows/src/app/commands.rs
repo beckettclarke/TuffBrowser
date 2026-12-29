@@ -612,7 +612,11 @@ impl App {
                     self.open(k, url.as_str(), false);
                 }
             }
-            "newTab" | "openLocation" | "menu" | "type" | "find" | "findNext" | "findPrevious" | "welcome" | "escape" => w.show(msg),
+            "newTab" => {
+                self.model(k, "prepareNewTab", &Value::Null);
+                self.overlay(k, msg);
+            }
+            "openLocation" | "menu" | "type" | "find" | "findNext" | "findPrevious" | "welcome" | "escape" => w.show(msg),
             "split" if msg["id"].is_null() => w.show(msg),
             "newFolder" | "newSpace" | "newProfile" if msg["name"].is_null() => w.show(msg),
             "rename" if msg["title"].is_null() => w.show(msg),
@@ -666,7 +670,7 @@ impl App {
                         if msg["url"].is_string() {
                             self.command(key, json!({"cmd":"open","url":msg["url"]}));
                         } else {
-                            self.overlay(key, json!({"cmd":"newTab"}));
+                            self.command(key, json!({"cmd":"newTab"}));
                         }
                     }
                     Err(e) => self.toast(k, &e),

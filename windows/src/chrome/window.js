@@ -218,7 +218,9 @@ function accept(i, background = false) {
   if (!choice) return;
   dismiss(false);
   if (choice.action === 'navigate') {
-    const current = mode === 'openLocation' && state.selected && !background;
+    const tab = selected();
+    const current = tab && !background && (mode === 'openLocation' ||
+      (mode === 'newTab' && (!tab.url || tab.url === 'about:blank')));
     return send(mode === 'split' ? 'split' : current ? 'go' : 'open',{url:choice.args.url,background});
   }
   run(choice.action, choice.args.id ? {id:choice.args.id} : {});

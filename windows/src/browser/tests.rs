@@ -1123,3 +1123,35 @@ fn parking_a_window_forgets_live_players_and_webview_history_ids() {
     action(&mut b, "back", json!({}));
     assert_eq!(urls(&b), ["https://one.example/"]);
 }
+
+#[test]
+fn new_tab_page_follows_the_active_layout_and_reuses_a_blank_tab() {
+    for private in [false, true] {
+        let mut b = Browser::new(private);
+        let original = open(&mut b, "original");
+        let mut prefs = json!({"tabs":{"layout":"horizontal","incognitoLayout":"vertical",
+            "newTabPageHorizontal":true,"newTabPageVertical":false}});
+        action(&mut b, "configure", prefs.clone());
+        assert_eq!(b.action("prepareNewTab", &Value::Null), !private);
+        if private {
+            assert_eq!(b.selected(), Some(original));
+            prefs["tabs"]["newTabPageVertical"] = json!(true);
+            action(&mut b, "configure", prefs);
+            action(&mut b, "prepareNewTab", Value::Null);
+        }
+        assert!(!b.action("prepareNewTab", &Value::Null));
+        assert_eq!(b.tabs.len(), 2);
+        assert_eq!(
+            b.snapshot(true, true)["spaces"][0]["tabs"]
+                .as_array()
+                .map(Vec::len),
+            (!private).then_some(1)
+        );
+        action(&mut b, "navigate", json!({"url":"https://typed.example/"}));
+        assert_eq!(b.tabs.len(), 2);
+        assert_eq!(
+            b.tabs[&b.selected().unwrap()].address(),
+            "https://typed.example/"
+        );
+    }
+}
